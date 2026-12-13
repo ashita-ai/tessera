@@ -1,187 +1,254 @@
 <p align="center">
-  <img src="https://raw.githubusercontent.com/ashita-ai/tessera/main/assets/logo.png" alt="Tessera" width="300">
+  <img src="assets/logo.png" alt="Tessera" width="300">
 </p>
 
-<h3 align="center">Service contract coordination — stop breaking each other's APIs</h3>
+<h3 align="center">Service topology mapping & native service contract coordination — built in Go</h3>
 
 <p align="center">
-  <a href="https://ashita-ai.github.io/tessera">Docs</a> |
-  <a href="#quick-start">Quick Start</a> |
-  <a href="https://pypi.org/project/tessera-sdk/">Python SDK</a> |
-  <a href="https://github.com/ashita-ai/tessera/issues">Issues</a>
+  <a href="#60-second-quickstart">Quickstart</a> &bull;
+  <a href="#auto-discovery">Auto-Discovery</a> &bull;
+  <a href="#protocol-native-engines">Protocol Engines</a> &bull;
+  <a href="#cli-reference">CLI</a> &bull;
+  <a href="#mcp-for-ai-agents">MCP</a> &bull;
+  <a href="https://ashita-ai.github.io/tessera">Documentation</a>
 </p>
 
 ---
 
-In ancient Rome, a *tessera hospitalis* was a tablet broken in half between two parties as a contract of mutual obligation. Each side kept one piece; fitting them together proved the relationship — even generations later.
+In ancient Rome, a *tessera hospitalis* was a tablet broken in half between two parties as a contract of mutual obligation. Each side kept one piece; fitting them together proved the relationship.
 
-Tessera does the same thing for services. Producers and consumers each hold their side of a contract. When someone wants to change the shape, Tessera makes sure the pieces still fit.
+**Tessera v2** is a single static Go binary (`CGO_ENABLED=0`, ~24 MB) with zero runtime dependencies. It **maps your live service topology** from OpenTelemetry traces and repositories, **diffs native OpenAPI, gRPC (Protobuf), and GraphQL contracts** without lossy JSON Schema flattening, enforces **operational SLO guarantees**, and coordinates breaking changes through **consumer-aware atomic ChangeSets** — with an embedded React + D3 UI and a built-in **MCP server** for AI coding agents.
 
-## What Tessera does
+---
 
-Other tools detect breaking changes. Tessera **coordinates the workflow around them**.
+## Architecture
 
-When a producer publishes a breaking change, Tessera creates a proposal, notifies every registered consumer, and blocks publication until each one acknowledges. The change ships only when everyone downstream is ready.
+```mermaid
+flowchart LR
+  subgraph Sources["Auto-Discovery Inputs"]
+    OTEL["OpenTelemetry Traces<br/>gRPC :4317 &middot; HTTP /v1/traces"]
+    REPOS["Git Repos &amp; Local Scans<br/>tessera.yaml &middot; Compose &middot; K8s<br/>OpenAPI &middot; .proto &middot; .graphql"]
+    CI["CI / PR Gates<br/>tessera check &middot; publish"]
+  end
 
+  subgraph Binary["Tessera v2 Single Static Go Binary (:9440)"]
+    OTLP["OTLP Receiver<br/>CLIENT &rarr; SERVER Correlation"]
+    ENG["Protocol-Native Engines<br/>OpenAPI 3.x &middot; protocompile<br/>gqlparser &middot; SLO Diff"]
+    COORD["Atomic ChangeSet Coordinator<br/>Field-Aware Impact &amp; Acks"]
+    DRIFT["Drift &amp; Shadow API Engine<br/>Shadow &middot; Zombie &middot; SLO Breaches"]
+    API["REST v1 API &middot; /docs &middot; /openapi.yaml"]
+    UI["Embedded React + D3 UI"]
+    MCP["MCP Server<br/>stdio &amp; POST /mcp"]
+  end
+
+  subgraph Outputs["Storage & Notifications"]
+    DB["SQLite (embedded)<br/>or PostgreSQL"]
+    HOOKS["Signed Webhooks (HMAC-SHA256)<br/>&amp; Slack Block Kit"]
+    AGENTS["AI Coding Agents<br/>Claude Code &middot; Cursor &middot; Antigravity"]
+  end
+
+  OTEL --> OTLP --> DRIFT
+  REPOS --> ENG
+  CI --> API
+  ENG --> COORD
+  OTLP --> COORD
+  COORD --> DB
+  DRIFT --> DB
+  COORD --> HOOKS
+  API --> UI
+  MCP --> AGENTS
 ```
-Producer: "I want to remove the email field from GET /users/{id}"
-    ↓
-Tessera: "3 services depend on this. Creating proposal, notifying them."
-    ↓
-Consumers: "We've migrated. Acknowledged."
-    ↓
-Tessera: "All consumers ready. Publishing v2.0.0."
-```
 
-Non-breaking changes skip this entirely and auto-publish with a version bump.
+---
 
-### The problem
+## 60-Second Quickstart
 
-Services break each other without warning. A team renames a field in their OpenAPI spec, removes a gRPC method, or changes a GraphQL return type — and the team that depends on it finds out when their oncall pages at 2 AM.
-
-Tessera makes dependencies explicit and breaking changes coordinated. It works the same way regardless of source format: OpenAPI specs, GraphQL schemas, gRPC/protobuf definitions, dbt models, or raw JSON Schema. Every sync adapter normalizes to JSON Schema internally, feeding the same diffing, compatibility, and proposal engine.
-
-## Why not just use...
-
-| Tool | What it does well | Gap Tessera fills |
-|------|------------------|-------------------|
-| **Schema Registry** (Confluent) | Schema versioning + compatibility for Kafka | No proposal workflow, no consumer notification, no acknowledgment tracking |
-| **Buf** | Protobuf linting and breaking change detection in CI | Detection only — no consumer registry, no coordination |
-| **Optic** | OpenAPI diff and changelog in CI/CD | Single-spec CLI tool — no cross-service dependency graph |
-| **GraphQL Inspector** | Schema diff and validation for GraphQL | Single-schema tool — no multi-service coordination |
-| **Backstage** | Service catalog with metadata and ownership | Catalog, not contract enforcement — no schema diffing |
-| **datacontract-cli** | Lint, validate, test, export contracts in CI/CD | CLI tool, no server — no consumer registry |
-
-Tessera's contribution is the **proposal-acknowledgment workflow**: a self-hosted coordination server where breaking changes are blocked until affected consumers explicitly sign off, across all API types.
-
-## Quick Start
+Run Tessera locally with an embedded in-memory SQLite database and a realistic seeded microservice topology (OpenAPI + gRPC + GraphQL services, live OTLP edges, a pending ChangeSet, and drift findings):
 
 ```bash
-# Docker (recommended)
-docker compose up -d
-open http://localhost:8000          # Web UI (React SPA)
-open http://localhost:8000/docs     # Interactive API docs (Swagger)
+# 1. Build the embedded UI + static Go binary
+make all
 
-# Or from source
-uv sync --all-extras
-docker compose up -d db  # PostgreSQL
-uv run uvicorn tessera.main:app --reload
+# 2. Launch with seeded demo topology on :9440 (HTTP/UI/OTLP/MCP) and :4317 (OTLP gRPC)
+./bin/tessera serve --db sqlite://:memory: --seed-demo
+
+# 3. Explore the interactive Service Topology & Contract UI
+open http://localhost:9440
+
+# 4. Inspect interactive API docs or OpenAPI spec
+open http://localhost:9440/docs
+curl -s http://localhost:9440/api/v1/stats | jq
 ```
 
-## Core workflow
+Try an offline protocol-native diff immediately (zero server required):
 
-1. **Producers** publish contracts (schema + data quality guarantees) for their assets
-2. **Consumers** register dependencies on the contracts they read
-3. When a producer publishes a **breaking change**, Tessera creates a proposal and notifies all registered consumers
-4. Each consumer **acknowledges** — approved, migrating, or blocked
-5. Once all consumers acknowledge, the contract publishes
-6. **Non-breaking changes** skip the proposal and auto-publish
+```bash
+tessera diff api/v1/orders.proto api/v2/orders.proto
+```
 
-Force-publish is available for emergencies (admin-only, audit-logged).
+---
 
-## Key features
+## Auto-Discovery
 
-- **Schema-agnostic contract engine** — OpenAPI, GraphQL, gRPC, and dbt sync adapters all normalize to JSON Schema. Same diffing, compatibility checking, and proposal workflow regardless of source format
-- **Proposal workflow** — Breaking changes create proposals; all registered consumers must acknowledge before publication
-- **Schema diffing** — Detects property changes, type narrowing/widening, constraint tightening, enum changes, required field changes, nullable changes, and more
-- **Compatibility modes** — Backward, forward, full, or none (matching Kafka Schema Registry semantics)
-- **Service dependency graph** — `GET /api/v1/graph/services` returns a service-to-service dependency graph aggregated from asset-level edges, with team filtering, neighborhood subgraphs (`/api/v1/graph/services/{id}/neighborhood`), and downstream impact traversal (`/api/v1/graph/impact/{asset_id}`)
-- **Impact analysis** — Recursive lineage traversal shows all downstream assets and teams affected by a change
-- **Semantic versioning** — Auto, suggest, or enforce modes with pre-release support
-- **Data quality guarantees** — Not-null, unique, accepted_values, freshness, volume checks tracked alongside schemas
-- **Write-Audit-Publish** — Optionally block publishing until data quality audits pass
-- **Semantic metadata** — Tag assets with labels (e.g., `pii`, `financial`) and annotate individual fields with descriptions and tags via JSONPath keys
-- **Service management** — Register services as deployable units within repositories, track which assets belong to each service, filter by repo/team/OTel name
-- **Team-based ownership** — Assets belong to teams (survives personnel changes), with optional user-level stewardship
-- **Pre-publish compatibility check** — `POST /api/v1/compat/check-compat` accepts a raw API spec (OpenAPI, protobuf, or GraphQL introspection) and diffs it against active contracts without publishing anything. Supports per-endpoint results, compatibility mode overrides, and FQN-scoped checks
-- **Asset descriptions** — Optional free-text description on assets for discoverability
-- **Advanced search filters** — Filter assets by `resource_type` and `team` in `GET /api/v1/search`
-- **AI agent integration** — Agents register as consumers, check contracts before modifying schemas, and participate in the proposal workflow
-- **Webhooks** — Signed delivery (HMAC-SHA256) with SSRF protection, retry with backoff, delivery tracking
-- **API keys** — Scoped (read, write, admin), revocable, expiring. Supports agent identity with separate rate limit tiers
-- **Passive dependency discovery** — Mines preflight audit signals to infer which teams consume which assets, with confidence scoring and a confirm/reject workflow to promote inferences to registrations
-- **Git-based repo sync** — Register repositories and Tessera automatically clones them, discovers spec files (OpenAPI, gRPC, GraphQL), creates services, and publishes contracts. A background worker polls for changes on a configurable interval
-- **Audit log** — Append-only history of every publish, proposal, acknowledgment, force-approve, and consumption event
-- **Web UI** — Create and manage teams, register repositories and services, review and acknowledge proposals, explore the service dependency graph, search assets, and browse the audit log. Data ingestion (dbt, OpenAPI, GraphQL, gRPC sync) is API-only, designed for CI/CD pipelines
+Tessera builds and maintains your service contract graph across **three layers** so you never have to hand-maintain spreadsheets of service dependencies:
+
+1. **Live OTLP Trace Receiver (`:4317` gRPC & `/v1/traces` HTTP)**
+   Ingests standard OpenTelemetry spans (protobuf or JSON) and correlates `CLIENT` &rarr; `SERVER` spans into `consumer -> producer -> operation` edges with call counts, error rates, and p50/p95/p99 latencies. Unknown services are auto-discovered zero-touch.
+2. **Git Repository Sync & Local Scanner (`/api/v1/repos`, `/api/v1/discover/scan`)**
+   Polls connected Git repositories (or scans directories locally) to discover `tessera.yaml` manifests, `docker-compose.yml` (`services:`, `depends_on:`, service URLs), Kubernetes manifests, OpenAPI 3.x specs, `.proto` files, `.graphql` schemas, and `CODEOWNERS`.
+3. **Drift & Shadow API Reconciliation (`/api/v1/topology/drift`)**
+   Continuously compares published contracts against live OTLP traffic to surface:
+   - `shadow_operation` — live traffic hitting undocumented endpoints
+   - `zombie_operation` — contracted operations with zero traffic (safe to delete)
+   - `undeclared_consumer` — live callers not registered as declared dependencies (one-click promote via `POST /api/v1/discover/promote-edge`)
+   - `stale_dependency` — declared dependencies with zero observed calls
+   - `slo_breach` — live p99 latency or error rate violating contracted SLO guarantees
+
+---
+
+## Protocol-Native Engines
+
+Tessera never flattens service specs into lossy JSON Schema. Each protocol runs a native compiler/parser with accurate compatibility semantics:
+
+| Engine | Implementation | What It Catches |
+|---|---|---|
+| **OpenAPI 3.0 / 3.1** | Native `$ref` resolver + directional variance differ | Contravariant request tightening (new required fields/params, narrowed types/constraints, removed enum values, auth added) vs. covariant response regressions (removed fields, widened types, required &rarr; optional, non-null &rarr; nullable, removed `2xx` status codes). |
+| **gRPC / Protobuf** | `bufbuild/protocompile` (no `protoc` required) | Wire tag renumbering, wire tag reuse, incompatible binary wire encodings (`int64` &rarr; `sint64`, `fixed64`), unary/streaming flips, `oneof` and cardinality changes, package renames, enum removals. |
+| **GraphQL SDL** | `vektah/gqlparser/v2` real AST differ | Removed types/fields/args/enum values, covariant output nullability breaks (`String!` &rarr; `String`), contravariant input tightening (`String` &rarr; `String!`), new required arguments without defaults. |
+| **Operational / SLO** | Native guarantee differ | Relaxed `latency_p99_ms` / `latency_p95_ms` / `max_error_rate_pct`, lowered `availability_pct`, tightened `rate_limit_rps`, changed `auth_scheme`, removed `idempotent` guarantee, shortened `deprecation_days`. |
+
+### Consumer-Aware Atomic ChangeSets
+
+- **One atomic ChangeSet per PR** spanning all modified interfaces of a service.
+- **Consumer `used_fields` filtering** prevents false-positive blocks when a removed response field isn't used by a downstream caller.
+- **Per-consumer acknowledgments** (`approved`, `migrating`, `blocked`) with migration deadlines and notes. When every blocking consumer approves, Tessera auto-publishes all contracts in the ChangeSet atomically.
+- **Admin `force-publish`** escape hatch (mandatory reason, written to the append-only audit log) + **HMAC-SHA256 signed webhooks** (with SSRF protection) and **Slack Block Kit** alerts.
+
+---
+
+## CLI Reference
+
+| Command | Purpose | Example |
+|---|---|---|
+| `tessera serve` | Start HTTP server (`:9440`), OTLP/gRPC (`:4317`), embedded UI, `/v1/traces`, `/mcp`, `/docs` | `tessera serve --addr :9440 --otlp-grpc :4317 --db sqlite://./tessera.db` |
+| `tessera diff` | Offline protocol-native diff (auto-detects protocol; exits `1` on breaking) | `tessera diff old.yaml new.yaml --mode backward --format table` |
+| `tessera check` | CI / PR compatibility & live blast-radius dry-run gate (`table`, `markdown`, `json`) | `tessera check --service orders-api --spec api/openapi.yaml --format markdown` |
+| `tessera publish` | Auto-publish compatible updates or open an atomic ChangeSet on breaking changes | `tessera publish --manifest tessera.yaml --ref "PR#412" --actor alice` |
+| `tessera map` | Print live service topology from server or scan a local repo for specs & `CODEOWNERS` | `tessera map` / `tessera map --local .` |
+| `tessera mcp` | Run embedded JSON-RPC 2.0 MCP server over stdio for AI coding agents | `tessera mcp --db sqlite://./tessera.db` |
+
+---
+
+## Pointing OpenTelemetry at Tessera
+
+Send traces directly to Tessera's embedded OTLP receivers:
+
+- **OTLP/gRPC**: `tessera:4317`
+- **OTLP/HTTP** (protobuf or JSON): `http://tessera:9440/v1/traces`
+
+OpenTelemetry Collector exporter snippet:
+
+```yaml
+exporters:
+  otlp/tessera:
+    endpoint: tessera:4317
+    tls:
+      insecure: true
+
+service:
+  pipelines:
+    traces:
+      exporters: [otlp/tessera]
+```
+
+Or configure any OpenTelemetry SDK directly via environment variable:
+
+```bash
+export OTEL_EXPORTER_OTLP_TRACES_ENDPOINT="http://localhost:9440/v1/traces"
+```
+
+---
+
+## MCP for AI Agents
+
+Tessera ships an embedded **Model Context Protocol (MCP)** server over both **stdio** (`tessera mcp`) and **HTTP** (`POST http://localhost:9440/mcp`), exposing five tools:
+
+- `tessera_service_map` — live service topology with call counts & latencies
+- `tessera_blast_radius` — direct & transitive downstream services impacted by a service or operation
+- `tessera_check_contract` — dry-run proposed OpenAPI, `.proto`, or GraphQL specs before editing code
+- `tessera_drift_report` — shadow APIs, zombie operations, undeclared consumers, and live SLO breaches
+- `tessera_pending_changesets` — open breaking-change proposals awaiting acknowledgments
+
+Add Tessera to Claude Code, Cursor, or Antigravity (stdio):
+
+```json
+{
+  "mcpServers": {
+    "tessera": {
+      "command": "tessera",
+      "args": ["mcp", "--db", "sqlite:///path/to/tessera.db"]
+    }
+  }
+}
+```
+
+Or connect any remote MCP client over HTTP to `POST http://localhost:9440/mcp`.
+
+---
+
+## Docker & PostgreSQL
+
+Run Tessera with PostgreSQL 16 via Docker Compose:
+
+```bash
+docker compose up --build
+```
+
+Or run the minimal Alpine container directly with embedded SQLite:
+
+```bash
+docker run -p 9440:9440 -p 4317:4317 \
+  -v tessera_data:/data \
+  -e DATABASE_URL=sqlite:///data/tessera.db \
+  ghcr.io/ashita-ai/tessera:latest
+```
+
+To scale on PostgreSQL, set `DATABASE_URL`:
+
+```bash
+export DATABASE_URL="postgres://tessera:tessera@localhost:5432/tessera?sslmode=disable"
+export AUTH_DISABLED="false"
+tessera serve --addr :9440 --otlp-grpc :4317
+```
+
+---
 
 ## Configuration
 
 | Variable | Description | Default |
-|----------|-------------|---------|
-| `DATABASE_URL` | PostgreSQL connection string | `postgresql+asyncpg://tessera:tessera@localhost:5432/tessera` |
-| `REDIS_URL` | Redis for caching (optional) | None (caching disabled) |
-| `WEBHOOK_URL` | Destination for webhook events | None |
-| `WEBHOOK_SECRET` | HMAC-SHA256 signing secret | None |
-| `WEBHOOK_ALLOWED_DOMAINS` | Comma-separated domain allowlist | None (all allowed) |
-| `AUTH_DISABLED` | Disable auth for development | `false` |
-| `ENVIRONMENT` | `development` or `production` | `development` |
-| `TESSERA_REPO_DIR` | Directory for cloned repositories | `./data/repos` |
-| `TESSERA_GIT_TOKEN` | Git auth token for private repos (injected into HTTPS clone URLs) | None |
-| `TESSERA_SYNC_INTERVAL` | Background repo sync poll interval in seconds (0 to disable) | `60` |
-| `TESSERA_REPO_MAX_SIZE_MB` | Maximum clone size in megabytes | `500` |
-| `TESSERA_GIT_TIMEOUT` | Git operation timeout in seconds | `120` |
-| `TESSERA_SYNC_TIMEOUT` | Overall sync operation timeout in seconds | `600` |
-| `TESSERA_SYNC_CONCURRENCY` | Max repos to sync concurrently in background worker | `4` |
+|---|---|---|
+| `TESSERA_HTTP_ADDR` | HTTP listen address (REST API, Web UI, OTLP/HTTP, MCP, `/docs`) | `:9440` |
+| `TESSERA_OTLP_GRPC_ADDR` | Embedded OTLP/gRPC trace receiver address (`off` to disable) | `:4317` |
+| `DATABASE_URL` | `sqlite://./tessera.db`, `sqlite://:memory:`, or `postgres://...` | `sqlite://./tessera.db` |
+| `AUTH_DISABLED` | Disable API key checks for local dev (`false` in production) | `true` |
+| `ENVIRONMENT` | Deployment label (`development` or `production`) | `development` |
+| `TESSERA_ZOMBIE_DAYS` | Days of zero traffic before flagging a contracted operation as zombie | `30` |
+| `TESSERA_ZERO_TRAFFIC_AUTOPASS` | Allow breaking changes on operations with zero traffic & zero consumers to pass | `false` |
+| `WEBHOOK_SECRET` | Default HMAC-SHA256 signing secret for outbound webhooks | *(empty)* |
+| `WEBHOOK_ALLOWED_DOMAINS` | Comma-separated domain allowlist for outbound webhooks | *(all public)* |
+| `TESSERA_ALLOW_PRIVATE_WEBHOOKS` | Permit webhook delivery to loopback/private IPs (local dev only) | `false` |
+| `CORS_ALLOWED_ORIGINS` | Comma-separated CORS origins | `*` |
 
-See [configuration docs](https://ashita-ai.github.io/tessera/getting-started/quickstart/) for the full list.
-
-## Git-based repo sync
-
-Register a repository and Tessera automatically discovers spec files, creates services, and publishes contracts. A background worker polls for changes so contracts stay up to date without CI integration.
-
-### Registering a repo
-
-```bash
-curl -X POST http://localhost:8000/api/v1/repos \
-  -H "Content-Type: application/json" \
-  -d '{
-    "name": "orders-service",
-    "git_url": "https://github.com/acme/orders-service.git",
-    "owner_team_id": "<team-uuid>",
-    "default_branch": "main",
-    "spec_paths": ["api/", "proto/"],
-    "sync_enabled": true
-  }'
-```
-
-### Input validation
-
-| Field | Constraints |
-|-------|-------------|
-| `git_url` | Must start with `https://` or `git@`. Max 500 characters. |
-| `default_branch` | Must start with an alphanumeric character. Allowed characters: `a-z A-Z 0-9 . / _ -`. Must not contain `..`. Max 100 characters. |
-| `spec_paths` | Glob patterns relative to the repo root. Must not contain `..` path components. |
-
-### How sync works
-
-1. **Clone/pull** — First sync does a shallow clone (`--depth 1`). Subsequent syncs fetch and reset to the latest commit. Repos exceeding `TESSERA_REPO_MAX_SIZE_MB` are rejected.
-2. **Spec discovery** — Scans `spec_paths` globs for `.yaml`/`.json` (OpenAPI, detected by `openapi` key), `.proto` (gRPC), and `.graphql`/`.gql` files. Hidden directories and `node_modules`/`vendor` are skipped.
-3. **Service assignment** — Each spec file is assigned to the service whose `root_path` is the longest prefix match. If no service matches, one is auto-created with a name inferred from the directory structure.
-4. **Contract publishing** — Parsed schemas are published via the standard contract engine with backward compatibility mode. Compatible changes auto-publish; breaking changes create proposals.
-
-### Triggering a sync manually
-
-```bash
-curl -X POST http://localhost:8000/api/v1/repos/<repo-uuid>/sync
-```
-
-Returns the full sync result including specs found, contracts published, and any errors.
-
-### Background worker
-
-When `TESSERA_SYNC_INTERVAL` > 0 (default: 60s), a background task polls repos with `sync_enabled=true`. Each repo is synced in its own database transaction so failures are isolated. Set `TESSERA_SYNC_INTERVAL=0` to disable polling entirely.
-
-### Private repos
-
-Set `TESSERA_GIT_TOKEN` to a GitHub personal access token or app installation token. The token is injected into HTTPS clone URLs as `x-access-token`. SSH URLs (`git@...`) are passed through unchanged — ensure the server has the appropriate SSH key.
+---
 
 ## Documentation
 
-- [Quickstart Guide](https://ashita-ai.github.io/tessera/getting-started/quickstart/)
-- [Sync Adapters](https://ashita-ai.github.io/tessera/api/sync/) (OpenAPI, GraphQL, gRPC, dbt)
-- [Python SDK](https://ashita-ai.github.io/tessera/guides/python-sdk/) | [PyPI](https://pypi.org/project/tessera-sdk/)
-- [AI Agent Integration](https://ashita-ai.github.io/tessera/guides/ai-agent-integration/)
-- [API Reference](https://ashita-ai.github.io/tessera/api/overview/)
+Full documentation lives in [`docs/`](docs/) and at [ashita-ai.github.io/tessera](https://ashita-ai.github.io/tessera):
+
+- [Quickstart](docs/getting-started/quickstart.md) &bull; [Installation](docs/getting-started/installation.md) &bull; [Auto-Discovery](docs/getting-started/auto-discovery.md)
+- [Native Contract Engines](docs/concepts/native-contracts.md) &bull; [Atomic ChangeSets](docs/concepts/changesets.md) &bull; [Drift Detection](docs/concepts/drift-detection.md)
+- [CI/CD Integration](docs/guides/ci-cd.md) &bull; [OpenTelemetry Setup](docs/guides/otel-setup.md) &bull; [MCP for AI Agents](docs/guides/mcp-agents.md)
+- [REST v1 API Reference](docs/api/reference.md)
 
 ## License
 

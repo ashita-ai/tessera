@@ -1,0 +1,113 @@
+package store
+
+import (
+	"context"
+	"time"
+
+	"github.com/ashita-ai/tessera/internal/domain"
+)
+
+// ServiceFilter controls service listing queries.
+type ServiceFilter struct {
+	TeamID      string
+	Environment string
+	Query       string
+	Limit       int
+	Offset      int
+}
+
+// ChangeSetFilter controls changeset listing queries.
+type ChangeSetFilter struct {
+	ServiceID string
+	Status    domain.ChangeSetStatus
+	Limit     int
+	Offset    int
+}
+
+// AuditFilter controls audit log listing queries.
+type AuditFilter struct {
+	EntityType string
+	EntityID   string
+	Action     string
+	Limit      int
+	Offset     int
+}
+
+// Store is the persistence contract implemented by both SQLite and PostgreSQL backends.
+type Store interface {
+	Close() error
+	Ping(ctx context.Context) error
+	Dialect() string
+
+	// Teams
+	CreateTeam(ctx context.Context, t *domain.Team) error
+	GetTeam(ctx context.Context, id string) (*domain.Team, error)
+	GetTeamBySlug(ctx context.Context, slug string) (*domain.Team, error)
+	ListTeams(ctx context.Context) ([]domain.Team, error)
+	UpdateTeam(ctx context.Context, t *domain.Team) error
+
+	// Services
+	CreateService(ctx context.Context, s *domain.Service) error
+	GetService(ctx context.Context, id string) (*domain.Service, error)
+	GetServiceByName(ctx context.Context, name, env string) (*domain.Service, error)
+	GetServiceByOTelName(ctx context.Context, otelName string) (*domain.Service, error)
+	ListServices(ctx context.Context, f ServiceFilter) ([]domain.Service, error)
+	UpdateService(ctx context.Context, s *domain.Service) error
+	DeleteService(ctx context.Context, id string) error
+
+	// Service Interfaces
+	CreateInterface(ctx context.Context, iface *domain.ServiceInterface) error
+	GetInterface(ctx context.Context, id string) (*domain.ServiceInterface, error)
+	GetInterfaceByName(ctx context.Context, serviceID, name string) (*domain.ServiceInterface, error)
+	ListInterfacesByService(ctx context.Context, serviceID string) ([]domain.ServiceInterface, error)
+	UpdateInterface(ctx context.Context, iface *domain.ServiceInterface) error
+
+	// Contracts
+	CreateContract(ctx context.Context, c *domain.Contract) error
+	GetContract(ctx context.Context, id string) (*domain.Contract, error)
+	GetActiveContract(ctx context.Context, interfaceID string) (*domain.Contract, error)
+	ListContractsByInterface(ctx context.Context, interfaceID string) ([]domain.Contract, error)
+	DeprecateActiveContracts(ctx context.Context, interfaceID string) error
+
+	// Service Dependencies (Topology Edges)
+	UpsertDependency(ctx context.Context, dep *domain.ServiceDependency) error
+	ListDependencies(ctx context.Context, consumerID, producerID string) ([]domain.ServiceDependency, error)
+	ListAllDependencies(ctx context.Context) ([]domain.ServiceDependency, error)
+	DeleteDependency(ctx context.Context, id string) error
+
+	// Observed Operations (OTLP Server Spans)
+	RecordObservedOperation(ctx context.Context, op *domain.ObservedOperation) error
+	ListObservedOperations(ctx context.Context, serviceID string) ([]domain.ObservedOperation, error)
+	ListAllObservedOperations(ctx context.Context) ([]domain.ObservedOperation, error)
+
+	// Atomic ChangeSets & Acknowledgments
+	CreateChangeSet(ctx context.Context, cs *domain.ChangeSet) error
+	GetChangeSet(ctx context.Context, id string) (*domain.ChangeSet, error)
+	ListChangeSets(ctx context.Context, f ChangeSetFilter) ([]domain.ChangeSet, error)
+	UpdateChangeSet(ctx context.Context, cs *domain.ChangeSet) error
+	UpsertAcknowledgment(ctx context.Context, ack *domain.Acknowledgment) error
+	ListAcknowledgments(ctx context.Context, changeSetID string) ([]domain.Acknowledgment, error)
+
+	// Audit Log (append-only)
+	AppendAuditEvent(ctx context.Context, ev *domain.AuditEvent) error
+	ListAuditEvents(ctx context.Context, f AuditFilter) ([]domain.AuditEvent, error)
+
+	// API Keys
+	CreateAPIKey(ctx context.Context, k *domain.APIKey) error
+	GetAPIKeyByHash(ctx context.Context, keyHash string) (*domain.APIKey, error)
+	ListAPIKeys(ctx context.Context, teamID string) ([]domain.APIKey, error)
+	RevokeAPIKey(ctx context.Context, id string) error
+	TouchAPIKey(ctx context.Context, id string, at time.Time) error
+
+	// Webhooks / Slack configs
+	CreateWebhook(ctx context.Context, w *domain.WebhookConfig) error
+	ListWebhooks(ctx context.Context, teamID string) ([]domain.WebhookConfig, error)
+	DeleteWebhook(ctx context.Context, id string) error
+
+	// Repositories
+	CreateRepo(ctx context.Context, r *domain.Repo) error
+	GetRepo(ctx context.Context, id string) (*domain.Repo, error)
+	ListRepos(ctx context.Context) ([]domain.Repo, error)
+	UpdateRepo(ctx context.Context, r *domain.Repo) error
+	DeleteRepo(ctx context.Context, id string) error
+}

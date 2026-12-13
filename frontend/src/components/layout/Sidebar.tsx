@@ -1,107 +1,111 @@
 import { NavLink } from "react-router-dom";
+import { useQuery } from "@tanstack/react-query";
+import { api } from "@/lib/api";
 import { cn } from "@/lib/utils";
+import {
+  AuditIcon,
+  ChangeSetIcon,
+  DiffIcon,
+  DiscoveryIcon,
+  DriftIcon,
+  GraphIcon,
+  ServiceIcon,
+  TeamIcon,
+} from "@/components/shared/Icons";
 
 const NAV = [
   { to: "/", label: "Overview", icon: GraphIcon, end: true },
-  { to: "/repos", label: "Repos", icon: RepoIcon },
   { to: "/services", label: "Services", icon: ServiceIcon },
-  { to: "/assets", label: "Assets", icon: AssetIcon },
-  { to: "/proposals", label: "Proposals", icon: ProposalIcon },
-  { to: "/teams", label: "Teams", icon: TeamIcon },
+  { to: "/discovery", label: "Plug In / Discover", icon: DiscoveryIcon },
+  { to: "/changesets", label: "ChangeSets", icon: ChangeSetIcon, badgeKey: "changesets" as const },
+  { to: "/drift", label: "Drift", icon: DriftIcon, badgeKey: "drift" as const },
+  { to: "/diff", label: "Diff Sandbox", icon: DiffIcon },
+  { to: "/teams", label: "Teams & Keys", icon: TeamIcon },
   { to: "/audit", label: "Audit", icon: AuditIcon },
-] as const;
+];
 
 export function Sidebar() {
+  const { data: health } = useQuery({
+    queryKey: ["health"],
+    queryFn: api.health,
+    staleTime: 60_000,
+  });
+
+  const { data: csData } = useQuery({
+    queryKey: ["changesets", "pending"],
+    queryFn: () => api.listChangeSets({ status: "pending" }),
+    staleTime: 20_000,
+  });
+
+  const { data: driftData } = useQuery({
+    queryKey: ["drift"],
+    queryFn: () => api.drift(),
+    staleTime: 30_000,
+  });
+
+  const pendingCount = csData?.changesets?.length ?? 0;
+  const driftCount = driftData?.findings?.length ?? 0;
+
   return (
-    <aside className="flex w-56 flex-col border-r border-line bg-bg-raised">
-      {/* Logo */}
-      <div className="px-5 py-5">
-        <img src="/static/images/logo.png" alt="Tessera" className="h-6 w-auto" />
+    <aside className="flex w-56 shrink-0 flex-col border-r border-line bg-bg-raised">
+      {/* Real Tessera Logo */}
+      <div className="flex h-12 items-center border-b border-line/60 px-5">
+        <NavLink to="/" className="flex items-center gap-2 focus-visible:rounded">
+          <img src="/images/logo.png" alt="Tessera" className="h-6 w-auto" />
+        </NavLink>
       </div>
 
-      {/* Nav */}
-      <nav className="flex flex-1 flex-col gap-0.5 px-3 pt-1">
-        {NAV.map(({ to, label, icon: Icon, ...rest }) => (
-          <NavLink
-            key={to}
-            to={to}
-            end={"end" in rest}
-            className={({ isActive }) =>
-              cn(
-                "flex items-center gap-3 rounded-md px-3 py-2 text-[13px] font-medium transition-colors",
-                isActive
-                  ? "bg-accent-dim text-accent"
-                  : "text-t3 hover:bg-bg-hover hover:text-t2",
-              )
-            }
-          >
-            <Icon className="h-4 w-4 shrink-0" />
-            {label}
-          </NavLink>
-        ))}
+      {/* Navigation */}
+      <nav className="flex flex-1 flex-col gap-0.5 px-3 py-3">
+        {NAV.map(({ to, label, icon: Icon, end, badgeKey }) => {
+          const badgeCount =
+            badgeKey === "changesets" ? pendingCount : badgeKey === "drift" ? driftCount : 0;
+
+          return (
+            <NavLink
+              key={to}
+              to={to}
+              end={end}
+              className={({ isActive }) =>
+                cn(
+                  "flex items-center justify-between gap-2.5 rounded-md px-3 py-2 text-[13px] font-medium transition-colors",
+                  isActive
+                    ? "bg-accent-dim text-accent"
+                    : "text-t3 hover:bg-bg-hover hover:text-t2",
+                )
+              }
+            >
+              <span className="flex items-center gap-3 truncate">
+                <Icon className="h-4 w-4 shrink-0" />
+                <span className="truncate">{label}</span>
+              </span>
+              {badgeCount > 0 && (
+                <span
+                  className={cn(
+                    "rounded-full px-1.5 py-px font-mono text-[10px] font-medium",
+                    badgeKey === "changesets"
+                      ? "bg-red-dim text-red"
+                      : "bg-amber-dim text-amber",
+                  )}
+                >
+                  {badgeCount}
+                </span>
+              )}
+            </NavLink>
+          );
+        })}
       </nav>
 
-      <div className="border-t border-line px-5 py-3">
-        <p className="font-mono text-[10px] text-t3">v0.1.0</p>
+      {/* Footer status */}
+      <div className="flex items-center justify-between border-t border-line px-5 py-3">
+        <span className="font-mono text-[10px] text-t3">
+          v{health?.version ?? "2.0.0"}
+        </span>
+        <span className="inline-flex items-center gap-1.5 font-mono text-[10px] text-t3">
+          <span className="h-1.5 w-1.5 rounded-full bg-green" />
+          online
+        </span>
       </div>
     </aside>
-  );
-}
-
-function GraphIcon({ className }: { className?: string }) {
-  return (
-    <svg className={className} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round">
-      <circle cx="4" cy="4" r="2" /><circle cx="12" cy="4" r="2" /><circle cx="8" cy="12" r="2" />
-      <line x1="5.5" y1="5.5" x2="7" y2="10.5" /><line x1="10.5" y1="5.5" x2="9" y2="10.5" />
-    </svg>
-  );
-}
-
-function RepoIcon({ className }: { className?: string }) {
-  return (
-    <svg className={className} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round">
-      <path d="M5 2v10M5 12a2 2 0 1 0 0 4M11 2v6M11 8a2 2 0 1 0 0 4M11 12l-6 2" />
-    </svg>
-  );
-}
-
-function ServiceIcon({ className }: { className?: string }) {
-  return (
-    <svg className={className} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round">
-      <rect x="2" y="2" width="12" height="4" rx="1" /><rect x="2" y="10" width="12" height="4" rx="1" />
-      <line x1="5" y1="6" x2="5" y2="10" /><line x1="11" y1="6" x2="11" y2="10" />
-    </svg>
-  );
-}
-
-function AssetIcon({ className }: { className?: string }) {
-  return (
-    <svg className={className} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round">
-      <path d="M4 2h8l2 3v9a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V5l2-3z" /><path d="M6 8h4M6 11h2" />
-    </svg>
-  );
-}
-
-function ProposalIcon({ className }: { className?: string }) {
-  return (
-    <svg className={className} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round">
-      <path d="M8 2v12M4 6l4-4 4 4" />
-    </svg>
-  );
-}
-
-function TeamIcon({ className }: { className?: string }) {
-  return (
-    <svg className={className} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round">
-      <circle cx="8" cy="5" r="2.5" /><path d="M3 14c0-2.8 2.2-5 5-5s5 2.2 5 5" />
-    </svg>
-  );
-}
-
-function AuditIcon({ className }: { className?: string }) {
-  return (
-    <svg className={className} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round">
-      <path d="M3 3v10M7 5h6M7 8h4M7 11h5" />
-    </svg>
   );
 }

@@ -1,126 +1,65 @@
-# Contributing
+# Contributing to Tessera v2
 
-Thank you for your interest in contributing to Tessera!
+Contributions are welcome! Tessera v2 is a Go + React/TypeScript monorepo that compiles into a single static binary.
 
-## Getting Started
+## Prerequisites
 
-### Prerequisites
+- **Go 1.26+**
+- **Node.js 22+ & npm** (for the embedded React + D3 UI in `frontend/`)
+- **Docker** (optional, for PostgreSQL integration testing or container builds)
 
-- Python 3.11+
-- [uv](https://github.com/astral-sh/uv) for dependency management
-- Docker (optional, for PostgreSQL)
+## Repository Layout
 
-### Setup
+| Path | Responsibility |
+|---|---|
+| `cmd/tessera/main.go` | Single binary CLI entrypoint |
+| `internal/cli/` | Cobra subcommands (`serve`, `diff`, `check`, `publish`, `map`, `mcp`) & demo seeder |
+| `internal/domain/` | Pure domain types, enums, and typed errors |
+| `internal/store/sqlstore/` | Dual SQLite (`modernc.org/sqlite`) + PostgreSQL (`pgx/v5`) store & migrations |
+| `internal/engine/` | `ContractEngine` interface + native `openapi`, `grpc`, `graphql`, and `slo` diff engines |
+| `internal/topology/` | OTLP gRPC/HTTP receiver, service graph builder, BFS blast radius, drift analyzer |
+| `internal/coordinator/` | PR dry-run checks, consumer `used_fields` filtering, atomic ChangeSets, semver |
+| `internal/discovery/` | Repo scanner (`tessera.yaml`, Docker Compose, K8s, specs, `CODEOWNERS`) |
+| `internal/notify/` | SSRF-protected HMAC-SHA256 webhooks & Slack Block Kit formatter |
+| `internal/api/` | Go 1.22+ `net/http` REST v1 API, OTLP/HTTP, `/docs`, `/openapi.yaml`, auth middleware |
+| `internal/mcp/` | Embedded JSON-RPC 2.0 MCP server (stdio + `POST /mcp`) |
+| `internal/ui/` | `go:embed` static SPA bundle built from `frontend/` |
+| `frontend/` | React + TypeScript + D3 service topology & contract explorer |
 
-```bash
-# Clone the repository
-git clone https://github.com/ashita-ai/tessera.git
-cd tessera
-
-# Install dependencies
-uv sync --all-extras
-
-# Run tests
-DATABASE_URL=sqlite+aiosqlite:///:memory: uv run pytest
-
-# Start development server
-uv run uvicorn tessera.main:app --reload
-```
-
-## Development Workflow
-
-### Branch Naming
-
-- `feature/description` - New features
-- `fix/description` - Bug fixes
-- `docs/description` - Documentation updates
-
-### Code Style
-
-We use:
-- **ruff** for linting and formatting
-- **mypy** for type checking
+## Development Commands
 
 ```bash
-# Format code
-uv run ruff format src/
+# Build frontend + Go binary (./bin/tessera)
+make all
 
-# Lint
-uv run ruff check src/
+# Run all Go tests with the race detector
+go test -race -v ./...
 
-# Type check
-uv run mypy src/tessera/
+# Static analysis
+go vet ./...
+
+# Launch local demo server (in-memory SQLite + seeded topology on :9440)
+make demo
+
+# Frontend typecheck & production build
+cd frontend && npm ci && npm run typecheck && npm run build
 ```
 
-### Testing
+## Coding Guidelines
 
-```bash
-# Run all tests
-DATABASE_URL=sqlite+aiosqlite:///:memory: uv run pytest
+1. **Dual SQLite + PostgreSQL compatibility** — Every query in `internal/store/sqlstore/` must work identically on both SQLite and PostgreSQL. Always use `s.rebind(...)` to translate `?` placeholders to `$N` for PostgreSQL.
+2. **Protocol-native accuracy** — Never introduce lossy schema flattening. New protocols should implement `engine.ContractEngine` with native parsing and variance-aware diffing.
+3. **Append-only audit trail** — Preserve immutable `AuditEvent` logging for all contract publishing, ChangeSet creation, acknowledgment, withdrawal, and force-publish transitions.
+4. **Tests required** — Add unit and integration tests for all new features and bug fixes, and verify `go test -race ./...` and `go vet ./...` pass cleanly before opening a PR.
 
-# Run with coverage
-uv run pytest --cov=tessera --cov-report=term-missing
+## Submitting a Pull Request
 
-# Run specific test
-uv run pytest tests/test_schema_diff.py -v
-```
-
-### Pre-commit Hooks
-
-Install pre-commit hooks:
-
-```bash
-uv run pre-commit install
-```
-
-## Pull Request Process
-
-1. Create a feature branch from `main`
-2. Make your changes
-3. Add tests for new functionality
-4. Ensure all tests pass
-5. Update documentation if needed
-6. Submit a PR with a clear description
-
-### PR Checklist
-
-- [ ] Tests added/updated
-- [ ] Documentation updated
-- [ ] `ruff check` passes
-- [ ] `mypy` passes
-- [ ] All tests pass
-
-## Project Structure
-
-```
-src/tessera/
-├── api/           # FastAPI routes
-├── db/            # SQLAlchemy models
-├── models/        # Pydantic schemas
-├── services/      # Business logic
-├── web/           # Web UI routes
-└── static/        # CSS, JS assets
-```
-
-## Key Modules
-
-### Schema Diffing
-
-`services/schema_diff.py` - Core logic for comparing JSON Schemas.
-
-### Contract Publishing
-
-`api/assets.py` - Contract publishing with breaking change detection.
-
-### Proposal Workflow
-
-`api/proposals.py` - Breaking change proposal handling.
-
-## Questions?
-
-- Open an issue on GitHub
-- Check existing issues for similar questions
-
-## License
-
-By contributing, you agree that your contributions will be licensed under the Apache License 2.0.
+1. Create a feature branch from `main` (never commit directly to `main`).
+2. Keep commits focused and descriptive.
+3. Verify:
+   ```bash
+   go vet ./...
+   go test -race ./...
+   cd frontend && npm run typecheck && npm run build
+   ```
+4. Open a pull request describing the change, motivation, and test coverage.

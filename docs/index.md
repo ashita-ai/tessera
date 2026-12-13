@@ -1,133 +1,46 @@
-# Tessera
+# Tessera v2
 
-**Service contract coordination — stop breaking each other's APIs.**
+**Service topology mapping & native service contract coordination — built in Go.**
 
-Tessera helps teams coordinate schema changes across service boundaries. When a producer wants to make a breaking API change, consumers are notified and must acknowledge before the change goes live.
+In ancient Rome, a *tessera hospitalis* was a tablet broken in half between two parties as a contract of mutual obligation. Each side kept one piece; fitting them together proved the relationship.
 
-## Why Tessera?
+Tessera v2 is a single static Go binary (`CGO_ENABLED=0`, ~24 MB) with zero runtime dependencies. It discovers your live microservice graph directly from OpenTelemetry traces and Git repositories, diffs **native OpenAPI 3.x, gRPC (Protobuf), and GraphQL** contracts alongside **operational SLO guarantees**, and coordinates breaking changes with downstream service owners before bad deploys ever reach production.
 
-Teams face a common problem: **breaking changes break other teams' services**. Dependencies between services are invisible unless someone manually documents them.
+---
 
-- A team removes a field from their REST API
-- Three other services that depend on that field break in production
-- The team that made the change only finds out when another team's oncall pages at 2 AM
-- Everyone scrambles to fix it
+## Why Tessera v2?
 
-Tessera solves this by making dependencies explicit and breaking changes coordinated:
+| Capability | How Tessera v2 Works |
+|---|---|
+| **Zero-Touch Auto-Discovery** | Embedded **OTLP gRPC (`:4317`) & HTTP (`/v1/traces`)** trace receiver correlates `CLIENT → SERVER` spans in real time, while **Git Repo Sync** and local scans parse `tessera.yaml`, `docker-compose.yml`, Kubernetes manifests, API specs, and `CODEOWNERS`. |
+| **Protocol-Native Diff Engines** | No lossy JSON Schema flattening. **OpenAPI** enforces request contravariance + response covariance; **gRPC** compiles `.proto` via `protocompile` (wire tags, `int64` vs `sint64`, streaming flips); **GraphQL** diffs real SDL ASTs via `gqlparser`. |
+| **Operational SLO Guarantees** | Version and diff `latency_p99_ms`, `latency_p95_ms`, `availability_pct`, `rate_limit_rps`, `auth_scheme`, `idempotent`, `deprecation_days`, and `max_error_rate_pct` — and detect live SLO breaches from OTLP telemetry. |
+| **Consumer-Aware Atomic ChangeSets** | One atomic proposal per PR across all modified interfaces of a service. Consumers declare `used_fields` so unused-field removals never trigger false-positive blocks. Auto-publishes the moment all blocking consumers approve. |
+| **Drift & Shadow API Reconciliation** | Continuously compares published contracts against live OTLP traffic to surface **shadow operations**, **zombie operations**, **undeclared consumers**, **stale dependencies**, and **live SLO breaches**. |
+| **Single Binary + Dual Storage** | Runs locally on embedded pure-Go **SQLite** (`sqlite://./tessera.db`) and scales on **PostgreSQL** (`postgres://...`), serving the REST v1 API, embedded React + D3 UI, OTLP/HTTP, `/docs`, and MCP on port **`:9440`**. |
+| **AI-Agent & MCP Native** | Built-in **MCP server** over stdio (`tessera mcp`) and HTTP (`POST /mcp`) lets Claude Code, Cursor, and Antigravity check blast radius and contract safety before changing code. |
 
-1. **Producers publish contracts** - JSON Schema definitions of their API endpoints, gRPC methods, GraphQL operations, or data models
-2. **Consumers register dependencies** - Teams declare which contracts they depend on
-3. **Breaking changes require acknowledgment** - Before a breaking change goes live, all consumers must acknowledge
+---
 
-## Key Features
+## How It Fits Together
 
-- **Schema Diffing** - Automatically detect breaking vs non-breaking changes across any JSON Schema source
-- **Consumer Registration** - Track who depends on what
-- **Proposal Workflow** - Coordinate breaking changes across teams
-- **Sync Adapters** - Import contracts from OpenAPI specs, GraphQL introspection, gRPC/protobuf definitions, and dbt manifests
-- **Audit Logging** - Track all contract changes and data quality events
-- **Web UI** - Visual interface for managing contracts and proposals
-
-## Quick Example
-
-```python
-import httpx
-
-# Publish a contract for your asset
-response = httpx.post(
-    "http://localhost:8000/api/v1/assets/my-asset-id/contracts",
-    params={"published_by": "your-team-id"},
-    json={
-        "schema": {
-            "type": "object",
-            "properties": {
-                "user_id": {"type": "integer"},
-                "email": {"type": "string"},
-                "created_at": {"type": "string", "format": "date-time"}
-            },
-            "required": ["user_id", "email"]
-        },
-        "compatibility_mode": "backward"
-    }
-)
+```mermaid
+flowchart LR
+  OTEL["OpenTelemetry Traces<br/>:4317 gRPC &middot; /v1/traces"] --> TESSERA["Tessera v2 Server<br/>:9440"]
+  GIT["Git Repos &amp; CI<br/>tessera check / publish"] --> TESSERA
+  TESSERA --> UI["Embedded React + D3<br/>Topology Explorer"]
+  TESSERA --> CS["Atomic ChangeSets<br/>&amp; Consumer Acks"]
+  TESSERA --> HOOKS["Signed Webhooks &amp;<br/>Slack Block Kit"]
+  TESSERA --> MCP["MCP Server<br/>stdio &amp; POST /mcp"]
 ```
 
-If you later try to remove `email` (a breaking change), Tessera will:
+---
 
-1. Create a **Proposal** instead of publishing immediately
-2. Notify all registered consumers
-3. Wait for acknowledgments before allowing the change
+## Next Steps
 
-## Getting Started
-
-<div class="grid cards" markdown>
-
--   :material-clock-fast:{ .lg .middle } **Quickstart**
-
-    ---
-
-    Get up and running in 5 minutes with Docker
-
-    [:octicons-arrow-right-24: Quickstart](getting-started/quickstart.md)
-
--   :material-download:{ .lg .middle } **Installation**
-
-    ---
-
-    Install Tessera in your environment
-
-    [:octicons-arrow-right-24: Installation](getting-started/installation.md)
-
--   :material-robot:{ .lg .middle } **AI Agent Integration**
-
-    ---
-
-    Give your AI agents contract-aware guardrails
-
-    [:octicons-arrow-right-24: Agent Guide](guides/ai-agent-integration.md)
-
--   :material-book-open-variant:{ .lg .middle } **Concepts**
-
-    ---
-
-    Understand how Tessera works
-
-    [:octicons-arrow-right-24: Concepts](concepts/overview.md)
-
--   :material-api:{ .lg .middle } **API Reference**
-
-    ---
-
-    Complete API documentation
-
-    [:octicons-arrow-right-24: API Reference](api/overview.md)
-
-</div>
-
-## Architecture
-
-```
-┌─────────────────┐  ┌─────────────────┐  ┌─────────────────┐  ┌─────────────────┐
-│  OpenAPI Spec   │  │ GraphQL Schema  │  │  gRPC/Protobuf  │  │  dbt Manifest   │
-└────────┬────────┘  └────────┬────────┘  └────────┬────────┘  └────────┬────────┘
-         │                    │                    │                    │
-         └────────────────────┼────────────────────┼────────────────────┘
-                              ▼
-                    ┌─────────────────┐
-                    │    Tessera      │
-                    │    Server       │
-                    │  (JSON Schema)  │
-                    └────────┬────────┘
-                             │
-        ┌────────────────────┼────────────────────┐
-        │                    │                    │
-        ▼                    ▼                    ▼
-┌───────────────┐  ┌─────────────────┐  ┌───────────────┐
-│   Producer    │  │    Consumer     │  │   Consumer    │
-│   Team A      │  │    Team B       │  │   Team C      │
-└───────────────┘  └─────────────────┘  └───────────────┘
-```
-
-## License
-
-Tessera is open source under the [Apache License 2.0](https://www.apache.org/licenses/LICENSE-2.0).
+- **[Quickstart](getting-started/quickstart.md)** — Launch Tessera with a seeded demo topology on `:9440` in 60 seconds.
+- **[Auto-Discovery](getting-started/auto-discovery.md)** — Connect OpenTelemetry traces and Git repositories for zero-touch topology mapping.
+- **[Native Contract Engines](concepts/native-contracts.md)** — Understand contravariant vs. covariant OpenAPI diffing, Protobuf wire checks, GraphQL AST rules, and SLO guarantees.
+- **[CI/CD & PR Gates](guides/ci-cd.md)** — Gate pull requests with `tessera check` and automated PR impact comments.
+- **[MCP for AI Agents](guides/mcp-agents.md)** — Give your coding agents live blast-radius and contract awareness.
+- **[REST v1 API Reference](api/reference.md)** — Explore every endpoint with copy-pasteable `curl` examples (or open `/docs` on a running server).

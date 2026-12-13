@@ -13,13 +13,33 @@ export default defineConfig({
     port: 3000,
     proxy: {
       "/api": {
-        target: "http://localhost:8000",
+        target: "http://localhost:9440",
+        changeOrigin: true,
+      },
+      "/healthz": {
+        target: "http://localhost:9440",
+        changeOrigin: true,
+      },
+      "/docs": {
+        target: "http://localhost:9440",
+        changeOrigin: true,
+      },
+      "/v1/traces": {
+        target: "http://localhost:9440",
         changeOrigin: true,
       },
     },
   },
   build: {
-    outDir: "../src/tessera/static/dist",
+    outDir: "../internal/ui/dist",
     emptyOutDir: true,
+    rollupOptions: {
+      output: {
+        manualChunks: {
+          "vendor-react": ["react", "react-dom", "react-router-dom", "@tanstack/react-query"],
+          "vendor-d3": ["d3"],
+        },
+      },
+    },
   },
 });

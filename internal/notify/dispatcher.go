@@ -1,0 +1,240 @@
+package notify
+
+import (
+	"bytes"
+	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"net"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+
+	"github.com/ashita-ai/tessera/internal/domain"
+	"github.com/ashita-ai/tessera/internal/store"
+)
+
+// Event represents a Tessera coordination notification event.
+type Event struct {
+	Type      string         `json:"event"`
+	Timestamp time.Time      `json:"timestamp"`
+	Service   string         `json:"service,omitempty"`
+	Summary   string         `json:"summary"`
+	Payload   map[string]any `json:"payload"`
+}
+
+// Dispatcher delivers signed webhooks and Slack Block Kit notifications.
+type Dispatcher struct {
+	store          store.Store
+	client         *http.Client
+	defaultSecret  string
+	allowedDomains []string
+	allowPrivate   bool
+}
+
+// NewDispatcher creates a notification dispatcher.
+func NewDispatcher(st store.Store, defaultSecret string, allowedDomains []string, allowPrivate bool) *Dispatcher {
+	return &Dispatcher{
+		store:          st,
+		client:         &http.Client{Timeout: 8 * time.Second},
+		defaultSecret:  defaultSecret,
+		allowedDomains: allowedDomains,
+		allowPrivate:   allowPrivate,
+	}
+}
+
+// Emit delivers an Event asynchronously to all matching webhooks and affected team Slack channels.
+func (d *Dispatcher) Emit(ctx context.Context, ev Event, teamIDs []string) {
+	if ev.Timestamp.IsZero() {
+		ev.Timestamp = time.Now().UTC()
+	}
+	seenURLs := map[string]bool{}
+	var targets []domain.WebhookConfig
+
+	// Gather global webhooks + per-team webhooks + team Slack webhooks.
+	teamSet := map[string]bool{"": true}
+	for _, id := range teamIDs {
+		if id != "" {
+			teamSet[id] = true
+		}
+	}
+	for tid := range teamSet {
+		hooks, err := d.store.ListWebhooks(ctx, tid)
+		if err == nil {
+			for _, h := range hooks {
+				if !h.Enabled || seenURLs[h.URL] {
+					continue
+				}
+				if eventMatches(h.Events, ev.Type) {
+					seenURLs[h.URL] = true
+					targets = append(targets, h)
+				}
+			}
+		}
+		if tid != "" {
+			if team, err := d.store.GetTeam(ctx, tid); err == nil && team.SlackWebhookURL != "" && !seenURLs[team.SlackWebhookURL] {
+				seenURLs[team.SlackWebhookURL] = true
+				targets = append(targets, domain.WebhookConfig{
+					TeamID:  team.ID,
+					Kind:    "slack",
+					URL:     team.SlackWebhookURL,
+					Enabled: true,
+				})
+			}
+		}
+	}
+
+	for _, target := range targets {
+		go func(w domain.WebhookConfig) {
+			deliverCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			defer cancel()
+			_ = d.Deliver(deliverCtx, w, ev)
+		}(target)
+	}
+}
+
+// Deliver sends one event to a single webhook target with SSRF protection, HMAC signing, and retry.
+func (d *Dispatcher) Deliver(ctx context.Context, w domain.WebhookConfig, ev Event) error {
+	if err := d.validateURL(ctx, w.URL); err != nil {
+		return err
+	}
+
+	var body []byte
+	var err error
+	if w.Kind == "slack" {
+		body, err = json.Marshal(FormatSlackPayload(ev))
+	} else {
+		body, err = json.Marshal(ev)
+	}
+	if err != nil {
+		return err
+	}
+
+	secret := w.Secret
+	if secret == "" {
+		secret = d.defaultSecret
+	}
+
+	var lastErr error
+	for attempt := 0; attempt < 3; attempt++ {
+		if attempt > 0 {
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(time.Duration(attempt*attempt) * 200 * time.Millisecond):
+			}
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, w.URL, bytes.NewReader(body))
+		if err != nil {
+			return err
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("User-Agent", "Tessera/2.0")
+		req.Header.Set("X-Tessera-Event", ev.Type)
+		if secret != "" && w.Kind != "slack" {
+			req.Header.Set("X-Tessera-Signature", "sha256="+SignPayload(body, secret))
+		}
+		resp, err := d.client.Do(req)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+			return nil
+		}
+		lastErr = fmt.Errorf("webhook returned HTTP %d", resp.StatusCode)
+	}
+	return lastErr
+}
+
+// SignPayload computes an HMAC-SHA256 hex digest for webhook verification.
+func SignPayload(payload []byte, secret string) string {
+	mac := hmac.New(sha256.New, []byte(secret))
+	_, _ = mac.Write(payload)
+	return hex.EncodeToString(mac.Sum(nil))
+}
+
+// FormatSlackPayload builds a Slack Block Kit message for a Tessera coordination event.
+func FormatSlackPayload(ev Event) map[string]any {
+	emoji := ":information_source:"
+	switch ev.Type {
+	case "changeset.created":
+		emoji = ":rotating_light:"
+	case "changeset.resolved", "contract.published":
+		emoji = ":white_check_mark:"
+	case "contract.force_published":
+		emoji = ":warning:"
+	}
+	header := fmt.Sprintf("%s Tessera: %s", emoji, ev.Type)
+	if ev.Service != "" {
+		header = fmt.Sprintf("%s [%s] %s", emoji, ev.Service, ev.Type)
+	}
+	return map[string]any{
+		"text": fmt.Sprintf("%s — %s", header, ev.Summary),
+		"blocks": []map[string]any{
+			{
+				"type": "header",
+				"text": map[string]any{"type": "plain_text", "text": header},
+			},
+			{
+				"type": "section",
+				"text": map[string]any{"type": "mrkdwn", "text": ev.Summary},
+			},
+		},
+	}
+}
+
+func (d *Dispatcher) validateURL(ctx context.Context, rawURL string) error {
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return fmt.Errorf("invalid webhook URL: %w", err)
+	}
+	if u.Scheme != "https" && u.Scheme != "http" {
+		return fmt.Errorf("webhook URL must use http or https")
+	}
+	host := u.Hostname()
+	if host == "" {
+		return fmt.Errorf("webhook URL missing host")
+	}
+	if len(d.allowedDomains) > 0 {
+		allowed := false
+		for _, dom := range d.allowedDomains {
+			if strings.EqualFold(host, dom) || strings.HasSuffix(strings.ToLower(host), "."+strings.ToLower(dom)) {
+				allowed = true
+				break
+			}
+		}
+		if !allowed {
+			return fmt.Errorf("webhook host %q not in allowed domains", host)
+		}
+	}
+	if !d.allowPrivate {
+		ips, err := net.DefaultResolver.LookupIPAddr(ctx, host)
+		if err != nil {
+			return fmt.Errorf("resolve webhook host: %w", err)
+		}
+		for _, ip := range ips {
+			if ip.IP.IsLoopback() || ip.IP.IsPrivate() || ip.IP.IsLinkLocalUnicast() || ip.IP.IsLinkLocalMulticast() || ip.IP.IsUnspecified() {
+				return fmt.Errorf("webhook host %q resolves to blocked private IP %s", host, ip.IP)
+			}
+		}
+	}
+	return nil
+}
+
+func eventMatches(subscribed []string, evType string) bool {
+	if len(subscribed) == 0 {
+		return true
+	}
+	for _, s := range subscribed {
+		if s == "*" || s == evType {
+			return true
+		}
+	}
+	return false
+}

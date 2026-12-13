@@ -36,7 +36,7 @@ jobs:
 
       - name: Install dependencies
         run: |
-          pip install mkdocs mkdocs-material mkdocstrings[python] mkdocs-gen-files mkdocs-literate-nav
+          pip install mkdocs mkdocs-material
 
       - name: Build docs
         run: mkdocs build --strict

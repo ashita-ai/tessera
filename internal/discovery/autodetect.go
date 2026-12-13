@@ -1,0 +1,1023 @@
+package discovery
+
+import (
+	"bytes"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strings"
+
+	"gopkg.in/yaml.v3"
+
+	"github.com/ashita-ai/tessera/internal/domain"
+	"github.com/ashita-ai/tessera/internal/engine"
+)
+
+// ManifestWithPath pairs a parsed tessera.yaml manifest with its relative directory.
+type ManifestWithPath struct {
+	RelPath  string
+	RelDir   string
+	Manifest Manifest
+}
+
+// AutoDetectSpec is a discovered contract specification assigned to a service.
+type AutoDetectSpec struct {
+	ServiceName       string
+	InterfaceName     string
+	RelPath           string
+	AbsPath           string
+	Protocol          domain.Protocol
+	Content           string
+	CompatibilityMode domain.CompatibilityMode
+	Guarantees        *domain.ServiceGuarantees
+}
+
+// AutoDetectResult is the complete output of scanning a directory or cloned repository.
+type AutoDetectResult struct {
+	RootDir      string
+	Manifests    []ManifestWithPath
+	Services     []domain.DiscoveredService
+	Specs        []AutoDetectSpec
+	Dependencies []domain.InferredDepInfo
+	CodeOwners   map[string]string
+	ServiceTeams map[string]string
+	ServiceMeta  map[string]Manifest // optional extra metadata from tessera.yaml
+}
+
+type serviceRecord struct {
+	name         string
+	kind         domain.NodeKind
+	language     string
+	image        string
+	rootPath     string
+	hasExplicitR bool
+	imageOnly    bool
+	source       string
+	envVars      []envEntry
+	ifaces       map[string]bool
+	deps         map[string]bool
+	runtimeNeeds *domain.RuntimeNeeds
+}
+
+type envEntry struct {
+	key   string
+	value string
+	src   string // "docker-compose:env" or "kubernetes:env"
+}
+
+var composeFileNames = map[string]bool{
+	"docker-compose.yml":  true,
+	"docker-compose.yaml": true,
+	"compose.yml":         true,
+	"compose.yaml":        true,
+}
+
+var genericSpecDirs = map[string]bool{
+	".":         true,
+	"api":       true,
+	"apis":      true,
+	"spec":      true,
+	"specs":     true,
+	"contract":  true,
+	"contracts": true,
+	"proto":     true,
+	"protos":    true,
+	"schema":    true,
+	"schemas":   true,
+	"graphql":   true,
+	"openapi":   true,
+	"swagger":   true,
+	"docs":      true,
+	"doc":       true,
+}
+
+var genericSpecStems = map[string]bool{
+	"openapi": true,
+	"swagger": true,
+	"api":     true,
+	"schema":  true,
+	"service": true,
+	"spec":    true,
+	"index":   true,
+	"main":    true,
+}
+
+var infraImagePrefixes = []string{
+	"postgres", "mysql", "mariadb", "mongo", "redis", "valkey", "memcached",
+	"rabbitmq", "zookeeper", "confluentinc/cp-kafka", "bitnami/kafka", "apache/kafka",
+	"elasticsearch", "opensearch", "clickhouse", "jaegertracing/", "otel/",
+	"prom/prometheus", "grafana/", "localstack/", "minio/", "mailhog/",
+}
+
+var hostURLPattern = regexp.MustCompile(`(?i)(?:https?|grpcs?|wss?)://([a-z0-9][a-z0-9._-]*)`)
+var hostPortPattern = regexp.MustCompile(`(?i)(?:^|[\s,;@/])([a-z0-9][a-z0-9_-]*)(?:\.[a-z0-9_-]+\.svc(?:\.cluster\.local)?)?:(\d{2,5})(?:$|[\s,/?#])`)
+
+// AutoDetect inspects rootDir to automatically discover services, infrastructure nodes,
+// contract specs (including synthesized OpenAPI specs from source routes), runtime needs,
+// CODEOWNERS/git ownership, and static dependencies.
+func AutoDetect(rootDir string, specPaths []string) (*AutoDetectResult, error) {
+	return AutoDetectWithOptions(rootDir, AutoDetectOptions{
+		SpecPaths:           specPaths,
+		SynthesizeContracts: true,
+	})
+}
+
+// AutoDetectWithOptions runs full auto-detection with configurable behavior.
+func AutoDetectWithOptions(rootDir string, opts AutoDetectOptions) (*AutoDetectResult, error) {
+	specPaths := opts.SpecPaths
+	absRoot, err := filepath.Abs(rootDir)
+	if err != nil {
+		return nil, err
+	}
+	info, err := os.Stat(absRoot)
+	if err != nil {
+		return nil, err
+	}
+	if !info.IsDir() {
+		return nil, fmt.Errorf("%q is not a directory", absRoot)
+	}
+
+	res := &AutoDetectResult{
+		RootDir:      absRoot,
+		CodeOwners:   map[string]string{},
+		ServiceTeams: map[string]string{},
+		ServiceMeta:  map[string]Manifest{},
+	}
+
+	// 1. Parse CODEOWNERS if present
+	for _, candidate := range []string{"CODEOWNERS", ".github/CODEOWNERS", "docs/CODEOWNERS"} {
+		if data, err := os.ReadFile(filepath.Join(absRoot, candidate)); err == nil {
+			res.CodeOwners = ParseCodeOwners(string(data))
+			break
+		}
+	}
+
+	svcs := map[string]*serviceRecord{}
+	ensureSvc := func(name, rootPath, source string, kind domain.NodeKind) *serviceRecord {
+		name = strings.TrimSpace(name)
+		if name == "" {
+			return nil
+		}
+		if kind == "" {
+			kind = domain.NodeService
+		}
+		normRoot := normalizeRelPath(rootPath)
+		rec, ok := svcs[name]
+		if !ok {
+			rec = &serviceRecord{
+				name:     name,
+				kind:     kind,
+				rootPath: normRoot,
+				source:   source,
+				ifaces:   map[string]bool{},
+				deps:     map[string]bool{},
+			}
+			svcs[name] = rec
+			return rec
+		}
+		// Prefer non-service infrastructure classification when detected from an explicit image
+		if rec.kind == domain.NodeService && kind != domain.NodeService {
+			rec.kind = kind
+		}
+		// Prefer higher-fidelity source and rootPath
+		if sourcePriority(source) > sourcePriority(rec.source) {
+			rec.source = source
+			if source == "docker-compose" && normRoot == "" && strings.HasPrefix(rec.rootPath, "cmd/") {
+				rec.rootPath = ""
+				rec.hasExplicitR = true
+			}
+		}
+		if !rec.hasExplicitR && rec.rootPath == "" && normRoot != "" {
+			rec.rootPath = normRoot
+		}
+		return rec
+	}
+
+	var composeDepends []struct {
+		consumer string
+		producer string
+	}
+	var rawSpecs []DiscoveredSpec
+	manifestSpecPaths := map[string]bool{}
+	var explicitDeps []domain.InferredDepInfo
+
+	// 2. Walk directory tree
+	err = filepath.WalkDir(absRoot, func(path string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return nil
+		}
+		rel, _ := filepath.Rel(absRoot, path)
+		rel = filepath.ToSlash(rel)
+
+		if d.IsDir() {
+			name := d.Name()
+			if skipDirs[name] || (strings.HasPrefix(name, ".") && path != absRoot) {
+				return filepath.SkipDir
+			}
+			// Detect directory convention services: services/<name>, apps/<name>, cmd/<name>
+			parts := strings.Split(rel, "/")
+			if len(parts) == 2 && (parts[0] == "services" || parts[0] == "apps" || parts[0] == "cmd") {
+				if name != "testdata" && !strings.HasPrefix(name, "_") {
+					ensureSvc(name, rel, "directory", domain.NodeService)
+				}
+			}
+			return nil
+		}
+
+		base := d.Name()
+		lowerBase := strings.ToLower(base)
+
+		// 2a. tessera.yaml / tessera.yml
+		if lowerBase == "tessera.yaml" || lowerBase == "tessera.yml" {
+			data, err := os.ReadFile(path)
+			if err != nil {
+				return nil
+			}
+			var m Manifest
+			if err := yaml.Unmarshal(data, &m); err != nil {
+				return fmt.Errorf("parse %s: %w", rel, err)
+			}
+			relDir := filepath.ToSlash(filepath.Dir(rel))
+			if relDir == "." {
+				relDir = ""
+			}
+			res.Manifests = append(res.Manifests, ManifestWithPath{
+				RelPath:  rel,
+				RelDir:   relDir,
+				Manifest: m,
+			})
+			if m.Service != "" {
+				rec := ensureSvc(m.Service, relDir, "tessera.yaml", domain.NodeService)
+				res.ServiceMeta[m.Service] = m
+				if m.Team != "" {
+					res.ServiceTeams[m.Service] = cleanTeamSlug(m.Team)
+				}
+				for _, inf := range m.Interfaces {
+					specAbs := inf.Spec
+					if !filepath.IsAbs(specAbs) {
+						specAbs = filepath.Join(filepath.Dir(path), inf.Spec)
+					}
+					specRel, _ := filepath.Rel(absRoot, specAbs)
+					specRel = normalizeRelPath(specRel)
+					manifestSpecPaths[specRel] = true
+					raw, readErr := os.ReadFile(specAbs)
+					if readErr != nil {
+						continue
+					}
+					proto := inf.Protocol
+					if proto == "" {
+						if p, ok := engine.DetectProtocol(specAbs, string(raw)); ok {
+							proto = p
+						}
+					}
+					if proto == "" {
+						continue
+					}
+					ifaceName := strings.TrimSpace(inf.Name)
+					if ifaceName == "" {
+						ifaceName = strings.TrimSuffix(filepath.Base(specAbs), filepath.Ext(specAbs))
+					}
+					res.Specs = append(res.Specs, AutoDetectSpec{
+						ServiceName:       m.Service,
+						InterfaceName:     ifaceName,
+						RelPath:           specRel,
+						AbsPath:           specAbs,
+						Protocol:          proto,
+						Content:           string(raw),
+						CompatibilityMode: inf.CompatibilityMode,
+						Guarantees:        inf.Guarantees,
+					})
+					rec.ifaces[ifaceName] = true
+				}
+				for _, dep := range m.Dependencies {
+					if dep.Service == "" || dep.Service == m.Service {
+						continue
+					}
+					ensureSvc(dep.Service, "", "tessera.yaml", domain.NodeService)
+					rec.deps[dep.Service] = true
+					if len(dep.Operations) == 0 {
+						explicitDeps = append(explicitDeps, domain.InferredDepInfo{
+							Consumer:     m.Service,
+							Producer:     dep.Service,
+							OperationKey: "*",
+							UsedFields:   dep.UsedFields,
+							Source:       "tessera.yaml",
+							Evidence:     rel,
+						})
+					} else {
+						for _, op := range dep.Operations {
+							explicitDeps = append(explicitDeps, domain.InferredDepInfo{
+								Consumer:     m.Service,
+								Producer:     dep.Service,
+								OperationKey: op,
+								UsedFields:   dep.UsedFields,
+								Source:       "tessera.yaml",
+								Evidence:     rel,
+							})
+						}
+					}
+				}
+			}
+			return nil
+		}
+
+		// 2b. docker-compose*.yml / compose*.yaml (all variants)
+		if composeFileNames[lowerBase] || isComposeFile(lowerBase) {
+			data, err := os.ReadFile(path)
+			if err != nil {
+				return nil
+			}
+			parseDockerCompose(data, filepath.Dir(rel), ensureSvc, &composeDepends)
+			return nil
+		}
+
+		ext := strings.ToLower(filepath.Ext(base))
+		switch ext {
+		case ".proto", ".graphql", ".gql", ".yaml", ".yml", ".json":
+			fi, err := d.Info()
+			if err != nil || fi.Size() > 2*1024*1024 {
+				return nil
+			}
+			data, err := os.ReadFile(path)
+			if err != nil {
+				return nil
+			}
+			content := string(data)
+
+			// Check for contract spec first
+			if proto, ok := engine.DetectProtocol(base, content); ok && (proto == domain.ProtocolOpenAPI || proto == domain.ProtocolGRPC || proto == domain.ProtocolGraphQL) {
+				rawSpecs = append(rawSpecs, DiscoveredSpec{
+					Path:     path,
+					RelPath:  normalizeRelPath(rel),
+					Name:     strings.TrimSuffix(base, ext),
+					Protocol: proto,
+					Content:  content,
+				})
+				return nil
+			}
+
+			// Check for Kubernetes manifests in YAML files
+			if ext == ".yaml" || ext == ".yml" {
+				parseK8sManifests(data, filepath.Dir(rel), ensureSvc)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	// 2c. Detect services & languages from code markers (go.mod, package.json, pyproject.toml, Dockerfile)
+	discoverCodeMarkerServices(absRoot, svcs, ensureSvc)
+
+	// 3. Assign discovered specs (not already claimed by tessera.yaml) to services
+	normSpecPaths := make([]string, 0, len(specPaths))
+	for _, sp := range specPaths {
+		if n := normalizeRelPath(sp); n != "" {
+			normSpecPaths = append(normSpecPaths, n)
+		}
+	}
+
+	// Track existing interface names per service to ensure uniqueness
+	usedIfaceNames := map[string]map[string]bool{}
+	for _, sp := range res.Specs {
+		if usedIfaceNames[sp.ServiceName] == nil {
+			usedIfaceNames[sp.ServiceName] = map[string]bool{}
+		}
+		usedIfaceNames[sp.ServiceName][sp.InterfaceName] = true
+	}
+
+	for _, sp := range rawSpecs {
+		if manifestSpecPaths[sp.RelPath] {
+			continue
+		}
+		if len(normSpecPaths) > 0 && !matchesAnyPrefix(sp.RelPath, normSpecPaths) {
+			continue
+		}
+		svcName := matchSpecToService(sp, svcs, absRoot)
+		rec := ensureSvc(svcName, inferRootFromSpec(sp.RelPath, svcName), "repo", domain.NodeService)
+		ifaceName := deriveInterfaceName(svcName, sp.Name, sp.Protocol, usedIfaceNames)
+		rec.ifaces[ifaceName] = true
+		res.Specs = append(res.Specs, AutoDetectSpec{
+			ServiceName:   svcName,
+			InterfaceName: ifaceName,
+			RelPath:       sp.RelPath,
+			AbsPath:       sp.Path,
+			Protocol:      sp.Protocol,
+			Content:       sp.Content,
+		})
+	}
+
+	// 4. Infer static dependencies from compose depends_on and compose/k8s environment variables
+	depDedup := map[string]bool{}
+	addDep := func(d domain.InferredDepInfo) {
+		if d.Consumer == "" || d.Producer == "" || d.Consumer == d.Producer {
+			return
+		}
+		if d.OperationKey == "" {
+			d.OperationKey = "*"
+		}
+		key := d.Consumer + "->" + d.Producer + "|" + d.OperationKey + "|" + d.Source
+		if depDedup[key] {
+			return
+		}
+		depDedup[key] = true
+		res.Dependencies = append(res.Dependencies, d)
+		if c, ok := svcs[d.Consumer]; ok {
+			c.deps[d.Producer] = true
+		}
+	}
+
+	for _, d := range explicitDeps {
+		addDep(d)
+	}
+	for _, cd := range composeDepends {
+		if _, exists := svcs[cd.producer]; exists {
+			addDep(domain.InferredDepInfo{
+				Consumer:     cd.consumer,
+				Producer:     cd.producer,
+				OperationKey: "*",
+				Source:       "docker-compose:depends_on",
+				Evidence:     "depends_on: " + cd.producer,
+			})
+		}
+	}
+
+	// Match environment variable values against known services
+	knownNames := make([]string, 0, len(svcs))
+	for name := range svcs {
+		knownNames = append(knownNames, name)
+	}
+	sort.Strings(knownNames)
+
+	for _, svcName := range knownNames {
+		rec := svcs[svcName]
+		for _, env := range rec.envVars {
+			targets := extractReferencedServices(env.value, svcs)
+			for _, target := range targets {
+				if target == svcName {
+					continue
+				}
+				addDep(domain.InferredDepInfo{
+					Consumer:     svcName,
+					Producer:     target,
+					OperationKey: "*",
+					Source:       env.src,
+					Evidence:     fmt.Sprintf("%s=%s", env.key, env.value),
+				})
+			}
+		}
+	}
+
+	// 4b. Deep source-code & config analysis (routes, env vars, DBs, queues, external APIs, git owners, draft OpenAPI)
+	analyzeCodebase(absRoot, svcs, ensureSvc, addDep, res, opts.SynthesizeContracts)
+
+	// Refresh knownNames after code analysis (which may have added database/queue/external nodes)
+	knownNames = make([]string, 0, len(svcs))
+	for name := range svcs {
+		knownNames = append(knownNames, name)
+	}
+	sort.Strings(knownNames)
+
+	// 5. Map CODEOWNERS to discovered services (when not already set by tessera.yaml)
+	if len(res.CodeOwners) > 0 {
+		for _, name := range knownNames {
+			if res.ServiceTeams[name] != "" {
+				continue
+			}
+			rec := svcs[name]
+			if rec.kind != domain.NodeService {
+				continue
+			}
+			if owner := matchCodeOwner(rec.rootPath, name, res.Specs, res.CodeOwners); owner != "" {
+				res.ServiceTeams[name] = cleanTeamSlug(owner)
+			}
+		}
+	}
+
+	// 6. Build deterministic sorted Services list
+	res.Services = make([]domain.DiscoveredService, 0, len(svcs))
+	for _, name := range knownNames {
+		rec := svcs[name]
+		kind := rec.kind
+		if kind == "" {
+			kind = domain.NodeService
+		}
+		res.Services = append(res.Services, domain.DiscoveredService{
+			Name:         rec.name,
+			Kind:         kind,
+			Language:     rec.language,
+			RootPath:     rec.rootPath,
+			Source:       rec.source,
+			Interfaces:   sortedKeys(rec.ifaces),
+			Dependencies: sortedKeys(rec.deps),
+			RuntimeNeeds: rec.runtimeNeeds,
+		})
+	}
+	sort.Slice(res.Specs, func(i, j int) bool {
+		if res.Specs[i].ServiceName != res.Specs[j].ServiceName {
+			return res.Specs[i].ServiceName < res.Specs[j].ServiceName
+		}
+		return res.Specs[i].RelPath < res.Specs[j].RelPath
+	})
+	sort.Slice(res.Dependencies, func(i, j int) bool {
+		if res.Dependencies[i].Consumer != res.Dependencies[j].Consumer {
+			return res.Dependencies[i].Consumer < res.Dependencies[j].Consumer
+		}
+		if res.Dependencies[i].Producer != res.Dependencies[j].Producer {
+			return res.Dependencies[i].Producer < res.Dependencies[j].Producer
+		}
+		return res.Dependencies[i].Source < res.Dependencies[j].Source
+	})
+
+	return res, nil
+}
+
+// ToScanResponse converts an AutoDetectResult to the public API ScanResponse DTO.
+func (r *AutoDetectResult) ToScanResponse(imported bool, report *domain.SyncReport) *domain.ScanResponse {
+	specs := make([]domain.DiscoveredSpecInfo, 0, len(r.Specs))
+	for _, sp := range r.Specs {
+		specs = append(specs, domain.DiscoveredSpecInfo{
+			ServiceName:   sp.ServiceName,
+			InterfaceName: sp.InterfaceName,
+			RelPath:       sp.RelPath,
+			Protocol:      sp.Protocol,
+		})
+	}
+	deps := r.Dependencies
+	if deps == nil {
+		deps = []domain.InferredDepInfo{}
+	}
+	svcs := r.Services
+	if svcs == nil {
+		svcs = []domain.DiscoveredService{}
+	}
+	return &domain.ScanResponse{
+		Path:         r.RootDir,
+		Imported:     imported,
+		Services:     svcs,
+		Specs:        specs,
+		Dependencies: deps,
+		CodeOwners:   r.CodeOwners,
+		Report:       report,
+	}
+}
+
+func parseDockerCompose(
+	data []byte,
+	composeDir string,
+	ensureSvc func(name, rootPath, source string, kind domain.NodeKind) *serviceRecord,
+	composeDepends *[]struct{ consumer, producer string },
+) {
+	var doc struct {
+		Services map[string]struct {
+			Image       string `yaml:"image"`
+			Build       any    `yaml:"build"`
+			Restart     string `yaml:"restart"`
+			DependsOn   any    `yaml:"depends_on"`
+			Environment any    `yaml:"environment"`
+		} `yaml:"services"`
+	}
+	if err := yaml.Unmarshal(data, &doc); err != nil || len(doc.Services) == 0 {
+		return
+	}
+
+	for svcName, svcDef := range doc.Services {
+		if svcDef.Build == nil && isOneShotComposeHelper(svcDef.Image, svcDef.Restart) {
+			continue
+		}
+		kind := domain.NodeService
+		if svcDef.Build == nil {
+			imgKind, skip := classifyImageKind(svcDef.Image)
+			if skip {
+				continue
+			}
+			kind = imgKind
+		}
+		rootPath := ""
+		hasBuild := false
+		switch b := svcDef.Build.(type) {
+		case string:
+			rootPath = joinRel(composeDir, b)
+			hasBuild = true
+		case map[string]any:
+			if ctxPath, ok := b["context"].(string); ok {
+				rootPath = joinRel(composeDir, ctxPath)
+				hasBuild = true
+			}
+		}
+		rec := ensureSvc(svcName, rootPath, "docker-compose", kind)
+		if rec == nil {
+			continue
+		}
+		if svcDef.Image != "" && rec.image == "" {
+			rec.image = svcDef.Image
+		}
+		if hasBuild {
+			rec.imageOnly = false
+			if rootPath == "" {
+				rec.rootPath = ""
+				rec.hasExplicitR = true
+			}
+		} else if svcDef.Image != "" && rec.rootPath == "" {
+			rec.imageOnly = true
+		}
+
+		// depends_on: list or map
+		switch d := svcDef.DependsOn.(type) {
+		case []any:
+			for _, item := range d {
+				if target, ok := item.(string); ok && target != "" {
+					*composeDepends = append(*composeDepends, struct{ consumer, producer string }{svcName, target})
+				}
+			}
+		case map[string]any:
+			for target := range d {
+				if target != "" {
+					*composeDepends = append(*composeDepends, struct{ consumer, producer string }{svcName, target})
+				}
+			}
+		}
+
+		// environment: map or list of KEY=VAL
+		switch e := svcDef.Environment.(type) {
+		case map[string]any:
+			for k, v := range e {
+				if v != nil {
+					rec.envVars = append(rec.envVars, envEntry{key: k, value: fmt.Sprint(v), src: "docker-compose:env"})
+				}
+			}
+		case []any:
+			for _, item := range e {
+				if s, ok := item.(string); ok {
+					parts := strings.SplitN(s, "=", 2)
+					if len(parts) == 2 {
+						rec.envVars = append(rec.envVars, envEntry{key: parts[0], value: parts[1], src: "docker-compose:env"})
+					}
+				}
+			}
+		}
+	}
+}
+
+func parseK8sManifests(
+	data []byte,
+	manifestDir string,
+	ensureSvc func(name, rootPath, source string, kind domain.NodeKind) *serviceRecord,
+) {
+	dec := yaml.NewDecoder(bytes.NewReader(data))
+	for {
+		var doc struct {
+			APIVersion string `yaml:"apiVersion"`
+			Kind       string `yaml:"kind"`
+			Metadata   struct {
+				Name   string            `yaml:"name"`
+				Labels map[string]string `yaml:"labels"`
+			} `yaml:"metadata"`
+			Spec struct {
+				Template struct {
+					Spec struct {
+						Containers     []k8sContainer `yaml:"containers"`
+						InitContainers []k8sContainer `yaml:"initContainers"`
+					} `yaml:"spec"`
+				} `yaml:"template"`
+			} `yaml:"spec"`
+		}
+		err := dec.Decode(&doc)
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			break
+		}
+		if doc.APIVersion == "" || doc.Kind == "" {
+			continue
+		}
+		switch doc.Kind {
+		case "Deployment", "StatefulSet", "DaemonSet", "Service":
+			name := strings.TrimSpace(doc.Metadata.Name)
+			if name == "" {
+				name = doc.Metadata.Labels["app.kubernetes.io/name"]
+			}
+			if name == "" {
+				name = doc.Metadata.Labels["app"]
+			}
+			if name == "" {
+				continue
+			}
+			nodeKind := domain.NodeService
+			for _, c := range doc.Spec.Template.Spec.Containers {
+				if k, skip := classifyImageKind(c.Image); !skip && k != domain.NodeService {
+					nodeKind = k
+					break
+				}
+			}
+			rootPath := ""
+			normDir := normalizeRelPath(manifestDir)
+			if normDir != "" && !strings.HasPrefix(normDir, "k8s") && !strings.HasPrefix(normDir, "deploy") && !strings.HasPrefix(normDir, "manifests") {
+				rootPath = normDir
+			}
+			rec := ensureSvc(name, rootPath, "kubernetes", nodeKind)
+			if rec == nil {
+				continue
+			}
+			for _, c := range append(doc.Spec.Template.Spec.Containers, doc.Spec.Template.Spec.InitContainers...) {
+				for _, ev := range c.Env {
+					if ev.Value != "" {
+						rec.envVars = append(rec.envVars, envEntry{key: ev.Name, value: ev.Value, src: "kubernetes:env"})
+					}
+				}
+			}
+		}
+	}
+}
+
+type k8sContainer struct {
+	Name  string `yaml:"name"`
+	Image string `yaml:"image"`
+	Env   []struct {
+		Name  string `yaml:"name"`
+		Value string `yaml:"value"`
+	} `yaml:"env"`
+}
+
+func isInfraImage(image string) bool {
+	if image == "" {
+		return false
+	}
+	lower := strings.ToLower(strings.TrimSpace(image))
+	// Strip registry prefix like docker.io/library/
+	if strings.HasPrefix(lower, "docker.io/library/") {
+		lower = strings.TrimPrefix(lower, "docker.io/library/")
+	} else if strings.HasPrefix(lower, "docker.io/") {
+		lower = strings.TrimPrefix(lower, "docker.io/")
+	}
+	for _, prefix := range infraImagePrefixes {
+		if strings.HasPrefix(lower, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+func extractReferencedServices(val string, svcs map[string]*serviceRecord) []string {
+	if val == "" {
+		return nil
+	}
+	found := map[string]bool{}
+	checkHost := func(host string) {
+		host = strings.ToLower(strings.TrimSpace(host))
+		if host == "" {
+			return
+		}
+		// Exact match
+		if _, ok := svcs[host]; ok {
+			found[host] = true
+			return
+		}
+		// K8s DNS form: <svc>.<ns>.svc(.cluster.local)
+		if idx := strings.IndexByte(host, '.'); idx > 0 {
+			prefix := host[:idx]
+			if _, ok := svcs[prefix]; ok {
+				found[prefix] = true
+			}
+		}
+	}
+
+	for _, m := range hostURLPattern.FindAllStringSubmatch(val, -1) {
+		if len(m) > 1 {
+			checkHost(m[1])
+		}
+	}
+	for _, m := range hostPortPattern.FindAllStringSubmatch(val, -1) {
+		if len(m) > 1 {
+			checkHost(m[1])
+		}
+	}
+	return sortedKeys(found)
+}
+
+func matchSpecToService(sp DiscoveredSpec, svcs map[string]*serviceRecord, absRoot string) string {
+	// 1. Longest RootPath prefix match
+	bestSvc := ""
+	bestLen := -1
+	for name, rec := range svcs {
+		if rec.rootPath == "" {
+			continue
+		}
+		if sp.RelPath == rec.rootPath || strings.HasPrefix(sp.RelPath, rec.rootPath+"/") {
+			if len(rec.rootPath) > bestLen {
+				bestLen = len(rec.rootPath)
+				bestSvc = name
+			}
+		}
+	}
+	if bestSvc != "" {
+		return bestSvc
+	}
+
+	// 2. Exact match on path segment or filename stem
+	lowerStem := strings.ToLower(sp.Name)
+	segments := strings.Split(strings.ToLower(sp.RelPath), "/")
+	for name := range svcs {
+		ln := strings.ToLower(name)
+		if lowerStem == ln {
+			return name
+		}
+		for _, seg := range segments[:len(segments)-1] {
+			if seg == ln {
+				return name
+			}
+		}
+	}
+
+	// 3. Prefix match on filename stem vs service name (e.g. "orders.proto" -> "orders-api")
+	if !genericSpecStems[lowerStem] {
+		var candidates []string
+		for name := range svcs {
+			ln := strings.ToLower(name)
+			if strings.HasPrefix(ln, lowerStem+"-") || strings.HasPrefix(ln, lowerStem+"_") || strings.HasPrefix(lowerStem, ln+"-") {
+				candidates = append(candidates, name)
+			}
+		}
+		if len(candidates) == 1 {
+			return candidates[0]
+		}
+	}
+
+	// 4. If a root code service (not image-only) exists, assign to it
+	for name, rec := range svcs {
+		if rec.kind == domain.NodeService && !rec.imageOnly && rec.rootPath == "" {
+			return name
+		}
+	}
+	var appSvcs []string
+	for name, rec := range svcs {
+		if rec.kind == domain.NodeService && !rec.imageOnly {
+			appSvcs = append(appSvcs, name)
+		}
+	}
+	if len(appSvcs) == 1 {
+		return appSvcs[0]
+	}
+
+	// 5. Meaningful parent directory name
+	parentDir := filepath.Base(filepath.Dir(sp.RelPath))
+	if parentDir != "" && parentDir != "." && !genericSpecDirs[strings.ToLower(parentDir)] {
+		return parentDir
+	}
+
+	// 6. Repo folder name fallback (prefer matching existing service if any)
+	repoBase := filepath.Base(absRoot)
+	for name, rec := range svcs {
+		if rec.kind == domain.NodeService && strings.EqualFold(name, repoBase) {
+			return name
+		}
+	}
+	return repoBase
+}
+
+func inferRootFromSpec(relPath, svcName string) string {
+	dir := filepath.ToSlash(filepath.Dir(relPath))
+	if dir == "." || genericSpecDirs[strings.ToLower(dir)] {
+		return ""
+	}
+	return dir
+}
+
+func deriveInterfaceName(svcName, fileStem string, proto domain.Protocol, used map[string]map[string]bool) string {
+	if used[svcName] == nil {
+		used[svcName] = map[string]bool{}
+	}
+	base := fileStem
+	if genericSpecStems[strings.ToLower(fileStem)] || strings.EqualFold(fileStem, svcName) {
+		switch proto {
+		case domain.ProtocolOpenAPI:
+			base = svcName + "-http"
+		case domain.ProtocolGRPC:
+			base = svcName + "-grpc"
+		case domain.ProtocolGraphQL:
+			base = svcName + "-graphql"
+		default:
+			base = svcName + "-" + string(proto)
+		}
+	}
+	candidate := base
+	for i := 2; used[svcName][candidate]; i++ {
+		candidate = fmt.Sprintf("%s-%d", base, i)
+	}
+	used[svcName][candidate] = true
+	return candidate
+}
+
+func matchCodeOwner(rootPath, svcName string, specs []AutoDetectSpec, owners map[string]string) string {
+	candidates := []string{}
+	if rootPath != "" {
+		candidates = append(candidates, "/"+strings.TrimPrefix(rootPath, "/")+"/")
+		candidates = append(candidates, strings.TrimPrefix(rootPath, "/"))
+	}
+	for _, sp := range specs {
+		if sp.ServiceName == svcName {
+			candidates = append(candidates, "/"+strings.TrimPrefix(sp.RelPath, "/"))
+			candidates = append(candidates, sp.RelPath)
+		}
+	}
+
+	bestOwner := ""
+	bestLen := -1
+	for pattern, owner := range owners {
+		cleanPat := strings.TrimSpace(pattern)
+		if cleanPat == "*" {
+			if bestLen < 0 {
+				bestOwner = owner
+				bestLen = 0
+			}
+			continue
+		}
+		normPat := strings.TrimPrefix(strings.TrimSuffix(cleanPat, "*"), "/")
+		for _, c := range candidates {
+			normC := strings.TrimPrefix(c, "/")
+			if strings.HasPrefix(normC, normPat) && len(normPat) > bestLen {
+				bestLen = len(normPat)
+				bestOwner = owner
+			}
+		}
+	}
+	return bestOwner
+}
+
+func cleanTeamSlug(raw string) string {
+	s := strings.TrimSpace(strings.TrimPrefix(raw, "@"))
+	if idx := strings.LastIndexByte(s, '/'); idx >= 0 && idx+1 < len(s) {
+		s = s[idx+1:]
+	}
+	s = strings.ToLower(s)
+	var b strings.Builder
+	prevDash := false
+	for _, r := range s {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
+			b.WriteRune(r)
+			prevDash = false
+		} else if !prevDash && b.Len() > 0 {
+			b.WriteByte('-')
+			prevDash = true
+		}
+	}
+	return strings.Trim(b.String(), "-")
+}
+
+func sourcePriority(src string) int {
+	switch src {
+	case "tessera.yaml":
+		return 5
+	case "docker-compose":
+		return 4
+	case "kubernetes":
+		return 3
+	case "directory":
+		return 2
+	default:
+		return 1
+	}
+}
+
+func normalizeRelPath(p string) string {
+	p = filepath.ToSlash(filepath.Clean(p))
+	p = strings.TrimPrefix(p, "./")
+	if p == "." {
+		return ""
+	}
+	return p
+}
+
+func joinRel(baseDir, sub string) string {
+	if sub == "" {
+		return normalizeRelPath(baseDir)
+	}
+	if baseDir == "" || baseDir == "." {
+		return normalizeRelPath(sub)
+	}
+	return normalizeRelPath(filepath.Join(baseDir, sub))
+}
+
+func matchesAnyPrefix(relPath string, prefixes []string) bool {
+	for _, pref := range prefixes {
+		if relPath == pref || strings.HasPrefix(relPath, pref+"/") {
+			return true
+		}
+	}
+	return false
+}
+
+func sortedKeys(m map[string]bool) []string {
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
+}

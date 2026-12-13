@@ -1,0 +1,118 @@
+# Git Repository Sync & Local Discovery
+
+Tessera v2 can continuously sync Git repositories (and scan local directories) to automatically populate services, teams (from `CODEOWNERS`), contracts (OpenAPI, `.proto`, `.graphql`), and static dependency edges (from `tessera.yaml`, `docker-compose.yml`, and Kubernetes manifests).
+
+## What the Scanner Discovers
+
+When Tessera syncs a Git repository or scans a directory, it walks the tree (skipping `.git`, `node_modules`, `vendor`, `dist`, `build`, and hidden dot-directories) and extracts:
+
+1. **Declarative Manifests (`tessera.yaml` / `tessera.yml`)** — Full service metadata, team ownership, protocol-typed interfaces, SLO guarantees, and explicit `dependencies` (with `used_fields`).
+2. **API Specifications** — Automatically detects:
+   - OpenAPI 3.0 / 3.1 (`.yaml`, `.yml`, `.json`)
+   - Protobuf / gRPC (`.proto`)
+   - GraphQL SDL (`.graphql`, `.gql`)
+3. **Docker Compose (`docker-compose.yml`, `compose.yml`)** — Extracts service definitions under `services:`, explicit `depends_on:` edges, and cross-service environment URLs (such as `ORDERS_API_URL=http://orders-api:8080`).
+4. **Kubernetes Manifests** — Parses `Deployment`, `Service`, and `Ingress` resources to discover service names and environment-injected upstream service URLs.
+5. **Team Ownership (`CODEOWNERS`, `.github/CODEOWNERS`, `docs/CODEOWNERS`)** — Maps path patterns to teams so discovered services attach to the right owners automatically.
+
+## 1. Register a Git Repository
+
+Register a repository via `POST /api/v1/repos` to enable background polling:
+
+```bash
+curl -s -X POST http://localhost:9440/api/v1/repos \
+  -H "Content-Type: application/json" \
+  -d '{
+    "name": "acme-platform",
+    "url": "https://github.com/acme/platform-services.git",
+    "branch": "main",
+    "sync_interval_seconds": 300,
+    "enabled": true
+  }' | jq
+```
+
+For private repositories, pass an access token (or configure Git credentials / SSH keys in the Tessera runtime environment):
+
+```bash
+curl -s -X POST http://localhost:9440/api/v1/repos \
+  -H "Content-Type: application/json" \
+  -d '{
+    "name": "acme-private-services",
+    "url": "https://github.com/acme/private-services.git",
+    "branch": "main",
+    "auth_token": "ghp_your_readonly_token",
+    "sync_interval_seconds": 600
+  }' | jq
+```
+
+## 2. Manage & Trigger Syncs
+
+```bash
+# List connected repositories and last sync status
+curl -s http://localhost:9440/api/v1/repos | jq
+
+# Trigger an immediate on-demand sync
+curl -s -X POST http://localhost:9440/api/v1/repos/<repo-id>/sync | jq
+
+# Update polling interval or branch
+curl -s -X PATCH http://localhost:9440/api/v1/repos/<repo-id> \
+  -H "Content-Type: application/json" \
+  -d '{"branch": "production", "sync_interval_seconds": 120}' | jq
+
+# Remove a connected repository
+curl -s -X DELETE http://localhost:9440/api/v1/repos/<repo-id>
+```
+
+## 3. Local Directory Scanning
+
+### CLI Preview (No Server Required)
+
+Preview what Tessera discovers inside any local repo before pushing anything:
+
+```bash
+tessera map --local .
+```
+
+Example output:
+
+```text
+Scanned /workspace/platform-services: 3 manifest(s), 5 spec file(s), 4 CODEOWNERS rule(s)
+
+PROTOCOL  NAME         PATH
+openapi   orders       services/orders-api/api/orders.yaml
+grpc      orders       services/orders-api/proto/orders.proto
+openapi   billing      services/billing-svc/api/billing.yaml
+graphql   storefront   services/web-bff/schema/storefront.graphql
+```
+
+### Server-Side Local Scan (`POST /api/v1/discover/scan`)
+
+If Tessera has local filesystem access (e.g., a mounted monorepo volume in dev or CI), trigger a scan directly:
+
+```bash
+curl -s -X POST http://localhost:9440/api/v1/discover/scan \
+  -H "Content-Type: application/json" \
+  -d '{"path": "/workspace/platform-services"}' | jq
+```
+
+## Recommended Monorepo Layout
+
+```text
+platform-services/
+├── .github/
+│   └── CODEOWNERS
+├── docker-compose.yml
+└── services/
+    ├── orders-api/
+    │   ├── tessera.yaml
+    │   ├── api/openapi.yaml
+    │   └── proto/orders.proto
+    ├── billing-svc/
+    │   ├── tessera.yaml
+    │   └── api/openapi.yaml
+    └── web-bff/
+        ├── tessera.yaml
+        └── schema/storefront.graphql
+```
+
+Pair Git repo sync with [CI/CD PR Gates](ci-cd.md) so repo sync keeps baseline contracts fresh while `tessera check` catches breaking changes **before** PRs merge.

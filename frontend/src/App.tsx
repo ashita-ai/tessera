@@ -1,36 +1,37 @@
-import { BrowserRouter, Routes, Route, Navigate } from "react-router-dom";
+import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
 import { Shell } from "@/components/layout/Shell";
-import { Dashboard } from "@/pages/Dashboard";
-import { Repos } from "@/pages/Repos";
-import { RepoDetail } from "@/pages/RepoDetail";
-import { Services } from "@/pages/Services";
-import { ServiceDetail } from "@/pages/ServiceDetail";
-import { Assets } from "@/pages/Assets";
-import { AssetDetail } from "@/pages/AssetDetail";
-import { Proposals } from "@/pages/Proposals";
-import { Teams } from "@/pages/Teams";
-import { AuditLog } from "@/pages/AuditLog";
-import { Login } from "@/pages/Login";
+import { ToastProvider } from "@/components/shared/Toast";
+import { OverviewPage } from "@/pages/OverviewPage";
+import { ServicesPage } from "@/pages/ServicesPage";
+import { ServiceDetailPage } from "@/pages/ServiceDetailPage";
+import { DiscoveryPage } from "@/pages/DiscoveryPage";
+import { ChangeSetsPage } from "@/pages/ChangeSetsPage";
+import { ChangeSetDetailPage } from "@/pages/ChangeSetDetailPage";
+import { DriftPage } from "@/pages/DriftPage";
+import { DiffSandboxPage } from "@/pages/DiffSandboxPage";
+import { TeamsPage } from "@/pages/TeamsPage";
+import { AuditPage } from "@/pages/AuditPage";
 
-export function App() {
+export default function App() {
   return (
-    <BrowserRouter>
-      <Routes>
-        <Route path="login" element={<Login />} />
-        <Route element={<Shell />}>
-          <Route index element={<Dashboard />} />
-          <Route path="repos" element={<Repos />} />
-          <Route path="repos/:id" element={<RepoDetail />} />
-          <Route path="services" element={<Services />} />
-          <Route path="services/:id" element={<ServiceDetail />} />
-          <Route path="assets" element={<Assets />} />
-          <Route path="assets/:id" element={<AssetDetail />} />
-          <Route path="proposals" element={<Proposals />} />
-          <Route path="teams" element={<Teams />} />
-          <Route path="audit" element={<AuditLog />} />
-          <Route path="*" element={<Navigate to="/" replace />} />
-        </Route>
-      </Routes>
-    </BrowserRouter>
+    <ToastProvider>
+      <BrowserRouter>
+        <Routes>
+          <Route element={<Shell />}>
+            <Route path="/" element={<OverviewPage />} />
+            <Route path="/services" element={<ServicesPage />} />
+            <Route path="/services/:id" element={<ServiceDetailPage />} />
+            <Route path="/discovery" element={<DiscoveryPage />} />
+            <Route path="/changesets" element={<ChangeSetsPage />} />
+            <Route path="/changesets/:id" element={<ChangeSetDetailPage />} />
+            <Route path="/drift" element={<DriftPage />} />
+            <Route path="/diff" element={<DiffSandboxPage />} />
+            <Route path="/teams" element={<TeamsPage />} />
+            <Route path="/audit" element={<AuditPage />} />
+            <Route path="*" element={<Navigate to="/" replace />} />
+          </Route>
+        </Routes>
+      </BrowserRouter>
+    </ToastProvider>
   );
 }

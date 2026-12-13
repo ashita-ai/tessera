@@ -1,0 +1,252 @@
+package sqlstore
+
+import (
+	"context"
+	"fmt"
+	"strings"
+)
+
+var schemaStatements = []string{
+	`CREATE TABLE IF NOT EXISTS teams (
+		id TEXT PRIMARY KEY,
+		name TEXT NOT NULL,
+		slug TEXT NOT NULL UNIQUE,
+		slack_channel TEXT NOT NULL DEFAULT '',
+		slack_webhook_url TEXT NOT NULL DEFAULT '',
+		metadata {{JSON}} NOT NULL DEFAULT '{}',
+		created_at TEXT NOT NULL,
+		updated_at TEXT NOT NULL,
+		deleted_at TEXT
+	)`,
+	`CREATE TABLE IF NOT EXISTS services (
+		id TEXT PRIMARY KEY,
+		name TEXT NOT NULL,
+		display_name TEXT NOT NULL DEFAULT '',
+		description TEXT NOT NULL DEFAULT '',
+		environment TEXT NOT NULL DEFAULT 'production',
+		owner_team_id TEXT NOT NULL DEFAULT '',
+		kind TEXT NOT NULL DEFAULT 'service',
+		language TEXT NOT NULL DEFAULT '',
+		runtime_needs {{JSON}},
+		repo_url TEXT NOT NULL DEFAULT '',
+		repo_path TEXT NOT NULL DEFAULT '',
+		otel_service_name TEXT NOT NULL,
+		tier TEXT NOT NULL DEFAULT 'standard',
+		tags {{JSON}} NOT NULL DEFAULT '[]',
+		metadata {{JSON}} NOT NULL DEFAULT '{}',
+		created_at TEXT NOT NULL,
+		updated_at TEXT NOT NULL,
+		deleted_at TEXT
+	)`,
+	`CREATE UNIQUE INDEX IF NOT EXISTS uq_services_name_env_active
+		ON services(name, environment) WHERE deleted_at IS NULL`,
+	`CREATE INDEX IF NOT EXISTS idx_services_otel_name ON services(otel_service_name)`,
+	`CREATE INDEX IF NOT EXISTS idx_services_owner_team ON services(owner_team_id)`,
+
+	`CREATE TABLE IF NOT EXISTS service_interfaces (
+		id TEXT PRIMARY KEY,
+		service_id TEXT NOT NULL REFERENCES services(id),
+		name TEXT NOT NULL,
+		protocol TEXT NOT NULL,
+		description TEXT NOT NULL DEFAULT '',
+		compatibility_mode TEXT NOT NULL DEFAULT 'backward',
+		semver_mode TEXT NOT NULL DEFAULT 'auto',
+		base_path TEXT NOT NULL DEFAULT '',
+		active_contract_id TEXT NOT NULL DEFAULT '',
+		created_at TEXT NOT NULL,
+		updated_at TEXT NOT NULL,
+		deleted_at TEXT
+	)`,
+	`CREATE UNIQUE INDEX IF NOT EXISTS uq_interfaces_service_name_active
+		ON service_interfaces(service_id, name) WHERE deleted_at IS NULL`,
+	`CREATE INDEX IF NOT EXISTS idx_interfaces_service ON service_interfaces(service_id)`,
+
+	`CREATE TABLE IF NOT EXISTS contracts (
+		id TEXT PRIMARY KEY,
+		interface_id TEXT NOT NULL REFERENCES service_interfaces(id),
+		service_id TEXT NOT NULL REFERENCES services(id),
+		version TEXT NOT NULL,
+		protocol TEXT NOT NULL,
+		raw_spec TEXT NOT NULL,
+		spec_hash TEXT NOT NULL,
+		operations {{JSON}} NOT NULL DEFAULT '[]',
+		guarantees {{JSON}},
+		status TEXT NOT NULL DEFAULT 'active',
+		published_by_team TEXT NOT NULL,
+		published_by TEXT NOT NULL DEFAULT '',
+		commit_sha TEXT NOT NULL DEFAULT '',
+		published_at TEXT NOT NULL,
+		UNIQUE(interface_id, version)
+	)`,
+	`CREATE INDEX IF NOT EXISTS idx_contracts_interface_status ON contracts(interface_id, status)`,
+	`CREATE INDEX IF NOT EXISTS idx_contracts_service ON contracts(service_id)`,
+
+	`CREATE TABLE IF NOT EXISTS service_dependencies (
+		id TEXT PRIMARY KEY,
+		consumer_service_id TEXT NOT NULL REFERENCES services(id),
+		producer_service_id TEXT NOT NULL REFERENCES services(id),
+		interface_id TEXT NOT NULL DEFAULT '',
+		operation_key TEXT NOT NULL DEFAULT '*',
+		used_fields {{JSON}} NOT NULL DEFAULT '[]',
+		source TEXT NOT NULL DEFAULT 'declared',
+		status TEXT NOT NULL DEFAULT 'active',
+		pinned_version TEXT NOT NULL DEFAULT '',
+		call_count BIGINT NOT NULL DEFAULT 0,
+		error_count BIGINT NOT NULL DEFAULT 0,
+		latency_p50_ms DOUBLE PRECISION NOT NULL DEFAULT 0,
+		latency_p95_ms DOUBLE PRECISION NOT NULL DEFAULT 0,
+		latency_p99_ms DOUBLE PRECISION NOT NULL DEFAULT 0,
+		confidence DOUBLE PRECISION NOT NULL DEFAULT 1.0,
+		first_seen_at TEXT NOT NULL,
+		last_seen_at TEXT NOT NULL,
+		created_at TEXT NOT NULL,
+		updated_at TEXT NOT NULL,
+		UNIQUE(consumer_service_id, producer_service_id, operation_key, source)
+	)`,
+	`CREATE INDEX IF NOT EXISTS idx_deps_producer ON service_dependencies(producer_service_id)`,
+	`CREATE INDEX IF NOT EXISTS idx_deps_consumer ON service_dependencies(consumer_service_id)`,
+
+	`CREATE TABLE IF NOT EXISTS observed_operations (
+		id TEXT PRIMARY KEY,
+		service_id TEXT NOT NULL REFERENCES services(id),
+		protocol TEXT NOT NULL,
+		operation_key TEXT NOT NULL,
+		call_count BIGINT NOT NULL DEFAULT 0,
+		error_count BIGINT NOT NULL DEFAULT 0,
+		latency_p50_ms DOUBLE PRECISION NOT NULL DEFAULT 0,
+		latency_p95_ms DOUBLE PRECISION NOT NULL DEFAULT 0,
+		latency_p99_ms DOUBLE PRECISION NOT NULL DEFAULT 0,
+		first_seen_at TEXT NOT NULL,
+		last_seen_at TEXT NOT NULL,
+		UNIQUE(service_id, protocol, operation_key)
+	)`,
+	`CREATE INDEX IF NOT EXISTS idx_observed_ops_service ON observed_operations(service_id)`,
+
+	`CREATE TABLE IF NOT EXISTS changesets (
+		id TEXT PRIMARY KEY,
+		service_id TEXT NOT NULL REFERENCES services(id),
+		title TEXT NOT NULL,
+		description TEXT NOT NULL DEFAULT '',
+		source_ref TEXT NOT NULL DEFAULT '',
+		status TEXT NOT NULL DEFAULT 'pending',
+		change_type TEXT NOT NULL,
+		proposed_by_team_id TEXT NOT NULL,
+		proposed_by_actor TEXT NOT NULL DEFAULT '',
+		changes {{JSON}} NOT NULL DEFAULT '[]',
+		affected_services {{JSON}} NOT NULL DEFAULT '[]',
+		force_published INTEGER NOT NULL DEFAULT 0,
+		force_reason TEXT NOT NULL DEFAULT '',
+		created_at TEXT NOT NULL,
+		updated_at TEXT NOT NULL,
+		resolved_at TEXT,
+		expires_at TEXT
+	)`,
+	`CREATE INDEX IF NOT EXISTS idx_changesets_service_status ON changesets(service_id, status)`,
+
+	`CREATE TABLE IF NOT EXISTS acknowledgments (
+		id TEXT PRIMARY KEY,
+		changeset_id TEXT NOT NULL REFERENCES changesets(id),
+		consumer_service_id TEXT NOT NULL REFERENCES services(id),
+		consumer_team_id TEXT NOT NULL,
+		response TEXT NOT NULL,
+		actor TEXT NOT NULL DEFAULT '',
+		migration_deadline TEXT,
+		notes TEXT NOT NULL DEFAULT '',
+		responded_at TEXT NOT NULL,
+		UNIQUE(changeset_id, consumer_service_id)
+	)`,
+	`CREATE INDEX IF NOT EXISTS idx_acks_changeset ON acknowledgments(changeset_id)`,
+
+	`CREATE TABLE IF NOT EXISTS audit_events (
+		id TEXT PRIMARY KEY,
+		entity_type TEXT NOT NULL,
+		entity_id TEXT NOT NULL,
+		action TEXT NOT NULL,
+		actor TEXT NOT NULL DEFAULT '',
+		actor_type TEXT NOT NULL DEFAULT 'system',
+		payload {{JSON}} NOT NULL DEFAULT '{}',
+		occurred_at TEXT NOT NULL
+	)`,
+	`CREATE INDEX IF NOT EXISTS idx_audit_entity ON audit_events(entity_type, entity_id)`,
+	`CREATE INDEX IF NOT EXISTS idx_audit_occurred ON audit_events(occurred_at DESC)`,
+
+	`CREATE TABLE IF NOT EXISTS api_keys (
+		id TEXT PRIMARY KEY,
+		key_hash TEXT NOT NULL UNIQUE,
+		key_prefix TEXT NOT NULL,
+		name TEXT NOT NULL,
+		team_id TEXT NOT NULL REFERENCES teams(id),
+		scopes {{JSON}} NOT NULL DEFAULT '["read"]',
+		agent_name TEXT NOT NULL DEFAULT '',
+		agent_framework TEXT NOT NULL DEFAULT '',
+		created_at TEXT NOT NULL,
+		expires_at TEXT,
+		last_used_at TEXT,
+		revoked_at TEXT
+	)`,
+	`CREATE INDEX IF NOT EXISTS idx_api_keys_team ON api_keys(team_id)`,
+
+	`CREATE TABLE IF NOT EXISTS webhooks (
+		id TEXT PRIMARY KEY,
+		team_id TEXT NOT NULL DEFAULT '',
+		kind TEXT NOT NULL DEFAULT 'webhook',
+		url TEXT NOT NULL,
+		secret TEXT NOT NULL DEFAULT '',
+		events {{JSON}} NOT NULL DEFAULT '[]',
+		enabled INTEGER NOT NULL DEFAULT 1,
+		created_at TEXT NOT NULL,
+		updated_at TEXT NOT NULL
+	)`,
+	`CREATE INDEX IF NOT EXISTS idx_webhooks_team ON webhooks(team_id)`,
+
+	`CREATE TABLE IF NOT EXISTS repos (
+		id TEXT PRIMARY KEY,
+		name TEXT NOT NULL,
+		git_url TEXT NOT NULL,
+		default_branch TEXT NOT NULL DEFAULT 'main',
+		owner_team_id TEXT NOT NULL DEFAULT '',
+		spec_paths {{JSON}} NOT NULL DEFAULT '[]',
+		sync_enabled INTEGER NOT NULL DEFAULT 1,
+		poll_interval_seconds INTEGER NOT NULL DEFAULT 300,
+		last_synced_at TEXT,
+		last_synced_commit TEXT NOT NULL DEFAULT '',
+		last_sync_error TEXT NOT NULL DEFAULT '',
+		last_sync_summary {{JSON}},
+		created_at TEXT NOT NULL,
+		updated_at TEXT NOT NULL,
+		deleted_at TEXT
+	)`,
+	`CREATE UNIQUE INDEX IF NOT EXISTS uq_repos_name_active
+		ON repos(name) WHERE deleted_at IS NULL`,
+	`CREATE INDEX IF NOT EXISTS idx_repos_owner_team ON repos(owner_team_id)`,
+}
+
+var incrementalAlterStatements = []string{
+	`ALTER TABLE services ADD COLUMN kind TEXT NOT NULL DEFAULT 'service'`,
+	`ALTER TABLE services ADD COLUMN language TEXT NOT NULL DEFAULT ''`,
+	`ALTER TABLE services ADD COLUMN runtime_needs {{JSON}}`,
+}
+
+func (s *SQLStore) migrate(ctx context.Context) error {
+	jsonType := "TEXT"
+	if s.dialect == DialectPostgres {
+		jsonType = "JSONB"
+	}
+	for i, stmt := range schemaStatements {
+		q := strings.ReplaceAll(stmt, "{{JSON}}", jsonType)
+		if _, err := s.db.ExecContext(ctx, q); err != nil {
+			return fmt.Errorf("migration statement %d failed: %w", i, err)
+		}
+	}
+	for _, stmt := range incrementalAlterStatements {
+		q := strings.ReplaceAll(stmt, "{{JSON}}", jsonType)
+		if _, err := s.db.ExecContext(ctx, q); err != nil {
+			msg := strings.ToLower(err.Error())
+			if strings.Contains(msg, "duplicate column") || strings.Contains(msg, "already exists") {
+				continue
+			}
+			return fmt.Errorf("incremental migration failed: %w", err)
+		}
+	}
+	return nil
+}
