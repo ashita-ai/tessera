@@ -1,44 +1,33 @@
-# Docker Deployment
+# Docker & PostgreSQL Deployment
 
-Deploy Tessera with Docker and Docker Compose.
+Tessera v2 builds into a minimal Alpine container (~25–30 MB) running as non-root user `tessera` (UID `10001`), exposing:
 
-## Quick Start
+- **`:9440`** — HTTP REST v1 API, embedded React + D3 Web UI, OTLP/HTTP (`/v1/traces`), MCP (`/mcp`), `/docs`, `/openapi.yaml`, and `/healthz`
+- **`:4317`** — Embedded OTLP/gRPC trace receiver
+
+## Quick Start with Docker Compose (PostgreSQL 16)
+
+The repository includes a ready-to-run `docker-compose.yml`:
 
 ```bash
-git clone https://github.com/ashita-ai/tessera.git
-cd tessera
-docker compose up -d
+docker compose up --build
 ```
 
-This starts:
-- Tessera API on port 8000
-- PostgreSQL on port 5432
+Open [http://localhost:9440](http://localhost:9440) once both containers report healthy.
 
-## Docker Compose Configuration
+## Production Docker Compose Example
 
-### Basic Setup
+For production, enable API key authentication (`AUTH_DISABLED=false`), configure webhook signing and domain allowlists, and use strong PostgreSQL credentials:
 
 ```yaml
-# docker-compose.yml
 services:
-  api:
-    build: .
-    ports:
-      - "8000:8000"
-    environment:
-      - DATABASE_URL=postgresql+asyncpg://tessera:tessera@db:5432/tessera
-      - SESSION_SECRET_KEY=${SESSION_SECRET_KEY}
-      - BOOTSTRAP_API_KEY=${BOOTSTRAP_API_KEY}
-    depends_on:
-      db:
-        condition: service_healthy
-
   db:
     image: postgres:16-alpine
+    restart: unless-stopped
     environment:
-      - POSTGRES_USER=tessera
-      - POSTGRES_PASSWORD=tessera
-      - POSTGRES_DB=tessera
+      POSTGRES_USER: tessera
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: tessera
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
@@ -47,132 +36,113 @@ services:
       timeout: 5s
       retries: 5
 
-volumes:
-  postgres_data:
-```
-
-### With Redis Caching
-
-```yaml
-services:
-  api:
-    build: .
+  tessera:
+    image: ghcr.io/ashita-ai/tessera:latest
+    restart: unless-stopped
+    ports:
+      - "9440:9440"
+      - "4317:4317"
     environment:
-      - DATABASE_URL=postgresql+asyncpg://tessera:tessera@db:5432/tessera
-      - REDIS_URL=redis://redis:6379/0
-      - SESSION_SECRET_KEY=${SESSION_SECRET_KEY}
+      DATABASE_URL: postgres://tessera:${POSTGRES_PASSWORD}@db:5432/tessera?sslmode=disable
+      TESSERA_HTTP_ADDR: ":9440"
+      TESSERA_OTLP_GRPC_ADDR: ":4317"
+      ENVIRONMENT: production
+      AUTH_DISABLED: "false"
+      TESSERA_ZOMBIE_DAYS: "30"
+      WEBHOOK_SECRET: ${WEBHOOK_SECRET}
+      WEBHOOK_ALLOWED_DOMAINS: hooks.slack.com
+      CORS_ALLOWED_ORIGINS: https://tessera.example.com
     depends_on:
-      - db
-      - redis
-
-  db:
-    image: postgres:16-alpine
-    environment:
-      - POSTGRES_USER=tessera
-      - POSTGRES_PASSWORD=tessera
-      - POSTGRES_DB=tessera
-    volumes:
-      - postgres_data:/var/lib/postgresql/data
-
-  redis:
-    image: redis:7-alpine
-    volumes:
-      - redis_data:/data
+      db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:9440/healthz"]
+      interval: 30s
+      timeout: 5s
+      start_period: 5s
 
 volumes:
   postgres_data:
-  redis_data:
 ```
 
-### Production Setup
+## Single-Container SQLite Deployment
+
+For smaller teams or staging clusters, run Tessera with a persistent SQLite volume (zero external database required):
+
+```bash
+docker run -d --name tessera \
+  --restart unless-stopped \
+  -p 9440:9440 \
+  -p 4317:4317 \
+  -v tessera_data:/data \
+  -e DATABASE_URL="sqlite:///data/tessera.db" \
+  -e AUTH_DISABLED="false" \
+  ghcr.io/ashita-ai/tessera:latest
+```
+
+## Kubernetes Deployment Snippet
 
 ```yaml
-services:
-  api:
-    build:
-      context: .
-      dockerfile: Dockerfile.prod
-    deploy:
-      replicas: 3
-      resources:
-        limits:
-          cpus: '1'
-          memory: 512M
-    environment:
-      - DATABASE_URL=postgresql+asyncpg://${DB_USER}:${DB_PASS}@db:5432/tessera
-      - REDIS_URL=redis://redis:6379/0
-      - SESSION_SECRET_KEY=${SESSION_SECRET_KEY}
-    healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
-      interval: 30s
-      timeout: 10s
-      retries: 3
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: tessera
+spec:
+  replicas: 2 # safe with PostgreSQL
+  selector:
+    matchLabels:
+      app: tessera
+  template:
+    metadata:
+      labels:
+        app: tessera
+    spec:
+      containers:
+        - name: tessera
+          image: ghcr.io/ashita-ai/tessera:latest
+          ports:
+            - name: http
+              containerPort: 9440
+            - name: otlp-grpc
+              containerPort: 4317
+          env:
+            - name: DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: tessera-secrets
+                  key: database-url
+            - name: AUTH_DISABLED
+              value: "false"
+            - name: ENVIRONMENT
+              value: "production"
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 30
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 3
+            periodSeconds: 10
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: tessera
+spec:
+  selector:
+    app: tessera
+  ports:
+    - name: http
+      port: 9440
+      targetPort: 9440
+    - name: otlp-grpc
+      port: 4317
+      targetPort: 4317
 ```
 
-## Environment Variables
-
-Create a `.env` file:
-
-```bash
-# Required
-SESSION_SECRET_KEY=your-secret-key-at-least-32-characters
-BOOTSTRAP_API_KEY=tsk_your_bootstrap_key
-
-# Database
-POSTGRES_USER=tessera
-POSTGRES_PASSWORD=secure-password
-POSTGRES_DB=tessera
-
-# Optional
-REDIS_URL=redis://redis:6379/0
-SLACK_WEBHOOK_URL=https://hooks.slack.com/...
-```
-
-## Building from Source
-
-```bash
-# Build the image
-docker build -t tessera:local .
-
-# Run with local build
-docker compose -f docker-compose.yml up -d
-```
-
-## Database Migrations
-
-Migrations run automatically on startup. To run manually:
-
-```bash
-docker compose exec api alembic upgrade head
-```
-
-## Logs
-
-```bash
-# All services
-docker compose logs -f
-
-# Just API
-docker compose logs -f api
-```
-
-## Backup & Restore
-
-### Backup
-
-```bash
-docker compose exec db pg_dump -U tessera tessera > backup.sql
-```
-
-### Restore
-
-```bash
-cat backup.sql | docker compose exec -T db psql -U tessera tessera
-```
-
-## Health Checks
-
-```bash
-# API health
-curl http://localhost:8000/health
-```
+!!! note "Horizontal Scaling"
+    When running `replicas > 1`, use PostgreSQL (`DATABASE_URL=postgres://...`). SQLite is intended for single-instance local, edge, or small-team deployments.

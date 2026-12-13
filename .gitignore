@@ -1,58 +1,25 @@
-# Python
-__pycache__/
-*.py[cod]
-*$py.class
-*.so
-.Python
-build/
-develop-eggs/
-dist/
-downloads/
-eggs/
-.eggs/
-lib/
-!frontend/src/lib/
-lib64/
-parts/
-sdist/
-var/
-wheels/
-*.egg-info/
-.installed.cfg
-*.egg
+# Binaries & build outputs
+bin/
+tessera
+*.exe
+*.out
+*.test
 
-# Virtual environments
-.venv/
-venv/
-ENV/
+# Local SQLite databases
+*.db
+*.db-shm
+*.db-wal
 
-# uv
-.uv/
-
-# Environment (user's local .env is ignored, .env.docker is committed for Docker)
+# Environment files
 .env
-!.env.docker
-
-# IDE
-.idea/
-.vscode/
-*.swp
-*.swo
-
-# Testing
-.coverage
-htmlcov/
-.pytest_cache/
-
-# mypy
-.mypy_cache/
-
-# ruff
-.ruff_cache/
-cookies.txt
-site/
+.env.local
 
 # Frontend
-node_modules/
-frontend/dist/
+frontend/node_modules/
+frontend/.vite/
 *.tsbuildinfo
+
+# OS / IDE
+.DS_Store
+.idea/
+.vscode/

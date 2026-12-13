@@ -1,0 +1,327 @@
+# REST v1 API Reference
+
+Tessera v2 serves its REST v1 API, interactive API documentation (`/docs`), OpenAPI specification (`/openapi.yaml`), OTLP/HTTP trace receiver (`/v1/traces`), MCP server (`POST /mcp`), and embedded Web UI (`/`) on port **`:9440`** by default.
+
+## Base URL & Authentication
+
+- **Base URL**: `http://localhost:9440`
+- **Content Type**: `application/json`
+- **Service Lookup**: Endpoints accepting `{id}` for a service (e.g., `/api/v1/services/{id}`, `/api/v1/topology/blast-radius/{id}`) resolve by **UUID**, **service name** (e.g., `orders-api`), or **`otel_service_name`**.
+- **Authentication**: Disabled by default (`AUTH_DISABLED=true`) for local development. When `AUTH_DISABLED=false`, send an API key on all `/api/*` routes via either:
+  - `X-API-Key: tsr_<token>`
+  - `Authorization: Bearer tsr_<token>`
+- **Error Format**: Errors return JSON `{"code": "NOT_FOUND", "error": "..."}` with standard HTTP status codes (`400`, `401`, `403`, `404`, `409`, `500`).
+
+---
+
+## Health, Stats & Docs
+
+| Method | Path | Description |
+|---|---|---|
+| `GET` | `/healthz` | Health check returning `status`, `version`, and `dialect` (`sqlite` or `postgres`). |
+| `GET` | `/api/v1/stats` | High-level counts across teams, services, interfaces, active contracts, dependencies, pending ChangeSets, and drift findings. |
+| `GET` | `/docs` | Interactive API documentation UI. |
+| `GET` | `/openapi.yaml` | Machine-readable OpenAPI 3.x specification for the Tessera REST v1 API. |
+| `POST` | `/v1/traces` | OTLP/HTTP trace ingestion (protobuf `application/x-protobuf` or JSON `application/json`). |
+| `POST` | `/mcp` | Embedded JSON-RPC 2.0 MCP endpoint for AI coding agents. |
+
+```bash
+curl -s http://localhost:9440/healthz | jq
+curl -s http://localhost:9440/api/v1/stats | jq
+```
+
+---
+
+## Teams
+
+| Method | Path | Description |
+|---|---|---|
+| `GET` | `/api/v1/teams` | List all teams. |
+| `POST` | `/api/v1/teams` | Create a team (`name` required; optional `slug`, `slack_channel`, `slack_webhook_url`, `metadata`). |
+| `GET` | `/api/v1/teams/{id}` | Fetch a team by ID. |
+| `PATCH` | `/api/v1/teams/{id}` | Update `name`, `slack_channel`, `slack_webhook_url`, or `metadata`. |
+
+```bash
+curl -s -X POST http://localhost:9440/api/v1/teams \
+  -H "Content-Type: application/json" \
+  -d '{
+    "name": "Commerce Core",
+    "slug": "commerce",
+    "slack_channel": "#commerce-eng",
+    "slack_webhook_url": "https://hooks.slack.com/services/T00/B00/XXXX"
+  }' | jq
+```
+
+---
+
+## Services & Interfaces
+
+| Method | Path | Description |
+|---|---|---|
+| `GET` | `/api/v1/services` | List services. Query params: `team_id`, `environment`, `q`, `limit`, `offset`. |
+| `POST` | `/api/v1/services` | Create a service (`name` and `owner_team_id` required). |
+| `GET` | `/api/v1/services/{id}` | Get service details including `interfaces` (with `active_contract`), `upstream`, `downstream`, and `observed_operations`. |
+| `PATCH` | `/api/v1/services/{id}` | Update `display_name`, `description`, `owner_team_id`, `repo_url`, `repo_path`, `otel_service_name`, `tier`, `tags`. |
+| `DELETE` | `/api/v1/services/{id}` | Soft-delete a service (`admin` scope). |
+| `GET` | `/api/v1/services/{id}/interfaces` | List protocol-typed interfaces exposed by a service. |
+| `POST` | `/api/v1/services/{id}/interfaces` | Create an interface (`name`, `protocol`: `openapi`\|`grpc`\|`graphql`, optional `compatibility_mode`, `semver_mode`, `base_path`). |
+
+```bash
+# Create a service
+curl -s -X POST http://localhost:9440/api/v1/services \
+  -H "Content-Type: application/json" \
+  -d '{
+    "name": "orders-api",
+    "display_name": "Orders API",
+    "owner_team_id": "<team-id>",
+    "environment": "production",
+    "tier": "critical",
+    "otel_service_name": "orders-api",
+    "repo_url": "https://github.com/acme/orders-api",
+    "tags": ["core", "pci"]
+  }' | jq
+
+# Create an interface on orders-api
+curl -s -X POST http://localhost:9440/api/v1/services/orders-api/interfaces \
+  -H "Content-Type: application/json" \
+  -d '{
+    "name": "orders-http",
+    "protocol": "openapi",
+    "compatibility_mode": "backward",
+    "semver_mode": "auto"
+  }' | jq
+```
+
+---
+
+## Contracts, PR Checks, Publishing & Stateless Diff
+
+| Method | Path | Description |
+|---|---|---|
+| `POST` | `/api/v1/services/{id}/check` | Dry-run compatibility diff + live consumer blast-radius check across one or more interfaces (does not mutate state). |
+| `POST` | `/api/v1/services/{id}/publish` | Publish interfaces atomically. Returns `201` (`published` / `force_published`), `202` (`proposal_created` with `changeset`), or `200` (`no_change`). |
+| `GET` | `/api/v1/interfaces/{id}/contracts` | List immutable contract version history for an interface. |
+| `GET` | `/api/v1/contracts/{id}` | Fetch a specific contract version including `raw_spec`, `operations`, and `guarantees`. |
+| `POST` | `/api/v1/diff` | Stateless protocol-native + SLO diff between `old_spec`/`new_spec` and optional `old_guarantees`/`new_guarantees`. |
+
+### Check a Proposed Contract Change (`POST /api/v1/services/{id}/check`)
+
+```bash
+curl -s -X POST http://localhost:9440/api/v1/services/orders-api/check \
+  -H "Content-Type: application/json" \
+  -d '{
+    "interfaces": [
+      {
+        "interface_name": "orders-grpc",
+        "protocol": "grpc",
+        "raw_spec": "syntax = \"proto3\";\npackage orders.v1;\nmessage GetOrderRequest { string order_id = 1; }\nmessage Order { string order_id = 1; sint64 total_cents = 3; }\nservice OrderService { rpc GetOrder(GetOrderRequest) returns (Order); }",
+        "guarantees": {
+          "latency_p99_ms": 120,
+          "availability_pct": 99.95
+        }
+      }
+    ]
+  }' | jq
+```
+
+Response:
+
+```json
+{
+  "service_id": "svc-orders",
+  "service_name": "orders-api",
+  "safe_to_ship": false,
+  "requires_proposal": true,
+  "change_type": "major",
+  "summary": "Breaking change on orders-api impacts 1 downstream service(s) — requires atomic ChangeSet approval",
+  "changes": [
+    {
+      "interface_name": "orders-grpc",
+      "protocol": "grpc",
+      "current_version": "1.0.0",
+      "proposed_version": "2.0.0",
+      "diff": {
+        "protocol": "grpc",
+        "is_breaking": true,
+        "change_type": "major",
+        "breaking_count": 1
+      }
+    }
+  ],
+  "affected_services": [
+    {
+      "service_name": "fulfillment-worker",
+      "owner_team_name": "Commerce Core",
+      "affected_operations": ["orders.v1.OrderService/GetOrder"],
+      "observed_calls": 1890,
+      "blocking": true
+    }
+  ]
+}
+```
+
+### Publish Contracts (`POST /api/v1/services/{id}/publish`)
+
+```bash
+curl -s -X POST http://localhost:9440/api/v1/services/orders-api/publish \
+  -H "Content-Type: application/json" \
+  -d '{
+    "title": "Switch total_cents encoding",
+    "source_ref": "PR#412",
+    "commit_sha": "a1b2c3d4",
+    "actor": "alice",
+    "interfaces": [
+      {
+        "interface_name": "orders-grpc",
+        "protocol": "grpc",
+        "raw_spec": "..."
+      }
+    ]
+  }' | jq
+```
+
+---
+
+## Topology, Blast Radius, Drift & Dependencies
+
+| Method | Path | Description |
+|---|---|---|
+| `GET` | `/api/v1/topology` | Full service topology graph (`nodes` + aggregated `edges`). Query params: `team_id`, `environment`. |
+| `GET` | `/api/v1/topology/blast-radius/{id}` | Direct & transitive downstream BFS blast radius. Query params: `operation`, `depth` (default `5`). |
+| `GET` | `/api/v1/topology/drift` | Reconcile contracts vs. live OTLP traffic (`shadow_operation`, `zombie_operation`, `undeclared_consumer`, `stale_dependency`, `slo_breach`). Query param: `service_id`. |
+| `GET` | `/api/v1/dependencies` | List dependency edges. Query params: `consumer_service_id`, `producer_service_id`. |
+| `POST` | `/api/v1/dependencies` | Upsert a declared dependency edge (supports operation-scoped `operation_key` and field-aware `used_fields`). |
+| `DELETE` | `/api/v1/dependencies/{id}` | Delete a dependency edge (`admin` scope). |
+
+```bash
+# Register a field-aware consumer dependency
+curl -s -X POST http://localhost:9440/api/v1/dependencies \
+  -H "Content-Type: application/json" \
+  -d '{
+    "consumer_service_id": "checkout-svc",
+    "producer_service_id": "orders-api",
+    "operation_key": "GET /orders/{id}",
+    "used_fields": ["id", "status", "total_cents"],
+    "source": "declared"
+  }' | jq
+
+# Query blast radius & drift
+curl -s "http://localhost:9440/api/v1/topology/blast-radius/orders-api?depth=4" | jq
+curl -s "http://localhost:9440/api/v1/topology/drift?service_id=orders-api" | jq
+```
+
+---
+
+## Auto-Discovery & Git Repository Sync
+
+| Method | Path | Description |
+|---|---|---|
+| `GET` | `/api/v1/repos` | List registered Git repositories and their sync status. |
+| `POST` | `/api/v1/repos` | Register a Git repository for background polling & discovery. |
+| `GET` | `/api/v1/repos/{id}` | Fetch details of a connected repository. |
+| `PATCH` | `/api/v1/repos/{id}` | Update branch, polling interval, credentials, or enabled flag. |
+| `DELETE` | `/api/v1/repos/{id}` | Disconnect a repository (`admin` scope). |
+| `POST` | `/api/v1/repos/{id}/sync` | Trigger an immediate Git clone/pull and discovery sync. |
+| `POST` | `/api/v1/discover/scan` | Scan a local directory path for `tessera.yaml`, Docker Compose, K8s manifests, API specs, and `CODEOWNERS`. |
+| `POST` | `/api/v1/discover/promote-edge` | Promote an OTLP-observed `undeclared_consumer` edge to a `declared` dependency. |
+| `POST` | `/api/v1/discover/simulate-trace` | Emit synthetic OTLP spans into Tessera to test live topology & drift workflows. |
+
+```bash
+# Register and sync a Git repository
+curl -s -X POST http://localhost:9440/api/v1/repos \
+  -H "Content-Type: application/json" \
+  -d '{
+    "name": "acme-microservices",
+    "url": "https://github.com/acme/microservices.git",
+    "branch": "main",
+    "sync_interval_seconds": 300
+  }' | jq
+
+curl -s -X POST http://localhost:9440/api/v1/repos/<repo-id>/sync | jq
+
+# Promote an observed OTLP edge to declared
+curl -s -X POST http://localhost:9440/api/v1/discover/promote-edge \
+  -H "Content-Type: application/json" \
+  -d '{
+    "consumer_service_id": "fulfillment-worker",
+    "producer_service_id": "orders-api",
+    "operation_key": "GET /orders/{id}"
+  }' | jq
+```
+
+---
+
+## Atomic ChangeSets & Consumer Acknowledgments
+
+| Method | Path | Description |
+|---|---|---|
+| `GET` | `/api/v1/changesets` | List ChangeSets. Query params: `service_id`, `status` (`pending`\|`published`\|`withdrawn`), `limit`, `offset`. |
+| `GET` | `/api/v1/changesets/{id}` | Get a ChangeSet and all recorded consumer `acknowledgments`. |
+| `POST` | `/api/v1/changesets/{id}/acknowledge` | Submit a consumer service acknowledgment (`approved`\|`migrating`\|`blocked`). Auto-publishes when all blocking consumers approve. |
+| `POST` | `/api/v1/changesets/{id}/force-publish` | Bypass remaining pending acknowledgments (`reason` required, audit-logged). |
+| `POST` | `/api/v1/changesets/{id}/withdraw` | Cancel a pending ChangeSet. |
+
+```bash
+# Acknowledge a pending ChangeSet
+curl -s -X POST http://localhost:9440/api/v1/changesets/<changeset-id>/acknowledge \
+  -H "Content-Type: application/json" \
+  -d '{
+    "consumer_service_id": "checkout-svc",
+    "response": "approved",
+    "actor": "bob",
+    "notes": "Updated client parser in PR#889"
+  }' | jq
+
+# Force-publish in an emergency
+curl -s -X POST http://localhost:9440/api/v1/changesets/<changeset-id>/force-publish \
+  -H "Content-Type: application/json" \
+  -d '{
+    "actor": "alice",
+    "reason": "Urgent security fix CVE-2026-1042"
+  }' | jq
+```
+
+---
+
+## Audit Log, API Keys & Webhooks
+
+| Method | Path | Description |
+|---|---|---|
+| `GET` | `/api/v1/audit` | Query append-only audit events. Query params: `entity_type`, `entity_id`, `action`, `limit`, `offset`. |
+| `GET` | `/api/v1/api-keys` | List API keys (prefix & metadata only; hashes are never exposed). Query param: `team_id`. |
+| `POST` | `/api/v1/api-keys` | Create an API key (`name` and `team_id` required; optional `scopes`, `agent_name`, `agent_framework`, `expires_at`). Returns plaintext `token` (`tsr_...`) **once**. |
+| `DELETE` | `/api/v1/api-keys/{id}` | Revoke an API key (`admin` scope). |
+| `GET` | `/api/v1/webhooks` | List configured webhooks and Slack targets. Query param: `team_id`. |
+| `POST` | `/api/v1/webhooks` | Register an HMAC-signed webhook (`kind: "webhook"`) or Slack Block Kit endpoint (`kind: "slack"`). |
+| `DELETE` | `/api/v1/webhooks/{id}` | Delete a webhook (`admin` scope). |
+
+```bash
+# Create a scoped CI / agent API key
+curl -s -X POST http://localhost:9440/api/v1/api-keys \
+  -H "Content-Type: application/json" \
+  -d '{
+    "name": "orders-ci",
+    "team_id": "<team-id>",
+    "scopes": ["read", "write"],
+    "agent_name": "github-actions",
+    "agent_framework": "ci"
+  }' | jq
+
+# Register an HMAC-SHA256 signed webhook
+curl -s -X POST http://localhost:9440/api/v1/webhooks \
+  -H "Content-Type: application/json" \
+  -d '{
+    "kind": "webhook",
+    "url": "https://hooks.example.com/tessera",
+    "secret": "whsec_super_secret",
+    "events": ["changeset.created", "changeset.resolved", "contract.force_published"]
+  }' | jq
+```
+
+### Webhook Signature Verification
+
+Every generic webhook request includes:
+
+- `X-Tessera-Event`: Event type (`changeset.created`, `changeset.resolved`, `contract.published`, `contract.force_published`)
+- `X-Tessera-Signature`: `sha256=<hex-encoded HMAC-SHA256 of raw request body>`
+- `User-Agent`: `Tessera/2.0`

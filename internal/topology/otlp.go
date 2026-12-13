@@ -1,0 +1,559 @@
+package topology
+
+import (
+	"context"
+	"encoding/hex"
+	"fmt"
+	"math"
+	"sort"
+	"strings"
+	"time"
+
+	coltracepb "go.opentelemetry.io/proto/otlp/collector/trace/v1"
+	commonpb "go.opentelemetry.io/proto/otlp/common/v1"
+	tracepb "go.opentelemetry.io/proto/otlp/trace/v1"
+
+	"github.com/ashita-ai/tessera/internal/domain"
+	"github.com/ashita-ai/tessera/internal/store"
+)
+
+// OTLPReceiver implements OpenTelemetry TraceServiceServer and HTTP OTLP trace ingestion.
+// It converts live distributed spans into real-time service->service->operation topology
+// edges and per-operation traffic/latency/error observations.
+type OTLPReceiver struct {
+	coltracepb.UnimplementedTraceServiceServer
+	store store.Store
+}
+
+// NewOTLPReceiver creates an OTLP trace receiver backed by Store.
+func NewOTLPReceiver(st store.Store) *OTLPReceiver {
+	return &OTLPReceiver{store: st}
+}
+
+// IngestSummary reports what was extracted from an OTLP trace batch.
+type IngestSummary struct {
+	SpansProcessed     int `json:"spans_processed"`
+	ServicesDiscovered int `json:"services_discovered"`
+	EdgesRecorded      int `json:"edges_recorded"`
+	OperationsRecorded int `json:"operations_recorded"`
+}
+
+// Export implements the OTLP gRPC TraceService.Export RPC.
+func (r *OTLPReceiver) Export(ctx context.Context, req *coltracepb.ExportTraceServiceRequest) (*coltracepb.ExportTraceServiceResponse, error) {
+	if _, err := r.IngestRequest(ctx, req); err != nil {
+		return nil, err
+	}
+	return &coltracepb.ExportTraceServiceResponse{}, nil
+}
+
+type spanInfo struct {
+	spanID         string
+	parentSpanID   string
+	serviceName    string
+	spanName       string
+	kind           tracepb.Span_SpanKind
+	protocol       domain.Protocol
+	operationKey   string
+	peerService    string
+	peerKind       domain.NodeKind
+	peerOperation  string
+	durationMs     float64
+	isError        bool
+	endTime        time.Time
+}
+
+type metricBucket struct {
+	calls     int64
+	errors    int64
+	latencies []float64
+	lastSeen  time.Time
+}
+
+func (b *metricBucket) add(durMs float64, isErr bool, at time.Time) {
+	b.calls++
+	if isErr {
+		b.errors++
+	}
+	if durMs >= 0 {
+		b.latencies = append(b.latencies, durMs)
+	}
+	if at.After(b.lastSeen) {
+		b.lastSeen = at
+	}
+}
+
+func (b *metricBucket) percentiles() (p50, p95, p99 float64) {
+	if len(b.latencies) == 0 {
+		return 0, 0, 0
+	}
+	sorted := make([]float64, len(b.latencies))
+	copy(sorted, b.latencies)
+	sort.Float64s(sorted)
+	pct := func(q float64) float64 {
+		idx := int(math.Ceil(q*float64(len(sorted)))) - 1
+		if idx < 0 {
+			idx = 0
+		}
+		if idx >= len(sorted) {
+			idx = len(sorted) - 1
+		}
+		return math.Round(sorted[idx]*100) / 100
+	}
+	return pct(0.50), pct(0.95), pct(0.99)
+}
+
+// IngestRequest parses an OTLP ExportTraceServiceRequest and updates the service topology.
+func (r *OTLPReceiver) IngestRequest(ctx context.Context, req *coltracepb.ExportTraceServiceRequest) (*IngestSummary, error) {
+	if req == nil {
+		return &IngestSummary{}, nil
+	}
+
+	var spans []spanInfo
+	bySpanID := map[string]spanInfo{}
+
+	for _, rs := range req.GetResourceSpans() {
+		svcName := attrString(rs.GetResource().GetAttributes(), "service.name")
+		if svcName == "" {
+			continue
+		}
+		for _, ss := range rs.GetScopeSpans() {
+			for _, sp := range ss.GetSpans() {
+				attrs := sp.GetAttributes()
+				proto, opKey := extractOperation(sp.GetName(), attrs)
+				peerName, peerKind, peerOp := extractPeerTarget(sp.GetName(), attrs)
+				durMs := float64(sp.GetEndTimeUnixNano()-sp.GetStartTimeUnixNano()) / 1e6
+				if durMs < 0 {
+					durMs = 0
+				}
+				isErr := sp.GetStatus().GetCode() == tracepb.Status_STATUS_CODE_ERROR
+				if !isErr {
+					if code := attrInt(attrs, "http.response.status_code"); code >= 500 {
+						isErr = true
+					} else if code := attrInt(attrs, "http.status_code"); code >= 500 {
+						isErr = true
+					}
+				}
+				endTime := time.Unix(0, int64(sp.GetEndTimeUnixNano())).UTC()
+				if sp.GetEndTimeUnixNano() == 0 {
+					endTime = time.Now().UTC()
+				}
+				info := spanInfo{
+					spanID:        hex.EncodeToString(sp.GetSpanId()),
+					parentSpanID:  hex.EncodeToString(sp.GetParentSpanId()),
+					serviceName:   svcName,
+					spanName:      sp.GetName(),
+					kind:          sp.GetKind(),
+					protocol:      proto,
+					operationKey:  opKey,
+					peerService:   peerName,
+					peerKind:      peerKind,
+					peerOperation: peerOp,
+					durationMs:    durMs,
+					isError:       isErr,
+					endTime:       endTime,
+				}
+				spans = append(spans, info)
+				if info.spanID != "" {
+					bySpanID[info.spanID] = info
+				}
+			}
+		}
+	}
+
+	summary := &IngestSummary{SpansProcessed: len(spans)}
+	if len(spans) == 0 {
+		return summary, nil
+	}
+
+	// Ensure all referenced services and infra nodes exist (cache by otel service name).
+	svcCache := map[string]*domain.Service{}
+	ensureNode := func(name string, kind domain.NodeKind) (*domain.Service, error) {
+		if name == "" {
+			return nil, nil
+		}
+		if kind == "" {
+			kind = domain.NodeService
+		}
+		if cached, ok := svcCache[name]; ok {
+			return cached, nil
+		}
+		svc, err := r.store.GetServiceByOTelName(ctx, name)
+		if err == nil {
+			svcCache[name] = svc
+			return svc, nil
+		}
+		// Auto-discover node cleanly without forcing any fake team!
+		tags := []string{"auto-discovered", "otlp"}
+		if kind != domain.NodeService {
+			tags = append(tags, string(kind))
+		}
+		svc = &domain.Service{
+			Name:            name,
+			DisplayName:     name,
+			Environment:     "production",
+			OwnerTeamID:     "",
+			Kind:            kind,
+			OTelServiceName: name,
+			Tier:            domain.TierStandard,
+			Tags:            tags,
+		}
+		if err := r.store.CreateService(ctx, svc); err != nil {
+			// Handle concurrent creation race by re-fetching.
+			svc, err = r.store.GetServiceByOTelName(ctx, name)
+			if err != nil {
+				return nil, err
+			}
+		} else {
+			summary.ServicesDiscovered++
+		}
+		svcCache[name] = svc
+		return svc, nil
+	}
+
+	type edgeKey struct {
+		consumer     string
+		producer     string
+		producerKind domain.NodeKind
+		op           string
+	}
+	type opKey struct {
+		service string
+		proto   domain.Protocol
+		op      string
+	}
+
+	edges := map[edgeKey]*metricBucket{}
+	ops := map[opKey]*metricBucket{}
+	correlatedClientSpans := map[string]bool{}
+
+	// Pass 1: SERVER spans -> record ObservedOperations & correlate with parent CLIENT span
+	for _, sp := range spans {
+		if sp.kind != tracepb.Span_SPAN_KIND_SERVER {
+			continue
+		}
+		if sp.operationKey != "" {
+			k := opKey{service: sp.serviceName, proto: sp.protocol, op: sp.operationKey}
+			b := edgesOrCreateOp(ops, k)
+			b.add(sp.durationMs, sp.isError, sp.endTime)
+		}
+		if sp.parentSpanID != "" {
+			if parent, ok := bySpanID[sp.parentSpanID]; ok && parent.serviceName != sp.serviceName {
+				correlatedClientSpans[parent.spanID] = true
+				op := sp.operationKey
+				if op == "" {
+					op = parent.operationKey
+				}
+				if op == "" {
+					op = "*"
+				}
+				ek := edgeKey{consumer: parent.serviceName, producer: sp.serviceName, producerKind: domain.NodeService, op: op}
+				b := edgesOrCreateEdge(edges, ek)
+				b.add(sp.durationMs, sp.isError, sp.endTime)
+			}
+		}
+	}
+
+	// Pass 2: Uncorrelated CLIENT & PRODUCER spans (services, databases, queues, external APIs)
+	for _, sp := range spans {
+		isClient := sp.kind == tracepb.Span_SPAN_KIND_CLIENT || sp.kind == tracepb.Span_SPAN_KIND_PRODUCER
+		if !isClient || correlatedClientSpans[sp.spanID] {
+			continue
+		}
+		if sp.peerService == "" || sp.peerService == sp.serviceName {
+			continue
+		}
+		op := sp.peerOperation
+		if op == "" {
+			op = sp.operationKey
+		}
+		if op == "" {
+			op = "*"
+		}
+		pKind := sp.peerKind
+		if pKind == "" {
+			pKind = domain.NodeService
+		}
+		ek := edgeKey{consumer: sp.serviceName, producer: sp.peerService, producerKind: pKind, op: op}
+		b := edgesOrCreateEdge(edges, ek)
+		b.add(sp.durationMs, sp.isError, sp.endTime)
+	}
+
+	// Persist ObservedOperations
+	for k, b := range ops {
+		svc, err := ensureNode(k.service, domain.NodeService)
+		if err != nil || svc == nil {
+			continue
+		}
+		p50, p95, p99 := b.percentiles()
+		if err := r.store.RecordObservedOperation(ctx, &domain.ObservedOperation{
+			ServiceID:    svc.ID,
+			Protocol:     k.proto,
+			OperationKey: k.op,
+			CallCount:    b.calls,
+			ErrorCount:   b.errors,
+			LatencyP50Ms: p50,
+			LatencyP95Ms: p95,
+			LatencyP99Ms: p99,
+			LastSeenAt:   b.lastSeen,
+		}); err == nil {
+			summary.OperationsRecorded++
+		}
+	}
+
+	// Persist ServiceDependencies
+	for k, b := range edges {
+		consumer, err := ensureNode(k.consumer, domain.NodeService)
+		if err != nil || consumer == nil {
+			continue
+		}
+		producer, err := ensureNode(k.producer, k.producerKind)
+		if err != nil || producer == nil {
+			continue
+		}
+		p50, p95, p99 := b.percentiles()
+		conf := math.Min(1.0, 0.5+0.12*math.Log10(float64(b.calls+1)))
+		if err := r.store.UpsertDependency(ctx, &domain.ServiceDependency{
+			ConsumerServiceID: consumer.ID,
+			ProducerServiceID: producer.ID,
+			OperationKey:      k.op,
+			Source:            domain.SourceOTLP,
+			Status:            domain.DepActive,
+			CallCount:         b.calls,
+			ErrorCount:        b.errors,
+			LatencyP50Ms:      p50,
+			LatencyP95Ms:      p95,
+			LatencyP99Ms:      p99,
+			Confidence:        math.Round(conf*100) / 100,
+			LastSeenAt:        b.lastSeen,
+		}); err == nil {
+			summary.EdgesRecorded++
+		}
+	}
+
+	return summary, nil
+}
+
+// extractPeerTarget classifies an outgoing CLIENT/PRODUCER span target as a database,
+// message queue, external API, or internal service using OTel semantic conventions.
+func extractPeerTarget(spanName string, attrs []*commonpb.KeyValue) (name string, kind domain.NodeKind, operation string) {
+	// 1. Database spans (db.system + optional db.name / db.namespace)
+	if dbSys := strings.ToLower(attrString(attrs, "db.system")); dbSys != "" {
+		dbName := firstNonEmpty(attrString(attrs, "db.name"), attrString(attrs, "db.namespace"))
+		nodeName := dbSys
+		if dbName != "" {
+			nodeName = dbSys + ":" + dbName
+		}
+		op := firstNonEmpty(attrString(attrs, "db.operation.name"), attrString(attrs, "db.operation"))
+		table := firstNonEmpty(attrString(attrs, "db.sql.table"), attrString(attrs, "db.collection.name"))
+		stmt := firstNonEmpty(attrString(attrs, "db.query.text"), attrString(attrs, "db.statement"))
+		switch {
+		case op != "" && table != "":
+			operation = strings.ToUpper(op) + " " + table
+		case op != "":
+			operation = strings.ToUpper(op)
+		case stmt != "":
+			operation = summarizeDBStatement(stmt)
+		case strings.TrimSpace(spanName) != "":
+			operation = strings.TrimSpace(spanName)
+		default:
+			operation = "query"
+		}
+		return nodeName, domain.NodeDatabase, operation
+	}
+
+	// 2. Messaging / Queue spans (messaging.system + messaging.destination.name)
+	if msgSys := strings.ToLower(attrString(attrs, "messaging.system")); msgSys != "" {
+		dest := firstNonEmpty(
+			attrString(attrs, "messaging.destination.name"),
+			attrString(attrs, "messaging.destination"),
+		)
+		nodeName := msgSys
+		if dest != "" {
+			nodeName = msgSys + ":" + dest
+		}
+		msgOp := firstNonEmpty(
+			attrString(attrs, "messaging.operation.name"),
+			attrString(attrs, "messaging.operation.type"),
+			attrString(attrs, "messaging.operation"),
+		)
+		switch {
+		case msgOp != "" && dest != "":
+			operation = strings.ToLower(msgOp) + " " + dest
+		case msgOp != "":
+			operation = strings.ToLower(msgOp)
+		case strings.TrimSpace(spanName) != "":
+			operation = strings.TrimSpace(spanName)
+		default:
+			operation = "publish"
+		}
+		return nodeName, domain.NodeQueue, operation
+	}
+
+	// 3. Explicit peer.service (typically internal service)
+	if peerSvc := attrString(attrs, "peer.service"); peerSvc != "" {
+		if isExternalHost(peerSvc) {
+			return stripHostPort(peerSvc), domain.NodeExternal, ""
+		}
+		return peerSvc, domain.NodeService, ""
+	}
+
+	// 4. server.address / http.host / net.peer.name -> external API or internal service
+	host := firstNonEmpty(
+		attrString(attrs, "server.address"),
+		attrString(attrs, "http.host"),
+		attrString(attrs, "net.peer.name"),
+	)
+	if host != "" {
+		cleanHost := stripHostPort(host)
+		if isExternalHost(cleanHost) {
+			return cleanHost, domain.NodeExternal, ""
+		}
+		return cleanHost, domain.NodeService, ""
+	}
+	return "", "", ""
+}
+
+func summarizeDBStatement(stmt string) string {
+	fields := strings.Fields(strings.TrimSpace(stmt))
+	if len(fields) == 0 {
+		return "query"
+	}
+	verb := strings.ToUpper(fields[0])
+	// Find table name after FROM / INTO / UPDATE / JOIN
+	for i := 1; i < len(fields)-1; i++ {
+		kw := strings.ToUpper(fields[i])
+		if kw == "FROM" || kw == "INTO" || kw == "JOIN" {
+			tbl := strings.Trim(fields[i+1], "`\"'();,")
+			if tbl != "" {
+				return verb + " " + tbl
+			}
+		}
+	}
+	if verb == "UPDATE" && len(fields) >= 2 {
+		tbl := strings.Trim(fields[1], "`\"'();,")
+		if tbl != "" {
+			return "UPDATE " + tbl
+		}
+	}
+	summary := strings.Join(fields, " ")
+	if len(summary) > 48 {
+		summary = summary[:48] + "..."
+	}
+	return summary
+}
+
+func stripHostPort(host string) string {
+	h := strings.TrimSpace(strings.ToLower(host))
+	if idx := strings.LastIndexByte(h, ':'); idx > 0 && !strings.Contains(h, "]") {
+		h = h[:idx]
+	}
+	return h
+}
+
+func isExternalHost(host string) bool {
+	h := stripHostPort(host)
+	if h == "" || !strings.Contains(h, ".") {
+		return false
+	}
+	// Internal cluster DNS / loopback / local domains are NOT external APIs.
+	for _, internal := range []string{".svc", ".svc.cluster.local", ".cluster.local", ".local", ".internal", ".lan", ".corp"} {
+		if strings.HasSuffix(h, internal) {
+			return false
+		}
+	}
+	if strings.HasPrefix(h, "127.") || strings.HasPrefix(h, "10.") || strings.HasPrefix(h, "192.168.") || h == "localhost" {
+		return false
+	}
+	return true
+}
+
+func edgesOrCreateEdge[K comparable](m map[K]*metricBucket, k K) *metricBucket {
+	b, ok := m[k]
+	if !ok {
+		b = &metricBucket{}
+		m[k] = b
+	}
+	return b
+}
+
+func edgesOrCreateOp[K comparable](m map[K]*metricBucket, k K) *metricBucket {
+	b, ok := m[k]
+	if !ok {
+		b = &metricBucket{}
+		m[k] = b
+	}
+	return b
+}
+
+func extractOperation(spanName string, attrs []*commonpb.KeyValue) (domain.Protocol, string) {
+	// gRPC semantic conventions
+	rpcSvc := attrString(attrs, "rpc.service")
+	rpcMethod := attrString(attrs, "rpc.method")
+	if rpcSvc != "" && rpcMethod != "" {
+		return domain.ProtocolGRPC, fmt.Sprintf("%s/%s", strings.TrimPrefix(rpcSvc, "/"), rpcMethod)
+	}
+
+	// GraphQL semantic conventions
+	if gqlOp := attrString(attrs, "graphql.operation.type"); gqlOp != "" {
+		gqlName := attrString(attrs, "graphql.operation.name")
+		if gqlName != "" {
+			return domain.ProtocolGraphQL, strings.ToUpper(gqlOp[:1]) + gqlOp[1:] + "." + gqlName
+		}
+	}
+
+	// HTTP semantic conventions (new & legacy OTel attributes)
+	method := firstNonEmpty(attrString(attrs, "http.request.method"), attrString(attrs, "http.method"))
+	route := firstNonEmpty(attrString(attrs, "http.route"), attrString(attrs, "url.path"), attrString(attrs, "http.target"))
+	if method != "" && route != "" {
+		if idx := strings.IndexByte(route, '?'); idx >= 0 {
+			route = route[:idx]
+		}
+		return domain.ProtocolOpenAPI, strings.ToUpper(method) + " " + route
+	}
+
+	// Fallback: parse "GET /path" or "/pkg.Svc/Method" from span name
+	trimmed := strings.TrimSpace(spanName)
+	if strings.Contains(trimmed, "/") && !strings.Contains(trimmed, " ") {
+		clean := strings.TrimPrefix(trimmed, "/")
+		if strings.Contains(clean, ".") {
+			return domain.ProtocolGRPC, clean
+		}
+	}
+	parts := strings.SplitN(trimmed, " ", 2)
+	if len(parts) == 2 {
+		switch strings.ToUpper(parts[0]) {
+		case "GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS":
+			return domain.ProtocolOpenAPI, strings.ToUpper(parts[0]) + " " + parts[1]
+		}
+	}
+	return domain.ProtocolOpenAPI, trimmed
+}
+
+func attrString(attrs []*commonpb.KeyValue, key string) string {
+	for _, kv := range attrs {
+		if kv.GetKey() == key {
+			if sv := kv.GetValue().GetStringValue(); sv != "" {
+				return sv
+			}
+		}
+	}
+	return ""
+}
+
+func attrInt(attrs []*commonpb.KeyValue, key string) int64 {
+	for _, kv := range attrs {
+		if kv.GetKey() == key {
+			return kv.GetValue().GetIntValue()
+		}
+	}
+	return 0
+}
+
+func firstNonEmpty(vals ...string) string {
+	for _, v := range vals {
+		if strings.TrimSpace(v) != "" {
+			return strings.TrimSpace(v)
+		}
+	}
+	return ""
+}

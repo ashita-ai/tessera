@@ -1,0 +1,107 @@
+# OpenAPI Contracts Guide
+
+Tessera v2 parses OpenAPI 3.0 and 3.1 specifications (YAML or JSON) natively with internal `$ref` expansion, OpenAPI 3.0 `nullable: true` and OpenAPI 3.1 `type: ["string", "null"]` support, security requirement tracking, and directional request/response variance diffing.
+
+## 1. Define Your Service Manifest
+
+Create a `tessera.yaml` alongside your OpenAPI spec:
+
+```yaml
+service: orders-api
+team: commerce
+tier: critical
+otel_service_name: orders-api
+
+interfaces:
+  - name: orders-http
+    protocol: openapi
+    spec: api/openapi.yaml
+    compatibility_mode: backward
+    guarantees:
+      latency_p99_ms: 120
+      availability_pct: 99.95
+      auth_scheme: bearer
+      idempotent: true
+      max_error_rate_pct: 0.5
+```
+
+## 2. Diff Two OpenAPI Specs Locally
+
+Run `tessera diff` offline (exits `1` on breaking changes):
+
+```bash
+tessera diff api/v1/openapi.yaml api/v2/openapi.yaml --mode backward --format table
+```
+
+Or emit machine-readable JSON:
+
+```bash
+tessera diff api/v1/openapi.yaml api/v2/openapi.yaml --format json
+```
+
+## 3. What Tessera Checks on OpenAPI Specs
+
+### Request Surface (Contravariant)
+
+Breaking changes on requests:
+
+- Adding a new `required: true` query, header, or path parameter (`REQUEST_PARAM_ADDED_REQUIRED`)
+- Making an optional parameter required (`REQUEST_PARAM_MADE_REQUIRED`)
+- Making an optional request body required (`REQUEST_BODY_MADE_REQUIRED`)
+- Adding a new required field or making an optional field required in the request body (`REQUEST_FIELD_ADDED_REQUIRED`, `REQUEST_FIELD_MADE_REQUIRED`)
+- Removing an existing request field (`REQUEST_FIELD_REMOVED`)
+- Narrowing a type (e.g., `number` &rarr; `integer`) (`REQUEST_TYPE_CHANGED`)
+- Removing `nullable` on a request field (`REQUEST_NULLABLE_REMOVED`)
+- Removing an allowed enum value (`REQUEST_ENUM_VALUE_REMOVED`)
+- Tightening validation bounds: lowering `maxLength`/`maximum`/`maxItems` or raising `minLength`/`minimum`/`minItems` (`REQUEST_CONSTRAINT_TIGHTENED`)
+- Adding authentication to a previously unauthenticated endpoint (`AUTH_REQUIREMENT_ADDED`)
+
+Safe changes on requests:
+
+- Adding optional query/header params or optional request body fields
+- Widening `integer` &rarr; `number`
+- Relaxing `required` &rarr; optional or non-null &rarr; `nullable`
+- Adding new request enum values
+
+### Response Surface (Covariant)
+
+Breaking changes on responses:
+
+- Removing an endpoint (`ENDPOINT_REMOVED`)
+- Removing a `2xx` or `default` status code (`RESPONSE_STATUS_REMOVED`)
+- Removing a response field (`RESPONSE_FIELD_REMOVED`) — filtered by consumer `used_fields` during `check`/`publish`!
+- Making a guaranteed (`required`) response field optional (`RESPONSE_FIELD_MADE_OPTIONAL`)
+- Making a non-null response field `nullable` (`RESPONSE_MADE_NULLABLE`)
+- Widening or changing a response field type (e.g., `integer` &rarr; `number` or `string` &rarr; `integer`) (`RESPONSE_TYPE_CHANGED`)
+
+Warnings & safe changes on responses:
+
+- Adding a new response enum value emits `warning` (`RESPONSE_ENUM_VALUE_ADDED`) to alert consumers with exhaustive `switch` statements.
+- Adding new response fields or narrowing `number` &rarr; `integer` is safe (`info`).
+
+## 4. Check & Publish Against a Running Server
+
+```bash
+# Dry-run PR gate with live blast radius
+tessera check --server http://localhost:9440 --manifest tessera.yaml --format markdown
+
+# Publish (auto-publishes compatible updates; opens atomic ChangeSet if breaking)
+tessera publish --server http://localhost:9440 --manifest tessera.yaml --ref "PR#412" --actor alice
+```
+
+## 5. Stateless API Diff (with SLO Guarantees)
+
+You can also invoke the OpenAPI engine over HTTP without registering a service:
+
+```bash
+curl -s -X POST http://localhost:9440/api/v1/diff \
+  -H "Content-Type: application/json" \
+  -d '{
+    "protocol": "openapi",
+    "compatibility_mode": "backward",
+    "old_spec": "openapi: 3.0.3\ninfo: {title: Demo, version: \"1.0\"}\npaths:\n  /items:\n    get:\n      responses:\n        \"200\":\n          description: OK\n          content:\n            application/json:\n              schema:\n                type: object\n                required: [id, price]\n                properties:\n                  id: {type: string}\n                  price: {type: integer}\n",
+    "new_spec": "openapi: 3.0.3\ninfo: {title: Demo, version: \"2.0\"}\npaths:\n  /items:\n    get:\n      responses:\n        \"200\":\n          description: OK\n          content:\n            application/json:\n              schema:\n                type: object\n                required: [id]\n                properties:\n                  id: {type: string}\n",
+    "old_guarantees": {"latency_p99_ms": 100},
+    "new_guarantees": {"latency_p99_ms": 250}
+  }' | jq
+```

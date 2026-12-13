@@ -1,110 +1,47 @@
-# Concepts Overview
+# Architecture Overview
 
-Tessera is built around a few core concepts that work together to coordinate service and data contracts.
+Tessera v2 is designed around three core ideas:
 
-## Core Entities
+1. **Services are first-class topology nodes** — not metadata wrappers around generic tables. Every service exposes protocol-typed interfaces (`openapi`, `grpc`, `graphql`) with versioned contracts and operational SLO guarantees.
+2. **Protocol-native accuracy beats lossy normalization** — OpenAPI, Protobuf, and GraphQL each have distinct compatibility rules (directional variance, binary wire tags, SDL nullability). Flattening them into a lowest-common-denominator JSON Schema silently misses catastrophic wire bugs and produces false positives.
+3. **Simplicity wins** — one static Go binary (`CGO_ENABLED=0`) embeds the REST API, React + D3 UI, OTLP gRPC/HTTP receiver, Git repo scanner, MCP server, and pure-Go SQLite driver (with PostgreSQL support for scale).
 
-### Assets
-
-An **Asset** represents any schema-bearing interface you want to track contracts for — an API endpoint, gRPC method, GraphQL operation, or data model. Each asset has:
-
-- **FQN (Fully Qualified Name)**: Unique identifier like `api.users_api.get_users_id` or `warehouse.schema.table`
-- **Owner Team**: The team responsible for the asset
-- **Metadata**: Tags, descriptions, source-specific info
-
-```json
-{
-  "fqn": "api.users_api.get_users_id",
-  "owner_team_id": "team-uuid",
-  "metadata": {
-    "resource_type": "api_endpoint",
-    "tags": ["public", "core"]
-  }
-}
-```
-
-A warehouse model works the same way:
-
-```json
-{
-  "fqn": "analytics.marts.dim_customers",
-  "owner_team_id": "team-uuid",
-  "metadata": {
-    "resource_type": "model",
-    "tags": ["pii", "core"]
-  }
-}
-```
-
-### Contracts
-
-A **Contract** defines the schema guarantee for an asset. It specifies:
-
-- **Schema**: JSON Schema definition of columns and types
-- **Compatibility Mode**: How changes are evaluated (backward, forward, full, none)
-- **Version**: Semantic version (auto-incremented)
-- **Guarantees**: SLAs like freshness and volume requirements
-
-```json
-{
-  "schema": {
-    "type": "object",
-    "properties": {
-      "customer_id": {"type": "integer"},
-      "email": {"type": "string"}
-    },
-    "required": ["customer_id"]
-  },
-  "compatibility_mode": "backward",
-  "version": "1.0.0"
-}
-```
-
-### Teams
-
-**Teams** are groups of users who own assets and consume contracts. Teams:
-
-- Own assets (producers)
-- Register as consumers of other assets
-- Acknowledge breaking changes
-
-### Registrations
-
-A **Registration** records that a consumer team depends on a contract. When breaking changes are proposed, registered consumers must acknowledge.
-
-### Proposals
-
-A **Proposal** is created when a breaking change is detected. It:
-
-- Lists all breaking changes
-- Tracks acknowledgments from consumers
-- Can be force-published by admins
-
-## Workflow
+## Domain Model
 
 ```mermaid
-graph TD
-    A[Publish Contract] --> B{Breaking Change?}
-    B -->|No| C[Auto-publish new version]
-    B -->|Yes| D[Create Proposal]
-    D --> E[Notify Consumers]
-    E --> F{All Acknowledged?}
-    F -->|Yes| G[Publish new version]
-    F -->|No| H[Wait for acknowledgments]
-    H --> F
+erDiagram
+  TEAM ||--o{ SERVICE : owns
+  SERVICE ||--o{ SERVICE_INTERFACE : exposes
+  SERVICE_INTERFACE ||--o{ CONTRACT : "versions (immutable)"
+  SERVICE ||--o{ SERVICE_DEPENDENCY : "consumes / produces"
+  SERVICE ||--o{ OBSERVED_OPERATION : "emits OTLP traffic"
+  SERVICE ||--o{ CHANGESET : "proposes atomically"
+  CHANGESET ||--o{ ACKNOWLEDGMENT : "signed off by consumer"
 ```
 
-## Compatibility Modes
+| Entity | Purpose |
+|---|---|
+| **Team** | Owns one or more services; holds Slack channel/webhook configuration and scopes API keys. |
+| **Service** | A deployable unit (`orders-api`, `billing-svc`) with `environment`, `tier` (`critical`, `standard`, `internal`), `repo_url`, and `otel_service_name`. |
+| **ServiceInterface** | One protocol-typed surface on a service (`orders-http` via `openapi`, `orders-grpc` via `grpc`, `storefront` via `graphql`), with its own `compatibility_mode` and `semver_mode`. |
+| **Contract** | An immutable published revision of a `ServiceInterface` containing `raw_spec`, `spec_hash`, extracted `operations`, and optional `guarantees` (SLOs). |
+| **ServiceDependency** | A directed `consumer -> producer -> operation` edge (`*` for service-wide or exact key like `GET /orders/{id}`), optionally carrying `used_fields`, `source` (`declared`, `otlp`, `static`), and live latency/call stats. |
+| **ObservedOperation** | Server-side per-operation traffic counters (`call_count`, `error_count`, `p50/p95/p99`) recorded from OTLP `SERVER` spans. |
+| **ChangeSet** | An atomic breaking-change proposal spanning all modified interfaces of a service in one PR, listing every impacted downstream service. |
+| **Acknowledgment** | A downstream consumer service's response (`approved`, `migrating`, `blocked`) with optional migration deadline and notes. |
+| **AuditEvent** | An append-only record of every contract publish, ChangeSet creation, acknowledgment, withdrawal, and force-publish. |
 
-| Mode | Breaking Changes |
-|------|------------------|
-| `backward` | Remove field, add required, narrow type |
-| `forward` | Add field, widen type |
-| `full` | Any schema change |
-| `none` | Nothing (notify only) |
+## Single Binary Components
 
-## Next Steps
-
-- [Assets & Contracts](assets-contracts.md)
-- [Schema Diffing](schema-diffing.md)
-- [Breaking Changes](breaking-changes.md)
+| Package | Responsibility |
+|---|---|
+| `cmd/tessera` / `internal/cli` | Cobra CLI (`serve`, `diff`, `check`, `publish`, `map`, `mcp`) |
+| `internal/engine` | `ContractEngine` plugin interface + `openapi`, `grpc` (`protocompile`), `graphql` (`gqlparser`), and `slo` diff engines |
+| `internal/topology` | Embedded OTLP gRPC/HTTP receiver, `GraphBuilder` (service map + transitive BFS blast radius), and `DriftAnalyzer` |
+| `internal/coordinator` | Dry-run `Check`, field-aware impact filtering, atomic `ChangeSet` lifecycle, and semver computation |
+| `internal/discovery` | Local & Git repo scanner (`tessera.yaml`, Docker Compose, K8s manifests, API specs, `CODEOWNERS`) |
+| `internal/notify` | SSRF-protected HMAC-SHA256 webhooks and Slack Block Kit delivery |
+| `internal/api` | Go 1.22+ `net/http` REST v1 API, `/v1/traces`, `/docs`, `/openapi.yaml`, and API key middleware |
+| `internal/mcp` | Embedded JSON-RPC 2.0 MCP server (stdio and `POST /mcp`) |
+| `internal/store/sqlstore` | Dual SQLite (`modernc.org/sqlite`) + PostgreSQL (`pgx/v5`) persistence with automatic migrations |
+| `internal/ui` | `go:embed` React + D3 topology explorer served at `/` |

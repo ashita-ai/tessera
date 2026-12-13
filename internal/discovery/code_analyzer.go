@@ -1,0 +1,1678 @@
+package discovery
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io/fs"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/ashita-ai/tessera/internal/domain"
+)
+
+// AutoDetectOptions controls how AutoDetect scans a repository or directory.
+type AutoDetectOptions struct {
+	SpecPaths           []string
+	SynthesizeContracts bool
+}
+
+// codeSignals accumulates everything detected from source code and config files for one service.
+type codeSignals struct {
+	language     string
+	routes       map[string]bool
+	envVars      map[string]bool
+	databases    map[string]bool
+	queues       map[string]bool
+	externalAPIs map[string]bool
+	calledHosts  map[string]string // host -> evidence
+	calledEnvRef map[string]string // envKey -> evidence
+	callsLocalAPI bool
+}
+
+func newCodeSignals() *codeSignals {
+	return &codeSignals{
+		routes:       map[string]bool{},
+		envVars:      map[string]bool{},
+		databases:    map[string]bool{},
+		queues:       map[string]bool{},
+		externalAPIs: map[string]bool{},
+		calledHosts:  map[string]string{},
+		calledEnvRef: map[string]string{},
+	}
+}
+
+// Route extraction patterns
+var (
+	reGoHandleFunc = regexp.MustCompile(`(?:HandleFunc|Handle)\(\s*"(?:(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+)?(/[^"\s]*)"`)
+	reGoFramework  = regexp.MustCompile(`\.(GET|POST|PUT|PATCH|DELETE|Get|Post|Put|Patch|Delete)\(\s*"(/[^"\s]*)"`)
+	reGoGRPCReg    = regexp.MustCompile(`Register([A-Z][A-Za-z0-9_]+)Server\(`)
+
+	reJSRoute       = regexp.MustCompile(`\b(?:app|router|server|fastify|hono|api)\.(get|post|put|patch|delete)\(\s*['"\x60](/[^'"\x60\s]*)['"\x60]`)
+	reNextJSHandler = regexp.MustCompile(`export\s+(?:async\s+)?(?:function|const)\s+(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\b`)
+
+	rePyDecorator = regexp.MustCompile(`@(?:app|router|bp|blueprint|api)\.(get|post|put|patch|delete)\(\s*['"](/[^'"\s]*)['"]`)
+	rePyFlaskRt   = regexp.MustCompile(`@(?:app|bp|blueprint)\.route\(\s*['"](/[^'"\s]*)['"]([^)]*)\)`)
+	rePyMethods   = regexp.MustCompile(`['"](GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)['"]`)
+
+	reColonParam = regexp.MustCompile(`:([A-Za-z_][A-Za-z0-9_]*)`)
+	reFlaskParam = regexp.MustCompile(`<(?:[a-zA-Z_]+:)?([A-Za-z_][A-Za-z0-9_]*)>`)
+	reNextParam  = regexp.MustCompile(`\[(?:\.\.\.)?([A-Za-z_][A-Za-z0-9_]*)\]`)
+	reBraceParam = regexp.MustCompile(`\{([A-Za-z_][A-Za-z0-9_]*)\}`)
+)
+
+// Env var extraction patterns
+var (
+	reGoEnv     = regexp.MustCompile(`(?:os\.Getenv|os\.LookupEnv|envOr)\(\s*"([A-Z][A-Z0-9_]{1,})"`)
+	reJSEnvDot  = regexp.MustCompile(`(?:process\.env|import\.meta\.env)\.([A-Z][A-Z0-9_]{1,})\b`)
+	reJSEnvIdx  = regexp.MustCompile(`process\.env\[\s*['"]([A-Z][A-Z0-9_]{1,})['"]\s*\]`)
+	rePyEnv     = regexp.MustCompile(`(?:os\.getenv|os\.environ\.get)\(\s*['"]([A-Z][A-Z0-9_]{1,})['"]`)
+	rePyEnvIdx  = regexp.MustCompile(`os\.environ\[\s*['"]([A-Z][A-Z0-9_]{1,})['"]\s*\]`)
+	reDotEnvKey = regexp.MustCompile(`(?m)^(?:export\s+)?([A-Z][A-Z0-9_]{1,})\s*=`)
+
+	reGoImportLine = regexp.MustCompile(`(?m)^\s*(?:import\s+)?(?:[a-zA-Z0-9_.]+\s+)?"([^"]+)"`)
+	reJSImportLine = regexp.MustCompile(`(?m)(?:from\s+|require\(\s*)['"]([^'"]+)['"]`)
+	rePyImportLine = regexp.MustCompile(`(?m)^\s*(?:from\s+([a-zA-Z0-9_.]+)\s+import|import\s+([a-zA-Z0-9_.,\s]+))`)
+
+	reGoModModule = regexp.MustCompile(`(?m)^module\s+(\S+)`)
+	rePyProjName  = regexp.MustCompile(`(?m)^name\s*=\s*["']([^"']+)["']`)
+
+	reCodeHTTPURL = regexp.MustCompile(`(?i)\b(?:https?|grpcs?)://([a-z0-9][a-z0-9._-]*)`)
+	reConnURI     = regexp.MustCompile(`(?i)\b(postgres|postgresql|sqlite|redis|rediss|mysql|mongodb\+srv|mongodb|clickhouse|amqp|amqps|nats)://[^\s"'\x60,;)]+`)
+	reFrontendAPI = regexp.MustCompile(`(?:fetch\(\s*['"\x60]/(api|v1)/|proxy\s*:\s*\{)`)
+)
+
+var ignoredEnvVars = map[string]bool{
+	"PATH": true, "HOME": true, "USER": true, "PWD": true, "SHELL": true,
+	"TERM": true, "LANG": true, "TZ": true, "CI": true, "DEBUG": true,
+	"HOSTNAME": true, "TMPDIR": true, "TEMP": true, "TMP": true,
+	"GIT_TERMINAL_PROMPT": true,
+}
+
+var ignoredMarkerDirs = map[string]bool{
+	"testdata": true, "test": true, "tests": true, "__tests__": true,
+	"examples": true, "example": true, "docs": true, "doc": true,
+	"scripts": true, "migrations": true, "e2e": true, "fixtures": true,
+	"charts": true, "site": true, "docker": true, "prompts": true, "adrs": true,
+	"sdk": true, "sdks": true, "clients": true,
+}
+
+type infraPattern struct {
+	name          string
+	kind          domain.NodeKind
+	packages      []string
+	uris          []string
+	envPrefixes   []string
+	exactEnvs     []string
+	urlSubstrings []string
+}
+
+var dbPatterns = []infraPattern{
+	{
+		name:        "postgres",
+		kind:        domain.NodeDatabase,
+		packages:    []string{"github.com/jackc/pgx", "github.com/lib/pq", "gorm.io/driver/postgres", "pg", "postgres", "pg-promise", "@prisma/client", "prisma", "psycopg2", "psycopg", "asyncpg", "pg8000", "pgvector"},
+		uris:        []string{"postgres://", "postgresql://"},
+		envPrefixes: []string{"POSTGRES_", "PGHOST", "PGDATABASE", "PGUSER", "TIMESCALE_"},
+		exactEnvs:   []string{"DATABASE_URL"},
+	},
+	{
+		name:        "qdrant",
+		kind:        domain.NodeDatabase,
+		packages:    []string{"github.com/qdrant/go-client", "@qdrant/js-client-rest", "qdrant-client", "qdrant_client"},
+		envPrefixes: []string{"QDRANT_"},
+	},
+	{
+		name:     "sqlite",
+		kind:     domain.NodeDatabase,
+		packages: []string{"modernc.org/sqlite", "github.com/mattn/go-sqlite3", "better-sqlite3", "sqlite3", "aiosqlite"},
+		uris:     []string{"sqlite://"},
+	},
+	{
+		name:        "redis",
+		kind:        domain.NodeDatabase,
+		packages:    []string{"github.com/redis/go-redis", "github.com/go-redis/redis", "github.com/gomodule/redigo", "ioredis", "redis", "aioredis"},
+		uris:        []string{"redis://", "rediss://"},
+		envPrefixes: []string{"REDIS_"},
+	},
+	{
+		name:        "mysql",
+		kind:        domain.NodeDatabase,
+		packages:    []string{"github.com/go-sql-driver/mysql", "mysql2", "mysql", "pymysql", "mysqlclient", "aiomysql"},
+		uris:        []string{"mysql://"},
+		envPrefixes: []string{"MYSQL_"},
+	},
+	{
+		name:        "mongodb",
+		kind:        domain.NodeDatabase,
+		packages:    []string{"go.mongodb.org/mongo-driver", "mongoose", "mongodb", "pymongo", "motor"},
+		uris:        []string{"mongodb://", "mongodb+srv://"},
+		envPrefixes: []string{"MONGO_", "MONGODB_"},
+	},
+	{
+		name:        "clickhouse",
+		kind:        domain.NodeDatabase,
+		packages:    []string{"github.com/ClickHouse/clickhouse-go", "@clickhouse/client", "clickhouse-connect", "clickhouse-driver"},
+		uris:        []string{"clickhouse://"},
+		envPrefixes: []string{"CLICKHOUSE_"},
+	},
+	{
+		name:        "dynamodb",
+		kind:        domain.NodeDatabase,
+		packages:    []string{"aws-sdk-go-v2/service/dynamodb", "aws-sdk-go/service/dynamodb", "@aws-sdk/client-dynamodb"},
+		envPrefixes: []string{"DYNAMODB_"},
+	},
+}
+
+var queuePatterns = []infraPattern{
+	{
+		name:        "kafka",
+		kind:        domain.NodeQueue,
+		packages:    []string{"github.com/twmb/franz-go", "github.com/segmentio/kafka-go", "github.com/IBM/sarama", "github.com/Shopify/sarama", "kafkajs", "confluent-kafka", "confluent_kafka", "aiokafka", "kafka-python"},
+		envPrefixes: []string{"KAFKA_"},
+	},
+	{
+		name:        "rabbitmq",
+		kind:        domain.NodeQueue,
+		packages:    []string{"github.com/rabbitmq/amqp091-go", "github.com/streadway/amqp", "amqplib", "pika", "aio_pika", "aio-pika"},
+		uris:        []string{"amqp://", "amqps://"},
+		envPrefixes: []string{"RABBITMQ_", "AMQP_"},
+	},
+	{
+		name:        "nats",
+		kind:        domain.NodeQueue,
+		packages:    []string{"github.com/nats-io/nats.go", "nats", "nats-py"},
+		uris:        []string{"nats://"},
+		envPrefixes: []string{"NATS_"},
+	},
+	{
+		name:        "sqs",
+		kind:        domain.NodeQueue,
+		packages:    []string{"aws-sdk-go-v2/service/sqs", "aws-sdk-go/service/sqs", "@aws-sdk/client-sqs"},
+		envPrefixes: []string{"SQS_"},
+	},
+	{
+		name:        "pubsub",
+		kind:        domain.NodeQueue,
+		packages:    []string{"cloud.google.com/go/pubsub", "@google-cloud/pubsub", "google-cloud-pubsub", "google.cloud.pubsub"},
+		envPrefixes: []string{"PUBSUB_"},
+	},
+}
+
+var externalPatterns = []infraPattern{
+	{
+		name:          "stripe-api",
+		kind:          domain.NodeExternal,
+		packages:      []string{"github.com/stripe/stripe-go", "stripe"},
+		envPrefixes:   []string{"STRIPE_"},
+		urlSubstrings: []string{"api.stripe.com"},
+	},
+	{
+		name:          "openai-api",
+		kind:          domain.NodeExternal,
+		packages:      []string{"github.com/sashabaranov/go-openai", "github.com/openai/openai-go", "openai"},
+		envPrefixes:   []string{"OPENAI_"},
+		urlSubstrings: []string{"api.openai.com"},
+	},
+	{
+		name:          "anthropic-api",
+		kind:          domain.NodeExternal,
+		packages:      []string{"github.com/anthropics/anthropic-sdk-go", "@anthropic-ai/sdk", "anthropic"},
+		envPrefixes:   []string{"ANTHROPIC_"},
+		urlSubstrings: []string{"api.anthropic.com"},
+	},
+	{
+		name:          "github-api",
+		kind:          domain.NodeExternal,
+		packages:      []string{"github.com/google/go-github", "@octokit/rest", "@octokit/core", "octokit", "pygithub"},
+		envPrefixes:   []string{"GITHUB_TOKEN", "GITHUB_API_"},
+		urlSubstrings: []string{"api.github.com"},
+	},
+	{
+		name:          "slack-api",
+		kind:          domain.NodeExternal,
+		packages:      []string{"github.com/slack-go/slack", "@slack/web-api", "@slack/bolt", "slack_sdk", "slack-sdk"},
+		envPrefixes:   []string{"SLACK_WEBHOOK", "SLACK_BOT_TOKEN", "SLACK_TOKEN"},
+		urlSubstrings: []string{"hooks.slack.com", "slack.com/api"},
+	},
+	{
+		name:          "twilio-api",
+		kind:          domain.NodeExternal,
+		packages:      []string{"github.com/twilio/twilio-go", "twilio"},
+		envPrefixes:   []string{"TWILIO_"},
+		urlSubstrings: []string{"api.twilio.com"},
+	},
+	{
+		name:          "sendgrid-api",
+		kind:          domain.NodeExternal,
+		packages:      []string{"github.com/sendgrid/sendgrid-go", "@sendgrid/mail", "sendgrid"},
+		envPrefixes:   []string{"SENDGRID_"},
+		urlSubstrings: []string{"api.sendgrid.com"},
+	},
+	{
+		name:          "aws-s3",
+		kind:          domain.NodeExternal,
+		packages:      []string{"aws-sdk-go-v2/service/s3", "aws-sdk-go/service/s3", "@aws-sdk/client-s3"},
+		envPrefixes:   []string{"S3_BUCKET", "AWS_S3_"},
+		urlSubstrings: []string{"s3.amazonaws.com"},
+	},
+	{
+		name:        "ollama",
+		kind:        domain.NodeExternal,
+		packages:    []string{"github.com/ollama/ollama", "ollama"},
+		envPrefixes: []string{"OLLAMA_"},
+	},
+	{
+		name:          "betterstack",
+		kind:          domain.NodeExternal,
+		envPrefixes:   []string{"BETTER_STACK_", "BETTERSTACK_"},
+		urlSubstrings: []string{"betterstack.com", "betterstackdata.com", "logtail.com"},
+	},
+	{
+		name:          "infisical",
+		kind:          domain.NodeExternal,
+		packages:      []string{"@infisical/sdk", "github.com/infisical/go-sdk"},
+		envPrefixes:   []string{"INFISICAL_"},
+		urlSubstrings: []string{"infisical.com"},
+	},
+	{
+		name:          "supabase",
+		kind:          domain.NodeExternal,
+		packages:      []string{"@supabase/supabase-js", "@supabase/ssr", "supabase"},
+		envPrefixes:   []string{"SUPABASE_"},
+		urlSubstrings: []string{"supabase.co"},
+	},
+	{
+		name:          "posthog",
+		kind:          domain.NodeExternal,
+		packages:      []string{"posthog-js", "posthog-node", "github.com/posthog/posthog-go"},
+		envPrefixes:   []string{"POSTHOG_"},
+		urlSubstrings: []string{"posthog.com"},
+	},
+	{
+		name:          "aws",
+		kind:          domain.NodeExternal,
+		packages:      []string{"github.com/aws/aws-sdk-go-v2", "github.com/aws/aws-sdk-go", "@aws-sdk/"},
+		envPrefixes:   []string{"AWS_ACCOUNT_", "AWS_REGION", "AWS_ACCESS_KEY", "AWS_SECRET_", "ROUTE53_"},
+		urlSubstrings: []string{"amazonaws.com"},
+	},
+	{
+		name:        "autumn",
+		kind:        domain.NodeExternal,
+		packages:    []string{"autumn-js", "useautumn"},
+		envPrefixes: []string{"AUTUMN_"},
+	},
+	{
+		name:          "sentry",
+		kind:          domain.NodeExternal,
+		packages:      []string{"@sentry/", "github.com/getsentry/sentry-go", "sentry-sdk"},
+		envPrefixes:   []string{"SENTRY_"},
+		urlSubstrings: []string{"sentry.io"},
+	},
+	{
+		name:          "datadog",
+		kind:          domain.NodeExternal,
+		envPrefixes:   []string{"DD_API_KEY", "DATADOG_"},
+		urlSubstrings: []string{"datadoghq.com"},
+	},
+	{
+		name:        "clerk",
+		kind:        domain.NodeExternal,
+		packages:    []string{"@clerk/"},
+		envPrefixes: []string{"CLERK_"},
+	},
+	{
+		name:          "resend",
+		kind:          domain.NodeExternal,
+		packages:      []string{"resend", "github.com/resend/resend-go"},
+		envPrefixes:   []string{"RESEND_"},
+		urlSubstrings: []string{"api.resend.com"},
+	},
+}
+
+// isOneShotComposeHelper returns true for short-lived init/keygen containers
+// (e.g. restart: "no" with alpine/busybox/curl image).
+func isOneShotComposeHelper(image, restart string) bool {
+	r := strings.ToLower(strings.TrimSpace(restart))
+	if r != "no" && r != "never" {
+		return false
+	}
+	lower := strings.ToLower(strings.TrimSpace(image))
+	if idx := strings.IndexAny(lower, ":@"); idx > 0 {
+		lower = lower[:idx]
+	}
+	if idx := strings.LastIndexByte(lower, '/'); idx >= 0 {
+		lower = lower[idx+1:]
+	}
+	switch lower {
+	case "alpine", "busybox", "debian", "ubuntu", "curl", "curlimages":
+		return true
+	}
+	return false
+}
+
+// isComposeFile reports whether a filename matches docker-compose*.yml/yaml or compose*.yml/yaml.
+func isComposeFile(lowerBase string) bool {
+	if !strings.HasSuffix(lowerBase, ".yml") && !strings.HasSuffix(lowerBase, ".yaml") {
+		return false
+	}
+	return strings.HasPrefix(lowerBase, "docker-compose") ||
+		lowerBase == "compose.yml" ||
+		lowerBase == "compose.yaml" ||
+		strings.HasPrefix(lowerBase, "compose.") ||
+		strings.HasPrefix(lowerBase, "compose-")
+}
+// classifyImageKind determines whether a container image represents a database, queue, or application service.
+// Returns (kind, skip): skip=true only for local observability/dev sidecars (jaeger, prometheus, grafana, mailhog).
+func classifyImageKind(image string) (domain.NodeKind, bool) {
+	if strings.TrimSpace(image) == "" {
+		return domain.NodeService, false
+	}
+	lower := strings.ToLower(strings.TrimSpace(image))
+	// Strip registry prefixes
+	for _, pref := range []string{"docker.io/library/", "docker.io/", "ghcr.io/", "public.ecr.aws/", "gcr.io/", "quay.io/"} {
+		lower = strings.TrimPrefix(lower, pref)
+	}
+	// Strip tag or digest
+	if idx := strings.IndexAny(lower, ":@"); idx > 0 {
+		lower = lower[:idx]
+	}
+	// Match against final image segment as well as full repo path
+	base := lower
+	if idx := strings.LastIndexByte(lower, '/'); idx >= 0 {
+		base = lower[idx+1:]
+	}
+
+	// Skip pure local dev/observability plumbing sidecars
+	for _, skip := range []string{"jaeger", "all-in-one", "otel-collector", "prometheus", "grafana", "mailhog", "zookeeper"} {
+		if base == skip || strings.Contains(lower, "jaegertracing/") || strings.Contains(lower, "otel/") || strings.Contains(lower, "prom/prometheus") || strings.Contains(lower, "grafana/") {
+			return domain.NodeService, true
+		}
+	}
+
+	for _, db := range []string{"postgres", "postgis", "timescaledb", "timescale", "pgvector", "qdrant", "weaviate", "milvus", "chroma", "mysql", "mariadb", "mongo", "redis", "valkey", "memcached", "sqlite", "clickhouse", "elasticsearch", "opensearch", "dynamodb", "cockroach", "cassandra", "scylladb", "neo4j"} {
+		if base == db || strings.HasPrefix(base, db+"-") || strings.Contains(base, db) || strings.Contains(lower, db) {
+			return domain.NodeDatabase, false
+		}
+	}
+	for _, q := range []string{"kafka", "cp-kafka", "redpanda", "rabbitmq", "nats", "localstack", "pulsar", "activemq", "nsq"} {
+		if base == q || strings.HasPrefix(base, q+"-") || strings.Contains(base, q) {
+			return domain.NodeQueue, false
+		}
+	}
+	return domain.NodeService, false
+}
+
+// discoverCodeMarkerServices inspects directories for go.mod, package.json, pyproject.toml,
+// requirements.txt, and Dockerfile to detect services and languages even with zero tessera.yaml/compose/openapi.
+func discoverCodeMarkerServices(absRoot string, svcs map[string]*serviceRecord, ensureSvc func(name, rootPath, source string, kind domain.NodeKind) *serviceRecord) {
+	type dirMarker struct {
+		relDir      string
+		lang        string
+		inferredSvc string
+		isWorkspace bool
+		hasGoMod    bool
+		hasPkgJSON  bool
+		hasPy       bool
+		hasDocker   bool
+	}
+	markers := map[string]*dirMarker{}
+	getMarker := func(relDir string) *dirMarker {
+		relDir = normalizeRelPath(relDir)
+		m, ok := markers[relDir]
+		if !ok {
+			m = &dirMarker{relDir: relDir}
+			markers[relDir] = m
+		}
+		return m
+	}
+
+	_ = filepath.WalkDir(absRoot, func(path string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return nil
+		}
+		rel, _ := filepath.Rel(absRoot, path)
+		rel = filepath.ToSlash(rel)
+		if d.IsDir() {
+			name := d.Name()
+			if skipDirs[name] || (strings.HasPrefix(name, ".") && path != absRoot) {
+				return filepath.SkipDir
+			}
+			if path != absRoot && ignoredMarkerDirs[strings.ToLower(name)] {
+				return filepath.SkipDir
+			}
+			// Keep marker scan shallow (depth <= 3)
+			if path != absRoot && strings.Count(rel, "/") >= 3 {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+
+		base := d.Name()
+		lower := strings.ToLower(base)
+		relDir := normalizeRelPath(filepath.Dir(rel))
+
+		switch lower {
+		case "go.mod":
+			m := getMarker(relDir)
+			m.hasGoMod = true
+			if m.lang == "" {
+				m.lang = "go"
+			}
+			if data, err := os.ReadFile(path); err == nil {
+				if match := reGoModModule.FindSubmatch(data); len(match) > 1 {
+					if name := deriveGoModuleServiceName(string(match[1])); name != "" {
+						m.inferredSvc = name
+					}
+				}
+			}
+		case "package.json":
+			m := getMarker(relDir)
+			m.hasPkgJSON = true
+			if data, err := os.ReadFile(path); err == nil {
+				var pkg struct {
+					Name            string            `json:"name"`
+					Workspaces      any               `json:"workspaces"`
+					Dependencies    map[string]string `json:"dependencies"`
+					DevDependencies map[string]string `json:"devDependencies"`
+				}
+				if json.Unmarshal(data, &pkg) == nil {
+					if pkg.Workspaces != nil {
+						m.isWorkspace = true
+					}
+					if name := cleanPkgName(pkg.Name); name != "" && m.inferredSvc == "" {
+						m.inferredSvc = name
+					}
+					if _, hasTS := pkg.DevDependencies["typescript"]; hasTS {
+						m.lang = "typescript"
+					} else if _, hasTS2 := pkg.Dependencies["typescript"]; hasTS2 {
+						m.lang = "typescript"
+					}
+				}
+			}
+			if m.lang == "" {
+				if _, err := os.Stat(filepath.Join(filepath.Dir(path), "tsconfig.json")); err == nil {
+					m.lang = "typescript"
+				} else {
+					m.lang = "javascript"
+				}
+			}
+		case "pyproject.toml":
+			m := getMarker(relDir)
+			m.hasPy = true
+			if m.lang == "" {
+				m.lang = "python"
+			}
+			if data, err := os.ReadFile(path); err == nil {
+				if match := rePyProjName.FindSubmatch(data); len(match) > 1 && m.inferredSvc == "" {
+					m.inferredSvc = strings.TrimSpace(string(match[1]))
+				}
+			}
+		case "requirements.txt":
+			m := getMarker(relDir)
+			m.hasPy = true
+			if m.lang == "" {
+				m.lang = "python"
+			}
+		case "dockerfile":
+			m := getMarker(relDir)
+			m.hasDocker = true
+		}
+		return nil
+	})
+
+	// Skip image-only compose services (like ollama) when checking code-marker language enrichment
+	for _, rec := range svcs {
+		if rec.kind != domain.NodeService || rec.imageOnly {
+			continue
+		}
+		if m, ok := markers[rec.rootPath]; ok && m.lang != "" {
+			rec.language = m.lang
+		} else if strings.HasPrefix(rec.rootPath, "cmd/") {
+			if rootM, ok := markers[""]; ok && rootM.hasGoMod {
+				rec.language = "go"
+			}
+		}
+	}
+
+	// Build lookup of already-claimed rootPaths
+	claimedRoots := map[string]*serviceRecord{}
+	appServiceCount := 0
+	for _, rec := range svcs {
+		if rec.kind == domain.NodeService && !rec.imageOnly {
+			appServiceCount++
+			if rec.rootPath != "" {
+				claimedRoots[rec.rootPath] = rec
+			}
+		}
+	}
+
+	// 2. Register subdirectory code-marker services (skip root "" for now)
+	dirs := make([]string, 0, len(markers))
+	for dir := range markers {
+		dirs = append(dirs, dir)
+	}
+	sort.Strings(dirs)
+
+	for _, dir := range dirs {
+		if dir == "" {
+			continue
+		}
+		m := markers[dir]
+		if m.isWorkspace {
+			continue
+		}
+		if existing, ok := claimedRoots[dir]; ok {
+			if existing.language == "" && m.lang != "" {
+				existing.language = m.lang
+			}
+			continue
+		}
+		// Skip nested subdirs inside an already claimed service root
+		insideClaimed := false
+		for cr := range claimedRoots {
+			if strings.HasPrefix(dir, cr+"/") {
+				insideClaimed = true
+				break
+			}
+		}
+		if insideClaimed {
+			continue
+		}
+
+		// Create a service for marker directories that represent standalone packages/services
+		if m.hasGoMod || m.hasPkgJSON || m.hasPy || m.hasDocker {
+			name := filepath.Base(dir)
+			if m.inferredSvc != "" && isSimpleDirName(name) {
+				name = m.inferredSvc
+			}
+			rec := ensureSvc(name, dir, "code-marker", domain.NodeService)
+			if rec != nil {
+				if rec.language == "" {
+					rec.language = m.lang
+				}
+				claimedRoots[dir] = rec
+				appServiceCount++
+			}
+		}
+	}
+
+	// 3. If NO application services exist yet, treat the repo root itself as a single service!
+	if appServiceCount == 0 {
+		rootM := markers[""]
+		svcName := filepath.Base(absRoot)
+		lang := ""
+		if rootM != nil {
+			if rootM.inferredSvc != "" {
+				svcName = rootM.inferredSvc
+			}
+			lang = rootM.lang
+		}
+		if lang == "" {
+			lang = detectDominantLanguage(absRoot)
+		}
+		if svcName != "" && svcName != "." && svcName != "/" {
+			rec := ensureSvc(svcName, "", "code-marker", domain.NodeService)
+			if rec != nil && rec.language == "" {
+				rec.language = lang
+			}
+		}
+	} else if rootM, ok := markers[""]; ok && rootM.hasGoMod {
+		// If root has go.mod and there is exactly 1 Go cmd/<name> service, ensure its language is "go"
+		for _, rec := range svcs {
+			if rec.kind == domain.NodeService && strings.HasPrefix(rec.rootPath, "cmd/") && rec.language == "" {
+				rec.language = "go"
+			}
+		}
+	}
+}
+
+// analyzeCodebase performs deep static analysis of source files, manifests, and config files
+// to extract exposed routes, required env vars, databases, queues, external APIs, outgoing
+// service calls, git contributors, and synthesized draft OpenAPI specs.
+func analyzeCodebase(
+	absRoot string,
+	svcs map[string]*serviceRecord,
+	ensureSvc func(name, rootPath, source string, kind domain.NodeKind) *serviceRecord,
+	addDep func(domain.InferredDepInfo),
+	res *AutoDetectResult,
+	synthesizeContracts bool,
+) {
+	signalsBySvc := map[string]*codeSignals{}
+	appServices := []*serviceRecord{}
+	goServices := []*serviceRecord{}
+	var rootSvc *serviceRecord
+
+	for _, rec := range svcs {
+		if rec.kind == domain.NodeService && !rec.imageOnly {
+			signalsBySvc[rec.name] = newCodeSignals()
+			appServices = append(appServices, rec)
+			if rec.language == "go" || strings.HasPrefix(rec.rootPath, "cmd/") {
+				goServices = append(goServices, rec)
+			}
+			if rec.rootPath == "" {
+				if rootSvc == nil || rec.hasExplicitR {
+					rootSvc = rec
+				}
+			}
+		}
+	}
+	// Deterministic ordering for appServices
+	sort.Slice(appServices, func(i, j int) bool { return appServices[i].name < appServices[j].name })
+	if len(appServices) == 0 {
+		return
+	}
+
+	// Seed env vars already parsed from docker-compose & k8s into each service's signals
+	for _, rec := range appServices {
+		sig := signalsBySvc[rec.name]
+		for _, ev := range rec.envVars {
+			key := strings.TrimSpace(ev.key)
+			if key != "" && !ignoredEnvVars[key] {
+				sig.envVars[key] = true
+				checkEnvKeyAndValue(sig, key, ev.value)
+			}
+		}
+	}
+
+	// Assign a file path to its owning application service
+	assignFileToService := func(relPath string) *serviceRecord {
+		best := (*serviceRecord)(nil)
+		bestLen := -1
+		for _, rec := range appServices {
+			if rec.rootPath == "" {
+				continue
+			}
+			if relPath == rec.rootPath || strings.HasPrefix(relPath, rec.rootPath+"/") {
+				if len(rec.rootPath) > bestLen {
+					bestLen = len(rec.rootPath)
+					best = rec
+				}
+			}
+		}
+		if best != nil {
+			return best
+		}
+		if rootSvc != nil {
+			return rootSvc
+		}
+		ext := strings.ToLower(filepath.Ext(relPath))
+		base := strings.ToLower(filepath.Base(relPath))
+		if (ext == ".go" || base == "go.mod") && len(goServices) == 1 {
+			return goServices[0]
+		}
+		if len(appServices) == 1 {
+			return appServices[0]
+		}
+		return nil
+	}
+
+	// Walk files for deep code & config analysis
+	_ = filepath.WalkDir(absRoot, func(path string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return nil
+		}
+		rel, _ := filepath.Rel(absRoot, path)
+		rel = normalizeRelPath(rel)
+
+		if d.IsDir() {
+			name := d.Name()
+			if skipDirs[name] || (strings.HasPrefix(name, ".") && path != absRoot) {
+				return filepath.SkipDir
+			}
+			if name == "testdata" {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+
+		base := d.Name()
+		lowerBase := strings.ToLower(base)
+		ext := strings.ToLower(filepath.Ext(base))
+
+		// Skip test files for source analysis
+		if isTestFile(lowerBase) {
+			return nil
+		}
+
+		isManifest := lowerBase == "go.mod" || lowerBase == "package.json" || lowerBase == "pyproject.toml" || lowerBase == "requirements.txt"
+		isDotEnv := lowerBase == ".env.example" || lowerBase == ".env.sample" || lowerBase == ".env.template" || lowerBase == ".env.local.example"
+		isCode := ext == ".go" || ext == ".ts" || ext == ".tsx" || ext == ".js" || ext == ".jsx" || ext == ".mjs" || ext == ".cjs" || ext == ".py"
+
+		if !isManifest && !isDotEnv && !isCode {
+			return nil
+		}
+
+		rec := assignFileToService(rel)
+		if rec == nil {
+			return nil
+		}
+		sig := signalsBySvc[rec.name]
+
+		fi, err := d.Info()
+		if err != nil || fi.Size() > 1024*1024 {
+			return nil
+		}
+		rawBytes, err := os.ReadFile(path)
+		if err != nil {
+			return nil
+		}
+		content := string(rawBytes)
+
+		switch {
+		case lowerBase == "go.mod":
+			if rec.language == "" {
+				rec.language = "go"
+			}
+			analyzeGoMod(sig, content)
+		case lowerBase == "package.json":
+			analyzePackageJSON(sig, rec, rawBytes)
+		case lowerBase == "pyproject.toml" || lowerBase == "requirements.txt":
+			if rec.language == "" {
+				rec.language = "python"
+			}
+			analyzePythonManifest(sig, content)
+		case isDotEnv:
+			analyzeDotEnv(sig, content)
+		case ext == ".go":
+			if rec.language == "" {
+				rec.language = "go"
+			}
+			analyzeGoSource(sig, content)
+		case ext == ".ts" || ext == ".tsx" || ext == ".js" || ext == ".jsx" || ext == ".mjs" || ext == ".cjs":
+			if rec.language == "" {
+				if ext == ".ts" || ext == ".tsx" {
+					rec.language = "typescript"
+				} else {
+					rec.language = "javascript"
+				}
+			}
+			analyzeJSSource(sig, rel, content)
+		case ext == ".py":
+			if rec.language == "" {
+				rec.language = "python"
+			}
+			analyzePythonSource(sig, content)
+		}
+		return nil
+	})
+
+	// Build a lookup of existing infrastructure nodes (e.g. from docker-compose) so we don't duplicate
+	existingInfraByType := map[string]string{} // e.g. "postgres" -> "postgres" or "db"
+	for name, rec := range svcs {
+		if rec.kind == domain.NodeDatabase || rec.kind == domain.NodeQueue || rec.kind == domain.NodeExternal {
+			ln := strings.ToLower(name)
+			li := strings.ToLower(rec.image)
+			existingInfraByType[ln] = name
+			for _, p := range append(append([]infraPattern{}, dbPatterns...), queuePatterns...) {
+				if strings.Contains(ln, p.name) || (li != "" && strings.Contains(li, p.name)) {
+					if _, exists := existingInfraByType[p.name]; !exists {
+						existingInfraByType[p.name] = name
+					}
+				}
+			}
+		}
+	}
+
+	// Track which services already have an explicit OpenAPI spec
+	hasOpenAPI := map[string]bool{}
+	for _, sp := range res.Specs {
+		if sp.Protocol == domain.ProtocolOpenAPI {
+			hasOpenAPI[sp.ServiceName] = true
+		}
+	}
+
+	// Check if git history is available at absRoot
+	hasGit := hasGitRepo(absRoot)
+
+	// Finalize RuntimeNeeds, create infra nodes + static edges, infer owners, and synthesize draft OpenAPI
+	for _, rec := range appServices {
+		sig := signalsBySvc[rec.name]
+
+		// Also include any docker-compose/k8s infra dependencies already wired in rec.deps
+		for depName := range rec.deps {
+			if target, ok := svcs[depName]; ok {
+				switch target.kind {
+				case domain.NodeDatabase:
+					sig.databases[target.name] = true
+				case domain.NodeQueue:
+					sig.queues[target.name] = true
+				case domain.NodeExternal:
+					sig.externalAPIs[target.name] = true
+				}
+			}
+		}
+
+		// Wire Databases
+		for _, dbName := range sortedKeys(sig.databases) {
+			nodeName := dbName
+			if mapped, ok := existingInfraByType[dbName]; ok {
+				nodeName = mapped
+			}
+			if _, exists := svcs[nodeName]; !exists {
+				ensureSvc(nodeName, "", "code-analysis", domain.NodeDatabase)
+			}
+			addDep(domain.InferredDepInfo{
+				Consumer:     rec.name,
+				Producer:     nodeName,
+				OperationKey: "*",
+				Source:       "code:database",
+				Evidence:     "database dependency: " + dbName,
+			})
+		}
+
+		// Wire Queues
+		for _, qName := range sortedKeys(sig.queues) {
+			nodeName := qName
+			if mapped, ok := existingInfraByType[qName]; ok {
+				nodeName = mapped
+			}
+			if _, exists := svcs[nodeName]; !exists {
+				ensureSvc(nodeName, "", "code-analysis", domain.NodeQueue)
+			}
+			addDep(domain.InferredDepInfo{
+				Consumer:     rec.name,
+				Producer:     nodeName,
+				OperationKey: "*",
+				Source:       "code:queue",
+				Evidence:     "queue dependency: " + qName,
+			})
+		}
+
+		// Wire External APIs
+		for _, extName := range sortedKeys(sig.externalAPIs) {
+			if _, exists := svcs[extName]; !exists {
+				ensureSvc(extName, "", "code-analysis", domain.NodeExternal)
+			}
+			addDep(domain.InferredDepInfo{
+				Consumer:     rec.name,
+				Producer:     extName,
+				OperationKey: "*",
+				Source:       "code:external",
+				Evidence:     "external API dependency: " + extName,
+			})
+		}
+
+		// Wire outgoing service-to-service calls inferred from source code URLs & *_SERVICE_URL env vars
+		for host, ev := range sig.calledHosts {
+			for _, target := range matchHostToKnownServices(host, svcs) {
+				if target == rec.name {
+					continue
+				}
+				addDep(domain.InferredDepInfo{
+					Consumer:     rec.name,
+					Producer:     target,
+					OperationKey: "*",
+					Source:       "code:http",
+					Evidence:     ev,
+				})
+			}
+		}
+		for envKey, ev := range sig.calledEnvRef {
+			for _, target := range matchEnvKeyToKnownServices(envKey, svcs) {
+				if target == rec.name {
+					continue
+				}
+				addDep(domain.InferredDepInfo{
+					Consumer:     rec.name,
+					Producer:     target,
+					OperationKey: "*",
+					Source:       "code:env",
+					Evidence:     ev,
+				})
+			}
+		}
+
+		// Wire frontend/UI apps (vite proxy or relative /api /v1 fetch) to the primary backend service
+		if sig.callsLocalAPI && isFrontendService(rec) {
+			if backend := findPrimaryBackendService(absRoot, rec.name, appServices); backend != "" {
+				addDep(domain.InferredDepInfo{
+					Consumer:     rec.name,
+					Producer:     backend,
+					OperationKey: "*",
+					Source:       "code:http",
+					Evidence:     "frontend proxy / relative API calls",
+				})
+			}
+		}
+
+		// Infer real owners from CODEOWNERS + git log
+		owners := []string{}
+		ownerSeen := map[string]bool{}
+		addOwner := func(o string) {
+			o = strings.TrimSpace(o)
+			if o == "" || ownerSeen[o] {
+				return
+			}
+			ownerSeen[o] = true
+			owners = append(owners, o)
+		}
+		if len(res.CodeOwners) > 0 {
+			if co := matchCodeOwner(rec.rootPath, rec.name, res.Specs, res.CodeOwners); co != "" {
+				addOwner(co)
+			}
+		}
+		if hasGit {
+			for _, contrib := range inferGitOwners(absRoot, rec.rootPath, 3) {
+				addOwner(contrib)
+			}
+		}
+
+		routes := sortedKeys(sig.routes)
+		envVars := sortedKeys(sig.envVars)
+		dbs := sortedKeys(sig.databases)
+		queues := sortedKeys(sig.queues)
+		exts := sortedKeys(sig.externalAPIs)
+
+		if len(routes) > 0 || len(envVars) > 0 || len(dbs) > 0 || len(queues) > 0 || len(exts) > 0 || len(owners) > 0 {
+			rec.runtimeNeeds = &domain.RuntimeNeeds{
+				EnvVars:        envVars,
+				Databases:      dbs,
+				Queues:         queues,
+				ExternalAPIs:   exts,
+				InferredOwners: owners,
+				ExposedRoutes:  routes,
+			}
+		}
+
+		// Synthesize a clean draft OpenAPI 3.0.3 spec when service exposes HTTP routes and has no explicit OpenAPI spec
+		if synthesizeContracts && !hasOpenAPI[rec.name] && len(routes) > 0 {
+			if specYAML := SynthesizeOpenAPISpec(rec.name, routes); specYAML != "" {
+				ifaceName := "inferred-http"
+				rec.ifaces[ifaceName] = true
+				res.Specs = append(res.Specs, AutoDetectSpec{
+					ServiceName:   rec.name,
+					InterfaceName: ifaceName,
+					RelPath:       fmt.Sprintf("inferred:%s/openapi.yaml", rec.name),
+					Protocol:      domain.ProtocolOpenAPI,
+					Content:       specYAML,
+				})
+			}
+		}
+	}
+}
+
+func analyzeGoMod(sig *codeSignals, content string) {
+	for _, line := range strings.Split(content, "\n") {
+		fields := strings.Fields(strings.TrimSpace(line))
+		if len(fields) == 0 {
+			continue
+		}
+		mod := fields[0]
+		if mod == "require" && len(fields) >= 2 {
+			mod = fields[1]
+		}
+		matchPackageToInfra(sig, mod)
+	}
+}
+
+func analyzePackageJSON(sig *codeSignals, rec *serviceRecord, raw []byte) {
+	var pkg struct {
+		Dependencies    map[string]string `json:"dependencies"`
+		DevDependencies map[string]string `json:"devDependencies"`
+	}
+	if json.Unmarshal(raw, &pkg) != nil {
+		return
+	}
+	if rec.language == "" {
+		if _, ok := pkg.DevDependencies["typescript"]; ok {
+			rec.language = "typescript"
+		} else if _, ok := pkg.Dependencies["typescript"]; ok {
+			rec.language = "typescript"
+		} else {
+			rec.language = "javascript"
+		}
+	}
+	for dep := range pkg.Dependencies {
+		matchPackageToInfra(sig, dep)
+	}
+	for dep := range pkg.DevDependencies {
+		if dep == "prisma" {
+			matchPackageToInfra(sig, dep)
+		}
+	}
+}
+
+func analyzePythonManifest(sig *codeSignals, content string) {
+	for _, line := range strings.Split(content, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		// Handle requirements.txt ("psycopg2-binary>=2.9") and pyproject.toml ("\"redis>=5.0\",")
+		cleaned := strings.Trim(line, "\"',[] ")
+		pkg := strings.FieldsFunc(cleaned, func(r rune) bool {
+			return r == '=' || r == '>' || r == '<' || r == '~' || r == '!' || r == '[' || r == ' ' || r == ';'
+		})
+		if len(pkg) > 0 {
+			matchPackageToInfra(sig, strings.ToLower(pkg[0]))
+		}
+	}
+}
+
+func analyzeDotEnv(sig *codeSignals, content string) {
+	for _, line := range strings.Split(content, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		line = strings.TrimPrefix(line, "export ")
+		k, v, ok := strings.Cut(line, "=")
+		if !ok {
+			continue
+		}
+		k = strings.TrimSpace(k)
+		v = strings.Trim(strings.TrimSpace(v), `"'`)
+		if k != "" && reDotEnvKey.MatchString(k+"=") && !ignoredEnvVars[k] {
+			sig.envVars[k] = true
+			checkEnvKeyAndValue(sig, k, v)
+		}
+	}
+}
+
+func analyzeGoSource(sig *codeSignals, content string) {
+	// Routes
+	for _, m := range reGoHandleFunc.FindAllStringSubmatch(content, -1) {
+		method := strings.ToUpper(strings.TrimSpace(m[1]))
+		path := normalizeRoutePath(m[2])
+		if path == "" || path == "/" {
+			continue
+		}
+		if method == "" {
+			method = "GET"
+		}
+		sig.routes[method+" "+path] = true
+	}
+	for _, m := range reGoFramework.FindAllStringSubmatch(content, -1) {
+		method := strings.ToUpper(strings.TrimSpace(m[1]))
+		path := normalizeRoutePath(m[2])
+		if path == "" || path == "/" {
+			continue
+		}
+		sig.routes[method+" "+path] = true
+	}
+	for _, m := range reGoGRPCReg.FindAllStringSubmatch(content, -1) {
+		if len(m) > 1 && m[1] != "" {
+			sig.routes["GRPC "+m[1]] = true
+		}
+	}
+
+	// Env vars
+	for _, m := range reGoEnv.FindAllStringSubmatch(content, -1) {
+		k := m[1]
+		if !ignoredEnvVars[k] {
+			sig.envVars[k] = true
+			checkEnvKeyAndValue(sig, k, "")
+		}
+	}
+
+	// Imports -> DB / Queue / External SDKs
+	for _, m := range reGoImportLine.FindAllStringSubmatch(content, -1) {
+		matchPackageToInfra(sig, m[1])
+	}
+
+	// Connection URIs & External/Internal URLs
+	scanURIsAndURLs(sig, content)
+}
+
+func analyzeJSSource(sig *codeSignals, relPath, content string) {
+	// Express / Fastify / Hono routes
+	for _, m := range reJSRoute.FindAllStringSubmatch(content, -1) {
+		method := strings.ToUpper(strings.TrimSpace(m[1]))
+		path := normalizeRoutePath(m[2])
+		if path == "" || path == "/" {
+			continue
+		}
+		sig.routes[method+" "+path] = true
+	}
+
+	// Next.js App Router: app/api/.../route.{ts,tsx,js,mjs}
+	lowerRel := strings.ToLower(relPath)
+	base := filepath.Base(lowerRel)
+	if (base == "route.ts" || base == "route.tsx" || base == "route.js" || base == "route.mjs") &&
+		(strings.Contains(lowerRel, "/app/api/") || strings.HasPrefix(lowerRel, "app/api/") || strings.Contains(lowerRel, "/src/app/api/")) {
+		idx := strings.Index(lowerRel, "app/api/")
+		apiPath := "/" + strings.TrimPrefix(filepath.ToSlash(filepath.Dir(relPath[idx:])), "app/")
+		apiPath = normalizeRoutePath(apiPath)
+		for _, m := range reNextJSHandler.FindAllStringSubmatch(content, -1) {
+			sig.routes[strings.ToUpper(m[1])+" "+apiPath] = true
+		}
+	}
+
+	// Env vars
+	for _, m := range reJSEnvDot.FindAllStringSubmatch(content, -1) {
+		k := m[1]
+		if !ignoredEnvVars[k] {
+			sig.envVars[k] = true
+			checkEnvKeyAndValue(sig, k, "")
+		}
+	}
+	for _, m := range reJSEnvIdx.FindAllStringSubmatch(content, -1) {
+		k := m[1]
+		if !ignoredEnvVars[k] {
+			sig.envVars[k] = true
+			checkEnvKeyAndValue(sig, k, "")
+		}
+	}
+
+	// Imports -> DB / Queue / External SDKs
+	for _, m := range reJSImportLine.FindAllStringSubmatch(content, -1) {
+		matchPackageToInfra(sig, m[1])
+	}
+
+	if reFrontendAPI.MatchString(content) {
+		sig.callsLocalAPI = true
+	}
+
+	scanURIsAndURLs(sig, content)
+}
+
+func analyzePythonSource(sig *codeSignals, content string) {
+	// FastAPI / Starlette / Flask decorators
+	for _, m := range rePyDecorator.FindAllStringSubmatch(content, -1) {
+		method := strings.ToUpper(strings.TrimSpace(m[1]))
+		path := normalizeRoutePath(m[2])
+		if path == "" || path == "/" {
+			continue
+		}
+		sig.routes[method+" "+path] = true
+	}
+	for _, m := range rePyFlaskRt.FindAllStringSubmatch(content, -1) {
+		path := normalizeRoutePath(m[1])
+		if path == "" || path == "/" {
+			continue
+		}
+		methods := rePyMethods.FindAllStringSubmatch(m[2], -1)
+		if len(methods) == 0 {
+			sig.routes["GET "+path] = true
+		} else {
+			for _, mm := range methods {
+				sig.routes[strings.ToUpper(mm[1])+" "+path] = true
+			}
+		}
+	}
+
+	// Env vars
+	for _, m := range rePyEnv.FindAllStringSubmatch(content, -1) {
+		k := m[1]
+		if !ignoredEnvVars[k] {
+			sig.envVars[k] = true
+			checkEnvKeyAndValue(sig, k, "")
+		}
+	}
+	for _, m := range rePyEnvIdx.FindAllStringSubmatch(content, -1) {
+		k := m[1]
+		if !ignoredEnvVars[k] {
+			sig.envVars[k] = true
+			checkEnvKeyAndValue(sig, k, "")
+		}
+	}
+
+	// Imports
+	for _, m := range rePyImportLine.FindAllStringSubmatch(content, -1) {
+		if m[1] != "" {
+			matchPackageToInfra(sig, strings.TrimSpace(m[1]))
+		}
+		if m[2] != "" {
+			for _, part := range strings.Split(m[2], ",") {
+				pkg := strings.Fields(strings.TrimSpace(part))
+				if len(pkg) > 0 {
+					matchPackageToInfra(sig, pkg[0])
+				}
+			}
+		}
+	}
+
+	scanURIsAndURLs(sig, content)
+}
+
+func matchPackageToInfra(sig *codeSignals, pkg string) {
+	p := strings.ToLower(strings.TrimSpace(pkg))
+	if p == "" || strings.HasPrefix(p, ".") {
+		return
+	}
+	match := func(patterns []infraPattern, dest map[string]bool) {
+		for _, pat := range patterns {
+			for _, candidate := range pat.packages {
+				c := strings.ToLower(candidate)
+				if p == c || strings.HasPrefix(p, c+"/") || strings.HasPrefix(p, c+".") || strings.HasPrefix(p, c+"-") {
+					dest[pat.name] = true
+					return
+				}
+			}
+		}
+	}
+	match(dbPatterns, sig.databases)
+	match(queuePatterns, sig.queues)
+	match(externalPatterns, sig.externalAPIs)
+}
+
+func stripFrontendEnvPrefix(upperKey string) string {
+	for _, pref := range []string{"NEXT_PUBLIC_", "VITE_", "REACT_APP_", "NUXT_PUBLIC_"} {
+		if strings.HasPrefix(upperKey, pref) {
+			return strings.TrimPrefix(upperKey, pref)
+		}
+	}
+	return upperKey
+}
+
+func checkEnvKeyAndValue(sig *codeSignals, key, value string) {
+	upperKey := strings.ToUpper(strings.TrimSpace(key))
+	strippedKey := stripFrontendEnvPrefix(upperKey)
+	lowerVal := strings.ToLower(strings.TrimSpace(value))
+
+	// First check explicit URI schemes in value
+	if lowerVal != "" {
+		scanURIsAndURLs(sig, value)
+	}
+
+	// Recognize prefixed database config keys (e.g. ARDENT_DATABASE_POOL_MAX_CONNS, APP_DB_DSN)
+	if (strings.Contains(strippedKey, "_DATABASE_") || strings.HasSuffix(strippedKey, "_DB_DSN") || strings.HasSuffix(strippedKey, "_DATABASE_URL")) &&
+		!strings.HasPrefix(lowerVal, "sqlite:") && !strings.HasPrefix(lowerVal, "mysql:") && !strings.HasPrefix(lowerVal, "mongodb") {
+		sig.databases["postgres"] = true
+	}
+
+	// Match env var prefixes / exact keys to infra patterns
+	checkPatterns := func(patterns []infraPattern, dest map[string]bool) {
+		for _, pat := range patterns {
+			for _, pref := range pat.envPrefixes {
+				if strings.HasPrefix(upperKey, pref) || strings.HasPrefix(strippedKey, pref) {
+					dest[pat.name] = true
+					return
+				}
+			}
+			for _, exact := range pat.exactEnvs {
+				if upperKey == exact || strippedKey == exact {
+					// If DATABASE_URL explicitly points to sqlite/mysql/mongo, don't also force postgres
+					if exact == "DATABASE_URL" && (strings.HasPrefix(lowerVal, "sqlite:") || strings.HasPrefix(lowerVal, "mysql:") || strings.HasPrefix(lowerVal, "mongodb")) {
+						continue
+					}
+					dest[pat.name] = true
+					return
+				}
+			}
+		}
+	}
+	checkPatterns(dbPatterns, sig.databases)
+	checkPatterns(queuePatterns, sig.queues)
+	checkPatterns(externalPatterns, sig.externalAPIs)
+
+	// Record *_SERVICE_URL / *_API_URL / *_ENDPOINT / *_GRPC_ADDR env vars for service-to-service matching
+	for _, suf := range []string{"_SERVICE_URL", "_API_URL", "_BASE_URL", "_ENDPOINT", "_GRPC_ADDR", "_SVC_URL", "_URL", "_ADDR", "_HOST"} {
+		if strings.HasSuffix(upperKey, suf) {
+			sig.calledEnvRef[upperKey] = "env:" + upperKey
+			break
+		}
+	}
+}
+
+func scanURIsAndURLs(sig *codeSignals, content string) {
+	for _, m := range reConnURI.FindAllStringSubmatch(content, -1) {
+		if len(m) > 1 {
+			scheme := strings.ToLower(m[1]) + "://"
+			for _, pat := range dbPatterns {
+				for _, uri := range pat.uris {
+					if scheme == uri {
+						sig.databases[pat.name] = true
+					}
+				}
+			}
+			for _, pat := range queuePatterns {
+				for _, uri := range pat.uris {
+					if scheme == uri {
+						sig.queues[pat.name] = true
+					}
+				}
+			}
+		}
+	}
+	for _, m := range reCodeHTTPURL.FindAllStringSubmatch(content, -1) {
+		if len(m) > 1 {
+			host := strings.ToLower(m[1])
+			matchedExt := false
+			for _, pat := range externalPatterns {
+				for _, sub := range pat.urlSubstrings {
+					if host == sub || strings.HasSuffix(host, "."+sub) {
+						sig.externalAPIs[pat.name] = true
+						matchedExt = true
+					}
+				}
+			}
+			if !matchedExt && host != "" && host != "localhost" && host != "127.0.0.1" && host != "0.0.0.0" {
+				sig.calledHosts[host] = "url://" + host
+			}
+		}
+	}
+}
+
+func matchHostToKnownServices(host string, svcs map[string]*serviceRecord) []string {
+	h := strings.ToLower(strings.TrimSpace(host))
+	if h == "" {
+		return nil
+	}
+	found := map[string]bool{}
+	if _, ok := svcs[h]; ok {
+		found[h] = true
+	}
+	if idx := strings.IndexByte(h, '.'); idx > 0 {
+		prefix := h[:idx]
+		if _, ok := svcs[prefix]; ok {
+			found[prefix] = true
+		}
+	}
+	return sortedKeys(found)
+}
+
+func matchEnvKeyToKnownServices(envKey string, svcs map[string]*serviceRecord) []string {
+	upper := stripFrontendEnvPrefix(strings.ToUpper(strings.TrimSpace(envKey)))
+	stem := ""
+	for _, suf := range []string{"_SERVICE_URL", "_API_URL", "_BASE_URL", "_SVC_URL", "_ENDPOINT", "_GRPC_ADDR", "_URL", "_ADDR", "_HOST"} {
+		if strings.HasSuffix(upper, suf) {
+			stem = strings.TrimSuffix(upper, suf)
+			break
+		}
+	}
+	if stem == "" || stem == "DATABASE" || stem == "REDIS" || stem == "KAFKA" || stem == "RABBITMQ" || stem == "AMQP" || stem == "MONGO" || stem == "MONGODB" || stem == "MYSQL" || stem == "POSTGRES" || stem == "NATS" || stem == "SLACK_WEBHOOK" || stem == "BASE" || stem == "PUBLIC" || stem == "SITE" || stem == "APP" || stem == "SERVER" || stem == "API" || stem == "HTTP" || stem == "OTLP" || stem == "OTLP_GRPC" || stem == "TESSERA" || stem == "SUPABASE" || stem == "POSTHOG" || stem == "BETTER_STACK_INGESTING" || stem == "BETTER_STACK_QUERY" {
+		return nil
+	}
+	normStem := strings.ToLower(strings.ReplaceAll(stem, "_", "-"))
+	found := map[string]bool{}
+	for name, rec := range svcs {
+		if rec.kind != domain.NodeService {
+			continue
+		}
+		ln := strings.ToLower(name)
+		if ln == normStem ||
+			ln == normStem+"-api" ||
+			ln == normStem+"-svc" ||
+			ln == normStem+"-service" ||
+			ln == normStem+"-worker" ||
+			(len(normStem) >= 5 && strings.HasSuffix(ln, "-"+normStem)) ||
+			strings.TrimSuffix(strings.TrimSuffix(strings.TrimSuffix(ln, "-api"), "-svc"), "-service") == normStem {
+			found[name] = true
+		}
+	}
+	return sortedKeys(found)
+}
+
+// SynthesizeOpenAPISpec generates a valid OpenAPI 3.0.3 YAML contract from extracted HTTP routes
+// so services without explicit openapi.yaml files immediately have an inspectable contract catalog.
+func SynthesizeOpenAPISpec(serviceName string, routes []string) string {
+	type routeEntry struct {
+		method string
+		path   string
+	}
+	byPath := map[string][]string{}
+	for _, r := range routes {
+		parts := strings.SplitN(strings.TrimSpace(r), " ", 2)
+		if len(parts) != 2 {
+			continue
+		}
+		method := strings.ToUpper(parts[0])
+		switch method {
+		case "GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS":
+		default:
+			continue
+		}
+		path := normalizeRoutePath(parts[1])
+		if path == "" || !strings.HasPrefix(path, "/") {
+			continue
+		}
+		byPath[path] = append(byPath[path], strings.ToLower(method))
+	}
+	if len(byPath) == 0 {
+		return ""
+	}
+
+	paths := make([]string, 0, len(byPath))
+	for p := range byPath {
+		paths = append(paths, p)
+	}
+	sort.Strings(paths)
+
+	var b strings.Builder
+	b.WriteString("openapi: 3.0.3\n")
+	b.WriteString("info:\n")
+	fmt.Fprintf(&b, "  title: %q\n", serviceName+" (Inferred API)")
+	b.WriteString("  version: \"0.1.0-inferred\"\n")
+	b.WriteString("  description: \"Automatically synthesized draft contract from source code routes.\"\n")
+	b.WriteString("paths:\n")
+	for _, p := range paths {
+		fmt.Fprintf(&b, "  %q:\n", p)
+		methods := uniqueSorted(byPath[p])
+		paramMatches := reBraceParam.FindAllStringSubmatch(p, -1)
+		for _, m := range methods {
+			fmt.Fprintf(&b, "    %s:\n", m)
+			fmt.Fprintf(&b, "      summary: %q\n", fmt.Sprintf("Inferred %s %s", strings.ToUpper(m), p))
+			if len(paramMatches) > 0 {
+				b.WriteString("      parameters:\n")
+				seenParam := map[string]bool{}
+				for _, pm := range paramMatches {
+					if seenParam[pm[1]] {
+						continue
+					}
+					seenParam[pm[1]] = true
+					fmt.Fprintf(&b, "        - name: %q\n", pm[1])
+					b.WriteString("          in: path\n")
+					b.WriteString("          required: true\n")
+					b.WriteString("          schema:\n")
+					b.WriteString("            type: string\n")
+				}
+			}
+			b.WriteString("      responses:\n")
+			b.WriteString("        \"200\":\n")
+			b.WriteString("          description: OK\n")
+		}
+	}
+	return b.String()
+}
+
+func normalizeRoutePath(p string) string {
+	p = strings.TrimSpace(p)
+	if p == "" {
+		return ""
+	}
+	if idx := strings.IndexByte(p, '?'); idx >= 0 {
+		p = p[:idx]
+	}
+	if !strings.HasPrefix(p, "/") {
+		return ""
+	}
+	p = reColonParam.ReplaceAllString(p, "{$1}")
+	p = reFlaskParam.ReplaceAllString(p, "{$1}")
+	p = reNextParam.ReplaceAllString(p, "{$1}")
+	// Collapse duplicate slashes
+	for strings.Contains(p, "//") {
+		p = strings.ReplaceAll(p, "//", "/")
+	}
+	if len(p) > 1 {
+		p = strings.TrimRight(p, "/")
+	}
+	return p
+}
+
+func hasGitRepo(absRoot string) bool {
+	if _, err := os.Stat(filepath.Join(absRoot, ".git")); err == nil {
+		return true
+	}
+	return false
+}
+
+func inferGitOwners(absRoot, rootPath string, maxOwners int) []string {
+	if maxOwners <= 0 {
+		maxOwners = 3
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+
+	args := []string{"log", "-n", "50", "--format=%an"}
+	if rootPath != "" {
+		args = append(args, "--", rootPath)
+	}
+	cmd := exec.CommandContext(ctx, "git", args...)
+	cmd.Dir = absRoot
+	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
+	var out bytes.Buffer
+	cmd.Stdout = &out
+	if err := cmd.Run(); err != nil {
+		return nil
+	}
+	counts := map[string]int{}
+	for _, line := range strings.Split(out.String(), "\n") {
+		author := strings.TrimSpace(line)
+		if author != "" {
+			counts[author]++
+		}
+	}
+	if len(counts) == 0 {
+		return nil
+	}
+	type authorCount struct {
+		name  string
+		count int
+	}
+	list := make([]authorCount, 0, len(counts))
+	for name, c := range counts {
+		list = append(list, authorCount{name: name, count: c})
+	}
+	sort.Slice(list, func(i, j int) bool {
+		if list[i].count != list[j].count {
+			return list[i].count > list[j].count
+		}
+		return list[i].name < list[j].name
+	})
+	if len(list) > maxOwners {
+		list = list[:maxOwners]
+	}
+	res := make([]string, 0, len(list))
+	for _, item := range list {
+		res = append(res, item.name)
+	}
+	return res
+}
+
+func deriveGoModuleServiceName(mod string) string {
+	parts := strings.Split(strings.TrimSpace(mod), "/")
+	for i := len(parts) - 1; i >= 0; i-- {
+		seg := strings.TrimSpace(parts[i])
+		if seg == "" {
+			continue
+		}
+		// Skip semver major suffix like /v2
+		if len(seg) >= 2 && seg[0] == 'v' && seg[1] >= '0' && seg[1] <= '9' {
+			continue
+		}
+		return seg
+	}
+	return ""
+}
+
+func cleanPkgName(name string) string {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return ""
+	}
+	if idx := strings.LastIndexByte(name, '/'); idx >= 0 && idx+1 < len(name) {
+		name = name[idx+1:]
+	}
+	return strings.TrimPrefix(name, "@")
+}
+
+func isSimpleDirName(dirName string) bool {
+	lower := strings.ToLower(dirName)
+	return lower == "backend" || lower == "server" || lower == "api" || lower == "app" || lower == "web" || lower == "src"
+}
+
+func detectDominantLanguage(absRoot string) string {
+	counts := map[string]int{}
+	_ = filepath.WalkDir(absRoot, func(path string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return nil
+		}
+		if d.IsDir() {
+			if skipDirs[d.Name()] || (strings.HasPrefix(d.Name(), ".") && path != absRoot) {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		switch strings.ToLower(filepath.Ext(d.Name())) {
+		case ".go":
+			counts["go"]++
+		case ".ts", ".tsx":
+			counts["typescript"]++
+		case ".js", ".jsx", ".mjs":
+			counts["javascript"]++
+		case ".py":
+			counts["python"]++
+		}
+		return nil
+	})
+	bestLang := ""
+	bestCount := 0
+	for l, c := range counts {
+		if c > bestCount || (c == bestCount && l < bestLang) {
+			bestLang = l
+			bestCount = c
+		}
+	}
+	return bestLang
+}
+
+func isTestFile(lowerBase string) bool {
+	return strings.HasSuffix(lowerBase, "_test.go") ||
+		strings.HasSuffix(lowerBase, ".test.ts") ||
+		strings.HasSuffix(lowerBase, ".spec.ts") ||
+		strings.HasSuffix(lowerBase, ".test.tsx") ||
+		strings.HasSuffix(lowerBase, ".spec.tsx") ||
+		strings.HasSuffix(lowerBase, ".test.js") ||
+		strings.HasSuffix(lowerBase, ".spec.js") ||
+		strings.HasSuffix(lowerBase, "_test.py") ||
+		strings.HasPrefix(lowerBase, "test_")
+}
+
+func isFrontendService(rec *serviceRecord) bool {
+	ln := strings.ToLower(rec.name)
+	rp := strings.ToLower(rec.rootPath)
+	return rp == "ui" || rp == "frontend" || rp == "web" ||
+		strings.HasPrefix(rp, "apps/web") ||
+		ln == "ui" || ln == "frontend" || strings.HasSuffix(ln, "-ui") || strings.HasSuffix(ln, "-web") || strings.HasSuffix(ln, "-frontend")
+}
+
+func findPrimaryBackendService(absRoot, selfName string, appServices []*serviceRecord) string {
+	repoBase := strings.ToLower(filepath.Base(absRoot))
+	// 1. Prefer a backend service matching the repo name or rooted at ""
+	for _, s := range appServices {
+		if s.name == selfName || isFrontendService(s) {
+			continue
+		}
+		if strings.ToLower(s.name) == repoBase || s.rootPath == "" {
+			return s.name
+		}
+	}
+	// 2. Prefer a Go/Python/API service from docker-compose or cmd/
+	for _, s := range appServices {
+		if s.name == selfName || isFrontendService(s) {
+			continue
+		}
+		if s.source == "docker-compose" || s.language == "go" || strings.HasSuffix(strings.ToLower(s.name), "-api") {
+			return s.name
+		}
+	}
+	return ""
+}
+
+func uniqueSorted(in []string) []string {
+	m := map[string]bool{}
+	for _, s := range in {
+		if s != "" {
+			m[s] = true
+		}
+	}
+	return sortedKeys(m)
+}

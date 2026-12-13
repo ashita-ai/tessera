@@ -1,0 +1,124 @@
+# Auto-Discovery
+
+The #1 reason contract registries fail in practice is manual toil: nobody wants to register 80 microservices and keep a YAML dependency list updated by hand.
+
+Tessera v2 solves the cold-start problem with **three complementary auto-discovery layers** that build and verify your service graph continuously.
+
+```mermaid
+flowchart TB
+  L1["Layer 1: Live OTLP Traces<br/>:4317 gRPC &middot; POST /v1/traces"] --> GRAPH["Unified Service Topology<br/>&amp; Contract Graph"]
+  L2["Layer 2: Git Repo Sync &amp; Local Scanner<br/>/api/v1/repos &middot; /api/v1/discover/scan"] --> GRAPH
+  GRAPH --> L3["Layer 3: Drift &amp; Shadow API Reconciliation<br/>GET /api/v1/topology/drift"]
+  L3 -->|"One-Click Promote"| PROMOTE["POST /api/v1/discover/promote-edge<br/>Promote Observed Edge &rarr; Declared"]
+```
+
+---
+
+## Layer 1: Live OTLP Trace Receiver
+
+Tessera embeds a native OpenTelemetry trace receiver on **`:4317` (OTLP/gRPC)** and **`POST /v1/traces` (OTLP/HTTP protobuf or JSON)**.
+
+When spans arrive, Tessera automatically:
+
+1. **Extracts `service.name`** from each `ResourceSpans` block and **auto-discovers unknown services** zero-touch under the `Unassigned (Discovered)` team (tagged `auto-discovered`) until claimed by a team or repository sync.
+2. **Normalizes operations across protocols** using OTel semantic conventions:
+   - **OpenAPI / HTTP**: `http.request.method` + `http.route` (falling back to `url.path` / `http.target`) &rarr; `GET /orders/{id}`
+   - **gRPC**: `rpc.service` + `rpc.method` &rarr; `orders.v1.OrderService/GetOrder`
+   - **GraphQL**: `graphql.operation.type` + `graphql.operation.name` &rarr; `Query.order`
+3. **Correlates `CLIENT` &rarr; `SERVER` spans** by `parent_span_id` (and falls back to `peer.service` / `server.address` for uncorrelated client spans) to build directed `consumer -> producer -> operation` dependency edges.
+4. **Computes live metrics** per operation and per edge: call count, error count (status error or HTTP `5xx`), and **p50 / p95 / p99 latencies**.
+
+Want to test OTLP discovery without configuring a collector yet? Use the built-in trace simulator endpoint:
+
+```bash
+curl -s -X POST http://localhost:9440/api/v1/discover/simulate-trace \
+  -H "Content-Type: application/json" \
+  -d '{
+    "consumer": "checkout-svc",
+    "producer": "orders-api",
+    "operation": "GET /orders/{id}",
+    "calls": 25,
+    "latency_ms": 42.5
+  }' | jq
+```
+
+See the [OpenTelemetry Setup Guide](../guides/otel-setup.md) for Collector, Go, Node.js, and Python SDK wiring.
+
+---
+
+## Layer 2: Git Repository Sync & Local Scanner
+
+OTLP tells you what is talking in production; your Git repositories hold the **contract specs, service ownership, and declared architecture**.
+
+Tessera discovers all of the following automatically from connected Git repositories (via background polling or on-demand sync) and local directories:
+
+| Source File | What Tessera Extracts |
+|---|---|
+| `tessera.yaml` / `tessera.yml` | Service name, owning team, tier, `otel_service_name`, interface list, SLO guarantees, and explicit `dependencies` (with `used_fields`). |
+| `docker-compose.yml` | Service definitions (`services:`), explicit `depends_on:` edges, and cross-service environment URLs (e.g., `ORDERS_API_URL=http://orders-api:8080`). |
+| Kubernetes manifests (`Deployment`, `Service`, `Ingress`) | Service names, labels, container env service URLs, and ports. |
+| OpenAPI 3.x (`.yaml`, `.yml`, `.json`) | Endpoints, parameters, request/response schemas, status codes, and security requirements. |
+| Protobuf (`.proto`) | Services, RPC methods, streaming modes, messages, wire tags, and enums. |
+| GraphQL SDL (`.graphql`, `.gql`) | `Query`, `Mutation`, `Subscription` operations, arguments, input types, and object types. |
+| `CODEOWNERS` (`.github/CODEOWNERS`, `CODEOWNERS`, `docs/CODEOWNERS`) | Path-to-team ownership mappings so auto-discovered services automatically attach to the right owning team. |
+
+### Connect a Git Repository via API
+
+```bash
+# Register a repository for background polling
+curl -s -X POST http://localhost:9440/api/v1/repos \
+  -H "Content-Type: application/json" \
+  -d '{
+    "name": "acme-microservices",
+    "url": "https://github.com/acme/microservices.git",
+    "branch": "main",
+    "sync_interval_seconds": 300
+  }' | jq
+
+# Trigger an immediate sync
+curl -s -X POST http://localhost:9440/api/v1/repos/<repo-id>/sync | jq
+```
+
+### Scan a Local Directory
+
+Use the CLI or REST API to scan a local monorepo or service directory:
+
+```bash
+# CLI dry-run inspection
+tessera map --local .
+
+# Or push a local directory scan into a running Tessera server
+curl -s -X POST http://localhost:9440/api/v1/discover/scan \
+  -H "Content-Type: application/json" \
+  -d '{"path": "/path/to/monorepo"}' | jq
+```
+
+See the [Git Repository Sync Guide](../guides/git-repo-sync.md) for authentication tokens, monorepo layouts, and polling intervals.
+
+---
+
+## Layer 3: Drift & Shadow API Reconciliation
+
+Once both contracts (Layer 2) and live OTLP traffic (Layer 1) flow into Tessera, `GET /api/v1/topology/drift` reconciles declared reality against runtime reality:
+
+- **`shadow_operation`** — Live traffic hitting an endpoint not present in any active contract.
+- **`zombie_operation`** — Contracted endpoint with zero traffic for `TESSERA_ZOMBIE_DAYS` (safe to deprecate/delete).
+- **`undeclared_consumer`** — Service observed calling a producer in OTLP traces without a declared dependency.
+- **`stale_dependency`** — Declared dependency with zero observed traffic.
+- **`slo_breach`** — Observed p99 latency or error rate exceeding contracted SLO guarantees.
+
+### Promote an Observed Edge to Declared
+
+When drift reports an `undeclared_consumer` that represents a legitimate integration, promote it to a declared dependency in one API call (or one click in the UI):
+
+```bash
+curl -s -X POST http://localhost:9440/api/v1/discover/promote-edge \
+  -H "Content-Type: application/json" \
+  -d '{
+    "consumer_service_id": "fulfillment-worker",
+    "producer_service_id": "orders-api",
+    "operation_key": "GET /orders/{id}"
+  }' | jq
+```
+
+Read more in [Drift & Shadow API Detection](../concepts/drift-detection.md).

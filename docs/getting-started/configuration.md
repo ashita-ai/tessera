@@ -1,228 +1,116 @@
 # Configuration
 
-Tessera is configured via environment variables.
+Tessera v2 is configured via environment variables and CLI flags. CLI flags on `tessera serve`, `tessera check`, `tessera publish`, `tessera map`, and `tessera mcp` override the corresponding environment variables.
 
-## Required Variables
-
-| Variable | Description | Example |
-|----------|-------------|---------|
-| `DATABASE_URL` | Database connection string | `postgresql+asyncpg://user:pass@localhost:5432/tessera` |
-
-## Core Settings
-
-### Environment
+## Server Environment Variables
 
 | Variable | Description | Default |
-|----------|-------------|---------|
-| `ENVIRONMENT` | Environment name (`development`, `production`) | `development` |
-| `AUTO_CREATE_TABLES` | Auto-create DB tables on startup (set `false` in prod) | `true` |
+|---|---|---|
+| `TESSERA_HTTP_ADDR` | HTTP listen address for the REST v1 API, embedded Web UI, OTLP/HTTP (`/v1/traces`), MCP (`/mcp`), `/docs`, and `/openapi.yaml`. | `:9440` |
+| `TESSERA_OTLP_GRPC_ADDR` | Embedded OTLP/gRPC trace receiver address. Set to `off` or empty to disable gRPC ingestion and use HTTP `/v1/traces` only. | `:4317` |
+| `DATABASE_URL` | Database connection URI. Supports embedded SQLite (`sqlite://./tessera.db`, `sqlite://:memory:`) or PostgreSQL (`postgres://user:pass@host:5432/tessera?sslmode=disable`). | `sqlite://./tessera.db` |
+| `AUTH_DISABLED` | When `true`, `/api/*` endpoints accept unauthenticated requests (ideal for local dev). Set to `false` in production to enforce API keys and scopes. | `true` |
+| `ENVIRONMENT` | Deployment environment label (`development` or `production`). | `development` |
+| `TESSERA_ZOMBIE_DAYS` | Number of days with zero observed OTLP traffic before a contracted operation is flagged as `zombie_operation` in drift reports. | `30` |
+| `TESSERA_ZERO_TRAFFIC_AUTOPASS` | When `true`, downgrades breaking changes on operations with zero observed traffic and zero active blocking consumers so they do not block CI. | `false` |
+| `WEBHOOK_SECRET` | Default HMAC-SHA256 signing secret used to sign outbound webhooks (`X-Tessera-Signature: sha256=...`) when a webhook record does not define its own secret. | *(empty)* |
+| `WEBHOOK_ALLOWED_DOMAINS` | Comma-separated allowlist of permitted outbound webhook hostnames/suffixes (e.g., `hooks.slack.com,internal.example.com`). Empty permits all public hosts. | *(all public)* |
+| `TESSERA_ALLOW_PRIVATE_WEBHOOKS` | Permit outbound webhooks to loopback or RFC 1918 private IPs. Keep `false` in production for SSRF protection. | `false` |
+| `CORS_ALLOWED_ORIGINS` | Comma-separated allowed CORS origins for browser clients. | `*` |
 
-### Logging
+## CLI Environment Variables
 
-| Variable | Description | Default |
-|----------|-------------|---------|
-| `LOG_LEVEL` | Root log level (`DEBUG`, `INFO`, `WARNING`, `ERROR`, `CRITICAL`) | `INFO` |
-| `LOG_FORMAT` | Log output format: `text` for human-readable, `json` for structured | `text` |
-
-### Authentication
-
-| Variable | Description | Default |
-|----------|-------------|---------|
-| `SESSION_SECRET_KEY` | Secret for session signing (min 32 chars) | Dev default (change in prod!) |
-| `BOOTSTRAP_API_KEY` | Initial admin API key for setup | None |
-| `AUTH_DISABLED` | Disable auth (dev only) | `false` |
-
-### Admin Bootstrap
-
-For initial setup or Kubernetes deployments, you can bootstrap an admin user:
+Client commands (`tessera check`, `tessera publish`, `tessera map`) also read:
 
 | Variable | Description | Default |
-|----------|-------------|---------|
-| `ADMIN_USERNAME` | Bootstrap admin username (both `ADMIN_USERNAME` and `ADMIN_PASSWORD` required) | None |
-| `ADMIN_EMAIL` | Bootstrap admin email address | None |
-| `ADMIN_PASSWORD` | Bootstrap admin password (both `ADMIN_USERNAME` and `ADMIN_PASSWORD` required) | None |
-| `ADMIN_NAME` | Bootstrap admin display name | `Admin` |
+|---|---|---|
+| `TESSERA_URL` | Base URL of the Tessera server (overridden by `--server`). | `http://localhost:9440` |
+| `TESSERA_API_KEY` | API key sent in the `X-API-Key` header (overridden by `--api-key`). | *(empty)* |
 
-### Demo Mode
+## Database Selection
 
-| Variable | Description | Default |
-|----------|-------------|---------|
-| `DEMO_MODE` | Show demo credentials on login page | `false` |
+Tessera uses a single unified `sqlstore` layer that automatically runs idempotent schema migrations on startup for both dialects:
 
-### CORS
+=== "SQLite (Zero-Dependency Local / Edge)"
 
-| Variable | Description | Default |
-|----------|-------------|---------|
-| `CORS_ORIGINS` | Comma-separated allowed origins | `http://localhost:3000,http://localhost:5173` |
-| `CORS_ALLOW_METHODS` | Allowed HTTP methods | `GET,POST,PATCH,DELETE,OPTIONS` |
+    ```bash
+    # Persistent local file (WAL mode enabled automatically)
+    tessera serve --db sqlite://./tessera.db
 
-## Webhooks
+    # Ephemeral in-memory database (great for demos & tests)
+    tessera serve --db sqlite://:memory: --seed-demo
+    ```
 
-| Variable | Description | Default |
-|----------|-------------|---------|
-| `WEBHOOK_URL` | URL for webhook delivery | None |
-| `WEBHOOK_SECRET` | HMAC secret for signing payloads | None |
-| `WEBHOOK_ALLOWED_DOMAINS` | Comma-separated domain allowlist for webhook URLs | None (all allowed) |
-| `WEBHOOK_DNS_TIMEOUT` | DNS resolution timeout in seconds for webhook URL validation | `5.0` |
-| `SLACK_WEBHOOK_URL` | Slack webhook for notifications | None |
-| `SLACK_ENABLED` | Enable team-scoped Slack notifications globally | `false` |
-| `SLACK_RATE_LIMIT_PER_SECOND` | Max Slack API calls per second (Slack's limit is 1/sec per channel) | `1` |
-| `TESSERA_BASE_URL` | Base URL for deep links in Slack messages | `http://localhost:3000` |
+=== "PostgreSQL (Production / Multi-Replica)"
 
-## Caching
+    ```bash
+    export DATABASE_URL="postgres://tessera:secret@db.internal:5432/tessera?sslmode=require"
+    export AUTH_DISABLED="false"
+    export ENVIRONMENT="production"
+    tessera serve --addr :9440 --otlp-grpc :4317
+    ```
 
-| Variable | Description | Default |
-|----------|-------------|---------|
-| `REDIS_URL` | Redis connection for caching | None (disabled) |
-| `REDIS_CONNECT_TIMEOUT` | Redis socket connect timeout in seconds | `0.05` |
-| `REDIS_SOCKET_TIMEOUT` | Redis socket operation timeout in seconds | `0.05` |
-| `CACHE_TTL` | Default cache TTL in seconds | `300` |
-| `CACHE_TTL_CONTRACT` | Contract cache TTL | `600` |
-| `CACHE_TTL_ASSET` | Asset cache TTL | `300` |
-| `CACHE_TTL_TEAM` | Team cache TTL | `300` |
-| `CACHE_TTL_SCHEMA` | Schema cache TTL | `3600` |
+## Authentication & API Key Scopes
 
-## Rate Limiting
+When `AUTH_DISABLED=false`, every request under `/api/` requires an API key passed via either header:
 
-| Variable | Description | Default |
-|----------|-------------|---------|
-| `RATE_LIMIT_ENABLED` | Enable rate limiting | `true` |
-| `RATE_LIMIT_READ` | Read endpoint limit | `1000/minute` |
-| `RATE_LIMIT_WRITE` | Write endpoint limit | `100/minute` |
-| `RATE_LIMIT_ADMIN` | Admin endpoint limit | `50/minute` |
-| `RATE_LIMIT_GLOBAL` | Global limit per client | `5000/minute` |
-| `RATE_LIMIT_AUTH` | Authentication attempt limit (stricter to prevent brute-force) | `30/minute` |
-| `RATE_LIMIT_EXPENSIVE` | Per-team limit for expensive operations (schema diff, lineage) | `20/minute` |
-| `RATE_LIMIT_BULK` | Per-team limit for bulk operations | `10/minute` |
-| `RATE_LIMIT_AGENT_READ` | Agent read (GET) endpoint limit | `5000/minute` |
-| `RATE_LIMIT_AGENT_WRITE` | Agent write (POST/PUT/PATCH) endpoint limit | `500/minute` |
-| `RATE_LIMIT_AGENT_ADMIN` | Agent admin (DELETE, key management) endpoint limit | `250/minute` |
+- `X-API-Key: tsr_...`
+- `Authorization: Bearer tsr_...`
 
-## Resource Constraints
+Scopes map cleanly to HTTP methods:
 
-| Variable | Description | Default |
-|----------|-------------|---------|
-| `MAX_SCHEMA_SIZE_BYTES` | Maximum schema size | `1000000` (1MB) |
-| `MAX_SCHEMA_PROPERTIES` | Maximum properties in schema | `1000` |
-| `MAX_SCHEMA_NESTING_DEPTH` | Maximum nesting depth for schema objects | `10` |
-| `MAX_FQN_LENGTH` | Maximum FQN length | `1000` |
-| `MAX_TEAM_NAME_LENGTH` | Maximum team name length | `255` |
-| `DEFAULT_ENVIRONMENT` | Default environment for assets | `production` |
+| Scope | Allowed Operations |
+|---|---|
+| `read` | All `GET` endpoints (topology, contracts, blast radius, drift, changesets, audit) |
+| `write` | All `read` endpoints plus `POST`, `PATCH`, and `PUT` (checks, publishes, acknowledgments, repo sync, dependencies) |
+| `admin` | Full access including `DELETE` endpoints (service deletion, API key revocation, webhook deletion) and `force-publish` |
 
-## Pagination
+Note that non-`/api/` endpoints (`/healthz`, `/v1/traces`, `/docs`, `/openapi.yaml`, and the embedded UI) remain accessible without `/api/` key enforcement so collectors and health probes work cleanly; place Tessera behind your internal ingress/network policy when exposing `/v1/traces` or `/mcp`.
 
-| Variable | Description | Default |
-|----------|-------------|---------|
-| `PAGINATION_LIMIT_DEFAULT` | Default page size | `50` |
-| `PAGINATION_LIMIT_MAX` | Maximum page size | `100` |
+## Webhook Security (SSRF & HMAC)
 
-## Impact Analysis
+Outbound webhooks are protected by default:
 
-| Variable | Description | Default |
-|----------|-------------|---------|
-| `IMPACT_DEPTH_DEFAULT` | Default dependency depth | `5` |
-| `IMPACT_DEPTH_MAX` | Maximum dependency depth | `10` |
+1. **SSRF protection** — Hostnames are resolved via DNS and any loopback, link-local, unspecified, or private RFC 1918 IP is rejected unless `TESSERA_ALLOW_PRIVATE_WEBHOOKS=true`.
+2. **Domain allowlisting** — Set `WEBHOOK_ALLOWED_DOMAINS=hooks.slack.com,api.pagerduty.com` to restrict egress to approved destinations.
+3. **HMAC-SHA256 signatures** — Non-Slack webhooks include `X-Tessera-Event` and `X-Tessera-Signature: sha256=<hex-hmac>` computed over the raw JSON request body. Deliveries automatically retry up to 3 times with quadratic backoff.
 
-## Proposals
+## `tessera.yaml` Service Manifest
 
-| Variable | Description | Default |
-|----------|-------------|---------|
-| `PROPOSAL_DEFAULT_EXPIRATION_DAYS` | Days until proposals expire | `30` |
-| `PROPOSAL_AUTO_EXPIRE_ENABLED` | Enable automatic proposal expiration | `true` |
-
-## Database Connection Pool
-
-| Variable | Description | Default |
-|----------|-------------|---------|
-| `DB_POOL_SIZE` | Base connection pool size | `20` |
-| `DB_MAX_OVERFLOW` | Additional connections under load | `10` |
-| `DB_POOL_TIMEOUT` | Connection wait timeout (seconds) | `30` |
-| `DB_POOL_RECYCLE` | Connection recycle time (seconds) | `3600` |
-
-## Repo Sync
-
-| Variable | Description | Default |
-|----------|-------------|---------|
-| `TESSERA_REPO_DIR` | Directory for cloned repositories | `./data/repos` |
-| `TESSERA_GIT_TOKEN` | Git auth token for private repos | None |
-| `TESSERA_SYNC_INTERVAL` | Background worker poll interval in seconds | `60` |
-| `TESSERA_REPO_MAX_SIZE_MB` | Maximum clone size in megabytes | `500` |
-| `TESSERA_GIT_TIMEOUT` | Git operation timeout in seconds | `120` |
-| `TESSERA_SYNC_TIMEOUT` | Overall sync operation timeout in seconds | `600` |
-| `TESSERA_SYNC_CONCURRENCY` | Max repos to sync concurrently | `4` |
-
-## OTEL Dependency Discovery
-
-| Variable | Description | Default |
-|----------|-------------|---------|
-| `TESSERA_OTEL_ENABLED` | Enable OTEL-based dependency discovery | `false` |
-| `TESSERA_OTEL_POLL_INTERVAL` | Default polling interval in seconds for OTEL backends | `3600` |
-| `TESSERA_OTEL_MIN_CONFIDENCE` | Minimum confidence score to create an OTEL-discovered dependency | `0.3` |
-| `TESSERA_OTEL_STALE_MULTIPLIER` | Mark dependency stale after N * lookback_seconds without observation | `3` |
-
-## Example `.env` File
-
-```bash
-# Environment
-ENVIRONMENT=production
-
-# Database
-DATABASE_URL=postgresql+asyncpg://tessera:tessera@localhost:5432/tessera
-
-# Security
-SESSION_SECRET_KEY=your-super-secret-key-at-least-32-characters-long
-BOOTSTRAP_API_KEY=tsk_bootstrap_key_for_initial_setup
-
-# Webhooks (optional)
-WEBHOOK_URL=https://your-service.com/webhooks/tessera
-WEBHOOK_SECRET=your-webhook-signing-secret
-
-# Redis caching (optional)
-REDIS_URL=redis://localhost:6379/0
-
-# Slack notifications (optional)
-SLACK_WEBHOOK_URL=https://hooks.slack.com/services/...
-
-# Rate limiting
-RATE_LIMIT_ENABLED=true
-RATE_LIMIT_WRITE=100/minute
-
-# Proposals
-PROPOSAL_DEFAULT_EXPIRATION_DAYS=30
-PROPOSAL_AUTO_EXPIRE_ENABLED=true
-```
-
-## Docker Compose Override
-
-For local development, create `docker-compose.override.yml`:
+Place an optional `tessera.yaml` at the root of each service repository to declaratively bind specs, compatibility modes, operational SLO guarantees, and explicit dependencies:
 
 ```yaml
-services:
-  api:
-    environment:
-      - ENVIRONMENT=development
-      - AUTH_DISABLED=true
-    volumes:
-      - ./src:/app/src
+service: orders-api
+team: commerce
+environment: production
+tier: critical                 # critical | standard | internal
+otel_service_name: orders-api  # matches OTel resource attribute service.name
+
+interfaces:
+  - name: orders-http
+    protocol: openapi
+    spec: api/openapi.yaml
+    compatibility_mode: backward # backward | forward | full | none
+    guarantees:
+      latency_p99_ms: 120
+      latency_p95_ms: 80
+      availability_pct: 99.95
+      rate_limit_rps: 2000
+      auth_scheme: bearer
+      idempotent: true
+      deprecation_days: 90
+      max_error_rate_pct: 0.5
+
+  - name: orders-grpc
+    protocol: grpc
+    spec: proto/orders.proto
+    compatibility_mode: backward
+
+dependencies:
+  - service: billing-svc
+    operations:
+      - "POST /charges"
+    used_fields:
+      - charge_id
+      - status
 ```
-
-## Production Recommendations
-
-1. **Use strong secrets**: Generate `SESSION_SECRET_KEY` with:
-   ```bash
-   python -c "import secrets; print(secrets.token_urlsafe(32))"
-   ```
-
-2. **Enable HTTPS**: Use a reverse proxy (nginx, Caddy) with TLS
-
-3. **Set up Redis**: For caching in multi-instance deployments
-
-4. **Configure backups**: Regular PostgreSQL backups
-
-5. **Set resource limits**: Configure `MAX_SCHEMA_SIZE_BYTES` based on your needs
-
-6. **Enable rate limiting**: Keep `RATE_LIMIT_ENABLED=true` in production
-
-7. **Secure webhooks**: Always set `WEBHOOK_SECRET` for HMAC signing
-
-8. **Monitor logs**: Tessera logs to stdout in JSON format

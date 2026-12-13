@@ -1,162 +1,173 @@
 # Quickstart
 
-Get Tessera running in 5 minutes with Docker.
+Go from zero to a live microservice topology, native contract checks, and drift detection in under 60 seconds.
 
-## Prerequisites
+## 1. Build and Start Tessera
 
-- Docker and Docker Compose
-- An OpenAPI spec, GraphQL schema, or dbt manifest (optional, for sync)
-
-## Start Tessera
+Build the embedded React + D3 UI and the static Go binary, then launch Tessera with an in-memory SQLite database and a realistic seeded microservice graph:
 
 ```bash
-# Clone the repository
-git clone https://github.com/ashita-ai/tessera.git
-cd tessera
-
-# Start with Docker Compose
-docker compose up -d
-
-# Check it's running
-curl http://localhost:8000/health
+make all
+./bin/tessera serve --db sqlite://:memory: --seed-demo
 ```
 
-Tessera is now running at `http://localhost:8000`.
+Tessera starts two listeners immediately:
 
-## Authentication
+- **HTTP (`:9440`)** — Embedded React + D3 UI (`/`), REST v1 API (`/api/v1/*`), interactive API docs (`/docs`), OpenAPI spec (`/openapi.yaml`), OTLP/HTTP trace receiver (`/v1/traces`), and MCP endpoint (`POST /mcp`).
+- **OTLP/gRPC (`:4317`)** — Embedded OpenTelemetry gRPC trace receiver.
 
-For local development, the easiest option is to disable authentication:
+Open [http://localhost:9440](http://localhost:9440) in your browser to inspect the seeded demo topology (`orders-api`, `billing-svc`, `checkout-svc`, `web-bff`, and `fulfillment-worker`).
+
+## 2. Inspect the Live Topology from the CLI
 
 ```bash
-# In your .env or docker-compose.override.yml
-AUTH_DISABLED=true
+./bin/tessera map --server http://localhost:9440
 ```
 
-For production or to test authentication, set a bootstrap API key:
+Or query the REST v1 API directly:
 
 ```bash
-BOOTSTRAP_API_KEY=your-secret-api-key
+# High-level platform stats
+curl -s http://localhost:9440/api/v1/stats | jq
+
+# Full service graph (nodes, protocols, edges, live call counts & p99 latency)
+curl -s http://localhost:9440/api/v1/topology | jq
+
+# Transitive blast radius for orders-api
+curl -s "http://localhost:9440/api/v1/topology/blast-radius/orders-api?depth=5" | jq
 ```
 
-Use this key in the `Authorization: Bearer` header for API requests.
+## 3. Run a Local Protocol-Native Diff
 
-## Access the Web UI
+`tessera diff` works completely offline and auto-detects OpenAPI, Protobuf (`.proto`), and GraphQL (`.graphql`) specs. It exits with code `1` on breaking changes.
 
-Open [http://localhost:8000](http://localhost:8000) in your browser.
-
-With `AUTH_DISABLED=true`, you can access the UI without logging in. Otherwise, create an admin user via the API or use the bootstrap API key.
-
-## Create Your First Contract
-
-### Option A: From an OpenAPI Spec
-
-The fastest path if you have an existing OpenAPI spec:
+Save two revisions of a `.proto` file:
 
 ```bash
-# 1. Create a team
-curl -X POST http://localhost:8000/api/v1/teams \
-  -H "Content-Type: application/json" \
-  -d '{"name": "platform-team"}'
+cat <<'EOF' > /tmp/orders_v1.proto
+syntax = "proto3";
+package orders.v1;
+
+message Order {
+  string order_id = 1;
+  int64 total_cents = 2;
+}
+
+service OrderService {
+  rpc GetOrder(Order) returns (Order);
+}
+EOF
+
+cat <<'EOF' > /tmp/orders_v2.proto
+syntax = "proto3";
+package orders.v1;
+
+message Order {
+  string order_id = 1;
+  sint64 total_cents = 2; // ZigZag encoding breaks binary wire compatibility!
+}
+
+service OrderService {
+  rpc GetOrder(Order) returns (Order);
+}
+EOF
+
+./bin/tessera diff /tmp/orders_v1.proto /tmp/orders_v2.proto
 ```
 
-Save the returned `id` as `TEAM_ID`.
+Tessera compiles both descriptors with `bufbuild/protocompile` (no `protoc` required) and flags `GRPC_FIELD_WIRE_TYPE_CHANGED` (`int64` &rarr; `sint64`).
+
+## 4. Dry-Run a Breaking Change Against Live Consumers
+
+Test a proposed spec against `orders-api`'s active contract and live consumer topology without mutating state:
 
 ```bash
-# 2. Import your OpenAPI spec
-curl -X POST http://localhost:8000/api/v1/sync/openapi \
-  -H "Content-Type: application/json" \
-  -d "{
-    \"spec\": $(cat openapi.yaml | python3 -c 'import sys,json,yaml; json.dump(yaml.safe_load(sys.stdin), sys.stdout)'),
-    \"owner_team_id\": \"TEAM_ID\",
-    \"auto_publish_contracts\": true
-  }"
+cat <<'EOF' > /tmp/orders_proposed.yaml
+openapi: 3.0.3
+info:
+  title: Orders HTTP API
+  version: "2.0.0"
+paths:
+  /orders/{id}:
+    get:
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, customer_id, status]
+                properties:
+                  id: { type: string }
+                  customer_id: { type: string }
+                  # total_cents removed!
+                  status: { type: string, enum: [pending, paid, shipped] }
+EOF
+
+./bin/tessera check \
+  --server http://localhost:9440 \
+  --service orders-api \
+  --interface orders-http \
+  --spec /tmp/orders_proposed.yaml \
+  --format markdown
 ```
 
-This creates one asset per endpoint, extracts request/response schemas, and publishes contracts. Tessera will detect breaking changes on subsequent imports.
+Because downstream consumers actively call `GET /orders/{id}` and read `total_cents`, Tessera returns `BLOCKED`, prints the impacted downstream services with live call counts, and exits with status `1`.
 
-### Option B: Manual Contract
+## 5. Publish and Coordinate an Atomic ChangeSet
 
-Create an asset and contract directly:
+When you run `tessera publish` with a breaking change, Tessera opens **one atomic ChangeSet** rather than immediately breaking consumers:
 
 ```bash
-# 1. Create a team
-curl -X POST http://localhost:8000/api/v1/teams \
-  -H "Content-Type: application/json" \
-  -d '{"name": "platform-team"}'
+./bin/tessera publish \
+  --server http://localhost:9440 \
+  --service orders-api \
+  --interface orders-http \
+  --spec /tmp/orders_proposed.yaml \
+  --title "Remove legacy total_cents field" \
+  --ref "PR#412" \
+  --actor alice
 ```
 
-Save the returned `id` as `TEAM_ID`.
+List pending ChangeSets and acknowledge as a downstream consumer service:
 
 ```bash
-# 2. Create an asset
-curl -X POST http://localhost:8000/api/v1/assets \
+# List pending ChangeSets
+curl -s "http://localhost:9440/api/v1/changesets?status=pending" | jq
+
+# Approve as checkout-svc (replace <changeset-id>)
+curl -s -X POST "http://localhost:9440/api/v1/changesets/<changeset-id>/acknowledge" \
   -H "Content-Type: application/json" \
   -d '{
-    "fqn": "api.users_service.get_users",
-    "owner_team_id": "TEAM_ID"
-  }'
+    "consumer_service_id": "checkout-svc",
+    "response": "approved",
+    "actor": "bob",
+    "notes": "Migrated to amount_minor_units in PR#889"
+  }' | jq
 ```
 
-Save the returned `id` as `ASSET_ID`.
+Once every blocking consumer service approves, Tessera automatically publishes all contracts in the ChangeSet and notifies subscribed webhooks and Slack channels.
+
+## 6. Inspect Drift & Shadow APIs
+
+Compare published contracts against live OTLP traffic:
 
 ```bash
-# 3. Publish a contract
-curl -X POST "http://localhost:8000/api/v1/assets/ASSET_ID/contracts?published_by=TEAM_ID" \
-  -H "Content-Type: application/json" \
-  -d '{
-    "schema": {
-      "type": "object",
-      "properties": {
-        "user_id": {"type": "integer"},
-        "email": {"type": "string"},
-        "created_at": {"type": "string", "format": "date-time"}
-      },
-      "required": ["user_id", "email"]
-    },
-    "compatibility_mode": "backward"
-  }'
+curl -s http://localhost:9440/api/v1/topology/drift | jq
 ```
 
-### Register as a Consumer
+You'll see findings for shadow operations, zombie endpoints with zero traffic, undeclared callers, stale dependencies, and live SLO breaches.
 
-Another team can register as a consumer of your contract:
+---
 
-```bash
-curl -X POST http://localhost:8000/api/v1/registrations \
-  -H "Content-Type: application/json" \
-  -d '{
-    "contract_id": "CONTRACT_ID",
-    "consumer_team_id": "CONSUMER_TEAM_ID"
-  }'
-```
+## Next Steps
 
-If authentication is enabled, add `-H "Authorization: Bearer YOUR_API_KEY"` to all requests.
-
-### Option C: Sync from dbt
-
-If you have a dbt project, you can sync your models:
-
-```bash
-# Generate your manifest
-cd your-dbt-project
-dbt compile
-
-# Upload to Tessera
-curl -X POST http://localhost:8000/api/v1/sync/dbt/upload \
-  -H "Content-Type: application/json" \
-  -d "{
-    \"manifest\": $(cat target/manifest.json),
-    \"owner_team_id\": \"TEAM_ID\",
-    \"auto_publish_contracts\": true
-  }"
-```
-
-This creates assets for each model, source, seed, and snapshot; extracts column schemas; and publishes contracts.
-
-## What's Next?
-
-- [Installation Guide](installation.md) - Install without Docker
-- [Configuration](configuration.md) - Environment variables and settings
-- [Sync API](../api/sync.md) - OpenAPI, GraphQL, gRPC, and dbt sync adapters
-- [dbt Integration](../guides/dbt-integration.md) - Deep dive on dbt sync
-- [Concepts](../concepts/overview.md) - Understand how Tessera works
+- [Auto-Discovery](auto-discovery.md) — Connect real OpenTelemetry traces and Git repositories.
+- [Configuration](configuration.md) — Tune ports, PostgreSQL, authentication, and webhooks.
+- [CI/CD & PR Gates](../guides/ci-cd.md) — Add `tessera check` to GitHub Actions.

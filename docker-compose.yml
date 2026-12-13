@@ -1,14 +1,9 @@
-# Tessera - Production-ready docker-compose
-# Usage: docker compose up
-#
-# Uses .env.docker for zero-config startup (works on fresh clone)
-# For demo with sample data: docker compose -f docker-compose.dev.yml -p tessera-dev up
+# Tessera v2 — PostgreSQL + Tessera Server (HTTP API + UI + OTLP gRPC/HTTP + MCP)
+# For zero-dependency local dev, just run: `tessera serve --seed-demo` (uses embedded SQLite)
 
 services:
   db:
     image: postgres:16-alpine
-    env_file:
-      - .env.docker
     environment:
       POSTGRES_USER: tessera
       POSTGRES_PASSWORD: tessera
@@ -17,45 +12,25 @@ services:
       - "5432:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
-      - ./init.sql:/docker-entrypoint-initdb.d/init.sql
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U tessera"]
       interval: 5s
       timeout: 5s
       retries: 5
 
-  redis:
-    image: redis:7-alpine
-    ports:
-      - "6379:6379"
-    volumes:
-      - redis_data:/data
-    healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
-      interval: 5s
-      timeout: 5s
-      retries: 5
-    command: redis-server --appendonly yes
-
-  api:
+  tessera:
     build: .
-    pull_policy: build
     ports:
-      - "8000:8000"
-    env_file:
-      - .env.docker
+      - "9440:9440" # REST API, Web UI, OTLP/HTTP (/v1/traces), MCP (/mcp)
+      - "4317:4317" # OTLP/gRPC trace receiver
+    environment:
+      DATABASE_URL: postgres://tessera:tessera@db:5432/tessera?sslmode=disable
+      TESSERA_HTTP_ADDR: ":9440"
+      TESSERA_OTLP_GRPC_ADDR: ":4317"
+      AUTH_DISABLED: "true"
     depends_on:
       db:
         condition: service_healthy
-      redis:
-        condition: service_healthy
-    healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
-      interval: 30s
-      timeout: 10s
-      retries: 3
-      start_period: 10s
 
 volumes:
   postgres_data:
-  redis_data:

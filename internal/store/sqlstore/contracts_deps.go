@@ -1,0 +1,315 @@
+package sqlstore
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/ashita-ai/tessera/internal/domain"
+)
+
+func (s *SQLStore) CreateContract(ctx context.Context, c *domain.Contract) error {
+	if c.ID == "" {
+		c.ID = uuid.NewString()
+	}
+	if c.Status == "" {
+		c.Status = domain.ContractActive
+	}
+	if c.PublishedAt.IsZero() {
+		c.PublishedAt = time.Now().UTC()
+	}
+	if c.Operations == nil {
+		c.Operations = []domain.Operation{}
+	}
+	var guarantees any
+	if c.Guarantees != nil {
+		guarantees = marshalJSON(c.Guarantees)
+	}
+
+	q := s.rebind(`INSERT INTO contracts
+		(id, interface_id, service_id, version, protocol, raw_spec, spec_hash, operations, guarantees, status, published_by_team, published_by, commit_sha, published_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+	_, err := s.db.ExecContext(ctx, q,
+		c.ID, c.InterfaceID, c.ServiceID, c.Version, string(c.Protocol),
+		c.RawSpec, c.SpecHash, marshalJSON(c.Operations), guarantees,
+		string(c.Status), c.PublishedByTeam, c.PublishedBy, c.CommitSHA, formatTime(c.PublishedAt),
+	)
+	if isUniqueConstraintErr(err) {
+		return domain.Conflict("CONTRACT_VERSION_EXISTS", fmt.Sprintf("version %q already exists for interface", c.Version))
+	}
+	return err
+}
+
+func (s *SQLStore) GetContract(ctx context.Context, id string) (*domain.Contract, error) {
+	q := s.rebind(`SELECT id, interface_id, service_id, version, protocol, raw_spec, spec_hash, operations, guarantees, status, published_by_team, published_by, commit_sha, published_at
+		FROM contracts WHERE id = ?`)
+	return scanContractRow(s.db.QueryRowContext(ctx, q, id), id)
+}
+
+func (s *SQLStore) GetActiveContract(ctx context.Context, interfaceID string) (*domain.Contract, error) {
+	q := s.rebind(`SELECT id, interface_id, service_id, version, protocol, raw_spec, spec_hash, operations, guarantees, status, published_by_team, published_by, commit_sha, published_at
+		FROM contracts WHERE interface_id = ? AND status = 'active'
+		ORDER BY published_at DESC LIMIT 1`)
+	return scanContractRow(s.db.QueryRowContext(ctx, q, interfaceID), interfaceID)
+}
+
+func scanContractRow(row *sql.Row, lookup string) (*domain.Contract, error) {
+	var c domain.Contract
+	var proto, opsJSON, status, publishedAt string
+	var guaranteesJSON sql.NullString
+	err := row.Scan(
+		&c.ID, &c.InterfaceID, &c.ServiceID, &c.Version, &proto, &c.RawSpec, &c.SpecHash,
+		&opsJSON, &guaranteesJSON, &status, &c.PublishedByTeam, &c.PublishedBy, &c.CommitSHA, &publishedAt,
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, domain.NotFound("contract", lookup)
+	}
+	if err != nil {
+		return nil, err
+	}
+	c.Protocol = domain.Protocol(proto)
+	c.Status = domain.ContractStatus(status)
+	c.Operations = unmarshalJSON(opsJSON, []domain.Operation{})
+	if guaranteesJSON.Valid && guaranteesJSON.String != "" && guaranteesJSON.String != "null" {
+		g := unmarshalJSON[*domain.ServiceGuarantees](guaranteesJSON.String, nil)
+		c.Guarantees = g
+	}
+	c.PublishedAt = parseTime(publishedAt)
+	return &c, nil
+}
+
+func (s *SQLStore) ListContractsByInterface(ctx context.Context, interfaceID string) ([]domain.Contract, error) {
+	q := s.rebind(`SELECT id, interface_id, service_id, version, protocol, raw_spec, spec_hash, operations, guarantees, status, published_by_team, published_by, commit_sha, published_at
+		FROM contracts WHERE interface_id = ? ORDER BY published_at DESC`)
+	rows, err := s.db.QueryContext(ctx, q, interfaceID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := []domain.Contract{}
+	for rows.Next() {
+		var c domain.Contract
+		var proto, opsJSON, status, publishedAt string
+		var guaranteesJSON sql.NullString
+		if err := rows.Scan(
+			&c.ID, &c.InterfaceID, &c.ServiceID, &c.Version, &proto, &c.RawSpec, &c.SpecHash,
+			&opsJSON, &guaranteesJSON, &status, &c.PublishedByTeam, &c.PublishedBy, &c.CommitSHA, &publishedAt,
+		); err != nil {
+			return nil, err
+		}
+		c.Protocol = domain.Protocol(proto)
+		c.Status = domain.ContractStatus(status)
+		c.Operations = unmarshalJSON(opsJSON, []domain.Operation{})
+		if guaranteesJSON.Valid && guaranteesJSON.String != "" && guaranteesJSON.String != "null" {
+			c.Guarantees = unmarshalJSON[*domain.ServiceGuarantees](guaranteesJSON.String, nil)
+		}
+		c.PublishedAt = parseTime(publishedAt)
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
+func (s *SQLStore) DeprecateActiveContracts(ctx context.Context, interfaceID string) error {
+	q := s.rebind(`UPDATE contracts SET status = 'deprecated' WHERE interface_id = ? AND status = 'active'`)
+	_, err := s.db.ExecContext(ctx, q, interfaceID)
+	return err
+}
+
+func (s *SQLStore) UpsertDependency(ctx context.Context, dep *domain.ServiceDependency) error {
+	now := time.Now().UTC()
+	if dep.ID == "" {
+		dep.ID = uuid.NewString()
+	}
+	if dep.OperationKey == "" {
+		dep.OperationKey = "*"
+	}
+	if dep.Source == "" {
+		dep.Source = domain.SourceDeclared
+	}
+	if dep.Status == "" {
+		dep.Status = domain.DepActive
+	}
+	if dep.UsedFields == nil {
+		dep.UsedFields = []string{}
+	}
+	if dep.FirstSeenAt.IsZero() {
+		dep.FirstSeenAt = now
+	}
+	if dep.LastSeenAt.IsZero() {
+		dep.LastSeenAt = now
+	}
+	dep.CreatedAt = now
+	dep.UpdatedAt = now
+
+	q := s.rebind(`INSERT INTO service_dependencies
+		(id, consumer_service_id, producer_service_id, interface_id, operation_key, used_fields,
+		 source, status, pinned_version, call_count, error_count, latency_p50_ms, latency_p95_ms,
+		 latency_p99_ms, confidence, first_seen_at, last_seen_at, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(consumer_service_id, producer_service_id, operation_key, source)
+		DO UPDATE SET
+			interface_id = CASE WHEN excluded.interface_id != '' THEN excluded.interface_id ELSE service_dependencies.interface_id END,
+			used_fields = CASE WHEN excluded.used_fields != '[]' THEN excluded.used_fields ELSE service_dependencies.used_fields END,
+			status = excluded.status,
+			pinned_version = CASE WHEN excluded.pinned_version != '' THEN excluded.pinned_version ELSE service_dependencies.pinned_version END,
+			call_count = service_dependencies.call_count + excluded.call_count,
+			error_count = service_dependencies.error_count + excluded.error_count,
+			latency_p50_ms = CASE WHEN excluded.latency_p50_ms > 0 THEN excluded.latency_p50_ms ELSE service_dependencies.latency_p50_ms END,
+			latency_p95_ms = CASE WHEN excluded.latency_p95_ms > 0 THEN excluded.latency_p95_ms ELSE service_dependencies.latency_p95_ms END,
+			latency_p99_ms = CASE WHEN excluded.latency_p99_ms > 0 THEN excluded.latency_p99_ms ELSE service_dependencies.latency_p99_ms END,
+			confidence = excluded.confidence,
+			last_seen_at = excluded.last_seen_at,
+			updated_at = excluded.updated_at`)
+
+	_, err := s.db.ExecContext(ctx, q,
+		dep.ID, dep.ConsumerServiceID, dep.ProducerServiceID, dep.InterfaceID, dep.OperationKey,
+		marshalJSON(dep.UsedFields), string(dep.Source), string(dep.Status), dep.PinnedVersion,
+		dep.CallCount, dep.ErrorCount, dep.LatencyP50Ms, dep.LatencyP95Ms, dep.LatencyP99Ms,
+		dep.Confidence, formatTime(dep.FirstSeenAt), formatTime(dep.LastSeenAt),
+		formatTime(dep.CreatedAt), formatTime(dep.UpdatedAt),
+	)
+	return err
+}
+
+func (s *SQLStore) ListDependencies(ctx context.Context, consumerID, producerID string) ([]domain.ServiceDependency, error) {
+	var where []string
+	var args []any
+	if consumerID != "" {
+		where = append(where, "consumer_service_id = ?")
+		args = append(args, consumerID)
+	}
+	if producerID != "" {
+		where = append(where, "producer_service_id = ?")
+		args = append(args, producerID)
+	}
+	q := `SELECT id, consumer_service_id, producer_service_id, interface_id, operation_key, used_fields,
+		source, status, pinned_version, call_count, error_count, latency_p50_ms, latency_p95_ms,
+		latency_p99_ms, confidence, first_seen_at, last_seen_at, created_at, updated_at
+		FROM service_dependencies`
+	if len(where) > 0 {
+		q += " WHERE " + strings.Join(where, " AND ")
+	}
+	q += " ORDER BY call_count DESC, updated_at DESC"
+	return s.queryDependencies(ctx, s.rebind(q), args...)
+}
+
+func (s *SQLStore) ListAllDependencies(ctx context.Context) ([]domain.ServiceDependency, error) {
+	return s.ListDependencies(ctx, "", "")
+}
+
+func (s *SQLStore) queryDependencies(ctx context.Context, q string, args ...any) ([]domain.ServiceDependency, error) {
+	rows, err := s.db.QueryContext(ctx, q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := []domain.ServiceDependency{}
+	for rows.Next() {
+		var d domain.ServiceDependency
+		var usedFields, source, status, firstSeen, lastSeen, createdAt, updatedAt string
+		if err := rows.Scan(
+			&d.ID, &d.ConsumerServiceID, &d.ProducerServiceID, &d.InterfaceID, &d.OperationKey,
+			&usedFields, &source, &status, &d.PinnedVersion, &d.CallCount, &d.ErrorCount,
+			&d.LatencyP50Ms, &d.LatencyP95Ms, &d.LatencyP99Ms, &d.Confidence,
+			&firstSeen, &lastSeen, &createdAt, &updatedAt,
+		); err != nil {
+			return nil, err
+		}
+		d.UsedFields = unmarshalJSON(usedFields, []string{})
+		d.Source = domain.DependencySource(source)
+		d.Status = domain.DependencyStatus(status)
+		d.FirstSeenAt = parseTime(firstSeen)
+		d.LastSeenAt = parseTime(lastSeen)
+		d.CreatedAt = parseTime(createdAt)
+		d.UpdatedAt = parseTime(updatedAt)
+		out = append(out, d)
+	}
+	return out, rows.Err()
+}
+
+func (s *SQLStore) DeleteDependency(ctx context.Context, id string) error {
+	q := s.rebind(`DELETE FROM service_dependencies WHERE id = ?`)
+	res, err := s.db.ExecContext(ctx, q, id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return domain.NotFound("dependency", id)
+	}
+	return nil
+}
+
+func (s *SQLStore) RecordObservedOperation(ctx context.Context, op *domain.ObservedOperation) error {
+	now := time.Now().UTC()
+	if op.ID == "" {
+		op.ID = uuid.NewString()
+	}
+	if op.FirstSeenAt.IsZero() {
+		op.FirstSeenAt = now
+	}
+	if op.LastSeenAt.IsZero() {
+		op.LastSeenAt = now
+	}
+
+	q := s.rebind(`INSERT INTO observed_operations
+		(id, service_id, protocol, operation_key, call_count, error_count, latency_p50_ms, latency_p95_ms, latency_p99_ms, first_seen_at, last_seen_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(service_id, protocol, operation_key)
+		DO UPDATE SET
+			call_count = observed_operations.call_count + excluded.call_count,
+			error_count = observed_operations.error_count + excluded.error_count,
+			latency_p50_ms = CASE WHEN excluded.latency_p50_ms > 0 THEN excluded.latency_p50_ms ELSE observed_operations.latency_p50_ms END,
+			latency_p95_ms = CASE WHEN excluded.latency_p95_ms > 0 THEN excluded.latency_p95_ms ELSE observed_operations.latency_p95_ms END,
+			latency_p99_ms = CASE WHEN excluded.latency_p99_ms > 0 THEN excluded.latency_p99_ms ELSE observed_operations.latency_p99_ms END,
+			last_seen_at = excluded.last_seen_at`)
+	_, err := s.db.ExecContext(ctx, q,
+		op.ID, op.ServiceID, string(op.Protocol), op.OperationKey,
+		op.CallCount, op.ErrorCount, op.LatencyP50Ms, op.LatencyP95Ms, op.LatencyP99Ms,
+		formatTime(op.FirstSeenAt), formatTime(op.LastSeenAt),
+	)
+	return err
+}
+
+func (s *SQLStore) ListObservedOperations(ctx context.Context, serviceID string) ([]domain.ObservedOperation, error) {
+	q := s.rebind(`SELECT id, service_id, protocol, operation_key, call_count, error_count, latency_p50_ms, latency_p95_ms, latency_p99_ms, first_seen_at, last_seen_at
+		FROM observed_operations WHERE service_id = ? ORDER BY call_count DESC`)
+	return s.queryObservedOps(ctx, q, serviceID)
+}
+
+func (s *SQLStore) ListAllObservedOperations(ctx context.Context) ([]domain.ObservedOperation, error) {
+	q := `SELECT id, service_id, protocol, operation_key, call_count, error_count, latency_p50_ms, latency_p95_ms, latency_p99_ms, first_seen_at, last_seen_at
+		FROM observed_operations ORDER BY call_count DESC`
+	return s.queryObservedOps(ctx, q)
+}
+
+func (s *SQLStore) queryObservedOps(ctx context.Context, q string, args ...any) ([]domain.ObservedOperation, error) {
+	rows, err := s.db.QueryContext(ctx, q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := []domain.ObservedOperation{}
+	for rows.Next() {
+		var o domain.ObservedOperation
+		var proto, firstSeen, lastSeen string
+		if err := rows.Scan(
+			&o.ID, &o.ServiceID, &proto, &o.OperationKey, &o.CallCount, &o.ErrorCount,
+			&o.LatencyP50Ms, &o.LatencyP95Ms, &o.LatencyP99Ms, &firstSeen, &lastSeen,
+		); err != nil {
+			return nil, err
+		}
+		o.Protocol = domain.Protocol(proto)
+		o.FirstSeenAt = parseTime(firstSeen)
+		o.LastSeenAt = parseTime(lastSeen)
+		out = append(out, o)
+	}
+	return out, rows.Err()
+}

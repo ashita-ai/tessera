@@ -1,75 +1,29 @@
-# Tessera Docker Image
-# Using slim-bookworm for duckdb compatibility (pre-built wheels available)
-
-# Stage 1: Build React frontend
-FROM node:20-slim AS frontend-builder
-
-WORKDIR /frontend
-
+# Stage 1: Build embedded React + D3 UI
+FROM node:22-alpine AS ui-builder
+WORKDIR /src/frontend
 COPY frontend/package.json frontend/package-lock.json ./
 RUN npm ci
-
 COPY frontend/ ./
-# Vite outputs to ../src/tessera/static/dist relative to frontend/
 RUN npm run build
 
-FROM python:3.11-slim-bookworm AS builder
+# Stage 2: Build static Go binary
+FROM golang:1.26-alpine AS go-builder
+WORKDIR /src
+COPY go.mod go.sum ./
+RUN go mod download
+COPY cmd/ ./cmd/
+COPY internal/ ./internal/
+COPY --from=ui-builder /src/internal/ui/dist ./internal/ui/dist
+RUN CGO_ENABLED=0 GOOS=linux go build -ldflags="-s -w" -o /out/tessera ./cmd/tessera
 
-# Install build dependencies
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    gcc \
-    libpq-dev \
-    && rm -rf /var/lib/apt/lists/*
-
-# Install uv
-COPY --from=ghcr.io/astral-sh/uv:latest /uv /usr/local/bin/uv
-
-WORKDIR /app
-
-# Copy project files
-COPY pyproject.toml uv.lock README.md ./
-COPY src/ ./src/
-# Overlay the compiled frontend into the static directory
-COPY --from=frontend-builder /src/tessera/static/dist ./src/tessera/static/dist
-COPY examples/ ./examples/
-COPY scripts/ ./scripts/
-COPY tests/fixtures/ ./tests/fixtures/
-
-# Install dependencies (including demo deps for dbt-duckdb)
-RUN uv sync --frozen --no-dev --extra demo && \
-    # Remove unnecessary files to reduce image size
-    find /app/.venv -type d -name "__pycache__" -exec rm -rf {} + 2>/dev/null || true && \
-    find /app/.venv -type f -name "*.pyc" -delete && \
-    find /app/.venv -type f -name "*.pyo" -delete && \
-    find /app/.venv -type d -name "tests" -exec rm -rf {} + 2>/dev/null || true && \
-    find /app/.venv -type d -name "test" -exec rm -rf {} + 2>/dev/null || true
-
-FROM python:3.11-slim-bookworm AS runtime
-
-# Runtime dependencies
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    libpq5 \
-    git \
-    && rm -rf /var/lib/apt/lists/*
-
-WORKDIR /app
-
-# Copy installed packages from builder
-COPY --from=builder /app/.venv /app/.venv
-COPY --from=builder /app/src /app/src
-COPY --from=builder /app/examples /app/examples
-COPY --from=builder /app/scripts /app/scripts
-COPY --from=builder /app/tests/fixtures /app/tests/fixtures
-
-# Set environment variables
-ENV PATH="/app/.venv/bin:$PATH"
-ENV PYTHONPATH="/app/src"
-ENV PYTHONUNBUFFERED=1
-ENV PYTHONDONTWRITEBYTECODE=1
-
-# Health check
-HEALTHCHECK --interval=30s --timeout=10s --start-period=5s --retries=3 \
-    CMD python -c "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')" || exit 1
-
-EXPOSE 8000
-CMD ["uvicorn", "tessera.main:app", "--host", "0.0.0.0", "--port", "8000"]
+# Stage 3: Minimal runtime image
+FROM alpine:3.21
+RUN apk add --no-cache ca-certificates tzdata && adduser -D -u 10001 tessera
+WORKDIR /data
+COPY --from=go-builder /out/tessera /usr/local/bin/tessera
+USER tessera
+EXPOSE 9440 4317
+HEALTHCHECK --interval=30s --timeout=5s --start-period=5s \
+  CMD wget -qO- http://127.0.0.1:9440/healthz || exit 1
+ENTRYPOINT ["tessera"]
+CMD ["serve", "--addr", ":9440", "--otlp-grpc", ":4317", "--db", "sqlite:///data/tessera.db"]

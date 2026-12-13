@@ -1,5 +1,5 @@
 site_name: Tessera
-site_description: Service contract coordination — stop breaking each other's APIs
+site_description: Service topology mapping & native service contract coordination in Go
 site_url: https://ashita-ai.github.io/tessera
 repo_url: https://github.com/ashita-ai/tessera
 repo_name: ashita-ai/tessera
@@ -10,20 +10,20 @@ theme:
   logo: assets/logo.png
   favicon: assets/logo.png
   palette:
-    - media: "(prefers-color-scheme: light)"
-      scheme: default
-      primary: black
-      accent: grey
-      toggle:
-        icon: material/brightness-7
-        name: Switch to dark mode
     - media: "(prefers-color-scheme: dark)"
       scheme: slate
-      primary: black
-      accent: grey
+      primary: teal
+      accent: teal
       toggle:
         icon: material/brightness-4
         name: Switch to light mode
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      primary: teal
+      accent: teal
+      toggle:
+        icon: material/brightness-7
+        name: Switch to dark mode
   features:
     - navigation.instant
     - navigation.tracking
@@ -39,13 +39,6 @@ theme:
 
 plugins:
   - search
-  - mkdocstrings:
-      handlers:
-        python:
-          options:
-            show_source: true
-            show_root_heading: true
-            heading_level: 2
 
 markdown_extensions:
   - admonition
@@ -78,32 +71,24 @@ nav:
     - Quickstart: getting-started/quickstart.md
     - Installation: getting-started/installation.md
     - Configuration: getting-started/configuration.md
+    - Auto-Discovery: getting-started/auto-discovery.md
   - Concepts:
-    - Overview: concepts/overview.md
-    - Assets & Contracts: concepts/assets-contracts.md
-    - Schema Diffing: concepts/schema-diffing.md
-    - Breaking Changes: concepts/breaking-changes.md
-    - Consumer Registration: concepts/consumer-registration.md
+    - Architecture Overview: concepts/overview.md
+    - Service Topology: concepts/service-topology.md
+    - Native Contract Engines: concepts/native-contracts.md
+    - Atomic ChangeSets: concepts/changesets.md
+    - Drift & Shadow API Detection: concepts/drift-detection.md
   - Guides:
-    - AI Agent Integration: guides/ai-agent-integration.md
-    - Python SDK: guides/python-sdk.md
-    - dbt Integration: guides/dbt-integration.md
-    - Avro Integration: guides/avro-integration.md
-    - OpenAPI Integration: guides/openapi-integration.md
-    - GraphQL Integration: guides/graphql-integration.md
-    - CI/CD Integration: guides/ci-cd.md
-    - Docker Deployment: guides/docker.md
+    - OpenAPI Contracts: guides/openapi.md
+    - gRPC & Protobuf Contracts: guides/grpc.md
+    - GraphQL Contracts: guides/graphql.md
+    - OpenTelemetry Setup: guides/otel-setup.md
+    - Git Repository Sync: guides/git-repo-sync.md
+    - CI/CD & PR Gates: guides/ci-cd.md
+    - MCP for AI Agents: guides/mcp-agents.md
+    - Docker & PostgreSQL: guides/docker.md
   - API Reference:
-    - Overview: api/overview.md
-    - Assets: api/assets.md
-    - Contracts: api/contracts.md
-    - Teams: api/teams.md
-    - Proposals: api/proposals.md
-    - Registrations: api/registrations.md
-    - API Keys: api/api-keys.md
-    - Webhooks: api/webhooks.md
-    - Audit: api/audit.md
-    - Sync: api/sync.md
+    - REST v1 API: api/reference.md
   - FAQ: faq.md
   - Contributing: contributing.md
 

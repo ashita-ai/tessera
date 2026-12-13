@@ -1,190 +1,166 @@
-# CI/CD Integration
+# CI/CD & PR Gates
 
-Integrate Tessera into your CI/CD pipeline to catch breaking changes before they reach production.
+The highest-leverage place to catch a breaking service change is **on the pull request**, before merge.
 
-## GitHub Actions
+Tessera v2 provides two CI-first commands:
 
-### Check for Breaking Changes
+- **`tessera check`** — Dry-run diff against active contracts and live consumer topology. Outputs `table`, `markdown` (ready for PR comments!), or `json`. Exits `0` if `safe_to_ship: true`, or `1` if a breaking change impacts active consumers.
+- **`tessera publish`** — Runs on merge to `main`: auto-publishes compatible changes immediately, or opens **one atomic ChangeSet** and alerts affected teams if breaking changes require sign-off.
 
-Add this workflow to fail PRs with breaking changes:
+## GitHub Actions: PR Contract Gate + Auto-Comment
+
+Add `.github/workflows/tessera-contracts.yml` to any service repository containing a `tessera.yaml`:
 
 ```yaml
-# .github/workflows/tessera-check.yml
-name: Contract Check
+name: Tessera Contract Gate
 
 on:
   pull_request:
     paths:
-      - 'models/**'
-      - 'dbt_project.yml'
-
-jobs:
-  check-contracts:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.11'
-
-      - name: Install dbt
-        run: pip install dbt-core dbt-postgres
-
-      - name: Compile dbt
-        run: dbt compile
-        env:
-          DBT_PROFILES_DIR: .
-
-      - name: Check for breaking changes
-        run: |
-          RESPONSE=$(curl -s -X POST "${{ secrets.TESSERA_URL }}/api/v1/sync/dbt?dry_run=true" \
-            -H "Authorization: Bearer ${{ secrets.TESSERA_API_KEY }}" \
-            -H "Content-Type: application/json" \
-            -d @target/manifest.json)
-
-          BREAKING=$(echo $RESPONSE | jq '.breaking_changes | length')
-
-          if [ "$BREAKING" -gt 0 ]; then
-            echo "::error::Breaking changes detected!"
-            echo "$RESPONSE" | jq '.breaking_changes'
-            exit 1
-          fi
-
-          echo "No breaking changes detected"
-```
-
-### Sync on Merge
-
-Automatically sync contracts when changes merge to main:
-
-```yaml
-# .github/workflows/tessera-sync.yml
-name: Sync Contracts
-
-on:
+      - "tessera.yaml"
+      - "api/**"
+      - "proto/**"
+      - "schema/**"
   push:
     branches: [main]
     paths:
-      - 'models/**'
+      - "tessera.yaml"
+      - "api/**"
+      - "proto/**"
+      - "schema/**"
+
+permissions:
+  contents: read
+  pull-requests: write
 
 jobs:
-  sync:
+  contract-check:
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
+    env:
+      TESSERA_URL: ${{ vars.TESSERA_URL }} # e.g. https://tessera.internal:9440
+      TESSERA_API_KEY: ${{ secrets.TESSERA_API_KEY }}
     steps:
       - uses: actions/checkout@v4
 
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.11'
-
-      - name: Install dbt
-        run: pip install dbt-core dbt-postgres
-
-      - name: Compile and sync
+      - name: Install Tessera CLI
         run: |
-          dbt compile
-          curl -X POST "${{ secrets.TESSERA_URL }}/api/v1/sync/dbt" \
-            -H "Authorization: Bearer ${{ secrets.TESSERA_API_KEY }}" \
-            -H "Content-Type: application/json" \
-            -d @target/manifest.json
-        env:
-          DBT_PROFILES_DIR: .
+          curl -fsSL "https://github.com/ashita-ai/tessera/releases/latest/download/tessera-linux-amd64" \
+            -o /usr/local/bin/tessera
+          chmod +x /usr/local/bin/tessera
+
+      - name: Run Tessera contract & blast-radius check
+        id: check
+        continue-on-error: true
+        run: |
+          set +e
+          tessera check \
+            --manifest tessera.yaml \
+            --format markdown > tessera-report.md
+          EXIT_CODE=$?
+          echo "exit_code=$EXIT_CODE" >> "$GITHUB_OUTPUT"
+          cat tessera-report.md
+          exit 0
+
+      - name: Post or update PR comment
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('fs');
+            const marker = '<!-- tessera-contract-check -->';
+            const report = fs.readFileSync('tessera-report.md', 'utf8');
+            const body = `${marker}\n${report}`;
+
+            const { data: comments } = await github.rest.issues.listComments({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: context.issue.number,
+            });
+            const existing = comments.find(c => c.body && c.body.includes(marker));
+            if (existing) {
+              await github.rest.issues.updateComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                comment_id: existing.id,
+                body,
+              });
+            } else {
+              await github.rest.issues.createComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: context.issue.number,
+                body,
+              });
+            }
+
+      - name: Fail PR if breaking change blocks consumers
+        if: steps.check.outputs.exit_code != '0'
+        run: |
+          echo "Breaking change detected with active downstream consumers. Open or approve a ChangeSet before merging."
+          exit 1
+
+  contract-publish:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    env:
+      TESSERA_URL: ${{ vars.TESSERA_URL }}
+      TESSERA_API_KEY: ${{ secrets.TESSERA_API_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Tessera CLI
+        run: |
+          curl -fsSL "https://github.com/ashita-ai/tessera/releases/latest/download/tessera-linux-amd64" \
+            -o /usr/local/bin/tessera
+          chmod +x /usr/local/bin/tessera
+
+      - name: Publish contracts to Tessera
+        run: |
+          tessera publish \
+            --manifest tessera.yaml \
+            --ref "${{ github.sha }}" \
+            --actor "${{ github.actor }}"
 ```
 
-## GitLab CI
+### What the PR Comment Looks Like
 
-```yaml
-# .gitlab-ci.yml
-stages:
-  - check
-  - sync
+When `tessera check --format markdown` detects a breaking change, it renders a clean Markdown report directly on the PR:
 
-check-contracts:
-  stage: check
-  image: python:3.11
-  script:
-    - pip install dbt-core dbt-postgres
-    - dbt compile
-    - |
-      RESPONSE=$(curl -s -X POST "$TESSERA_URL/api/v1/sync/dbt?dry_run=true" \
-        -H "Authorization: Bearer $TESSERA_API_KEY" \
-        -H "Content-Type: application/json" \
-        -d @target/manifest.json)
-      BREAKING=$(echo $RESPONSE | jq '.breaking_changes | length')
-      if [ "$BREAKING" -gt 0 ]; then
-        echo "Breaking changes detected!"
-        exit 1
-      fi
-  rules:
-    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
-      changes:
-        - models/**/*
+```markdown
+## 🚨 Tessera Contract Check: `orders-api`
 
-sync-contracts:
-  stage: sync
-  image: python:3.11
-  script:
-    - pip install dbt-core dbt-postgres
-    - dbt compile
-    - |
-      curl -X POST "$TESSERA_URL/api/v1/sync/dbt" \
-        -H "Authorization: Bearer $TESSERA_API_KEY" \
-        -H "Content-Type: application/json" \
-        -d @target/manifest.json
-  rules:
-    - if: $CI_COMMIT_BRANCH == "main"
-      changes:
-        - models/**/*
+Breaking change on orders-api impacts 2 downstream service(s) — requires atomic ChangeSet approval
+
+### `orders-http` (openapi) `1.0.0` → `2.0.0`
+- **BREAKING** `RESPONSE_FIELD_REMOVED`: Response field "total_cents" was removed from GET /orders/{id}
+
+### Impacted Downstream Services
+| Service | Team | Live Calls | Operations |
+|---|---|---|---|
+| `checkout-svc` | Commerce Core | 31400 | `GET /orders/{id}` |
+| `fulfillment-worker` | Commerce Core | 1890 | `GET /orders/{id}` |
 ```
 
-## Pre-commit Hooks
+## Offline Diff Gate (No Tessera Server Required)
 
-Catch issues locally before pushing using Tessera's built-in pre-commit hook:
+Even before deploying a central Tessera server, you can run `tessera diff` directly against `origin/main` in any CI pipeline:
 
-```yaml
-# .pre-commit-config.yaml
-repos:
-  - repo: https://github.com/ashita-ai/tessera
-    rev: v0.1.2  # Use the latest version
-    hooks:
-      - id: tessera-check
-        args: [--manifest, target/manifest.json, --team, your-team-id]
+```bash
+git show origin/main:proto/orders.proto > /tmp/old.proto
+tessera diff /tmp/old.proto proto/orders.proto --mode backward --format table
 ```
 
-The hook runs `tessera dbt check` which:
-- Compares your dbt manifest against registered contracts
-- Exits with error if breaking changes are detected
-- Works on both pre-commit and pre-push stages
+`tessera diff` exits with status `1` on any breaking wire, schema, or AST regression.
 
-Environment variables required:
-- `TESSERA_URL` - Your Tessera API URL
-- `TESSERA_API_KEY` - API key for authentication (optional if auth disabled)
-- `TESSERA_TEAM_ID` - Default team ID (can also pass via `--team` arg)
+## Single-Spec Mode (Without `tessera.yaml`)
 
-### Alternative: Local Hook
+If a repo doesn't have a `tessera.yaml`, pass `--service` and `--spec` directly:
 
-If you prefer a local hook without installing Tessera:
-
-```yaml
-# .pre-commit-config.yaml
-repos:
-  - repo: local
-    hooks:
-      - id: tessera-check
-        name: Check Tessera contracts
-        entry: bash -c 'dbt compile && curl -s -X POST "$TESSERA_URL/api/v1/sync/dbt?dry_run=true" -H "Authorization: Bearer $TESSERA_API_KEY" -d @target/manifest.json | jq -e ".breaking_changes | length == 0"'
-        language: system
-        pass_filenames: false
-        files: ^models/.*\.(sql|yml)$
+```bash
+tessera check \
+  --server https://tessera.internal:9440 \
+  --service orders-api \
+  --interface orders-http \
+  --spec api/openapi.yaml \
+  --format json
 ```
-
-## Best Practices
-
-1. **Check on PRs**: Fail builds with breaking changes early
-2. **Sync on merge**: Keep Tessera in sync with main branch
-3. **Use dry run**: Preview changes before syncing
-4. **Store secrets securely**: Use CI/CD secret management
-5. **Add status badges**: Show contract status in README

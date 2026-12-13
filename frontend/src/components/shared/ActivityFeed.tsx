@@ -6,7 +6,7 @@ export interface ActivityItem {
   entity: string;
   entityType: string;
   actor: string;
-  actorType: "human" | "agent";
+  actorType: "human" | "agent" | "system";
   timestamp: string;
   severity?: "info" | "warning" | "danger";
 }
@@ -23,19 +23,21 @@ export function ActivityFeed({ items, className }: { items: ActivityItem[]; clas
   }
 
   return (
-    <div className={cn("space-y-0", className)}>
+    <div className={cn("divide-y divide-line/50", className)}>
       {items.map((item) => (
-        <div key={item.id} className="flex items-start gap-3 py-2.5">
+        <div key={item.id} className="flex items-start gap-3 py-2.5 first:pt-0 last:pb-0">
           <div className={cn("mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full", DOT[item.severity ?? "info"])} />
-          <div className="min-w-0">
-            <p className="text-[13px] text-t2">
+          <div className="min-w-0 flex-1">
+            <p className="text-[12.5px] leading-snug text-t2">
               {item.action}{" "}
-              <span className="font-mono text-xs text-accent">{item.entity}</span>
+              <span className="font-mono text-[11.5px] text-accent">{item.entity}</span>
             </p>
             <p className="mt-0.5 text-[11px] text-t3">
-              {item.actor}
+              {item.actor || "system"}
               {item.actorType === "agent" && (
-                <span className="ml-1 rounded-sm bg-accent-dim px-1 py-px font-mono text-[10px] text-accent">bot</span>
+                <span className="ml-1.5 rounded-sm bg-accent-dim px-1 py-px font-mono text-[10px] text-accent">
+                  agent
+                </span>
               )}
               {" \u00b7 "}
               {formatDate(item.timestamp)}

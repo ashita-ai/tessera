@@ -1,102 +1,85 @@
 # Installation
 
-## Docker (Recommended)
+Tessera v2 ships as a single static Go binary (`CGO_ENABLED=0`, ~24 MB) with the React + D3 UI embedded via `go:embed` and a pure-Go SQLite driver (`modernc.org/sqlite`) alongside PostgreSQL (`pgx/v5`). There are no runtime dependencies.
 
-The easiest way to run Tessera is with Docker Compose:
+## Option 1: Build from Source
+
+### Prerequisites
+
+- **Go 1.26+** (matching `go.mod`)
+- **Node.js 22+ & npm** (only required when building the embedded web UI)
 
 ```bash
 git clone https://github.com/ashita-ai/tessera.git
 cd tessera
-docker compose up -d
+
+# Build the React + D3 frontend and compile the static Go binary to ./bin/tessera
+make all
+
+# Optional: install into your PATH
+cp bin/tessera /usr/local/bin/tessera
+tessera --help
+```
+
+To rebuild only the Go binary (reusing the previously built `internal/ui/dist` assets):
+
+```bash
+make build
+```
+
+To build a fully static Linux binary (`CGO_ENABLED=0`):
+
+```bash
+CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags="-s -w" -o bin/tessera-linux-amd64 ./cmd/tessera
+```
+
+## Option 2: Docker (Single Container with SQLite)
+
+The repository includes a multi-stage `Dockerfile` (Node 22 UI build &rarr; Go 1.26 static build &rarr; Alpine 3.21 runtime image):
+
+```bash
+docker build -t tessera:v2 .
+
+docker run --rm \
+  -p 9440:9440 \
+  -p 4317:4317 \
+  -v tessera_data:/data \
+  tessera:v2
+```
+
+By default, the container runs:
+
+```bash
+tessera serve --addr :9440 --otlp-grpc :4317 --db sqlite:///data/tessera.db
+```
+
+## Option 3: Docker Compose (with PostgreSQL 16)
+
+For production-like setups backed by PostgreSQL:
+
+```bash
+docker compose up --build
 ```
 
 This starts:
-- Tessera API server on port 8000
-- PostgreSQL database on port 5432
-- Redis for caching (optional)
 
-## Python Package
+- `db` — PostgreSQL 16 (`postgres://tessera:tessera@db:5432/tessera?sslmode=disable`) with a persistent volume.
+- `tessera` — Tessera v2 listening on `:9440` (HTTP API, Web UI, OTLP/HTTP, MCP, `/docs`) and `:4317` (OTLP/gRPC).
 
-Install from PyPI:
+See the [Docker & PostgreSQL Guide](../guides/docker.md) for production hardening, TLS termination, and Kubernetes deployment manifests.
 
-```bash
-pip install tessera-contracts
-```
-
-Or with uv:
+## Verify Your Installation
 
 ```bash
-uv add tessera-contracts
+curl -s http://localhost:9440/healthz
 ```
 
-### Running the Server
+Expected response:
 
-```bash
-# Set required environment variables
-export DATABASE_URL="postgresql+asyncpg://user:pass@localhost:5432/tessera"
-export SESSION_SECRET_KEY="your-secret-key-at-least-32-characters"
-
-# Run database migrations
-alembic upgrade head
-
-# Start the server
-tessera serve
+```json
+{
+  "dialect": "sqlite",
+  "status": "ok",
+  "version": "2.0.0"
+}
 ```
-
-## From Source
-
-```bash
-# Clone the repository
-git clone https://github.com/ashita-ai/tessera.git
-cd tessera
-
-# Install with uv
-uv sync --all-extras
-
-# Run migrations
-DATABASE_URL=postgresql+asyncpg://... uv run alembic upgrade head
-
-# Start the server
-uv run uvicorn tessera.main:app --reload
-```
-
-## Database Setup
-
-Tessera supports:
-
-| Database | Use Case | Connection String |
-|----------|----------|-------------------|
-| PostgreSQL | Production | `postgresql+asyncpg://user:pass@host:5432/db` |
-| SQLite | Development/Testing | `sqlite+aiosqlite:///./tessera.db` |
-
-### PostgreSQL Setup
-
-```bash
-# Create database
-createdb tessera
-
-# Run migrations
-DATABASE_URL=postgresql+asyncpg://localhost/tessera alembic upgrade head
-```
-
-### SQLite Setup (Development)
-
-```bash
-# SQLite works out of the box
-DATABASE_URL=sqlite+aiosqlite:///./tessera.db alembic upgrade head
-```
-
-## Verify Installation
-
-```bash
-# Check health endpoint
-curl http://localhost:8000/health
-
-# Expected response:
-# {"status": "healthy"}
-```
-
-## Next Steps
-
-- [Configuration](configuration.md) - Set up environment variables
-- [Quickstart](quickstart.md) - Create your first contract

@@ -1,0 +1,879 @@
+package api
+
+import "net/http"
+
+func (s *Server) handleDocsHTML(w http.ResponseWriter, _ *http.Request) {
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write([]byte(apiDocsHTML))
+}
+
+func (s *Server) handleOpenAPIYAML(w http.ResponseWriter, _ *http.Request) {
+	w.Header().Set("Content-Type", "application/yaml; charset=utf-8")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write([]byte(tesseraOpenAPIYAML))
+}
+
+const apiDocsHTML = `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Tessera v2 — API Reference</title>
+<style>
+  :root {
+    --bg: #09090b;
+    --surface: #111114;
+    --card: #18181b;
+    --border: #27272a;
+    --text: #f4f4f5;
+    --muted: #a1a1aa;
+    --accent: #5eead4;
+    --accent-dim: rgba(94, 234, 212, 0.12);
+    --get: #38bdf8;
+    --post: #5eead4;
+    --patch: #fbbf24;
+    --delete: #f87171;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    line-height: 1.55;
+  }
+  a { color: var(--accent); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+  code, pre {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  }
+  .layout {
+    display: grid;
+    grid-template-columns: 260px 1fr;
+    min-height: 100vh;
+  }
+  @media (max-width: 900px) {
+    .layout { grid-template-columns: 1fr; }
+    aside { position: static !important; height: auto !important; border-right: none !important; border-bottom: 1px solid var(--border); }
+  }
+  aside {
+    position: sticky;
+    top: 0;
+    height: 100vh;
+    overflow-y: auto;
+    background: var(--surface);
+    border-right: 1px solid var(--border);
+    padding: 24px 18px;
+  }
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    font-weight: 700;
+    font-size: 16px;
+    letter-spacing: -0.01em;
+    margin-bottom: 6px;
+  }
+  .brand-dot {
+    width: 10px;
+    height: 10px;
+    border-radius: 3px;
+    background: var(--accent);
+    box-shadow: 0 0 12px var(--accent);
+  }
+  .sub {
+    color: var(--muted);
+    font-size: 12px;
+    margin-bottom: 20px;
+  }
+  .nav-group { margin-bottom: 18px; }
+  .nav-title {
+    font-size: 11px;
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+    color: var(--muted);
+    margin-bottom: 6px;
+  }
+  .nav-link {
+    display: block;
+    padding: 5px 8px;
+    border-radius: 6px;
+    font-size: 13px;
+    color: #d4d4d8;
+  }
+  .nav-link:hover {
+    background: var(--card);
+    color: var(--accent);
+    text-decoration: none;
+  }
+  main {
+    max-width: 980px;
+    padding: 36px 40px 80px;
+  }
+  h1 {
+    font-size: 28px;
+    letter-spacing: -0.02em;
+    margin: 0 0 8px;
+  }
+  h2 {
+    font-size: 19px;
+    margin: 36px 0 14px;
+    padding-bottom: 8px;
+    border-bottom: 1px solid var(--border);
+    color: var(--text);
+  }
+  p { color: var(--muted); margin: 0 0 14px; font-size: 14px; }
+  .pill-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px;
+    margin: 18px 0 28px;
+  }
+  .pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 6px 12px;
+    border-radius: 999px;
+    background: var(--card);
+    border: 1px solid var(--border);
+    font-size: 12px;
+    color: var(--text);
+  }
+  .pill.accent {
+    background: var(--accent-dim);
+    border-color: rgba(94, 234, 212, 0.35);
+    color: var(--accent);
+  }
+  .endpoint {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 14px 16px;
+    margin-bottom: 12px;
+  }
+  .ep-head {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+    margin-bottom: 6px;
+  }
+  .method {
+    display: inline-block;
+    min-width: 60px;
+    text-align: center;
+    padding: 2px 8px;
+    border-radius: 5px;
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    font-family: ui-monospace, SFMono-Regular, monospace;
+  }
+  .GET    { background: rgba(56, 189, 248, 0.14); color: var(--get); }
+  .POST   { background: rgba(94, 234, 212, 0.14); color: var(--post); }
+  .PATCH  { background: rgba(251, 191, 36, 0.14); color: var(--patch); }
+  .DELETE { background: rgba(248, 113, 113, 0.14); color: var(--delete); }
+  .path {
+    font-size: 14px;
+    font-weight: 600;
+    color: var(--text);
+  }
+  .desc {
+    font-size: 13px;
+    color: var(--muted);
+    margin: 0;
+  }
+  pre {
+    background: #0d0d10;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 12px 14px;
+    overflow-x: auto;
+    font-size: 12px;
+    color: #e4e4e7;
+    margin: 10px 0 0;
+  }
+</style>
+</head>
+<body>
+<div class="layout">
+  <aside>
+    <div class="brand"><span class="brand-dot"></span> Tessera v2 API</div>
+    <div class="sub">Service Topology &amp; Native Contracts</div>
+    <div class="nav-group">
+      <div class="nav-title">Overview</div>
+      <a class="nav-link" href="#overview">Authentication &amp; Spec</a>
+      <a class="nav-link" href="#health">Health &amp; Stats</a>
+    </div>
+    <div class="nav-group">
+      <div class="nav-title">Auto-Discovery &amp; Repos</div>
+      <a class="nav-link" href="#repos">Repositories &amp; Git Sync</a>
+      <a class="nav-link" href="#discovery">Scan, Promote &amp; Simulate</a>
+    </div>
+    <div class="nav-group">
+      <div class="nav-title">Catalog &amp; Contracts</div>
+      <a class="nav-link" href="#teams">Teams</a>
+      <a class="nav-link" href="#services">Services &amp; Interfaces</a>
+      <a class="nav-link" href="#contracts">Contracts, Check &amp; Diff</a>
+      <a class="nav-link" href="#changesets">Atomic ChangeSets</a>
+    </div>
+    <div class="nav-group">
+      <div class="nav-title">Topology &amp; Protocols</div>
+      <a class="nav-link" href="#topology">Topology, Blast Radius &amp; Drift</a>
+      <a class="nav-link" href="#otlp">OTLP Trace Receiver</a>
+      <a class="nav-link" href="#mcp">MCP Server (AI Agents)</a>
+      <a class="nav-link" href="#admin">Audit, API Keys &amp; Webhooks</a>
+    </div>
+  </aside>
+  <main>
+    <section id="overview">
+      <h1>Tessera v2 API Reference</h1>
+      <p>Single-binary service topology mapping and protocol-native contract coordination across OpenAPI, gRPC/Protobuf, and GraphQL.</p>
+      <div class="pill-row">
+        <a class="pill accent" href="/openapi.yaml">Download OpenAPI 3.0.3 Spec (/openapi.yaml)</a>
+        <a class="pill" href="/">Open Web Topology Explorer</a>
+        <span class="pill">Auth: <code>X-API-Key</code> or <code>Authorization: Bearer</code></span>
+        <span class="pill">OTLP/HTTP: <code>POST /v1/traces</code></span>
+        <span class="pill">MCP: <code>POST /mcp</code></span>
+      </div>
+    </section>
+
+    <section id="health">
+      <h2>Health &amp; Platform Stats</h2>
+      <div class="endpoint">
+        <div class="ep-head"><span class="method GET">GET</span><code class="path">/healthz</code></div>
+        <p class="desc">Database connectivity probe returning server version and active SQL dialect (<code>sqlite</code> or <code>postgres</code>).</p>
+      </div>
+      <div class="endpoint">
+        <div class="ep-head"><span class="method GET">GET</span><code class="path">/api/v1/stats</code></div>
+        <p class="desc">Aggregated workspace counters: <code>teams</code>, <code>services</code>, <code>interfaces</code>, <code>contracts</code>, <code>repos</code>, <code>pending_changesets</code>, <code>drift_findings</code>, <code>observed_calls</code>, and <code>dependencies</code>.</p>
+      </div>
+    </section>
+
+    <section id="repos">
+      <h2>Repositories &amp; Git Sync</h2>
+      <div class="endpoint">
+        <div class="ep-head"><span class="method GET">GET</span><code class="path">/api/v1/repos</code></div>
+        <p class="desc">List all registered Git repositories and local workspaces with last sync status, commit SHA, and summary.</p>
+      </div>
+      <div class="endpoint">
+        <div class="ep-head"><span class="method POST">POST</span><code class="path">/api/v1/repos</code></div>
+        <p class="desc">Register a Git URL (<code>https://</code>, <code>git@</code>, <code>file://</code>) or local directory path for continuous contract and dependency auto-discovery.</p>
+        <pre>curl -X POST /api/v1/repos -H 'Content-Type: application/json' -d '{
+  "name": "acme/commerce-platform",
+  "git_url": "https://github.com/acme/commerce-platform.git",
+  "default_branch": "main",
+  "owner_team_id": "&lt;team-id&gt;",
+  "sync_enabled": true,
+  "poll_interval_seconds": 300
+}'</pre>
+      </div>
+      <div class="endpoint">
+        <div class="ep-head"><span class="method GET">GET</span><code class="path">/api/v1/repos/{id}</code></div>
+        <p class="desc">Retrieve repository configuration and latest <code>SyncReport</code>.</p>
+      </div>
+      <div class="endpoint">
+        <div class="ep-head"><span class="method PATCH">PATCH</span><code class="path">/api/v1/repos/{id}</code></div>
+        <p class="desc">Update repository branch, spec paths, sync toggle, owner team, or poll interval.</p>
+      </div>
+      <div class="endpoint">
+        <div class="ep-head"><span class="method DELETE">DELETE</span><code class="path">/api/v1/repos/{id}</code></div>
+        <p class="desc">Soft-delete a registered repository.</p>
+      </div>
+      <div class="endpoint">
+        <div class="ep-head"><span class="method POST">POST</span><code class="path">/api/v1/repos/{id}/sync</code></div>
+        <p class="desc">Immediately clone/pull, auto-detect services (<code>tessera.yaml</code>, <code>docker-compose.yml</code>, Kubernetes manifests, directory conventions), publish discovered specs, infer static dependencies, and create atomic ChangeSets on breaking diffs.</p>
+      </div>
+    </section>
+
+    <section id="discovery">
+      <h2>Auto-Discovery Tools</h2>
+      <div class="endpoint">
+        <div class="ep-head"><span class="method POST">POST</span><code class="path">/api/v1/discover/scan</code></div>
+        <p class="desc">Scan any local directory path for services, OpenAPI/gRPC/GraphQL specs, <code>CODEOWNERS</code>, and static dependencies. Set <code>"auto_import": true</code> to persist them immediately.</p>
+        <pre>curl -X POST /api/v1/discover/scan -H 'Content-Type: application/json' \
+  -d '{"path": "/path/to/repo", "auto_import": true}'</pre>
+      </div>
+      <div class="endpoint">
+        <div class="ep-head"><span class="method POST">POST</span><code class="path">/api/v1/discover/promote-edge</code></div>
+        <p class="desc">Promote an OTLP-observed or statically inferred edge into an officially declared <code>ServiceDependency</code> (audit-logged as <code>dependency.promoted</code>).</p>
+      </div>
+      <div class="endpoint">
+        <div class="ep-head"><span class="method POST">POST</span><code class="path">/api/v1/discover/simulate-trace</code></div>
+        <p class="desc">Generate and ingest a realistic correlated <code>CLIENT → SERVER</code> OTLP trace batch through the embedded OTLP receiver. All body fields are optional and fall back to realistic defaults.</p>
+        <pre>curl -X POST /api/v1/discover/simulate-trace -H 'Content-Type: application/json' \
+  -d '{"consumer_service":"web-bff","producer_service":"orders-api","operation":"GET /orders/{id}","protocol":"openapi","latency_ms":38.4,"status_code":200}'</pre>
+      </div>
+    </section>
+
+    <section id="teams">
+      <h2>Teams</h2>
+      <div class="endpoint"><div class="ep-head"><span class="method GET">GET</span><code class="path">/api/v1/teams</code></div><p class="desc">List all engineering teams.</p></div>
+      <div class="endpoint"><div class="ep-head"><span class="method POST">POST</span><code class="path">/api/v1/teams</code></div><p class="desc">Create an engineering team with optional Slack channel and webhook URL.</p></div>
+      <div class="endpoint"><div class="ep-head"><span class="method GET">GET</span><code class="path">/api/v1/teams/{id}</code></div><p class="desc">Fetch a team by ID.</p></div>
+      <div class="endpoint"><div class="ep-head"><span class="method PATCH">PATCH</span><code class="path">/api/v1/teams/{id}</code></div><p class="desc">Update team metadata or notification routing.</p></div>
+    </section>
+
+    <section id="services">
+      <h2>Services &amp; Interfaces</h2>
+      <div class="endpoint"><div class="ep-head"><span class="method GET">GET</span><code class="path">/api/v1/services</code></div><p class="desc">List services with optional <code>team_id</code>, <code>environment</code>, and <code>q</code> search filters.</p></div>
+      <div class="endpoint"><div class="ep-head"><span class="method POST">POST</span><code class="path">/api/v1/services</code></div><p class="desc">Register a service with owner team, tier, and OpenTelemetry service name.</p></div>
+      <div class="endpoint"><div class="ep-head"><span class="method GET">GET</span><code class="path">/api/v1/services/{id}</code></div><p class="desc">Fetch service detail (by UUID, name, or OTel name) including active contracts, upstream/downstream edges, and observed operations.</p></div>
+      <div class="endpoint"><div class="ep-head"><span class="method PATCH">PATCH</span><code class="path">/api/v1/services/{id}</code></div><p class="desc">Update service properties.</p></div>
+      <div class="endpoint"><div class="ep-head"><span class="method DELETE">DELETE</span><code class="path">/api/v1/services/{id}</code></div><p class="desc">Soft-delete a service.</p></div>
+      <div class="endpoint"><div class="ep-head"><span class="method GET">GET</span><code class="path">/api/v1/services/{id}/interfaces</code></div><p class="desc">List protocol-typed interfaces exposed by a service.</p></div>
+      <div class="endpoint"><div class="ep-head"><span class="method POST">POST</span><code class="path">/api/v1/services/{id}/interfaces</code></div><p class="desc">Create a new interface (<code>openapi</code>, <code>grpc</code>, <code>graphql</code>, <code>asyncapi</code>, <code>json_schema</code>).</p></div>
+    </section>
+
+    <section id="contracts">
+      <h2>Contracts, PR Gate Check &amp; Stateless Diff</h2>
+      <div class="endpoint"><div class="ep-head"><span class="method POST">POST</span><code class="path">/api/v1/services/{id}/check</code></div><p class="desc">Dry-run compatibility check and traffic-weighted blast-radius verdict for CI/PR gates.</p></div>
+      <div class="endpoint"><div class="ep-head"><span class="method POST">POST</span><code class="path">/api/v1/services/{id}/publish</code></div><p class="desc">Atomically publish compatible contracts (201) or open a blocking ChangeSet (202) when breaking changes impact live or declared consumers.</p></div>
+      <div class="endpoint"><div class="ep-head"><span class="method GET">GET</span><code class="path">/api/v1/interfaces/{id}/contracts</code></div><p class="desc">List version history for a service interface.</p></div>
+      <div class="endpoint"><div class="ep-head"><span class="method GET">GET</span><code class="path">/api/v1/contracts/{id}</code></div><p class="desc">Retrieve an immutable published contract revision.</p></div>
+      <div class="endpoint"><div class="ep-head"><span class="method POST">POST</span><code class="path">/api/v1/diff</code></div><p class="desc">Stateless protocol-native diff between any two OpenAPI, Protobuf, or GraphQL specs (plus optional SLO guarantees).</p></div>
+    </section>
+
+    <section id="changesets">
+      <h2>Atomic ChangeSets &amp; Acknowledgments</h2>
+      <div class="endpoint"><div class="ep-head"><span class="method GET">GET</span><code class="path">/api/v1/changesets</code></div><p class="desc">List ChangeSets filterable by <code>service_id</code> and <code>status</code>.</p></div>
+      <div class="endpoint"><div class="ep-head"><span class="method GET">GET</span><code class="path">/api/v1/changesets/{id}</code></div><p class="desc">Inspect a ChangeSet and all downstream consumer acknowledgments.</p></div>
+      <div class="endpoint"><div class="ep-head"><span class="method POST">POST</span><code class="path">/api/v1/changesets/{id}/acknowledge</code></div><p class="desc">Record a consumer service response (<code>approved</code>, <code>migrating</code>, or <code>blocked</code>). Auto-publishes the ChangeSet once all blocking consumers approve.</p></div>
+      <div class="endpoint"><div class="ep-head"><span class="method POST">POST</span><code class="path">/api/v1/changesets/{id}/force-publish</code></div><p class="desc">Admin override to publish a pending ChangeSet with a mandatory audit-logged reason.</p></div>
+      <div class="endpoint"><div class="ep-head"><span class="method POST">POST</span><code class="path">/api/v1/changesets/{id}/withdraw</code></div><p class="desc">Withdraw a pending ChangeSet.</p></div>
+    </section>
+
+    <section id="topology">
+      <h2>Topology, Blast Radius &amp; Drift</h2>
+      <div class="endpoint"><div class="ep-head"><span class="method GET">GET</span><code class="path">/api/v1/topology</code></div><p class="desc">Live service dependency graph fusing declared, static, and OTLP-observed edges with call counts and p99 latency.</p></div>
+      <div class="endpoint"><div class="ep-head"><span class="method GET">GET</span><code class="path">/api/v1/topology/blast-radius/{id}</code></div><p class="desc">Transitive downstream blast-radius BFS traversal (optional <code>operation</code> and <code>depth</code> query params).</p></div>
+      <div class="endpoint"><div class="ep-head"><span class="method GET">GET</span><code class="path">/api/v1/topology/drift</code></div><p class="desc">Contract-vs-reality drift report: shadow operations, zombie endpoints, undeclared consumers, stale dependencies, and SLO breaches.</p></div>
+      <div class="endpoint"><div class="ep-head"><span class="method GET">GET</span><code class="path">/api/v1/dependencies</code></div><p class="desc">List directed dependency edges filterable by <code>consumer_service_id</code> and <code>producer_service_id</code>.</p></div>
+      <div class="endpoint"><div class="ep-head"><span class="method POST">POST</span><code class="path">/api/v1/dependencies</code></div><p class="desc">Declare or upsert an explicit consumer → producer dependency edge (optionally operation- and field-scoped).</p></div>
+      <div class="endpoint"><div class="ep-head"><span class="method DELETE">DELETE</span><code class="path">/api/v1/dependencies/{id}</code></div><p class="desc">Remove a dependency edge.</p></div>
+    </section>
+
+    <section id="otlp">
+      <h2>Embedded OTLP Trace Receiver</h2>
+      <div class="endpoint">
+        <div class="ep-head"><span class="method POST">POST</span><code class="path">/v1/traces</code></div>
+        <p class="desc">Standard OTLP/HTTP trace ingestion accepting both <code>application/x-protobuf</code> and <code>application/json</code> <code>ExportTraceServiceRequest</code> payloads. OTLP/gRPC also listens on <code>:4317</code> by default.</p>
+      </div>
+    </section>
+
+    <section id="mcp">
+      <h2>Embedded MCP Server (JSON-RPC 2.0)</h2>
+      <div class="endpoint">
+        <div class="ep-head"><span class="method POST">POST</span><code class="path">/mcp</code></div>
+        <p class="desc">Model Context Protocol endpoint for AI coding agents (also available over stdio via <code>tessera mcp</code>). Exposes tools including <code>tessera_service_map</code>, <code>tessera_blast_radius</code>, <code>tessera_check_change</code>, and <code>tessera_drift_report</code>.</p>
+      </div>
+    </section>
+
+    <section id="admin">
+      <h2>Audit Log, API Keys &amp; Webhooks</h2>
+      <div class="endpoint"><div class="ep-head"><span class="method GET">GET</span><code class="path">/api/v1/audit</code></div><p class="desc">Append-only audit trail filterable by <code>entity_type</code>, <code>entity_id</code>, and <code>action</code>.</p></div>
+      <div class="endpoint"><div class="ep-head"><span class="method GET">GET</span><code class="path">/api/v1/api-keys</code></div><p class="desc">List API keys for human users, CI pipelines, and AI agents.</p></div>
+      <div class="endpoint"><div class="ep-head"><span class="method POST">POST</span><code class="path">/api/v1/api-keys</code></div><p class="desc">Issue a new scoped API key (raw token returned once).</p></div>
+      <div class="endpoint"><div class="ep-head"><span class="method DELETE">DELETE</span><code class="path">/api/v1/api-keys/{id}</code></div><p class="desc">Revoke an API key.</p></div>
+      <div class="endpoint"><div class="ep-head"><span class="method GET">GET</span><code class="path">/api/v1/webhooks</code></div><p class="desc">List HMAC-signed outbound webhooks and Slack channels.</p></div>
+      <div class="endpoint"><div class="ep-head"><span class="method POST">POST</span><code class="path">/api/v1/webhooks</code></div><p class="desc">Register a webhook or Slack notification target (SSRF-protected).</p></div>
+      <div class="endpoint"><div class="ep-head"><span class="method DELETE">DELETE</span><code class="path">/api/v1/webhooks/{id}</code></div><p class="desc">Delete a webhook configuration.</p></div>
+    </section>
+  </main>
+</div>
+</body>
+</html>
+`
+
+const tesseraOpenAPIYAML = `openapi: 3.0.3
+info:
+  title: Tessera v2 API
+  version: "2.0.0"
+  description: >
+    Service topology mapping, continuous repository auto-discovery, and protocol-native
+    contract coordination across OpenAPI, gRPC/Protobuf, and GraphQL.
+servers:
+  - url: http://localhost:9440
+    description: Local Tessera server
+components:
+  securitySchemes:
+    ApiKeyHeader:
+      type: apiKey
+      in: header
+      name: X-API-Key
+    BearerAuth:
+      type: http
+      scheme: bearer
+  schemas:
+    ErrorResponse:
+      type: object
+      properties:
+        code: { type: string }
+        error: { type: string }
+    StatsResponse:
+      type: object
+      properties:
+        teams: { type: integer }
+        services: { type: integer }
+        interfaces: { type: integer }
+        contracts: { type: integer }
+        repos: { type: integer }
+        pending_changesets: { type: integer }
+        drift_findings: { type: integer }
+        observed_calls: { type: integer, format: int64 }
+        dependencies: { type: integer }
+    Repo:
+      type: object
+      properties:
+        id: { type: string }
+        name: { type: string }
+        git_url: { type: string }
+        default_branch: { type: string }
+        owner_team_id: { type: string }
+        owner_team_name: { type: string }
+        spec_paths:
+          type: array
+          items: { type: string }
+        sync_enabled: { type: boolean }
+        poll_interval_seconds: { type: integer }
+        last_synced_at: { type: string, format: date-time }
+        last_synced_commit: { type: string }
+        last_sync_error: { type: string }
+        last_sync_summary: { $ref: '#/components/schemas/SyncReport' }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+    SyncReport:
+      type: object
+      properties:
+        repo_id: { type: string }
+        repo_name: { type: string }
+        commit_sha: { type: string }
+        services_discovered:
+          type: array
+          items: { type: string }
+        specs_found: { type: integer }
+        contracts_published: { type: integer }
+        changesets_created: { type: integer }
+        dependencies_inferred: { type: integer }
+        codeowners_found: { type: integer }
+        errors:
+          type: array
+          items: { type: string }
+        synced_at: { type: string, format: date-time }
+    ScanResponse:
+      type: object
+      properties:
+        path: { type: string }
+        imported: { type: boolean }
+        services:
+          type: array
+          items:
+            type: object
+            properties:
+              name: { type: string }
+              root_path: { type: string }
+              source: { type: string }
+              interfaces: { type: array, items: { type: string } }
+              dependencies: { type: array, items: { type: string } }
+        specs:
+          type: array
+          items:
+            type: object
+            properties:
+              service_name: { type: string }
+              interface_name: { type: string }
+              rel_path: { type: string }
+              protocol: { type: string }
+        dependencies:
+          type: array
+          items:
+            type: object
+            properties:
+              consumer: { type: string }
+              producer: { type: string }
+              operation_key: { type: string }
+              source: { type: string }
+              evidence: { type: string }
+        codeowners:
+          type: object
+          additionalProperties: { type: string }
+        report: { $ref: '#/components/schemas/SyncReport' }
+    IngestSummary:
+      type: object
+      properties:
+        spans_processed: { type: integer }
+        services_discovered: { type: integer }
+        edges_recorded: { type: integer }
+        operations_recorded: { type: integer }
+security:
+  - ApiKeyHeader: []
+  - BearerAuth: []
+paths:
+  /healthz:
+    get:
+      summary: Health check
+      security: []
+      responses:
+        "200":
+          description: Healthy
+  /docs:
+    get:
+      summary: Interactive HTML API Reference
+      security: []
+      responses:
+        "200":
+          description: HTML documentation page
+  /openapi.yaml:
+    get:
+      summary: OpenAPI 3.0.3 YAML specification
+      security: []
+      responses:
+        "200":
+          description: OpenAPI YAML document
+  /v1/traces:
+    post:
+      summary: Ingest OTLP/HTTP traces (Protobuf or JSON)
+      security: []
+      responses:
+        "200":
+          description: Ingest summary
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/IngestSummary' }
+  /mcp:
+    post:
+      summary: Model Context Protocol JSON-RPC 2.0 endpoint
+      security: []
+      responses:
+        "200":
+          description: JSON-RPC 2.0 response
+  /api/v1/stats:
+    get:
+      summary: Workspace statistics
+      responses:
+        "200":
+          description: Aggregated counters
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/StatsResponse' }
+  /api/v1/teams:
+    get:
+      summary: List teams
+      responses:
+        "200": { description: Team list }
+    post:
+      summary: Create team
+      responses:
+        "201": { description: Created team }
+  /api/v1/teams/{id}:
+    get:
+      summary: Get team
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: Team detail }
+    patch:
+      summary: Update team
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: Updated team }
+  /api/v1/services:
+    get:
+      summary: List services
+      parameters:
+        - { name: team_id, in: query, schema: { type: string } }
+        - { name: environment, in: query, schema: { type: string } }
+        - { name: q, in: query, schema: { type: string } }
+      responses:
+        "200": { description: Service list }
+    post:
+      summary: Register a service
+      responses:
+        "201": { description: Created service }
+  /api/v1/services/{id}:
+    get:
+      summary: Get service detail
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: Service detail with contracts and topology }
+    patch:
+      summary: Update service
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: Updated service }
+    delete:
+      summary: Delete service
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "204": { description: Deleted }
+  /api/v1/services/{id}/interfaces:
+    get:
+      summary: List service interfaces
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: Interface list }
+    post:
+      summary: Create service interface
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "201": { description: Created interface }
+  /api/v1/services/{id}/check:
+    post:
+      summary: Dry-run PR compatibility check & blast radius
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: Check verdict }
+  /api/v1/services/{id}/publish:
+    post:
+      summary: Publish contracts or create an atomic ChangeSet
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "201": { description: Contracts published }
+        "202": { description: Atomic ChangeSet created }
+  /api/v1/interfaces/{id}/contracts:
+    get:
+      summary: List contract revisions for an interface
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: Contract list }
+  /api/v1/contracts/{id}:
+    get:
+      summary: Get contract revision
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: Contract detail }
+  /api/v1/diff:
+    post:
+      summary: Stateless protocol-native contract diff
+      responses:
+        "200": { description: Diff result }
+  /api/v1/repos:
+    get:
+      summary: List registered repositories
+      responses:
+        "200":
+          description: Repository list
+    post:
+      summary: Register a repository for auto-discovery
+      responses:
+        "201":
+          description: Created repository
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Repo' }
+  /api/v1/repos/{id}:
+    get:
+      summary: Get repository detail
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200":
+          description: Repository detail
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Repo' }
+    patch:
+      summary: Update repository
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200":
+          description: Updated repository
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Repo' }
+    delete:
+      summary: Delete repository
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "204": { description: Deleted }
+  /api/v1/repos/{id}/sync:
+    post:
+      summary: Trigger immediate repository clone/pull and auto-discovery sync
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200":
+          description: Sync report
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SyncReport' }
+  /api/v1/discover/scan:
+    post:
+      summary: Scan a local directory for services, specs, and static dependencies
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [path]
+              properties:
+                path: { type: string }
+                owner_team_id: { type: string }
+                auto_import: { type: boolean }
+      responses:
+        "200":
+          description: Scan response
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ScanResponse' }
+  /api/v1/discover/promote-edge:
+    post:
+      summary: Promote an observed or static edge into a declared dependency
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [consumer_service_id, producer_service_id]
+              properties:
+                consumer_service_id: { type: string }
+                producer_service_id: { type: string }
+                operation_key: { type: string }
+                used_fields: { type: array, items: { type: string } }
+      responses:
+        "201": { description: Promoted declared dependency }
+  /api/v1/discover/simulate-trace:
+    post:
+      summary: Generate and ingest a correlated CLIENT->SERVER OTLP trace
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                consumer_service: { type: string }
+                producer_service: { type: string }
+                operation: { type: string }
+                protocol: { type: string, enum: [openapi, grpc, graphql] }
+                latency_ms: { type: number }
+                status_code: { type: integer }
+      responses:
+        "200":
+          description: OTLP ingest summary
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/IngestSummary' }
+  /api/v1/topology:
+    get:
+      summary: Get live service topology graph
+      responses:
+        "200": { description: Service graph }
+  /api/v1/topology/blast-radius/{id}:
+    get:
+      summary: Compute transitive downstream blast radius
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: operation, in: query, schema: { type: string } }
+        - { name: depth, in: query, schema: { type: integer } }
+      responses:
+        "200": { description: Blast radius graph }
+  /api/v1/topology/drift:
+    get:
+      summary: Compute contract-vs-traffic drift report
+      parameters:
+        - { name: service_id, in: query, schema: { type: string } }
+      responses:
+        "200": { description: Drift report }
+  /api/v1/dependencies:
+    get:
+      summary: List service dependencies
+      responses:
+        "200": { description: Dependency list }
+    post:
+      summary: Upsert a service dependency
+      responses:
+        "201": { description: Dependency saved }
+  /api/v1/dependencies/{id}:
+    delete:
+      summary: Delete a dependency
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "204": { description: Deleted }
+  /api/v1/changesets:
+    get:
+      summary: List atomic ChangeSets
+      responses:
+        "200": { description: ChangeSet list }
+  /api/v1/changesets/{id}:
+    get:
+      summary: Get ChangeSet and consumer acknowledgments
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: ChangeSet detail }
+  /api/v1/changesets/{id}/acknowledge:
+    post:
+      summary: Submit consumer acknowledgment for a ChangeSet
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: Updated ChangeSet }
+  /api/v1/changesets/{id}/force-publish:
+    post:
+      summary: Force-publish a ChangeSet with audit trail
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: Force-published ChangeSet }
+  /api/v1/changesets/{id}/withdraw:
+    post:
+      summary: Withdraw a pending ChangeSet
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: Withdrawn ChangeSet }
+  /api/v1/audit:
+    get:
+      summary: List append-only audit events
+      responses:
+        "200": { description: Audit event list }
+  /api/v1/api-keys:
+    get:
+      summary: List API keys
+      responses:
+        "200": { description: API key list }
+    post:
+      summary: Create API key
+      responses:
+        "201": { description: Issued API key }
+  /api/v1/api-keys/{id}:
+    delete:
+      summary: Revoke API key
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "204": { description: Revoked }
+  /api/v1/webhooks:
+    get:
+      summary: List webhooks
+      responses:
+        "200": { description: Webhook list }
+    post:
+      summary: Create webhook
+      responses:
+        "201": { description: Created webhook }
+  /api/v1/webhooks/{id}:
+    delete:
+      summary: Delete webhook
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "204": { description: Deleted }
+`
