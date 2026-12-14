@@ -14,10 +14,20 @@ export type DriftFindingKind =
   | "stale_dependency"
   | "slo_breach";
 
+export interface ExploreSession {
+  source: "repository" | "kubernetes";
+  name: string;
+  services: number;
+  contracts: number;
+  dependencies: number;
+  warnings?: string[];
+}
+
 export interface HealthResponse {
   status: string;
   version: string;
   dialect: string;
+  explore?: ExploreSession;
 }
 
 export interface StatsResponse {

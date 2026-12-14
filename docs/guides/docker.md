@@ -89,6 +89,7 @@ Tessera itself can run outside the cluster. Use repository scans to identify con
 Start with a rendered chart, a multi-document YAML file or a JSON List. Local preview accepts up to 32 MiB. The CLI ignores Secret and ConfigMap resources and counts environment references without resolving them. Keep the original render private because it can include sensitive values.
 
 ```bash
+helm template my-app ./chart --namespace shop | tessera explore --k8s - -n shop
 helm template my-app ./chart --namespace shop | tessera discover k8s --file - -n shop
 tessera discover k8s --file manifests.yaml -n shop --format json
 ```

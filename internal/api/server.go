@@ -241,11 +241,11 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"status": "unhealthy", "error": err.Error()})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"status":  "ok",
-		"version": config.Version,
-		"dialect": s.store.Dialect(),
-	})
+	health := map[string]any{"status": "ok", "version": config.Version, "dialect": s.store.Dialect()}
+	if s.cfg.Explore != nil {
+		health["explore"] = s.cfg.Explore
+	}
+	writeJSON(w, http.StatusOK, health)
 }
 
 func extractAPIKey(r *http.Request) string {

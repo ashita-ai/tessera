@@ -44,7 +44,7 @@ metadata: {name: db, namespace: SPACE}
 	green := strings.ReplaceAll(manifests, "SPACE", "green")
 	for _, raw := range []string{blue, green, blue + "---\n" + green, green, blue} {
 		res := kubePreview(t, raw, "")
-		report, err := importInfraDiscovery(ctx, st, res)
+		report, err := ImportInfrastructure(ctx, st, res)
 		if err != nil || len(report.Errors) > 0 || report.DependenciesInferred != len(res.Nodes)/2 {
 			t.Fatalf("import: %v, %+v", err, report)
 		}
@@ -89,7 +89,7 @@ func TestInfraImportReportsFailedUpdate(t *testing.T) {
 		t.Fatal(err)
 	}
 	res := kubePreview(t, "kind: Deployment\nmetadata: {name: api}", "")
-	report, err := importInfraDiscovery(ctx, failInfraUpdate{st}, res)
+	report, err := ImportInfrastructure(ctx, failInfraUpdate{st}, res)
 	if err != nil || len(report.ServicesDiscovered) != 0 || len(report.Errors) != 1 || !strings.Contains(report.Errors[0], "update failed") {
 		t.Fatalf("failed update counted as successful: %+v, %v", report, err)
 	}

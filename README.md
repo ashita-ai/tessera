@@ -27,7 +27,17 @@ In ancient Rome, a *tessera hospitalis* was a tablet broken in half between two 
 
 [CI builds](https://github.com/ashita-ai/tessera/actions/workflows/ci.yml) provide a `tessera-downloads` artifact for Linux, macOS and Windows on AMD64 and Arm64. Verify your file with `SHA256SUMS`, rename it to `tessera` (or `tessera.exe`) and run `chmod +x tessera` on Unix. Check the installed build with `tessera --version`.
 
-From a source checkout, run `make build` and add the binary to this shell's path with `export PATH="$PWD/bin:$PATH"`. The UI is already embedded. With Tessera installed, open a terminal in any project and run either command.
+From the Tessera source checkout, run `make build` and `export PATH="$PWD/bin:$PATH"`. The UI is already embedded. In the project you want to map, run one command.
+
+```bash
+tessera explore .
+```
+
+Open the local URL printed in the terminal. Pick a service to inspect its callers and contracts. The server chooses a free loopback port and stores this session in memory. It leaves your checkout and configured database untouched. Press Ctrl+C to discard the session.
+
+For a rendered Kubernetes chart, try `helm template shop ./chart | tessera explore --k8s - -n shop`. This previews the workloads locally without contacting a cluster.
+
+### Work from the terminal
 
 ```bash
 tessera scan .
@@ -38,7 +48,7 @@ tessera review --base HEAD
 
 **Review** compares tracked contract files in the working tree with a local Git commit. Stage new files first. Use `--base origin/main` to include committed branch changes or `--format json` for CI. Each breaking change comes with a migration suggestion. A nonzero exit means a break or a check failure. This offline review checks OpenAPI and GraphQL schemas as well as Protobuf services and their local imports. It cannot establish who calls them.
 
-To explore the map in a browser, run `tessera serve --addr 127.0.0.1:9440 --otlp-grpc off --db sqlite://:memory: --scan .` from the **baseline** checkout. Open [the map](http://127.0.0.1:9440). Keep the server running, edit a spec and use `tessera check --service NAME --interface INTERFACE --spec PATH` with the names from the scan. The in-memory map disappears on shutdown.
+To check an edit against a local baseline, run `tessera explore . --port 9440` **before** changing the spec. Leave it running and edit the spec in another terminal. Run `tessera check --server http://127.0.0.1:9440 --require-baseline --service NAME --interface INTERFACE --spec PATH` using the names from the scan. This checks against the in-memory contracts and available consumer evidence.
 
 ### Try a complete review without a project
 
@@ -151,6 +161,7 @@ Tessera never flattens service specs into lossy JSON Schema. Each protocol runs 
 
 | Command | Purpose | Example |
 |---|---|---|
+| `tessera explore` | Start a temporary local browser map | `tessera explore .` |
 | `tessera scan` | Map local services and dependencies | `tessera scan .` |
 | `tessera review` | Check tracked contract changes against a local Git revision | `tessera review --base origin/main` |
 | `tessera demo` | Try a pending proposal on loopback | `tessera demo` |

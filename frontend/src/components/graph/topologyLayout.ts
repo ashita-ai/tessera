@@ -79,11 +79,11 @@ export function isObserved(edge: GraphEdge) {
   return edge.sources?.includes("otlp") || edge.total_calls > 0;
 }
 
-export function topologySource(nodes: GraphNode[], edges: GraphEdge[]) {
+export function topologySource(nodes: GraphNode[], edges: GraphEdge[], scanLabel = "Code scan") {
   const traffic = nodes.some((node) => node.observed_calls > 0) || edges.some(isObserved);
   const scanned = edges.some((edge) => edge.sources?.includes("static"));
   const declared = edges.some((edge) => edge.sources?.includes("declared"));
-  const sources = [scanned && "Code scan", declared && "Declared dependencies", traffic && "OTLP traffic"];
+  const sources = [scanned && scanLabel, declared && "Declared dependencies", traffic && "OTLP traffic"];
   return sources.filter(Boolean).join(" · ") || (edges.length ? "Mapped dependencies" : "No mapped dependencies");
 }
 

@@ -35,9 +35,10 @@ func NewRootCmd() *cobra.Command {
 		Short:         "Service topology mapping & native service contract coordination",
 		Long:          "Tessera maps live service topologies from OTLP traces and coordinates breaking changes across OpenAPI, gRPC, and GraphQL service contracts.",
 	}
-	root.Example = "  tessera scan .       # Map your repository locally\n  tessera review       # Check edited contracts against HEAD\n  tessera demo         # Resolve a sample breaking change in the browser"
+	root.Example = "  tessera explore .    # Open a temporary local map in the browser\n  tessera scan .       # Map your repository locally\n  tessera review       # Check edited contracts against HEAD\n  tessera demo         # Resolve a sample breaking change in the browser"
 	root.AddCommand(
 		newDemoCmd(),
+		newExploreCmd(),
 		newServeCmd(),
 		newScanCmd(),
 		newReviewCmd(),
@@ -140,7 +141,7 @@ func newScanCmd() *cobra.Command {
 				case len(resp.Services) == 0:
 					fmt.Fprintln(cmd.OutOrStdout(), "No services found. Scan a project directory or add tessera.yaml with a service name and interface specs.")
 				case !doImport:
-					fmt.Fprintln(cmd.OutOrStdout(), "Run tessera review in a Git checkout to check tracked edits. To import a baseline, run tessera serve --scan . from the project root.")
+					fmt.Fprintln(cmd.OutOrStdout(), "From the project root, run tessera explore . for a temporary browser map or tessera review to check tracked edits.\nTo keep the baseline, run tessera serve --scan . --addr 127.0.0.1:9440 --otlp-grpc off.")
 				case resp.Report != nil && resp.Report.ChangeSetsCreated > 0:
 					fmt.Fprintf(cmd.OutOrStdout(), "Opened %d ChangeSet(s). Run tessera changeset list to inspect the proposals.\n", resp.Report.ChangeSetsCreated)
 				case resp.Report != nil && len(resp.Report.Errors) == 0:

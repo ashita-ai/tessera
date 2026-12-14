@@ -7,6 +7,7 @@ import { reviewsForService } from "@/lib/reviewSearch";
 import { StatCard } from "@/components/shared/StatCard";
 import { ActivityFeed, type ActivityItem } from "@/components/shared/ActivityFeed";
 import { topologySource } from "@/components/graph/topologyLayout";
+import { ExploreSummary } from "@/components/graph/ExploreSummary";
 import { ServiceTopologyGraph } from "@/components/graph/ServiceTopologyGraph";
 import {
   LanguageBadge,
@@ -103,6 +104,16 @@ export function OverviewPage() {
     },
   });
 
+  // The shell already fetches health and refreshes it for the status badge.
+  const { data: health, isPending: healthPending } = useQuery({
+    queryKey: ["health"],
+    queryFn: api.health,
+    enabled: false,
+  });
+  const explore = health?.explore;
+  const scanLabel = explore?.source === "kubernetes" ? "Manifest scan" : "Code scan";
+  const onboarding = !healthPending && !explore;
+
   const { data: teamsData } = useQuery({
     queryKey: ["teams"],
     queryFn: api.listTeams,
@@ -140,6 +151,7 @@ export function OverviewPage() {
   const teams = teamsData?.teams ?? [];
   const graph = topoData ?? { nodes: [], edges: [] };
   const largeMap = graph.nodes.length > 15;
+  const emptyPreview = explore && topoData && !teamFilter && !topoError && !graph.nodes.length;
   const selectedReviews = selectedNode ? reviewsForService(pendingChangeSets, selectedNode.id) : [];
   const singleReview = pendingChangeSets.length === 1 ? pendingChangeSets[0] : undefined;
   const firstService = graph.nodes.find((node) => normalizeNodeKind(node.kind) === "service");
@@ -162,9 +174,42 @@ export function OverviewPage() {
     [auditData],
   );
 
+  const metrics = (
+    <div className="stagger grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
+      <StatCard label={explore ? "Nodes" : "Services"} value={kpis.services} href="/services" />
+      <StatCard
+        label="Active Contracts"
+        value={kpis.activeContracts}
+        sublabel="governed"
+        href="/services"
+      />
+      <StatCard
+        label="Pending ChangeSets"
+        value={kpis.pendingChangeSets}
+        alert={kpis.pendingChangeSets > 0}
+        sublabel={singleReview ? `Review ${singleReview.service_name} →` : kpis.pendingChangeSets > 0 ? "Review queue →" : undefined}
+        href={singleReview ? `/changesets/${singleReview.id}` : "/changesets?status=pending"}
+      />
+      <StatCard
+        label="Drift Alerts"
+        value={kpis.driftAlerts}
+        warn={kpis.driftAlerts > 0}
+        sublabel={kpis.driftAlerts > 0 ? "contract vs live" : undefined}
+        href="/drift"
+      />
+      <StatCard
+        label="Observed Calls"
+        value={formatCompact(kpis.observedCalls)}
+        sublabel="via OTLP"
+        href="/discovery#otlp"
+      />
+    </div>
+  );
+
   return (
     <div className="space-y-5 animate-enter">
-      {topoData && !teamFilter && graph.nodes.length === 0 && !topoError && (
+      {explore && <ExploreSummary session={explore} graph={topoError ? undefined : topoData} />}
+      {onboarding && topoData && !teamFilter && graph.nodes.length === 0 && !topoError && (
         <section className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-accent/30 bg-accent-dim p-5">
           <div>
             <h1 className="text-base font-semibold text-t1">Find your first breaking change</h1>
@@ -180,7 +225,7 @@ export function OverviewPage() {
         </section>
       )}
 
-      {firstService && !teamFilter && !topoError && kpis.activeContracts === 0 && !kpis.pendingChangeSets && (
+      {onboarding && firstService && !teamFilter && !topoError && kpis.activeContracts === 0 && !kpis.pendingChangeSets && (
         <section className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-accent/30 bg-accent-dim p-4">
           <div>
             <h2 className="text-sm font-semibold text-t1">Give your map a contract to check</h2>
@@ -198,36 +243,7 @@ export function OverviewPage() {
         </section>
       )}
 
-      {/* KPI Row */}
-      <div className="stagger grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
-        <StatCard label="Services" value={kpis.services} href="/services" />
-        <StatCard
-          label="Active Contracts"
-          value={kpis.activeContracts}
-          sublabel="governed"
-          href="/services"
-        />
-        <StatCard
-          label="Pending ChangeSets"
-          value={kpis.pendingChangeSets}
-          alert={kpis.pendingChangeSets > 0}
-          sublabel={singleReview ? `Review ${singleReview.service_name} →` : kpis.pendingChangeSets > 0 ? "Review queue →" : undefined}
-          href={singleReview ? `/changesets/${singleReview.id}` : "/changesets?status=pending"}
-        />
-        <StatCard
-          label="Drift Alerts"
-          value={kpis.driftAlerts}
-          warn={kpis.driftAlerts > 0}
-          sublabel={kpis.driftAlerts > 0 ? "contract vs live" : undefined}
-          href="/drift"
-        />
-        <StatCard
-          label="Observed Calls"
-          value={formatCompact(kpis.observedCalls)}
-          sublabel="via OTLP"
-          href="/discovery#otlp"
-        />
-      </div>
+      {!explore && metrics}
 
       {/* Main Split: Topology Graph + Right Intelligence Rail */}
       <div className={cn("grid gap-5", !largeMap && "xl:grid-cols-[minmax(0,1fr)_350px]")}>
@@ -236,13 +252,21 @@ export function OverviewPage() {
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
               <h1 className="text-sm font-semibold text-t1">Service Topology</h1>
-              <p className="text-xs text-t3">
-                {topoData && <span className="font-medium text-t2">{topologySource(graph.nodes, graph.edges)} · </span>}
-                Arrows point from callers to dependencies. Select a node to inspect it.
-              </p>
+              {!emptyPreview && (
+                <p className="text-xs text-t3">
+                  {topoData && (!explore || graph.edges.length > 0) && (
+                    <span className="font-medium text-t2">{topologySource(graph.nodes, graph.edges, scanLabel)} · </span>
+                  )}
+                  {graph.edges.length > 0 && (explore
+                    ? "Arrows group dependencies by caller and provider. "
+                    : "Arrows point from callers to dependencies. ")}
+                  {explore && "Observed calls come from traces. "}
+                  Select a node to inspect it.
+                </p>
+              )}
             </div>
 
-            <div className="flex flex-wrap items-center gap-2">
+            <div className={cn("flex flex-wrap items-center gap-2", emptyPreview && "hidden")}>
               <div className="relative">
                 <SearchIcon className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-t3" />
                 <input
@@ -284,17 +308,25 @@ export function OverviewPage() {
                 description={extractErrorMessage(topoError)}
                 action={<button type="button" className="text-xs text-accent" onClick={() => refetchTopology()}>Retry</button>}
               />
+            ) : emptyPreview ? (
+              <EmptyState
+                title="No nodes on this map"
+                description={explore.source === "kubernetes"
+                  ? "Render the chart first, then preview a manifest containing Deployments, StatefulSets, DaemonSets or Services."
+                  : "Run tessera explore . from a directory containing service source code, API specifications or a Compose file."}
+              />
             ) : (
               <ServiceTopologyGraph
                 graph={graph}
+                scanLabel={scanLabel}
                 key={teamFilter}
                 selectedNodeId={selectedNode?.id}
                 highlightQuery={searchQuery}
                 onClearSearch={() => setSearchQuery("")}
                 onSelectNode={(node) => setSelectedNode(node ?? null)}
-                height={540}
+                height={explore && graph.nodes.length <= 5 ? 320 : 540}
                 emptyState={
-                  !teamFilter ? (
+                  onboarding && !teamFilter ? (
                     <div className="w-full max-w-xl rounded-2xl border border-line-strong bg-bg-raised/95 p-6 shadow-2xl backdrop-blur-md">
                       <div className="flex items-center gap-2.5">
                         <span className="flex h-8 w-8 items-center justify-center rounded-lg border border-accent/30 bg-accent-dim text-accent">
@@ -751,6 +783,7 @@ export function OverviewPage() {
           </section>
         </div>
       </div>
+      {explore && metrics}
     </div>
   );
 }

@@ -2,7 +2,9 @@
 
 **Service topology mapping & native service contract coordination — built in Go.**
 
-In ancient Rome, a *tessera hospitalis* was a tablet broken in half between two parties as a contract of mutual obligation. Each side kept one piece; fitting them together proved the relationship.
+## Start with a map
+
+[Install the CLI](getting-started/installation.md) and run `tessera explore .` in your project. Open the printed URL to inspect dependencies and contracts. To try a breaking change with sample data, run `tessera demo` and follow the [review walkthrough](getting-started/quickstart.md#try-a-complete-review-without-a-project).
 
 Tessera v2 is a single static Go binary (`CGO_ENABLED=0`) with embedded storage and UI. Git-based workflows require Git on the machine running the command. It discovers your live microservice graph directly from OpenTelemetry traces and Git repositories, diffs **native OpenAPI 3.x, gRPC (Protobuf), and GraphQL** contracts alongside **operational SLO guarantees**, and coordinates breaking changes with downstream service owners before bad deploys ever reach production.
 

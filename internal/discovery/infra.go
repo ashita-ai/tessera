@@ -70,7 +70,7 @@ func DiscoverDocker(ctx context.Context, st store.Store, autoImport bool) (*doma
 	}
 
 	if autoImport && st != nil {
-		rep, err := importInfraDiscovery(ctx, st, res)
+		rep, err := ImportInfrastructure(ctx, st, res)
 		if err != nil {
 			return res, err
 		}
@@ -349,7 +349,7 @@ func DiscoverKubernetes(ctx context.Context, st store.Store, kubeContext, namesp
 	}
 
 	if autoImport && st != nil {
-		rep, err := importInfraDiscovery(ctx, st, res)
+		rep, err := ImportInfrastructure(ctx, st, res)
 		if err != nil {
 			return res, err
 		}
@@ -359,7 +359,8 @@ func DiscoverKubernetes(ctx context.Context, st store.Store, kubeContext, namesp
 	return res, nil
 }
 
-func importInfraDiscovery(ctx context.Context, st store.Store, res *domain.InfraDiscoveryResponse) (*domain.SyncReport, error) {
+// ImportInfrastructure persists an already parsed Docker or Kubernetes map.
+func ImportInfrastructure(ctx context.Context, st store.Store, res *domain.InfraDiscoveryResponse) (*domain.SyncReport, error) {
 	report := &domain.SyncReport{
 		ServicesDiscovered: []string{},
 		SyncedAt:           time.Now().UTC(),

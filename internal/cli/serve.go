@@ -7,7 +7,6 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
-	"os"
 	"os/signal"
 	"syscall"
 	"time"
@@ -21,6 +20,7 @@ import (
 	"github.com/ashita-ai/tessera/internal/config"
 	"github.com/ashita-ai/tessera/internal/coordinator"
 	"github.com/ashita-ai/tessera/internal/discovery"
+	"github.com/ashita-ai/tessera/internal/domain"
 	"github.com/ashita-ai/tessera/internal/mcp"
 	"github.com/ashita-ai/tessera/internal/notify"
 	"github.com/ashita-ai/tessera/internal/store/sqlstore"
@@ -38,7 +38,7 @@ func newDemoCmd() *cobra.Command {
 			cfg.HTTPAddr = addr
 			cfg.OTLPGRPCAddr = "off"
 			cfg.DatabaseURL = "sqlite://:memory:"
-			return runServer(cmd, cfg, "", true)
+			return runServer(cmd, cfg, serverStart{seedDemo: true})
 		},
 	}
 	cmd.Flags().StringVar(&addr, "addr", "127.0.0.1:9440", "HTTP listen address")
@@ -65,7 +65,7 @@ func newServeCmd() *cobra.Command {
 				cfg.DatabaseURL = dbURL
 			}
 
-			return runServer(cmd, cfg, scanTarget, seedDemo)
+			return runServer(cmd, cfg, serverStart{scanTarget: scanTarget, seedDemo: seedDemo})
 		},
 	}
 	cmd.Flags().StringVar(&httpAddr, "addr", "", "HTTP listen address (default :9440)")
@@ -77,8 +77,19 @@ func newServeCmd() *cobra.Command {
 	return cmd
 }
 
-func runServer(cmd *cobra.Command, cfg config.Config, scanTarget string, seedDemo bool) error {
-	logger := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
+type serverStart struct {
+	scanTarget string
+	seedDemo   bool
+	manifests  *domain.InfraDiscoveryResponse
+}
+
+func runServer(cmd *cobra.Command, cfg config.Config, start serverStart) error {
+	scanTarget := start.scanTarget
+	level := slog.LevelInfo
+	if cfg.Explore != nil {
+		level = slog.LevelWarn
+	}
+	logger := slog.New(slog.NewTextHandler(cmd.ErrOrStderr(), &slog.HandlerOptions{Level: level}))
 	ctx, stop := signal.NotifyContext(cmd.Context(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
@@ -111,6 +122,16 @@ func runServer(cmd *cobra.Command, cfg config.Config, scanTarget string, seedDem
 				logger.Warn("startup import incomplete", "error", problem)
 			}
 		}
+		if info := cfg.Explore; info != nil {
+			warnExploreImport(info, scanResp.Report)
+			if n := len(scanResp.ImplementationFindings); n > 0 {
+				msg := "1 source and contract finding"
+				if n > 1 {
+					msg = fmt.Sprintf("%d source and contract findings", n)
+				}
+				info.Warnings = append(info.Warnings, msg+". Run tessera scan in the project for details.")
+			}
+		}
 		logger.Info("startup scan imported",
 			"target", scanResp.Path,
 			"nodes", len(scanResp.Services),
@@ -119,7 +140,21 @@ func runServer(cmd *cobra.Command, cfg config.Config, scanTarget string, seedDem
 		)
 	}
 
-	if seedDemo {
+	if start.manifests != nil {
+		report, err := discovery.ImportInfrastructure(ctx, st, start.manifests)
+		if err != nil {
+			return err
+		}
+		for _, problem := range report.Errors {
+			logger.Warn("incomplete manifest import", "error", problem)
+		}
+		if info := cfg.Explore; info != nil {
+			info.Warnings = append(info.Warnings, start.manifests.Warnings...)
+			warnExploreImport(info, report)
+		}
+	}
+
+	if start.seedDemo {
 		if err := SeedDemo(ctx, st, coord); err != nil {
 			return fmt.Errorf("seed demo: %w", err)
 		}
@@ -147,6 +182,16 @@ func runServer(cmd *cobra.Command, cfg config.Config, scanTarget string, seedDem
 		}
 	}
 
+	if info := cfg.Explore; info != nil {
+		stats, err := st.Stats(ctx)
+		if err != nil {
+			return fmt.Errorf("summarize local map: %w", err)
+		}
+		info.Services = stats.Services
+		info.Contracts = stats.ActiveContracts
+		info.Dependencies = stats.Dependencies
+		cfg.CORSAllowedOrigins = []string{"http://" + listener.Addr().String()}
+	}
 	apiSrv := api.NewServer(cfg, st, reg, coord, otlpRx, mcpSrv, syncer, logger)
 	httpSrv := &http.Server{
 		Addr:              cfg.HTTPAddr,
@@ -155,19 +200,25 @@ func runServer(cmd *cobra.Command, cfg config.Config, scanTarget string, seedDem
 	}
 
 	addr := listener.Addr().String()
+	if cfg.Explore != nil {
+		httpSrv.Handler = localExploreHandler(addr, apiSrv)
+	}
 	if host, port, err := net.SplitHostPort(addr); err == nil && net.ParseIP(host).IsUnspecified() {
 		addr = net.JoinHostPort("localhost", port)
 	}
 	fmt.Fprintf(cmd.OutOrStdout(), "Open http://%s/ to explore the service map.\n", addr)
+	if cfg.Explore != nil {
+		printExplore(cmd, addr, cfg.Explore)
+	}
 	if cmd.Name() == "demo" {
 		fmt.Fprintf(cmd.OutOrStdout(), "Review the pending orders-api change at http://%s/changesets and check which consumer uses currency.\n", addr)
 		fmt.Fprintf(cmd.OutOrStdout(), "To review in another terminal, run tessera changeset list --server http://%s\n", addr)
 	}
 	logger.Info("Tessera v2 listening",
-		"http", cfg.HTTPAddr,
+		"http", addr,
 		"db_dialect", st.Dialect(),
-		"otlp_http", cfg.HTTPAddr+"/v1/traces",
-		"mcp_http", cfg.HTTPAddr+"/mcp",
+		"otlp_http", addr+"/v1/traces",
+		"mcp_http", addr+"/mcp",
 	)
 	// Drain in-flight requests before closing the store.
 	served := make(chan error, 1)

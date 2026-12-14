@@ -13,13 +13,14 @@ interface Props {
   onClearSearch: () => void;
   height?: number;
   emptyState?: ReactNode;
+  scanLabel?: string;
 }
 
 const kinds: NodeKind[] = ["service", "database", "queue", "external"];
 const control = "rounded-md border border-line-strong bg-bg px-2 py-1.5 text-xs text-t2 hover:text-t1";
 
 export function ServiceTopologyGraph({
-  graph, selectedNodeId, highlightQuery, onSelectNode, onClearSearch, height = 540, emptyState,
+  graph, selectedNodeId, highlightQuery, onSelectNode, onClearSearch, height = 540, emptyState, scanLabel = "Code scan",
 }: Props) {
   const container = useRef<HTMLDivElement>(null);
   const controls = useRef<CanvasControls>(null);
@@ -141,7 +142,7 @@ export function ServiceTopologyGraph({
                     <option value="isolated">Isolated ({isolatedCount})</option>
                   </>
                 )}
-                <option value="static">Code scan</option>
+                <option value="static">{scanLabel}</option>
                 <option value="declared">Declared</option>
                 <option value="otlp">OTLP traffic</option>
                 <option value="undeclared">Undeclared</option>

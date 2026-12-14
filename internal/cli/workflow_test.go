@@ -73,7 +73,7 @@ func TestCLIProjectReviewAndWithdrawal(t *testing.T) {
 		t.Fatal(err)
 	}
 	write("billing/tessera.yaml", "service: billing\ndependencies:\n  - service: orders\n    operations: [Query.currency]\n")
-	if out := run("scan"); !strings.Contains(out, "tessera serve --scan") || !strings.Contains(out, "api.graphql") {
+	if out := run("scan"); !strings.Contains(out, "tessera explore .") || !strings.Contains(out, "tessera serve --scan") || !strings.Contains(out, "api.graphql") {
 		t.Fatal(out)
 	}
 	if out := run("scan", "--import"); !strings.Contains(out, "1 contract(s) published") {

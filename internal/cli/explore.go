@@ -1,0 +1,118 @@
+package cli
+
+import (
+	"fmt"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/spf13/cobra"
+
+	"github.com/ashita-ai/tessera/internal/config"
+	"github.com/ashita-ai/tessera/internal/discovery"
+	"github.com/ashita-ai/tessera/internal/domain"
+)
+
+func newExploreCmd() *cobra.Command {
+	var port uint16
+	var manifest, namespace string
+	cmd := &cobra.Command{
+		Use:     "explore [directory]",
+		Short:   "Serve a temporary local map of a project or rendered Kubernetes manifests",
+		Long:    "Scan a project into a fresh in-memory database and print the local browser URL. Stop with Ctrl+C to discard this session. The server listens only on this computer.",
+		Example: "  tessera explore .\n  tessera explore ./services --port 9440\n  helm template shop ./chart | tessera explore --k8s - -n shop",
+		Args:    cobra.MaximumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			var start serverStart
+			info := &config.ExploreInfo{Source: "repository"}
+			if cmd.Flags().Changed("k8s") {
+				if len(args) > 0 {
+					return fmt.Errorf("choose either a repository directory or --k8s")
+				}
+				preview, err := previewKubernetes(cmd.InOrStdin(), manifest, namespace)
+				if err != nil {
+					return err
+				}
+				if len(preview.Nodes) == 0 {
+					return fmt.Errorf("no Kubernetes workloads or Services found. Check the namespace and render templates first")
+				}
+				start.manifests = preview
+				info.Source = "kubernetes"
+				info.Name = filepath.Base(manifest)
+				if manifest == "-" {
+					info.Name = "Rendered manifests"
+				}
+				if namespace != "" {
+					info.Name += " (" + namespace + ")"
+				}
+			} else {
+				if cmd.Flags().Changed("namespace") {
+					return fmt.Errorf("--namespace requires --k8s")
+				}
+				target := "."
+				if len(args) == 1 {
+					target = args[0]
+				}
+				local, dir, err := discovery.ValidateGitSource(localScanTarget(target))
+				if err != nil {
+					return err
+				}
+				if !local {
+					return fmt.Errorf("explore needs a local project. Clone the repository first or use tessera scan")
+				}
+				stat, err := os.Stat(dir)
+				if err != nil {
+					return err
+				}
+				if !stat.IsDir() {
+					return fmt.Errorf("expected a project directory. For rendered Kubernetes YAML use --k8s %s", target)
+				}
+				start.scanTarget = dir
+				info.Name = filepath.Base(dir)
+			}
+			cfg := config.Config{
+				HTTPAddr: fmt.Sprintf("127.0.0.1:%d", port), OTLPGRPCAddr: "off", DatabaseURL: "sqlite://:memory:",
+				AuthDisabled: true, Environment: "development", ZombieWindow: 30 * 24 * time.Hour, Explore: info,
+			}
+			return runServer(cmd, cfg, start)
+		},
+	}
+	cmd.Flags().Uint16Var(&port, "port", 0, "Local HTTP port (default selects a free port)")
+	cmd.Flags().StringVar(&manifest, "k8s", "", "Rendered Kubernetes YAML or JSON file, or - for stdin")
+	cmd.Flags().StringVarP(&namespace, "namespace", "n", "", "Limit a rendered map to this Kubernetes namespace")
+	return cmd
+}
+
+// The temporary server uses no API key. Only its own loopback origin can
+// act on the project from a browser. A local CLI can omit Origin.
+func localExploreHandler(addr string, next http.Handler) http.Handler {
+	protect := http.NewCrossOriginProtection()
+	return protect.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Host != addr || (r.Header.Get("Origin") != "" && r.Header.Get("Origin") != "http://"+addr) {
+			http.Error(w, "Open this map at the address printed by tessera explore", http.StatusForbidden)
+			return
+		}
+		next.ServeHTTP(w, r)
+	}))
+}
+
+func warnExploreImport(info *config.ExploreInfo, report *domain.SyncReport) {
+	if report == nil {
+		return
+	}
+	if n := len(report.Errors); n > 0 {
+		// Detailed parser errors go to the terminal, away from health checks.
+		info.Warnings = append(info.Warnings, fmt.Sprintf("Import incomplete (%d errors). Check the terminal for details.", n))
+	}
+}
+
+func printExplore(cmd *cobra.Command, addr string, info *config.ExploreInfo) {
+	out := cmd.OutOrStdout()
+	fmt.Fprintf(out, "%s · %d nodes · %d contracts · %d dependencies\n", info.Name, info.Services, info.Contracts, info.Dependencies)
+	for _, warning := range info.Warnings {
+		fmt.Fprintln(out, strings.TrimSpace(warning))
+	}
+	fmt.Fprintf(out, "Use tessera map --server http://%s in another terminal. Press Ctrl+C to discard this map.\n", addr)
+}
