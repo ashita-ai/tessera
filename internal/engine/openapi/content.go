@@ -67,6 +67,24 @@ func (schemas contentSchemas) match(name string) (*schema, bool) {
 	return schema, ok
 }
 
+// An added response can replace a payload already promised for this status.
+// OpenAPI resolves an exact code before its range, then falls back to default.
+func priorResponse(responses map[string]contentSchemas, code string) (contentSchemas, bool) {
+	if len(code) != 3 || code[0] < '1' || code[0] > '5' {
+		return nil, false
+	}
+	if code[1:] != "XX" {
+		if code[1] < '0' || code[1] > '9' || code[2] < '0' || code[2] > '9' {
+			return nil, false
+		}
+		if payload, ok := responses[code[:1]+"XX"]; ok {
+			return payload, true
+		}
+	}
+	payload, ok := responses["default"]
+	return payload, ok
+}
+
 func diffContent(op, loc, dir string, old, newer contentSchemas, mode domain.CompatibilityMode, changes *[]domain.DiffChange) {
 	compare := func(name string, previous, next *schema) {
 		path := loc

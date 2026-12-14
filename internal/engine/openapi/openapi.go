@@ -224,6 +224,9 @@ func diffEndpoint(oldEP, newEP *parsedEndpoint, mode domain.CompatibilityMode, c
 	}
 	for _, code := range sortedKeys(newEP.responses) {
 		if _, exists := oldEP.responses[code]; !exists {
+			if previous, covered := priorResponse(oldEP.responses, code); covered {
+				diffContent(op, "response."+code+".body", "response", previous, newEP.responses[code], mode, changes)
+			}
 			*changes = append(*changes, domain.DiffChange{
 				Code:      "RESPONSE_STATUS_ADDED",
 				Operation: op,

@@ -192,3 +192,40 @@ paths:
 		check(newer, older, mode != domain.CompatForward, "REQUEST_PARAM_MADE_REQUIRED", "REQUEST_BODY_MADE_REQUIRED", "REQUEST_FIELD_MADE_REQUIRED", "RESPONSE_FIELD_MADE_OPTIONAL")
 	}
 }
+
+func TestStatusOverrideComparesThePreviouslySelectedPayload(t *testing.T) {
+	const header = "openapi: 3.1.0\npaths:\n  /items:\n    get:\n      responses:\n"
+	response := func(status, typ string) string {
+		return fmt.Sprintf("        '%s': {description: ok, content: {application/json: {schema: {type: object, required: [id], properties: {id: {type: %s}}}}}}\n", status, typ)
+	}
+	fallback := response("default", "string")
+	success := response("2XX", "integer")
+	for _, tc := range []struct {
+		name, old, code, typ string
+		breaking             bool
+	}{
+		{"default to specific", fallback, "200", "integer", true},
+		{"default to range", fallback, "2XX", "integer", true},
+		{"range to specific", success, "200", "string", true},
+		{"range wins", fallback + success, "200", "integer", false},
+		{"default cannot mask range", fallback + success, "201", "string", true},
+		{"unrelated range", success, "404", "string", false},
+		{"identical", success, "202", "integer", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			old := header + tc.old
+			diff, err := openapi.New().Diff(old, old+response(tc.code, tc.typ), domain.CompatBackward)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if diff.IsBreaking != tc.breaking {
+				t.Fatal(diff.Changes)
+			}
+			if tc.breaking && !slices.ContainsFunc(diff.Changes, func(c domain.DiffChange) bool {
+				return c.Severity == domain.SeverityBreaking && c.Operation == "GET /items" && c.FieldPath == "id" && strings.Contains(c.Path, ".response."+tc.code+".")
+			}) {
+				t.Fatalf("unscoped change: %+v", diff.Changes)
+			}
+		})
+	}
+}
