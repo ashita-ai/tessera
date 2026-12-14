@@ -83,7 +83,6 @@ var (
 	rePyEnvIdx  = regexp.MustCompile(`os\.environ\[\s*['"]([A-Z][A-Z0-9_]{1,})['"]\s*\]`)
 	reDotEnvKey = regexp.MustCompile(`(?m)^(?:export\s+)?([A-Z][A-Z0-9_]{1,})\s*=`)
 
-	reGoImportLine = regexp.MustCompile(`(?m)^\s*(?:import\s+)?(?:[a-zA-Z0-9_.]+\s+)?"([^"]+)"`)
 	reJSImportLine = regexp.MustCompile(`(?m)(?:from\s+|require\(\s*)['"]([^'"]+)['"]`)
 	rePyImportLine = regexp.MustCompile(`(?m)^\s*(?:from\s+([a-zA-Z0-9_.]+)\s+import|import\s+([a-zA-Z0-9_.,\s]+))`)
 
@@ -1215,11 +1214,6 @@ func analyzeGoSource(sig *codeSignals, relPath, content string) {
 
 	if strings.Contains(content, "os.Getenv") || strings.Contains(content, "os.LookupEnv") || strings.Contains(content, "envOr(") {
 		scanEnvKeys(sig, content, reGoEnv)
-	}
-
-	// Imports -> DB / Queue / External SDKs
-	for _, m := range reGoImportLine.FindAllStringSubmatch(content, -1) {
-		matchPackageToInfra(sig, m[1])
 	}
 
 	// Connection URIs & External/Internal URLs

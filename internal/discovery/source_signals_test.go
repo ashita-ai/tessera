@@ -42,3 +42,49 @@ func BenchmarkSourceURLs(b *testing.B) {
 		})
 	}
 }
+
+func TestGoInfrastructureNeedsImportOrEndpoint(t *testing.T) {
+	for _, source := range []string{
+		"package api\n",
+		"package api\nimport \"net/http\"\n",
+	} {
+		sig := newCodeSignals()
+		analyzeGoSource(sig, "settings.go", source+`
+var drivers = []string{
+  "github.com/redis/go-redis/v9",
+  "modernc.org/sqlite",
+}
+func label(s string) string {
+  switch s {
+  case "mysql":
+    return "mysql"
+  }
+  return "none"
+}`)
+		if len(sig.databases) != 0 {
+			t.Errorf("strings became driver imports: %v", sig.databases)
+		}
+	}
+
+	for name, code := range map[string]string{
+		"driver only":      "package api\nimport ( _ \"modernc.org/sqlite\"; cache \"github.com/redis/go-redis/v9\" )",
+		"handler":          "package api\nimport (\n \"net/http\"\n cache \"github.com/redis/go-redis/v9\"\n _ \"modernc.org/sqlite\"\n)",
+		"edit in progress": "package api\nimport (cache \"github.com/redis/go-redis/v9\"; _ \"modernc.org/sqlite\")\nfunc handleHTTP(){ http.Get(",
+		"raw strings":      "package api\nimport _ `modernc.org/sqlite`\nimport `github.com/redis/go-redis/v9`",
+	} {
+		sig := newCodeSignals()
+		analyzeGoSource(sig, "infra.go", code)
+		if !sig.databases["sqlite"] || !sig.databases["redis"] {
+			t.Errorf("%s: got %v", name, sig.databases)
+		}
+	}
+	sig := newCodeSignals()
+	analyzeGoSource(sig, "clients.go", `package api
+// A retired example mysql://old.example.test/cart
+/* os.LookupEnv("REDIS_URL") */
+const db="postgres://db.example.test/catalog"
+`)
+	if len(sig.databases) != 1 || !sig.databases["postgres"] || len(sig.envVars) != 0 {
+		t.Fatalf("endpoint or comment attribution: %v %v", sig.databases, sig.envVars)
+	}
+}

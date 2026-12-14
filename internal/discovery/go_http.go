@@ -258,19 +258,31 @@ func (v goHTTPValues) registrations(file *ast.File) map[*ast.Object]goRegistrati
 
 func analyzeGoHTTP(sig *codeSignals, path, content string) string {
 	httpSource := strings.Contains(content, "http") || strings.Contains(content, "Handle") || strings.Contains(content, "Getenv") || reGoFramework.MatchString(content)
-	if !httpSource && !hasGoResponseSignals(content) {
-		return content
-	}
+	inspect := httpSource || hasGoResponseSignals(content)
 	fset := token.NewFileSet()
 	mode := parser.ParseComments
 	if !httpSource {
 		mode |= parser.SkipObjectResolution
 	}
+	// Files without route, response or endpoint signals only need their
+	// import block. A quoted driver name in a switch is not an import.
+	if !inspect && !strings.Contains(content, "://") && !strings.Contains(content, "os.LookupEnv") &&
+		!strings.Contains(content, "envOr(") && !reGoGRPCReg.MatchString(content) {
+		if !strings.Contains(content, "import") {
+			return content
+		}
+		mode = parser.ImportsOnly | parser.SkipObjectResolution
+	}
 	file, err := parser.ParseFile(fset, path, content, mode)
-	if err != nil {
+	if file == nil {
 		return content
 	}
-	imports := sig.responses.inspect(fset, file, path)
+	// A partially edited function can still have a complete import list.
+	for _, spec := range file.Imports {
+		if spec.Path != nil {
+			matchPackageToInfra(sig, goLiteral(spec.Path))
+		}
+	}
 	var masked []byte
 	for _, comment := range file.Comments {
 		masked = maskComment(content, masked, fset.PositionFor(comment.Pos(), false).Offset, fset.PositionFor(comment.End(), false).Offset)
@@ -278,6 +290,10 @@ func analyzeGoHTTP(sig *codeSignals, path, content string) string {
 	if masked != nil {
 		content = string(masked)
 	}
+	if err != nil || !inspect {
+		return content
+	}
+	imports := sig.responses.inspect(fset, file, path)
 	if !httpSource {
 		return content
 	}
