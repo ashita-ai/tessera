@@ -190,9 +190,13 @@ func analyzeCoverage(deps []domain.ServiceDependency, observed []domain.Observed
 	type target struct{ iface, op string }
 	known := make(map[target]bool, len(deps))
 	for _, dep := range deps {
-		if dep.Status != domain.DepRejected {
-			known[target{dep.InterfaceID, dep.OperationKey}] = true
+		if dep.Status == domain.DepRejected {
+			continue
 		}
+		if dep.Source == domain.SourceDeclared && !validScope(dep, routes, owners) {
+			continue
+		}
+		known[target{dep.InterfaceID, dep.OperationKey}] = true
 	}
 	evidence := consumerEvidence{hasDependencies: len(known) > 0}
 	gaps := map[string]bool{}
@@ -225,6 +229,16 @@ func analyzeCoverage(deps []domain.ServiceDependency, observed []domain.Observed
 	return evidence
 }
 
+// Older declarations and manifests can refer to a typo or a retired route.
+// Only a scope present in the active contract can narrow inferred coverage.
+func validScope(dep domain.ServiceDependency, routes map[string]domain.Operation, owners map[string]string) bool {
+	if dep.OperationKey == "*" {
+		return true
+	}
+	_, exists := routes[dep.OperationKey]
+	return exists && (dep.InterfaceID == "" || dep.InterfaceID == owners[dep.OperationKey])
+}
+
 // Attach explicit projections to matching telemetry. The static scanner can
 // infer a service relationship but cannot overrule a declaration of its scope.
 // Keep observed operations that nobody declared, including unknown fields.
@@ -232,6 +246,7 @@ func reconcileDependencies(deps []domain.ServiceDependency, routes map[string]do
 	type key struct{ consumer, op string }
 	declared := map[key]domain.ServiceDependency{}
 	hasDeclarations := map[string]bool{}
+	unresolved := map[string]bool{}
 	for i := range deps {
 		d := &deps[i]
 		if d.Source == domain.SourceOTLP && d.OperationKey != "*" {
@@ -243,13 +258,17 @@ func reconcileDependencies(deps []domain.ServiceDependency, routes map[string]do
 			d.InterfaceID = owners[d.OperationKey]
 		}
 		if d.Source == domain.SourceDeclared && d.Status == domain.DepActive {
+			if !validScope(*d, routes, owners) {
+				unresolved[d.ConsumerServiceID] = true
+				continue
+			}
 			declared[key{d.ConsumerServiceID, d.OperationKey}] = *d
 			hasDeclarations[d.ConsumerServiceID] = true
 		}
 	}
 	out := deps[:0]
 	for _, d := range deps {
-		if d.Source == domain.SourceStatic && d.OperationKey == "*" && d.InterfaceID == "" && hasDeclarations[d.ConsumerServiceID] {
+		if d.Source == domain.SourceStatic && d.OperationKey == "*" && d.InterfaceID == "" && hasDeclarations[d.ConsumerServiceID] && !unresolved[d.ConsumerServiceID] {
 			continue
 		}
 		if (d.Source == domain.SourceOTLP || d.Source == domain.SourceStatic) && len(d.UsedFields) == 0 {

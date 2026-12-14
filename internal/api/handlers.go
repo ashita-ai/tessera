@@ -554,6 +554,38 @@ func (s *Server) handleListDependencies(w http.ResponseWriter, r *http.Request) 
 	writeJSON(w, http.StatusOK, map[string]any{"dependencies": deps})
 }
 
+// A declaration can narrow the scope of an inferred dependency. Once there
+// is a contract, a typo must not silently opt a caller out of every review.
+func (s *Server) validateDeclaredOperation(r *http.Request, producerID, interfaceID, key string) error {
+	if key == "*" {
+		return nil
+	}
+	interfaces, err := s.store.ListInterfacesByService(r.Context(), producerID)
+	if err != nil {
+		return err
+	}
+	hasOperations := false
+	for _, iface := range interfaces {
+		if iface.ActiveContractID == "" || (interfaceID != "" && iface.ID != interfaceID) {
+			continue
+		}
+		active, err := s.store.GetContract(r.Context(), iface.ActiveContractID)
+		if err != nil {
+			return err
+		}
+		for _, op := range active.Operations {
+			hasOperations = true
+			if op.Key == key {
+				return nil
+			}
+		}
+	}
+	if hasOperations {
+		return domain.InvalidInput("unknown operation_key. Choose an operation from the producer's active contract or use * for all operations")
+	}
+	return nil
+}
+
 func (s *Server) handleUpsertDependency(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		ConsumerServiceID string                  `json:"consumer_service_id"`
@@ -571,6 +603,17 @@ func (s *Server) handleUpsertDependency(w http.ResponseWriter, r *http.Request) 
 	if in.ConsumerServiceID == "" || in.ProducerServiceID == "" {
 		writeErr(w, domain.InvalidInput("consumer_service_id and producer_service_id are required"))
 		return
+	}
+	in.OperationKey = strings.TrimSpace(in.OperationKey)
+	if in.OperationKey == "" {
+		in.OperationKey = "*"
+	}
+	for i, field := range in.UsedFields {
+		in.UsedFields[i] = strings.TrimSpace(field)
+		if in.UsedFields[i] == "" {
+			writeErr(w, domain.InvalidInput("used_fields cannot contain blank entries. Send [] to include all fields"))
+			return
+		}
 	}
 	cSvc, err := s.resolveService(r, in.ConsumerServiceID)
 	if err != nil {
@@ -592,6 +635,18 @@ func (s *Server) handleUpsertDependency(w http.ResponseWriter, r *http.Request) 
 			writeErr(w, domain.InvalidInput("interface_id must belong to the producer"))
 			return
 		}
+	}
+	switch in.Source {
+	case "", domain.SourceDeclared:
+		if err := s.validateDeclaredOperation(r, pSvc.ID, in.InterfaceID, in.OperationKey); err != nil {
+			writeErr(w, err)
+			return
+		}
+	case domain.SourceOTLP, domain.SourceStatic:
+		// Discovery can see new operations before a producer publishes them.
+	default:
+		writeErr(w, domain.InvalidInput("source must be declared, otlp or static"))
+		return
 	}
 	dep := &domain.ServiceDependency{
 		ConsumerServiceID: cSvc.ID,

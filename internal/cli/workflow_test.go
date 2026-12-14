@@ -87,8 +87,18 @@ func TestCLIProjectReviewAndWithdrawal(t *testing.T) {
 	if out := run("changeset", "list"); !strings.Contains(out, "No pending") {
 		t.Fatalf("dry run wrote proposal: %s", out)
 	}
+	raw, err := runCLI(t, "check", "-f", "json")
+	var verdict coordinator.CheckResult
+	if !errors.Is(err, ErrBreaking) || json.Unmarshal([]byte(raw), &verdict) != nil || verdict.CheckToken == "" {
+		t.Fatalf("missing checked publication token: %v %s", err, raw)
+	}
+	write("api.graphql", "type Query { id: ID amount: Int }")
+	if _, err := runCLI(t, "publish", "--check-token", verdict.CheckToken); err == nil || !strings.Contains(err.Error(), "changed") {
+		t.Fatalf("published after editing checked input: %v", err)
+	}
+	write("api.graphql", "type Query { id: ID }")
 	var result coordinator.PublishResult
-	if err := json.Unmarshal([]byte(run("publish", "-f", "json")), &result); err != nil || result.Action != "proposal_created" || result.ChangeSet == nil {
+	if err := json.Unmarshal([]byte(run("publish", "--check-token", verdict.CheckToken, "-f", "json")), &result); err != nil || result.Action != "proposal_created" || result.ChangeSet == nil {
 		t.Fatalf("publish: %+v %v", result, err)
 	}
 	id := result.ChangeSet.ID
@@ -153,6 +163,8 @@ func TestCLIValidatesBeforeSubmission(t *testing.T) {
 		{"publish --manifest tessera.yaml --spec foo.proto", "spec"},
 		{"publish --interface api", "--spec"},
 		{"publish --force", "--force-reason"},
+		{"publish --check-token=", "--check-token"},
+		{"publish --check-token invalid", "--check-token"},
 		{"check --spec file", "--service"},
 		{"changeset withdraw obsolete --confirm=false", "--confirm"},
 	} {
@@ -265,5 +277,41 @@ func TestRequireBaselinePartialResponse(t *testing.T) {
 	res := coordinator.CheckResult{SafeToShip: true, Changes: []domain.InterfaceChange{{InterfaceName: "api", CurrentVersion: "1.2.0"}}}
 	if !enforceBaselines(&res, submitted) || res.SafeToShip || len(res.MissingBaselines) != 1 || res.MissingBaselines[0] != "admin" {
 		t.Fatalf("partial response allowed: %+v", res)
+	}
+}
+
+func TestCheckedPublishRequiresServerSupport(t *testing.T) {
+	t.Chdir(t.TempDir())
+	if err := os.WriteFile("api.graphql", []byte("type Query { id: ID }"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	token := strings.Repeat("a", 64)
+	for _, supported := range []bool{false, true} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/api/v1/services/orders/check":
+				result := coordinator.CheckResult{SafeToShip: true}
+				if supported {
+					result.CheckToken = token
+				}
+				json.NewEncoder(w).Encode(result)
+			case "/api/v1/services/orders/publish":
+				var in coordinator.PublishInput
+				if !supported || json.NewDecoder(r.Body).Decode(&in) != nil || in.CheckToken != token {
+					t.Errorf("publish received without verified token: %+v", in)
+				}
+				w.Write([]byte(`{"action":"published"}`))
+			default:
+				t.Errorf("unexpected request %s", r.URL)
+			}
+		}))
+		out, err := runCLI(t, "publish", "--server", srv.URL, "--service", "orders", "--spec", "api.graphql", "--interface", "api", "--check-token", token)
+		srv.Close()
+		if supported && (err != nil || !strings.Contains(out, "published")) {
+			t.Fatalf("checked publish: %v %s", err, out)
+		}
+		if !supported && (err == nil || !strings.Contains(err.Error(), "does not support")) {
+			t.Fatalf("unsupported server: %v %s", err, out)
+		}
 	}
 }

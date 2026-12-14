@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -101,7 +102,7 @@ func enforceBaselines(result *coordinator.CheckResult, submitted []coordinator.I
 
 func newPublishCmd() *cobra.Command {
 	var opts submissionOptions
-	var title, sourceRef, actor string
+	var title, sourceRef, actor, checkToken string
 	var force bool
 	var forceReason string
 
@@ -111,6 +112,12 @@ func newPublishCmd() *cobra.Command {
 		Example: "  tessera publish --manifest tessera.yaml\n  tessera publish --service orders-api --spec openapi.yaml --format json",
 		Args:    cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if cmd.Flags().Changed("check-token") {
+				if _, err := hex.DecodeString(checkToken); err != nil || len(checkToken) != 64 {
+					return fmt.Errorf("--check-token requires the 64-character check_token from tessera check --format json")
+				}
+				checkToken = strings.ToLower(checkToken)
+			}
 			if force && strings.TrimSpace(forceReason) == "" {
 				return fmt.Errorf("--force requires a non-empty --force-reason for the audit history")
 			}
@@ -129,6 +136,22 @@ func newPublishCmd() *cobra.Command {
 				ForceReason: forceReason,
 				Interfaces:  subs,
 			}
+			if checkToken != "" {
+				// Older servers silently ignore unknown JSON fields. Check for
+				// support before sending any state-changing request. The server
+				// compares again under the producer lock at publication time.
+				var latest coordinator.CheckResult
+				if err := serverJSON(cmd.Context(), http.MethodPost, opts.serverURL, opts.apiKey, opts.servicePath(svc, "check"), payload, &latest); err != nil {
+					return err
+				}
+				if latest.CheckToken == "" {
+					return fmt.Errorf("server does not support --check-token. Upgrade the server before publishing")
+				}
+				if latest.CheckToken != checkToken {
+					return fmt.Errorf("the submitted edits, active contract or affected consumers changed. Run tessera check again and review the updated result")
+				}
+				payload.CheckToken = checkToken
+			}
 			var res coordinator.PublishResult
 			if err := serverJSON(cmd.Context(), http.MethodPost, opts.serverURL, opts.apiKey, opts.servicePath(svc, "publish"), payload, &res); err != nil {
 				return err
@@ -145,11 +168,13 @@ func newPublishCmd() *cobra.Command {
 		},
 	}
 	opts.bind(cmd)
+	cmd.Flags().StringVar(&checkToken, "check-token", "", "Require the exact submission and verdict from tessera check --format json")
 	cmd.Flags().StringVar(&title, "title", "", "ChangeSet title if breaking")
 	cmd.Flags().StringVar(&sourceRef, "ref", "", "PR URL or commit SHA")
 	cmd.Flags().StringVar(&actor, "actor", os.Getenv("USER"), "Actor name")
 	cmd.Flags().BoolVar(&force, "force", false, "Force publish breaking changes (audit-logged)")
 	cmd.Flags().StringVar(&forceReason, "force-reason", "", "Reason for force publish")
+	cmd.MarkFlagsMutuallyExclusive("check-token", "force")
 	return cmd
 }
 

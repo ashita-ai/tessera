@@ -15,6 +15,22 @@ The two commands have different roles in CI.
 - **`tessera check`** — Dry-run diff against active contracts and live consumer topology. Outputs `table`, `markdown` (ready for PR comments!), or `json`. Exits `0` if `safe_to_ship: true`, or `1` if a breaking change impacts active consumers.
 - **`tessera publish`** — Runs on merge to `main`: auto-publishes compatible changes immediately, or opens **one atomic ChangeSet** and alerts affected teams if breaking changes require sign-off.
 
+### Publish the exact reviewed change
+
+Save the JSON verdict with your build artifacts. After reviewing it, use its `check_token` with the same manifest, files, service and environment. Keep the full report private because it can include contract source and consumer details.
+
+```bash
+tessera check --require-baseline --format json > verdict.json
+```
+
+If the check exits nonzero, inspect the report and the error before continuing. A breaking change can still have a valid token for opening a ChangeSet. After review, submit the checked draft with the following command.
+
+```bash
+tessera publish --check-token "$(jq -er '.check_token' verdict.json)"
+```
+
+The server rechecks the submission while holding the publication lock. A different baseline, payload, outcome or affected consumer set stops publication. Run a new check and review the new result. Changing only traffic counts does not invalidate a check. The token does not grant permissions. The CLI refuses an empty token, an older server with no token support and attempts to combine this option with `--force`.
+
 ## GitHub Actions for a service repository
 
 Set the repository variable `TESSERA_URL` and the secret `TESSERA_API_KEY`. Use a credential with only the permissions required for each job. For untrusted contributions, run the offline review with no secrets. The server gate below assumes trusted same-repository branches. The publish job runs only after a push to `main`.
