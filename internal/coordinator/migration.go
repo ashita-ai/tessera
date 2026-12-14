@@ -66,6 +66,10 @@ func consumerAction(ch *domain.DiffChange) string {
 		return "Compare peak request rates with the new quota and test throttling and retry backoff."
 	case "SLO_DEPRECATION_WINDOW_REMOVED", "SLO_DEPRECATION_WINDOW_SHORTENED":
 		return "Confirm the migration can finish within the new notice period or request a later retirement date."
+	case "GQL_INPUT_ONEOF_ADDED":
+		return fmt.Sprintf("Supply exactly one non-null field in %s. Declare variables used for that field as non-null and test saved queries.", field)
+	case "GQL_INPUT_ONEOF_REMOVED":
+		return fmt.Sprintf("Keep sending exactly one non-null field in %s until every server has removed @oneOf.", field)
 	case "GQL_FIELD_REMOVED":
 		return fmt.Sprintf("Remove %q from queries and fragments. Validate persisted operations against the proposed schema.", ch.Path)
 	case "GQL_ROOT_CHANGED":

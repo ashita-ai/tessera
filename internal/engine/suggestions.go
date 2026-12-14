@@ -44,6 +44,10 @@ func migrationSuggestion(ch domain.DiffChange) string {
 		return fmt.Sprintf("Preserve status %s until clients handle the replacement status and body.", ch.OldValue)
 	case "ENDPOINT_ADDED", "GRPC_METHOD_ADDED", "GRPC_SERVICE_ADDED", "GQL_FIELD_ADDED", "REQUEST_FIELD_ADDED", "RESPONSE_FIELD_ADDED":
 		return "Deploy support on all servers before clients rely on this addition."
+	case "GQL_INPUT_ONEOF_ADDED":
+		return "Before enabling @oneOf, update callers to supply exactly one non-null field. Declare any variable used for that field as non-null."
+	case "GQL_INPUT_ONEOF_REMOVED":
+		return "Remove @oneOf on every server before clients send multiple fields, an empty object or a null field."
 	case "GQL_FIELD_REMOVED", "GQL_ENUM_VALUE_REMOVED":
 		return "Restore this member and mark it @deprecated with a replacement. Check persisted queries before removal."
 	case "GQL_ARG_ADDED_REQUIRED", "GQL_INPUT_FIELD_ADDED_REQUIRED", "GQL_ARG_DEFAULT_REMOVED", "GQL_INPUT_FIELD_DEFAULT_REMOVED":

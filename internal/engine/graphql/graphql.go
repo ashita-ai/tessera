@@ -125,6 +125,7 @@ func (e *Engine) Diff(oldSpec, newSpec string, mode domain.CompatibilityMode) (*
 		case ast.Object, ast.Interface:
 			diffObjectFields(oldT, newT, isRoot, mode, &changes)
 		case ast.InputObject:
+			diffOneOfInput(oldT, newT, mode, usage, &changes)
 			diffInputFields(oldT, newT, &changes)
 		case ast.Enum:
 			diffEnumValues(oldT, newT, &changes)
@@ -213,7 +214,8 @@ func graphQLTypeUsage(schema *ast.Schema) engine.TypeUsage {
 		// An abstract type may also appear as a fragment on a concrete
 		// object, without a direct reference in a field signature.
 		if global[name] != nil || def.IsAbstractType() {
-			delete(usage, name)
+			// Distinguish possible use on any operation from no use at all.
+			usage[name] = nil
 		}
 	}
 	return usage
@@ -340,6 +342,28 @@ func diffArguments(fieldPath, opKey string, oldArgs, newArgs ast.ArgumentDefinit
 			}
 		}
 	}
+}
+
+// @oneOf constrains the whole input object even when every field keeps
+// its nullable type. Removing it matters for new clients on older servers.
+func diffOneOfInput(oldT, newT *ast.Definition, mode domain.CompatibilityMode, usage engine.TypeUsage, changes *[]domain.DiffChange) {
+	before := oldT.Directives.ForName("oneOf") != nil
+	after := newT.Directives.ForName("oneOf") != nil
+	if before == after {
+		return
+	}
+	ch := domain.DiffChange{Path: oldT.Name, Direction: "request", Severity: engine.DirectionalSeverity(mode, after)}
+	if _, reachable := usage[oldT.Name]; usage != nil && !reachable {
+		ch.Severity = domain.SeverityInfo
+	}
+	if after {
+		ch.Code, ch.NewValue = "GQL_INPUT_ONEOF_ADDED", "@oneOf"
+		ch.Message = fmt.Sprintf("Input %s now uses @oneOf and requires exactly one field with a non-null value", oldT.Name)
+	} else {
+		ch.Code, ch.OldValue = "GQL_INPUT_ONEOF_REMOVED", "@oneOf"
+		ch.Message = fmt.Sprintf("Input %s no longer uses @oneOf. Older servers still require exactly one non-null field.", oldT.Name)
+	}
+	*changes = append(*changes, ch)
 }
 
 func diffInputFields(oldT, newT *ast.Definition, changes *[]domain.DiffChange) {

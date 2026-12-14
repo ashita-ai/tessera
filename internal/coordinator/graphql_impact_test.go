@@ -16,11 +16,13 @@ func TestGraphQLRelationshipReview(t *testing.T) {
 	interface Entity { id: ID! }
 	type Item implements Entity { id: ID!, price: Int! }
 	type Order implements Entity { id: ID! }
-	type Store { node: Entity }
+	input Locator { id: ID, sku: String }
+	type Store { node(by: Locator): Entity }
 	type Catalog { count: Int }
 	type Write { save: Boolean! }`
 	for _, tc := range []struct{ name, after, code string }{
 		{"interface", strings.Replace(before, "Item implements Entity", "Item", 1), "GQL_INTERFACE_IMPLEMENTATION_REMOVED"},
+		{"oneOf", strings.Replace(before, "input Locator", "input Locator @oneOf", 1), "GQL_INPUT_ONEOF_ADDED"},
 		{"root", strings.Replace(before, "query: Store", "query: Catalog", 1), "GQL_ROOT_CHANGED"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -52,6 +54,9 @@ func TestGraphQLRelationshipReview(t *testing.T) {
 			steps := check.AffectedServices[0].MigrationSteps
 			if len(steps) != 1 || steps[0].Operation != "Store.node" || steps[0].Code != tc.code || steps[0].Action == "" {
 				t.Fatalf("unexpected migration steps: %+v", steps)
+			}
+			if tc.name == "oneOf" && !strings.Contains(steps[0].Action, "exactly one non-null field in Locator") {
+				t.Fatalf("missing input guidance: %+v", steps)
 			}
 			in.CheckToken = check.CheckToken
 			result, err := c.Publish(ctx, in)

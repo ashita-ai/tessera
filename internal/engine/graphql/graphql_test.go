@@ -126,3 +126,67 @@ func TestGraphQLUncertainTypeUsage(t *testing.T) {
 		t.Fatalf("global directive input narrowed to one operation: %+v %v", diff, err)
 	}
 }
+
+func TestOneOfInputAffectsReachableOperations(t *testing.T) {
+	const before = `
+	input Locator { id: ID, sku: String }
+	input Filter { by: Locator, nested: [Filter!] }
+	type Query { find(by: Locator): String, search(filter: Filter): String, status: Boolean }
+	type Mutation { archive(by: Locator!): Boolean }`
+	after := strings.Replace(before, "input Locator", "input Locator @oneOf", 1)
+	for _, query := range []string{
+		`{ find(by: {}) }`,
+		`{ find(by: {id: null}) }`,
+		`{ search(filter: {by: {id: 1, sku: "red"}}) }`,
+		`mutation Archive($id: ID) { archive(by: {id: $id}) }`,
+	} {
+		assertInvalidated(t, before, after, query)
+	}
+
+	ops := []string{"Mutation.archive", "Query.find", "Query.search"}
+	for _, mode := range []domain.CompatibilityMode{domain.CompatBackward, domain.CompatForward, domain.CompatFull, domain.CompatNone} {
+		check := func(old, next, code string, breaking bool) {
+			t.Helper()
+			diff, err := graphqlengine.New().Diff(old, next, mode)
+			if err != nil || len(diff.Changes) != 1 || diff.IsBreaking != breaking {
+				t.Fatalf("%s in %s mode: %+v, %v", code, mode, diff, err)
+			}
+			ch := diff.Changes[0]
+			if ch.Code != code || ch.Path != "Locator" || ch.Direction != "request" ||
+				!slices.Equal(ch.AffectedOperations, ops) || !strings.Contains(ch.Message, "@oneOf") ||
+				(ch.Suggestion != "") != breaking {
+				t.Fatalf("unexpected %s change: %+v", mode, ch)
+			}
+		}
+		check(before, after, "GQL_INPUT_ONEOF_ADDED", mode == domain.CompatBackward || mode == domain.CompatFull)
+		check(after, before, "GQL_INPUT_ONEOF_REMOVED", mode == domain.CompatForward || mode == domain.CompatFull)
+	}
+}
+
+func TestOneOfInputScope(t *testing.T) {
+	const unused = "input Locator { id: ID, sku: String } type Query { status: Boolean }"
+	const directive = unused + " directive @select(by: Locator!) on FIELD"
+	withOneOf := func(schema string) string {
+		return strings.Replace(schema, "input Locator", "input Locator @oneOf", 1)
+	}
+
+	// An unused input cannot invalidate an operation. A directive argument
+	// can use the same type even if no field signature mentions it.
+	eng := graphqlengine.New()
+	d, err := eng.Diff(unused, withOneOf(unused), domain.CompatFull)
+	if err != nil || d.IsBreaking || len(d.Changes) != 1 || d.Changes[0].Suggestion != "" {
+		t.Fatalf("unused input triggered review: %+v, %v", d, err)
+	}
+	assertInvalidated(t, directive, withOneOf(directive), `{ status @select(by: {id: 1, sku: "red"}) }`)
+	d, err = eng.Diff(directive, withOneOf(directive), domain.CompatBackward)
+	if err != nil || d.BreakingCount != 1 || len(d.Changes[0].AffectedOperations) != 0 {
+		t.Fatalf("lost directive input impact: %+v, %v", d, err)
+	}
+
+	// Compare the validated definition, including directives on extensions.
+	const direct = "input Locator { id: ID, sku: String } type Query { find(by: Locator): String }"
+	d, err = eng.Diff(withOneOf(direct), direct+" extend input Locator @oneOf", domain.CompatFull)
+	if err != nil || len(d.Changes) != 0 {
+		t.Fatalf("equivalent directive placement: %+v, %v", d, err)
+	}
+}
