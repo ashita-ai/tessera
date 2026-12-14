@@ -4,6 +4,16 @@
 
 Run `tessera review --base origin/main --format json` in a checkout with the base revision available. The comparison includes all tracked changes in the working tree, including staged files. It checks schemas including tracked Protobuf imports, flags deletions and includes migration suggestions. Stage new files first. The command exits nonzero if checks fail or it finds a breaking change. Inspect `invalid_count` and `breaking_count` in the JSON report. This comparison uses the exact revision you provide.
 
+### Find callers of a removed operation
+
+Run `tessera review --base origin/main --callers` from the repository root. When a change breaks compatibility, Tessera scans the tracked source at the same Git commit it used for the comparison. For example, removing `DELETE /books/{id}` might point you to `reader -> catalog` at `services/reader/api.ts:21`. Read that line in the base revision. It may have moved or disappeared in the proposed change.
+
+With `--format json`, `caller_scan.commit` pins the source locations. Each affected file can include `callers` with the consumer, producer, operation key and source evidence. Check `caller_scan.error` for an incomplete scan and `files[].caller_note` for gaps such as an ambiguous interface or invalid baseline. Compatible reviews skip this extra scan.
+
+Only operation-specific HTTP and gRPC source matches count. A match identifies code to inspect. It cannot prove that the caller uses a particular field or still runs in production. A missing match never changes the breaking verdict. Use traces and declared dependencies for cross-repository coverage.
+
+The scan uses a private temporary copy of regular files in the selected subtree and removes it on completion. It skips symlinks and submodules. The snapshot is limited to 100,000 entries and 512 MiB of file data. If necessary, select a smaller directory that contains both the clients and the services they call.
+
 ## Check consumers on a running server
 
 For `check` and `publish`, use `--interface` to target a specific interface. With a single `--spec`, Tessera tries the filename stem and then a unique interface of that protocol. If several match, it asks you to specify one. Use an explicit name when creating a second interface. A spec-only submission preserves operational guarantees. A manifest submits the full policy.

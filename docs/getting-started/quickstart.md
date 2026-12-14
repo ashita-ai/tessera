@@ -21,7 +21,9 @@ tessera review --base HEAD
 
 **Scan** lists services, owners, routes and inferred dependencies. It works on a local directory without a server or manifest. Inferred routes are a starting point. Check them against your real API.
 
-**Review** compares tracked contract files in the working tree with a local Git commit. Stage new files first. Use `--base origin/main` to include committed branch changes or `--format json` for CI. Each breaking change comes with a migration suggestion. A nonzero exit means a break or a check failure. This offline review checks OpenAPI and GraphQL schemas as well as Protobuf services and their local imports. It cannot establish who calls them.
+**Review** compares tracked contract files in the working tree with a local Git commit. Stage new files first. Use `--base origin/main` to include committed branch changes or `--format json` for CI. Each breaking change comes with a migration suggestion. A nonzero exit means a break or a check failure. This offline review checks OpenAPI and GraphQL schemas as well as Protobuf services and their local imports.
+
+Add `--callers` to find possible HTTP and gRPC callers of breaking operations. Try `tessera review --base origin/main --callers` from the repository root. Source locations refer to the base commit, so the report can still point to calls you have removed on your branch. Check other repositories and live traffic for callers outside the scan.
 
 To check an edit against a local baseline, run `tessera explore . --port 9440` **before** changing the spec. Leave it running and edit the spec in another terminal. Run `tessera check --server http://127.0.0.1:9440 --require-baseline --service NAME --interface INTERFACE --spec PATH` using the names from the scan. This checks against the in-memory contracts and available consumer evidence.
 

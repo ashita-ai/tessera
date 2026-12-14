@@ -96,7 +96,7 @@ func (r *reviewReport) reviewProtoEdits(root *os.Root, tracked string, edits []p
 		if err == nil && e.exists {
 			after, _, err = next.Bundle(e.afterName)
 		}
-		file := reviewFile{Path: e.afterName}
+		file := reviewFile{Path: e.afterName, beforeName: e.beforeName}
 		if err == nil {
 			file.Diff, err = reviewSpec(reg, domain.ProtocolGRPC, before, after, e.existed, e.exists)
 		}

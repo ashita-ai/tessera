@@ -23,24 +23,30 @@ import (
 var ErrBreaking = errors.New("breaking changes detected")
 
 type reviewReport struct {
-	Base     string       `json:"base"`
-	Files    []reviewFile `json:"files"`
-	Breaking int          `json:"breaking_count"`
-	Invalid  int          `json:"invalid_count"`
+	commit     string
+	CallerScan *reviewCallerScan `json:"caller_scan,omitempty"`
+	Base       string            `json:"base"`
+	Files      []reviewFile      `json:"files"`
+	Breaking   int               `json:"breaking_count"`
+	Invalid    int               `json:"invalid_count"`
 }
 
 type reviewFile struct {
-	Path  string             `json:"path"`
-	Diff  *domain.DiffResult `json:"diff,omitempty"`
-	Error string             `json:"error,omitempty"`
+	beforeName string
+	Callers    []domain.InferredDepInfo `json:"callers,omitempty"`
+	CallerNote string                   `json:"caller_note,omitempty"`
+	Path       string                   `json:"path"`
+	Diff       *domain.DiffResult       `json:"diff,omitempty"`
+	Error      string                   `json:"error,omitempty"`
 }
 
 func newReviewCmd() *cobra.Command {
 	var base, format string
+	var callers bool
 	cmd := &cobra.Command{
 		Use:     "review [directory]",
 		Short:   "Check changed contracts against a local Git revision without a server",
-		Example: "  tessera review\n  tessera review --base origin/main --format json",
+		Example: "  tessera review\n  tessera review --base origin/main --callers --format json",
 		Args:    cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if err := validateFormat(format); err != nil {
@@ -53,6 +59,9 @@ func newReviewCmd() *cobra.Command {
 			report, err := reviewGit(cmd.Context(), dir, base)
 			if err != nil {
 				return err
+			}
+			if callers && report.Breaking > 0 {
+				report.findCallers(cmd.Context(), dir)
 			}
 			if format == "json" {
 				if err := json.NewEncoder(cmd.OutOrStdout()).Encode(report); err != nil {
@@ -71,11 +80,18 @@ func newReviewCmd() *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVar(&base, "base", "HEAD", "Local Git commit to compare with the working tree (includes staged files, excludes untracked files)")
+	cmd.Flags().BoolVar(&callers, "callers", false, "Scan the base revision for possible callers of breaking operations")
 	cmd.Flags().StringVarP(&format, "format", "f", "table", "Output format (table|json)")
 	return cmd
 }
 
 func (r reviewReport) print(w io.Writer) {
+	if scan := r.CallerScan; scan != nil {
+		fmt.Fprintf(w, "Caller scan at %.12s. %s\n", scan.Commit, scan.Summary)
+		if scan.Error != "" {
+			fmt.Fprintf(w, "  Caller scan failed. %s\n", scan.Error)
+		}
+	}
 	if len(r.Files) == 0 {
 		fmt.Fprintf(w, "No tracked contract changes against %s. Stage new specs or run tessera scan . to explore services.\n", r.Base)
 		return
@@ -92,6 +108,7 @@ func (r reviewReport) print(w io.Writer) {
 				fmt.Fprintf(w, "    %s\n", ch.Suggestion)
 			}
 		}
+		file.printCallers(w)
 	}
 	fmt.Fprintf(w, "\nCompared %d tracked contract(s) with %s. %d breaking change(s), %d invalid file(s).\n", len(r.Files), r.Base, r.Breaking, r.Invalid)
 }
@@ -100,9 +117,7 @@ func (r reviewReport) print(w io.Writer) {
 // handles renamed files and nested working directories without checking out a tree.
 func reviewGit(ctx context.Context, dir, base string) (*reviewReport, error) {
 	git := func(args ...string) (string, error) {
-		cmd := exec.CommandContext(ctx, "git", args...)
-		cmd.Dir = dir
-		out, err := cmd.Output()
+		out, err := reviewGitCommand(ctx, dir, args...).Output()
 		if err != nil {
 			var exit *exec.ExitError
 			if errors.As(err, &exit) {
@@ -130,7 +145,7 @@ func reviewGit(ctx context.Context, dir, base string) (*reviewReport, error) {
 	}
 	defer root.Close()
 	reg := newEngineRegistry()
-	report := &reviewReport{Base: base, Files: []reviewFile{}}
+	report := &reviewReport{Base: base, commit: strings.TrimSpace(commit), Files: []reviewFile{}}
 	var protoEdits []protoEdit
 	for raw != "" {
 		var header, oldPath, path string
@@ -177,7 +192,7 @@ func reviewGit(ctx context.Context, dir, base string) (*reviewReport, error) {
 			continue
 		}
 		diff, err := reviewSpec(reg, proto, before, after, wasSpec, newFile)
-		report.record(reviewFile{Path: path, Diff: diff}, err)
+		report.record(reviewFile{Path: path, beforeName: oldPath, Diff: diff}, err)
 	}
 	if len(protoEdits) > 0 {
 		tracked, err := git("ls-files", "--cached", "-z", "--", "*.proto")
