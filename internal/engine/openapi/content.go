@@ -11,7 +11,7 @@ import (
 
 // A media type remains part of the contract even without a schema (e.g.
 // binary downloads). Each representation has its own independent schema.
-type contentSchemas map[string]map[string]any
+type contentSchemas map[string]*schema
 
 func (r *resolver) content(raw any, isRequest bool) contentSchemas {
 	content := asMap(raw)
@@ -33,7 +33,7 @@ func (r *resolver) content(raw any, isRequest bool) contentSchemas {
 			r.err = fmt.Errorf("duplicate media type %q", key)
 			return nil
 		}
-		schemas[name] = r.expand(asMap(asMap(content[key])["schema"]), 0, isRequest)
+		schemas[name] = r.expand(asMap(asMap(content[key])["schema"]), 0, 0, isRequest)
 		if r.err != nil {
 			return nil
 		}
@@ -43,14 +43,12 @@ func (r *resolver) content(raw any, isRequest bool) contentSchemas {
 
 func (schemas contentSchemas) collectFields(out map[string]struct{}) {
 	for _, schema := range schemas {
-		for _, field := range collectFieldPaths(schema, "") {
-			out[field] = struct{}{}
-		}
+		schema.collectFields("", out)
 	}
 }
 
 // A more specific representation takes precedence over a wildcard range.
-func (schemas contentSchemas) match(name string) (map[string]any, bool) {
+func (schemas contentSchemas) match(name string) (*schema, bool) {
 	if schema, ok := schemas[name]; ok {
 		return schema, true
 	}
@@ -63,7 +61,7 @@ func (schemas contentSchemas) match(name string) (map[string]any, bool) {
 }
 
 func diffContent(op, loc, dir string, old, newer contentSchemas, mode domain.CompatibilityMode, changes *[]domain.DiffChange) {
-	compare := func(name string, previous, next map[string]any) {
+	compare := func(name string, previous, next *schema) {
 		path := loc
 		if len(old) > 1 || len(newer) > 1 {
 			path += "[" + name + "]"

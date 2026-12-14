@@ -1,0 +1,318 @@
+package openapi
+
+import (
+	"encoding/json"
+	"fmt"
+	"math"
+	"strings"
+)
+
+// schema contains the facts the engine can compare. Keep alternative groups
+// separately: the independently possible values of two fields do not prove
+// that a particular combination is valid, or that it matches exactly one arm.
+type schema struct {
+	types        typeSet
+	properties   map[string]*schema
+	required     map[string]bool
+	items        *schema
+	bounds       map[string]float64
+	enum         map[string]string // JSON identity -> display value
+	hidden       bool              // readOnly on input or writeOnly on output
+	closed       bool              // additionalProperties: false
+	choices      []*choice
+	directChoice bool
+	digest       string
+}
+
+// Use distinct bits for integers and non-integral numbers. This makes number
+// a superset of integer, including inside a union or an intersection.
+type typeSet uint8
+
+const (
+	objectType typeSet = 1 << iota
+	arrayType
+	stringType
+	booleanType
+	integerType
+	fractionalType
+	nullType
+	numberType = integerType | fractionalType
+	anyType    = objectType | arrayType | stringType | booleanType | numberType | nullType
+)
+
+var jsonTypes = map[string]typeSet{
+	"array": arrayType, "object": objectType, "string": stringType,
+	"integer": integerType, "number": numberType, "boolean": booleanType, "null": nullType,
+}
+
+func parseTypes(raw map[string]any) typeSet {
+	var types typeSet
+	switch t := raw["type"].(type) {
+	case string:
+		types = jsonTypes[t]
+	case []any:
+		for _, v := range t {
+			name, _ := v.(string)
+			types |= jsonTypes[name]
+		}
+	}
+	if types == 0 {
+		return anyType
+	}
+	if raw["nullable"] == true {
+		types |= nullType
+	}
+	return types
+}
+
+func (types typeSet) String() string {
+	if types == anyType {
+		return "any"
+	}
+	var names []string
+	for _, name := range []string{"array", "boolean", "integer", "null", "number", "object", "string"} {
+		if types&jsonTypes[name] == jsonTypes[name] && !(name == "integer" && types&numberType == numberType) {
+			names = append(names, name)
+		}
+	}
+	return strings.Join(names, " | ")
+}
+
+var boundKeys = []string{"maxLength", "maximum", "maxItems", "maxProperties", "minLength", "minimum", "minItems", "minProperties"}
+
+func boundType(key string) typeSet {
+	switch key {
+	case "maxLength", "minLength":
+		return stringType
+	case "maxItems", "minItems":
+		return arrayType
+	case "maxProperties", "minProperties":
+		return objectType
+	default:
+		return numberType
+	}
+}
+
+// expand follows schema locations only. Depth includes references and
+// composition, while level advances only on a property or array element.
+// A recursive model can stop at a child, but a cycle of operands applied to
+// the very same instance cannot be resolved by truncating a branch.
+func (r *resolver) expand(raw map[string]any, depth, level int, request bool) *schema {
+	if raw == nil || r.err != nil {
+		return nil
+	}
+	r.expanded++
+	if depth >= 128 || r.expanded > 100_000 {
+		r.err = fmt.Errorf("expanded schema exceeds 128 levels or 100000 nodes")
+		return nil
+	}
+	var parts []*schema
+	if refValue, exists := raw["$ref"]; exists {
+		ref, ok := refValue.(string)
+		if !ok || ref == "" {
+			r.err = fmt.Errorf("schema $ref must be a non-empty string")
+			return nil
+		}
+		if prior, active := r.active[ref]; active {
+			if prior == level {
+				r.err = fmt.Errorf("cyclic schema reference at %q", ref)
+			}
+			return &schema{types: anyType}
+		}
+		target := lookupRef(r.root, ref)
+		if target == nil {
+			r.err = fmt.Errorf("cannot resolve %q. Bundle references into a single OpenAPI document", ref)
+			return nil
+		}
+		r.active[ref] = level
+		base := r.expand(target, depth+1, level, request)
+		delete(r.active, ref)
+		if base == nil {
+			return nil
+		}
+		// In 3.1 a Schema Object may constrain the referenced schema further.
+		// In 3.0 this is a Reference Object and siblings are ignored.
+		if !r.schemaSiblings || len(raw) == 1 {
+			return base
+		}
+		parts = append(parts, base)
+	}
+
+	s := r.localSchema(raw, depth, level, request)
+	if s == nil {
+		return nil
+	}
+	hasConstraints := s.hidden || s.closed || len(s.properties)+len(s.required)+len(s.enum)+len(s.bounds) > 0 || s.items != nil
+	if s.types != anyType || hasConstraints {
+		parts = append(parts, s)
+	}
+
+	for _, keyword := range []string{"allOf", "anyOf", "oneOf"} {
+		value, exists := raw[keyword]
+		if !exists {
+			continue
+		}
+		list, ok := value.([]any)
+		if !ok || len(list) == 0 {
+			r.err = fmt.Errorf("%s must be a non-empty array of schemas", keyword)
+			return nil
+		}
+		if !r.spend(len(list)) {
+			return nil
+		}
+		arms := make([]*schema, 0, len(list))
+		for i, obj := range list {
+			arm := r.expand(asMap(obj), depth+1, level, request)
+			if r.err != nil {
+				r.err = fmt.Errorf("%s[%d]: %w", keyword, i, r.err)
+				return nil
+			}
+			if arm == nil {
+				r.err = fmt.Errorf("%s[%d] must be a schema object", keyword, i)
+				return nil
+			}
+			arms = append(arms, arm)
+		}
+		if keyword == "allOf" || len(arms) == 1 {
+			parts = append(parts, arms...)
+		} else {
+			union := r.combine(arms, true)
+			if r.err != nil {
+				return nil
+			}
+			if !simpleTypeUnion(keyword, list, arms) {
+				union.choices = []*choice{newChoice(keyword, arms)}
+				union.directChoice = true
+			}
+			parts = append(parts, union)
+		}
+	}
+	if len(parts) == 0 {
+		return s
+	}
+	// An explicit object type around a group of object variants does not
+	// prevent matching them by their required discriminator.
+	if len(parts) == 2 && parts[0] == s && !hasConstraints && parts[1].directChoice && parts[1].types == s.types {
+		return parts[1]
+	}
+	return r.combine(parts, false)
+}
+
+// Parse the adjacent schema keywords before intersecting composition operands.
+func (r *resolver) localSchema(raw map[string]any, depth, level int, request bool) *schema {
+	props := asMap(raw["properties"])
+	enums, _ := raw["enum"].([]any)
+	if value, ok := raw["const"]; ok {
+		enums = []any{value}
+	}
+	req, _ := raw["required"].([]any)
+	if !r.spend(len(props) + len(req) + len(enums)) {
+		return nil
+	}
+	s := &schema{
+		types: parseTypes(raw), required: requiredSet(req), closed: raw["additionalProperties"] == false,
+		hidden: (request && raw["readOnly"] == true) || (!request && raw["writeOnly"] == true),
+	}
+	if len(enums) != 0 {
+		var kinds typeSet
+		s.enum = make(map[string]string, len(enums))
+		for _, value := range enums {
+			key, err := json.Marshal(value)
+			if err != nil {
+				r.err = fmt.Errorf("invalid enum value: %w", err)
+				return nil
+			}
+			s.enum[string(key)] = fmt.Sprint(value)
+			switch value.(type) {
+			case nil:
+				kinds |= nullType
+			case string:
+				kinds |= stringType
+			case bool:
+				kinds |= booleanType
+			case int, int64, uint64:
+				kinds |= integerType
+			case float64:
+				kinds |= numberType
+			case []any:
+				kinds |= arrayType
+			case map[string]any:
+				kinds |= objectType
+			}
+		}
+		if s.types == anyType && kinds != 0 {
+			s.types = kinds
+		}
+	}
+	for _, k := range boundKeys {
+		if v, ok := toFloat(raw[k]); ok {
+			if math.IsNaN(v) || math.IsInf(v, 0) {
+				r.err = fmt.Errorf("%s must be a finite number", k)
+				return nil
+			}
+			if s.bounds == nil {
+				s.bounds = make(map[string]float64)
+			}
+			s.bounds[k] = v
+		}
+	}
+	if props != nil {
+		s.properties = make(map[string]*schema, len(props))
+		for _, name := range sortedKeys(props) {
+			field := r.expand(asMap(props[name]), depth+1, level+1, request)
+			if r.err != nil {
+				r.err = fmt.Errorf("property %q: %w", name, r.err)
+				return nil
+			}
+			if field == nil {
+				field = &schema{types: anyType}
+			}
+			s.properties[name] = field
+		}
+	}
+	s.items = r.expand(asMap(raw["items"]), depth+1, level+1, request)
+	if r.err != nil {
+		return nil
+	}
+	return s
+}
+
+// A required name need not be declared in the same properties map. Delay
+// adding these unconstrained fields and projecting read/write visibility
+// until sibling declarations and allOf have been combined.
+func (s *schema) fields() map[string]*schema {
+	out := make(map[string]*schema, len(s.properties))
+	for name, field := range s.properties {
+		if !field.hidden {
+			out[name] = field
+		}
+	}
+	for name := range s.required {
+		if s.properties[name] == nil {
+			out[name] = &schema{types: anyType}
+		}
+	}
+	return out
+}
+
+func (s *schema) collectFields(prefix string, out map[string]struct{}) {
+	if s == nil {
+		return
+	}
+	for name, field := range s.fields() {
+		path := joinFieldPath(prefix, name)
+		out[path] = struct{}{}
+		field.collectFields(path, out)
+	}
+	if s.items != nil {
+		s.items.collectFields(joinFieldPath(prefix, "[]"), out)
+	}
+}
+
+func enumList(values map[string]string) string {
+	list := make([]string, 0, len(values))
+	for _, k := range sortedKeys(values) {
+		list = append(list, values[k])
+	}
+	return strings.Join(list, ", ")
+}
