@@ -75,7 +75,7 @@ func operationDifference(left, right map[string]bool) []string {
 	return sortedKeys(missing)
 }
 
-func (s specInventory) copyOf(producer specInventory, sig *codeSignals, svcs map[string]*serviceRecord) bool {
+func (s specInventory) copyOf(producer specInventory, sig *codeSignals, svcs map[string]*serviceRecord, bindings repoBindings) bool {
 	if sig == nil || len(producer.implemented) == 0 || s.service == producer.service || s.title == "" || s.title != producer.title {
 		return false
 	}
@@ -104,7 +104,11 @@ func (s specInventory) copyOf(producer specInventory, sig *codeSignals, svcs map
 		return false
 	}
 	for _, call := range sig.calls {
-		if call.host != "" && !svcs[producer.service].matchesCodeHost(call.host, svcs[s.service], producer.hosts) {
+		if bound, resolved := bindings.forCaller(call.host, svcs[s.service]); resolved {
+			if bound != producer.service {
+				continue
+			}
+		} else if call.host != "" && !svcs[producer.service].matchesCodeHost(call.host, svcs[s.service], producer.hosts) {
 			continue
 		}
 		if call.env != "" && !slices.Contains(svcs[s.service].envServices(call.env, svcs), producer.service) {
@@ -134,7 +138,7 @@ func classifyOpenAPI(res *AutoDetectResult, signals map[string]*codeSignals, svc
 		producer := -1
 		if !spec.declared && len(info.operations) > 0 && len(info.implemented) == 0 {
 			for j, candidate := range index {
-				if info.copyOf(candidate, signals[info.service], svcs) {
+				if info.copyOf(candidate, signals[info.service], svcs, res.serviceBindings) {
 					if producer != -1 {
 						producer = -1
 						break

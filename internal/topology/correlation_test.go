@@ -134,15 +134,19 @@ func TestCallCacheConcurrentDelivery(t *testing.T) {
 
 func TestClientMethodWaitsForServerRoute(t *testing.T) {
 	for _, tc := range []struct {
-		name, spanName  string
-		server, validID bool
-		want            string
+		name, spanName, address string
+		server, validID         bool
+		want                    string
 	}{
-		{"matched", "GET", true, true, "GET /orders/{id}"},
-		{"Go otelhttp", "HTTP GET", true, true, "GET /orders/{id}"},
-		{"Go otelhttp without server", "HTTP GET", false, true, "*"},
-		{"shutdown fallback", "GET", false, true, "*"},
-		{"invalid trace fallback", "GET", false, false, "*"},
+		{"matched", "GET", "127.0.0.1", true, true, "GET /orders/{id}"},
+		{"Go otelhttp", "HTTP GET", "127.0.0.1", true, true, "GET /orders/{id}"},
+		{"Go otelhttp container", "HTTP GET", "172.17.0.4", true, true, "GET /orders/{id}"},
+		{"Go otelhttp ingress", "HTTP GET", "orders.example.org", true, true, "GET /orders/{id}"},
+		{"Go otelhttp without server", "HTTP GET", "127.0.0.1", false, true, "*"},
+		{"external fallback", "HTTP GET", "orders.example.org", false, true, "*"},
+		{"complete external", "GET /orders/7", "orders.example.org", false, true, "GET /orders/7"},
+		{"shutdown fallback", "GET", "127.0.0.1", false, true, "*"},
+		{"invalid trace fallback", "GET", "127.0.0.1", false, false, "*"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
@@ -168,14 +172,14 @@ func TestClientMethodWaitsForServerRoute(t *testing.T) {
 			}
 			client := &tracepb.Span{
 				Kind: tracepb.Span_SPAN_KIND_CLIENT, Name: tc.spanName, SpanId: []byte("12345678"),
-				Attributes:        []*commonpb.KeyValue{attr("server.address", "127.0.0.1"), attr("http.request.method", "GET")},
+				Attributes:        []*commonpb.KeyValue{attr("server.address", tc.address), attr("http.request.method", "GET")},
 				StartTimeUnixNano: 1e9, EndTimeUnixNano: 1011e6,
 			}
 			if tc.validID {
 				client.TraceId = []byte("abcdefghijklmnop")
 			}
 			first := export("checkout", client)
-			if (first.EdgesRecorded == 0) != tc.validID {
+			if (first.EdgesRecorded == 0) != (tc.validID && !strings.Contains(tc.spanName, " /")) {
 				t.Fatalf("initial batch %+v", first)
 			}
 			if err := r.FlushPeerHints(ctx, false); err != nil {
@@ -199,6 +203,15 @@ func TestClientMethodWaitsForServerRoute(t *testing.T) {
 			rows, err := st.ListAllDependencies(ctx)
 			if err != nil || len(rows) != 1 || rows[0].OperationKey != tc.want || rows[0].CallCount != 1 {
 				t.Fatalf("got %+v %v", rows, err)
+			}
+			wantName, wantKind := tc.address, domain.NodeService
+			if tc.server {
+				wantName = "orders"
+			} else if tc.address == "orders.example.org" {
+				wantKind = domain.NodeExternal
+			}
+			if producer, err := st.GetService(ctx, rows[0].ProducerServiceID); err != nil || producer.Name != wantName || producer.Kind != wantKind {
+				t.Fatalf("producer %+v, %v, want %s (%s)", producer, err, wantName, wantKind)
 			}
 			if tc.server && (rows[0].ErrorCount != 1 || rows[0].LatencyP99Ms != 23) {
 				t.Fatalf("missing server metrics %+v", rows)

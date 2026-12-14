@@ -929,11 +929,13 @@ func analyzeCodebase(
 		// Wire outgoing service-to-service calls inferred from source code URLs & *_SERVICE_URL env vars
 		for _, host := range sortedKeys(sig.calledHosts) {
 			ev := sig.calledHosts[host]
-			if dest := serviceHost(host, "", hosts); dest != nil && dest.matchesCallerNamespace(host, rec) {
-				target := dest.name
-				if target == rec.name {
-					continue
+			target, resolved := res.serviceBindings.forCaller(host, rec)
+			if !resolved {
+				if dest := serviceHost(host, "", hosts); dest != nil && dest.matchesCallerNamespace(host, rec) {
+					target = dest.name
 				}
+			}
+			if target != "" && target != rec.name {
 				addDep(domain.InferredDepInfo{
 					Consumer:     rec.name,
 					Producer:     target,
@@ -1038,7 +1040,7 @@ func analyzeCodebase(
 			}
 		}
 	}
-	addHTTPDependencies(appServices, svcs, signalsBySvc, specs, res.Dependencies, addDep)
+	addHTTPDependencies(appServices, svcs, signalsBySvc, specs, res, addDep)
 }
 
 func analyzeGoMod(sig *codeSignals, content string) {

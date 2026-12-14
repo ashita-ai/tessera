@@ -27,6 +27,7 @@ type pendingCall struct {
 	key              spanKey
 	server           bool
 	service, peer    nodeRef
+	peerKind         domain.NodeKind
 	operation        string
 	durationMs       float64
 	isError          bool
@@ -56,7 +57,9 @@ const (
 // A method alone cannot identify an operation. Give an independently
 // exporting server a chance to provide the route and its latency/error.
 func incompleteHTTPPeer(sp spanInfo) bool {
-	if sp.peerService == (nodeRef{}) || sp.peerKind != domain.NodeService ||
+	// An unrecognized DNS name or address may still lead to a traced
+	// server, even if host classification suggests an external API.
+	if sp.peerService == (nodeRef{}) || (sp.peerKind != domain.NodeService && sp.peerKind != domain.NodeExternal) ||
 		sp.protocol != domain.ProtocolOpenAPI || sp.peerOperation != "" {
 		return false
 	}
@@ -124,6 +127,7 @@ func (c *callCache) match(sp spanInfo, server bool, now time.Time) (pendingCall,
 			c.hints = make(map[spanKey]pendingCall)
 		}
 		call.peer = sp.peerService.clone()
+		call.peerKind = sp.peerKind
 		call.expires = now.Add(peerHintWindow)
 		c.hints[key] = call
 		return pendingCall{}, deferredPeer
@@ -147,7 +151,7 @@ func (c *callCache) takeHints(now time.Time, all bool) []spanInfo {
 		}
 		delete(c.hints, key)
 		spans = append(spans, spanInfo{
-			service: call.service, peerService: call.peer, peerKind: domain.NodeService,
+			service: call.service, peerService: call.peer, peerKind: call.peerKind,
 			kind: tracepb.Span_SPAN_KIND_CLIENT, peerOperation: "*",
 			durationMs: call.durationMs, isError: call.isError, endTime: call.endTime,
 		})

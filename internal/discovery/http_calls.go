@@ -144,7 +144,7 @@ func httpTargets(svcs map[string]*serviceRecord, signals map[string]*codeSignals
 // Require a known operation on exactly one plausible producer. An explicit
 // host is authoritative, so external calls cannot bind to a local namesake
 // solely because the request paths happen to look alike.
-func matchHTTPCall(consumer *serviceRecord, call httpCall, targets []httpTarget, svcs map[string]*serviceRecord) (producer, operation string) {
+func matchHTTPCall(consumer *serviceRecord, call httpCall, targets []httpTarget, svcs map[string]*serviceRecord, bindings repoBindings) (producer, operation string) {
 	hints := consumer.deps
 	if call.env != "" {
 		hints = map[string]bool{}
@@ -152,10 +152,16 @@ func matchHTTPCall(consumer *serviceRecord, call httpCall, targets []httpTarget,
 			hints[name] = true
 		}
 	}
+	bound, resolved := bindings.forCaller(call.host, consumer)
 	strongest := 0
 	for _, target := range targets {
 		score := 1
 		switch {
+		case resolved:
+			if target.name != bound {
+				continue
+			}
+			score = 3
 		case call.host != "":
 			if !svcs[target.name].matchesCodeHost(call.host, consumer, target.hosts) {
 				continue
@@ -185,13 +191,13 @@ func matchHTTPCall(consumer *serviceRecord, call httpCall, targets []httpTarget,
 	return producer, operation
 }
 
-func addHTTPDependencies(apps []*serviceRecord, svcs map[string]*serviceRecord, signals map[string]*codeSignals, specs []specInventory, prior []domain.InferredDepInfo, addDep func(domain.InferredDepInfo)) {
+func addHTTPDependencies(apps []*serviceRecord, svcs map[string]*serviceRecord, signals map[string]*codeSignals, specs []specInventory, res *AutoDetectResult, addDep func(domain.InferredDepInfo)) {
 	// A collection or its dynamic item lookup (e.g. /books/{}) could
 	// just as easily be an external API. For Go clients without a known
 	// origin, require supporting deployment or manifest evidence.
 	type pair struct{ from, to string }
 	configured := map[pair]bool{}
-	for _, d := range prior {
+	for _, d := range res.Dependencies {
 		if !strings.HasPrefix(d.Source, "code:") || d.Source == "code:client-snapshot" {
 			configured[pair{d.Consumer, d.Producer}] = true
 		}
@@ -203,7 +209,7 @@ func addHTTPDependencies(apps []*serviceRecord, svcs map[string]*serviceRecord, 
 		// silently break ties on later ambiguous routes.
 		var edges []domain.InferredDepInfo
 		for _, call := range signals[rec.name].calls {
-			producer, op := matchHTTPCall(rec, call, targets, svcs)
+			producer, op := matchHTTPCall(rec, call, targets, svcs, res.serviceBindings)
 			if call.host == "" && call.env == "" && rec.language == "go" && strings.Count(strings.TrimSuffix(call.key, "/{}"), "/") == 1 && !configured[pair{rec.name, producer}] {
 				continue
 			}

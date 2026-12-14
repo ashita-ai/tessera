@@ -12,6 +12,7 @@ import (
 	tracepb "go.opentelemetry.io/proto/otlp/trace/v1"
 
 	"github.com/ashita-ai/tessera/internal/discovery"
+	"github.com/ashita-ai/tessera/internal/domain"
 	"github.com/ashita-ai/tessera/internal/topology"
 )
 
@@ -225,6 +226,94 @@ func TestImportedServiceDNSFollowsCurrentWorkload(t *testing.T) {
 		}
 		if !matched {
 			t.Fatalf("wrong trace destination: %+v", graph.Edges)
+		}
+	}
+}
+
+// During a rollout, a Service can select a replacement deployment while
+// the previous workload still owns its source, name and contracts.
+func TestRepositoryKubernetesSelectorOverridesWorkloadName(t *testing.T) {
+	ctx := t.Context()
+	st, _, syncer, _ := setupDiscoveryTest(t)
+	root := t.TempDir()
+	write := func(name, body string) { mustWriteFile(t, filepath.Join(root, name), body) }
+	for _, name := range []string{"orders", "orders-next"} {
+		write("services/"+name+"/server.js", `app.get("/items/:id", read); app.post("/items", create)`)
+	}
+	write("services/web/client.js", `fetch("http://orders/items/7");
+fetch(process.env.ORDERS_URL + "/items", {method:"POST"})`)
+	write("services/tool/client.js", `fetch("http://orders.store.svc.cluster.local/items/8")`)
+	const workloads = `apiVersion: apps/v1
+kind: Deployment
+metadata: {name: orders, namespace: store}
+spec: {template: {metadata: {labels: {release: blue}}}}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: orders-next, namespace: store}
+spec: {template: {metadata: {labels: {release: green}}}}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: web, namespace: store}
+spec:
+  template:
+    spec:
+      containers:
+      - image: web
+        env: [{name: ORDERS_URL, value: "http://orders:8080"}]
+---
+apiVersion: v1
+kind: Service
+metadata: {name: orders, namespace: store}
+spec: {selector: {release: COLOR}}
+`
+	for _, tc := range []struct{ color, target string }{
+		{"blue", "orders"},
+		{"green", "orders-next"},
+		{"blue", "orders"},
+	} {
+		write("deploy/app.yaml", strings.Replace(workloads, "COLOR", tc.color, 1))
+		scan, err := syncer.ScanAndImport(ctx, root, "", true, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, svc := range scan.Services {
+			if svc.Name == "orders" || svc.Name == "orders-next" {
+				if svc.RootPath != "services/"+svc.Name {
+					t.Fatalf("lost source ownership: %+v", svc)
+				}
+			}
+		}
+		target, err := st.GetServiceByName(ctx, tc.target, "production")
+		if err != nil {
+			t.Fatal(err)
+		}
+		binding, err := st.GetKubernetesBinding(ctx, domain.KubernetesResource{Kind: "Service", Name: "orders", Namespace: "store"})
+		if err != nil || binding.ID != target.ID {
+			t.Fatalf("selector %s: binding %+v, %v", tc.color, binding, err)
+		}
+		want := map[string]bool{
+			"web *": true, "web GET /items/{id}": true, "web POST /items": true,
+			"tool *": true, "tool GET /items/{id}": true,
+		}
+		deps, err := st.ListAllDependencies(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, dep := range deps {
+			c, err := st.GetService(ctx, dep.ConsumerServiceID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			key := c.Name + " " + dep.OperationKey
+			if dep.ProducerServiceID != target.ID || !want[key] {
+				t.Fatalf("%s: unexpected %s -> %s, want only %s", tc.color, key, dep.ProducerServiceID, target.Name)
+			}
+			delete(want, key)
+		}
+		if len(want) > 0 {
+			t.Fatalf("%s: missing routes to %s: %v", tc.color, target.Name, want)
 		}
 	}
 }

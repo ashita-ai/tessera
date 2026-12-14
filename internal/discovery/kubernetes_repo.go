@@ -92,42 +92,84 @@ func (r *repoKubernetes) read(data []byte, dir string, register registerService)
 	}
 }
 
-func (r *repoKubernetes) resolve(svcs map[string]*serviceRecord, deps []domain.InferredDepInfo, register registerService) map[domain.KubernetesResource]string {
-	bindings := make(map[domain.KubernetesResource]string)
+type repoBindings map[domain.KubernetesResource]string
+
+func (r *repoKubernetes) resolve(svcs map[string]*serviceRecord, deps []domain.InferredDepInfo, register registerService) repoBindings {
+	bindings := make(repoBindings)
 	declared := map[string]bool{}
 	for _, d := range deps {
 		declared[d.Producer] = true
 	}
 	for _, name := range sortedKeys(r.services) {
 		defs := r.services[name]
-		id := kubeID{defs[0].namespace, name}
-		target := ""
-		if svcs[name] == nil && !declared[name] {
-			for _, def := range defs {
-				w, _ := r.pods[def.dir].resolve(id, def.selector)
-				if w == nil || def.namespace != id.namespace || (target != "" && target != w.node.Name) {
-					target = ""
-					break
+		// Resolve each namespace independently. Conflicting overlays within
+		// one namespace cannot identify a single backing workload.
+		byNS := map[string]string{}
+		for _, def := range defs {
+			id := kubeID{def.namespace, name}
+			w, _ := r.pods[def.dir].resolve(id, def.selector)
+			prior, seen := byNS[def.namespace]
+			if w == nil || seen && prior != w.node.Name {
+				byNS[def.namespace] = ""
+			} else {
+				byNS[def.namespace] = w.node.Name
+			}
+		}
+		// An existing project keeps its name and source ownership even
+		// when the Service of that name selects a replacement workload.
+		existing := svcs[name]
+		hasWorkload := existing != nil && len(existing.kubeNamespaces) != 0
+		alias := len(byNS) == 1 && existing == nil && !declared[name]
+		for ns, target := range byNS {
+			if alias && target != "" {
+				rec := svcs[target]
+				if rec.aliases == nil {
+					rec.aliases = map[string]string{}
 				}
-				target = w.node.Name
+				rec.aliases[name] = ns
+			} else {
+				rec := register(name, defs[0].root, "kubernetes", domain.NodeService)
+				if target == "" {
+					target = name
+				}
+				if !hasWorkload || target == name {
+					rec.recordNamespace(ns)
+				}
 			}
+			bindings[domain.KubernetesResource{Kind: "Service", Namespace: ns, Name: name}] = target
 		}
-		if target == "" {
-			rec := register(name, defs[0].root, "kubernetes", domain.NodeService)
-			for _, def := range defs {
-				rec.recordNamespace(def.namespace)
-				bindings[domain.KubernetesResource{Kind: "Service", Namespace: def.namespace, Name: name}] = name
-			}
-			continue
-		}
-		rec := svcs[target]
-		if rec.aliases == nil {
-			rec.aliases = map[string]string{}
-		}
-		rec.aliases[name] = id.namespace
-		bindings[domain.KubernetesResource{Kind: "Service", Namespace: id.namespace, Name: name}] = target
 	}
 	return bindings
+}
+
+func (b repoBindings) service(name, namespace string) string {
+	return b[domain.KubernetesResource{Kind: "Service", Namespace: namespace, Name: name}]
+}
+
+// A qualified hostname or a caller deployed in a known namespace can use
+// the exact Service selector. If deployments disagree, suppress the guess.
+func (b repoBindings) forCaller(host string, caller *serviceRecord) (target string, resolved bool) {
+	if len(b) == 0 || host == "" {
+		return "", false
+	}
+	host = strings.TrimSuffix(host, ".")
+	if strings.Contains(host, ".") {
+		name, ns := kubeDNSParts(host)
+		target = b.service(name, ns)
+		return target, target != ""
+	}
+	if caller == nil {
+		return "", false
+	}
+	seen := false
+	for ns := range caller.kubeNamespaces {
+		name := b.service(host, ns)
+		if seen && name != target {
+			return "", true
+		}
+		seen, target = true, name
+	}
+	return target, target != ""
 }
 
 // Keep DNS aliases out of service ownership and contract assignment.

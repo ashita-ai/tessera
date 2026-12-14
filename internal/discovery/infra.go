@@ -235,7 +235,7 @@ func ParseDockerInspectJSON(raw []byte) (*domain.InfraDiscoveryResponse, error) 
 			continue
 		}
 		for _, ev := range rec.envList {
-			targets := extractReferencedServices(ev, svcLookup)
+			targets := extractReferencedServices(ev, svcLookup, nil)
 			for _, t := range targets {
 				addEdge(name, t, "docker:env", "env:"+ev.key)
 			}

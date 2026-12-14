@@ -38,7 +38,7 @@ type AutoDetectSpec struct {
 
 // AutoDetectResult is the complete output of scanning a directory or cloned repository.
 type AutoDetectResult struct {
-	serviceBindings        map[domain.KubernetesResource]string
+	serviceBindings        repoBindings
 	envelopes              map[string]map[string]responseEnvelope
 	ClientSnapshots        []domain.ClientSnapshot
 	RouteMatches           []domain.RouteMatch
@@ -511,7 +511,7 @@ func AutoDetectWithOptions(rootDir string, opts AutoDetectOptions) (*AutoDetectR
 	for _, svcName := range knownNames {
 		rec := svcs[svcName]
 		for _, env := range rec.envVars {
-			targets := extractReferencedServices(env, hosts)
+			targets := extractReferencedServices(env, hosts, res.serviceBindings)
 			// Named endpoints can differ from the provider name. Even an
 			// external literal must take precedence over a key-based guess.
 			if env.namespace != "" || (strings.Contains(env.value, "://") && !strings.Contains(env.value, "$")) {
@@ -768,11 +768,14 @@ func isInfraImage(image string) bool {
 	return false
 }
 
-func extractReferencedServices(env envEntry, hosts map[string]*serviceRecord) []string {
+func extractReferencedServices(env envEntry, hosts map[string]*serviceRecord, bindings repoBindings) []string {
 	val := env.value
 	if env.namespace != "" {
 		id, ok := kubeDestination(val, env.key, env.namespace)
 		if ok {
+			if name := bindings.service(id.name, id.namespace); name != "" {
+				return []string{name}
+			}
 			if rec := serviceHost(id.name, id.namespace, hosts); rec != nil {
 				return []string{rec.name}
 			}
@@ -781,6 +784,10 @@ func extractReferencedServices(env envEntry, hosts map[string]*serviceRecord) []
 	}
 	found := map[string]bool{}
 	checkHost := func(host string) {
+		if name, ok := bindings.forCaller(strings.ToLower(host), nil); ok {
+			found[name] = true
+			return
+		}
 		if rec := serviceHost(host, "", hosts); rec != nil {
 			found[rec.name] = true
 		}
