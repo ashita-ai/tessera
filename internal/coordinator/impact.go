@@ -62,8 +62,7 @@ func (c *Coordinator) computeAffectedServices(ctx context.Context, producerServi
 	// on another interface more closely than a broken template. Also scope
 	// interface-wide breaks (e.g. SLO or protobuf wire changes) to callers
 	// of that interface when the operation identifies it unambiguously.
-	routes := map[string]domain.Operation{}
-	owners := map[string]string{}
+	activeOps := newActiveOperations()
 	ifaces, err := c.store.ListInterfacesByService(ctx, producerServiceID)
 	if err != nil {
 		return nil, evidence, err
@@ -76,21 +75,14 @@ func (c *Coordinator) computeAffectedServices(ctx context.Context, producerServi
 		if err != nil {
 			return nil, evidence, err
 		}
-		for _, op := range active.Operations {
-			routes[op.Key] = op
-			if prev, seen := owners[op.Key]; seen && prev != iface.ID {
-				owners[op.Key] = ""
-			} else {
-				owners[op.Key] = iface.ID
-			}
-		}
+		activeOps.add(iface.ID, active.Operations)
 	}
-	deps = reconcileDependencies(deps, routes, owners)
+	deps = reconcileDependencies(deps, activeOps)
 	observed, err := c.store.ListObservedOperations(ctx, producerServiceID)
 	if err != nil {
 		return nil, evidence, err
 	}
-	evidence = analyzeCoverage(deps, observed, brokenOps, routes, owners)
+	evidence = analyzeCoverage(deps, observed, brokenOps, activeOps)
 	type consumerAgg struct {
 		ops     map[string]bool
 		sources map[string]bool
@@ -112,8 +104,18 @@ func (c *Coordinator) computeAffectedServices(ctx context.Context, producerServi
 			if dep.InterfaceID != "" && dep.InterfaceID != candidate.interfaceID {
 				continue
 			}
+			op := candidate.operation
+			if op == "" {
+				op = dep.OperationKey
+				if activeOps.contains("", op) && !activeOps.contains(candidate.interfaceID, op) {
+					continue
+				}
+			}
 			ch := candidate.change
-			if !touchesFields(ch, dep.UsedFields) {
+			// A wildcard relationship or a shared key may have a different
+			// response on each operation and interface. Only filter against
+			// the actual baseline that would be broken.
+			if !touchesFields(ch, dep.UsedFields) && activeOps.recognizes(operationScope{candidate.interfaceID, op}, dep.UsedFields) {
 				continue
 			}
 			if agg == nil {
@@ -127,10 +129,6 @@ func (c *Coordinator) computeAffectedServices(ctx context.Context, producerServi
 				}
 				agg.sources[string(dep.Source)] = true
 				agg.calls += dep.CallCount
-			}
-			op := candidate.operation
-			if op == "" {
-				op = dep.OperationKey
 			}
 			agg.ops[op] = true
 			step := domain.MigrationStep{
@@ -186,39 +184,44 @@ func (c *Coordinator) computeAffectedServices(ctx context.Context, producerServi
 // A known dependency on one route cannot account for anonymous server
 // spans on another. Compare normalized operations before field filtering:
 // callers with explicit projections are still evidence for their operation.
-func analyzeCoverage(deps []domain.ServiceDependency, observed []domain.ObservedOperation, broken map[string][]breakingChange, routes map[string]domain.Operation, owners map[string]string) consumerEvidence {
-	type target struct{ iface, op string }
-	known := make(map[target]bool, len(deps))
+func analyzeCoverage(deps []domain.ServiceDependency, observed []domain.ObservedOperation, broken map[string][]breakingChange, active *activeOperations) consumerEvidence {
+	var evidence consumerEvidence
+	known := make(map[operationScope]bool, len(deps))
 	for _, dep := range deps {
 		if dep.Status == domain.DepRejected {
 			continue
 		}
-		if dep.Source == domain.SourceDeclared && !validScope(dep, routes, owners) {
+		if dep.Source == domain.SourceOTLP && dep.CallCount > 0 {
+			evidence.hasTraffic = true
+		}
+		// A retired route or a mismatched interface cannot provide
+		// coverage, even if a scanner or a trace once saw the operation.
+		if !active.contains(dep.InterfaceID, dep.OperationKey) || dep.Status == domain.DepStale {
 			continue
 		}
-		known[target{dep.InterfaceID, dep.OperationKey}] = true
+		known[operationScope{dep.InterfaceID, dep.OperationKey}] = true
 	}
-	evidence := consumerEvidence{hasDependencies: len(known) > 0}
+	evidence.hasDependencies = len(known) > 0
 	gaps := map[string]bool{}
 	for _, obs := range observed {
 		if obs.CallCount <= 0 {
 			continue
 		}
 		evidence.hasTraffic = true
-		op := topology.MatchContractOp(obs.OperationKey, routes)
+		op := topology.MatchContractOp(obs.OperationKey, active.routes)
 		if op == "" {
 			op = obs.OperationKey
 		}
-		if known[target{"", "*"}] || known[target{"", op}] {
+		if known[operationScope{"", "*"}] || known[operationScope{"", op}] {
 			continue
 		}
 		for _, scope := range []string{op, ""} {
 			for _, change := range broken[scope] {
 				id := change.interfaceID
-				if scope == "" && (routes[op].Key == "" || (owners[op] != "" && owners[op] != id)) {
+				if scope == "" && !active.contains(id, op) {
 					continue
 				}
-				if !known[target{id, op}] && !known[target{id, "*"}] {
+				if !known[operationScope{id, op}] && !known[operationScope{id, "*"}] {
 					gaps[op] = true
 					break
 				}
@@ -229,38 +232,33 @@ func analyzeCoverage(deps []domain.ServiceDependency, observed []domain.Observed
 	return evidence
 }
 
-// Older declarations and manifests can refer to a typo or a retired route.
-// Only a scope present in the active contract can narrow inferred coverage.
-func validScope(dep domain.ServiceDependency, routes map[string]domain.Operation, owners map[string]string) bool {
-	if dep.OperationKey == "*" {
-		return true
-	}
-	_, exists := routes[dep.OperationKey]
-	return exists && (dep.InterfaceID == "" || dep.InterfaceID == owners[dep.OperationKey])
-}
-
 // Attach explicit projections to matching telemetry. The static scanner can
 // infer a service relationship but cannot overrule a declaration of its scope.
 // Keep observed operations that nobody declared, including unknown fields.
-func reconcileDependencies(deps []domain.ServiceDependency, routes map[string]domain.Operation, owners map[string]string) []domain.ServiceDependency {
+func reconcileDependencies(deps []domain.ServiceDependency, active *activeOperations) []domain.ServiceDependency {
 	type key struct{ consumer, op string }
 	declared := map[key]domain.ServiceDependency{}
 	hasDeclarations := map[string]bool{}
 	unresolved := map[string]bool{}
 	for i := range deps {
 		d := &deps[i]
-		if d.Source == domain.SourceOTLP && d.OperationKey != "*" {
-			if op := topology.MatchContractOp(d.OperationKey, routes); op != "" {
+		if (d.Source == domain.SourceOTLP || d.Source == domain.SourceStatic) && d.OperationKey != "*" {
+			if op := topology.MatchContractOp(d.OperationKey, active.routesFor(d.InterfaceID)); op != "" {
 				d.OperationKey = op
 			}
 		}
 		if d.InterfaceID == "" && d.OperationKey != "*" {
-			d.InterfaceID = owners[d.OperationKey]
+			d.InterfaceID = active.uniqueOwner[d.OperationKey]
 		}
 		if d.Source == domain.SourceDeclared && d.Status == domain.DepActive {
-			if !validScope(*d, routes, owners) {
+			if !active.validDeclaration(*d) {
 				unresolved[d.ConsumerServiceID] = true
 				continue
+			}
+			// An explicit interface resolves a shared key for this declaration,
+			// but cannot narrow an unscoped service link on another interface.
+			if d.InterfaceID != "" && d.OperationKey != "*" && active.uniqueOwner[d.OperationKey] == "" {
+				unresolved[d.ConsumerServiceID] = true
 			}
 			declared[key{d.ConsumerServiceID, d.OperationKey}] = *d
 			hasDeclarations[d.ConsumerServiceID] = true
