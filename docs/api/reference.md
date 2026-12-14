@@ -108,6 +108,8 @@ Specify `?environment=staging` on check or publish to resolve a service ID or na
 
 Each version belongs to a single revision of an interface. If an edit requests a version already published on that interface, check and publish return HTTP 409 `CONTRACT_VERSION_EXISTS` before opening a review. This includes deprecated versions. Choose an unused version and recheck. A checked submission whose version was taken after the check returns `CHECK_STALE`. Retrying the unchanged active contract remains a no-op.
 
+Provide `source_ref` for a PR or branch and `commit_sha` for the Git revision containing the submitted contracts. The CLI accepts both with `tessera publish --ref "$PR_URL" --commit-sha "$(git rev-parse HEAD)"`. The revision follows the proposal through approval or an impact refresh. A rebase produces a merged document, so its replacement keeps the source reference and leaves the commit blank. Earlier reviews without a recorded revision also leave it blank.
+
 ### Check a Proposed Contract Change (`POST /api/v1/services/{id}/check`)
 
 ```bash

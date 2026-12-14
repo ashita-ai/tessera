@@ -368,6 +368,7 @@ export interface ChangeSet {
   title: string;
   description?: string;
   source_ref?: string;
+  commit_sha?: string;
   status: ChangeSetStatus;
   change_type: string;
   proposed_by_team_id?: string;

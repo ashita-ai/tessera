@@ -217,8 +217,13 @@ function ChangeSetReview({ id }: { id: string }) {
                 {cs.service_name}
               </Link>
               {cs.source_ref && (
-                <span className="rounded border border-line bg-bg px-2 py-0.5 font-mono text-[10.5px] text-t2">
+                <span className="break-all rounded border border-line bg-bg px-2 py-0.5 font-mono text-[10.5px] text-t2">
                   {cs.source_ref}
+                </span>
+              )}
+              {cs.commit_sha && cs.commit_sha !== cs.source_ref && (
+                <span className="break-all font-mono text-[11px] text-t2" title={cs.commit_sha}>
+                  Commit {cs.commit_sha.slice(0, 12)}
                 </span>
               )}
               <span className="rounded border border-line bg-bg px-2 py-0.5 font-mono text-[10px] uppercase text-t3">

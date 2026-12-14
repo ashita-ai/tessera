@@ -185,7 +185,9 @@ func (c *Coordinator) RebaseChangeSet(ctx context.Context, id, token, actor stri
 			return domain.Conflict("REBASE_STALE", "The merge or its impact changed. Preview the rebase again before replacing the review.")
 		}
 		check := preview.Check
-		replacement, err = tx.replaceReview(ctx, old, actor, check.ChangeType, changedInterfaces(check.Changes), check.AffectedServices)
+		// The merge creates a new document. Preserve the PR link, but the
+		// submitted commit describes only the original review.
+		replacement, err = tx.replaceReview(ctx, old, actor, "", check.ChangeType, changedInterfaces(check.Changes), check.AffectedServices)
 		return err
 	})
 	if err != nil {

@@ -37,11 +37,11 @@ func (s *SQLStore) CreateChangeSet(ctx context.Context, cs *domain.ChangeSet) er
 	}
 
 	q := s.rebind(`INSERT INTO changesets
-		(id, service_id, title, description, source_ref, status, change_type, proposed_by_team_id, proposed_by_actor,
+		(id, service_id, title, description, source_ref, commit_sha, status, change_type, proposed_by_team_id, proposed_by_actor,
 		 changes, affected_services, force_published, force_reason, created_at, updated_at, resolved_at, expires_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
 	_, err := s.db.ExecContext(ctx, q,
-		cs.ID, cs.ServiceID, cs.Title, cs.Description, cs.SourceRef, string(cs.Status),
+		cs.ID, cs.ServiceID, cs.Title, cs.Description, cs.SourceRef, cs.CommitSHA, string(cs.Status),
 		string(cs.ChangeType), cs.ProposedByTeamID, cs.ProposedByActor,
 		marshalJSON(cs.Changes), marshalJSON(cs.AffectedServices),
 		force, cs.ForceReason, formatTime(cs.CreatedAt), formatTime(cs.UpdatedAt),
@@ -50,24 +50,30 @@ func (s *SQLStore) CreateChangeSet(ctx context.Context, cs *domain.ChangeSet) er
 	return err
 }
 
-func (s *SQLStore) GetChangeSet(ctx context.Context, id string) (*domain.ChangeSet, error) {
-	q := s.rebind(`SELECT c.id, c.service_id, COALESCE(s.name, ''), c.title, c.description, c.source_ref, c.status, c.change_type,
+const changeSetQuery = `SELECT c.id, c.service_id, COALESCE(s.name, ''), c.title, c.description, c.source_ref, c.commit_sha, c.status, c.change_type,
 		c.proposed_by_team_id, c.proposed_by_actor, c.changes, c.affected_services,
 		c.force_published, c.force_reason, c.created_at, c.updated_at, c.resolved_at, c.expires_at
-		FROM changesets c LEFT JOIN services s ON s.id = c.service_id WHERE c.id = ?`)
+		FROM changesets c LEFT JOIN services s ON s.id = c.service_id`
+
+func (s *SQLStore) GetChangeSet(ctx context.Context, id string) (*domain.ChangeSet, error) {
+	cs, err := scanChangeSet(s.db.QueryRowContext(ctx, s.rebind(changeSetQuery+" WHERE c.id = ?"), id))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, domain.NotFound("changeset", id)
+	}
+	return cs, err
+}
+
+func scanChangeSet(row interface{ Scan(...any) error }) (*domain.ChangeSet, error) {
 	var cs domain.ChangeSet
 	var status, changeType, changesJSON, affectedJSON, createdAt, updatedAt string
 	var resolvedAt, expiresAt sql.NullString
 	var force int
-	err := s.db.QueryRowContext(ctx, q, id).Scan(
-		&cs.ID, &cs.ServiceID, &cs.ServiceName, &cs.Title, &cs.Description, &cs.SourceRef,
+	err := row.Scan(
+		&cs.ID, &cs.ServiceID, &cs.ServiceName, &cs.Title, &cs.Description, &cs.SourceRef, &cs.CommitSHA,
 		&status, &changeType, &cs.ProposedByTeamID, &cs.ProposedByActor,
 		&changesJSON, &affectedJSON, &force, &cs.ForceReason,
 		&createdAt, &updatedAt, &resolvedAt, &expiresAt,
 	)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, domain.NotFound("changeset", id)
-	}
 	if err != nil {
 		return nil, err
 	}
@@ -111,10 +117,7 @@ func (s *SQLStore) ListChangeSets(ctx context.Context, f store.ChangeSetFilter) 
 	if limit <= 0 {
 		limit = 100
 	}
-	q := `SELECT c.id, c.service_id, COALESCE(s.name, ''), c.title, c.description, c.source_ref, c.status, c.change_type,
-		c.proposed_by_team_id, c.proposed_by_actor, c.changes, c.affected_services,
-		c.force_published, c.force_reason, c.created_at, c.updated_at, c.resolved_at, c.expires_at
-		FROM changesets c LEFT JOIN services s ON s.id = c.service_id`
+	q := changeSetQuery
 	if len(where) > 0 {
 		q += " WHERE " + strings.Join(where, " AND ")
 	}
@@ -129,28 +132,11 @@ func (s *SQLStore) ListChangeSets(ctx context.Context, f store.ChangeSetFilter) 
 
 	out := []domain.ChangeSet{}
 	for rows.Next() {
-		var cs domain.ChangeSet
-		var status, changeType, changesJSON, affectedJSON, createdAt, updatedAt string
-		var resolvedAt, expiresAt sql.NullString
-		var force int
-		if err := rows.Scan(
-			&cs.ID, &cs.ServiceID, &cs.ServiceName, &cs.Title, &cs.Description, &cs.SourceRef,
-			&status, &changeType, &cs.ProposedByTeamID, &cs.ProposedByActor,
-			&changesJSON, &affectedJSON, &force, &cs.ForceReason,
-			&createdAt, &updatedAt, &resolvedAt, &expiresAt,
-		); err != nil {
+		cs, err := scanChangeSet(rows)
+		if err != nil {
 			return nil, err
 		}
-		cs.Status = domain.ChangeSetStatus(status)
-		cs.ChangeType = domain.ChangeType(changeType)
-		cs.Changes = unmarshalJSON(changesJSON, []domain.InterfaceChange{})
-		cs.AffectedServices = unmarshalJSON(affectedJSON, []domain.AffectedService{})
-		cs.ForcePublished = force != 0
-		cs.CreatedAt = parseTime(createdAt)
-		cs.UpdatedAt = parseTime(updatedAt)
-		cs.ResolvedAt = parseNullTime(resolvedAt)
-		cs.ExpiresAt = parseNullTime(expiresAt)
-		out = append(out, cs)
+		out = append(out, *cs)
 	}
 	return out, rows.Err()
 }

@@ -179,7 +179,7 @@ func (c *Coordinator) resolve(ctx context.Context, id, actor, reason string, ack
 		if err != nil {
 			return err
 		}
-		contracts, err = tx.publishChanges(ctx, svc, a.changes, actor, cs.SourceRef)
+		contracts, err = tx.publishChanges(ctx, svc, a.changes, actor, cs.CommitSHA)
 		if err != nil {
 			return err
 		}
@@ -188,7 +188,7 @@ func (c *Coordinator) resolve(ctx context.Context, id, actor, reason string, ack
 		cs.Status = domain.ChangeSetPublished
 		event := &domain.AuditEvent{
 			EntityType: "changeset", EntityID: id, Action: "changeset.published", Actor: actor, ActorType: "system",
-			Payload: map[string]any{"contracts": len(contracts), "compatibility_modes": publishedModes(a.changes), "replaced_baselines": replacedBaselines(a.changes)},
+			Payload: map[string]any{"commit_sha": cs.CommitSHA, "contracts": len(contracts), "compatibility_modes": publishedModes(a.changes), "replaced_baselines": replacedBaselines(a.changes)},
 		}
 		if reason != "" {
 			cs.ForcePublished = true
@@ -257,7 +257,7 @@ func (c *Coordinator) RefreshChangeSet(ctx context.Context, id, actor string) (*
 		for i, ch := range a.changes {
 			check.Changes[i].ProposedVersion = ch.ProposedVersion
 		}
-		replacement, err = tx.replaceReview(ctx, old, actor, check.ChangeType, check.Changes, check.AffectedServices)
+		replacement, err = tx.replaceReview(ctx, old, actor, old.CommitSHA, check.ChangeType, check.Changes, check.AffectedServices)
 		return err
 	})
 	if err != nil {
@@ -273,14 +273,14 @@ func (c *Coordinator) notifyReplacement(ctx context.Context, replacement *domain
 
 // replaceReview runs inside withPending. Both transitions and their linked
 // audit entries must commit together, with notifications only after commit.
-func (c *Coordinator) replaceReview(ctx context.Context, old *domain.ChangeSet, actor string, kind domain.ChangeType, changes []domain.InterfaceChange, affected []domain.AffectedService) (*domain.ChangeSet, error) {
+func (c *Coordinator) replaceReview(ctx context.Context, old *domain.ChangeSet, actor, commitSHA string, kind domain.ChangeType, changes []domain.InterfaceChange, affected []domain.AffectedService) (*domain.ChangeSet, error) {
 	svc, err := c.store.GetService(ctx, old.ServiceID)
 	if err != nil {
 		return nil, err
 	}
 	replacement := &domain.ChangeSet{
 		ServiceID: old.ServiceID, ServiceName: svc.Name, Title: old.Title, Description: old.Description,
-		SourceRef: old.SourceRef, Status: domain.ChangeSetPending, ChangeType: kind,
+		SourceRef: old.SourceRef, CommitSHA: commitSHA, Status: domain.ChangeSetPending, ChangeType: kind,
 		ProposedByTeamID: svc.OwnerTeamID, ProposedByActor: old.ProposedByActor, ExpiresAt: old.ExpiresAt,
 		Changes: changes, AffectedServices: affected,
 	}
@@ -305,7 +305,7 @@ func (c *Coordinator) createReview(ctx context.Context, cs *domain.ChangeSet, ac
 		return err
 	}
 	payload := map[string]any{
-		"service": cs.ServiceName, "affected_services": len(cs.AffectedServices), "source_ref": cs.SourceRef,
+		"service": cs.ServiceName, "affected_services": len(cs.AffectedServices), "source_ref": cs.SourceRef, "commit_sha": cs.CommitSHA,
 	}
 	if previousID != "" {
 		payload["replaces_changeset_id"] = previousID
@@ -337,7 +337,7 @@ func (c *Coordinator) pendingMatch(ctx context.Context, proposed *domain.ChangeS
 }
 
 func sameProposal(a, b *domain.ChangeSet) bool {
-	if a.SourceRef != b.SourceRef || a.ProposedByActor != b.ProposedByActor || a.Title != b.Title || a.Description != b.Description ||
+	if a.SourceRef != b.SourceRef || a.CommitSHA != b.CommitSHA || a.ProposedByActor != b.ProposedByActor || a.Title != b.Title || a.Description != b.Description ||
 		len(a.Changes) != len(b.Changes) {
 		return false
 	}

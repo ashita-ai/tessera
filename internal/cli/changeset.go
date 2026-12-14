@@ -256,6 +256,9 @@ func printChangeSet(out io.Writer, result coordinator.Review) {
 	if cs.SourceRef != "" {
 		fmt.Fprintf(out, "Source  %s\n", cs.SourceRef)
 	}
+	if cs.CommitSHA != "" && cs.CommitSHA != cs.SourceRef {
+		fmt.Fprintf(out, "Commit  %s\n", cs.CommitSHA)
+	}
 	if cs.Description != "" {
 		fmt.Fprintln(out, cs.Description)
 	}

@@ -20,6 +20,6 @@ func (s *SQLStore) reviewSearch() string {
 			OR EXISTS (SELECT 1 FROM jsonb_array_elements(c.changes) AS interfaces(val)
 			WHERE LOWER(val ->> 'interface_name') LIKE ? ESCAPE '!')`
 	}
-	return `(LOWER(c.id || ' ' || c.title || ' ' || c.description || ' ' || c.source_ref || ' ' || c.proposed_by_actor || ' ' || COALESCE(s.name,'')) LIKE ? ESCAPE '!'
+	return `(LOWER(c.id || ' ' || c.title || ' ' || c.description || ' ' || c.source_ref || ' ' || c.commit_sha || ' ' || c.proposed_by_actor || ' ' || COALESCE(s.name,'')) LIKE ? ESCAPE '!'
 		OR ` + values + `)`
 }

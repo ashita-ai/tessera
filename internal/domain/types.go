@@ -382,6 +382,7 @@ type AffectedService struct {
 // ChangeSet is an atomic breaking-change proposal spanning one or more interfaces
 // of a service (typically 1:1 with a PR or release commit).
 type ChangeSet struct {
+	CommitSHA        string            `json:"commit_sha,omitempty"`
 	ID               string            `json:"id"`
 	ServiceID        string            `json:"service_id"`
 	ServiceName      string            `json:"service_name,omitempty"`

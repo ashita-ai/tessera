@@ -297,7 +297,8 @@ func TestCheckedPublishRequiresServerSupport(t *testing.T) {
 				json.NewEncoder(w).Encode(result)
 			case "/api/v1/services/orders/publish":
 				var in coordinator.PublishInput
-				if !supported || json.NewDecoder(r.Body).Decode(&in) != nil || in.CheckToken != token {
+				if !supported || json.NewDecoder(r.Body).Decode(&in) != nil || in.CheckToken != token ||
+					in.SourceRef != "PR#42" || in.CommitSHA != "1234abcd" {
 					t.Errorf("publish received without verified token: %+v", in)
 				}
 				w.Write([]byte(`{"action":"published"}`))
@@ -305,7 +306,8 @@ func TestCheckedPublishRequiresServerSupport(t *testing.T) {
 				t.Errorf("unexpected request %s", r.URL)
 			}
 		}))
-		out, err := runCLI(t, "publish", "--server", srv.URL, "--service", "orders", "--spec", "api.graphql", "--interface", "api", "--check-token", token)
+		out, err := runCLI(t, "publish", "--server", srv.URL, "--service", "orders", "--spec", "api.graphql", "--interface", "api", "--check-token", token,
+			"--ref", "PR#42", "--commit-sha", "1234abcd")
 		srv.Close()
 		if supported && (err != nil || !strings.Contains(out, "published")) {
 			t.Fatalf("checked publish: %v %s", err, out)

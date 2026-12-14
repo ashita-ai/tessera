@@ -39,7 +39,9 @@ func TestRebaseChangeSet(t *testing.T) {
 				return id
 			}
 			billing, web := add(), add()
-			proposal, err := c.Publish(ctx, submission(producer, ordersHTTPv2BreakCurrency))
+			proposed := submission(producer, ordersHTTPv2BreakCurrency)
+			proposed.SourceRef, proposed.CommitSHA = "PR#42", "bbaaff12"
+			proposal, err := c.Publish(ctx, proposed)
 			requireOK(t, err)
 			id := proposal.ChangeSet.ID
 			if _, err = c.PreviewRebase(ctx, id, nil); !errors.Is(err, domain.ErrConflict) {
@@ -114,6 +116,9 @@ func TestRebaseChangeSet(t *testing.T) {
 			next := reviews[0].ID
 			replacement, err := c.GetReview(ctx, next)
 			requireOK(t, err)
+			if old.ChangeSet.CommitSHA != proposed.CommitSHA || replacement.ChangeSet.SourceRef != proposed.SourceRef || replacement.ChangeSet.CommitSHA != "" {
+				t.Fatal("merged contract must keep the PR reference without claiming the original revision")
+			}
 			if old.ReplacementChangeSetID != next || replacement.ReplacesChangeSetID != id {
 				t.Fatalf("missing rebase links from %q to %q", id, next)
 			}

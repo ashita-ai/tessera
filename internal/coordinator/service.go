@@ -122,7 +122,8 @@ func (c *Coordinator) check(ctx context.Context, svc *domain.Service, in Publish
 	var inputs []checkedInput
 
 	for _, sub := range in.Interfaces {
-		if strings.TrimSpace(sub.InterfaceName) == "" {
+		sub.InterfaceName = strings.TrimSpace(sub.InterfaceName)
+		if sub.InterfaceName == "" {
 			return nil, domain.InvalidInput("interface_name is required")
 		}
 		if seen[sub.InterfaceName] {
@@ -440,6 +441,7 @@ func (c *Coordinator) publish(ctx context.Context, svc *domain.Service, in Publi
 			Title:            title,
 			Description:      in.Description,
 			SourceRef:        in.SourceRef,
+			CommitSHA:        in.CommitSHA,
 			Status:           domain.ChangeSetPending,
 			ChangeType:       check.ChangeType,
 			ProposedByTeamID: svc.OwnerTeamID,

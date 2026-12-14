@@ -166,6 +166,7 @@ var schemaStatements = []string{
 		title TEXT NOT NULL,
 		description TEXT NOT NULL DEFAULT '',
 		source_ref TEXT NOT NULL DEFAULT '',
+		commit_sha TEXT NOT NULL DEFAULT '',
 		status TEXT NOT NULL DEFAULT 'pending',
 		change_type TEXT NOT NULL,
 		proposed_by_team_id TEXT NOT NULL,
@@ -260,6 +261,7 @@ var schemaStatements = []string{
 }
 
 var incrementalAlterStatements = []string{
+	`ALTER TABLE changesets ADD COLUMN commit_sha TEXT NOT NULL DEFAULT ''`,
 	`ALTER TABLE service_dependencies ADD COLUMN call_site TEXT NOT NULL DEFAULT ''`,
 	`ALTER TABLE services ADD COLUMN kind TEXT NOT NULL DEFAULT 'service'`,
 	`ALTER TABLE services ADD COLUMN language TEXT NOT NULL DEFAULT ''`,

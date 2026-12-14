@@ -102,7 +102,7 @@ func enforceBaselines(result *coordinator.CheckResult, submitted []coordinator.I
 
 func newPublishCmd() *cobra.Command {
 	var opts submissionOptions
-	var title, sourceRef, actor, checkToken string
+	var title, sourceRef, commitSHA, actor, checkToken string
 	var force bool
 	var forceReason string
 
@@ -131,6 +131,7 @@ func newPublishCmd() *cobra.Command {
 			payload := coordinator.PublishInput{
 				Title:       title,
 				SourceRef:   sourceRef,
+				CommitSHA:   strings.TrimSpace(commitSHA),
 				Actor:       actor,
 				Force:       force,
 				ForceReason: forceReason,
@@ -174,6 +175,7 @@ func newPublishCmd() *cobra.Command {
 	cmd.Flags().StringVar(&checkToken, "check-token", "", "Require the exact submission and verdict from tessera check --format json")
 	cmd.Flags().StringVar(&title, "title", "", "ChangeSet title if breaking")
 	cmd.Flags().StringVar(&sourceRef, "ref", "", "PR URL or commit SHA")
+	cmd.Flags().StringVar(&commitSHA, "commit-sha", "", "Git commit containing the submitted contracts")
 	cmd.Flags().StringVar(&actor, "actor", os.Getenv("USER"), "Actor name")
 	cmd.Flags().BoolVar(&force, "force", false, "Force publish breaking changes (audit-logged)")
 	cmd.Flags().StringVar(&forceReason, "force-reason", "", "Reason for force publish")
@@ -233,7 +235,7 @@ func (o *submissionOptions) load(cmd *cobra.Command) (string, []coordinator.Inte
 }
 
 func (o *submissionOptions) loadSingleSpec(ctx context.Context) (string, []coordinator.InterfaceSubmission, error) {
-	serviceRef, specFile, ifaceName := o.serviceRef, o.specFile, o.ifaceName
+	serviceRef, specFile, ifaceName := o.serviceRef, o.specFile, strings.TrimSpace(o.ifaceName)
 	if serviceRef == "" {
 		return "", nil, fmt.Errorf("--service is required when using --spec")
 	}
