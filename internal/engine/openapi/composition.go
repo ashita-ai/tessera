@@ -114,11 +114,12 @@ func (r *resolver) combine(parts []*schema, alternatives bool) *schema {
 			if out.types == integerType {
 				low, high = low.integer(true), high.integer(false)
 			}
-			if low.Value == high.Value && (low.Exclusive || high.Exclusive) {
+			order := low.compare(high)
+			if order == 0 && (low.Exclusive || high.Exclusive) {
 				r.err = fmt.Errorf("allOf excludes the only value allowed by %s and %s", lower, upper)
 				return nil
 			}
-			if low.Value > high.Value {
+			if order > 0 {
 				r.err = fmt.Errorf("allOf requires %s %s above %s %s", lower, low, upper, high)
 				return nil
 			}

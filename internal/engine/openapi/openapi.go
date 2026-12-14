@@ -506,6 +506,12 @@ func diffConstraints(op, loc, fieldPath, dir string, oldS, newS *schema, mode do
 		newV, has := newS.bounds[key]
 		isMin := strings.HasPrefix(key, "min")
 		if isMin && key != "minimum" {
+			if !had {
+				oldV.Value = "0"
+			}
+			if !has {
+				newV.Value = "0"
+			}
 			had, has = true, true
 		}
 		if boundType(key) == numberType && oldS.types&newS.types&numberType == integerType {

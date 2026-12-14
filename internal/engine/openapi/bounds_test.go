@@ -42,8 +42,31 @@ func TestExclusiveBounds(t *testing.T) {
 	}
 }
 
+func TestAdjacentWideBounds(t *testing.T) {
+	for _, tc := range []struct{ key, loose, strict string }{
+		{"maximum", "9223372036854775807", "9223372036854775806"},
+		{"minimum", "-9223372036854775808", "-9223372036854775807"},
+		{"maximum", "18446744073709551615", "18446744073709551614"},
+	} {
+		schema := "{type: integer, " + tc.key + ": "
+		loose, strict := schema+tc.loose+"}", schema+tc.strict+"}"
+		diff := compareSchemas(t, composedDoc(loose, strict), composedDoc(strict, loose), domain.CompatBackward)
+		if diff.BreakingCount != 2 || len(diff.Changes) != 2 {
+			t.Errorf("%+v: %+v", tc, diff)
+			continue
+		}
+		req, resp := diff.Changes[0], diff.Changes[1]
+		if req.OldValue != tc.loose || req.NewValue != tc.strict || resp.OldValue != tc.strict || resp.NewValue != tc.loose {
+			t.Errorf("%+v: %+v", tc, diff.Changes)
+		}
+	}
+}
+
 func TestEquivalentNumericRanges(t *testing.T) {
 	for _, tc := range [][2]string{
+		{"{type: integer, maximum: 18446744073709551614}", "{type: integer, exclusiveMaximum: 18446744073709551615}"},
+		{"{type: integer, minimum: -9223372036854775807}", "{type: integer, exclusiveMinimum: -9223372036854775808}"},
+		{"{type: string}", "{type: string, minLength: -0.0}"},
 		{"{type: integer, minimum: 1}", "{type: integer, exclusiveMinimum: 0}"},
 		{"{type: integer, maximum: -3}", "{type: integer, exclusiveMaximum: -2}"},
 		{"{type: integer, minimum: -1.2}", "{type: integer, exclusiveMinimum: -1.1}"},
@@ -77,6 +100,8 @@ func TestLegacyExclusiveBounds(t *testing.T) {
 func TestRejectInvalidBounds(t *testing.T) {
 	for _, schema := range []string{
 		"{type: number, exclusiveMinimum: true}",
+		"{allOf: [{type: integer, minimum: 9223372036854775807}, {maximum: 9223372036854775806}]}",
+		"{type: number, minimum: invalid, exclusiveMinimum: 1}",
 		"{type: number, exclusiveMaximum: .inf}",
 		"{allOf: [{type: number, minimum: 0}, {exclusiveMaximum: 0}]}",
 		"{allOf: [{type: integer, exclusiveMinimum: 0}, {exclusiveMaximum: 1}]}",

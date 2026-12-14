@@ -95,7 +95,7 @@ func diffUniqueItems(op, loc, field, dir string, old, next *schema, mode domain.
 	if next.uniqueItems {
 		looser, action = old, "added"
 	}
-	if limit, ok := looser.bounds["maxItems"]; ok && limit.Value < 2 {
+	if limit, ok := looser.bounds["maxItems"]; ok && limit.compare(bound{Value: "2"}) < 0 {
 		return // Duplicates were already impossible.
 	}
 	*changes = append(*changes, domain.DiffChange{

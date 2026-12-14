@@ -3,45 +3,62 @@ package openapi
 import (
 	"fmt"
 	"math"
+	"math/big"
+	"strconv"
 	"strings"
 )
 
-// Both fields participate in the JSON signatures of alternative schemas.
+// Keep the decimal text of integer limits intact. Going through float64
+// would make adjacent int64 values look identical in comparisons and in
+// the JSON signatures of alternative schemas.
 type bound struct {
-	Value     float64
+	Value     string
 	Exclusive bool
 }
 
 func (b bound) String() string {
 	if b.Exclusive {
-		return fmt.Sprintf("%g (exclusive)", b.Value)
+		return b.Value + " (exclusive)"
 	}
-	return fmt.Sprintf("%g", b.Value)
+	return b.Value
+}
+
+// Value comes only from formatting finite numbers or normalized integers.
+// Parse on demand so a comparison of identical limits needs no allocation.
+func (b bound) number() *big.Rat {
+	v, _ := new(big.Rat).SetString(b.Value)
+	return v
+}
+
+func (b bound) compare(other bound) int {
+	if b.Value == other.Value {
+		return 0
+	}
+	return b.number().Cmp(other.number())
 }
 
 func (b bound) tighterThan(other bound, lower bool) bool {
-	if b.Value == other.Value {
+	order := b.compare(other)
+	if order == 0 {
 		return b.Exclusive && !other.Exclusive
 	}
-	return (b.Value > other.Value) == lower
+	return (order > 0) == lower
 }
 
 // For integer instances, > 0 and >= 1 describe the same range.
-// Avoid stepping by one beyond the exact integer range of float64.
 func (b bound) integer(lower bool) bound {
-	if math.Abs(b.Value) >= 1<<53 {
+	if !b.Exclusive && !strings.Contains(b.Value, ".") {
 		return b
 	}
-	if lower {
-		if b.Exclusive {
-			return bound{Value: math.Floor(b.Value) + 1}
-		}
-		return bound{Value: math.Ceil(b.Value)}
+	n := b.number()
+	// Div rounds down even for negative values because Denom is positive.
+	v := new(big.Int).Div(n.Num(), n.Denom())
+	if lower && (!n.IsInt() || b.Exclusive) {
+		v.Add(v, big.NewInt(1))
+	} else if !lower && n.IsInt() && b.Exclusive {
+		v.Sub(v, big.NewInt(1))
 	}
-	if b.Exclusive {
-		return bound{Value: math.Ceil(b.Value) - 1}
-	}
-	return bound{Value: math.Floor(b.Value)}
+	return bound{Value: v.String()}
 }
 
 var boundKeys = []string{"maxLength", "maximum", "maxItems", "maxProperties", "minLength", "minimum", "minItems", "minProperties"}
@@ -103,24 +120,20 @@ func (r *resolver) parseBounds(raw map[string]any) map[string]bound {
 	return out
 }
 
-func (r *resolver) boundValue(key string, raw any) float64 {
-	var v float64
+func (r *resolver) boundValue(key string, raw any) string {
 	switch n := raw.(type) {
-	case int:
-		return float64(n)
-	case int64:
-		return float64(n)
-	case uint64:
-		return float64(n)
+	case int, int64, uint64:
+		return fmt.Sprint(n)
 	case float64:
-		v = n
-	default:
-		v = math.NaN()
+		if n == 0 {
+			return "0"
+		}
+		if !math.IsNaN(n) && !math.IsInf(n, 0) {
+			return strconv.FormatFloat(n, 'f', -1, 64)
+		}
 	}
-	if math.IsNaN(v) || math.IsInf(v, 0) {
-		r.err = fmt.Errorf("%s must be a finite number", key)
-	}
-	return v
+	r.err = fmt.Errorf("%s must be a finite number", key)
+	return "0"
 }
 
 // A missing bound is unbounded. Only operands admitting the relevant type
