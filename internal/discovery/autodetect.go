@@ -261,6 +261,8 @@ func autoDetect(absRoot string, root fs.FS, opts AutoDetectOptions, readOwners f
 		consumer string
 		producer string
 	}
+	var testCompose []string
+	composeRoots := map[string]bool{}
 	var rawSpecs []DiscoveredSpec
 	var aspireFiles []string
 	var kube repoKubernetes
@@ -389,13 +391,21 @@ func autoDetect(absRoot string, root fs.FS, opts AutoDetectOptions, readOwners f
 			return nil
 		}
 
-		// 2b. docker-compose*.yml / compose*.yaml (all variants)
+		// 2b. Test stacks often replace a service or connect every
+		// container to a test runner. Wait until all normal stacks are known.
 		if composeFileNames[lowerBase] || isComposeFile(lowerBase) {
+			if testComposeFile(lowerBase) {
+				testCompose = append(testCompose, rel)
+				return nil
+			}
 			data, err := fs.ReadFile(root, rel)
 			if err != nil {
 				return nil
 			}
-			parseDockerCompose(data, filepath.Dir(rel), ensureSvc, &composeDepends)
+			dir := filepath.Dir(rel)
+			if parseDockerCompose(data, dir, ensureSvc, &composeDepends) && composeFileNames[lowerBase] {
+				composeRoots[dir] = true
+			}
 			return nil
 		}
 
@@ -432,6 +442,21 @@ func autoDetect(absRoot string, root fs.FS, opts AutoDetectOptions, readOwners f
 	})
 	if err != nil {
 		return nil, err
+	}
+
+	// A test-only checkout is still useful. An unrelated stack in a
+	// sibling directory does not supersede it.
+	for _, rel := range testCompose {
+		dir := filepath.Dir(rel)
+		ancestor := dir
+		for ancestor != "." && !composeRoots[ancestor] {
+			ancestor = filepath.Dir(ancestor)
+		}
+		if !composeRoots[ancestor] {
+			if data, err := fs.ReadFile(root, rel); err == nil {
+				parseDockerCompose(data, dir, ensureSvc, &composeDepends)
+			}
+		}
 	}
 
 	// 2c. Detect services & languages from code markers (go.mod, package.json, pyproject.toml, Dockerfile)
@@ -692,12 +717,22 @@ func (r *AutoDetectResult) ToScanResponse(imported bool, report *domain.SyncRepo
 	}
 }
 
+func testComposeFile(name string) bool {
+	for _, token := range strings.FieldsFunc(name, func(r rune) bool { return r == '.' || r == '-' || r == '_' }) {
+		switch token {
+		case "test", "tests", "e2e", "ci":
+			return true
+		}
+	}
+	return false
+}
+
 func parseDockerCompose(
 	data []byte,
 	composeDir string,
 	ensureSvc func(name, rootPath, source string, kind domain.NodeKind) *serviceRecord,
 	composeDepends *[]struct{ consumer, producer string },
-) {
+) bool {
 	var doc struct {
 		Services map[string]struct {
 			Image       string `yaml:"image"`
@@ -708,7 +743,7 @@ func parseDockerCompose(
 		} `yaml:"services"`
 	}
 	if err := yaml.Unmarshal(data, &doc); err != nil || len(doc.Services) == 0 {
-		return
+		return false
 	}
 
 	for svcName, svcDef := range doc.Services {
@@ -785,6 +820,7 @@ func parseDockerCompose(
 			}
 		}
 	}
+	return true
 }
 
 func isInfraImage(image string) bool {

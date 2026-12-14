@@ -187,6 +187,19 @@ func (v goHTTPValues) constant(expr ast.Expr) string {
 	return value
 }
 
+// ServeMux registers a catch-all with "/", while "/{$}" matches only
+// the root. Framework methods such as router.GET use literal routes.
+func muxRoute(path string) string {
+	switch path {
+	case "/":
+		return ""
+	case "/{$}":
+		return "/"
+	default:
+		return path
+	}
+}
+
 func (v goHTTPValues) pattern(expr ast.Expr) ([]string, string) {
 	// for _, verb := range []string{http.MethodGet, http.MethodPost} {
 	//     mux.HandleFunc(verb + " /path", handler)
@@ -282,14 +295,14 @@ func analyzeGoHTTP(sig *codeSignals, path, content string) string {
 		name := goCallName(c)
 		if id, ok := c.Fun.(*ast.Ident); ok {
 			if helper, ok := helpers[id.Obj]; ok && helper.index < len(c.Args) {
-				sig.addRoute(helper.method, values.constant(c.Args[helper.index]), path, line)
+				sig.addRoute(helper.method, muxRoute(values.constant(c.Args[helper.index])), path, line)
 				return true
 			}
 		}
 		if name == "HandleFunc" || name == "Handle" {
 			methods, route := values.pattern(c.Args[0])
 			for _, method := range methods {
-				sig.addRoute(method, route, path, line)
+				sig.addRoute(method, muxRoute(route), path, line)
 			}
 			if len(methods) == 1 && len(c.Args) == 2 {
 				sig.responses.register(path, line, c.Args[1], imports)

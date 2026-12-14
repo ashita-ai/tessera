@@ -64,13 +64,20 @@ Tessera discovers all of the following automatically from connected Git reposito
 |---|---|
 | `tessera.yaml` / `tessera.yml` | Service name, owning team, tier, `otel_service_name`, interface list, SLO guarantees, and explicit `dependencies` (with `used_fields`). |
 | `docker-compose.yml` | Service definitions (`services:`), explicit `depends_on:` edges, and cross-service environment URLs (e.g., `ORDERS_API_URL=http://orders-api:8080`). |
-| Kubernetes YAML (`Deployment`, `StatefulSet`, `DaemonSet`, `Service`) | Workload names, Service selectors, pod labels and literal destinations in container environment variables. |
-| OpenAPI 3.x (`.yaml`, `.yml`, `.json`) | Endpoints, parameters, request/response schemas, status codes, and security requirements. |
+| Kubernetes YAML (`Deployment`, `StatefulSet`, `DaemonSet`, `Service`, `ConfigMap`) | Workload names, Service selectors, pod labels, literal destinations and service addresses referenced by source code. |
+| OpenAPI 3.x or Swagger 2 (`.yaml`, `.yml`, `.json`) | Endpoints, parameters, request and response schemas, status codes, and security requirements. |
+| Application code | HTTP registrations in Go, JavaScript, TypeScript, FastAPI, Flask and Spring MVC. A supported client call can identify a specific operation, including a Python `requests` or `httpx` call with a known destination. |
 | Protobuf (`.proto`) | Services, RPC methods, streaming modes, messages, wire tags, and enums. |
-| GraphQL SDL (`.graphql`, `.gql`) | `Query`, `Mutation`, `Subscription` operations, arguments, input types, and object types. |
+| GraphQL SDL (`.graphql`, `.graphqls`, `.gql`) | `Query`, `Mutation`, `Subscription` operations, arguments, input types, and object types. |
 | `CODEOWNERS` (`.github/CODEOWNERS`, `CODEOWNERS`, `docs/CODEOWNERS`) | Path-to-team ownership mappings so auto-discovered services automatically attach to the right owning team. |
 
-Repository scans group a Service with its workload when the selector matches exactly one workload in the same directory and namespace. Repeated definitions must agree. An independently declared service keeps its own identity. Look for `service_aliases` in `tessera scan . --format json` or search the scan preview by DNS name.
+Start with a specific operation on the map. Open the service and search its dependencies by method, path or source filename. A source location shows where the scanner found the relationship. **Operation unknown** means the evidence identifies only the service. A startup dependency in Compose, for example, does not establish an HTTP call.
+
+When a directory contains a standard Compose file defining services, scans skip variants marked `test`, `tests`, `ci` or `e2e` there and in its subdirectories. This keeps test runners and substitute databases out of the default map. A checkout with only a test stack still works.
+
+Repository scans group a Kubernetes Service with its workload when the selector matches exactly one workload in the same directory and namespace. Repeated definitions must agree. An independently declared service keeps its own identity. Look for `service_aliases` in `tessera scan . --format json` or search the scan preview by DNS name.
+
+For checked-in ConfigMaps, Tessera looks for both an imported address and code reading its key. Importing a shared ConfigMap alone creates no calls. The scanner keeps service destinations and source locations, discarding credentials and URL paths. It does not fetch ConfigMaps or Secrets from a cluster.
 
 For a chart or multiple deployment variants, [map the rendered application](../guides/docker.md#map-a-kubernetes-application) to resolve selectors across the complete set of resources. Use OpenTelemetry to confirm actual traffic.
 

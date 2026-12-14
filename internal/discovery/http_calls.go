@@ -63,14 +63,16 @@ func (sig *codeSignals) addCall(method, raw, env, location string) {
 	if strings.HasPrefix(raw, "//") || strings.ContainsAny(raw, "\n\t ") {
 		return
 	}
-	if path := normalizeRoutePath(raw); path != "" && path != "/" {
+	// A bare root carries no identifying path. Only consider an explicit
+	// address, never a path-only match to whichever server has GET /.
+	if path := normalizeRoutePath(raw); path != "" && (path != "/" || host != "" || env != "") {
 		sig.calls = append(sig.calls, httpCall{method + " " + path, host, env, location})
 	}
 }
 
 func (sig *codeSignals) addRoute(method, path, file string, line int) {
 	path = normalizeRoutePath(path)
-	if path == "" || path == "/" {
+	if path == "" {
 		return
 	}
 	key := method + " " + path
