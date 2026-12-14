@@ -359,7 +359,7 @@ func (g *GraphBuilder) BlastRadius(ctx context.Context, producerServiceID, opera
 		grouped := map[string][]domain.ServiceDependency{}
 		for _, d := range downstream[cur.serviceID] {
 			if cur.depth == 0 && operationKey != "" && operationKey != "*" && d.OperationKey != "*" && d.OperationKey != operationKey {
-				if d.Source != domain.SourceOTLP || MatchContractOp(d.OperationKey, routes) != operationKey {
+				if d.Source == domain.SourceDeclared || !slices.Contains(MatchContractRoutes(d.OperationKey, routes), operationKey) {
 					continue
 				}
 				d.OperationKey = operationKey

@@ -91,6 +91,9 @@ func (c *Coordinator) computeAffectedServices(ctx context.Context, producerServi
 		steps   map[domain.MigrationStep]stepEvidence
 	}
 	aggs := map[string]*consumerAgg{}
+	// A dependency can match several routes, each with its own migration
+	// steps. It still represents just one set of calls.
+	counted := make(map[string]bool)
 	for _, dep := range deps {
 		if dep.Status == domain.DepRejected {
 			continue
@@ -128,7 +131,10 @@ func (c *Coordinator) computeAffectedServices(ctx context.Context, producerServi
 					aggs[dep.ConsumerServiceID] = agg
 				}
 				agg.sources[string(dep.Source)] = true
-				agg.calls += dep.CallCount
+				if dep.CallCount > 0 && !counted[dep.ID] {
+					agg.calls += dep.CallCount
+					counted[dep.ID] = true
+				}
 			}
 			agg.ops[op] = true
 			step := domain.MigrationStep{
@@ -208,28 +214,35 @@ func analyzeCoverage(deps []domain.ServiceDependency, observed []domain.Observed
 			continue
 		}
 		evidence.hasTraffic = true
-		op := topology.MatchContractOp(obs.OperationKey, active.routes)
-		if op == "" {
-			op = obs.OperationKey
-		}
-		if known[operationScope{"", "*"}] || known[operationScope{"", op}] {
-			continue
-		}
-		for _, scope := range []string{op, ""} {
-			for _, change := range broken[scope] {
-				id := change.interfaceID
-				if scope == "" && !active.contains(id, op) {
-					continue
-				}
-				if !known[operationScope{id, op}] && !known[operationScope{id, "*"}] {
-					gaps[op] = true
-					break
+		for _, op := range candidateOperations(obs.OperationKey, active.routes) {
+			if known[operationScope{"", "*"}] || known[operationScope{"", op}] {
+				continue
+			}
+			for _, scope := range []string{op, ""} {
+				for _, change := range broken[scope] {
+					id := change.interfaceID
+					if scope == "" && !active.contains(id, op) {
+						continue
+					}
+					if !known[operationScope{id, op}] && !known[operationScope{id, "*"}] {
+						gaps[op] = true
+						break
+					}
 				}
 			}
 		}
 	}
 	evidence.gaps = mapKeys(gaps)
 	return evidence
+}
+
+// Keep unmatched operations as evidence, including observations made
+// before a producer published its first contract.
+func candidateOperations(key string, routes map[string]domain.Operation) []string {
+	if matches := topology.MatchContractRoutes(key, routes); len(matches) > 0 {
+		return matches
+	}
+	return []string{key}
 }
 
 // Attach explicit projections to matching telemetry. The static scanner can
@@ -242,15 +255,13 @@ func reconcileDependencies(deps []domain.ServiceDependency, active *activeOperat
 	unresolved := map[string]bool{}
 	for i := range deps {
 		d := &deps[i]
-		if (d.Source == domain.SourceOTLP || d.Source == domain.SourceStatic) && d.OperationKey != "*" {
-			if op := topology.MatchContractOp(d.OperationKey, active.routesFor(d.InterfaceID)); op != "" {
-				d.OperationKey = op
-			}
+		if d.Source != domain.SourceDeclared {
+			continue
 		}
 		if d.InterfaceID == "" && d.OperationKey != "*" {
 			d.InterfaceID = active.uniqueOwner[d.OperationKey]
 		}
-		if d.Source == domain.SourceDeclared && d.Status == domain.DepActive {
+		if d.Status == domain.DepActive {
 			if !active.validDeclaration(*d) {
 				unresolved[d.ConsumerServiceID] = true
 				continue
@@ -264,21 +275,34 @@ func reconcileDependencies(deps []domain.ServiceDependency, active *activeOperat
 			hasDeclarations[d.ConsumerServiceID] = true
 		}
 	}
-	out := deps[:0]
+	out := make([]domain.ServiceDependency, 0, len(deps))
 	for _, d := range deps {
 		if d.Source == domain.SourceStatic && d.OperationKey == "*" && d.InterfaceID == "" && hasDeclarations[d.ConsumerServiceID] && !unresolved[d.ConsumerServiceID] {
 			continue
 		}
-		if (d.Source == domain.SourceOTLP || d.Source == domain.SourceStatic) && len(d.UsedFields) == 0 {
-			projection, ok := declared[key{d.ConsumerServiceID, d.OperationKey}]
-			if !ok {
-				projection = declared[key{d.ConsumerServiceID, "*"}]
-			}
-			if projection.InterfaceID == "" || projection.InterfaceID == d.InterfaceID {
-				d.UsedFields = projection.UsedFields
-			}
+		if d.Source != domain.SourceOTLP && d.Source != domain.SourceStatic {
+			out = append(out, d)
+			continue
 		}
-		out = append(out, d)
+		// Resolve the interface and projection independently for each
+		// possible route. A declaration on one must not narrow a sibling.
+		for _, op := range candidateOperations(d.OperationKey, active.routesFor(d.InterfaceID)) {
+			match := d
+			match.OperationKey = op
+			if match.InterfaceID == "" && op != "*" {
+				match.InterfaceID = active.uniqueOwner[op]
+			}
+			if len(match.UsedFields) == 0 {
+				projection, ok := declared[key{d.ConsumerServiceID, op}]
+				if !ok {
+					projection = declared[key{d.ConsumerServiceID, "*"}]
+				}
+				if projection.InterfaceID == "" || projection.InterfaceID == match.InterfaceID {
+					match.UsedFields = projection.UsedFields
+				}
+			}
+			out = append(out, match)
+		}
 	}
 	return out
 }

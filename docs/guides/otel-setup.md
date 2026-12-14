@@ -85,8 +85,10 @@ Tessera extracts topology and latency metrics using standard OpenTelemetry seman
    - **Fallback**: For uncorrelated `CLIENT` spans (e.g., when calling an uninstrumented downstream), reads `peer.service`, `net.peer.name`, or `server.address`.
 4. **Error & Latency Aggregation**: Marks errors from `STATUS_CODE_ERROR` or HTTP status `>= 500`, and computes `p50`, `p95`, and `p99` latency buckets in milliseconds.
 
-!!! tip "Set `http.route` for Clean Operation Matching"
-    Use OpenTelemetry router middleware (e.g., `otelhttp`, `otelgin`, Express/Fastify OTel instrumentation) so `http.route` carries the parameterized template (`/orders/{id}`) rather than concrete IDs (`/orders/ord_123`). Even when concrete URLs arrive, Tessera's drift analyzer matches them against OpenAPI path templates automatically.
+!!! tip "Send the route template in `http.route`"
+    Use router instrumentation such as `otelhttp` or `otelgin` to send `/orders/{id}`. An exact match takes precedence. For a concrete path, Tessera prefers the template with the most literal segments.
+
+    If two active interfaces expose `GET /orders/{id}` and `GET /orders/{orderId}`, a call to `GET /orders/42` could use either. Tessera groups the call under `GET /orders/{}`. A breaking change to either route checks this caller. A change to both counts the call once. Choose the intended interface and operation when declaring the dependency. Tessera cannot recover ambiguity from older calls already stored under a specific template.
 
 ## Testing Trace Ingestion with `curl`
 

@@ -5,7 +5,6 @@ import (
 	"context"
 	"fmt"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/ashita-ai/tessera/internal/domain"
@@ -140,8 +139,8 @@ func operationDrift(svc domain.Service, obsOps []domain.ObservedOperation, activ
 			continue
 		}
 		recent[obs.Protocol] = true
-		matchedKey, _ := MatchContractRoute(obs.OperationKey, active)
-		if matchedKey == "" {
+		matches := MatchContractRoutes(obs.OperationKey, active)
+		if len(matches) == 0 {
 			if len(active) > 0 && !obs.LastSeenAt.Before(protocolPublished[obs.Protocol]) {
 				add(domain.DriftFinding{
 					Kind:          domain.DriftShadowOperation,
@@ -155,7 +154,15 @@ func operationDrift(svc domain.Service, obsOps []domain.ObservedOperation, activ
 				})
 			}
 		} else {
-			observedKeys[matchedKey] = true
+			// Any of the tied routes may be in use. Neither a retirement
+			// recommendation nor a route-specific breach is justified.
+			for _, key := range matches {
+				observedKeys[key] = true
+			}
+			if len(matches) != 1 {
+				continue
+			}
+			matchedKey := matches[0]
 			if obs.LastSeenAt.Before(active[matchedKey].PublishedAt) {
 				continue
 			}
@@ -228,6 +235,18 @@ func dependencyDrift(svc domain.Service, deps []domain.ServiceDependency, routes
 			continue
 		}
 		key := c.match(&d)
+		// Ambiguous traffic cannot verify a specific declaration, but it
+		// also cannot establish that a possible target has gone unused.
+		if d.ContractOperationKey == "" && key.op != "*" {
+			for _, op := range MatchContractRoutes(key.op, routes[key.iface]) {
+				possible := callScope{key.consumer, key.iface, op}
+				seen[possible] = true
+				seen[callScope{key.consumer, "", op}] = true
+				if key.iface == "" {
+					unknownOwner[possible] = true
+				}
+			}
+		}
 		// A missing operation or interface cannot prove a scoped
 		// declaration is stale, even if it cannot prove coverage either.
 		if key.op == "*" {
@@ -283,63 +302,4 @@ func dependencyDrift(svc domain.Service, deps []domain.ServiceDependency, routes
 			Message: fmt.Sprintf("%s declared %s on %s but has no observed calls since %s", d.ConsumerServiceName, key.op, svc.Name, cutoff.Format(time.RFC3339)),
 		})
 	}
-}
-
-// MatchContractOp checks exact match first, then OpenAPI template match (e.g. "GET /orders/42" -> "GET /orders/{id}").
-func MatchContractOp(observed string, contracted map[string]domain.Operation) string {
-	best, _ := MatchContractRoute(observed, contracted)
-	return best
-}
-
-// MatchContractRoute also reports whether multiple distinct templates tie
-// for the best match. A deterministic display label is insufficient to
-// choose the scope of a permanent declaration.
-func MatchContractRoute[T any](observed string, contracted map[string]T) (string, bool) {
-	if _, ok := contracted[observed]; ok {
-		return observed, false
-	}
-	obsParts := strings.SplitN(observed, " ", 2)
-	if len(obsParts) != 2 {
-		return "", false
-	}
-	obsMethod, obsPath := obsParts[0], strings.Trim(obsParts[1], "/")
-	obsSegs := strings.Split(obsPath, "/")
-	// Prefer concrete segments over placeholders. For equally specific
-	// templates, use lexical order so every consumer sees the same result.
-	best, specificity := "", -1
-	ambiguous := false
-	for key := range contracted {
-		cParts := strings.SplitN(key, " ", 2)
-		if len(cParts) != 2 || cParts[0] != obsMethod {
-			continue
-		}
-		literals, match := routeSpecificity(obsSegs, cParts[1])
-		if !match || literals < specificity {
-			continue
-		}
-		ambiguous = literals == specificity
-		if !ambiguous || key < best {
-			best, specificity = key, literals
-		}
-	}
-	return best, ambiguous
-}
-
-// Count literal segments so route attribution and drift use the same rules.
-func routeSpecificity(observed []string, template string) (int, bool) {
-	segments := strings.Split(strings.Trim(template, "/"), "/")
-	if len(segments) != len(observed) {
-		return 0, false
-	}
-	literals := 0
-	for i, segment := range segments {
-		if observed[i] != "" && len(segment) > 2 && strings.HasPrefix(segment, "{") && strings.HasSuffix(segment, "}") {
-			continue
-		}
-		if segment != observed[i] {
-			return 0, false
-		}
-		literals++
-	}
-	return literals, true
 }
