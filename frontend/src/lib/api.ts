@@ -186,6 +186,8 @@ export interface ServiceDependency {
   consumer_service_name?: string;
   producer_service_name?: string;
   interface_id?: string;
+  interface_name?: string;
+  call_site?: string;
   operation_key: string;
   used_fields?: string[];
   source: DependencySource;

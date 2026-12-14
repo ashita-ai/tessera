@@ -53,6 +53,18 @@ func TestImpactSharedOperationCoverage(t *testing.T) {
 				t.Fatalf("the private interface accounted for a public break: %+v", missing)
 			}
 			declare(billing, 0)
+			// Reusing the same key on the other interface must not move
+			// billing's public declaration or replace its field list.
+			private := &domain.ServiceDependency{
+				ProducerServiceID: producer, ConsumerServiceID: billing, InterfaceID: published.Contracts[1].InterfaceID,
+				OperationKey: op, UsedFields: []string{"id"},
+			}
+			requireOK(t, st.UpsertDependency(ctx, private))
+			rows, err := st.ListDependencies(ctx, billing, producer)
+			requireOK(t, err)
+			if len(rows) != 2 || rows[0].InterfaceName == "" || rows[1].InterfaceName == "" || rows[0].InterfaceName == rows[1].InterfaceName {
+				t.Fatalf("lost interface scopes: %+v", rows)
+			}
 			check, err := c.Check(ctx, edit)
 			requireOK(t, err)
 			if len(check.CoverageGaps) != 0 || len(check.AffectedServices) != 1 || check.AffectedServices[0].ServiceID != billing {

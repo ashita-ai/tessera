@@ -3,7 +3,6 @@ import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   api,
-  loadServiceCatalog,
   type NodeKind,
   type ServiceInterface,
   type ServiceTier,
@@ -14,7 +13,6 @@ import {
   NodeKindBadge,
   ProtocolBadge,
   SeverityBadge,
-  SourceBadge,
   StatusBadge,
   TierBadge,
 } from "@/components/shared/Badges";
@@ -24,6 +22,7 @@ import { Modal } from "@/components/shared/Modal";
 import { useToast } from "@/components/shared/Toast";
 import { EmptyState, LoadError, Skeleton } from "@/components/shared/EmptyState";
 import { BlastRadiusDiagram } from "@/components/graph/BlastRadiusDiagram";
+import { Relationships } from "@/components/graph/Relationships";
 import { invalidateDependencies } from "@/lib/queryInvalidation";
 import { pendingReviewsPath } from "@/lib/reviewSearch";
 import { matchingOperations, orderedFields } from "@/lib/operationSearch";
@@ -95,13 +94,14 @@ function ServiceDetails({ id }: { id: string }) {
   const activeTab = tab === "dependencies" || tab === "drift" ? tab : "interfaces";
   const tabsRef = useRef<HTMLDivElement>(null);
   const [opSearch, setOpSearch] = useState("");
+  const [routeSearch, setRouteSearch] = useState("");
   const [collapsedIfaces, setCollapsedIfaces] = useState<Record<string, boolean>>({});
   const [historyIface, setHistoryIface] = useState<ServiceInterface | null>(null);
   const [selectedContractId, setSelectedContractId] = useState<string | null>(null);
 
   // Modals
   const [publishTarget, setPublishTarget] = useState<{ interfaceId?: string } | null>(null);
-  const [dependencyEditor, setDependencyEditor] = useState<{ producerId?: string; operationKey?: string } | null>(null);
+  const [dependencyEditor, setDependencyEditor] = useState<{ producerId?: string; operationKey?: string; interfaceId?: string } | null>(null);
   const [editOpen, setEditOpen] = useState(false);
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
 
@@ -116,12 +116,6 @@ function ServiceDetails({ id }: { id: string }) {
       tabsRef.current?.scrollIntoView({ block: "start" });
     }
   }, [activeTab, detail?.service.id]);
-
-  const { data: allServicesData } = useQuery({
-    queryKey: ["services"],
-    queryFn: loadServiceCatalog,
-    enabled: activeTab === "dependencies",
-  });
 
   const { data: teamsData } = useQuery({
     queryKey: ["teams"],
@@ -146,14 +140,6 @@ function ServiceDetails({ id }: { id: string }) {
     enabled: Boolean(historyIface?.id),
   });
 
-  const serviceNameById = useMemo(() => {
-    const m = new Map<string, string>();
-    for (const s of allServicesData?.services ?? []) {
-      m.set(s.id, s.name);
-    }
-    return m;
-  }, [allServicesData]);
-
   const observedByOp = useMemo(() => {
     const m = new Map<string, NonNullable<typeof detail>["observed_operations"][number]>();
     for (const o of detail?.observed_operations ?? []) {
@@ -172,15 +158,6 @@ function ServiceDetails({ id }: { id: string }) {
       navigate("/services");
     },
     onError: (err) => toast.error("Delete failed", extractErrorMessage(err)),
-  });
-
-  const deleteDepMut = useMutation({
-    mutationFn: (depId: string) => api.deleteDependency(depId),
-    onSuccess: () => {
-      invalidateDependencies(qc);
-      toast.success("Dependency removed");
-    },
-    onError: (err) => toast.error("Failed to remove dependency", extractErrorMessage(err)),
   });
 
   const promoteMut = useMutation({
@@ -230,13 +207,10 @@ function ServiceDetails({ id }: { id: string }) {
   const envVars = rn?.env_vars ?? [];
   const inferredOwners = rn?.inferred_owners ?? [];
   const exposedRoutes = rn?.exposed_routes ?? [];
-  const hasRuntimeNeeds =
-    databases.length > 0 ||
-    queues.length > 0 ||
-    externalApis.length > 0 ||
-    envVars.length > 0 ||
-    inferredOwners.length > 0 ||
-    exposedRoutes.length > 0;
+  const connections = databases.length + queues.length + externalApis.length;
+  const runtimeCount = connections + envVars.length + inferredOwners.length + exposedRoutes.length;
+  const routeTerm = routeSearch.trim().toLowerCase();
+  const visibleRoutes = routeTerm ? exposedRoutes.filter((r) => r.toLowerCase().includes(routeTerm)) : exposedRoutes;
 
   return (
     <div className="space-y-5 animate-enter [overflow-wrap:anywhere]">
@@ -380,18 +354,24 @@ function ServiceDetails({ id }: { id: string }) {
         </section>
       )}
 
-      {hasRuntimeNeeds ? (
-        <section className="rounded-xl border border-line bg-bg-raised p-5">
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line/70 pb-3">
-            <div>
-              <h2 className="text-xs font-semibold uppercase tracking-wider text-t1">
+      {runtimeCount > 0 ? (
+        <details open={runtimeCount <= 16} className="group rounded-xl border border-line bg-bg-raised p-4">
+          <summary className="flex cursor-pointer list-none items-center justify-between gap-2">
+            <span>
+              <span className="block text-xs font-semibold uppercase tracking-wider text-t1">
                 What It Needs &amp; Ownership
-              </h2>
-              <p className="text-[11px] text-t3">
-                Runtime dependencies, required environment variables, code-detected routes, and maintainers inferred from repos &amp; live infrastructure.
-              </p>
-            </div>
-          </div>
+              </span>
+              <span className="text-[11px] text-t2">
+                {[
+                  connections && `Runtime dependencies (${connections})`,
+                  envVars.length && `Environment variables (${envVars.length})`,
+                  inferredOwners.length && `Maintainers (${inferredOwners.length})`,
+                  exposedRoutes.length && `Code-detected routes (${exposedRoutes.length})`,
+                ].filter(Boolean).join(" · ")}
+              </span>
+            </span>
+            <ChevronDownIcon className="h-4 w-4 shrink-0 text-accent group-open:rotate-180" />
+          </summary>
 
           <div className="mt-4 grid gap-4 md:grid-cols-2 lg:grid-cols-3">
             {/* Databases & Caches */}
@@ -524,22 +504,28 @@ function ServiceDetails({ id }: { id: string }) {
             {/* Code-Detected Routes (shown when present) */}
             {exposedRoutes.length > 0 && (
               <div className="rounded-lg border border-line bg-bg p-3.5 md:col-span-2 lg:col-span-3">
-                <div className="mb-2 flex items-center justify-between gap-2">
+                <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
                   <span className="font-mono text-[10px] uppercase tracking-wider text-accent">
-                    Code-Detected Routes ({exposedRoutes.length})
+                    Code-Detected Routes ({visibleRoutes.length})
                   </span>
                   <span className="font-mono text-[9.5px] text-t3">
                     extracted directly from source handlers
                   </span>
                 </div>
+                {(exposedRoutes.length > 12 || routeSearch) && (
+                  <input type="search" aria-label="Search code-detected routes" placeholder="Search code-detected routes…"
+                    value={routeSearch} onChange={(event) => setRouteSearch(event.target.value)}
+                    className="mb-3 w-full max-w-md rounded-md border border-line bg-bg-raised px-3 py-1.5 text-xs text-t1 placeholder:text-t3" />
+                )}
+                {!visibleRoutes.length && <p role="status" className="text-xs text-t2">No matching routes.</p>}
                 <div className="flex flex-wrap gap-1.5">
-                  {exposedRoutes.map((route) => {
+                  {visibleRoutes.map((route) => {
                     const parts = route.trim().split(/\s+/);
                     const hasMethod = parts.length >= 2 && /^[A-Z]+$/.test(parts[0]);
                     return (
                       <span
                         key={route}
-                        className="inline-flex items-center gap-1.5 rounded border border-line bg-bg-raised px-2 py-1 font-mono text-[11px] text-t1"
+                        className="inline-flex min-w-0 max-w-full items-center gap-1.5 rounded border border-line bg-bg-raised px-2 py-1 font-mono text-[11px] text-t1"
                       >
                         {hasMethod ? (
                           <>
@@ -556,11 +542,11 @@ function ServiceDetails({ id }: { id: string }) {
               </div>
             )}
           </div>
-        </section>
+        </details>
       ) : (
         <p className="text-xs text-t2">
-          <Link to="/discovery#repo" className="text-accent hover:underline">Scan a repository</Link>{" "}
-          to find runtime dependencies, routes and maintainers.
+          No runtime requirements, source routes or maintainers detected for this service.{" "}
+          <Link to="/discovery#repo" className="text-accent hover:underline">Scan a repository</Link>
         </p>
       )}
 
@@ -829,194 +815,19 @@ function ServiceDetails({ id }: { id: string }) {
       {/* TAB 2: Dependencies & Blast Radius */}
       {activeTab === "dependencies" && (
         <div className="space-y-6">
-          <div className="grid gap-5 lg:grid-cols-2">
-            {/* Upstream Dependencies (What this service calls) */}
-            <div className="rounded-xl border border-line bg-bg-raised p-4">
-              <div className="mb-3 flex items-center justify-between">
-                <div>
-                  <h2 className="text-xs font-semibold uppercase tracking-wider text-t1">
-                    Upstream Dependencies
-                  </h2>
-                  <p className="text-[11px] text-t3">Services that {service.name} calls</p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setDependencyEditor({})}
-                  className="rounded border border-line-strong bg-bg px-2 py-1 font-mono text-[10.5px] text-t2 hover:text-accent"
-                >
-                  + Add
-                </button>
-              </div>
-
-              {(upstream?.length ?? 0) === 0 ? (
-                <p className="py-6 text-center text-xs text-t3">No upstream dependencies recorded.</p>
-              ) : (
-                <div className="divide-y divide-line/60">
-                  {upstream.map((dep) => {
-                    const targetName =
-                      dep.producer_service_name ||
-                      serviceNameById.get(dep.producer_service_id) ||
-                      dep.producer_service_id.slice(0, 8);
-                    return (
-                      <div key={dep.id} className="flex items-start justify-between gap-3 py-3 first:pt-0 last:pb-0">
-                        <div className="min-w-0 space-y-1 [overflow-wrap:anywhere]">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <Link
-                              to={`/services/${dep.producer_service_id}`}
-                              className="font-mono text-xs font-semibold text-t1 hover:text-accent"
-                            >
-                              {targetName}
-                            </Link>
-                            <SourceBadge source={dep.source} />
-                            <span className="font-mono text-[11px] text-accent">
-                              {dep.operation_key}
-                            </span>
-                          </div>
-                          {(dep.used_fields?.length ?? 0) > 0 && (
-                            <div className="flex flex-wrap gap-1">
-                              {dep.used_fields!.map((f) => (
-                                <span
-                                  key={f}
-                                  className="rounded bg-bg-surface px-1.5 py-0.5 font-mono text-[10px] text-t2"
-                                >
-                                  {f}
-                                </span>
-                              ))}
-                            </div>
-                          )}
-                          <p className="font-mono text-[10.5px] text-t3">
-                            {formatCompact(dep.call_count)} calls &middot; p99 {formatLatency(dep.latency_p99_ms)}
-                          </p>
-                        </div>
-                        <div className="flex shrink-0 items-center gap-1.5">
-                          {dep.source === "declared" && (
-                            <button
-                              type="button"
-                              aria-label={`Edit dependency on ${targetName} ${dep.operation_key}`}
-                              onClick={() => setDependencyEditor({
-                                producerId: dep.producer_service_id, operationKey: dep.operation_key,
-                              })}
-                              className="rounded border border-line px-2 py-1 text-xs text-t2 hover:bg-bg-hover"
-                            >
-                              Edit
-                            </button>
-                          )}
-                          {dep.source === "otlp" && (
-                            <button
-                              type="button"
-                              onClick={() =>
-                                promoteMut.mutate({
-                                  consumer_service_id: dep.consumer_service_id,
-                                  producer_service_id: dep.producer_service_id,
-                                  operation_key: dep.operation_key,
-                                })
-                              }
-                              className="rounded border border-accent/30 bg-accent-dim px-2 py-1 font-mono text-[10px] text-accent hover:bg-accent-mid"
-                            >
-                              Promote
-                            </button>
-                          )}
-                          <button
-                            type="button"
-                            onClick={() => deleteDepMut.mutate(dep.id)}
-                            className="rounded p-1 text-t3 hover:bg-red-dim hover:text-red"
-                            title="Delete dependency"
-                          >
-                            <TrashIcon className="h-3.5 w-3.5" />
-                          </button>
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-
-            {/* Downstream Consumers (Who calls this service) */}
-            <div className="rounded-xl border border-line bg-bg-raised p-4">
-              <div className="mb-3">
-                <h2 className="text-xs font-semibold uppercase tracking-wider text-t1">
-                  Downstream Consumers
-                </h2>
-                <p className="text-[11px] text-t3">Services that depend on {service.name}</p>
-              </div>
-
-              {(downstream?.length ?? 0) === 0 ? (
-                <p className="py-6 text-center text-xs text-t3">
-                  No downstream consumers recorded.{" "}
-                  <Link to="/discovery#otlp" className="text-accent hover:underline">Connect traces</Link>{" "}
-                  or register a dependency from the calling service.
-                </p>
-              ) : (
-                <div className="divide-y divide-line/60">
-                  {downstream.map((dep) => {
-                    const consumerName =
-                      dep.consumer_service_name ||
-                      serviceNameById.get(dep.consumer_service_id) ||
-                      dep.consumer_service_id.slice(0, 8);
-                    return (
-                      <div key={dep.id} className="flex items-start justify-between gap-3 py-3 first:pt-0 last:pb-0">
-                        <div className="min-w-0 space-y-1">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <Link
-                              to={`/services/${dep.consumer_service_id}`}
-                              className="font-mono text-xs font-semibold text-t1 hover:text-accent"
-                            >
-                              {consumerName}
-                            </Link>
-                            <SourceBadge source={dep.source} />
-                            <span className="font-mono text-[11px] text-accent">
-                              {dep.operation_key}
-                            </span>
-                          </div>
-                          {(dep.used_fields?.length ?? 0) > 0 && (
-                            <div className="flex flex-wrap gap-1">
-                              {dep.used_fields!.map((f) => (
-                                <span
-                                  key={f}
-                                  className="rounded bg-bg-surface px-1.5 py-0.5 font-mono text-[10px] text-t2"
-                                >
-                                  {f}
-                                </span>
-                              ))}
-                            </div>
-                          )}
-                          <p className="font-mono text-[10.5px] text-t3">
-                            {formatCompact(dep.call_count)} calls &middot; p99 {formatLatency(dep.latency_p99_ms)}
-                          </p>
-                        </div>
-                        <div className="flex shrink-0 items-center gap-1.5">
-                          {dep.source === "otlp" && (
-                            <button
-                              type="button"
-                              onClick={() =>
-                                promoteMut.mutate({
-                                  consumer_service_id: dep.consumer_service_id,
-                                  producer_service_id: dep.producer_service_id,
-                                  operation_key: dep.operation_key,
-                                })
-                              }
-                              className="rounded border border-accent/30 bg-accent-dim px-2 py-1 font-mono text-[10px] text-accent hover:bg-accent-mid"
-                            >
-                              Promote
-                            </button>
-                          )}
-                          <button
-                            type="button"
-                            onClick={() => deleteDepMut.mutate(dep.id)}
-                            className="rounded p-1 text-t3 hover:bg-red-dim hover:text-red"
-                            title="Delete dependency"
-                          >
-                            <TrashIcon className="h-3.5 w-3.5" />
-                          </button>
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-          </div>
+          <Relationships
+            detail={detail}
+            onRegister={(dep) => setDependencyEditor(dep ? {
+              producerId: dep.producer_service_id,
+              operationKey: dep.operation_key,
+              interfaceId: dep.interface_id,
+            } : {})}
+            onPromote={promoteMut.isPending ? undefined : (dep) => promoteMut.mutate({
+              consumer_service_id: dep.consumer_service_id,
+              producer_service_id: dep.producer_service_id,
+              operation_key: dep.operation_key,
+            })}
+          />
 
           {/* Visual Transitive Blast Radius Diagram */}
           <div className="rounded-xl border border-line bg-bg-raised p-4">

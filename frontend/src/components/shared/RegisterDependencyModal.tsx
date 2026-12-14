@@ -12,7 +12,7 @@ const label = "mb-1 block text-[11px] font-medium uppercase tracking-wider text-
 
 export function RegisterDependencyModal({ consumer, initial, onClose }: {
   consumer: Service;
-  initial: { producerId?: string; operationKey?: string };
+  initial: { producerId?: string; operationKey?: string; interfaceId?: string };
   onClose: () => void;
 }) {
   const qc = useQueryClient();
@@ -20,6 +20,7 @@ export function RegisterDependencyModal({ consumer, initial, onClose }: {
   const editing = !!initial.producerId;
   const [producerId, setProducerId] = useState(initial.producerId ?? "");
   const [operation, setOperation] = useState(initial.operationKey ?? "*");
+  const [interfaceId, setInterfaceId] = useState(initial.interfaceId ?? "");
   const [drafts, setDrafts] = useState<Record<string, { raw: string; baseline: string }>>({});
   const catalog = useQuery({
     queryKey: ["services"],
@@ -35,22 +36,25 @@ export function RegisterDependencyModal({ consumer, initial, onClose }: {
   });
   const detail = producer.data;
   const key = operation.trim();
-  const existing = declaredDependency(detail?.downstream ?? [], consumer.id, producerId, key);
-  const iface = detail?.interfaces?.find((item) => item.id === existing?.interface_id);
-  const operations = useMemo(() => dependencyOperations(detail?.interfaces ?? []), [detail]);
+  const existing = declaredDependency(detail?.downstream ?? [], consumer.id, producerId, key, interfaceId);
+  const iface = detail?.interfaces?.find((item) => item.id === interfaceId);
+  const operations = useMemo(() => dependencyOperations(
+    interfaceId ? (iface ? [iface] : []) : detail?.interfaces ?? [],
+  ), [detail, iface, interfaceId]);
   const keys = useMemo(() => Array.from(operations.keys()).sort(), [operations]);
   const selected = operations.get(key);
   const unknown = !!key && key !== "*" && !!keys.length && !selected;
   const current = existing?.used_fields?.join(", ") ?? "";
-  const scope = JSON.stringify([producerId, key]);
-  const baseline = JSON.stringify([existing?.id, existing?.interface_id, existing?.used_fields ?? []]);
+  const scope = JSON.stringify([producerId, interfaceId, key]);
+  const baseline = JSON.stringify([existing?.id, existing?.updated_at, existing?.used_fields ?? []]);
   const draft = drafts[scope];
   const changed = draft && draft.baseline !== baseline;
   const raw = draft?.raw ?? current;
-  const body = dependencyDraft(consumer.id, producerId, operation, operations, raw);
+  const body = dependencyDraft(consumer.id, producerId, operation, operations, raw, interfaceId);
   const unchanged = existing && body?.used_fields.join(", ") === current;
   const incomplete = detail?.interfaces?.some((iface) => iface.active_contract_id && !iface.active_contract);
   const missing = editing && !existing;
+  const missingInterface = !!interfaceId && !iface;
   const inferred = detail?.downstream?.some((dep) => dep.consumer_service_id === consumer.id &&
     dep.source === "static" && dep.operation_key === "*" && !dep.interface_id);
   const save = useMutation({
@@ -66,7 +70,7 @@ export function RegisterDependencyModal({ consumer, initial, onClose }: {
   });
   const loadError = producer.error ?? (editing ? null : catalog.error);
   const ready = detail?.service.id === producerId && !producer.isFetching && !loadError &&
-    !incomplete && !missing && !save.isPending && !unchanged && !changed;
+    !incomplete && !missing && !missingInterface && !save.isPending && !unchanged && !changed;
   return (
     <Modal open onClose={onClose} title={editing ? "Edit Dependency" : "Register Dependency"}
       subtitle={`Declare what ${consumer.name} uses from an upstream service.`}>
@@ -79,7 +83,7 @@ export function RegisterDependencyModal({ consumer, initial, onClose }: {
             <label className={label} htmlFor="dep-producer">Producer service</label>
             <select className={control} id="dep-producer" required value={producerId}
               disabled={save.isPending || !producers.length}
-              onChange={(e) => { setProducerId(e.target.value); setOperation("*"); }}>
+              onChange={(e) => { setProducerId(e.target.value); setInterfaceId(""); setOperation("*"); }}>
               <option value="" disabled>Choose a producer</option>
               {producers.map((s) => <option key={s.id} value={s.id}>{s.name} · {s.environment}</option>)}
             </select>
@@ -97,8 +101,20 @@ export function RegisterDependencyModal({ consumer, initial, onClose }: {
           <p role="status">Loading operations and declarations…</p>
         ) : detail && (
           <>
+            {!editing && !!detail.interfaces?.length && (
+              <div>
+                <label className={label} htmlFor="dep-interface">Interface</label>
+                <select className={control} id="dep-interface" value={interfaceId} disabled={save.isPending}
+                  onChange={(e) => { setInterfaceId(e.target.value); setOperation("*"); }}>
+                  <option value="">All matching interfaces</option>
+                  {detail.interfaces.map((item) =>
+                    <option key={item.id} value={item.id}>{item.name} · {item.protocol}</option>)}
+                </select>
+                <p className="mt-1">Each interface has its own declaration. A declaration for all interfaces applies alongside them.</p>
+              </div>
+            )}
             {editing ? (
-              <p className="font-mono text-t1">{detail.service.name} · {key === "*" ? "All operations (*)" : key}</p>
+              <p className="font-mono text-t1">{detail.service.name} · {iface?.name ?? (interfaceId || "All matching interfaces")} · {key === "*" ? "All operations (*)" : key}</p>
             ) : (
               <div>
                 <label className={label} htmlFor="dep-operation">Operation key</label>
@@ -120,7 +136,9 @@ export function RegisterDependencyModal({ consumer, initial, onClose }: {
                 {selected && <p className="mt-1">{selected.interfaces.join(", ")} · {key}</p>}
               </div>
             )}
-            {missing || unknown ? (
+            {missingInterface ? (
+              <p role="alert" className="text-red">This interface is no longer available. Choose a current interface to register a new dependency.</p>
+            ) : missing || unknown ? (
               <p role="alert" className="text-red">{missing
                 ? "This declaration no longer exists. Reopen Register Dependency to add it again."
                 : "This key is no longer active. Register a dependency on a current operation or *."}</p>

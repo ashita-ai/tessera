@@ -153,17 +153,16 @@ func (s *SQLStore) SaveDeclaration(ctx context.Context, dep *domain.ServiceDepen
 		}
 		q := s.rebind(`UPDATE service_dependencies SET
 			used_fields = CASE WHEN ? THEN ? ELSE used_fields END,
-			interface_id = COALESCE(NULLIF(?, ''), interface_id),
 			pinned_version = COALESCE(NULLIF(?, ''), pinned_version),
 			status = 'active', confidence = 1.0, updated_at = ?, last_seen_at = ?
 			WHERE consumer_service_id = ? AND producer_service_id = ?
-			AND operation_key = ? AND source = 'declared' AND updated_at IN (?, ?)
+			AND operation_key = ? AND interface_id = ? AND source = 'declared' AND updated_at IN (?, ?)
 			RETURNING ` + dependencyColumns)
 		row := s.db.QueryRowContext(ctx, q, dep.UsedFields != nil, marshalJSON(dep.UsedFields),
-			dep.InterfaceID, dep.PinnedVersion, formatTime(now), formatTime(now),
-			dep.ConsumerServiceID, dep.ProducerServiceID, dep.OperationKey,
+			dep.PinnedVersion, formatTime(now), formatTime(now),
+			dep.ConsumerServiceID, dep.ProducerServiceID, dep.OperationKey, dep.InterfaceID,
 			formatTime(expected), expected.UTC().Format(time.RFC3339Nano))
-		err = scanDependency(row, dep)
+		err = scanDependency(row, dep, false)
 	}
 	if errors.Is(err, sql.ErrNoRows) {
 		return domain.Conflict("DECLARATION_STALE", "The declaration changed since you opened it. Review the latest fields before saving again.")
@@ -204,9 +203,8 @@ func (s *SQLStore) upsertDependency(ctx context.Context, dep *domain.ServiceDepe
 	q := s.rebind(`INSERT INTO service_dependencies
 		(` + dependencyColumns + `)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-		ON CONFLICT(consumer_service_id, producer_service_id, operation_key, source)
+		ON CONFLICT(consumer_service_id, producer_service_id, operation_key, source, interface_id)
 		DO UPDATE SET
-			interface_id = CASE WHEN excluded.interface_id != '' THEN excluded.interface_id ELSE service_dependencies.interface_id END,
 			used_fields = CASE WHEN ? THEN excluded.used_fields ELSE service_dependencies.used_fields END,
 			status = excluded.status,
 			call_site = excluded.call_site,
@@ -230,7 +228,7 @@ func (s *SQLStore) upsertDependency(ctx context.Context, dep *domain.ServiceDepe
 		d.Confidence, formatTime(d.FirstSeenAt), formatTime(d.LastSeenAt),
 		formatTime(now), formatTime(now), setFields, allowUpdate,
 	)
-	return scanDependency(row, dep)
+	return scanDependency(row, dep, false)
 }
 
 func (s *SQLStore) ListDependencies(ctx context.Context, consumerID, producerID string) ([]domain.ServiceDependency, error) {
@@ -244,7 +242,12 @@ func (s *SQLStore) ListDependencies(ctx context.Context, consumerID, producerID 
 		where = append(where, "producer_service_id = ?")
 		args = append(args, producerID)
 	}
-	q := "SELECT " + dependencyColumns + " FROM service_dependencies"
+	// A scoped declaration should identify its interface in either
+	// direction without downloading producer contracts for every row.
+	q := "SELECT " + dependencyColumns + `, COALESCE((
+		SELECT name FROM service_interfaces
+		WHERE id = service_dependencies.interface_id AND service_id = service_dependencies.producer_service_id AND deleted_at IS NULL
+	), '') FROM service_dependencies`
 	q += " WHERE " + strings.Join(where, " AND ")
 	q += " ORDER BY call_count DESC, updated_at DESC"
 	return s.queryDependencies(ctx, s.rebind(q), args...)
@@ -264,7 +267,7 @@ func (s *SQLStore) queryDependencies(ctx context.Context, q string, args ...any)
 	out := []domain.ServiceDependency{}
 	for rows.Next() {
 		var d domain.ServiceDependency
-		if err := scanDependency(rows, &d); err != nil {
+		if err := scanDependency(rows, &d, true); err != nil {
 			return nil, err
 		}
 		out = append(out, d)
@@ -272,15 +275,19 @@ func (s *SQLStore) queryDependencies(ctx context.Context, q string, args ...any)
 	return out, rows.Err()
 }
 
-func scanDependency(row interface{ Scan(...any) error }, dep *domain.ServiceDependency) error {
+func scanDependency(row interface{ Scan(...any) error }, dep *domain.ServiceDependency, includeInterface bool) error {
 	var d domain.ServiceDependency
 	var usedFields, source, status, firstSeen, lastSeen, createdAt, updatedAt string
-	if err := row.Scan(
+	columns := []any{
 		&d.ID, &d.ConsumerServiceID, &d.ProducerServiceID, &d.InterfaceID, &d.OperationKey,
 		&usedFields, &source, &status, &d.PinnedVersion, &d.CallSite, &d.CallCount, &d.ErrorCount,
 		&d.LatencyP50Ms, &d.LatencyP95Ms, &d.LatencyP99Ms, &d.Confidence,
 		&firstSeen, &lastSeen, &createdAt, &updatedAt,
-	); err != nil {
+	}
+	if includeInterface {
+		columns = append(columns, &d.InterfaceName)
+	}
+	if err := row.Scan(columns...); err != nil {
 		return err
 	}
 	d.UsedFields = unmarshalJSON(usedFields, []string{})

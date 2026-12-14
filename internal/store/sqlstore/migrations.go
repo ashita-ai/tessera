@@ -7,6 +7,43 @@ import (
 	"strings"
 )
 
+const (
+	dependencyTable = `CREATE TABLE IF NOT EXISTS service_dependencies (
+		id TEXT PRIMARY KEY,
+		consumer_service_id TEXT NOT NULL REFERENCES services(id),
+		producer_service_id TEXT NOT NULL REFERENCES services(id),
+		interface_id TEXT NOT NULL DEFAULT '',
+		operation_key TEXT NOT NULL DEFAULT '*',
+		used_fields {{JSON}} NOT NULL DEFAULT '[]',
+		source TEXT NOT NULL DEFAULT 'declared',
+		status TEXT NOT NULL DEFAULT 'active',
+		pinned_version TEXT NOT NULL DEFAULT '',
+		call_site TEXT NOT NULL DEFAULT '',
+		call_count BIGINT NOT NULL DEFAULT 0,
+		error_count BIGINT NOT NULL DEFAULT 0,
+		latency_p50_ms DOUBLE PRECISION NOT NULL DEFAULT 0,
+		latency_p95_ms DOUBLE PRECISION NOT NULL DEFAULT 0,
+		latency_p99_ms DOUBLE PRECISION NOT NULL DEFAULT 0,
+		confidence DOUBLE PRECISION NOT NULL DEFAULT 1.0,
+		first_seen_at TEXT NOT NULL,
+		last_seen_at TEXT NOT NULL,
+		created_at TEXT NOT NULL,
+		updated_at TEXT NOT NULL,
+		UNIQUE(consumer_service_id, producer_service_id, operation_key, source, interface_id)
+	)`
+	dependencyProducerIndex = `CREATE INDEX IF NOT EXISTS idx_deps_producer ON service_dependencies(producer_service_id)`
+	dependencyConsumerIndex = `CREATE INDEX IF NOT EXISTS idx_deps_consumer ON service_dependencies(consumer_service_id)`
+	dependencyOriginsTable  = `CREATE TABLE IF NOT EXISTS static_dependency_origins (
+		dependency_id TEXT NOT NULL REFERENCES service_dependencies(id) ON DELETE CASCADE,
+		origin TEXT NOT NULL,
+		namespace TEXT NOT NULL,
+		call_site TEXT NOT NULL,
+		confidence DOUBLE PRECISION NOT NULL,
+		PRIMARY KEY (dependency_id, origin, namespace)
+	)`
+	dependencyOriginIndex = `CREATE INDEX IF NOT EXISTS idx_static_origins_scope ON static_dependency_origins(origin, namespace)`
+)
+
 var schemaStatements = []string{
 	`CREATE TABLE IF NOT EXISTS teams (
 		id TEXT PRIMARY KEY,
@@ -101,41 +138,11 @@ var schemaStatements = []string{
 	`CREATE INDEX IF NOT EXISTS idx_contracts_interface_status ON contracts(interface_id, status)`,
 	`CREATE INDEX IF NOT EXISTS idx_contracts_service ON contracts(service_id)`,
 
-	`CREATE TABLE IF NOT EXISTS service_dependencies (
-		id TEXT PRIMARY KEY,
-		consumer_service_id TEXT NOT NULL REFERENCES services(id),
-		producer_service_id TEXT NOT NULL REFERENCES services(id),
-		interface_id TEXT NOT NULL DEFAULT '',
-		operation_key TEXT NOT NULL DEFAULT '*',
-		used_fields {{JSON}} NOT NULL DEFAULT '[]',
-		source TEXT NOT NULL DEFAULT 'declared',
-		status TEXT NOT NULL DEFAULT 'active',
-		pinned_version TEXT NOT NULL DEFAULT '',
-		call_site TEXT NOT NULL DEFAULT '',
-		call_count BIGINT NOT NULL DEFAULT 0,
-		error_count BIGINT NOT NULL DEFAULT 0,
-		latency_p50_ms DOUBLE PRECISION NOT NULL DEFAULT 0,
-		latency_p95_ms DOUBLE PRECISION NOT NULL DEFAULT 0,
-		latency_p99_ms DOUBLE PRECISION NOT NULL DEFAULT 0,
-		confidence DOUBLE PRECISION NOT NULL DEFAULT 1.0,
-		first_seen_at TEXT NOT NULL,
-		last_seen_at TEXT NOT NULL,
-		created_at TEXT NOT NULL,
-		updated_at TEXT NOT NULL,
-		UNIQUE(consumer_service_id, producer_service_id, operation_key, source)
-	)`,
-	`CREATE INDEX IF NOT EXISTS idx_deps_producer ON service_dependencies(producer_service_id)`,
-	`CREATE INDEX IF NOT EXISTS idx_deps_consumer ON service_dependencies(consumer_service_id)`,
-
-	`CREATE TABLE IF NOT EXISTS static_dependency_origins (
-		dependency_id TEXT NOT NULL REFERENCES service_dependencies(id) ON DELETE CASCADE,
-		origin TEXT NOT NULL,
-		namespace TEXT NOT NULL,
-		call_site TEXT NOT NULL,
-		confidence DOUBLE PRECISION NOT NULL,
-		PRIMARY KEY (dependency_id, origin, namespace)
-	)`,
-	`CREATE INDEX IF NOT EXISTS idx_static_origins_scope ON static_dependency_origins(origin, namespace)`,
+	dependencyTable,
+	dependencyProducerIndex,
+	dependencyConsumerIndex,
+	dependencyOriginsTable,
+	dependencyOriginIndex,
 
 	`CREATE TABLE IF NOT EXISTS observed_operations (
 		id TEXT PRIMARY KEY,
@@ -357,6 +364,9 @@ func (s *SQLStore) applySchema(ctx context.Context, tx executor) error {
 			}
 			return fmt.Errorf("incremental migration failed: %w", err)
 		}
+	}
+	if err := s.scopeDependencyKeys(ctx, tx); err != nil {
+		return fmt.Errorf("scope dependency keys: %w", err)
 	}
 	if s.dialect == DialectPostgres {
 		if _, err := tx.ExecContext(ctx, s.rebind("INSERT INTO tessera_migrations (fingerprint) VALUES (?)"), fingerprint); err != nil {

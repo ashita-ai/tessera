@@ -1,0 +1,38 @@
+import type { ServiceDependency } from "./api";
+
+// Only display a scanner location. Infrastructure and environment evidence
+// can contain credentials and must stay out of the rendered and searchable text.
+function sourceLocation(dep: ServiceDependency) {
+  const site = dep.call_site;
+  if (dep.source !== "static" || !site || site.length > 4096) return;
+  if (!/^[\p{L}\p{N}_.+ ()[\]/-]+\.(?:go|tsx?|jsx?|[mc]js|py|java):[1-9]\d*$/iu.test(site)) return;
+  if (site.split("/").some((part) => !part || part === "." || part === "..")) return;
+  return site;
+}
+
+export function relationship(
+  dep: ServiceDependency, direction: "upstream" | "downstream",
+  serviceNames: ReadonlyMap<string, string>, interfaceNames: ReadonlyMap<string, string>,
+) {
+  const upstream = direction === "upstream";
+  const peerId = upstream ? dep.producer_service_id : dep.consumer_service_id;
+  const peerName = (upstream ? dep.producer_service_name : dep.consumer_service_name) ||
+    serviceNames.get(peerId) || peerId.slice(0, 8);
+  const scope = dep.interface_id
+    ? dep.interface_name || interfaceNames.get(dep.interface_id) || dep.interface_id
+    : dep.source === "declared" ? "All matching interfaces" : undefined;
+  const operation = dep.operation_key && dep.operation_key !== "*" ? dep.operation_key
+    : dep.source === "declared" ? "All operations (*)" : "Operation unknown";
+  const allFields = dep.source === "declared" && !dep.used_fields?.length ? "All response fields" : undefined;
+  return { dep, peerId, peerName, operation, scope, site: sourceLocation(dep), allFields };
+}
+
+export type Relationship = ReturnType<typeof relationship>;
+
+export function matchingRelationships(rows: Relationship[], query: string) {
+  const term = query.trim().toLowerCase();
+  if (!term) return rows;
+  return rows.filter(({ dep, peerName, operation, scope, site, allFields }) =>
+    [peerName, operation, dep.operation_key, scope, dep.interface_id, dep.source, site, allFields, ...(dep.used_fields ?? [])]
+      .some((value) => value?.toLowerCase().includes(term)));
+}

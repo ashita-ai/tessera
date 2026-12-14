@@ -51,3 +51,15 @@ test("prefill only uses the matching declared consumer, producer and operation",
   assert.equal(declaredDependency(others, "app", "api", read), undefined);
   assert.equal(declaredDependency([...others, existing], "app", "api", read), existing);
 });
+
+test("same operation on two interfaces keeps separate drafts and edit targets", () => {
+  const row = { source: "declared", consumer_service_id: "app", producer_service_id: "api", operation_key: read };
+  const mobile = { ...row, interface_id: "mobile", used_fields: ["id"] };
+  const web = { ...row, interface_id: "web", used_fields: ["price"] };
+  const rows = [mobile, web];
+  assert.equal(declaredDependency(rows, "app", "api", read), undefined);
+  assert.equal(declaredDependency([...rows, row], "app", "api", read), row);
+  assert.equal(declaredDependency(rows, "app", "api", read, "web"), web);
+  assert.equal(declaredDependency(rows, "app", "api", read, "mobile"), mobile);
+  assert.deepEqual(dependencyDraft("app", "api", read, catalog, "id", "mobile"), mobile);
+});

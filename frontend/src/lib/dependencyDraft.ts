@@ -16,15 +16,16 @@ export function dependencyOperations(interfaces: ServiceInterface[]) {
 
 export function declaredDependency(
   dependencies: ServiceDependency[], consumerId: string, producerId: string, key: string,
+  interfaceId = "",
 ) {
   return dependencies.find((dep) => dep.source === "declared" &&
     dep.consumer_service_id === consumerId && dep.producer_service_id === producerId &&
-    dep.operation_key === key);
+    dep.operation_key === key && (dep.interface_id ?? "") === interfaceId);
 }
 
 export function dependencyDraft(
   consumerId: string, producerId: string, operation: string,
-  operations: ReturnType<typeof dependencyOperations>, fields: string,
+  operations: ReturnType<typeof dependencyOperations>, fields: string, interfaceId = "",
 ) {
   const key = operation.trim();
   if (!consumerId || !producerId || consumerId === producerId || !key) return null;
@@ -37,6 +38,7 @@ export function dependencyDraft(
   return {
     consumer_service_id: consumerId,
     producer_service_id: producerId,
+    ...(interfaceId && { interface_id: interfaceId }),
     operation_key: key,
     source: "declared" as const,
     used_fields: [...new Set(names)],

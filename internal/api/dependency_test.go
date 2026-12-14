@@ -90,3 +90,54 @@ func TestConditionalDeclarationWrites(t *testing.T) {
 	save(second["updated_at"].(string), "name", 409)
 	save("", "customer", 201)
 }
+
+func TestScopedDeclarationsKeepBothInterfaces(t *testing.T) {
+	base := setupTestServer(t).URL + "/api/v1"
+	post := func(path string, payload any, status int) map[string]any {
+		t.Helper()
+		res, out := doJSON(t, http.MethodPost, base+path, payload)
+		if res.StatusCode != status {
+			t.Fatalf("%s got %d want %d: %+v", path, res.StatusCode, status, out)
+		}
+		return out
+	}
+	for _, name := range []string{"app", "producer"} {
+		post("/services", map[string]any{"name": name}, 201)
+	}
+	schema := func(name, fields string) map[string]string {
+		return map[string]string{"interface_name": name, "protocol": "graphql", "raw_spec": "type Query { item: Item } type Item { " + fields + " }"}
+	}
+	post("/services/producer/publish", map[string]any{"interfaces": []any{
+		schema("public", "id: ID price: Int"), schema("private", "id: ID price: Int"),
+	}}, 201)
+	_, body := doJSON(t, http.MethodGet, base+"/services/producer/interfaces", nil)
+	ids := map[string]string{}
+	for _, entry := range body["interfaces"].([]any) {
+		iface := entry.(map[string]any)
+		ids[iface["name"].(string)] = iface["id"].(string)
+	}
+	save := func(iface, field string, guard *string, status int) map[string]any {
+		t.Helper()
+		in := map[string]any{"consumer_service_id": "app", "producer_service_id": "producer", "operation_key": "Query.item", "interface_id": ids[iface], "used_fields": []string{field}}
+		if guard != nil {
+			in["expected_updated_at"] = *guard
+		}
+		return post("/dependencies", in, status)
+	}
+	public := save("public", "price", nil, 201)
+	private := save("private", "id", nil, 201)
+	if public["id"] == private["id"] {
+		t.Fatal("one interface replaced another")
+	}
+	publicStamp := public["updated_at"].(string)
+	if out := save("", "id", &publicStamp, 409); out["code"] != "DECLARATION_STALE" {
+		t.Fatal(out)
+	}
+	if out := save("public", "price", &publicStamp, 201); out["id"] != public["id"] {
+		t.Fatal(out)
+	}
+	result := post("/services/producer/publish", map[string]any{"interfaces": []any{schema("public", "id: ID")}}, 202)
+	if result["action"] != "proposal_created" || len(result["affected_services"].([]any)) != 1 {
+		t.Fatalf("public price removal escaped review: %+v", result)
+	}
+}

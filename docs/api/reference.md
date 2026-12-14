@@ -194,8 +194,14 @@ curl -s -X POST http://localhost:9440/api/v1/services/orders-api/publish \
 | `GET` | `/api/v1/topology/blast-radius/{id}` | Direct & transitive downstream BFS blast radius. Query params: `operation`, `depth` (default `5`). |
 | `GET` | `/api/v1/topology/drift` | Reconcile contracts vs. live OTLP traffic (`shadow_operation`, `zombie_operation`, `undeclared_consumer`, `stale_dependency`, `slo_breach`). Query param: `service_id`. |
 | `GET` | `/api/v1/dependencies` | List dependency edges. Query params: `consumer_service_id`, `producer_service_id`. |
-| `POST` | `/api/v1/dependencies` | Upsert a dependency by consumer, producer, operation and source. Omitting `used_fields` keeps the previous projection. Send `[]` to include all fields. Returns the stored edge with its stable ID. |
+| `POST` | `/api/v1/dependencies` | Upsert a dependency by consumer, producer, interface, operation and source. Omitting `used_fields` keeps the previous projection. Send `[]` to include all fields. Returns the stored edge with its stable ID. |
 | `DELETE` | `/api/v1/dependencies/{id}` | Delete a dependency edge (`admin` scope). |
+
+Use the producer's `interface_id` when two interfaces expose the same operation. For instance, a caller can depend on `price` in the public API and only `id` in the internal API. Omitting the ID creates or updates a separate declaration covering every matching interface. Keep the same interface ID when editing. List responses include `interface_name` for a known interface.
+
+For declarations, send `expected_updated_at` with the timestamp from the current row to guard an edit, or an empty string to create only. A conflicting edit returns HTTP 409 with `DECLARATION_STALE`. Reload the declaration and reconcile your changes before saving.
+
+When upgrading a database with the older four-column dependency key, back it up and stop older writers before starting the new binary. The upgrade preserves existing IDs and discovery origins. Earlier writes may already have replaced a declaration for another interface. Check those operations and restore any missing declarations.
 
 ```bash
 # Register a field-aware consumer dependency
