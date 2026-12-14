@@ -39,6 +39,8 @@ To watch calls arrive, open **Connect local traces** on the map. Copy the two se
 
 For a rendered Kubernetes chart, try `helm template shop ./chart | tessera explore --k8s - -n shop`. This previews the workloads locally without contacting a cluster.
 
+[Try it with Apache Airflow](docs/getting-started/airflow.md). Follow a caller to its Python handler, break one query parameter in a copy and compare the result with a rendered Helm chart.
+
 ### Work from the terminal
 
 ```bash
