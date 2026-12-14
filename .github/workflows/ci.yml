@@ -35,6 +35,14 @@ jobs:
           cache-dependency-path: frontend/package-lock.json
       - working-directory: frontend
         run: npm ci && npm run lint && npm run typecheck && npm test && npm run build
+      - name: Check the frontend embedded by make build
+        run: |
+          changes=$(git status --porcelain --untracked-files=all -- internal/ui/dist)
+          if [ -n "$changes" ]; then
+            printf '%s\n' "$changes"
+            echo "::error::Run make ui and commit the regenerated internal/ui/dist files."
+            exit 1
+          fi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ui-dist
@@ -91,6 +99,20 @@ jobs:
         run: go test -race -count=1 ./...
       - name: Build static binary
         run: make build && bin/tessera --version
+      - name: Check that make clean preserves local data
+        run: |
+          work=$(mktemp -d)
+          cp Makefile "$work/"
+          cd "$work"
+          mkdir bin
+          touch bin/tessera bin/unrelated
+          printf 'preserve\n' | tee tessera.db tessera.db-wal tessera.db-shm >/dev/null
+          make clean
+          test ! -e bin/tessera
+          test -e bin/unrelated
+          for file in tessera.db tessera.db-wal tessera.db-shm; do
+            grep -qx preserve "$file"
+          done
       - name: Verify public application maps
         if: github.event_name == 'workflow_dispatch' && inputs.public_projects
         run: scripts/check-public-projects.sh

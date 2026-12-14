@@ -1,6 +1,8 @@
 .PHONY: all ui build test test-projects vet demo clean
 
-all: ui build
+# Embed only after Vite finishes, including under make -j.
+all: ui
+	$(MAKE) build
 
 ui:
 	cd frontend && npm ci && npm run build
@@ -21,4 +23,4 @@ demo: build
 	./bin/tessera demo
 
 clean:
-	rm -rf bin/ tessera.db tessera.db-wal tessera.db-shm
+	rm -f bin/tessera bin/release/tessera-linux-* bin/release/tessera-darwin-* bin/release/tessera-windows-*.exe

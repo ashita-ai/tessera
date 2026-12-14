@@ -8,3 +8,5 @@ bin/release/*
 **/*.db*
 **/.env*
 **/*.tsbuildinfo
+.claude
+.claude-flow
