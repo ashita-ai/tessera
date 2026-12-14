@@ -3,6 +3,7 @@ package discovery
 import (
 	"fmt"
 	"net/url"
+	"path"
 	"strings"
 
 	"github.com/ashita-ai/tessera/internal/domain"
@@ -18,19 +19,33 @@ type documentedRoute struct {
 }
 
 type implementationIndex struct {
-	paths      []string
-	operations map[string]documentedRoute
-	invalid    bool
-	unreadable bool
+	paths       []string
+	operations  map[string]documentedRoute
+	swaggerBase string
+	invalid     bool
+	unreadable  bool
 }
 
 // Some projects register the server prefix in a proxy, others in the app.
-// Compare either spelling, ignoring nonliteral templates.
-func serverPrefixes(raw string) []string {
-	var doc struct{ Servers []struct{ URL string } }
+// Compare either spelling, ignoring nonliteral templates. Only Swagger 2
+// declares a single base path for the entire document.
+func serverPrefixes(raw string) ([]string, string) {
+	var doc struct {
+		Swagger  string
+		BasePath string `yaml:"basePath"`
+		Servers  []struct{ URL string }
+	}
 	prefixes := []string{""}
-	if !strings.Contains(raw, "servers") || openapi.UnmarshalDocument(raw, &doc) != nil {
-		return prefixes
+	if (!strings.Contains(raw, "servers") && !strings.Contains(raw, "basePath")) || openapi.UnmarshalDocument(raw, &doc) != nil {
+		return prefixes, ""
+	}
+	if doc.Swagger == "2.0" {
+		base := strings.TrimRight(doc.BasePath, "/")
+		if strings.HasPrefix(base, "/") && path.Clean(base) == base && len(base) <= 2048 &&
+			!strings.ContainsAny(base, "{}[]<>:*?#$\\ \t\r\n") {
+			return append(prefixes, base), base
+		}
+		return prefixes, ""
 	}
 	for _, s := range doc.Servers {
 		u, err := url.Parse(s.URL)
@@ -40,7 +55,7 @@ func serverPrefixes(raw string) []string {
 			}
 		}
 	}
-	return prefixes
+	return prefixes, ""
 }
 
 type calledOperation struct{ service, shape string }
@@ -98,7 +113,8 @@ func compareImplementations(res *AutoDetectResult) ([]domain.RouteMatch, []domai
 				continue
 			}
 			idx.paths = append(idx.paths, spec.RelPath)
-			for _, prefix := range serverPrefixes(spec.Content) {
+			prefixes, _ := serverPrefixes(spec.Content)
+			for _, prefix := range prefixes {
 				for key := range inv.operations {
 					method, p, _ := strings.Cut(key, " ")
 					idx.operations[routeShape(method+" "+normalizeRoutePath(prefix+p))] = documentedRoute{}
@@ -107,7 +123,9 @@ func compareImplementations(res *AutoDetectResult) ([]domain.RouteMatch, []domai
 			continue
 		}
 		idx.paths = append(idx.paths, spec.RelPath)
-		for _, prefix := range serverPrefixes(spec.Content) {
+		prefixes, base := serverPrefixes(spec.Content)
+		idx.swaggerBase = base
+		for _, prefix := range prefixes {
 			for _, op := range parsed.Operations {
 				key := routeShape(op.Method + " " + normalizeRoutePath(prefix+op.Path))
 				if old, ok := idx.operations[key]; ok && (old.path != spec.RelPath || old.op.Key != op.Key) {
@@ -126,9 +144,9 @@ func compareImplementations(res *AutoDetectResult) ([]domain.RouteMatch, []domai
 		if idx.unreadable || len(locations) == 0 {
 			continue
 		}
-		var specPath string
+		var specPath, base string
 		if len(idx.paths) == 1 {
-			specPath = idx.paths[0]
+			specPath, base = idx.paths[0], idx.swaggerBase
 		}
 		var unmatched []string
 		for _, key := range sortedKeys(locations) {
@@ -138,7 +156,11 @@ func compareImplementations(res *AutoDetectResult) ([]domain.RouteMatch, []domai
 				continue
 			}
 			if idx.invalid || route.path == "" {
+				base = ""
 				continue
+			}
+			if base != "" && routeShape(key) != routeShape(route.op.Method+" "+normalizeRoutePath(base+route.op.Path)) {
+				base = "" // the application also registers unprefixed handlers
 			}
 			matches = append(matches, domain.RouteMatch{
 				ServiceName: name, Route: key, Location: locations[key], Operation: route.op.Key, SpecPath: route.path,
@@ -158,6 +180,12 @@ func compareImplementations(res *AutoDetectResult) ([]domain.RouteMatch, []domai
 		}
 		var uncalled []domain.ImplementationFinding
 		for _, key := range unmatched {
+			// A consistently mounted Swagger API need not document handlers
+			// outside its base path, such as a UI on the same server.
+			_, p, _ := strings.Cut(key, " ")
+			if base != "" && p != base && !strings.HasPrefix(p, base+"/") {
+				continue
+			}
 			f := domain.ImplementationFinding{Code: "UNDOCUMENTED_ROUTE", ServiceName: name, Operation: key, SpecPath: specPath, Location: locations[key]}
 			if names := sortedKeys(callers[calledOperation{name, routeShape(key)}]); len(names) > 0 {
 				f.Code = "CALLED_ROUTE_UNDOCUMENTED"

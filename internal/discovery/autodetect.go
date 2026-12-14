@@ -620,6 +620,16 @@ func autoDetect(absRoot string, root fs.FS, opts AutoDetectOptions, readOwners f
 		}
 		return res.Specs[i].RelPath < res.Specs[j].RelPath
 	})
+	matches, findings := compareImplementations(res)
+	if linkRouteCallers(res.Dependencies, matches) {
+		// A prefixed and an unprefixed call may now share an operation.
+		deps := res.Dependencies
+		res.Dependencies = nil
+		clear(depDedup)
+		for _, d := range deps {
+			addDep(d)
+		}
+	}
 	sort.Slice(res.Dependencies, func(i, j int) bool {
 		if res.Dependencies[i].Consumer != res.Dependencies[j].Consumer {
 			return res.Dependencies[i].Consumer < res.Dependencies[j].Consumer
@@ -644,7 +654,6 @@ func autoDetect(absRoot string, root fs.FS, opts AutoDetectOptions, readOwners f
 			f.ServiceName = owner[f.SpecPath]
 		}
 	}
-	matches, findings := compareImplementations(res)
 	res.RouteMatches = matches
 	res.ImplementationFindings = append(res.ImplementationFindings, findings...)
 	return res, nil

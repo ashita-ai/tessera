@@ -912,6 +912,7 @@ func analyzeCodebase(
 		}
 	}
 
+	appServices = alignRootDocument(res, signalsBySvc, svcs, appServices)
 	hosts := indexServiceHosts(svcs)
 	specs := classifyOpenAPI(res, signalsBySvc, svcs)
 	for _, snapshot := range res.ClientSnapshots {
