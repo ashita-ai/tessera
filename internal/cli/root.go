@@ -486,6 +486,7 @@ func printScanSummary(out io.Writer, resp *domain.ScanResponse) {
 		}
 		_ = tw.Flush()
 	}
+	printScanEvidence(out, resp)
 }
 
 func printInfraSummary(out io.Writer, resp *domain.InfraDiscoveryResponse) {

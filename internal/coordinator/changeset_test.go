@@ -230,6 +230,7 @@ func TestConsumerEvidence(t *testing.T) {
 	add(domain.SourceOTLP, "GET /orders/100")
 	check(c, false, 1)
 	add(domain.SourceStatic, "*")
+	add(domain.SourceStatic, "GET /orders/{id}")
 	add(domain.SourceDeclared, "GET /orders/{id}", "id")
 	check(c, true, 0)
 	add(domain.SourceDeclared, "GET /orders/{id}", "currency")

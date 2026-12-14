@@ -1,0 +1,115 @@
+package discovery
+
+import (
+	"fmt"
+	"net/url"
+	"strings"
+
+	"gopkg.in/yaml.v3"
+
+	"github.com/ashita-ai/tessera/internal/domain"
+	"github.com/ashita-ai/tessera/internal/engine/openapi"
+)
+
+// Compare registrations with the union of a service's owned documents. A
+// client copy or a draft generated from those registrations is no baseline.
+// Never infer a missing implementation from an incomplete source scan.
+type documentedRoute struct {
+	path string
+	op   domain.Operation
+}
+
+type implementationIndex struct {
+	paths      []string
+	operations map[string]documentedRoute
+	invalid    bool
+}
+
+// Some projects register the server prefix in a proxy, others in the app.
+// Compare either spelling, ignoring nonliteral templates.
+func serverPrefixes(raw string) []string {
+	var doc struct{ Servers []struct{ URL string } }
+	prefixes := []string{""}
+	if !strings.Contains(raw, "servers") || yaml.Unmarshal([]byte(raw), &doc) != nil {
+		return prefixes
+	}
+	for _, s := range doc.Servers {
+		u, err := url.Parse(s.URL)
+		if err == nil && strings.HasPrefix(u.Path, "/") && !strings.ContainsAny(u.Path, "{}") {
+			if prefix := strings.TrimRight(u.Path, "/"); prefix != "" {
+				prefixes = append(prefixes, prefix)
+			}
+		}
+	}
+	return prefixes
+}
+
+func collectImplementationFindings(res *AutoDetectResult) []domain.ImplementationFinding {
+	var out []domain.ImplementationFinding
+	indexes := map[string]*implementationIndex{}
+	for _, spec := range res.Specs {
+		if spec.Protocol != domain.ProtocolOpenAPI || strings.HasPrefix(spec.RelPath, "inferred:") {
+			continue
+		}
+		name := spec.ServiceName
+		idx := indexes[name]
+		if idx == nil {
+			idx = &implementationIndex{operations: map[string]documentedRoute{}}
+			indexes[name] = idx
+		}
+		parsed, err := openapi.New().Parse(spec.Content)
+		if err != nil {
+			// Keep the first parser diagnostic, including duplicate key line
+			// numbers, without flooding the preview for a malformed document.
+			lines := strings.SplitN(strings.TrimSpace(err.Error()), "\n", 3)
+			message := strings.TrimSpace(lines[0])
+			if len(lines) > 1 {
+				message += " " + strings.TrimSpace(lines[1])
+			}
+			if r := []rune(message); len(r) > 320 {
+				message = string(r[:320]) + "…"
+			}
+			out = append(out, domain.ImplementationFinding{Code: "INVALID_OPENAPI", ServiceName: name, SpecPath: spec.RelPath, Message: "Fix this document before publication. " + message})
+			idx.invalid = true
+			continue
+		}
+		idx.paths = append(idx.paths, spec.RelPath)
+		for _, prefix := range serverPrefixes(spec.Content) {
+			for _, op := range parsed.Operations {
+				key := routeShape(op.Method + " " + normalizeRoutePath(prefix+op.Path))
+				if old, ok := idx.operations[key]; ok && (old.path != spec.RelPath || old.op.Key != op.Key) {
+					// Several interfaces own this path. We can establish
+					// coverage, but not the handler's response contract.
+					idx.operations[key] = documentedRoute{}
+				} else {
+					idx.operations[key] = documentedRoute{spec.RelPath, op}
+				}
+			}
+		}
+	}
+	for _, name := range sortedKeys(indexes) {
+		idx := indexes[name]
+		locations := res.RouteLocations[name]
+		if idx.invalid || len(locations) == 0 {
+			continue
+		}
+		var specPath string
+		if len(idx.paths) == 1 {
+			specPath = idx.paths[0]
+		}
+		var unmatched []string
+		for _, key := range sortedKeys(locations) {
+			if _, ok := idx.operations[routeShape(key)]; !ok {
+				unmatched = append(unmatched, key)
+			}
+		}
+		if len(idx.operations) > 0 && len(unmatched) == len(locations) {
+			out = append(out, domain.ImplementationFinding{Code: "ROUTE_PREFIX_UNVERIFIED", ServiceName: name, SpecPath: specPath, Message: fmt.Sprintf("None of the %d source routes matched this service’s OpenAPI operations. Check the mount prefix and document ownership.", len(locations))})
+			continue
+		}
+		for _, key := range unmatched {
+			out = append(out, domain.ImplementationFinding{Code: "UNDOCUMENTED_ROUTE", ServiceName: name, Operation: key, SpecPath: specPath, Location: locations[key], Message: "Registered in source. Add it to OpenAPI if it is part of the public API."})
+		}
+	}
+	return out
+}

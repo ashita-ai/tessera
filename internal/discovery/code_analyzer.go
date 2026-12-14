@@ -27,6 +27,8 @@ type AutoDetectOptions struct {
 type codeSignals struct {
 	language      string
 	routes        map[string]bool
+	locations     map[string]string
+	calls         []httpCall
 	envVars       map[string]bool
 	databases     map[string]bool
 	queues        map[string]bool
@@ -39,6 +41,7 @@ type codeSignals struct {
 func newCodeSignals() *codeSignals {
 	return &codeSignals{
 		routes:       map[string]bool{},
+		locations:    map[string]string{},
 		envVars:      map[string]bool{},
 		databases:    map[string]bool{},
 		queues:       map[string]bool{},
@@ -50,9 +53,8 @@ func newCodeSignals() *codeSignals {
 
 // Route extraction patterns
 var (
-	reGoHandleFunc = regexp.MustCompile(`(?:HandleFunc|Handle)\(\s*"(?:(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+)?(/[^"\s]*)"`)
-	reGoFramework  = regexp.MustCompile(`\.(GET|POST|PUT|PATCH|DELETE|Get|Post|Put|Patch|Delete)\(\s*"(/[^"\s]*)"`)
-	reGoGRPCReg    = regexp.MustCompile(`Register([A-Z][A-Za-z0-9_]+)Server\(`)
+	reGoFramework = regexp.MustCompile(`\.(GET|POST|PUT|PATCH|DELETE|Get|Post|Put|Patch|Delete)\(\s*"(/[^"\s]*)"`)
+	reGoGRPCReg   = regexp.MustCompile(`Register([A-Z][A-Za-z0-9_]+)Server\(`)
 
 	reJSRoute       = regexp.MustCompile(`\b(?:app|router|server|fastify|hono|api)\.(get|post|put|patch|delete)\(\s*['"\x60](/[^'"\x60\s]*)['"\x60]`)
 	reNextJSHandler = regexp.MustCompile(`export\s+(?:async\s+)?(?:function|const)\s+(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\b`)
@@ -735,7 +737,7 @@ func analyzeCodebase(
 			if skipDirs[name] || (strings.HasPrefix(name, ".") && path != absRoot) {
 				return filepath.SkipDir
 			}
-			if name == "testdata" {
+			if path != absRoot && (name == "testdata" || name == "test" || name == "tests" || name == "__tests__" || name == "fixtures" || name == "examples") {
 				return filepath.SkipDir
 			}
 			return nil
@@ -796,7 +798,7 @@ func analyzeCodebase(
 			if rec.language == "" {
 				rec.language = "go"
 			}
-			analyzeGoSource(sig, content)
+			analyzeGoSource(sig, rel, content)
 		case ext == ".ts" || ext == ".tsx" || ext == ".js" || ext == ".jsx" || ext == ".mjs" || ext == ".cjs":
 			if rec.language == "" {
 				if ext == ".ts" || ext == ".tsx" {
@@ -810,7 +812,7 @@ func analyzeCodebase(
 			if rec.language == "" {
 				rec.language = "python"
 			}
-			analyzePythonSource(sig, content)
+			analyzePythonSource(sig, rel, content)
 		}
 		return nil
 	})
@@ -830,6 +832,11 @@ func analyzeCodebase(
 				}
 			}
 		}
+	}
+
+	specs := classifyOpenAPI(res, signalsBySvc, svcs)
+	for _, snapshot := range res.ClientSnapshots {
+		addDep(domain.InferredDepInfo{Consumer: snapshot.Consumer, Producer: snapshot.Producer, OperationKey: "*", Source: "code:client-snapshot", Evidence: snapshot.RelPath + " → " + snapshot.ProducerPath})
 	}
 
 	// Track which services already have an explicit OpenAPI spec
@@ -912,7 +919,8 @@ func analyzeCodebase(
 		}
 
 		// Wire outgoing service-to-service calls inferred from source code URLs & *_SERVICE_URL env vars
-		for host, ev := range sig.calledHosts {
+		for _, host := range sortedKeys(sig.calledHosts) {
+			ev := sig.calledHosts[host]
 			for _, target := range matchHostToKnownServices(host, svcs) {
 				if target == rec.name {
 					continue
@@ -926,9 +934,12 @@ func analyzeCodebase(
 				})
 			}
 		}
-		for envKey, ev := range sig.calledEnvRef {
+		for _, envKey := range sortedKeys(sig.calledEnvRef) {
+			ev := sig.calledEnvRef[envKey]
 			for _, target := range matchEnvKeyToKnownServices(envKey, svcs) {
-				if target == rec.name {
+				// A frontend origin is frequently only a redirect or CORS
+				// target. Keep actual HTTP calls, not a name-only guess.
+				if target == rec.name || (isFrontendService(svcs[target]) && strings.HasSuffix(envKey, "FRONTEND_URL")) || (rec.source == "kubernetes" && rec.name == target+"-api") {
 					continue
 				}
 				addDep(domain.InferredDepInfo{
@@ -976,6 +987,7 @@ func analyzeCodebase(
 			}
 		}
 
+		res.RouteLocations[rec.name] = sig.locations
 		routes := sortedKeys(sig.routes)
 		envVars := sortedKeys(sig.envVars)
 		dbs := sortedKeys(sig.databases)
@@ -1008,6 +1020,7 @@ func analyzeCodebase(
 			}
 		}
 	}
+	addHTTPDependencies(appServices, svcs, signalsBySvc, specs, res.Dependencies, addDep)
 }
 
 func analyzeGoMod(sig *codeSignals, content string) {
@@ -1088,27 +1101,8 @@ func analyzeDotEnv(sig *codeSignals, content string) {
 	}
 }
 
-func analyzeGoSource(sig *codeSignals, content string) {
-	// Routes
-	for _, m := range reGoHandleFunc.FindAllStringSubmatch(content, -1) {
-		method := strings.ToUpper(strings.TrimSpace(m[1]))
-		path := normalizeRoutePath(m[2])
-		if path == "" || path == "/" {
-			continue
-		}
-		if method == "" {
-			method = "GET"
-		}
-		sig.routes[method+" "+path] = true
-	}
-	for _, m := range reGoFramework.FindAllStringSubmatch(content, -1) {
-		method := strings.ToUpper(strings.TrimSpace(m[1]))
-		path := normalizeRoutePath(m[2])
-		if path == "" || path == "/" {
-			continue
-		}
-		sig.routes[method+" "+path] = true
-	}
+func analyzeGoSource(sig *codeSignals, relPath, content string) {
+	content = analyzeGoHTTP(sig, relPath, content)
 	for _, m := range reGoGRPCReg.FindAllStringSubmatch(content, -1) {
 		if len(m) > 1 && m[1] != "" {
 			sig.routes["GRPC "+m[1]] = true
@@ -1134,16 +1128,7 @@ func analyzeGoSource(sig *codeSignals, content string) {
 }
 
 func analyzeJSSource(sig *codeSignals, relPath, content string) {
-	// Express / Fastify / Hono routes
-	for _, m := range reJSRoute.FindAllStringSubmatch(content, -1) {
-		method := strings.ToUpper(strings.TrimSpace(m[1]))
-		path := normalizeRoutePath(m[2])
-		if path == "" || path == "/" {
-			continue
-		}
-		sig.routes[method+" "+path] = true
-	}
-
+	content = analyzeJSHTTP(sig, relPath, content)
 	// Next.js App Router: app/api/.../route.{ts,tsx,js,mjs}
 	lowerRel := strings.ToLower(relPath)
 	base := filepath.Base(lowerRel)
@@ -1152,8 +1137,8 @@ func analyzeJSSource(sig *codeSignals, relPath, content string) {
 		idx := strings.Index(lowerRel, "app/api/")
 		apiPath := "/" + strings.TrimPrefix(filepath.ToSlash(filepath.Dir(relPath[idx:])), "app/")
 		apiPath = normalizeRoutePath(apiPath)
-		for _, m := range reNextJSHandler.FindAllStringSubmatch(content, -1) {
-			sig.routes[strings.ToUpper(m[1])+" "+apiPath] = true
+		for _, m := range reNextJSHandler.FindAllStringSubmatchIndex(content, -1) {
+			sig.addRoute(content[m[2]:m[3]], apiPath, relPath, strings.Count(content[:m[0]], "\n")+1)
 		}
 	}
 
@@ -1185,27 +1170,23 @@ func analyzeJSSource(sig *codeSignals, relPath, content string) {
 	scanURIsAndURLs(sig, content)
 }
 
-func analyzePythonSource(sig *codeSignals, content string) {
-	// FastAPI / Starlette / Flask decorators
-	for _, m := range rePyDecorator.FindAllStringSubmatch(content, -1) {
-		method := strings.ToUpper(strings.TrimSpace(m[1]))
-		path := normalizeRoutePath(m[2])
-		if path == "" || path == "/" {
+func analyzePythonSource(sig *codeSignals, relPath, content string) {
+	// Matching decorators at the start of a line avoids commented-out handlers.
+	for i, line := range strings.Split(content, "\n") {
+		line = strings.TrimSpace(line)
+		if !strings.HasPrefix(line, "@") {
 			continue
 		}
-		sig.routes[method+" "+path] = true
-	}
-	for _, m := range rePyFlaskRt.FindAllStringSubmatch(content, -1) {
-		path := normalizeRoutePath(m[1])
-		if path == "" || path == "/" {
-			continue
+		if m := rePyDecorator.FindStringSubmatch(line); m != nil {
+			sig.addRoute(strings.ToUpper(m[1]), m[2], relPath, i+1)
 		}
-		methods := rePyMethods.FindAllStringSubmatch(m[2], -1)
-		if len(methods) == 0 {
-			sig.routes["GET "+path] = true
-		} else {
-			for _, mm := range methods {
-				sig.routes[strings.ToUpper(mm[1])+" "+path] = true
+		if m := rePyFlaskRt.FindStringSubmatch(line); m != nil {
+			methods := rePyMethods.FindAllStringSubmatch(m[2], -1)
+			if len(methods) == 0 {
+				sig.addRoute("GET", m[1], relPath, i+1)
+			}
+			for _, method := range methods {
+				sig.addRoute(method[1], m[1], relPath, i+1)
 			}
 		}
 	}
@@ -1284,7 +1265,7 @@ func checkEnvKeyAndValue(sig *codeSignals, key, value string) {
 		scanURIsAndURLs(sig, value)
 	}
 
-	// Recognize prefixed database config keys (e.g. ARDENT_DATABASE_POOL_MAX_CONNS, APP_DB_DSN)
+	// Recognize prefixed database config keys (e.g. APP_DATABASE_POOL_MAX_CONNS, APP_DB_DSN)
 	if (strings.Contains(strippedKey, "_DATABASE_") || strings.HasSuffix(strippedKey, "_DB_DSN") || strings.HasSuffix(strippedKey, "_DATABASE_URL")) &&
 		!strings.HasPrefix(lowerVal, "sqlite:") && !strings.HasPrefix(lowerVal, "mysql:") && !strings.HasPrefix(lowerVal, "mongodb") {
 		sig.databases["postgres"] = true
@@ -1374,7 +1355,7 @@ func matchHostToKnownServices(host string, svcs map[string]*serviceRecord) []str
 	}
 	if idx := strings.IndexByte(h, '.'); idx > 0 {
 		prefix := h[:idx]
-		if _, ok := svcs[prefix]; ok {
+		if _, ok := svcs[prefix]; ok && serviceDNSName(h, prefix) {
 			found[prefix] = true
 		}
 	}
@@ -1394,6 +1375,14 @@ func matchEnvKeyToKnownServices(envKey string, svcs map[string]*serviceRecord) [
 		return nil
 	}
 	normStem := strings.ToLower(strings.ReplaceAll(stem, "_", "-"))
+	// A project may contain a service plus several deployment targets.
+	// Prefer an exact service identity over all fuzzy aliases.
+	full := strings.ToLower(strings.ReplaceAll(strings.TrimSuffix(upper, "_URL"), "_", "-"))
+	for _, name := range []string{full, normStem} {
+		if rec := svcs[name]; rec != nil && rec.kind == domain.NodeService {
+			return []string{name}
+		}
+	}
 	found := map[string]bool{}
 	for name, rec := range svcs {
 		if rec.kind != domain.NodeService {
@@ -1670,16 +1659,20 @@ func findPrimaryBackendService(absRoot, selfName string, appServices []*serviceR
 			return s.name
 		}
 	}
-	// 2. Prefer a Go/Python/API service from docker-compose or cmd/
+	// 2. With several possible backends, a relative path is not enough.
+	var candidate string
 	for _, s := range appServices {
 		if s.name == selfName || isFrontendService(s) {
 			continue
 		}
 		if s.source == "docker-compose" || s.language == "go" || strings.HasSuffix(strings.ToLower(s.name), "-api") {
-			return s.name
+			if candidate != "" {
+				return ""
+			}
+			candidate = s.name
 		}
 	}
-	return ""
+	return candidate
 }
 
 func uniqueSorted(in []string) []string {

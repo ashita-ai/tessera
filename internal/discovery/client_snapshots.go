@@ -1,0 +1,166 @@
+package discovery
+
+import (
+	"net/url"
+	"slices"
+	"strings"
+
+	"gopkg.in/yaml.v3"
+
+	"github.com/ashita-ai/tessera/internal/domain"
+	"github.com/ashita-ai/tessera/internal/engine/openapi"
+	"github.com/ashita-ai/tessera/internal/topology"
+)
+
+type specInventory struct {
+	service, title, path string
+	hosts, operations    map[string]bool
+	implemented          map[string]bool
+}
+
+// Read only path keys and server identity for discovery. This inventory is
+// intentionally independent of validation: the untouched producer document
+// goes to the contract engine, including any duplicate keys it must reject.
+func inventory(spec AutoDetectSpec, sig *codeSignals) specInventory {
+	info := specInventory{
+		service: spec.ServiceName, path: spec.RelPath,
+		hosts: map[string]bool{}, operations: map[string]bool{}, implemented: map[string]bool{},
+	}
+	var doc struct {
+		Info    struct{ Title string }
+		Servers []struct{ URL string }
+		Paths   yaml.Node
+	}
+	if yaml.Unmarshal([]byte(spec.Content), &doc) != nil || doc.Paths.Kind != yaml.MappingNode {
+		return info
+	}
+	info.title = strings.TrimSpace(doc.Info.Title)
+	for _, server := range doc.Servers {
+		if u, err := url.Parse(server.URL); err == nil && u.Hostname() != "" && u.Hostname() != "localhost" && u.Hostname() != "127.0.0.1" && u.User == nil {
+			info.hosts[strings.ToLower(u.Hostname())] = true
+		}
+	}
+	shapes := map[string]bool{}
+	if sig != nil {
+		for key := range sig.routes {
+			shapes[routeShape(key)] = true
+		}
+	}
+	items := doc.Paths.Content
+	for i := 0; i+1 < len(items); i += 2 {
+		path, methods := items[i].Value, items[i+1]
+		if !strings.HasPrefix(path, "/") || methods.Kind != yaml.MappingNode {
+			continue
+		}
+		for j := 0; j+1 < len(methods.Content); j += 2 {
+			if method := strings.ToUpper(methods.Content[j].Value); isHTTPMethod(method) {
+				key := method + " " + path
+				info.operations[key] = true
+				if shapes[routeShape(key)] {
+					info.implemented[key] = true
+				}
+			}
+		}
+	}
+	return info
+}
+
+func operationDifference(left, right map[string]bool) []string {
+	missing := map[string]bool{}
+	for key := range left {
+		if !right[key] {
+			missing[key] = true
+		}
+	}
+	return sortedKeys(missing)
+}
+
+func (s specInventory) copyOf(producer specInventory, sig *codeSignals, svcs map[string]*serviceRecord) bool {
+	if sig == nil || len(producer.implemented) == 0 || s.service == producer.service || s.title == "" || s.title != producer.title {
+		return false
+	}
+	if len(s.hosts) > 0 && len(producer.hosts) > 0 {
+		shared := false
+		for host := range s.hosts {
+			shared = shared || producer.hosts[host]
+		}
+		if !shared {
+			return false
+		}
+	}
+	common := map[string]domain.Operation{}
+	overlap := 0
+	for key := range s.operations {
+		if producer.operations[key] {
+			overlap++
+		}
+		// A client must call at least one common operation actually
+		// served by this producer. A shared health probe is insufficient.
+		if producer.implemented[key] && !isProbe(key) {
+			common[key] = domain.Operation{Key: key}
+		}
+	}
+	if len(common) == 0 || 2*overlap < len(s.operations) {
+		return false
+	}
+	for _, call := range sig.calls {
+		if call.host != "" && !producer.hosts[call.host] && call.host != producer.service && !serviceDNSName(call.host, producer.service) {
+			continue
+		}
+		if call.env != "" && !slices.Contains(matchEnvKeyToKnownServices(call.env, svcs), producer.service) {
+			continue
+		}
+		if op := topology.MatchContractOp(call.key, common); op != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// A document bundled with a client is not an interface served by that client.
+// Require matching identity, substantial overlap, an actual call, and a single
+// producer with server-side registrations. An explicit manifest always wins.
+func classifyOpenAPI(res *AutoDetectResult, signals map[string]*codeSignals, svcs map[string]*serviceRecord) []specInventory {
+	index := make([]specInventory, len(res.Specs))
+	for i, spec := range res.Specs {
+		if spec.Protocol == domain.ProtocolOpenAPI {
+			index[i] = inventory(spec, signals[spec.ServiceName])
+		}
+	}
+	var owned []specInventory
+	keep := res.Specs[:0]
+	for i, spec := range res.Specs {
+		info := index[i]
+		producer := -1
+		if !spec.declared && len(info.operations) > 0 && len(info.implemented) == 0 {
+			for j, candidate := range index {
+				if info.copyOf(candidate, signals[info.service], svcs) {
+					if producer != -1 {
+						producer = -1
+						break
+					}
+					producer = j
+				}
+			}
+		}
+		if producer >= 0 {
+			// Invalid client documents must remain visible to strict validation.
+			if _, err := openapi.New().Parse(spec.Content); err == nil {
+				canonical := index[producer]
+				res.ClientSnapshots = append(res.ClientSnapshots, domain.ClientSnapshot{
+					Consumer: info.service, Producer: canonical.service, RelPath: spec.RelPath, ProducerPath: canonical.path,
+					MissingOperations: operationDifference(canonical.operations, info.operations),
+					ExtraOperations:   operationDifference(info.operations, canonical.operations),
+				})
+				delete(svcs[info.service].ifaces, spec.InterfaceName)
+				continue
+			}
+		}
+		if spec.Protocol == domain.ProtocolOpenAPI {
+			owned = append(owned, info)
+		}
+		keep = append(keep, spec)
+	}
+	res.Specs = keep
+	return owned
+}

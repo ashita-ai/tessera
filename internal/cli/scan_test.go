@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/ashita-ai/tessera/internal/domain"
@@ -35,5 +36,24 @@ func TestScanRelativeSibling(t *testing.T) {
 		if got := localScanTarget(s); got != s {
 			t.Errorf("%q was rewritten to %q", s, got)
 		}
+	}
+}
+
+func TestScanEvidenceSummary(t *testing.T) {
+	var out strings.Builder
+	scan := domain.ScanResponse{ClientSnapshots: []domain.ClientSnapshot{{Consumer: "app", Producer: "catalog", RelPath: "sdk/catalog.json", ProducerPath: "server/catalog.yml", MissingOperations: []string{"GET /new"}}}}
+	for range 7 {
+		scan.Dependencies = append(scan.Dependencies, domain.InferredDepInfo{Consumer: "app", Producer: "catalog", OperationKey: "GET /items", Evidence: "api.ts:7"})
+		scan.ImplementationFindings = append(scan.ImplementationFindings, domain.ImplementationFinding{Code: "UNDOCUMENTED_ROUTE", Location: "router.go:12"})
+	}
+	scan.ImplementationFindings = append(scan.ImplementationFindings, domain.ImplementationFinding{Code: "INVALID_OPENAPI", Message: "duplicate definition"})
+	printScanEvidence(&out, &scan)
+	for _, want := range []string{"7 operation-specific", "api.ts:7", "sdk/catalog.json", "Missing GET /new", "router.go:12", "duplicate definition", "--format json"} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("missing %q in %s", want, out.String())
+		}
+	}
+	if strings.Count(out.String(), "api.ts:7") != 6 {
+		t.Fatal("unbounded output")
 	}
 }

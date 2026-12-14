@@ -1,0 +1,73 @@
+package cli
+
+import (
+	"fmt"
+	"io"
+	"strings"
+	"text/tabwriter"
+
+	"github.com/ashita-ai/tessera/internal/domain"
+)
+
+// Keep a large first scan readable. JSON retains every location and operation.
+func printScanEvidence(out io.Writer, scan *domain.ScanResponse) {
+	const preview = 6
+	count := 0
+	for _, d := range scan.Dependencies {
+		if d.OperationKey != "" && d.OperationKey != "*" {
+			count++
+		}
+	}
+	if count > 0 {
+		fmt.Fprintf(out, "\n%d operation-specific dependencies\n", count)
+		table := tabwriter.NewWriter(out, 0, 2, 2, ' ', 0)
+		fmt.Fprintln(table, "CALLER\tPRODUCER\tOPERATION\tEVIDENCE")
+		shown := 0
+		for _, d := range scan.Dependencies {
+			if d.OperationKey == "" || d.OperationKey == "*" {
+				continue
+			}
+			evidence := d.Evidence
+			if evidence == "" {
+				evidence = d.Source
+			}
+			fmt.Fprintf(table, "%s\t%s\t%s\t%s\n", d.Consumer, d.Producer, d.OperationKey, evidence)
+			shown++
+			if shown == preview {
+				break
+			}
+		}
+		_ = table.Flush()
+		if count > shown {
+			fmt.Fprintf(out, "Use --format json for all %d dependencies with operation details.\n", count)
+		}
+	}
+	if len(scan.ClientSnapshots) > 0 {
+		fmt.Fprintln(out, "\nBundled client specifications (excluded from publication)")
+		for _, copy := range scan.ClientSnapshots {
+			fmt.Fprintf(out, "  %s → %s  %s compared with %s\n", copy.Consumer, copy.Producer, copy.RelPath, copy.ProducerPath)
+			fmt.Fprintf(out, "    %d missing from client, %d only in client\n", len(copy.MissingOperations), len(copy.ExtraOperations))
+			for _, op := range copy.MissingOperations[:min(len(copy.MissingOperations), 3)] {
+				fmt.Fprintf(out, "    Missing %s\n", op)
+			}
+			if len(copy.MissingOperations) > 3 || len(copy.ExtraOperations) > 0 {
+				fmt.Fprintln(out, "    Use --format json for the complete operation lists.")
+			}
+		}
+	}
+	if n := len(scan.ImplementationFindings); n > 0 {
+		fmt.Fprintf(out, "\n%d source and contract findings\n", n)
+		shown := 0
+		for _, f := range scan.ImplementationFindings {
+			if shown >= preview && f.Code != "INVALID_OPENAPI" {
+				continue
+			}
+			where := strings.TrimSpace(strings.Join([]string{f.Operation, f.Location, f.SpecPath}, " "))
+			fmt.Fprintf(out, "  %s  %s  %s\n    %s\n", f.Code, f.ServiceName, where, f.Message)
+			shown++
+		}
+		if n > shown {
+			fmt.Fprintf(out, "Use --format json for %d more findings.\n", n-shown)
+		}
+	}
+}

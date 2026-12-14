@@ -246,7 +246,7 @@ func reconcileDependencies(deps []domain.ServiceDependency, routes map[string]do
 		if d.Source == domain.SourceStatic && d.OperationKey == "*" && d.InterfaceID == "" && hasDeclarations[d.ConsumerServiceID] {
 			continue
 		}
-		if d.Source == domain.SourceOTLP && len(d.UsedFields) == 0 {
+		if (d.Source == domain.SourceOTLP || d.Source == domain.SourceStatic) && len(d.UsedFields) == 0 {
 			projection, ok := declared[key{d.ConsumerServiceID, d.OperationKey}]
 			if !ok {
 				projection = declared[key{d.ConsumerServiceID, "*"}]

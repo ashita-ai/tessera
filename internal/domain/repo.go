@@ -68,15 +68,39 @@ type InferredDepInfo struct {
 	Evidence     string   `json:"evidence,omitempty"`
 }
 
+// ClientSnapshot links a bundled client spec to the service that owns it.
+// The operation lists describe the differences from the producer's document.
+type ClientSnapshot struct {
+	Consumer          string   `json:"consumer"`
+	Producer          string   `json:"producer"`
+	RelPath           string   `json:"rel_path"`
+	ProducerPath      string   `json:"producer_path"`
+	MissingOperations []string `json:"missing_operations,omitempty"`
+	ExtraOperations   []string `json:"extra_operations,omitempty"`
+}
+
+// ImplementationFinding describes a static comparison of source and contract.
+// A scan is advisory and never changes the results of an observed traffic check.
+type ImplementationFinding struct {
+	Code        string `json:"code"`
+	ServiceName string `json:"service_name"`
+	Operation   string `json:"operation,omitempty"`
+	SpecPath    string `json:"spec_path,omitempty"`
+	Location    string `json:"location,omitempty"`
+	Message     string `json:"message"`
+}
+
 // ScanResponse is returned by local directory auto-discovery scans.
 type ScanResponse struct {
-	Path         string               `json:"path"`
-	Imported     bool                 `json:"imported"`
-	Services     []DiscoveredService  `json:"services"`
-	Specs        []DiscoveredSpecInfo `json:"specs"`
-	Dependencies []InferredDepInfo    `json:"dependencies"`
-	CodeOwners   map[string]string    `json:"codeowners,omitempty"`
-	Report       *SyncReport          `json:"report,omitempty"`
+	ClientSnapshots        []ClientSnapshot        `json:"client_snapshots,omitempty"`
+	ImplementationFindings []ImplementationFinding `json:"implementation_findings,omitempty"`
+	Path                   string                  `json:"path"`
+	Imported               bool                    `json:"imported"`
+	Services               []DiscoveredService     `json:"services"`
+	Specs                  []DiscoveredSpecInfo    `json:"specs"`
+	Dependencies           []InferredDepInfo       `json:"dependencies"`
+	CodeOwners             map[string]string       `json:"codeowners,omitempty"`
+	Report                 *SyncReport             `json:"report,omitempty"`
 }
 
 // InfraNode describes a live workload, database, queue, or external dependency discovered from Docker or Kubernetes.

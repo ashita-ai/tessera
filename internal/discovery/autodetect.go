@@ -26,6 +26,7 @@ type ManifestWithPath struct {
 
 // AutoDetectSpec is a discovered contract specification assigned to a service.
 type AutoDetectSpec struct {
+	declared          bool
 	ServiceName       string
 	InterfaceName     string
 	RelPath           string
@@ -38,14 +39,17 @@ type AutoDetectSpec struct {
 
 // AutoDetectResult is the complete output of scanning a directory or cloned repository.
 type AutoDetectResult struct {
-	RootDir      string
-	Manifests    []ManifestWithPath
-	Services     []domain.DiscoveredService
-	Specs        []AutoDetectSpec
-	Dependencies []domain.InferredDepInfo
-	CodeOwners   map[string]string
-	ServiceTeams map[string]string
-	ServiceMeta  map[string]Manifest // optional extra metadata from tessera.yaml
+	ClientSnapshots        []domain.ClientSnapshot
+	ImplementationFindings []domain.ImplementationFinding
+	RouteLocations         map[string]map[string]string // service -> operation -> repository-relative file:line
+	RootDir                string
+	Manifests              []ManifestWithPath
+	Services               []domain.DiscoveredService
+	Specs                  []AutoDetectSpec
+	Dependencies           []domain.InferredDepInfo
+	CodeOwners             map[string]string
+	ServiceTeams           map[string]string
+	ServiceMeta            map[string]Manifest // optional extra metadata from tessera.yaml
 }
 
 type serviceRecord struct {
@@ -155,10 +159,11 @@ func AutoDetectWithOptions(rootDir string, opts AutoDetectOptions) (*AutoDetectR
 	}
 
 	res := &AutoDetectResult{
-		RootDir:      absRoot,
-		CodeOwners:   map[string]string{},
-		ServiceTeams: map[string]string{},
-		ServiceMeta:  map[string]Manifest{},
+		RouteLocations: map[string]map[string]string{},
+		RootDir:        absRoot,
+		CodeOwners:     map[string]string{},
+		ServiceTeams:   map[string]string{},
+		ServiceMeta:    map[string]Manifest{},
 	}
 
 	// 1. Parse CODEOWNERS if present
@@ -308,6 +313,7 @@ func AutoDetectWithOptions(rootDir string, opts AutoDetectOptions) (*AutoDetectR
 					ifaceName = strings.TrimSuffix(filepath.Base(specAbs), filepath.Ext(specAbs))
 				}
 				res.Specs = append(res.Specs, AutoDetectSpec{
+					declared:          true,
 					ServiceName:       m.Service,
 					InterfaceName:     ifaceName,
 					RelPath:           specRel,
@@ -553,9 +559,13 @@ func AutoDetectWithOptions(rootDir string, opts AutoDetectOptions) (*AutoDetectR
 		if res.Dependencies[i].Producer != res.Dependencies[j].Producer {
 			return res.Dependencies[i].Producer < res.Dependencies[j].Producer
 		}
+		if res.Dependencies[i].OperationKey != res.Dependencies[j].OperationKey {
+			return res.Dependencies[i].OperationKey < res.Dependencies[j].OperationKey
+		}
 		return res.Dependencies[i].Source < res.Dependencies[j].Source
 	})
 
+	res.ImplementationFindings = collectImplementationFindings(res)
 	return res, nil
 }
 
@@ -579,13 +589,15 @@ func (r *AutoDetectResult) ToScanResponse(imported bool, report *domain.SyncRepo
 		svcs = []domain.DiscoveredService{}
 	}
 	return &domain.ScanResponse{
-		Path:         r.RootDir,
-		Imported:     imported,
-		Services:     svcs,
-		Specs:        specs,
-		Dependencies: deps,
-		CodeOwners:   r.CodeOwners,
-		Report:       report,
+		ClientSnapshots:        r.ClientSnapshots,
+		ImplementationFindings: r.ImplementationFindings,
+		Path:                   r.RootDir,
+		Imported:               imported,
+		Services:               svcs,
+		Specs:                  specs,
+		Dependencies:           deps,
+		CodeOwners:             r.CodeOwners,
+		Report:                 report,
 	}
 }
 
@@ -1035,7 +1047,7 @@ func matchesAnyPrefix(relPath string, prefixes []string) bool {
 	return false
 }
 
-func sortedKeys(m map[string]bool) []string {
+func sortedKeys[T any](m map[string]T) []string {
 	out := make([]string, 0, len(m))
 	for k := range m {
 		out = append(out, k)
