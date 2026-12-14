@@ -23,6 +23,7 @@ type reviewCallerScan struct {
 // Each explore session owns one index for its fixed project directory.
 // Only the base commit is reusable. Parse the working tree on every request.
 type reviewCallerIndex struct {
+	routes      *discovery.RouteIndex
 	commit      string
 	owners      map[reviewOperation]int
 	operations  map[string][]reviewOperation
@@ -30,13 +31,17 @@ type reviewCallerIndex struct {
 	byOperation map[reviewOperation][]domain.InferredDepInfo
 }
 
-func (idx *reviewCallerIndex) annotate(ctx context.Context, dir string, r *reviewReport) {
-	if r.Breaking == 0 {
-		return
+func (idx *reviewCallerIndex) annotate(ctx context.Context, dir string, r *reviewReport, routes bool) {
+	if routes {
+		r.RouteScan = newReviewRouteScan(r.BaseCommit)
 	}
-	r.CallerScan = &reviewCallerScan{
-		Commit:  r.BaseCommit,
-		Summary: "Possible callers from tracked source in the base revision. Missing matches do not establish that an operation is unused.",
+	if r.Breaking > 0 {
+		r.CallerScan = &reviewCallerScan{
+			Commit:  r.BaseCommit,
+			Summary: "Possible callers from tracked source in the base revision. Missing matches do not establish that an operation is unused.",
+		}
+	} else if !routes || !r.hasEdits {
+		return
 	}
 	if idx.commit != r.BaseCommit {
 		var next reviewCallerIndex
@@ -53,13 +58,25 @@ func (idx *reviewCallerIndex) annotate(ctx context.Context, dir string, r *revie
 			return ctx.Err()
 		})
 		if err != nil {
-			r.CallerScan.Error = err.Error()
+			if r.CallerScan != nil {
+				r.CallerScan.Error = err.Error()
+			}
+			if routes {
+				r.RouteScan.Error = err.Error()
+			}
 			return
 		}
 		next.commit = r.BaseCommit
 		*idx = next
 	}
-	r.matchCallers(idx)
+	if r.CallerScan != nil {
+		r.matchCallers(idx)
+	}
+	if routes {
+		if err := r.RouteScan.compare(ctx, dir, idx.routes); err != nil {
+			r.RouteScan.Error = err.Error()
+		}
+	}
 }
 
 type reviewOperation struct {
@@ -99,6 +116,7 @@ func indexReviewCallers(found *discovery.AutoDetectResult) reviewCallerIndex {
 		byOperation[key] = append(byOperation[key], d)
 	}
 	return reviewCallerIndex{
+		routes: discovery.NewRouteIndex(found),
 		owners: owners, operations: operations, unreadable: unreadable, byOperation: byOperation,
 	}
 }

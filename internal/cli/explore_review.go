@@ -18,7 +18,8 @@ func localReviewHandler(dir, base string) http.Handler {
 			w.WriteHeader(status)
 			_ = json.NewEncoder(w).Encode(map[string]string{"code": code, "error": message})
 		}
-		if r.URL.RawQuery != "" || r.ContentLength != 0 {
+		routes := r.URL.RawQuery == "routes=true"
+		if (r.URL.RawQuery != "" && !routes) || r.ContentLength != 0 {
 			fail(http.StatusBadRequest, "REVIEW_ARGUMENTS", "Review uses the project and Git revision selected when explore started.")
 			return
 		}
@@ -33,7 +34,7 @@ func localReviewHandler(dir, base string) http.Handler {
 			fail(http.StatusUnprocessableEntity, "REVIEW_UNAVAILABLE", "Cannot compare tracked files. Check the local Git revision and run tessera review in the project directory for details.")
 			return
 		}
-		callers.annotate(r.Context(), dir, report)
+		callers.annotate(r.Context(), dir, report, routes)
 		_ = json.NewEncoder(w).Encode(report)
 	})
 }

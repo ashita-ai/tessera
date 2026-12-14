@@ -58,6 +58,8 @@ tessera review --base HEAD
 
 Add `--callers` to find possible HTTP and gRPC callers of breaking operations. Try `tessera review --base origin/main --callers` from the repository root. Source locations refer to the base commit, so the report can still point to calls you have removed on your branch. Check other repositories and live traffic for callers outside the scan.
 
+If you changed a handler without editing its contract, choose **Check HTTP routes** inside the review or run `tessera review --routes`. Tessera looks for registrations that disappeared from tracked source, with the previous handler location and any matching callers. Verify these findings before removing a route from a published contract.
+
 To check an edit against a local baseline, run `tessera explore . --port 9440` **before** changing the spec. Leave it running and edit the spec in another terminal. Run `tessera check --server http://127.0.0.1:9440 --require-baseline --service NAME --interface INTERFACE --spec PATH` using the names from the scan. This checks against the in-memory contracts and available consumer evidence.
 
 ### Try a complete review without a project

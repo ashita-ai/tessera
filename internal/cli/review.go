@@ -23,6 +23,8 @@ import (
 var ErrBreaking = errors.New("breaking changes detected")
 
 type reviewReport struct {
+	hasEdits   bool
+	RouteScan  *reviewRouteScan  `json:"route_scan,omitempty"`
 	BaseCommit string            `json:"base_commit"`
 	CallerScan *reviewCallerScan `json:"caller_scan,omitempty"`
 	Base       string            `json:"base"`
@@ -42,7 +44,7 @@ type reviewFile struct {
 
 func newReviewCmd() *cobra.Command {
 	var base, format string
-	var callers bool
+	var callers, routes bool
 	cmd := &cobra.Command{
 		Use:     "review [directory]",
 		Short:   "Check changed contracts against a local Git revision without a server",
@@ -60,9 +62,9 @@ func newReviewCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if callers {
+			if callers || routes {
 				var index reviewCallerIndex
-				index.annotate(cmd.Context(), dir, report)
+				index.annotate(cmd.Context(), dir, report, routes)
 			}
 			if format == "json" {
 				if err := json.NewEncoder(cmd.OutOrStdout()).Encode(report); err != nil {
@@ -77,16 +79,23 @@ func newReviewCmd() *cobra.Command {
 			if report.Breaking > 0 {
 				return ErrBreaking
 			}
+			if report.RouteScan != nil && report.RouteScan.Error != "" {
+				return errors.New("could not compare HTTP routes")
+			}
 			return nil
 		},
 	}
 	cmd.Flags().StringVar(&base, "base", "HEAD", "Local Git commit to compare with the working tree (includes staged files, excludes untracked files)")
 	cmd.Flags().BoolVar(&callers, "callers", false, "Scan the base revision for possible callers of breaking operations")
+	cmd.Flags().BoolVar(&routes, "routes", false, "Also check for missing HTTP registrations in tracked source (advisory, includes --callers)")
 	cmd.Flags().StringVarP(&format, "format", "f", "table", "Output format (table|json)")
 	return cmd
 }
 
 func (r reviewReport) print(w io.Writer) {
+	if r.RouteScan != nil {
+		r.RouteScan.print(w)
+	}
 	if scan := r.CallerScan; scan != nil {
 		fmt.Fprintf(w, "Caller scan at %.12s. %s\n", scan.Commit, scan.Summary)
 		if scan.Error != "" {
@@ -161,7 +170,7 @@ func reviewGit(ctx context.Context, dir, base string) (*reviewReport, error) {
 	}
 	defer root.Close()
 	reg := newEngineRegistry()
-	report := &reviewReport{Base: base, BaseCommit: commit, Files: []reviewFile{}}
+	report := &reviewReport{Base: base, BaseCommit: commit, Files: []reviewFile{}, hasEdits: raw != ""}
 	var protoEdits []protoEdit
 	for raw != "" {
 		var header, oldPath, path string

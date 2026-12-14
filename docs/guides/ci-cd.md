@@ -12,7 +12,17 @@ With `--format json`, `caller_scan.commit` pins the source locations. Each affec
 
 Only operation-specific HTTP and gRPC source matches count. A match identifies code to inspect. It cannot prove that the caller uses a particular field or still runs in production. A missing match never changes the breaking verdict. Use traces and declared dependencies for cross-repository coverage.
 
-The scan uses a private temporary copy of regular files in the selected subtree and removes it on completion. It skips symlinks and submodules. The snapshot is limited to 100,000 entries and 512 MiB of file data. If necessary, select a smaller directory that contains both the clients and the services they call.
+The scan uses a private temporary archive of regular files in the selected subtree and removes it on completion. It skips symlinks and submodules. The snapshot is limited to 100,000 entries and 512 MiB of file data. If necessary, select a smaller directory that contains both the clients and the services they call.
+
+### Review changes in HTTP handlers
+
+A source edit can unregister a handler while the contract still promises the endpoint. Run `tessera review --base origin/main --routes` to include a source comparison. In the local map, choose **Review changes** and then **Check HTTP routes**. **Check again** repeats both checks until you close the dialog.
+
+The route check compares registrations by service, HTTP method and path shape. It ignores standard probes and changes to parameter names, line numbers and source locations. Both sides use tracked files. Stage moved and new files first. Use a complete checkout of the selected subtree.
+
+Each finding shows the original registration, its location in the base revision and, when available, the previous OpenAPI operation and possible call sites. Test the old URL, check for a renamed service or dynamic routing, and restore the handler or coordinate the removal with the clients. The same check works without an OpenAPI file.
+
+The JSON report separates `route_scan.removed` from `breaking_count`. A missing registration is advisory because static analysis cannot establish what is running. It leaves the contract verdict unchanged. A failed source comparison sets `route_scan.error` and the CLI exits nonzero. The `--routes` option also enables `--callers`.
 
 ## Check consumers on a running server
 
