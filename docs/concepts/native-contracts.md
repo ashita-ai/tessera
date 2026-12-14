@@ -57,6 +57,8 @@ Tessera parses OpenAPI YAML/JSON natively, expands internal `$ref` pointers (up 
 | **Add `security` requirement** | **BREAKING** (`AUTH_REQUIREMENT_ADDED`) | — | Unauthenticated callers immediately receive `401`/`403`. |
 | **Remove `2xx` / `default` status** | — | **BREAKING** (`RESPONSE_STATUS_REMOVED`) | Callers handling `200`/`201` break if the status code disappears. |
 
+An explicit response code can replace an existing range or default. For example, when a new `200` schema overrides `2XX`, Tessera compares it with the previous `2XX` schema. This follows [OpenAPI response precedence](https://spec.openapis.org/oas/v3.1.0.html#responses-object).
+
 ### Swagger 2.0 payloads
 
 Tessera also reads the [Swagger 2.0 wire format](https://spec.openapis.org/oas/v2.0.html). A body parameter describes the payload itself, so its display name does not become a field. Form fields keep their `formData.` prefix. The engine follows local references in parameters, responses and definitions, and compares inline parameter constraints and response schemas. Operation-level `consumes` and `produces` lists override the document defaults. With no media type declared, the schema applies to any representation.
@@ -114,6 +116,8 @@ Tessera compiles `.proto` files in pure Go using `bufbuild/protocompile` (with s
 ## 3. GraphQL SDL Engine (`vektah/gqlparser/v2`)
 
 Tessera parses full GraphQL SDL into a validated AST via `vektah/gqlparser/v2` and enforces directional nullability rules on objects, interfaces, input objects, arguments, and enums:
+
+Changing the type attached to a query, mutation or subscription root can invalidate type-conditioned fragments even when the old type remains in the schema. Removing an object’s interface implementation can also invalidate fragments. Tessera identifies the operations that can reach those types. Reviewers should test their saved queries because operation-level evidence cannot prove which fragments a client uses.
 
 | GraphQL SDL Change | Direction | Result | Diff Code |
 |---|---|---|---|

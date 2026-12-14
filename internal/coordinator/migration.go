@@ -56,6 +56,16 @@ func consumerAction(ch *domain.DiffChange) string {
 		return "Confirm the migration can finish within the new notice period or request a later retirement date."
 	case "GQL_FIELD_REMOVED":
 		return fmt.Sprintf("Remove %q from queries and fragments. Validate persisted operations against the proposed schema.", ch.Path)
+	case "GQL_ROOT_CHANGED":
+		return fmt.Sprintf("Check root fragments on %s and __typename comparisons. Validate persisted operations against the new %s root.", ch.OldValue, ch.NewValue)
+	case "GQL_ROOT_REMOVED":
+		return fmt.Sprintf("Move operations off the %s root and verify no persisted queries use it.", ch.OldValue)
+	case "GQL_ROOT_ADDED":
+		return fmt.Sprintf("Wait for all servers to expose the %s root before enabling its operations.", ch.NewValue)
+	case "GQL_INTERFACE_IMPLEMENTATION_REMOVED":
+		return fmt.Sprintf("Check fragment spreads on %s and validate generated clients and persisted queries against the proposed schema.", ch.OldValue)
+	case "GQL_INTERFACE_IMPLEMENTATION_ADDED":
+		return fmt.Sprintf("Handle the new concrete type in %s results. Test __typename branches and regenerate client types.", ch.NewValue)
 	case "GQL_ARG_ADDED_REQUIRED", "GQL_INPUT_FIELD_ADDED_REQUIRED", "GQL_ARG_DEFAULT_REMOVED", "GQL_INPUT_FIELD_DEFAULT_REMOVED":
 		return fmt.Sprintf("Supply %q explicitly. Validate variable payloads and persisted operations.", ch.Path)
 	case "GRPC_FIELD_NUMBER_CHANGED", "GRPC_FIELD_NUMBER_REUSED", "GRPC_FIELD_WIRE_TYPE_CHANGED":

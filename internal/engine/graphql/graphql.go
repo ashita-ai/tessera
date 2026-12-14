@@ -2,6 +2,7 @@ package graphqlengine
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 
@@ -84,11 +85,19 @@ func (e *Engine) Diff(oldSpec, newSpec string, mode domain.CompatibilityMode) (*
 	var changes []domain.DiffChange
 
 	usage := graphQLTypeUsage(oldS)
+	diffRoots(oldS, newS, mode, &changes)
+	diffImplementations(oldS, newS, usage, mode, &changes)
 	for _, name := range userTypeNames(oldS) {
 		oldT := oldS.Types[name]
+		isRoot := oldT == oldS.Query || oldT == oldS.Mutation || oldT == oldS.Subscription
 		start := len(changes)
 		newT, ok := newS.Types[name]
 		if !ok {
+			// The binding already accounts for every direct caller. Keep a
+			// separate removal only if this type could be used elsewhere.
+			if isRoot && slices.Equal(usage[name], rootOperations(oldT)) {
+				continue
+			}
 			changes = append(changes, domain.DiffChange{
 				Code:               "GQL_TYPE_REMOVED",
 				AffectedOperations: usage[name],
@@ -114,7 +123,7 @@ func (e *Engine) Diff(oldSpec, newSpec string, mode domain.CompatibilityMode) (*
 		}
 		switch oldT.Kind {
 		case ast.Object, ast.Interface:
-			diffObjectFields(oldT, newT, oldT == oldS.Query || oldT == oldS.Mutation || oldT == oldS.Subscription, mode, &changes)
+			diffObjectFields(oldT, newT, isRoot, mode, &changes)
 		case ast.InputObject:
 			diffInputFields(oldT, newT, &changes)
 		case ast.Enum:
@@ -188,13 +197,22 @@ func graphQLTypeUsage(schema *ast.Schema) engine.TypeUsage {
 		}
 	}
 	global := engine.IndexTypeUsage(map[string][]string{"directives": directiveInputs}, refs)
-	if global == nil {
+	if usage == nil || global == nil {
 		return nil
+	}
+	// A root can also be returned by a field. Include both direct calls
+	// and nested uses when the root type itself disappears.
+	for _, root := range []*ast.Definition{schema.Query, schema.Mutation, schema.Subscription} {
+		if root != nil {
+			ops := append(usage[root.Name], rootOperations(root)...)
+			slices.Sort(ops)
+			usage[root.Name] = slices.Compact(ops)
+		}
 	}
 	for name, def := range schema.Types {
 		// An abstract type may also appear as a fragment on a concrete
-		// object. A change to the root itself spans its named operations.
-		if global[name] != nil || def.IsAbstractType() || def == schema.Query || def == schema.Mutation || def == schema.Subscription {
+		// object, without a direct reference in a field signature.
+		if global[name] != nil || def.IsAbstractType() {
 			delete(usage, name)
 		}
 	}
