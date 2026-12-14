@@ -16,6 +16,8 @@ import (
 
 // InterfaceSubmission is one interface contract proposed for check or publish.
 type InterfaceSubmission struct {
+	// An explicit empty ID expects a new interface without an active revision.
+	ExpectedContractID *string `json:"expected_contract_id,omitempty"`
 	// Spec-only clients cannot express an intentional SLO removal.
 	PreserveGuarantees bool                      `json:"preserve_guarantees,omitempty"`
 	InterfaceName      string                    `json:"interface_name"`
@@ -28,6 +30,7 @@ type InterfaceSubmission struct {
 
 // PublishInput submits one or more interface updates atomically for a service (e.g. a PR).
 type PublishInput struct {
+	CheckToken  string                `json:"check_token,omitempty"`
 	ServiceID   string                `json:"service_id"`
 	Title       string                `json:"title,omitempty"`
 	Description string                `json:"description,omitempty"`
@@ -42,6 +45,7 @@ type PublishInput struct {
 
 // CheckResult is the dry-run compatibility + live-traffic blast-radius verdict (used by PR gates & MCP).
 type CheckResult struct {
+	CheckToken       string                   `json:"check_token"`
 	MissingBaselines []string                 `json:"missing_baselines,omitempty"`
 	CoverageGaps     []string                 `json:"coverage_gaps,omitempty"`
 	ServiceID        string                   `json:"service_id"`
@@ -89,10 +93,10 @@ func (c *Coordinator) Check(ctx context.Context, in PublishInput) (*CheckResult,
 		return nil, err
 	}
 
-	return c.check(ctx, svc, in)
+	return c.check(ctx, svc, in, true)
 }
 
-func (c *Coordinator) check(ctx context.Context, svc *domain.Service, in PublishInput) (*CheckResult, error) {
+func (c *Coordinator) check(ctx context.Context, svc *domain.Service, in PublishInput, issueToken bool) (*CheckResult, error) {
 	if len(in.Interfaces) == 0 {
 		return nil, domain.InvalidInput("at least one interface submission is required")
 	}
@@ -101,6 +105,7 @@ func (c *Coordinator) check(ctx context.Context, svc *domain.Service, in Publish
 	seen := map[string]bool{}
 	var interfaceChanges []domain.InterfaceChange
 	var missingBaselines []string
+	var inputs []checkedInput
 
 	for _, sub := range in.Interfaces {
 		if strings.TrimSpace(sub.InterfaceName) == "" {
@@ -125,6 +130,12 @@ func (c *Coordinator) check(ctx context.Context, svc *domain.Service, in Publish
 		existingIface, activeContract, err := c.baseline(ctx, svc.ID, sub.InterfaceName)
 		if err != nil {
 			return nil, err
+		}
+		if sub.ExpectedContractID != nil && *sub.ExpectedContractID != activeID(activeContract) {
+			return nil, domain.Conflict("CHECK_STALE", fmt.Sprintf("The active contract for %q changed since you opened it. Review the latest version and check your edits again.", sub.InterfaceName))
+		}
+		if issueToken {
+			inputs = append(inputs, snapshotInput(sub, existingIface, activeContract))
 		}
 		if existingIface != nil && existingIface.Protocol != sub.Protocol {
 			return nil, domain.Conflict("INTERFACE_PROTOCOL_MISMATCH", fmt.Sprintf("%s uses %s. Choose a new interface name for %s", sub.InterfaceName, existingIface.Protocol, sub.Protocol))
@@ -260,7 +271,7 @@ func (c *Coordinator) check(ctx context.Context, svc *domain.Service, in Publish
 		summary = strings.TrimSuffix(summary, ".") + ". No active baseline for " + summarize(missingBaselines) + "."
 	}
 
-	return &CheckResult{
+	result := &CheckResult{
 		MissingBaselines: missingBaselines,
 		CoverageGaps:     evidence.gaps,
 		ServiceID:        svc.ID,
@@ -271,7 +282,15 @@ func (c *Coordinator) check(ctx context.Context, svc *domain.Service, in Publish
 		Changes:          interfaceChanges,
 		AffectedServices: affected,
 		Summary:          summary,
-	}, nil
+	}
+	if issueToken {
+		token, err := checkToken(*result, svc, in.Force, inputs)
+		if err != nil {
+			return nil, err
+		}
+		result.CheckToken = token
+	}
+	return result, nil
 }
 
 func (c *Coordinator) baseline(ctx context.Context, serviceID, name string) (*domain.ServiceInterface, *domain.Contract, error) {
@@ -333,9 +352,14 @@ func (c *Coordinator) Publish(ctx context.Context, in PublishInput) (*PublishRes
 }
 
 func (c *Coordinator) publish(ctx context.Context, svc *domain.Service, in PublishInput) (*PublishResult, error) {
-	check, err := c.check(ctx, svc, in)
+	// Recompute and compare under the producer lock, before creating a
+	// proposal, publishing a revision or treating the submission as a no-op.
+	check, err := c.check(ctx, svc, in, in.CheckToken != "")
 	if err != nil {
 		return nil, err
+	}
+	if in.CheckToken != "" && in.CheckToken != check.CheckToken {
+		return nil, domain.Conflict("CHECK_STALE", "The active contract, submitted edits or affected consumers changed since your check. Review the latest contract and run the check again before publishing.")
 	}
 	// A manifest can include untouched siblings. Publishing them would reuse
 	// their current version and abort an otherwise valid update.

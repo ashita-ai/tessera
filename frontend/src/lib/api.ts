@@ -364,6 +364,7 @@ export interface ChangeSetDetailResponse {
 }
 
 export interface InterfaceSubmission {
+  expected_contract_id?: string;
   interface_name: string;
   protocol: Protocol;
   raw_spec: string;
@@ -373,6 +374,7 @@ export interface InterfaceSubmission {
 }
 
 export interface PublishInput {
+  check_token?: string;
   title?: string;
   description?: string;
   source_ref?: string;
@@ -385,6 +387,7 @@ export interface PublishInput {
 }
 
 export interface CheckResult {
+  check_token?: string;
   missing_baselines?: string[];
   service_id: string;
   service_name: string;
@@ -638,6 +641,17 @@ export const session = {
   },
 };
 
+export class ApiError extends Error {
+  readonly status: number;
+  readonly code?: string;
+
+  constructor(message: string, status: number, code?: string) {
+    super(message);
+    this.status = status;
+    this.code = code;
+  }
+}
+
 async function req<T>(path: string, init?: RequestInit): Promise<T> {
   const started = generation;
   const protectedPath = path.startsWith("/api/");
@@ -656,15 +670,17 @@ async function req<T>(path: string, init?: RequestInit): Promise<T> {
   if (!res.ok) {
     const text = await res.text();
     let msg = text || `HTTP ${res.status}`;
+    let code: string | undefined;
     try {
       const parsed = JSON.parse(text);
+      if (typeof parsed?.code === "string") code = parsed.code;
       if (parsed && typeof parsed.error === "string") {
         msg = parsed.error;
       }
     } catch {
       // keep raw text
     }
-    throw new Error(msg);
+    throw new ApiError(msg, res.status, code);
   }
   if (res.status === 204) {
     return undefined as T;

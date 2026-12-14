@@ -1,9 +1,9 @@
-import { useMemo, useState, type ChangeEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type ChangeEvent } from "react";
 import { useNavigate } from "react-router-dom";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { api, type CompatibilityMode, type Protocol, type ServiceInterface } from "@/lib/api";
+import { api, ApiError, type CompatibilityMode, type Protocol, type ServiceInterface } from "@/lib/api";
 import { invalidateContracts } from "@/lib/queryInvalidation";
-import { contractDraft, toSubmission, type ContractDraft } from "@/lib/contractDraft";
+import { checkedPublishInput, checkRequest, contractDraft, publishDecision, toSubmission, type ContractDraft } from "@/lib/contractDraft";
 import { parseProtoBundle } from "@/lib/protoBundle";
 import { PROTOCOL_SAMPLES } from "@/lib/samples";
 import { cn, extractErrorMessage, formatCompact } from "@/lib/utils";
@@ -31,6 +31,8 @@ export function PublishContractModal({
   const [drafts, setDrafts] = useState<Record<string, ContractDraft>>({});
   const [title, setTitle] = useState("");
   const [sourceRef, setSourceRef] = useState("");
+  const [reading, setReading] = useState(false);
+  const verdict = useRef<HTMLDivElement>(null);
   const selected = existingInterfaces.find((iface) => iface.id === selectedId);
   const baseline = useMemo(() => contractDraft(selected), [selected]);
   const draft = drafts[selectedId] ?? baseline;
@@ -43,45 +45,66 @@ export function PublishContractModal({
 
   const submission = useMemo(() => toSubmission(draft), [draft]);
   const duplicateName = !selectedId && existingInterfaces.some((iface) => iface.name === submission.interface_name);
-  const payload = {
+  const payload = useMemo(() => ({
     title: title.trim() || `Update ${submission.interface_name} (${submission.protocol})`,
     source_ref: sourceRef.trim() || undefined,
     actor: "web-ui",
     actor_type: "human",
     interfaces: [submission],
-  };
+  }), [title, sourceRef, submission]);
 
   const checkMut = useMutation({
-    mutationFn: (input: typeof payload) => api.checkService(serviceId, input),
+    mutationFn: ({ input }: ReturnType<typeof checkRequest>) => api.checkService(serviceId, input),
   });
-  // A slow check must never label an edited draft as safe.
-  const currentCheck = checkMut.variables?.interfaces[0] === submission;
-  const checkResult = currentCheck ? checkMut.data : undefined;
-  const initial = !!checkResult?.missing_baselines?.length;
-  const breaking = checkResult?.changes.some((change) => change.diff.is_breaking);
-
   const publishMut = useMutation({
-    mutationFn: (input: typeof payload) => api.publishService(serviceId, input),
+    mutationFn: (input: NonNullable<ReturnType<typeof checkedPublishInput>>) => api.publishService(serviceId, input),
     onSuccess: (res) => {
       invalidateContracts(qc);
       if (res.changeset) {
         toast.info(res.action === "proposal_existing" ? "Already awaiting review" : "Breaking ChangeSet opened", res.summary);
-        onClose();
-        navigate(`/changesets/${res.changeset.id}`);
       } else {
         toast.success(res.action === "no_change" ? "No changes to publish" : "Contract published", res.summary);
-        onClose();
       }
     },
-    onError: (err) => toast.error("Publish failed", extractErrorMessage(err)),
   });
 
-  const busy = publishMut.isPending || checkMut.isPending;
+  const currentCheck = checkMut.variables?.draft === payload;
+  const error = currentCheck ? checkMut.error ?? publishMut.error : null;
+  const stale = error instanceof ApiError && error.code === "CHECK_STALE";
+  const checkResult = currentCheck && !stale ? checkMut.data : undefined;
+  const checkedInput = checkedPublishInput(payload, checkMut.variables, checkResult);
+  const decision = checkResult && publishDecision(checkResult, draft.mode);
+  const change = checkResult?.changes[0];
+  const baselineMoved = change?.current_version && change.current_version !== draft.baseVersion;
+  const busy = reading || publishMut.isPending || (currentCheck && checkMut.isPending);
   const valid = Boolean(submission.interface_name && draft.spec.trim() && !duplicateName);
+  const latest = stale || (checkMut.variables?.latest &&
+    checkMut.variables.draft.interfaces[0]?.interface_name === submission.interface_name);
+  const check = () => {
+    publishMut.reset();
+    checkMut.mutate(checkRequest(payload, latest));
+  };
+  const publish = () => {
+    if (busy || !valid || !decision?.action || !checkedInput) return;
+    publishMut.mutate(checkedInput, {
+      // Only the submitting modal should navigate, even if it was closed
+      // and a second draft opened before the request completed.
+      onSuccess: (res) => {
+        onClose();
+        if (res.changeset) navigate(`/changesets/${res.changeset.id}`);
+      },
+    });
+  };
+
+  useEffect(() => {
+    if (checkResult || error) verdict.current?.scrollIntoView({ block: "nearest" });
+  }, [checkResult, error]);
 
   const handleFileUpload = async (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    e.target.value = "";
+    setReading(true);
     const ext = file.name.split(".").pop()?.toLowerCase();
     try {
       const spec = await file.text();
@@ -94,6 +117,8 @@ export function PublishContractModal({
       update({ protocol, spec });
     } catch (err) {
       toast.error("Could not read contract", extractErrorMessage(err));
+    } finally {
+      setReading(false);
     }
   };
 
@@ -106,10 +131,10 @@ export function PublishContractModal({
       open
       onClose={onClose}
       title={`Publish Contract — ${serviceName}`}
-      subtitle="Run a dry-run compatibility & blast-radius check before publishing or opening a breaking ChangeSet."
+      subtitle="Check this draft first. Review the diff and affected services before you publish or open a ChangeSet."
       size="xl"
     >
-      <div className="space-y-4">
+      <fieldset disabled={reading || publishMut.isPending} className="min-w-0 space-y-4">
         {existingInterfaces.length > 0 && (
           <label className="block text-xs text-t2">
             Contract to update
@@ -295,44 +320,60 @@ export function PublishContractModal({
           </div>
         </div>
 
-        {/* Dry-Run Check Verdict Preview */}
-        {publishMut.variables?.interfaces[0] === submission && publishMut.error && (
-          <p className="break-words text-xs text-red" role="alert">{extractErrorMessage(publishMut.error)}</p>
+      </fieldset>
+
+      <div ref={verdict} className="mt-4 space-y-3 text-xs [overflow-wrap:anywhere]">
+        {stale ? (
+          <div role="alert" className="space-y-1 rounded-lg border border-amber/30 bg-amber-dim p-3 text-t2">
+            <p className="font-semibold text-amber">Check out of date. Nothing was published.</p>
+            <p>{error.message}</p>
+            <p>Your draft is intact. Recheck against the latest contract and review the updated impact before continuing.</p>
+          </div>
+        ) : error && (
+          <p className="text-red" role="alert">{extractErrorMessage(error)}</p>
         )}
-        {currentCheck && checkMut.error && (
-          <p className="break-words text-xs text-red" role="alert">{extractErrorMessage(checkMut.error)}</p>
+        {checkResult && !checkedInput && (
+          <p role="alert" className="text-amber">This server did not return a check token. Update Tessera and check again before publishing.</p>
         )}
-        {checkResult && (
+        {checkResult && decision && (
           <div
             className={cn(
               "space-y-3 rounded-xl border p-3.5",
-              breaking
-                ? "border-red/35 bg-red-dim/40"
-                : initial ? "border-amber/35 bg-amber-dim/40" : "border-green/30 bg-green/5",
+              decision.tone === "danger" && "border-red/35 bg-red-dim/40",
+              decision.tone === "warning" && "border-amber/35 bg-amber-dim/40",
+              decision.tone === "success" && "border-green/30 bg-green/5",
+              decision.tone === "neutral" && "border-line bg-bg",
             )}
           >
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
+              <div role="status" className="min-w-0 space-y-1.5">
                 <span
                   className={cn(
                     "rounded px-2 py-0.5 font-mono text-[10px] font-semibold uppercase",
-                    breaking
-                      ? "bg-red-dim text-red"
-                      : initial ? "bg-amber/15 text-amber" : "bg-green/15 text-green",
+                    decision.tone === "danger" && "bg-red-dim text-red",
+                    decision.tone === "warning" && "bg-amber/15 text-amber",
+                    decision.tone === "success" && "bg-green/15 text-green",
+                    decision.tone === "neutral" && "bg-bg-raised text-t2",
                   )}
                 >
-                  {draft.mode === "none" ? "Checks disabled" : checkResult.requires_proposal ? "Requires review" : breaking ? "Breaking change" : initial ? "First publication" : "No blockers"}
+                  {decision.badge}
                 </span>
-                <span className="text-xs font-medium text-t1">{checkResult.summary}</span>
+                <p className="font-medium text-t1">{decision.summary}</p>
               </div>
-              <span className="font-mono text-[10.5px] uppercase text-t3">
-                semver: {checkResult.change_type}
-              </span>
+              {decision.action && change && (
+                <span className="font-mono text-[10.5px] uppercase text-t3">
+                  {change.current_version && `v${change.current_version} → `}v{change.proposed_version} · {checkResult.change_type}
+                </span>
+              )}
             </div>
 
-            {checkResult.changes?.[0]?.diff?.changes && (
-              <DiffChangeList changes={checkResult.changes[0].diff.changes} />
+            {baselineMoved && decision.action && (
+              <p className="text-amber">
+                This draft started {draft.baseVersion ? `on v${draft.baseVersion}` : "without a baseline"}.
+                Check the diff against v{change.current_version} for edits you want to keep.
+              </p>
             )}
+            {change && decision.action && <DiffChangeList changes={change.diff.changes ?? []} />}
 
             {(checkResult.affected_services?.length ?? 0) > 0 && (
               <div className="rounded-lg border border-line bg-bg p-3">
@@ -367,34 +408,34 @@ export function PublishContractModal({
         )}
 
         {/* Footer Actions */}
+        {!currentCheck && checkMut.variables && <p role="status" className="text-t2">Draft changed. Run a new check before publishing.</p>}
         <div className="flex flex-wrap items-center justify-end gap-2 border-t border-line pt-3">
           <button
             type="button"
             onClick={onClose}
             className="rounded-md border border-line px-3.5 py-1.5 text-xs text-t2 hover:bg-bg-hover"
           >
-            Cancel
+            {publishMut.isPending ? "Close" : "Cancel"}
           </button>
           <button
             type="button"
             disabled={!valid || busy}
-            onClick={() => checkMut.mutate(payload)}
-            className="rounded-md border border-accent/40 bg-accent-dim px-3.5 py-1.5 text-xs font-semibold text-accent transition-colors hover:bg-accent-mid disabled:opacity-50"
+            onClick={check}
+            className={cn("rounded-md border border-accent/40 px-3.5 py-1.5 text-xs font-semibold disabled:opacity-50",
+              checkedInput ? "bg-accent-dim text-accent hover:bg-accent-mid" : "bg-accent text-bg hover:opacity-90")}
           >
-            {checkMut.isPending ? "Checking..." : "Dry-Run Check"}
+            {reading ? "Reading file…" : currentCheck && checkMut.isPending ? "Checking…" : latest ? "Recheck latest" : "Dry-Run Check"}
           </button>
-          <button
-            type="button"
-            disabled={!valid || busy}
-            onClick={() => publishMut.mutate(payload)}
-            className="rounded-md bg-accent px-4 py-1.5 text-xs font-semibold text-bg transition-opacity hover:opacity-90 disabled:opacity-50"
-          >
-            {publishMut.isPending
-              ? "Publishing..."
-              : checkResult?.requires_proposal
-                ? "Open Breaking ChangeSet"
-                : initial ? "Publish First Contract" : "Publish Contract"}
-          </button>
+          {checkResult && checkedInput && decision?.action && (
+            <button
+              type="button"
+              disabled={!valid || busy}
+              onClick={publish}
+              className="rounded-md bg-accent px-4 py-1.5 text-xs font-semibold text-bg transition-opacity hover:opacity-90 disabled:opacity-50"
+            >
+              {publishMut.isPending ? (checkResult.requires_proposal ? "Opening review…" : "Publishing…") : decision.action}
+            </button>
+          )}
         </div>
       </div>
     </Modal>

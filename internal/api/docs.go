@@ -329,8 +329,8 @@ const apiDocsHTML = `<!doctype html>
 
     <section id="contracts">
       <h2>Contracts, PR Gate Check &amp; Stateless Diff</h2>
-      <div class="endpoint"><div class="ep-head"><span class="method POST">POST</span><code class="path">/api/v1/services/{id}/check</code></div><p class="desc">Dry-run compatibility check and traffic-weighted blast-radius verdict for CI/PR gates.</p></div>
-      <div class="endpoint"><div class="ep-head"><span class="method POST">POST</span><code class="path">/api/v1/services/{id}/publish</code></div><p class="desc">Atomically publish compatible contracts (201) or open a blocking ChangeSet (202) when breaking changes impact live or declared consumers.</p></div>
+      <div class="endpoint"><div class="ep-head"><span class="method POST">POST</span><code class="path">/api/v1/services/{id}/check</code></div><p class="desc">Preview compatibility and consumer impact. For edits, include <code>expected_contract_id</code> on each interface to match the revision you opened. An empty string expects no active revision. The result includes a <code>check_token</code>.</p></div>
+      <div class="endpoint"><div class="ep-head"><span class="method POST">POST</span><code class="path">/api/v1/services/{id}/publish</code></div><p class="desc">Publish contracts atomically (201) or open a blocking ChangeSet (202). To require the reviewed outcome, resend the same interfaces and force setting with the top-level <code>check_token</code> from your preview. On HTTP 409 <code>CHECK_STALE</code>, compare your draft with the current contract and check again.</p></div>
       <div class="endpoint"><div class="ep-head"><span class="method GET">GET</span><code class="path">/api/v1/interfaces/{id}/contracts</code></div><p class="desc">List version history for a service interface.</p></div>
       <div class="endpoint"><div class="ep-head"><span class="method GET">GET</span><code class="path">/api/v1/contracts/{id}</code></div><p class="desc">Retrieve an immutable published contract revision.</p></div>
       <div class="endpoint"><div class="ep-head"><span class="method POST">POST</span><code class="path">/api/v1/diff</code></div><p class="desc">Stateless protocol-native diff between any two OpenAPI, Protobuf, or GraphQL specs (plus optional SLO guarantees).</p></div>
@@ -629,14 +629,17 @@ paths:
   /api/v1/services/{id}/check:
     post:
       summary: Dry-run PR compatibility check & blast radius
+      description: Each interface can include expected_contract_id to require a matching active revision. An empty string requires no active revision.
       parameters:
         - { name: id, in: path, required: true, schema: { type: string } }
         - { name: environment, in: query, schema: { type: string } }
       responses:
-        "200": { description: Check verdict }
+        "200": { description: Check verdict including a check_token for optional conditional publication }
+        "409": { description: CHECK_STALE if an expected contract changed }
   /api/v1/services/{id}/publish:
     post:
       summary: Publish contracts or create an atomic ChangeSet
+      description: Optionally pass the check_token returned by check with identical interfaces and force setting to require the reviewed outcome.
       parameters:
         - { name: id, in: path, required: true, schema: { type: string } }
         - { name: environment, in: query, schema: { type: string } }
@@ -644,6 +647,7 @@ paths:
         "200": { description: No change or existing review }
         "201": { description: Contracts published }
         "202": { description: Atomic ChangeSet created }
+        "409": { description: Publication conflict including CHECK_STALE when a precondition fails }
   /api/v1/interfaces/{id}/contracts:
     get:
       summary: List contract revisions for an interface

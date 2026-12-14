@@ -1,12 +1,14 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { contractDraft, toSubmission } from "../src/lib/contractDraft.ts";
+import { contractDraft, toSubmission, checkRequest, checkedPublishInput, publishDecision } from "../src/lib/contractDraft.ts";
 
 const serviceInterface = {
   name: "orders",
   protocol: "grpc",
   compatibility_mode: "full",
   active_contract: {
+    id: "v1-id",
+    version: "1.0.0",
     raw_spec: "message Order {}",
     guarantees: {
       latency_p95_ms: 100,
@@ -27,6 +29,7 @@ test("a spec-only edit preserves interface policy and all guarantees", () => {
   assert.equal(draft.spec, serviceInterface.active_contract.raw_spec);
   draft.spec += "\nmessage Receipt {}";
   assert.deepEqual(toSubmission(draft), {
+    expected_contract_id: "v1-id",
     interface_name: "orders",
     protocol: "grpc",
     compatibility_mode: "full",
@@ -50,4 +53,50 @@ test("explicit SLO changes leave unrelated guarantees and the source untouched",
 
 test("a new interface starts without inherited guarantees", () => {
   assert.equal(toSubmission(contractDraft()).guarantees, undefined);
+  assert.equal(toSubmission(contractDraft()).expected_contract_id, "");
+});
+
+test("a slow check cannot authorize a changed draft or another interface", () => {
+  const draft = { interfaces: [toSubmission(contractDraft(serviceInterface))] };
+  const check = checkRequest(draft);
+  const result = { check_token: "token-1" };
+  assert.equal(check.input.interfaces[0].expected_contract_id, "v1-id");
+  assert.equal(checkedPublishInput({ ...draft, title: "updated" }, check, result), undefined);
+  assert.equal(checkedPublishInput({ interfaces: [] }, check, result), undefined);
+  assert.equal(checkedPublishInput(draft, check, undefined), undefined);
+  assert.equal(checkedPublishInput(draft, check, { check_token: "" }), undefined);
+  assert.equal(checkedPublishInput(draft, check, {}), undefined);
+  assert.deepEqual(checkedPublishInput(draft, check, result), { ...check.input, check_token: "token-1" });
+});
+
+test("rechecking the latest baseline preserves the draft and binds only the new token", () => {
+  const draft = { source_ref: "preview", interfaces: [toSubmission(contractDraft(serviceInterface))] };
+  const check = checkRequest(draft, true);
+  const request = JSON.parse(JSON.stringify(check.input));
+  assert.equal(draft.interfaces[0].expected_contract_id, "v1-id");
+  assert(!Object.hasOwn(request.interfaces[0], "expected_contract_id"));
+  const publish = checkedPublishInput(draft, check, { check_token: "fresh" });
+  assert.deepEqual(JSON.parse(JSON.stringify(publish)), { ...request, check_token: "fresh" });
+  assert.equal(publish.interfaces[0].raw_spec, draft.interfaces[0].raw_spec);
+});
+
+test("the publish action distinguishes immediate breaking releases from consumer reviews", () => {
+  const result = { changes: [{ diff: { is_breaking: true } }] };
+  assert.equal(publishDecision({ ...result, requires_proposal: true }, "backward").action, "Open Breaking ChangeSet");
+  assert.equal(publishDecision(result, "backward").action, "Publish Breaking Change");
+  assert.equal(publishDecision({ changes: [], missing_baselines: ["orders"] }, "backward").action, "Publish First Contract");
+  assert.equal(publishDecision({ changes: [{ diff: { is_breaking: false } }] }, "backward").action, "Publish Contract");
+});
+
+test("a no-op has no action and disabled compatibility checks are never described as safe", () => {
+  const check = {
+    summary: "Safe to auto-publish",
+    changes: [{ current_version: "1.0.0", diff: { changes: [] } }],
+  };
+  assert.equal(publishDecision(check, "backward").action, null);
+  check.changes[0].diff.changes.push({ code: "SPEC_UPDATED" });
+  const verdict = publishDecision(check, "none");
+  assert.equal(verdict.action, "Publish Without Checks");
+  assert.equal(verdict.tone, "warning");
+  assert.doesNotMatch(verdict.summary, /safe/i);
 });
