@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/ashita-ai/tessera/internal/config"
+	"github.com/ashita-ai/tessera/internal/domain"
 )
 
 func TestExploreLocalMap(t *testing.T) {
@@ -110,6 +111,23 @@ data: {token: private-test-value}
 				t.Fatalf("unexpected summary: %+v", info)
 			}
 			get("api/v1/services", "https://other.example", http.StatusForbidden)
+			const scanPath = "api/v1/explore/scan"
+			get(scanPath, "https://other.example", http.StatusForbidden)
+			if source == "repository" {
+				// Changing the original checkout must not trigger another scan.
+				if err := os.Remove("compose.yaml"); err != nil {
+					t.Fatal(err)
+				}
+				var scan domain.ScanResponse
+				if err := json.Unmarshal(get(scanPath, strings.TrimSuffix(url, "/"), 200), &scan); err != nil {
+					t.Fatal(err)
+				}
+				if scan.Path != health.Explore.Name || !scan.Imported || len(scan.Services) != 2 || len(scan.Dependencies) == 0 {
+					t.Fatalf("missing startup snapshot: %+v", scan)
+				}
+			} else {
+				get(scanPath, "", http.StatusNotFound)
+			}
 			if data := get("api/v1/dependencies", strings.TrimSuffix(url, "/"), 200); !bytes.Contains(data, []byte("consumer_service_id")) {
 				t.Fatalf("missing local edge: %s", data)
 			}
@@ -137,5 +155,24 @@ func TestExploreRequiresLocalInput(t *testing.T) {
 		if _, err := runCLI(t, append([]string{"explore"}, args...)...); err == nil {
 			t.Fatalf("accepted %q", args)
 		}
+	}
+}
+
+func TestExploreSnapshotUsesRelativeEvidence(t *testing.T) {
+	scan := &domain.ScanResponse{
+		Path: "/private/project", Imported: true,
+		CodeOwners:   map[string]string{"*": "private-owner"},
+		Report:       &domain.SyncReport{RepoName: "private-origin", Errors: []string{"private-diagnostic"}, ServicesDiscovered: []string{"books"}},
+		RouteMatches: []domain.RouteMatch{{ServiceName: "books", Operation: "GET /books", Route: "GET /books", Location: "api.py:7", SpecPath: "books.yaml"}},
+	}
+	data, err := exploreSnapshot("project", scan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(data, []byte("private")) || !bytes.Contains(data, []byte("api.py:7")) || !bytes.Contains(data, []byte(`"services_discovered":["books"]`)) {
+		t.Fatalf("unexpected scan snapshot: %s", data)
+	}
+	if scan.Path != "/private/project" || len(scan.Report.Errors) != 1 {
+		t.Fatal("changed the import result")
 	}
 }

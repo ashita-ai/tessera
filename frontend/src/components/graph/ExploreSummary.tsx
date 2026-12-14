@@ -1,8 +1,53 @@
-import { ExploreTraces } from "./ExploreTraces";
+import { useState } from "react";
+import { useQuery } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
-import type { ExploreSession } from "@/lib/api";
+import { api, type ExploreSession } from "@/lib/api";
 import { exploreCounts, missingLinksHint, type exploreNavigation } from "@/lib/explore";
 import { ArrowRightIcon, FolderScanIcon, KubernetesIcon } from "@/components/shared/Icons";
+import { ScanResults } from "@/components/discovery/ScanResults";
+import { LoadError } from "@/components/shared/EmptyState";
+import { Modal } from "@/components/shared/Modal";
+import { hasScanResults } from "@/lib/scanReport";
+import { ExploreTraces } from "./ExploreTraces";
+
+function InitialScan() {
+  const [open, setOpen] = useState(false);
+  const { data, error, refetch } = useQuery({
+    queryKey: ["explore", "scan"],
+    queryFn: api.exploreScan,
+    enabled: open,
+    staleTime: Infinity,
+  });
+  return (
+    <>
+      <button
+        type="button"
+        aria-haspopup="dialog"
+        className="font-medium text-accent hover:underline"
+        onClick={() => setOpen(true)}
+      >
+        View scan report
+      </button>
+      <Modal
+        open={open}
+        onClose={() => setOpen(false)}
+        title="Initial scan report"
+        subtitle="Captured when this map opened. Later edits and incoming traces appear on the map."
+        size="lg"
+      >
+        {error ? (
+          <LoadError resource="scan report" error={error} retry={() => void refetch()} />
+        ) : !data ? (
+          <p role="status" className="text-sm text-t2">Loading scan report…</p>
+        ) : hasScanResults(data) ? (
+          <ScanResults result={data} />
+        ) : (
+          <p className="text-sm text-t2">No services or contracts found. Try the project root or add a tessera.yaml file.</p>
+        )}
+      </Modal>
+    </>
+  );
+}
 
 interface Props {
   session: ExploreSession;
@@ -26,7 +71,10 @@ export function ExploreSummary({ session, navigation, onWatch }: Props) {
             </span>
             <code className="min-w-0">{session.name}</code>
           </h2>
-          <p className="mt-1">Initial scan · {exploreCounts(session)}</p>
+          <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1">
+            <p>Initial scan · {exploreCounts(session)}</p>
+            {!manifests && <InitialScan />}
+          </div>
         </div>
         {target && (
           <Link to={target.path} className="inline-flex max-w-full items-center gap-1.5 rounded-md border border-accent/30 bg-accent-dim px-3 py-1.5 font-medium text-accent hover:border-accent">

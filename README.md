@@ -33,7 +33,7 @@ From the Tessera source checkout, run `make build` and `export PATH="$PWD/bin:$P
 tessera explore .
 ```
 
-Open the local URL printed in the terminal. Pick a service to inspect its callers and contracts. The server chooses a free loopback port and stores this session in memory. It leaves your checkout and configured database untouched. Press Ctrl+C to discard the session.
+Open the local URL printed in the terminal. Pick a service to inspect its callers and contracts. Open **View scan report** to search source locations, contracts and warnings from the initial scan. The server chooses a free loopback port and stores this session in memory. It leaves your checkout and configured database untouched. Press Ctrl+C to discard the session.
 
 To watch calls arrive, open **Connect local traces** on the map. Copy the two settings into your instrumented apps on the same machine. Set each app's `OTEL_SERVICE_NAME` to match the map, restart the apps and make a request between them. The map refreshes every five seconds while this panel is open.
 

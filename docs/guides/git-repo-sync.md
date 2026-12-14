@@ -67,6 +67,8 @@ curl -s -X DELETE http://localhost:9440/api/v1/repos/<repo-id>
 
 ### CLI Preview (No Server Required)
 
+Run `tessera explore <directory>` and select **View scan report** on the map. The report keeps the initial scan in memory. You can search source paths, operation names and service names without another filesystem scan. Start a new session to inspect a changed checkout.
+
 From a project directory, run a preview before importing a baseline.
 
 ```bash

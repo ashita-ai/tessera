@@ -155,6 +155,7 @@ func runServer(cmd *cobra.Command, cfg config.Config, start serverStart) error {
 	mcpSrv := mcp.NewServer(st, coord, cfg.ZombieWindow)
 	syncer := discovery.NewGitSyncer(st, coord, "", logger)
 
+	var initialScan []byte
 	if scanTarget != "" {
 		logger.Info("scanning repository for zero-config topology discovery", "target", scanTarget)
 		scanResp, err := syncer.ScanAndImport(ctx, localScanTarget(scanTarget), "", true, true)
@@ -169,12 +170,16 @@ func runServer(cmd *cobra.Command, cfg config.Config, start serverStart) error {
 		if info := cfg.Explore; info != nil {
 			warnExploreImport(info, scanResp.Report)
 			info.RouteMatchCount = len(scanResp.RouteMatches)
+			initialScan, err = exploreSnapshot(info.Name, scanResp)
+			if err != nil {
+				return fmt.Errorf("encode local scan: %w", err)
+			}
 			if n := len(scanResp.ImplementationFindings); n > 0 {
 				msg := "1 source and contract finding"
 				if n > 1 {
 					msg = fmt.Sprintf("%d source and contract findings", n)
 				}
-				info.Warnings = append(info.Warnings, msg+". Run tessera scan in the project for details.")
+				info.Warnings = append(info.Warnings, msg+". Open the scan report for details.")
 			}
 		}
 		logger.Info("startup scan imported",
@@ -248,7 +253,7 @@ func runServer(cmd *cobra.Command, cfg config.Config, start serverStart) error {
 	}
 
 	if cfg.Explore != nil {
-		httpSrv.Handler = localExploreHandler(addr, apiSrv)
+		httpSrv.Handler = localExploreHandler(addr, apiSrv, initialScan)
 	} else if start.localDemo {
 		httpSrv.Handler = localDemoHandler(addr, apiSrv)
 	}

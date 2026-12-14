@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"os"
@@ -85,9 +86,35 @@ func newExploreCmd() *cobra.Command {
 	return cmd
 }
 
+// Capture the startup result once. Keep the absolute scan root, sync errors
+// and repository metadata out of the local report and the health response.
+func exploreSnapshot(name string, scan *domain.ScanResponse) ([]byte, error) {
+	snapshot := domain.ScanResponse{
+		Path: name, Imported: scan.Imported, Services: scan.Services, Specs: scan.Specs,
+		Dependencies: scan.Dependencies, ClientSnapshots: scan.ClientSnapshots,
+		RouteMatches: scan.RouteMatches, ImplementationFindings: scan.ImplementationFindings,
+	}
+	if scan.Report != nil {
+		summary := *scan.Report
+		summary.RepoName, summary.RepoID, summary.CommitSHA, summary.Errors = "", "", "", nil
+		snapshot.Report = &summary
+	}
+	return json.Marshal(snapshot)
+}
+
 // The temporary server uses no API key. Only its own loopback origin can
 // act on the project from a browser. A local CLI can omit Origin.
-func localExploreHandler(addr string, next http.Handler) http.Handler {
+func localExploreHandler(addr string, next http.Handler, scan []byte) http.Handler {
+	if len(scan) > 0 {
+		mux := http.NewServeMux()
+		mux.HandleFunc("GET /api/v1/explore/scan", func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Cache-Control", "no-store")
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write(scan)
+		})
+		mux.Handle("/", next)
+		next = mux
+	}
 	protect := http.NewCrossOriginProtection()
 	return protect.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Host != addr || (r.Header.Get("Origin") != "" && r.Header.Get("Origin") != "http://"+addr) {
