@@ -35,14 +35,14 @@ CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags="-s -w" -o bin/tessera-l
 
 ## Option 2: Docker (Single Container with SQLite)
 
-The repository includes a multi-stage `Dockerfile` (Node 22 UI build &rarr; Go 1.26 static build &rarr; Alpine 3.21 runtime image):
+The repository includes a multi-stage `Dockerfile` (Node 22 UI build &rarr; Go 1.26 static build &rarr; Alpine 3.23 runtime image):
 
 ```bash
 docker build -t tessera:v2 .
 
 docker run --rm \
-  -p 9440:9440 \
-  -p 4317:4317 \
+  -p 127.0.0.1:9440:9440 \
+  -p 127.0.0.1:4317:4317 \
   -v tessera_data:/data \
   tessera:v2
 ```
@@ -80,6 +80,6 @@ Expected response:
 {
   "dialect": "sqlite",
   "status": "ok",
-  "version": "2.0.0"
+  "version": "2.0.0-dev"
 }
 ```

@@ -15,9 +15,11 @@ The two commands have different roles in CI.
 - **`tessera check`** — Dry-run diff against active contracts and live consumer topology. Outputs `table`, `markdown` (ready for PR comments!), or `json`. Exits `0` if `safe_to_ship: true`, or `1` if a breaking change impacts active consumers.
 - **`tessera publish`** — Runs on merge to `main`: auto-publishes compatible changes immediately, or opens **one atomic ChangeSet** and alerts affected teams if breaking changes require sign-off.
 
-## GitHub Actions: PR Contract Gate + Auto-Comment
+## GitHub Actions for a service repository
 
-Add `.github/workflows/tessera-contracts.yml` to any service repository containing a `tessera.yaml`:
+Set the repository variable `TESSERA_URL` and the secret `TESSERA_API_KEY`. Use a credential with only the permissions required for each job. For untrusted contributions, run the offline review with no secrets. The server gate below assumes trusted same-repository branches. The publish job runs only after a push to `main`.
+
+Set `TESSERA_REVISION` to a full tested **Go v2 commit SHA** from [Tessera](https://github.com/ashita-ai/tessera). This builds the CLI with its embedded UI and works before the first binary release. Older Python releases do not include the Go CLI. In the example, update the path filters to include every specification referenced by the manifest.
 
 ```yaml
 name: Tessera Contract Gate
@@ -26,6 +28,7 @@ on:
   pull_request:
     paths:
       - "tessera.yaml"
+      - "tessera.yml"
       - "api/**"
       - "proto/**"
       - "schema/**"
@@ -33,37 +36,50 @@ on:
     branches: [main]
     paths:
       - "tessera.yaml"
+      - "tessera.yml"
       - "api/**"
       - "proto/**"
       - "schema/**"
 
 permissions:
   contents: read
-  pull-requests: write
 
 jobs:
   contract-check:
-    if: github.event_name == 'pull_request'
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    permissions:
+      contents: read
+      pull-requests: write
     runs-on: ubuntu-latest
-    env:
-      TESSERA_URL: ${{ vars.TESSERA_URL }} # e.g. https://tessera.internal:9440
-      TESSERA_API_KEY: ${{ secrets.TESSERA_API_KEY }}
     steps:
-      - uses: actions/checkout@v4
-
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version: '1.26.x'
+          cache: false
       - name: Install Tessera CLI
+        env:
+          REV: ${{ vars.TESSERA_REVISION }}
         run: |
-          curl -fsSL "https://github.com/ashita-ai/tessera/releases/latest/download/tessera-linux-amd64" \
-            -o /usr/local/bin/tessera
-          chmod +x /usr/local/bin/tessera
+          [[ "$REV" =~ ^[0-9a-f]{40}$ ]] || exit 1
+          src=$(mktemp -d)
+          git -C "$src" init --quiet
+          git -C "$src" fetch --depth 1 https://github.com/ashita-ai/tessera.git "$REV"
+          git -C "$src" checkout --quiet --detach "$REV"
+          cd "$src"
+          CGO_ENABLED=0 go build -trimpath -o "$RUNNER_TEMP/tessera" ./cmd/tessera
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
 
       - name: Run Tessera contract & blast-radius check
         id: check
-        continue-on-error: true
+        env:
+          TESSERA_URL: ${{ vars.TESSERA_URL }}
+          TESSERA_API_KEY: ${{ secrets.TESSERA_API_KEY }}
         run: |
           set +e
           tessera check --require-baseline \
-            --manifest tessera.yaml \
             --format markdown > tessera-report.md
           EXIT_CODE=$?
           echo "exit_code=$EXIT_CODE" >> "$GITHUB_OUTPUT"
@@ -71,7 +87,7 @@ jobs:
           exit 0
 
       - name: Post or update PR comment
-        uses: actions/github-script@v7
+        uses: actions/github-script@v9
         with:
           script: |
             const fs = require('fs');
@@ -84,7 +100,7 @@ jobs:
               repo: context.repo.repo,
               issue_number: context.issue.number,
             });
-            const existing = comments.find(c => c.body && c.body.includes(marker));
+            const existing = comments.find(c => c.user.login === 'github-actions[bot]' && c.body?.startsWith(marker));
             if (existing) {
               await github.rest.issues.updateComment({
                 owner: context.repo.owner,
@@ -101,33 +117,44 @@ jobs:
               });
             }
 
-      - name: Fail PR if breaking change blocks consumers
+      - name: Fail PR if the contract check failed
         if: steps.check.outputs.exit_code != '0'
         run: |
-          echo "Breaking change detected with active downstream consumers. Open or approve a ChangeSet before merging."
+          echo "Check the baseline, server response and consumer impact in the job log."
           exit 1
 
   contract-publish:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    env:
-      TESSERA_URL: ${{ vars.TESSERA_URL }}
-      TESSERA_API_KEY: ${{ secrets.TESSERA_API_KEY }}
     steps:
-      - uses: actions/checkout@v4
-
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version: '1.26.x'
+          cache: false
       - name: Install Tessera CLI
+        env:
+          REV: ${{ vars.TESSERA_REVISION }}
         run: |
-          curl -fsSL "https://github.com/ashita-ai/tessera/releases/latest/download/tessera-linux-amd64" \
-            -o /usr/local/bin/tessera
-          chmod +x /usr/local/bin/tessera
+          [[ "$REV" =~ ^[0-9a-f]{40}$ ]] || exit 1
+          src=$(mktemp -d)
+          git -C "$src" init --quiet
+          git -C "$src" fetch --depth 1 https://github.com/ashita-ai/tessera.git "$REV"
+          git -C "$src" checkout --quiet --detach "$REV"
+          cd "$src"
+          CGO_ENABLED=0 go build -trimpath -o "$RUNNER_TEMP/tessera" ./cmd/tessera
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
 
       - name: Publish contracts to Tessera
+        env:
+          TESSERA_URL: ${{ vars.TESSERA_URL }}
+          TESSERA_API_KEY: ${{ secrets.TESSERA_API_KEY }}
         run: |
           tessera publish \
-            --manifest tessera.yaml \
-            --ref "${{ github.sha }}" \
-            --actor "${{ github.actor }}"
+            --ref "$GITHUB_SHA" \
+            --actor "$GITHUB_ACTOR"
 ```
 
 ### What the PR Comment Looks Like
@@ -171,4 +198,19 @@ tessera check \
   --interface orders-http \
   --spec api/openapi.yaml \
   --format json
+```
+
+## How Tessera itself ships
+
+The [CI workflow](https://github.com/ashita-ai/tessera/actions/workflows/ci.yml) exercises the Go race suite against SQLite and PostgreSQL, verifies frontend tests and builds the Dockerfile from source. Native Linux runners for AMD64 and Arm64 build and start the release containers, check the embedded UI and inspect a seeded pending review. CI also cross-compiles the desktop downloads. The `tessera-downloads` artifact contains all six executables and `SHA256SUMS`. On Unix, restore the executable bit after extracting an artifact.
+
+Pull requests and manual runs build previews only. Changes to documentation on `main` deploy through the Pages workflow. A push of a stable tag such as `v2.1.0` on a commit already in `main` runs all package checks before publishing the GitHub Release and the multi-platform image at `ghcr.io/ashita-ai/tessera`. Use a protected tag rule to limit release permission to maintainers. The release job uses the repository token with package and contents write access. Ensure the repository can write to the package and set package visibility appropriately for your users.
+
+To check a Linux release, download the binary and checksum file from the same release. Run these commands in the download directory.
+
+```bash
+grep '  tessera-linux-amd64$' SHA256SUMS | sha256sum --check
+chmod +x tessera-linux-amd64
+./tessera-linux-amd64 --version
+./tessera-linux-amd64 demo
 ```

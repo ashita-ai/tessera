@@ -1,7 +1,10 @@
 .git
 **/node_modules
 internal/ui/dist
-bin
+bin/*
+!bin/release/
+bin/release/*
+!bin/release/tessera-linux-*
 **/*.db*
 **/.env*
 **/*.tsbuildinfo

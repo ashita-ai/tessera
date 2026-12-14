@@ -247,7 +247,7 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status":  "ok",
-		"version": "2.0.0",
+		"version": config.Version,
 		"dialect": s.store.Dialect(),
 	})
 }

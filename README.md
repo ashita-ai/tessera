@@ -25,6 +25,8 @@ In ancient Rome, a *tessera hospitalis* was a tablet broken in half between two 
 
 ### Start with your repository
 
+[CI builds](https://github.com/ashita-ai/tessera/actions/workflows/ci.yml) provide a `tessera-downloads` artifact for Linux, macOS and Windows on AMD64 and Arm64. Verify your file with `SHA256SUMS`, rename it to `tessera` (or `tessera.exe`) and run `chmod +x tessera` on Unix. Check the installed build with `tessera --version`.
+
 From a source checkout, run `make build` and add the binary to this shell's path with `export PATH="$PWD/bin:$PATH"`. The UI is already embedded. With Tessera installed, open a terminal in any project and run either command.
 
 ```bash
@@ -224,10 +226,11 @@ docker compose up --build
 Or run the minimal Alpine container directly with embedded SQLite:
 
 ```bash
-docker run -p 9440:9440 -p 4317:4317 \
+docker build -t tessera:local .
+docker run -p 127.0.0.1:9440:9440 -p 127.0.0.1:4317:4317 \
   -v tessera_data:/data \
   -e DATABASE_URL=sqlite:///data/tessera.db \
-  ghcr.io/ashita-ai/tessera:latest
+  tessera:local
 ```
 
 To scale on PostgreSQL, set `DATABASE_URL`:

@@ -1,6 +1,6 @@
 # Docker & PostgreSQL Deployment
 
-Tessera v2 builds into a Alpine container with Git running as non-root user `tessera` (UID `10001`), exposing:
+Tessera v2 builds into an Alpine container with Git running as non-root user `tessera` (UID `10001`), exposing:
 
 - **`:9440`** — HTTP REST v1 API, embedded React + D3 Web UI, OTLP/HTTP (`/v1/traces`), MCP (`/mcp`), `/docs`, `/openapi.yaml`, and `/healthz`
 - **`:4317`** — Embedded OTLP/gRPC trace receiver
@@ -16,6 +16,8 @@ docker compose up --build
 Open [http://localhost:9440](http://localhost:9440) once both containers report healthy.
 
 ## Production Docker Compose Example
+
+Use a published v2 image tag from [Tessera releases](https://github.com/ashita-ai/tessera/releases). Before the first v2 release, build from your checkout with `docker build -t tessera:local .` and substitute `tessera:local` for the registry image below. For Kubernetes, push that build to a registry your nodes can access.
 
 For production, enable API key authentication (`AUTH_DISABLED=false`), configure webhook signing and domain allowlists, and use strong PostgreSQL credentials:
 

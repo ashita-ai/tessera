@@ -29,6 +29,7 @@ import (
 func NewRootCmd() *cobra.Command {
 	root := &cobra.Command{
 		Use:           "tessera",
+		Version:       config.Version,
 		SilenceErrors: true,
 		SilenceUsage:  true,
 		Short:         "Service topology mapping & native service contract coordination",

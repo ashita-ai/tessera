@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ashita-ai/tessera/internal/config"
 	"github.com/ashita-ai/tessera/internal/coordinator"
 	"github.com/ashita-ai/tessera/internal/domain"
 	"github.com/ashita-ai/tessera/internal/store"
@@ -189,7 +190,7 @@ func (s *Server) Handle(ctx context.Context, req rpcRequest) *rpcResponse {
 			Result: map[string]any{
 				"protocolVersion": "2024-11-05",
 				"capabilities":    map[string]any{"tools": map[string]any{}},
-				"serverInfo":      map[string]any{"name": "tessera", "version": "2.0.0"},
+				"serverInfo":      map[string]any{"name": "tessera", "version": config.Version},
 			},
 		}
 	case "notifications/initialized":
