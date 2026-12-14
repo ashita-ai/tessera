@@ -101,11 +101,12 @@ tessera diff proto/v1/orders.proto proto/v2/orders.proto
 5. **Cardinality & `oneof` Changes (`GRPC_FIELD_CARDINALITY_CHANGED`, `GRPC_FIELD_ONEOF_CHANGED`)** — Converting singular &harr; `repeated` / `map` or moving fields into/out of a `oneof`.
 6. **Package & Method Renames (`GRPC_PACKAGE_CHANGED`, `GRPC_SERVICE_REMOVED`, `GRPC_METHOD_REMOVED`)** — Renaming `package orders.v1` to `orders.v2` changes the HTTP/2 path `/orders.v1.OrderService/GetOrder`.
 7. **Enum Removals / Renumbering (`GRPC_ENUM_VALUE_REMOVED`, `GRPC_ENUM_NUMBER_CHANGED`)**.
+8. **Integer widening (`GRPC_FIELD_INTEGER_WIDENED`)**. A new server can send an `int64` value of `2147483648` that an old `int32` client reads as `-2147483648`. Backward compatibility protects response readers. Forward compatibility protects older servers receiving new requests. Full compatibility checks both directions. Upgrade readers before sending values outside the previous range.
 
 ### Safe Protobuf Evolutions
 
 - Adding new fields with unused wire tag numbers (`GRPC_FIELD_ADDED`)
-- Widening `int32` &rarr; `int64` or `uint32` &rarr; `uint64`
+- Widening a request-only `int32` to `int64` or `uint32` to `uint64` in backward mode
 - Adding new RPC methods (`GRPC_METHOD_ADDED`), messages (`GRPC_MESSAGE_ADDED`), or enum values (`GRPC_ENUM_VALUE_ADDED`)
 
 ## 4. Check & Publish in CI

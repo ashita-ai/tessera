@@ -52,6 +52,8 @@ func migrationSuggestion(ch domain.DiffChange) string {
 		return "Restore this member and mark it @deprecated with a replacement. Check persisted queries before removal."
 	case "GQL_ARG_ADDED_REQUIRED", "GQL_INPUT_FIELD_ADDED_REQUIRED", "GQL_ARG_DEFAULT_REMOVED", "GQL_INPUT_FIELD_DEFAULT_REMOVED":
 		return "Make this input nullable or supply a default that preserves the behavior of existing operations."
+	case "GRPC_FIELD_INTEGER_WIDENED":
+		return "Keep transmitted values within the old 32-bit range until every reader supports 64-bit values. Test both sides at the boundary."
 	case "GRPC_REQUIRED_FIELD_ADDED":
 		return "Add an optional field and handle missing values from older senders."
 	case "GRPC_FIELD_NUMBER_CHANGED", "GRPC_FIELD_NUMBER_REUSED", "GRPC_FIELD_REMOVED":

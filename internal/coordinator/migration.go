@@ -84,6 +84,15 @@ func consumerAction(ch *domain.DiffChange) string {
 		return fmt.Sprintf("Handle the new concrete type in %s results. Test __typename branches and regenerate client types.", ch.NewValue)
 	case "GQL_ARG_ADDED_REQUIRED", "GQL_INPUT_FIELD_ADDED_REQUIRED", "GQL_ARG_DEFAULT_REMOVED", "GQL_INPUT_FIELD_DEFAULT_REMOVED":
 		return fmt.Sprintf("Supply %q explicitly. Validate variable payloads and persisted operations.", ch.Path)
+	case "GRPC_FIELD_INTEGER_WIDENED":
+		switch ch.Direction {
+		case "response":
+			return fmt.Sprintf("Regenerate the client and test that %q preserves 64-bit values outside the previous range, including in storage.", field)
+		case "request":
+			return fmt.Sprintf("Keep %q within the old 32-bit range until every server can read 64-bit values. Check retries and queued requests.", field)
+		default:
+			return fmt.Sprintf("Upgrade readers of %q before sending values outside the old 32-bit range. Test a round trip with the regenerated client.", field)
+		}
 	case "GRPC_FIELD_NUMBER_CHANGED", "GRPC_FIELD_NUMBER_REUSED", "GRPC_FIELD_WIRE_TYPE_CHANGED":
 		return fmt.Sprintf("Test old and new bindings against the same serialized %q values in both directions. Block rollout if decoding changes.", ch.Path)
 	}

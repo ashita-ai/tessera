@@ -121,8 +121,9 @@ func (e *Engine) Diff(oldSpec, newSpec string, mode domain.CompatibilityMode) (*
 	// Messages (wire numbers, wire types, cardinality, oneof membership)
 	oldMsgs, oldEnums := linkedTypes(oldFD)
 	newMsgs, newEnums := linkedTypes(newFD)
-	usage := rpcTypeUsage(oldFD, oldMsgs)
-	locations := rpcLocations(oldFD)
+	usage := rpcTypeUsage(oldFD, oldMsgs, "")
+	locations := rpcLocations(oldFD, "")
+	var senders *wideningSenders
 	for _, key := range sortedKeys(oldMsgs) {
 		oldMsg := oldMsgs[key]
 		if !inContract(oldFD, oldMsg, usage) {
@@ -143,12 +144,30 @@ func (e *Engine) Diff(oldSpec, newSpec string, mode domain.CompatibilityMode) (*
 		}
 		start := len(changes)
 		diffMessage(msgName, oldMsg, newMsg, &changes)
-		usage.Scope(string(oldMsg.FullName()), changes[start:])
-		locations[oldMsg.FullName()].scopeFields(oldMsg, newMsg, changes[start:])
+		name := oldMsg.FullName()
+		usage.Scope(string(name), changes[start:])
+		for i := start; i < len(changes); i++ {
+			ch := &changes[i]
+			loc := locations[name]
+			if ch.Code == "GRPC_FIELD_INTEGER_WIDENED" {
+				switch {
+				case len(ch.AffectedOperations) == 0:
+					loc = rpcLocation{} // Unknown use. Keep the interface-wide fallback.
+				case loc.direction != "":
+					ch.Severity = engine.DirectionalSeverity(mode, loc.direction == "response")
+				case mode != domain.CompatFull && mode != domain.CompatNone:
+					if senders == nil {
+						senders = indexWideningSenders(oldFD, oldMsgs, mode)
+					}
+					loc = senders.scope(name, ch)
+				}
+			}
+			loc.scopeField(oldMsg, newMsg, ch)
+		}
 	}
 	var newUsage engine.TypeUsage
 	if newFD.Imports().Len() > 0 {
-		newUsage = rpcTypeUsage(newFD, newMsgs)
+		newUsage = rpcTypeUsage(newFD, newMsgs, "")
 	}
 	for _, key := range sortedKeys(newMsgs) {
 		if _, ok := oldMsgs[key]; !ok && inContract(newFD, newMsgs[key], newUsage) {
@@ -197,13 +216,21 @@ func methodKey(m protoreflect.MethodDescriptor) string {
 
 // Use the old descriptor graph so removing a field or an entire message
 // cannot erase the evidence of which clients still use it.
-func rpcTypeUsage(fd protoreflect.FileDescriptor, messages map[string]protoreflect.MessageDescriptor) engine.TypeUsage {
+func rpcTypeUsage(fd protoreflect.FileDescriptor, messages map[string]protoreflect.MessageDescriptor, direction string) engine.TypeUsage {
 	roots := map[string][]string{}
 	for i := 0; i < fd.Services().Len(); i++ {
 		methods := fd.Services().Get(i).Methods()
 		for j := 0; j < methods.Len(); j++ {
 			m := methods.Get(j)
-			roots[methodKey(m)] = []string{string(m.Input().FullName()), string(m.Output().FullName())}
+			op := methodKey(m)
+			switch direction {
+			case "request":
+				roots[op] = []string{string(m.Input().FullName())}
+			case "response":
+				roots[op] = []string{string(m.Output().FullName())}
+			default:
+				roots[op] = []string{string(m.Input().FullName()), string(m.Output().FullName())}
+			}
 		}
 	}
 	refs := map[string][]string{}
@@ -412,6 +439,13 @@ func diffField(fpath, fname string, of, nf protoreflect.FieldDescriptor, changes
 			NewValue:  fieldTypeLabel(nf),
 			Message:   fmt.Sprintf("Field %s changed wire type from %s to %s (incompatible protobuf wire encoding)", fpath, fieldTypeLabel(of), fieldTypeLabel(nf)),
 		})
+	} else if widensInteger(of, nf) {
+		from, to := fieldTypeLabel(of), fieldTypeLabel(nf)
+		*changes = append(*changes, domain.DiffChange{
+			Code: "GRPC_FIELD_INTEGER_WIDENED", Path: fpath, FieldPath: fname, Direction: "wire",
+			Severity: domain.SeverityBreaking, OldValue: from, NewValue: to,
+			Message: fmt.Sprintf("Field %s widened from %s to %s. Older readers can silently truncate values outside the 32-bit range.", fpath, from, to),
+		})
 	}
 	if of.Cardinality() != nf.Cardinality() || of.IsMap() != nf.IsMap() {
 		*changes = append(*changes, domain.DiffChange{
@@ -506,15 +540,17 @@ func wireTypesCompatible(a, b protoreflect.FieldDescriptor) bool {
 		}
 		return true
 	}
-	// int32/int64/uint32/uint64 are wire-compatible varints only if not signed/unsigned/size mismatched;
-	// for strict service contracts, only widening int32 -> int64 or uint32 -> uint64 is safe.
-	if a.Kind() == protoreflect.Int32Kind && b.Kind() == protoreflect.Int64Kind {
-		return true
+	// Widening preserves the encoding. Whether it preserves the value
+	// depends on which side of the RPC sends the wider integer.
+	return widensInteger(a, b)
+}
+
+func widensInteger(a, b protoreflect.FieldDescriptor) bool {
+	if a.IsMap() && b.IsMap() {
+		return widensInteger(a.MapKey(), b.MapKey()) || widensInteger(a.MapValue(), b.MapValue())
 	}
-	if a.Kind() == protoreflect.Uint32Kind && b.Kind() == protoreflect.Uint64Kind {
-		return true
-	}
-	return false
+	return a.Kind() == protoreflect.Int32Kind && b.Kind() == protoreflect.Int64Kind ||
+		a.Kind() == protoreflect.Uint32Kind && b.Kind() == protoreflect.Uint64Kind
 }
 
 type fieldBudget struct{ paths, bytes int }

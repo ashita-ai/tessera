@@ -105,8 +105,8 @@ Tessera compiles `.proto` files in pure Go using `bufbuild/protocompile` (with s
 
 | Protobuf Change | Wire-Compatible? | Tessera Diff Code | Notes |
 |---|---|---|---|
-| `int32` &rarr; `int64` | **Yes** | *(compatible)* | Varint widening; wire type 0 preserved. |
-| `uint32` &rarr; `uint64` | **Yes** | *(compatible)* | Unsigned varint widening; wire type 0 preserved. |
+| `int32` &rarr; `int64` | Same encoding | `GRPC_FIELD_INTEGER_WIDENED` | Old readers can truncate signed values. Check responses in backward mode and requests in forward mode. |
+| `uint32` &rarr; `uint64` | Same encoding | `GRPC_FIELD_INTEGER_WIDENED` | Old readers can truncate unsigned values. Full compatibility protects both directions. |
 | `int64` &rarr; `sint64` | **NO — BREAKING** | `GRPC_FIELD_WIRE_TYPE_CHANGED` | `sint64` uses **ZigZag encoding**; negative values decode to garbage! |
 | `int32` &rarr; `sint32` | **NO — BREAKING** | `GRPC_FIELD_WIRE_TYPE_CHANGED` | Standard varint vs. ZigZag encoding mismatch. |
 | `int64` &rarr; `fixed64` | **NO — BREAKING** | `GRPC_FIELD_WIRE_TYPE_CHANGED` | Wire type 0 (varint) vs. wire type 1 (64-bit fixed). |
