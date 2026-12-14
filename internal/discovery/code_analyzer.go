@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -86,9 +87,10 @@ var (
 	reGoModModule = regexp.MustCompile(`(?m)^module\s+(\S+)`)
 	rePyProjName  = regexp.MustCompile(`(?m)^name\s*=\s*["']([^"']+)["']`)
 
-	reCodeHTTPURL = regexp.MustCompile(`(?i)\b(?:https?|grpcs?)://([a-z0-9][a-z0-9._-]*)`)
-	reConnURI     = regexp.MustCompile(`(?i)\b(postgres|postgresql|sqlite|redis|rediss|mysql|mongodb\+srv|mongodb|clickhouse|amqp|amqps|nats)://[^\s"'\x60,;)]+`)
-	reFrontendAPI = regexp.MustCompile(`(?:fetch\(\s*['"\x60]/(api|v1)/|proxy\s*:\s*\{)`)
+	reSourceScheme     = regexp.MustCompile(`(?i)\b(?:https?|grpcs?|postgres|postgresql|sqlite|redis|rediss|mysql|mongodb\+srv|mongodb|clickhouse|amqp|amqps|nats)$`)
+	reSourceHost       = regexp.MustCompile(`(?i)^[a-z0-9][a-z0-9._-]*`)
+	reConnectionTarget = regexp.MustCompile(`^[^\s"'\x60,;)]+`)
+	reFrontendAPI      = regexp.MustCompile(`(?:fetch\(\s*['"\x60]/(api|v1)/|proxy\s*:\s*\{)`)
 )
 
 var ignoredEnvVars = map[string]bool{
@@ -1120,6 +1122,17 @@ func analyzeDotEnv(sig *codeSignals, content string) {
 	}
 }
 
+func scanEnvKeys(sig *codeSignals, content string, patterns ...*regexp.Regexp) {
+	for _, pattern := range patterns {
+		for _, match := range pattern.FindAllStringSubmatch(content, -1) {
+			if key := match[1]; !ignoredEnvVars[key] {
+				sig.envVars[key] = true
+				checkEnvKeyAndValue(sig, key, "")
+			}
+		}
+	}
+}
+
 func analyzeGoSource(sig *codeSignals, relPath, content string) {
 	content = analyzeGoHTTP(sig, relPath, content)
 	for _, m := range reGoGRPCReg.FindAllStringSubmatch(content, -1) {
@@ -1128,13 +1141,8 @@ func analyzeGoSource(sig *codeSignals, relPath, content string) {
 		}
 	}
 
-	// Env vars
-	for _, m := range reGoEnv.FindAllStringSubmatch(content, -1) {
-		k := m[1]
-		if !ignoredEnvVars[k] {
-			sig.envVars[k] = true
-			checkEnvKeyAndValue(sig, k, "")
-		}
+	if strings.Contains(content, "os.Getenv") || strings.Contains(content, "os.LookupEnv") || strings.Contains(content, "envOr(") {
+		scanEnvKeys(sig, content, reGoEnv)
 	}
 
 	// Imports -> DB / Queue / External SDKs
@@ -1161,20 +1169,8 @@ func analyzeJSSource(sig *codeSignals, relPath, content string) {
 		}
 	}
 
-	// Env vars
-	for _, m := range reJSEnvDot.FindAllStringSubmatch(content, -1) {
-		k := m[1]
-		if !ignoredEnvVars[k] {
-			sig.envVars[k] = true
-			checkEnvKeyAndValue(sig, k, "")
-		}
-	}
-	for _, m := range reJSEnvIdx.FindAllStringSubmatch(content, -1) {
-		k := m[1]
-		if !ignoredEnvVars[k] {
-			sig.envVars[k] = true
-			checkEnvKeyAndValue(sig, k, "")
-		}
+	if strings.Contains(content, ".env") {
+		scanEnvKeys(sig, content, reJSEnvDot, reJSEnvIdx)
 	}
 
 	// Imports -> DB / Queue / External SDKs
@@ -1191,39 +1187,29 @@ func analyzeJSSource(sig *codeSignals, relPath, content string) {
 
 func analyzePythonSource(sig *codeSignals, relPath, content string) {
 	// Matching decorators at the start of a line avoids commented-out handlers.
-	for i, line := range strings.Split(content, "\n") {
+	lineNo := 0
+	for line := range strings.SplitSeq(content, "\n") {
+		lineNo++
 		line = strings.TrimSpace(line)
 		if !strings.HasPrefix(line, "@") {
 			continue
 		}
 		if m := rePyDecorator.FindStringSubmatch(line); m != nil {
-			sig.addRoute(strings.ToUpper(m[1]), m[2], relPath, i+1)
+			sig.addRoute(strings.ToUpper(m[1]), m[2], relPath, lineNo)
 		}
 		if m := rePyFlaskRt.FindStringSubmatch(line); m != nil {
 			methods := rePyMethods.FindAllStringSubmatch(m[2], -1)
 			if len(methods) == 0 {
-				sig.addRoute("GET", m[1], relPath, i+1)
+				sig.addRoute("GET", m[1], relPath, lineNo)
 			}
 			for _, method := range methods {
-				sig.addRoute(method[1], m[1], relPath, i+1)
+				sig.addRoute(method[1], m[1], relPath, lineNo)
 			}
 		}
 	}
 
-	// Env vars
-	for _, m := range rePyEnv.FindAllStringSubmatch(content, -1) {
-		k := m[1]
-		if !ignoredEnvVars[k] {
-			sig.envVars[k] = true
-			checkEnvKeyAndValue(sig, k, "")
-		}
-	}
-	for _, m := range rePyEnvIdx.FindAllStringSubmatch(content, -1) {
-		k := m[1]
-		if !ignoredEnvVars[k] {
-			sig.envVars[k] = true
-			checkEnvKeyAndValue(sig, k, "")
-		}
+	if strings.Contains(content, "os.") {
+		scanEnvKeys(sig, content, rePyEnv, rePyEnvIdx)
 	}
 
 	// Imports
@@ -1325,41 +1311,71 @@ func checkEnvKeyAndValue(sig *codeSignals, key, value string) {
 }
 
 func scanURIsAndURLs(sig *codeSignals, content string) {
-	for _, m := range reConnURI.FindAllStringSubmatch(content, -1) {
-		if len(m) > 1 {
-			scheme := strings.ToLower(m[1]) + "://"
+	// Search for the literal delimiter first. Inspect only a short suffix
+	// before it (including the word boundary) and the host after it. A URL
+	// in one line should not require regex matching the entire source file.
+	search, connectionEnd, hostEnd := 0, 0, 0
+	for {
+		delta := strings.Index(content[search:], "://")
+		if delta < 0 {
+			return
+		}
+		sep := search + delta
+		search = sep + 3
+		rawScheme := reSourceScheme.FindString(content[max(0, sep-40):sep])
+		scheme := strings.ToLower(rawScheme)
+		if scheme == "" {
+			continue
+		}
+		switch scheme {
+		case "http", "https", "grpc", "grpcs":
+			if sep-len(rawScheme) < hostEnd {
+				continue
+			}
+			rawHost := reSourceHost.FindString(content[search:])
+			hostEnd = search + len(rawHost)
+			host := strings.ToLower(rawHost)
+			if host != "" {
+				recordSourceHost(sig, host)
+			}
+		default:
+			// A second database URI inside an existing connection string
+			// is part of its payload, not an independent endpoint.
+			if sep-len(rawScheme) < connectionEnd {
+				continue
+			}
+			target := reConnectionTarget.FindString(content[search:])
+			if target == "" {
+				continue
+			}
+			connectionEnd = search + len(target)
+			uri := scheme + "://"
 			for _, pat := range dbPatterns {
-				for _, uri := range pat.uris {
-					if scheme == uri {
-						sig.databases[pat.name] = true
-					}
+				if slices.Contains(pat.uris, uri) {
+					sig.databases[pat.name] = true
 				}
 			}
 			for _, pat := range queuePatterns {
-				for _, uri := range pat.uris {
-					if scheme == uri {
-						sig.queues[pat.name] = true
-					}
+				if slices.Contains(pat.uris, uri) {
+					sig.queues[pat.name] = true
 				}
 			}
 		}
 	}
-	for _, m := range reCodeHTTPURL.FindAllStringSubmatch(content, -1) {
-		if len(m) > 1 {
-			host := strings.ToLower(m[1])
-			matchedExt := false
-			for _, pat := range externalPatterns {
-				for _, sub := range pat.urlSubstrings {
-					if host == sub || strings.HasSuffix(host, "."+sub) {
-						sig.externalAPIs[pat.name] = true
-						matchedExt = true
-					}
-				}
-			}
-			if !matchedExt && host != "" && host != "localhost" && host != "127.0.0.1" && host != "0.0.0.0" {
-				sig.calledHosts[host] = "url://" + host
+}
+
+func recordSourceHost(sig *codeSignals, host string) {
+	matched := false
+	for _, pat := range externalPatterns {
+		for _, sub := range pat.urlSubstrings {
+			if host == sub || strings.HasSuffix(host, "."+sub) {
+				sig.externalAPIs[pat.name] = true
+				matched = true
 			}
 		}
+	}
+	if !matched && host != "localhost" && host != "127.0.0.1" && host != "0.0.0.0" {
+		sig.calledHosts[host] = "url://" + host
 	}
 }
 
