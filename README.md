@@ -178,6 +178,7 @@ Tessera never flattens service specs into lossy JSON Schema. Each protocol runs 
 | `tessera changeset show` | Inspect migration plans, responses and conflicts | `tessera changeset show ID` |
 | `tessera changeset ack` | Record a consumer response | `tessera changeset ack ID --consumer billing-svc --response migrating` |
 | `tessera changeset refresh` | Start a fresh review when consumer impact changes | `tessera changeset refresh ID` |
+| `tessera changeset rebase` | [Preview a three-way merge](docs/guides/ci-cd.md#merge-a-stale-proposal) when a newer contract has shipped | `tessera changeset rebase ID` |
 | `tessera changeset withdraw` | Close an obsolete draft | `tessera changeset withdraw ID --confirm` |
 | `tessera publish` | Auto-publish compatible updates or open an atomic ChangeSet on breaking changes | `tessera publish --manifest tessera.yaml --ref "PR#412" --actor alice` |
 | `tessera map` | Print live service topology from server or scan a local repo for specs & `CODEOWNERS` | `tessera map` / `tessera map --local .` |

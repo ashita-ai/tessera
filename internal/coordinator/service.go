@@ -388,14 +388,7 @@ func (c *Coordinator) publish(ctx context.Context, svc *domain.Service, in Publi
 	if in.CheckToken != "" && in.CheckToken != check.CheckToken {
 		return nil, domain.Conflict("CHECK_STALE", "The active contract, submitted edits or affected consumers changed since your check. Review the latest contract and run the check again before publishing.")
 	}
-	// A manifest can include untouched siblings. Publishing them would reuse
-	// their current version and abort an otherwise valid update.
-	var changes []domain.InterfaceChange
-	for _, ch := range check.Changes {
-		if len(ch.Diff.Changes) > 0 || ch.CurrentVersion == "" {
-			changes = append(changes, ch)
-		}
-	}
+	changes := changedInterfaces(check.Changes)
 	if len(changes) == 0 {
 		return &PublishResult{Action: "no_change", Summary: fmt.Sprintf("No changes detected for %s", svc.Name)}, nil
 	}
@@ -592,4 +585,16 @@ func (c *Coordinator) notifyChangeSet(ctx context.Context, evType string, cs *do
 			"affected_services": len(cs.AffectedServices),
 		},
 	}, teamIDs)
+}
+
+func changedInterfaces(candidates []domain.InterfaceChange) []domain.InterfaceChange {
+	// A manifest can include untouched siblings. Publishing them would reuse
+	// their current version and abort an otherwise valid update.
+	var changes []domain.InterfaceChange
+	for _, ch := range candidates {
+		if len(ch.Diff.Changes) > 0 || ch.CurrentVersion == "" {
+			changes = append(changes, ch)
+		}
+	}
+	return changes
 }

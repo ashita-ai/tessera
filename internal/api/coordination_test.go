@@ -92,6 +92,11 @@ func TestAuthenticatedReview(t *testing.T) {
 	const approve = `{"consumer_service_id":"consumer","response":"approved"}`
 	request("consumer", detail+"/withdraw", "{}", 403)
 	request("consumer", detail+"/refresh", "{}", 403)
+	request("consumer", detail+"/rebase/preview", "{}", 403)
+	request("consumer", detail+"/rebase", "{}", 403)
+	request("producer", detail+"/rebase/preview", "{}", 409)
+	request("producer", detail+"/rebase", "{}", 400)
+	request("admin", detail+"/rebase/preview", "{", 400)
 	request("producer", detail+"/refresh", "{", 400)
 	if got := request("producer", detail+"/refresh", "{}", 409); !strings.Contains(got, "CHANGESET_CURRENT") {
 		t.Fatal(got)

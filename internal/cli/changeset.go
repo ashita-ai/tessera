@@ -34,6 +34,7 @@ func newChangeSetCmd() *cobra.Command {
   tessera changeset show <id>
   tessera changeset ack <id> --consumer billing-svc --response blocked --notes "Still reading currency"
   tessera changeset refresh <id>
+  tessera changeset rebase <id>
   tessera changeset withdraw <id> --confirm`,
 		PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
 			return validateFormat(opt.format)
@@ -116,7 +117,7 @@ func newChangeSetCmd() *cobra.Command {
 	refresh := &cobra.Command{
 		Use:   "refresh <id>",
 		Short: "Replace a pending proposal after consumer impact changes",
-		Long:  "Start a new review when consumer impact changed. The old proposal is withdrawn and approvals do not transfer. Only the producer team or an admin can refresh. If the active contract changed, merge the latest contract and resubmit.",
+		Long:  "Start a new review when consumer impact changed. The old proposal is withdrawn and approvals do not transfer. Only the producer team or an admin can refresh. If the active contract changed, run tessera changeset rebase to preview a merge.",
 		Args:  changeSetIDArg,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			var result coordinator.Review
@@ -130,7 +131,7 @@ func newChangeSetCmd() *cobra.Command {
 		},
 	}
 	refresh.Flags().StringVar(&actor, "actor", os.Getenv("USER"), "Actor name")
-	cmd.AddCommand(list, show, opt.ackCmd(), refresh, opt.withdrawCmd())
+	cmd.AddCommand(list, show, opt.ackCmd(), refresh, opt.rebaseCmd(), opt.withdrawCmd())
 	return cmd
 }
 
@@ -261,6 +262,7 @@ func printChangeSet(out io.Writer, result coordinator.Review) {
 		case "CHANGESET_IMPACT_CHANGED":
 			fmt.Fprintf(out, "The producer can start a new review with tessera changeset refresh %s\nPrevious approvals will not transfer.\n", cs.ID)
 		case "CHANGESET_STALE":
+			fmt.Fprintf(out, "Preview the merge with tessera changeset rebase %s\n", cs.ID)
 			fmt.Fprintf(out, "The producer can close this draft with tessera changeset withdraw %s --confirm\n", cs.ID)
 		}
 		fmt.Fprintln(out, "\nOriginal review")

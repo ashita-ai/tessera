@@ -47,6 +47,43 @@ if ! tessera publish --format json --check-token "$token" > publish.json 2> erro
 fi
 ```
 
+### Merge a stale proposal
+
+Run `tessera changeset show ID` on a pending review. For `CHANGESET_IMPACT_CHANGED`, use `tessera changeset refresh ID` to recalculate who needs to approve. For `CHANGESET_STALE`, a newer version of a contract has shipped. The producer team or an administrator can preview a replacement.
+
+```sh
+tessera changeset rebase ID --format json > preview.json
+jq '{status, summary, conflicts, changes: .check.changes, consumers: .check.affected_services}' preview.json
+```
+
+Tessera compares the reviewed baseline, the active contract and the proposed contract. It merges independent OpenAPI mapping edits and treats arrays as whole values. For example, a new published endpoint can coexist with a proposed response field removal. Verify the full merged specification, including references, descriptions and formatting, before replacing the review. Formatting and comments can change.
+
+If `status` is `conflict`, inspect each interface. Each overlap lists its JSON pointer, the old value, the active value and the proposed value as YAML fragments. A JSON null means that the key is absent. To keep the proposed version string and the active tags, create a file named `choices.json` with the interface name, the active contract ID from the preview and the relevant paths.
+
+```json
+{
+  "orders-http": {
+    "active_contract_id": "ID-FROM-PREVIEW",
+    "paths": {"/info/version": "proposed", "/tags": "active"}
+  }
+}
+```
+
+```sh
+tessera changeset rebase ID --choices choices.json --format json > preview.json
+```
+
+After reviewing the result, use the token from this preview. Omit `--choices choices.json` on both commands when the preview required no choices.
+
+```sh
+token=$(jq -er 'select(.status == "ready") | .rebase_token' preview.json) || exit 1
+tessera changeset rebase ID --choices choices.json --apply "$token"
+```
+
+The server repeats the check inside the transaction. A stale token stops the replacement. The new review starts with fresh versions for changed baselines and no approvals. The old review and its responses remain available for audit. Rebasing never publishes a contract or edits the repository. Keep the merged document in sync with your source files.
+
+If the proposed values are already live, `already_applied` lets you know the old review can be withdrawn. For `resubmit`, the merged document no longer needs a proposal. Verify the merged specs and follow the normal publication flow. Simultaneous edits to Protobuf or GraphQL sources, conflicting guarantees, ambiguous YAML and policy changes can require manual reconciliation.
+
 ## GitHub Actions for a service repository
 
 Set the repository variable `TESSERA_URL` and the secret `TESSERA_API_KEY`. Use a credential with only the permissions required for each job. For untrusted contributions, run the offline review with no secrets. The server gate below assumes trusted same-repository branches. The publish job runs only after a push to `main`.

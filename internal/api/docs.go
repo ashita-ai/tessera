@@ -347,7 +347,9 @@ const apiDocsHTML = `<!doctype html>
       <div class="endpoint"><div class="ep-head"><span class="method GET">GET</span><code class="path">/api/v1/changesets/{id}</code></div><p class="desc">Inspect migration plans, consumer responses, traffic coverage gaps and changes since the review began.</p></div>
       <div class="endpoint"><div class="ep-head"><span class="method POST">POST</span><code class="path">/api/v1/changesets/{id}/acknowledge</code></div><p class="desc">Record a consumer service response (<code>approved</code>, <code>migrating</code>, or <code>blocked</code>). Auto-publishes the ChangeSet once all blocking consumers approve and there are no traffic coverage gaps.</p></div>
       <div class="endpoint"><div class="ep-head"><span class="method POST">POST</span><code class="path">/api/v1/changesets/{id}/force-publish</code></div><p class="desc">Admin override to publish a pending ChangeSet with a mandatory audit-logged reason.</p></div>
-      <div class="endpoint"><div class="ep-head"><span class="method POST">POST</span><code class="path">/api/v1/changesets/{id}/refresh</code></div><p class="desc">As the producer team or an administrator, replace a pending ChangeSet after consumer impact changes. The new review starts without approvals. Merge a newer contract manually.</p></div>
+      <div class="endpoint"><div class="ep-head"><span class="method POST">POST</span><code class="path">/api/v1/changesets/{id}/refresh</code></div><p class="desc">As the producer team or an administrator, replace a pending ChangeSet after consumer impact changes. The new review starts without approvals. For a newer contract, preview a rebase.</p></div>
+      <div class="endpoint"><div class="ep-head"><span class="method POST">POST</span><code class="path">/api/v1/changesets/{id}/rebase/preview</code></div><p class="desc">Compare the proposed and published edits. Review overlapping paths, merged specifications and current callers before replacing a stale review.</p></div>
+      <div class="endpoint"><div class="ep-head"><span class="method POST">POST</span><code class="path">/api/v1/changesets/{id}/rebase</code></div><p class="desc">Supply the preview token and the same choices to create a new pending review. This withdraws the previous review and never publishes.</p></div>
       <div class="endpoint"><div class="ep-head"><span class="method POST">POST</span><code class="path">/api/v1/changesets/{id}/withdraw</code></div><p class="desc">Withdraw a pending ChangeSet as the producer team or an administrator.</p></div>
     </section>
 
@@ -912,6 +914,67 @@ paths:
         "201": { description: Pending replacement ChangeSet without approvals }
         "403": { description: Requires the producer team or an administrator }
         "409": { description: Review is current or closed, contract changed or a replacement already exists }
+  /api/v1/changesets/{id}/rebase/preview:
+    post:
+      summary: Preview a three-way merge of a stale review
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                choices:
+                  type: object
+                  description: Overlapping edits by interface name
+                  additionalProperties:
+                    type: object
+                    required: [active_contract_id, paths]
+                    properties:
+                      active_contract_id: { type: string }
+                      paths:
+                        type: object
+                        description: Decisions by JSON pointer
+                        additionalProperties: { type: string, enum: [active, proposed] }
+      responses:
+        "200": { description: Preview with conflicts or a merged check and a rebase_token when ready }
+        "400": { description: Invalid request }
+        "403": { description: Requires the producer team or an administrator }
+        "409": { description: The proposal or its baseline changed }
+  /api/v1/changesets/{id}/rebase:
+    post:
+      summary: Replace a stale review using its checked preview token
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [rebase_token]
+              properties:
+                actor: { type: string }
+                rebase_token: { type: string }
+                choices:
+                  type: object
+                  description: Overlapping edits by interface name
+                  additionalProperties:
+                    type: object
+                    required: [active_contract_id, paths]
+                    properties:
+                      active_contract_id: { type: string }
+                      paths:
+                        type: object
+                        description: Decisions by JSON pointer
+                        additionalProperties: { type: string, enum: [active, proposed] }
+      responses:
+        "201": { description: Pending replacement ChangeSet with no prior approvals }
+        "400": { description: Invalid request }
+        "403": { description: Requires the producer team or an administrator }
+        "409": { description: The proposal or its baseline changed }
   /api/v1/changesets/{id}/withdraw:
     post:
       summary: Withdraw a pending ChangeSet as the producer team or an administrator

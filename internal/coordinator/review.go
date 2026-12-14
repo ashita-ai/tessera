@@ -120,7 +120,7 @@ func (b baselineChange) versions() string {
 func (a assessment) conflict(cs *domain.ChangeSet) *ReviewConflict {
 	if len(a.stale) > 0 {
 		first := a.stale[0]
-		return &ReviewConflict{Code: "CHANGESET_STALE", Message: fmt.Sprintf("The active contract changed for %s (%s). Withdraw this proposal, merge the latest contract and resubmit.", first.reviewed.InterfaceName, first.versions())}
+		return &ReviewConflict{Code: "CHANGESET_STALE", Message: fmt.Sprintf("The active contract changed for %s (%s). Preview a rebase against the latest contract or merge the changes manually and resubmit.", first.reviewed.InterfaceName, first.versions())}
 	}
 	if !sameImpact(cs.AffectedServices, a.affected) {
 		return &ReviewConflict{Code: "CHANGESET_IMPACT_CHANGED", Message: "The affected consumers, owners or migration steps have changed. Refresh the review to collect new approvals."}

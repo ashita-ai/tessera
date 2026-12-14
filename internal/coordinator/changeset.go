@@ -200,32 +200,46 @@ func (c *Coordinator) RefreshChangeSet(ctx context.Context, id, actor string) (*
 		if conflict == nil {
 			return domain.Conflict("CHANGESET_CURRENT", "The current review still applies. No approvals were reset.")
 		}
-		svc, err := tx.store.GetService(ctx, old.ServiceID)
-		if err != nil {
-			return err
-		}
-		replacement = &domain.ChangeSet{
-			ServiceID: old.ServiceID, ServiceName: svc.Name, Title: old.Title, Description: old.Description,
-			SourceRef: old.SourceRef, Status: domain.ChangeSetPending, ChangeType: old.ChangeType,
-			ProposedByTeamID: svc.OwnerTeamID, ProposedByActor: old.ProposedByActor, ExpiresAt: old.ExpiresAt,
-			Changes: a.changes, AffectedServices: a.affected,
-		}
-		existing, err := tx.pendingMatch(ctx, replacement)
-		if err != nil {
-			return err
-		}
-		if existing != nil {
-			return domain.Conflict("CHANGESET_ALREADY_PENDING", fmt.Sprintf("An updated review already exists. Use ChangeSet %s.", existing.ID))
-		}
-		if err := tx.createReview(ctx, replacement, actor, "human", old.ID); err != nil {
-			return err
-		}
-		return tx.withdraw(ctx, old, actor, replacement.ID)
+		replacement, err = tx.replaceReview(ctx, old, actor, old.ChangeType, a.changes, a.affected)
+		return err
 	})
 	if err != nil {
 		return nil, err
 	}
+	c.notifyReplacement(ctx, replacement, id)
+	return replacement, nil
+}
+
+func (c *Coordinator) notifyReplacement(ctx context.Context, replacement *domain.ChangeSet, id string) {
 	c.notifyChangeSet(ctx, "changeset.created", replacement, fmt.Sprintf("Review refreshed for %s. ChangeSet %s replaces %s. Previous approvals do not carry over.", replacement.ServiceName, replacement.ID, id))
+}
+
+// replaceReview runs inside withPending. Both transitions and their linked
+// audit entries must commit together, with notifications only after commit.
+func (c *Coordinator) replaceReview(ctx context.Context, old *domain.ChangeSet, actor string, kind domain.ChangeType, changes []domain.InterfaceChange, affected []domain.AffectedService) (*domain.ChangeSet, error) {
+	svc, err := c.store.GetService(ctx, old.ServiceID)
+	if err != nil {
+		return nil, err
+	}
+	replacement := &domain.ChangeSet{
+		ServiceID: old.ServiceID, ServiceName: svc.Name, Title: old.Title, Description: old.Description,
+		SourceRef: old.SourceRef, Status: domain.ChangeSetPending, ChangeType: kind,
+		ProposedByTeamID: svc.OwnerTeamID, ProposedByActor: old.ProposedByActor, ExpiresAt: old.ExpiresAt,
+		Changes: changes, AffectedServices: affected,
+	}
+	existing, err := c.pendingMatch(ctx, replacement)
+	if err != nil {
+		return nil, err
+	}
+	if existing != nil {
+		return nil, domain.Conflict("CHANGESET_ALREADY_PENDING", fmt.Sprintf("An updated review already exists. Use ChangeSet %s.", existing.ID))
+	}
+	if err := c.createReview(ctx, replacement, actor, "human", old.ID); err != nil {
+		return nil, err
+	}
+	if err := c.withdraw(ctx, old, actor, replacement.ID); err != nil {
+		return nil, err
+	}
 	return replacement, nil
 }
 

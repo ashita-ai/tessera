@@ -788,25 +788,32 @@ func (s *Server) handleForcePublishChangeSet(w http.ResponseWriter, r *http.Requ
 	})
 }
 
-// Refresh and withdrawal both terminate the original review. Restrict
-// them to the producer team or an administrator when keys are enabled.
-func (s *Server) reviewActor(r *http.Request) (string, error) {
+// Only the current producer team or an administrator may replace or
+// withdraw a review. The same check protects the three-way merge preview.
+func (s *Server) authorizeReviewChange(r *http.Request) error {
 	if !s.isAdmin(r) {
 		key, ok := r.Context().Value(authCtxKey{}).(*domain.APIKey)
 		if !ok || key.TeamID == "" {
-			return "", domain.ErrForbidden
+			return domain.ErrForbidden
 		}
 		cs, err := s.store.GetChangeSet(r.Context(), r.PathValue("id"))
 		if err != nil {
-			return "", err
+			return err
 		}
 		svc, err := s.store.GetService(r.Context(), cs.ServiceID)
 		if err != nil {
-			return "", err
+			return err
 		}
 		if svc.OwnerTeamID != key.TeamID {
-			return "", domain.ErrForbidden
+			return domain.ErrForbidden
 		}
+	}
+	return nil
+}
+
+func (s *Server) reviewActor(r *http.Request) (string, error) {
+	if err := s.authorizeReviewChange(r); err != nil {
+		return "", err
 	}
 	var in struct {
 		Actor string `json:"actor"`
@@ -817,6 +824,50 @@ func (s *Server) reviewActor(r *http.Request) (string, error) {
 		}
 	}
 	return in.Actor, nil
+}
+
+func (s *Server) handleRebasePreview(w http.ResponseWriter, r *http.Request) {
+	if err := s.authorizeReviewChange(r); err != nil {
+		writeErr(w, err)
+		return
+	}
+	var in struct {
+		Choices coordinator.RebaseChoices `json:"choices,omitempty"`
+	}
+	if r.ContentLength != 0 {
+		if err := decodeJSON(r, &in); err != nil {
+			writeErr(w, err)
+			return
+		}
+	}
+	result, err := s.coordinator.PreviewRebase(r.Context(), r.PathValue("id"), in.Choices)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, result)
+}
+
+func (s *Server) handleRebaseChangeSet(w http.ResponseWriter, r *http.Request) {
+	if err := s.authorizeReviewChange(r); err != nil {
+		writeErr(w, err)
+		return
+	}
+	var in struct {
+		Choices coordinator.RebaseChoices `json:"choices,omitempty"`
+		Token   string                    `json:"rebase_token"`
+		Actor   string                    `json:"actor"`
+	}
+	if err := decodeJSON(r, &in); err != nil {
+		writeErr(w, err)
+		return
+	}
+	result, err := s.coordinator.RebaseChangeSet(r.Context(), r.PathValue("id"), in.Token, in.Actor, in.Choices)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{"changeset": result})
 }
 
 func (s *Server) handleRefreshChangeSet(w http.ResponseWriter, r *http.Request) {
