@@ -137,7 +137,13 @@ jobs:
       - name: Build Linux, macOS and Windows downloads
         run: scripts/package.sh "$ARCH" "$VERSION"
       - name: Open a local map with the Linux download
-        run: node scripts/smoke-download.mjs bin/release "$VERSION"
+        run: |
+          options=()
+          if [[ "$ARCH" == amd64 ]]; then
+            npm ci --prefix frontend --ignore-scripts
+            options+=(--browser)
+          fi
+          node scripts/smoke-download.mjs bin/release "$VERSION" "${options[@]}"
       - name: Exercise the release container on its native CPU
         run: |
           docker build --target packaged --tag "tessera:$ARCH" \

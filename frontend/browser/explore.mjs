@@ -1,0 +1,43 @@
+// Check the UI embedded in the actual download. Each viewport has its own
+// fresh session, so a cached graph cannot make the first render pass.
+import assert from "node:assert/strict";
+import { chromium } from "playwright-core";
+
+export async function checkExplore(url, sendCall) {
+  const browser = await chromium.launch({ channel: "chrome" });
+  const errors = [];
+  try {
+    const pages = await Promise.all([1440, 390].map(async (width) => {
+      const page = await browser.newPage({ viewport: { width, height: 900 } });
+      page.setDefaultTimeout(20000);
+      page.on("pageerror", (error) => errors.push(error.message));
+      page.on("response", (response) => {
+        if (response.status() >= 400) errors.push(response.status() + " " + response.url());
+      });
+      await page.goto(url);
+      const report = page.getByRole("button", { name: "View scan report" });
+      await report.click();
+      const dialog = page.getByRole("dialog", { name: "Initial scan report" });
+      await dialog.getByRole("button", { name: "Nodes (2)" }).click();
+      await dialog.getByLabel("Search scan results").fill("catalog");
+      await dialog.getByRole("button", { name: "Nodes (1)" }).waitFor();
+      await page.keyboard.press("Escape");
+      await dialog.waitFor({ state: "hidden" });
+      await report.and(page.locator(":focus")).waitFor();
+      await page.getByText("Connect local traces", { exact: true }).click();
+      await page.getByText("0 server requests · 0 calls between nodes").waitFor();
+      return page;
+    }));
+
+    await sendCall();
+    for (const page of pages) {
+      await page.getByText("1 server request · 1 call between nodes").waitFor();
+      await page.getByRole("link", { name: /Server Requests\s+1/i }).waitFor();
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth), 0);
+      console.log("Explore report, search and live traffic passed at", page.viewportSize().width, "px");
+    }
+    assert.deepEqual(errors, []);
+  } finally {
+    await browser.close();
+  }
+}

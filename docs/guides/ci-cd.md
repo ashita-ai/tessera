@@ -226,7 +226,16 @@ For Kubernetes, the suite verifies Online Boutique's workload count, Service ali
 
 To run the same checks on GitHub, open the CI workflow, select **Run workflow** and enable **Check discovery against seven pinned open-source projects**. Ordinary pushes and pull requests skip the external downloads.
 
-The [CI workflow](https://github.com/ashita-ai/tessera/actions/workflows/ci.yml) exercises the Go race suite against SQLite and PostgreSQL, verifies frontend tests and builds the Dockerfile from source. Native Linux runners for AMD64 and Arm64 build and start the release containers, check the embedded UI and inspect a seeded pending review. Linux, macOS and Windows runners each launch the matching AMD64 and Arm64 binaries on native hardware. The test opens a map from a fresh project and verifies the embedded UI. It exports a client span and server span separately, then checks that the graph records one call to the correct route, the initial scan stays unchanged and the project contains no unexpected files. The `tessera-downloads` artifact contains all six executables and `SHA256SUMS`. On Unix, restore the executable bit after extracting an artifact.
+The [CI workflow](https://github.com/ashita-ai/tessera/actions/workflows/ci.yml) exercises the Go race suite against SQLite and PostgreSQL, verifies frontend tests and builds the Dockerfile from source. Native Linux runners for AMD64 and Arm64 build and start the release containers, check the embedded UI and inspect a seeded pending review. Linux, macOS and Windows runners each launch the matching AMD64 and Arm64 binaries on native hardware. The test opens a map from a fresh project and verifies the embedded UI. It exports a client span and server span separately, then checks that the graph records one call to the correct route, the initial scan stays unchanged and the project contains no unexpected files.
+
+The Linux AMD64 job also opens the packaged app in Chrome at desktop and phone widths. It searches the scan report, verifies that Escape restores focus, and waits for the live map and request counter to update without a page reload. To reproduce this with Google Chrome installed, extract the downloads into `bin/release` and run these commands from the repository root. Replace `2.0.0-dev` with the packaged version when testing a release.
+
+```bash
+npm ci --prefix frontend --ignore-scripts
+node scripts/smoke-download.mjs bin/release 2.0.0-dev --browser
+```
+
+The `tessera-downloads` artifact contains all six executables and `SHA256SUMS`. On Unix, restore the executable bit after extracting an artifact.
 
 Pull requests and manual runs build previews only. Changes to documentation on `main` deploy through the Pages workflow. A push of a stable tag such as `v2.1.0` on a commit already in `main` runs all package checks before publishing the GitHub Release and the multi-platform image at `ghcr.io/ashita-ai/tessera`. Use a protected tag rule to limit release permission to maintainers. The release job uses the repository token with package and contents write access. Ensure the repository can write to the package and set package visibility appropriately for your users.
 

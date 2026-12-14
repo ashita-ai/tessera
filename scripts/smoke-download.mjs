@@ -7,8 +7,9 @@ import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 
-const [, , directory, version] = process.argv;
-assert(directory && version, "Usage: node scripts/smoke-download.mjs DIRECTORY VERSION");
+const [, , directory, version, option] = process.argv;
+const useBrowser = option === "--browser";
+assert(directory && version && (!option || useBrowser), "Usage: node scripts/smoke-download.mjs DIRECTORY VERSION [--browser]");
 const windows = process.platform === "win32";
 const os = windows ? "windows" : process.platform;
 // A runner can use an emulated Node build. Exercise the runner's native download.
@@ -26,7 +27,7 @@ try {
   catalog: {image: catalog}
 `);
   const child = spawn(binary, ["explore", "."], {
-    cwd, stdio: ["ignore", "pipe", "inherit"], timeout: 30000,
+    cwd, stdio: ["ignore", "pipe", "inherit"], timeout: useBrowser ? 120000 : 30000,
   });
   const closed = once(child, "close");
   try {
@@ -67,17 +68,25 @@ try {
       });
       assert.equal(response.status, 200, await response.text());
     }
-    const traceId = "0123456789abcdef0123456789abcdef";
-    const parentSpanId = "1111111111111111";
-    const method = attr("http.request.method", "GET");
-    await exportSpan("app", {
-      traceId, spanId: parentSpanId, kind: 3, name: "HTTP GET",
-      attributes: [method, attr("server.address", "127.0.0.1")],
-    });
-    await exportSpan("catalog", {
-      traceId, parentSpanId, spanId: "2222222222222222", kind: 2, name: "GET /items/{id}",
-      attributes: [method, attr("url.path", "/items/42")],
-    });
+    async function sendCall() {
+      const traceId = "0123456789abcdef0123456789abcdef";
+      const parentSpanId = "1111111111111111";
+      const method = attr("http.request.method", "GET");
+      await exportSpan("app", {
+        traceId, spanId: parentSpanId, kind: 3, name: "HTTP GET",
+        attributes: [method, attr("server.address", "127.0.0.1")],
+      });
+      await exportSpan("catalog", {
+        traceId, parentSpanId, spanId: "2222222222222222", kind: 2, name: "GET /items/{id}",
+        attributes: [method, attr("url.path", "/items/42")],
+      });
+    }
+    if (useBrowser) {
+      const { checkExplore } = await import("../frontend/browser/explore.mjs");
+      await checkExplore(url, sendCall);
+    } else {
+      await sendCall();
+    }
     const graph = await (await get("api/v1/topology")).json();
     assert.equal(graph.nodes.length, 2);
     assert.equal(graph.edges.length, 1);
