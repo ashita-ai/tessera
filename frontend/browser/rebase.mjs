@@ -63,13 +63,50 @@ export async function checkRebase(binary, cwd) {
     assert.match(next.changes[0].raw_spec, /x-release: stable/);
     assert.match(next.changes[0].raw_spec, /2\.0\.0/);
     assert.equal((await active()).raw_spec, raw);
-    const acknowledged = page.waitForResponse(r => r.url().endsWith("/acknowledge") && r.request().method() === "POST");
-    await button("Approve").first().click();
-    assert.equal((await acknowledged).status(), 200);
+    // Let a second reviewer block the migration after the mobile approval
+    // leaves the browser but before it reaches the actual server.
+    const response = () => page.waitForResponse(r => r.url().endsWith("/acknowledge") && r.request().method() === "POST");
+    const notes = page.getByRole("textbox", { name: /^Notes for / }).first();
+    await notes.fill("Client updated");
+    let blocked;
+    await page.route("**/acknowledge", async route => {
+      const post = route.request();
+      const input = post.postDataJSON();
+      const other = await fetch(post.url(), {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ...input, response: "blocked", notes: "Another caller still needs this field", actor: "other-reviewer" }),
+        signal: AbortSignal.timeout(10000),
+      });
+      blocked = await other.json();
+      await route.continue();
+    }, { times: 1 });
+    const stale = response();
+    const approve = button("Approve").first();
+    await approve.click();
+    const rejected = await stale;
+    assert.equal(rejected.status(), 409);
+    assert.equal((await rejected.json()).code, "ACKNOWLEDGMENT_STALE");
+    assert.equal(rejected.request().postDataJSON().expected_acknowledgment_id, "none");
+    const keep = button("Keep my draft");
+    await keep.waitFor();
+    assert(await approve.isDisabled());
+    assert.equal(await notes.inputValue(), "Client updated");
+    await page.getByText("Another caller still needs this field", { exact: true }).first().waitFor();
+    assert.equal((await active()).raw_spec, raw);
+    await keep.click();
+    assert.equal((await pending())[0].id, next.id);
+    await notes.fill("Verified both clients");
+    const acknowledged = response();
+    await approve.click();
+    const saved = await acknowledged;
+    assert.equal(saved.status(), 200);
+    assert(blocked.acknowledgment_id);
+    assert.equal(saved.request().postDataJSON().expected_acknowledgment_id, blocked.acknowledgment_id);
+    assert.notEqual((await saved.json()).acknowledgment_id, blocked.acknowledgment_id);
     assert.equal((await pending()).length, 0);
     assert.equal((await active()).raw_spec, next.changes[0].raw_spec);
     assert.deepEqual(errors, []);
-    console.log("Resolved an overlapping edit, replaced the pending review and approved it on mobile");
+    console.log("Rebased the review, rejected a stale approval and preserved the mobile draft through reconciliation");
   } finally {
     child.kill();
     await browser?.close();

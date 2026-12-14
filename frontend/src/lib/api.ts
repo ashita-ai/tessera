@@ -969,13 +969,14 @@ export const api = {
     id: string,
     body: {
       consumer_service_id: string;
+      expected_acknowledgment_id: string;
       response: AckResponse;
       actor?: string;
       notes?: string;
       migration_deadline?: string;
     },
   ) =>
-    req<{ changeset: ChangeSet; published_contracts?: Contract[] }>(
+    req<{ changeset: ChangeSet; published_contracts?: Contract[]; acknowledgment_id: string }>(
       `/api/v1/changesets/${encodeURIComponent(id)}/acknowledge`,
       { method: "POST", body: JSON.stringify({ actor: "web-ui", ...body }) },
     ),

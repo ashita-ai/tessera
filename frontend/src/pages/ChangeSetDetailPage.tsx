@@ -1,10 +1,10 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
-import { format } from "date-fns";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { api, type AckResponse, type Acknowledgment, type ReviewDifference } from "@/lib/api";
+import { api, type Acknowledgment, type ReviewDifference } from "@/lib/api";
 import { invalidateContracts } from "@/lib/queryInvalidation";
 import { StatusBadge } from "@/components/shared/Badges";
+import { ConsumerResponse } from "@/components/diff/ConsumerResponse";
 import { ConsumerMigrationPlan } from "@/components/diff/ConsumerMigrationPlan";
 import { InterfaceChangeCard } from "@/components/diff/DiffViewer";
 import { ReviewRebase } from "@/components/diff/ReviewRebase";
@@ -12,10 +12,8 @@ import { EmptyState, Skeleton } from "@/components/shared/EmptyState";
 import { Modal } from "@/components/shared/Modal";
 import { useToast } from "@/components/shared/Toast";
 import {
-  cn,
   extractErrorMessage,
   formatCompact,
-  formatDate,
   formatTimestamp,
   getTeamColor,
 } from "@/lib/utils";
@@ -60,10 +58,8 @@ function ChangeSetReview({ id }: { id: string }) {
   const [confirmWithdrawal, setConfirmWithdrawal] = useState(false);
   const [forceModalOpen, setForceModalOpen] = useState(false);
   const [forceReason, setForceReason] = useState("");
-  const [deadlines, setDeadlines] = useState<Record<string, string>>({});
-  const [ackNotes, setAckNotes] = useState<Record<string, string>>({});
 
-  const { data, isLoading, error } = useQuery({
+  const { data, isLoading, error, refetch } = useQuery({
     queryKey: ["changeset", id],
     queryFn: () => api.getChangeSet(id),
     refetchOnWindowFocus: "always",
@@ -75,15 +71,9 @@ function ChangeSetReview({ id }: { id: string }) {
 
   const ackMut = useMutation({
     onSettled: invalidateReview,
-    mutationFn: (vars: { consumerServiceId: string; response: AckResponse; notes?: string; deadline?: string }) =>
-      api.acknowledgeChangeSet(id, {
-        consumer_service_id: vars.consumerServiceId,
-        response: vars.response,
-        notes: vars.notes,
-        migration_deadline: vars.response === "migrating" && vars.deadline
-          ? new Date(vars.deadline).toISOString()
-          : undefined,
-      }),
+    networkMode: "always",
+    retry: false,
+    mutationFn: (input: Parameters<typeof api.acknowledgeChangeSet>[1]) => api.acknowledgeChangeSet(id, input),
     onSuccess: (res, vars) => {
       if (res.changeset.status === "published") {
         toast.success("All consumers approved — ChangeSet auto-published!");
@@ -91,7 +81,6 @@ function ChangeSetReview({ id }: { id: string }) {
         toast.success(`Acknowledgment recorded (${vars.response})`);
       }
     },
-    onError: (err) => toast.error("Failed to record acknowledgment", extractErrorMessage(err)),
   });
 
   const forceMut = useMutation({
@@ -133,7 +122,7 @@ function ChangeSetReview({ id }: { id: string }) {
     return map;
   }, [data]);
 
-  const busy = ackMut.isPending || forceMut.isPending || withdrawMut.isPending || refreshMut.isPending;
+  const busy = !!error || ackMut.isPending || forceMut.isPending || withdrawMut.isPending || refreshMut.isPending;
   const status = data?.changeset.status;
   const previousStatus = useRef(status);
   useEffect(() => {
@@ -154,7 +143,7 @@ function ChangeSetReview({ id }: { id: string }) {
     );
   }
 
-  if (error || !data) {
+  if (!data) {
     return (
       <EmptyState
         title="Unable to load ChangeSet"
@@ -187,6 +176,12 @@ function ChangeSetReview({ id }: { id: string }) {
 
   return (
     <div className="space-y-5 animate-enter [overflow-wrap:anywhere]">
+      {error && (
+        <div role="alert" className="rounded-lg bg-amber-dim p-3 text-xs text-amber">
+          Showing the previous review. Refresh failed. {extractErrorMessage(error)}{" "}
+          <button type="button" className="text-accent hover:underline" onClick={() => void refetch()}>Retry</button>
+        </div>
+      )}
       {/* Header Card */}
       <div className="rounded-xl border border-line bg-bg-raised p-5">
         <div className="flex flex-wrap items-center gap-2 font-mono text-[11px] text-t3">
@@ -396,8 +391,7 @@ function ChangeSetReview({ id }: { id: string }) {
                   : approvedCount === blockingAffected.length
                     ? "All required approvals are recorded. Approve again to publish."
                     : "The last approval publishes all changes immediately."}{" "}
-                Choose Migrating to share a deadline
-                or Block to explain what needs to change.
+                Enter a plan and optional deadline before choosing Migrating. Choose Block to explain what needs to change.
               </p>
             )}
 
@@ -447,81 +441,16 @@ function ChangeSetReview({ id }: { id: string }) {
 
                       <ConsumerMigrationPlan change={cs} consumer={svc} canShare={canReview} />
 
-                      {ack && (
-                        <div className="mt-2 rounded bg-bg-raised px-2.5 py-1.5 text-[11px] text-t2">
-                          <span className="font-mono text-[10px] text-t3">
-                            {ack.actor || "reviewer"} &middot; {formatDate(ack.responded_at)}
-                          </span>
-                          {ack.migration_deadline && (
-                            <p className="mt-1 text-amber">
-                              Migration due {new Date(ack.migration_deadline).toLocaleString()}
-                            </p>
-                          )}
-                          {ack.notes && <p className="mt-0.5 text-t2">{ack.notes}</p>}
-                        </div>
-                      )}
-
-                      {canReview && (
-                        <div className="mt-3 space-y-2 border-t border-line/70 pt-2.5">
-                          <input
-                            type="text"
-                            aria-label={`Notes for ${svc.service_name}`}
-                            value={ackNotes[svc.service_id] ?? ack?.notes ?? ""}
-                            onChange={(e) => {
-                              const value = e.target.value;
-                              setAckNotes((prev) => ({ ...prev, [svc.service_id]: value }));
-                            }}
-                            placeholder="Optional notes or migration plan..."
-                            className="w-full rounded border border-line bg-bg-raised px-2.5 py-1 text-[11px] text-t1 placeholder:text-t3"
-                          />
-                          <label className="block text-[11px] text-t2">
-                            Migration deadline (optional, local time)
-                            <input
-                              type="datetime-local"
-                              value={deadlines[svc.service_id] ?? (ack?.migration_deadline
-                                ? format(new Date(ack.migration_deadline), "yyyy-MM-dd'T'HH:mm")
-                                : "")}
-                              onChange={(e) => {
-                                const value = e.target.value;
-                                setDeadlines((prev) => ({ ...prev, [svc.service_id]: value }));
-                              }}
-                              className="mt-1 block w-full rounded border border-line bg-bg-raised px-2 py-1 text-xs text-t1 [color-scheme:dark]"
-                            />
-                          </label>
-                          <div className="grid grid-cols-3 gap-1.5">
-                            {(
-                              [
-                                { resp: "approved", label: "Approve", activeClass: "border-green/40 bg-green/15 text-green" },
-                                { resp: "migrating", label: "Migrating", activeClass: "border-amber/40 bg-amber-dim text-amber" },
-                                { resp: "blocked", label: "Block", activeClass: "border-red/40 bg-red-dim text-red" },
-                              ] as const
-                            ).map((btn) => (
-                              <button
-                                key={btn.resp}
-                                type="button"
-                                aria-pressed={currentResp === btn.resp}
-                                disabled={busy}
-                                onClick={() =>
-                                  ackMut.mutate({
-                                    consumerServiceId: svc.service_id,
-                                    response: btn.resp,
-                                    notes: (ackNotes[svc.service_id] ?? ack?.notes)?.trim() || undefined,
-                                    deadline: deadlines[svc.service_id] ?? ack?.migration_deadline,
-                                  })
-                                }
-                                className={cn(
-                                  "rounded border px-2 py-1 font-mono text-[10.5px] font-medium transition-colors",
-                                  currentResp === btn.resp
-                                    ? btn.activeClass
-                                    : "border-line bg-bg-raised text-t2 hover:border-line-strong hover:text-t1",
-                                )}
-                              >
-                                {btn.label}
-                              </button>
-                            ))}
-                          </div>
-                        </div>
-                      )}
+                      <ConsumerResponse
+                        consumerId={svc.service_id}
+                        name={svc.service_name}
+                        saved={ack}
+                        canRespond={canReview}
+                        busy={busy}
+                        refreshFailed={!!error}
+                        retry={() => void refetch()}
+                        respond={async (input) => (await ackMut.mutateAsync(input)).acknowledgment_id}
+                      />
                     </div>
                   );
                 })}
