@@ -85,6 +85,9 @@ func pythonStatements(src string, emit func([]jsToken, int)) {
 }
 
 func (p *pythonRoutes) read(sig *codeSignals, file, src string) {
+	if strings.Contains(src, "add_api") || strings.Contains(src, "resource_name") {
+		p.readAppBuilder(file, src)
+	}
 	if (!strings.Contains(src, "@") && !strings.Contains(src, "include_router")) || !rePyRegistration.MatchString(src) {
 		return
 	}
@@ -148,7 +151,7 @@ func (p *pythonRoutes) read(sig *codeSignals, file, src string) {
 			scope.decorator(sig, file, ts[1], ts[3].value, jsCallParts(ts[5:len(ts)-1]))
 		}
 	})
-	p.addModule(file, module.names)
+	p.modules.addModule(file, module.names)
 }
 
 func (p *pythonRoutes) assignment(s *pyScope, ts []jsToken) pyBinding {

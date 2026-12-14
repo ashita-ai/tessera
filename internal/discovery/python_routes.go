@@ -11,9 +11,13 @@ import (
 // A router's name is local to a Python module. Link explicit imports after
 // walking the owning service, so traversal order cannot change route ownership.
 type pythonRoutes struct {
-	modules map[string]map[string]*pyRouter
-	roots   []*pyRouter
+	modules    pyModules
+	roots      []*pyRouter
+	apiModules pyModules
+	registered []pyBinding
 }
+
+type pyModules map[string]map[string]*pyRouter
 
 type pyRouter struct {
 	prefix string
@@ -38,6 +42,7 @@ type pyBinding struct {
 	router       *pyRouter
 	module, name string // explicitly imported symbol
 	literal      string // simple local path constant
+	appBuilder   bool   // direct call to an imported AppBuilder constructor
 }
 
 type pyScope struct {
@@ -54,9 +59,9 @@ func (s *pyScope) lookup(name string) (pyBinding, bool) {
 	return pyBinding{}, false
 }
 
-func (p *pythonRoutes) addModule(file string, names map[string]pyBinding) {
-	if p.modules == nil {
-		p.modules = make(map[string]map[string]*pyRouter)
+func (m *pyModules) addModule(file string, names map[string]pyBinding) {
+	if *m == nil {
+		*m = make(pyModules)
 	}
 	// Retain exported routers, not entire source buffers or import tables.
 	exported := map[string]*pyRouter{}
@@ -68,10 +73,10 @@ func (p *pythonRoutes) addModule(file string, names map[string]pyBinding) {
 	// Relative imports use the exact path. Absolute imports can omit an
 	// arbitrary source root, but must match a unique qualified module.
 	add := func(key string) {
-		if _, seen := p.modules[key]; seen {
-			p.modules[key] = nil
+		if _, seen := (*m)[key]; seen {
+			(*m)[key] = nil
 		} else {
-			p.modules[key] = exported
+			(*m)[key] = exported
 		}
 	}
 	mod := strings.TrimSuffix(strings.TrimSuffix(file, ".py"), "/__init__")
@@ -135,6 +140,7 @@ func (p *pythonRoutes) resolve(sig *codeSignals, service string, specs []AutoDet
 	for _, app := range p.roots {
 		walk(app, "", false)
 	}
+	p.resolveAppBuilder(sig, service, specs)
 }
 
 func (s *pyScope) fromImport(file string, ts []jsToken) {

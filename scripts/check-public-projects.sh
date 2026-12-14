@@ -130,6 +130,12 @@ check_project etcd-io/etcd f889d44fa78234bce067f6df2521b84718bd373a \
      ["Auth","Cluster","KV","Lease","Maintenance","Watch","v3election","v3lock"]'
 check_project apache/superset 57f28f3e5f6355eb502dfd22113bf7546dcdf67f \
     'edge("superset-frontend"; "superset"; "GET /api/v1/theme/") and
+     ([.route_matches[] | select(.service_name == "superset")] |
+        length == 255 and
+        all(.[]; .spec_path == "docs/static/resources/openapi.json") and
+        any(.[]; .operation == "GET /api/v1/chart/{id_or_uuid}" and .location == "superset/charts/api.py:481") and
+        any(.[]; .operation == "POST /api/v1/chart/" and .location == "superset/charts/api.py:836") and
+        any(.[]; .operation == "DELETE /api/v1/theme/{pk}" and .location == "superset/themes/api.py:209")) and
      (any(.dependencies[]; .consumer == "mcp_service" and .source == "code:database" and
       (.producer == "db" or .producer == "db-light")) | not)'
 echo "Public project checks passed."
