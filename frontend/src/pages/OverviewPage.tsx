@@ -78,6 +78,7 @@ export function OverviewPage() {
   const navigate = useNavigate();
   const qc = useQueryClient();
   const toast = useToast();
+  const [watchTraces, setWatchTraces] = useState(false);
   const [teamFilter, setTeamFilter] = useState("");
   const [searchQuery, setSearchQuery] = useState("");
   const [selectedId, setSelectedId] = useState<string>();
@@ -127,8 +128,10 @@ export function OverviewPage() {
     retry: false,
   });
 
+  const traceRefresh = explore && watchTraces ? 5000 : false;
   const { data: topoData, isLoading: topoLoading, error: topoError, refetch: refetchTopology } = useQuery({
     queryKey: ["topology", teamFilter],
+    refetchInterval: traceRefresh,
     queryFn: () => api.topology(teamFilter ? { team_id: teamFilter } : undefined),
   });
 
@@ -148,6 +151,7 @@ export function OverviewPage() {
 
   const { data: selectedDetail, error: detailError, isPending: detailPending } = useQuery({
     queryKey: ["service", selectedNode?.id],
+    refetchInterval: traceRefresh,
     queryFn: () => api.getService(selectedNode!.id),
     enabled: Boolean(selectedNode?.id),
   });
@@ -215,7 +219,7 @@ export function OverviewPage() {
 
   return (
     <div className="space-y-5 animate-enter">
-      {explore && <ExploreSummary session={explore} navigation={navigation} />}
+      {explore && <ExploreSummary session={explore} navigation={navigation} onWatch={setWatchTraces} />}
       {onboarding && topoData && !teamFilter && graph.nodes.length === 0 && !topoError && (
         <section className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-accent/30 bg-accent-dim p-5">
           <div>

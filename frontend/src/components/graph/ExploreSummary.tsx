@@ -1,3 +1,4 @@
+import { ExploreTraces } from "./ExploreTraces";
 import { Link } from "react-router-dom";
 import type { ExploreSession } from "@/lib/api";
 import { exploreCounts, missingLinksHint, type exploreNavigation } from "@/lib/explore";
@@ -5,10 +6,11 @@ import { ArrowRightIcon, FolderScanIcon, KubernetesIcon } from "@/components/sha
 
 interface Props {
   session: ExploreSession;
+  onWatch: (watching: boolean) => void;
   navigation?: ReturnType<typeof exploreNavigation>;
 }
 
-export function ExploreSummary({ session, navigation }: Props) {
+export function ExploreSummary({ session, navigation, onWatch }: Props) {
   const manifests = session.source === "kubernetes";
   const Icon = manifests ? KubernetesIcon : FolderScanIcon;
   const target = navigation?.target;
@@ -49,6 +51,7 @@ export function ExploreSummary({ session, navigation }: Props) {
           </ul>
         </details>
       )}
+      <ExploreTraces calls={navigation?.observedCalls} manifests={manifests} onWatch={onWatch} />
     </section>
   );
 }

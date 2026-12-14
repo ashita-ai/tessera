@@ -35,6 +35,8 @@ tessera explore .
 
 Open the local URL printed in the terminal. Pick a service to inspect its callers and contracts. The server chooses a free loopback port and stores this session in memory. It leaves your checkout and configured database untouched. Press Ctrl+C to discard the session.
 
+To watch calls arrive, open **Connect local traces** on the map. Copy the two settings into your instrumented apps on the same machine. Set each app's `OTEL_SERVICE_NAME` to match the map, restart the apps and make a request between them. The map refreshes every five seconds while this panel is open.
+
 For a rendered Kubernetes chart, try `helm template shop ./chart | tessera explore --k8s - -n shop`. This previews the workloads locally without contacting a cluster.
 
 ### Work from the terminal

@@ -37,10 +37,12 @@ export function exploreNavigation({ nodes, edges }: ServiceGraph) {
   const index = new Map(nodes.map((node) => [node.id, {
     node, providers: new Set<string>(), callers: new Set<string>(),
   }]));
+  let observedCalls = 0;
   for (const edge of edges) {
     const caller = index.get(edge.consumer_id);
     const provider = index.get(edge.producer_id);
     if (!caller || !provider || caller === provider) continue;
+    observedCalls += edge.total_calls ?? 0;
     caller.providers.add(provider.node.id);
     provider.callers.add(caller.node.id);
   }
@@ -95,7 +97,7 @@ export function exploreNavigation({ nodes, edges }: ServiceGraph) {
       : first.node.interface_count ? `Inspect interfaces for ${first.node.name}`
       : `Inspect ${first.node.name}`,
   } : null;
-  return { groups, target, hasLinks: callers.length > 0 };
+  return { groups, target, observedCalls, hasLinks: callers.length > 0 };
 }
 
 export function missingLinksHint(source: ExploreSession["source"]) {

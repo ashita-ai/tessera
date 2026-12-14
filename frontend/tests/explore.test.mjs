@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { exploreCounts, exploreNavigation, missingLinksHint } from "../src/lib/explore.ts";
+import { traceSettings } from "../src/lib/traceSetup.ts";
 import { topologySource } from "../src/components/graph/topologyLayout.ts";
 
 const nodes = [
@@ -89,4 +90,19 @@ test("mixed graphs keep unlinked nodes distinct from one-to-one dependencies", (
   assert.equal(groups[1].rows[0].detail, "1 caller");
   assert.equal(groups[2].title, "Unlinked nodes");
   assert.deepEqual(groups[2].rows.map(({ node }) => node.name), ["state"]);
+});
+
+test("trace settings use the temporary receiver port and only configure traces", () => {
+  assert.equal(traceSettings("http://127.0.0.1:55421"), [
+    "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT=http://127.0.0.1:55421/v1/traces",
+    "OTEL_EXPORTER_OTLP_TRACES_PROTOCOL=http/protobuf",
+  ].join("\n"));
+});
+
+test("local trace count uses each visible pair once, including mixed evidence", () => {
+  const traced = { ...edges[0], total_calls: 17, sources: ["static", "otlp"], operations: [{ call_count: 17 }] };
+  const db = { consumer_id: "svc", producer_id: "db", total_calls: 4, sources: ["otlp"] };
+  assert.equal(exploreNavigation({ nodes, edges }).observedCalls, 0);
+  assert.equal(exploreNavigation({ nodes, edges: [traced, db] }).observedCalls, 21);
+  assert.equal(exploreNavigation({ nodes: nodes.slice(1), edges: [traced, db] }).observedCalls, 17);
 });

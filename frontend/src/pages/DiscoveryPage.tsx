@@ -30,11 +30,11 @@ import { KubernetesResults } from "@/components/discovery/KubernetesResults";
 import { helmPreview, kubernetesScope } from "@/lib/kubernetes";
 import { ScanResults } from "@/components/discovery/ScanResults";
 import { hasScanResults, skipsPublication } from "@/lib/scanReport";
+import { traceSettings } from "@/lib/traceSetup";
 import { invalidateContracts } from "@/lib/queryInvalidation";
 import { cn, extractErrorMessage, formatDate } from "@/lib/utils";
 
-const SDK_SETUP = `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT=${window.location.origin}/v1/traces
-OTEL_EXPORTER_OTLP_TRACES_PROTOCOL=http/protobuf`;
+const SDK_SETUP = traceSettings(window.location.origin);
 
 const OTEL_COLLECTOR_SNIPPET = `receivers:
   otlp:
