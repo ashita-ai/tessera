@@ -18,7 +18,7 @@ The scan uses a private temporary archive of regular files in the selected subtr
 
 A source edit can unregister a handler while the contract still promises the endpoint. Run `tessera review --base origin/main --routes` to include a source comparison. In the local map, choose **Review changes** and then **Check HTTP routes**. **Check again** repeats both checks until you close the dialog.
 
-The route check compares registrations by service, HTTP method and path shape. It ignores standard probes and changes to parameter names, line numbers and source locations. Both sides use tracked files. Stage moved and new files first. Use a complete checkout of the selected subtree.
+The route check compares registrations by service, HTTP method and path shape. It ignores changes to parameter names, line numbers and source locations. A removed health or metrics handler prompts a check of deployment and monitoring settings. A shared probe path alone cannot identify a caller. Both sides use tracked files. Stage moved and new files first. Use a complete checkout of the selected subtree.
 
 Each finding shows the original registration, its location in the base revision and, when available, the previous OpenAPI operation and possible call sites. Test the old URL, check for a renamed service or dynamic routing, and restore the handler or coordinate the removal with the clients. The same check works without an OpenAPI file.
 

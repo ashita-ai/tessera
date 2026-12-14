@@ -3,29 +3,32 @@ import { DiffChangeList } from "@/components/diff/DiffViewer";
 import { ProtocolBadge } from "@/components/shared/Badges";
 import { GitBranchIcon, RefreshIcon } from "@/components/shared/Icons";
 import { Modal } from "@/components/shared/Modal";
-import { api, type ExploreReview, type ExploreReviewFile } from "@/lib/api";
-import { filterReviewFiles, reviewChanges, reviewSummary, type ReviewRow } from "@/lib/exploreReview";
+import { api, type ExploreReview, type ExploreReviewCaller, type ExploreReviewFile, type ExploreReviewRoute } from "@/lib/api";
+import { filterReviewFiles, filterReviewRoutes, reviewChanges, reviewSummary, routeResult, type ReviewRow } from "@/lib/exploreReview";
 import { cn, extractErrorMessage } from "@/lib/utils";
 
-type ReviewState = { status: "pending" } | { status: "failed"; message: string } | { status: "done"; report: ExploreReview };
+type ReviewState = { routes: boolean } & (
+  { status: "pending" } | { status: "failed"; message: string } | { status: "done"; report: ExploreReview }
+);
 
 export function ExploreReviewAction({ project, base }: { project: string; base: string }) {
   const [state, setState] = useState<ReviewState>();
   const request = useRef<AbortController | null>(null);
+  const again = useRef<HTMLButtonElement>(null);
   useEffect(() => () => request.current?.abort(), []);
 
   // A comparison reads the live working tree. Only an explicit user action
   // starts one, and closing the dialog discards its entire result.
-  const check = async () => {
+  const check = async (routes: boolean) => {
     if (request.current) return;
     const controller = new AbortController();
     request.current = controller;
-    setState({ status: "pending" });
+    setState({ status: "pending", routes });
     try {
-      const report = await api.exploreReview(controller.signal);
-      if (!controller.signal.aborted) setState({ status: "done", report });
+      const report = await api.exploreReview(controller.signal, routes);
+      if (!controller.signal.aborted) setState({ status: "done", report, routes });
     } catch (error) {
-      if (!controller.signal.aborted) setState({ status: "failed", message: extractErrorMessage(error) });
+      if (!controller.signal.aborted) setState({ status: "failed", message: extractErrorMessage(error), routes });
     } finally {
       if (request.current === controller) request.current = null;
     }
@@ -37,20 +40,22 @@ export function ExploreReviewAction({ project, base }: { project: string; base: 
   };
   const report = state?.status === "done" ? state.report : undefined;
   const summary = useMemo(() => report && reviewSummary(report), [report]);
+  const checking = state?.routes ? "Checking contracts and HTTP routes…" : "Checking local changes…";
+  const sharedFailure = state?.routes && !!summary?.callerError && summary.callerError === report?.route_scan?.error;
 
   return (
     <>
-      <button type="button" aria-haspopup="dialog" onClick={check}
+      <button type="button" aria-haspopup="dialog" onClick={() => check(false)}
         className="inline-flex items-center gap-1 font-medium text-accent hover:underline">
         <GitBranchIcon className="h-3.5 w-3.5" /> Review changes
       </button>
       <Modal open={!!state} onClose={close} size="xl" title="Review changes"
-        subtitle={`${project} · Compare tracked contracts in the working tree with ${base}. New files must be staged.`}>
+        subtitle={`${project} · Compare tracked contracts${state?.routes ? " and HTTP routes" : ""} in the working tree with ${base}. New files must be staged.`}>
         <div className="space-y-3 text-xs leading-relaxed text-t2">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div role="status" className="min-w-0">
               <h3 className={cn("text-sm font-semibold", summary?.breaking || summary?.invalid ? "text-red" : "text-t1")}>
-                {state?.status === "pending" ? "Checking local changes…" : summary?.headline ?? "Review unavailable"}
+                {state?.status === "pending" ? checking : summary?.headline ?? "Review unavailable"}
               </h3>
               <p>
                 {!!summary?.rows.length && `${summary.rows.length} ${summary.rows.length === 1 ? "file" : "files"} · `}
@@ -58,13 +63,25 @@ export function ExploreReviewAction({ project, base }: { project: string; base: 
                 {report?.base_commit && <> · <code title={report.base_commit}>{report.base_commit.slice(0, 12)}</code></>}
               </p>
             </div>
-            <button type="button" onClick={check} aria-disabled={state?.status === "pending"}
-              className="inline-flex items-center gap-1.5 rounded-md border border-line-strong bg-bg px-3 py-2 font-medium text-accent hover:bg-bg-hover aria-disabled:opacity-50">
-              <RefreshIcon className="h-3.5 w-3.5" /> Check again
-            </button>
+            <div className="flex flex-wrap items-center gap-3">
+              {report && !state?.routes && (
+                <button type="button" className="py-2 font-medium text-accent hover:underline"
+                  onClick={() => {
+                    again.current?.focus();
+                    void check(true);
+                  }}>
+                  Check HTTP routes
+                </button>
+              )}
+              <button ref={again} type="button" onClick={() => check(!!state?.routes)} aria-disabled={state?.status === "pending"}
+                className="inline-flex items-center gap-1.5 rounded-md border border-line-strong bg-bg px-3 py-2 font-medium text-accent hover:bg-bg-hover aria-disabled:opacity-50">
+                <RefreshIcon className="h-3.5 w-3.5" /> Check again
+              </button>
+            </div>
           </div>
           {state?.status === "failed" && <p role="alert" className="rounded-md bg-amber-dim p-3 text-amber">{state.message}</p>}
-          {summary?.callerError && (
+          {report && state?.routes && <ReviewRoutes report={report} sharedFailure={sharedFailure} />}
+          {summary?.callerError && !sharedFailure && (
             <p role="alert" className="rounded-md bg-amber-dim p-3 text-amber">
               Caller scan unavailable. {summary.callerError} Verify affected callers before shipping.
             </p>
@@ -105,20 +122,23 @@ function ReviewPage<T>({ rows, label, children }: { rows: T[]; label: string; ch
   );
 }
 
-interface ReviewFilesProps {
-  rows: ReviewRow[];
-  report: ExploreReview;
-  callerError: boolean;
+interface ReviewListProps<T> {
+  rows: T[];
+  label: "files" | "routes";
+  filter: (rows: T[], query: string) => T[];
+  hasManyCallers: boolean;
+  children: (visible: T[]) => ReactNode;
 }
 
-function ReviewFiles({ rows, report, callerError }: ReviewFilesProps) {
+function ReviewList<T>({ rows, label, filter, hasManyCallers, children }: ReviewListProps<T>) {
   const [query, setQuery] = useState("");
   const search = useRef<HTMLInputElement>(null);
-  const filtered = useMemo(() => filterReviewFiles(rows, query), [rows, query]);
+  const filtered = useMemo(() => filter(rows, query), [filter, rows, query]);
+  const placeholder = `Search ${label} or callers`;
   return (
     <>
-      {(rows.length > pageSize || rows.some(({ file }) => (file.callers?.length ?? 0) > pageSize)) && (
-        <input ref={search} type="search" aria-label="Search files or callers" placeholder="Search files or callers"
+      {(rows.length > pageSize || hasManyCallers) && (
+        <input ref={search} type="search" aria-label={placeholder} placeholder={placeholder}
           value={query} onChange={(event) => setQuery(event.target.value)}
           onKeyDown={(event) => {
             if (event.key === "Escape" && query) {
@@ -129,16 +149,29 @@ function ReviewFiles({ rows, report, callerError }: ReviewFilesProps) {
           className="block w-full rounded-md border border-line-strong bg-bg px-3 py-2 text-t1" />
       )}
       {filtered.length ? (
-        <ReviewPage key={query} rows={filtered} label="files">
-          {(visible) => <FileSelection rows={visible} report={report} callerError={callerError} />}
-        </ReviewPage>
+        <ReviewPage key={query} rows={filtered} label={label}>{children}</ReviewPage>
       ) : (
-        <p role="status">No matching files.{" "}
+        <p role="status">No matching {label}.{" "}
           <button type="button" className="text-accent hover:underline"
             onClick={() => { setQuery(""); search.current?.focus(); }}>Clear search</button>
         </p>
       )}
     </>
+  );
+}
+
+interface ReviewFilesProps {
+  rows: ReviewRow[];
+  report: ExploreReview;
+  callerError: boolean;
+}
+
+function ReviewFiles({ rows, report, callerError }: ReviewFilesProps) {
+  return (
+    <ReviewList rows={rows} label="files" filter={filterReviewFiles}
+      hasManyCallers={rows.some(({ file }) => (file.callers?.length ?? 0) > pageSize)}>
+      {(visible) => <FileSelection rows={visible} report={report} callerError={callerError} />}
+    </ReviewList>
   );
 }
 
@@ -224,20 +257,88 @@ function SourceCallers({ file, report }: { file: ExploreReviewFile; report: Expl
       {!callers.length && !file.caller_note && (
         <p className="text-amber">This change can still break clients. Check live traffic and callers in other repositories.</p>
       )}
-      {!!callers.length && (
-        <ReviewPage rows={callers} label="callers">
-          {(visible) => (
-            <ul className="divide-y divide-line">
-              {visible.map((caller, index) => (
-                <li key={index} className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5 py-1.5 font-mono text-[11px]">
-                  <span className="text-t1">{caller.consumer} &rarr; {caller.producer}</span>
-                  <span className="text-accent">{caller.operation_key}</span>
-                  <span className="select-all">{caller.evidence || caller.source}</span>
-                </li>
-              ))}
-            </ul>
-          )}
-        </ReviewPage>
+      {!!callers.length && <CallerList callers={callers} />}
+    </section>
+  );
+}
+
+function CallerList({ callers }: { callers: ExploreReviewCaller[] }) {
+  return (
+    <ReviewPage rows={callers} label="callers">
+      {(visible) => (
+        <ul className="divide-y divide-line">
+          {visible.map((caller, index) => (
+            <li key={index} className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5 py-1.5 font-mono text-[11px]">
+              <span className="text-t1">{caller.consumer} &rarr; {caller.producer}</span>
+              <span className="text-accent">{caller.operation_key}</span>
+              <span className="select-all">{caller.evidence || caller.source}</span>
+            </li>
+          ))}
+        </ul>
+      )}
+    </ReviewPage>
+  );
+}
+
+function ReviewRoutes({ report, sharedFailure }: { report: ExploreReview; sharedFailure?: boolean }) {
+  const { scan, error } = routeResult(report);
+  const [open, setOpen] = useState(!report.files?.length);
+  const id = useId();
+  if (!scan) {
+    return (
+      <div role="alert" className="space-y-1 rounded-md bg-amber-dim p-3 text-amber">
+        <p>{sharedFailure ? "HTTP route check and caller scan unavailable." : "HTTP route check unavailable."} {error}</p>
+        <p className="text-t2">Verify the tracked files and local Git revision, then choose Check again.</p>
+      </div>
+    );
+  }
+  const count = scan.removed.length;
+  if (!count) return <p role="status">No missing HTTP route registrations detected in tracked source.</p>;
+  return (
+    <section aria-label="HTTP route check" className="rounded-lg border border-line-strong bg-amber-dim p-3">
+      <div className="flex flex-wrap items-center justify-between gap-x-2">
+        <h3 aria-live="polite" className="font-semibold text-amber">
+          Advisory · {count} possible route {count === 1 ? "removal" : "removals"}
+        </h3>
+        {!!report.files?.length && (
+          <button type="button" className="py-1 font-medium text-accent hover:underline" aria-expanded={open}
+            aria-controls={id} onClick={() => setOpen(!open)}>
+            {open ? "Hide routes" : "Show routes"}
+          </button>
+        )}
+      </div>
+      <div id={id} hidden={!open} className="mt-2 space-y-2">
+        <p>{scan.summary || "Check for service renames, moved handlers and dynamic route registrations."}</p>
+        <p>Handlers and possible callers come from base <code className="text-t1">{scan.commit.slice(0, 12)}</code>. Other callers may exist.</p>
+        <ReviewList rows={scan.removed} label="routes" filter={filterReviewRoutes}
+          hasManyCallers={scan.removed.some((route) => (route.callers?.length ?? 0) > pageSize)}>
+          {(visible) => visible.map((route, index) => <RouteEvidence key={index} route={route} />)}
+        </ReviewList>
+      </div>
+    </section>
+  );
+}
+
+function RouteEvidence({ route }: { route: ExploreReviewRoute }) {
+  const callers = route.callers ?? [];
+  return (
+    <section aria-label={`${route.service_name} ${route.route}`} className="space-y-1 rounded-md bg-bg p-3">
+      <h4 className="flex flex-wrap gap-x-2 font-medium text-t1">
+        <code>{route.route}</code>
+        <span>{route.service_name}</span>
+      </h4>
+      <p>Previous handler · <code className="select-all">{route.location}</code></p>
+      {route.guidance && <p className="text-amber">{route.guidance}</p>}
+      {(route.spec_path || route.operation) && (
+        <p>OpenAPI · <code>{[route.spec_path, route.operation].filter(Boolean).join(" · ")}</code></p>
+      )}
+      {callers.length ? (
+        <>
+          <p className="font-medium text-t1">Possible callers ({callers.length})</p>
+          <CallerList callers={callers} />
+        </>
+      ) : (
+        <p>No matching callers found. Check live traffic and other repositories.</p>
       )}
     </section>
   );

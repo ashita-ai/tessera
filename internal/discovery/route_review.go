@@ -17,6 +17,7 @@ type RouteRemoval struct {
 	Location    string                   `json:"location"`
 	Operation   string                   `json:"operation,omitempty"`
 	SpecPath    string                   `json:"spec_path,omitempty"`
+	Guidance    string                   `json:"guidance,omitempty"`
 	Callers     []domain.InferredDepInfo `json:"callers,omitempty"`
 }
 
@@ -31,9 +32,6 @@ func reviewRouteShape(key string) string {
 		return ""
 	}
 	key = method + " " + normalizeRoutePath(path)
-	if isProbe(key) {
-		return ""
-	}
 	return routeShape(key)
 }
 
@@ -79,6 +77,11 @@ func NewRouteIndex(result *AutoDetectResult) *RouteIndex {
 			}
 			i := len(index.routes)
 			r := RouteRemoval{ServiceName: service, Route: route, Location: location}
+			// A probe is weak evidence of a caller. Removing its actual
+			// registration can still cause a rollout to fail.
+			if isProbe(shape) {
+				r.Guidance = "Check readiness, liveness, startup and monitoring configuration for this path before removing the handler."
+			}
 			claim(calledOperation{service, shape}, i)
 			m := matches[registration{service, route}]
 			if m.Operation != "" && (m.Location == "" || m.Location == location) {
@@ -89,7 +92,7 @@ func NewRouteIndex(result *AutoDetectResult) *RouteIndex {
 		}
 	}
 	for _, d := range result.Dependencies {
-		if d.Source != "code:http" || d.Consumer == "" || d.Consumer == d.Producer || d.Evidence == "" ||
+		if d.Source != "code:http" || d.Consumer == "" || d.Consumer == d.Producer || d.Evidence == "" || isProbe(reviewRouteShape(d.OperationKey)) ||
 			strings.Contains(d.OperationKey, "*") || strings.Contains(d.OperationKey, "{}") {
 			continue
 		}

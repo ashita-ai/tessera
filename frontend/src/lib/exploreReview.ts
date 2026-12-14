@@ -1,4 +1,4 @@
-import type { DiffChange, ExploreReview, ExploreReviewCaller, ExploreReviewFile, ExploreSession } from "./api";
+import type { DiffChange, ExploreReview, ExploreReviewCaller, ExploreReviewFile, ExploreReviewRoute, ExploreSession } from "./api";
 
 export function reviewBase(session: ExploreSession) {
   return session.source === "repository" ? session.review_base?.trim() || undefined : undefined;
@@ -41,20 +41,46 @@ export function reviewSummary(report: ExploreReview) {
   };
 }
 
+// Keep the optional source check independent of the contract verdict. Treat
+// incomplete or stale results as unavailable even if the list looks empty.
+export function routeResult(report: ExploreReview) {
+  const scan = report.route_scan;
+  if (scan?.error) return { error: scan.error };
+  if (!scan || !Array.isArray(scan.removed)) return { error: "The review did not include route results." };
+  if (!scan.commit || scan.commit !== report.base_commit) return { error: "The route scan used a different Git base." };
+  return { scan };
+}
+
+// Bring matching source locations onto the first page without hiding other callers.
+function prioritizeCallers(callers: ExploreReviewCaller[] | undefined, matches: (value?: string) => boolean | undefined) {
+  if (!callers?.length) return;
+  const hits: ExploreReviewCaller[] = [];
+  const rest: ExploreReviewCaller[] = [];
+  for (const c of callers) {
+    const hit = matches(c.consumer) || matches(c.producer) || matches(c.evidence) || matches(c.operation_key);
+    (hit ? hits : rest).push(c);
+  }
+  return hits.length ? hits.concat(rest) : undefined;
+}
+
+export function filterReviewRoutes(routes: ExploreReviewRoute[], query: string) {
+  const term = query.trim().toLowerCase();
+  if (!term) return routes;
+  const matches = (text?: string) => text?.toLowerCase().includes(term);
+  return routes.flatMap((route) => {
+    const callers = prioritizeCallers(route.callers, matches);
+    if (callers) return [{ ...route, callers }];
+    return [route.service_name, route.route, route.location, route.operation, route.spec_path].some(matches) ? [route] : [];
+  });
+}
+
 export function filterReviewFiles(rows: ReviewRow[], query: string) {
   const term = query.trim().toLowerCase();
   if (!term) return rows;
   const matches = (text?: string) => text?.toLowerCase().includes(term);
   return rows.flatMap(({ file, kind }) => {
-    // Surface matching evidence on the first page, keeping the full caller
-    // list and total for context even when the search only matches one.
-    const hits: ExploreReviewCaller[] = [];
-    const rest: ExploreReviewCaller[] = [];
-    for (const c of file.callers ?? []) {
-      const hit = matches(c.consumer) || matches(c.producer) || matches(c.evidence) || matches(c.operation_key);
-      (hit ? hits : rest).push(c);
-    }
-    if (hits.length) return [{ file: { ...file, callers: hits.concat(rest) }, kind }];
+    const callers = prioritizeCallers(file.callers, matches);
+    if (callers) return [{ file: { ...file, callers }, kind }];
     return matches(file.path) || matches(kind) || matches(file.error) || matches(file.diff?.protocol)
       ? [{ file, kind }] : [];
   });

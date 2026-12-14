@@ -10,10 +10,12 @@ export function prepareReview(cwd) {
     "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
     "-c", "commit.gpgsign=false", "-c", "core.hooksPath=.disabled", ...args,
   ], { cwd, timeout: 15000 });
+  const handler = join(cwd, "services/catalog/routes.ts");
   const restore = () => {
     mkdirSync(join(cwd, "services/app"), { recursive: true });
     mkdirSync(join(cwd, "services/catalog"), { recursive: true });
     writeFileSync(join(cwd, "services/app/client.ts"), "fetch('/books/42')\n");
+    writeFileSync(handler, "router.get('/books/:id', read)\n");
     writeFileSync(join(cwd, "services/catalog/openapi.yaml"), `openapi: 3.0.3
 info: {title: Catalog, version: "1.0.0"}
 paths:
@@ -37,6 +39,15 @@ paths:
     await dialog.getByRole("button", { name: "Check again" }).click();
     await dialog.getByText(/No tracked contract changes/).first().waitFor();
     assert.doesNotMatch(await dialog.innerText(), /client\.ts:1/);
+    // The contract can stay the same while the source registration goes away.
+    writeFileSync(handler, "");
+    await dialog.getByRole("button", { name: "Check HTTP routes" }).click();
+    await dialog.getByText(/1 possible route removal/).waitFor();
+    assert.match(await dialog.innerText(), /routes\.ts:1/);
+    assert.match(await dialog.innerText(), /client\.ts:1/);
+    restore();
+    await dialog.getByRole("button", { name: "Check again" }).click();
+    await dialog.getByText(/No missing HTTP route registrations/).waitFor();
     await page.keyboard.press("Escape");
     await open.and(page.locator(":focus")).waitFor();
     assert.equal(git("status", "--porcelain").toString(), "");

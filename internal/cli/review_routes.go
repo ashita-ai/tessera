@@ -69,6 +69,9 @@ func (scan *reviewRouteScan) print(w io.Writer) {
 		if r.SpecPath != "" {
 			fmt.Fprintf(w, "    Documented in %s as %s\n", r.SpecPath, r.Operation)
 		}
+		if r.Guidance != "" {
+			fmt.Fprintf(w, "    %s\n", r.Guidance)
+		}
 		for j, c := range r.Callers {
 			if j == 5 {
 				fmt.Fprintf(w, "    %d more call sites. Use --format json for all matches.\n", len(r.Callers)-j)

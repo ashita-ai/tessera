@@ -60,6 +60,7 @@ def order(): pass`,
 		{ServiceName: "catalog", Route: "DELETE /v2/books/{isbn}", Location: "services/catalog/server.go:4",
 			Operation: "DELETE /v2/books/{bookID}", SpecPath: "services/catalog/openapi.yaml",
 			Callers: []domain.InferredDepInfo{{Consumer: "reader", Producer: "catalog", OperationKey: "DELETE /v2/books/{bookID}", Source: "code:http", Evidence: "services/reader/client.ts:1"}}},
+		{ServiceName: "catalog", Route: "GET /healthz", Location: "services/catalog/server.go:5", Guidance: "Check readiness, liveness, startup and monitoring configuration for this path before removing the handler."},
 		{ServiceName: "exports", Route: "POST /exports", Location: "services/exports/app.py:4",
 			Callers: []domain.InferredDepInfo{{Consumer: "reader", Producer: "exports", OperationKey: "POST /exports", Source: "code:http", Evidence: "services/reader/client.ts:2"}}},
 		{ServiceName: "library", Route: "POST /reviews", Location: "services/library/api.ts:2"},
@@ -68,7 +69,7 @@ def order(): pass`,
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("got %+v, want %+v", got, want)
 	}
-	raw, err := json.Marshal(got[2])
+	raw, err := json.Marshal(got[3])
 	if err != nil || string(raw) != `{"service_name":"library","route":"POST /reviews","location":"services/library/api.ts:2"}` {
 		t.Fatalf("unexpected undocumented route JSON: %s %v", raw, err)
 	}
@@ -101,6 +102,7 @@ func TestRouteIndexCallerScopeAndReuse(t *testing.T) {
 			edge("guess", "shop", "GET /items/5", "code:http", "unknown.ts:3"),
 			edge("anonymous", "shop", "GET /items/{}", "code:http", "unknown.ts:8"),
 			edge("unlocated", "shop", op, "code:http", ""),
+			edge("other", "shop", "GET /ready", "code:http", "other.go:8"),
 		},
 	}
 	base.Dependencies[0].UsedFields = []string{"price"}
@@ -113,9 +115,10 @@ func TestRouteIndexCallerScopeAndReuse(t *testing.T) {
 	current := &discovery.AutoDetectResult{RouteLocations: map[string]map[string]string{"other": {route: file}}}
 	for i := 0; i < 2; i++ {
 		got := index.MissingFrom(current)
-		if len(got) != 2 || got[0].Operation != op || got[0].SpecPath != "specs/shop.yaml" || len(got[0].Callers) != 2 ||
+		if len(got) != 4 || got[0].Operation != op || got[0].SpecPath != "specs/shop.yaml" || len(got[0].Callers) != 2 ||
 			got[0].Callers[0].Consumer != "cart" || got[0].Callers[1].Consumer != "warehouse" || !reflect.DeepEqual(got[0].Callers[1].UsedFields, []string{"price"}) ||
-			got[1].Operation != "" || got[1].SpecPath != "" || len(got[1].Callers) != 0 {
+			got[1].Guidance == "" || got[2].Guidance == "" || len(got[2].Callers) != 0 ||
+			got[3].Operation != "" || got[3].SpecPath != "" || len(got[3].Callers) != 0 {
 			t.Fatalf("incorrect base evidence: %+v", got)
 		}
 		got[0].Callers[0].Consumer = "modified"

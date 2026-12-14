@@ -120,6 +120,70 @@ func TestMarkerNestedBuildContext(t *testing.T) {
 	checkMarkerNames(t, r, "pricing")
 }
 
+func TestComposeImagesKeepLocalRouteOwnership(t *testing.T) {
+	const op = "GET /books/{id}"
+	files := map[string]string{
+		"compose.yaml": `services:
+  app: {image: app, depends_on: [catalog]}
+  catalog: {image: catalog}
+`,
+		"services/app/client.ts":     "fetch('/books/42')",
+		"services/catalog/routes.ts": "router.get('/books/:id', read)",
+		"services/catalog/openapi.yaml": `openapi: 3.0.3
+info: {title: Catalog, version: "1.0.0"}
+paths:
+  /books/{id}:
+    get: {}
+`,
+	}
+	r := markerApps(t, files)
+	checkMarkerNames(t, r, "app", "catalog")
+	want := domain.RouteMatch{
+		ServiceName: "catalog", Route: op, Location: "services/catalog/routes.ts:1",
+		Operation: op, SpecPath: "services/catalog/openapi.yaml",
+	}
+	if !slices.Equal(r.RouteMatches, []domain.RouteMatch{want}) {
+		t.Fatalf("incorrect route match: %+v (source locations %+v)", r.RouteMatches, r.RouteLocations)
+	}
+	delete(files, "services/catalog/routes.ts")
+	after := markerApps(t, files)
+	checkMarkerNames(t, after, "app", "catalog")
+	for _, result := range []*discovery.AutoDetectResult{r, after} {
+		deps := result.Dependencies
+		if len(deps) != 2 || deps[0].Source != "docker-compose:depends_on" || deps[0].OperationKey != "*" ||
+			deps[1].Consumer != "app" || deps[1].Producer != "catalog" || deps[1].Source != "code:http" ||
+			deps[1].OperationKey != op || deps[1].Evidence != "services/app/client.ts:1" {
+			t.Fatalf("expected both deployment and caller evidence: %+v", deps)
+		}
+	}
+}
+
+func TestComposeImagesRespectLocalProjectRoots(t *testing.T) {
+	r := markerApps(t, map[string]string{
+		"compose.yaml": `services:
+  reports: {image: reports}
+  worker: {image: worker}
+  remote: {image: registry/remote}
+  shop: {image: shop, build: .}
+`,
+		"docker-compose.yml": "services:\n  shop: {image: shop}\n",
+		"cmd/reports/main.go": `package main
+func main(){ http.HandleFunc("GET /reports", report) }`,
+		"packages/worker/requirements.txt": "flask\n",
+		"packages/worker/app.py": `app = Flask(__name__)
+@app.post("/jobs")
+def create(): pass`,
+		"routes.js": "router.get('/products', read)",
+	})
+	checkMarkerNames(t, r, "remote", "reports", "shop", "worker")
+	if len(r.RouteLocations["remote"]) != 0 ||
+		r.RouteLocations["reports"]["GET /reports"] != "cmd/reports/main.go:2" ||
+		r.RouteLocations["worker"]["POST /jobs"] != "packages/worker/app.py:2" ||
+		r.RouteLocations["shop"]["GET /products"] != "routes.js:1" {
+		t.Fatalf("incorrect local project ownership: %+v", r.RouteLocations)
+	}
+}
+
 func TestMarkerOwnershipWithLocalContracts(t *testing.T) {
 	root := t.TempDir()
 	write := func(f, s string) { mustWriteFile(t, filepath.Join(root, f), s) }

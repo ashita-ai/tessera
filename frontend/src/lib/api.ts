@@ -41,6 +41,16 @@ export interface ExploreReviewFile {
   caller_note?: string;
 }
 
+export interface ExploreReviewRoute {
+  guidance?: string;
+  service_name: string;
+  route: string;
+  location: string;
+  operation?: string;
+  spec_path?: string;
+  callers?: ExploreReviewCaller[];
+}
+
 export interface ExploreReview {
   base: string;
   base_commit: string;
@@ -48,6 +58,7 @@ export interface ExploreReview {
   breaking_count: number;
   invalid_count: number;
   caller_scan?: { commit: string; summary: string; error?: string };
+  route_scan?: { commit: string; summary: string; removed: ExploreReviewRoute[]; error?: string };
 }
 
 export interface HealthResponse {
@@ -779,8 +790,10 @@ export const api = {
   // Health & Stats
   health: () => req<HealthResponse>("/healthz"),
   exploreScan: (signal?: AbortSignal) => req<DiscoverScanResult>("/api/v1/explore/scan", { signal, cache: "no-store" }),
-  exploreReview: (signal: AbortSignal) =>
-    req<ExploreReview>("/api/v1/explore/review", { method: "POST", signal, cache: "no-store" }),
+  exploreReview: (signal: AbortSignal, routes = false) =>
+    req<ExploreReview>(routes ? "/api/v1/explore/review?routes=true" : "/api/v1/explore/review", {
+      method: "POST", signal, cache: "no-store",
+    }),
   stats: () => req<StatsResponse>("/api/v1/stats"),
 
   // Teams

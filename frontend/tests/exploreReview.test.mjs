@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { api, ApiError } from "../src/lib/api.ts";
-import { filterReviewFiles, reviewBase, reviewChanges, reviewSummary } from "../src/lib/exploreReview.ts";
+import { filterReviewFiles, filterReviewRoutes, reviewBase, reviewChanges, reviewSummary, routeResult } from "../src/lib/exploreReview.ts";
 
 const empty = { base: "HEAD", base_commit: "abc", files: [], invalid_count: 0, breaking_count: 0 };
 const invalid = { path: "billing.proto", error: "unknown type Money" };
@@ -16,6 +16,12 @@ const breaking = {
   ],
 };
 const mixed = { ...empty, files: [info, warning, breaking, invalid], invalid_count: 1, breaking_count: 3 };
+const route = {
+  service_name: "orders", route: "GET /orders/:id", location: "api/server.go:67",
+  operation: "GET /orders/{id}", spec_path: "openapi/orders.yaml", callers: breaking.callers,
+};
+const undocumented = { service_name: "catalog", route: "GET /books", location: "catalog/routes.go:24" };
+const routeScan = { commit: empty.base_commit, summary: "Verify moved handlers.", removed: [route, undocumented] };
 
 test("review requires a repository with an advertised Git base", () => {
   assert.equal(reviewBase({ source: "repository", review_base: "main~1" }), "main~1");
@@ -70,6 +76,40 @@ test("review preserves engine order within severity and keeps migration guidance
   assert.equal(changes[0].severity, "info");
 });
 
+test("route findings survive a clean contract comparison without changing compatibility verdicts", () => {
+  for (const report of [empty, mixed]) {
+    const withRoutes = { ...report, route_scan: routeScan };
+    assert.deepEqual(reviewSummary(withRoutes), reviewSummary(report));
+    assert.deepEqual(routeResult(withRoutes).scan.removed, [route, undocumented]);
+  }
+  assert.deepEqual(routeResult({ ...empty, route_scan: { ...routeScan, removed: [] } }).scan.removed, []);
+});
+
+test("route scans with errors, inconsistent revisions or missing data cannot present partial findings or a clean result", () => {
+  for (const scan of [undefined, { ...routeScan, removed: null }, { ...routeScan, commit: "" }, { ...routeScan, commit: "def" },
+    { ...routeScan, error: "Failed to read tracked sources." }]) {
+    const result = routeResult({ ...mixed, route_scan: scan });
+    assert.ok(result.error);
+    assert.equal(result.scan, undefined);
+    if (scan?.error) assert.equal(result.error, scan.error);
+  }
+});
+
+test("route search matches handlers, specifications and possible callers from the base", () => {
+  const routes = routeScan.removed;
+  assert.equal(filterReviewRoutes(routes, "  "), routes);
+  for (const term of ["Catalog", "/BOOKS", " routes.go:24 "]) {
+    assert.deepEqual(filterReviewRoutes(routes, term), [undocumented]);
+  }
+  for (const term of ["/orders/:id", "server.go:67", "OpenAPI", "orders.yaml", "web/list.ts:23", "web"]) {
+    const matches = filterReviewRoutes(routes, term);
+    assert.deepEqual(matches.map((row) => row.route), [route.route]);
+  }
+  assert.equal(filterReviewRoutes(routes, "{id}")[0].callers[0].consumer, "web");
+  assert.equal(route.callers[0].consumer, "app");
+  assert.deepEqual(filterReviewRoutes(routes, "missing"), []);
+});
+
 test("local review posts no arguments, treats findings as data and reads a fresh report on request", async (t) => {
   const signal = new AbortController().signal;
   const results = [mixed, empty];
@@ -96,4 +136,26 @@ test("local review propagates server errors and cancellation without retrying", 
   controller.abort();
   await assert.rejects(api.exploreReview(controller.signal), { name: "AbortError" });
   assert.equal(fetch.mock.callCount(), 2);
+});
+
+test("route review posts only the explicit opt-in and forwards request cancellation", async (t) => {
+  const controller = new AbortController();
+  const requests = [];
+  t.mock.method(globalThis, "fetch", async (url, { method, body, signal, cache }) => {
+    requests.push(url);
+    assert.equal(method, "POST");
+    assert.equal(body, undefined);
+    assert.equal(cache, "no-store");
+    assert.equal(signal, controller.signal);
+    if (requests.length === 2) {
+      return new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason), { once: true }));
+    }
+    return Response.json({ ...empty, route_scan: routeScan });
+  });
+  const signal = controller.signal;
+  assert.deepEqual((await api.exploreReview(signal, true)).route_scan, routeScan);
+  const pending = api.exploreReview(signal, true);
+  controller.abort();
+  await assert.rejects(pending, { name: "AbortError" });
+  assert.deepEqual(requests, ["/api/v1/explore/review?routes=true", "/api/v1/explore/review?routes=true"]);
 });

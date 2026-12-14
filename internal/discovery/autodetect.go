@@ -237,18 +237,18 @@ func autoDetect(absRoot string, root fs.FS, opts AutoDetectOptions, readOwners f
 		if rec.kind == domain.NodeService && kind != domain.NodeService {
 			rec.kind = kind
 		}
-		// A directory like services/stock owns its source even if a
-		// deployment snapshot for the same name appeared earlier.
+		// A matching service directory or runnable package establishes a
+		// local owner even when Compose listed only an image earlier.
+		localProject := source == "directory" || source == "code-marker"
+		if rec.imageOnly && localProject && normRoot != "" && !rec.hasExplicitR {
+			rec.rootPath, rec.imageOnly = normRoot, false
+		}
 		if source == "directory" && rec.source == "kubernetes" && !rec.hasExplicitR {
 			rec.rootPath = normRoot
 		}
 		// Prefer higher-fidelity source and rootPath
 		if sourcePriority(source) > sourcePriority(rec.source) {
 			rec.source = source
-			if source == "docker-compose" && normRoot == "" && strings.HasPrefix(rec.rootPath, "cmd/") {
-				rec.rootPath = ""
-				rec.hasExplicitR = true
-			}
 		}
 		if !rec.hasExplicitR && rec.rootPath == "" && normRoot != "" {
 			rec.rootPath = normRoot
@@ -729,13 +729,11 @@ func parseDockerCompose(
 		if svcDef.Image != "" && rec.image == "" {
 			rec.image = svcDef.Image
 		}
-		if hasBuild {
-			rec.imageOnly = false
-			if rootPath == "" {
-				rec.rootPath = ""
-				rec.hasExplicitR = true
-			}
-		} else if svcDef.Image != "" && rec.rootPath == "" {
+		// Only a build context establishes source ownership. An image
+		// declaration alone must not displace an existing local project.
+		if hasBuild && !rec.hasExplicitR {
+			rec.rootPath, rec.hasExplicitR, rec.imageOnly = rootPath, true, false
+		} else if svcDef.Image != "" && rec.rootPath == "" && !rec.hasExplicitR {
 			rec.imageOnly = true
 		}
 
