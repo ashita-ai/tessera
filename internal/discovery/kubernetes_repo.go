@@ -13,6 +13,7 @@ import (
 // overlays. Match selectors within one directory and namespace. Only promote
 // an alias to repository scope when every definition agrees on its target.
 type repoKubernetes struct {
+	configs  map[configScope]*configEndpoints
 	pods     map[string]kubeLabelIndex
 	services map[string][]repoService
 }
@@ -31,10 +32,19 @@ func (r *repoKubernetes) read(data []byte, dir string, register registerService)
 		root = ""
 	}
 	dec := yaml.NewDecoder(bytes.NewReader(data))
+	hasRefs := bytes.Contains(data, []byte("configMapRef")) || bytes.Contains(data, []byte("configMapKeyRef"))
 	for {
-		var doc kubeObject
-		if err := dec.Decode(&doc); err != nil {
+		var node yaml.Node
+		if err := dec.Decode(&node); err != nil {
 			return
+		}
+		var doc kubeObject
+		if err := node.Decode(&doc); err != nil {
+			return
+		}
+		if doc.Kind == "ConfigMap" && doc.APIVersion == "v1" && doc.Metadata.Name != "" {
+			r.readEndpoints(dir, doc.Metadata, &node)
+			continue
 		}
 		if doc.APIVersion == "" || !kubeKind(doc.Kind) {
 			continue
@@ -82,6 +92,9 @@ func (r *repoKubernetes) read(data []byte, dir string, register registerService)
 			continue
 		}
 		rec.recordNamespace(ns)
+		if hasRefs {
+			r.readConfigRefs(dir, ns, rec, &node)
+		}
 		for _, c := range append(pod.Spec.Containers, pod.Spec.InitContainers...) {
 			for _, ev := range c.Env {
 				if ev.Value != "" {

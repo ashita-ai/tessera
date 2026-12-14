@@ -55,6 +55,7 @@ type AutoDetectResult struct {
 }
 
 type serviceRecord struct {
+	configs        []containerConfig
 	kubeNamespaces map[string]bool
 	destinations   map[string][]string
 	name           string

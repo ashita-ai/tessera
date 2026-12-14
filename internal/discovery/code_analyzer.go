@@ -482,6 +482,14 @@ func discoverCodeMarkerServices(root fs.FS, absRoot string, svcs map[string]*ser
 		case "pyproject.toml", "requirements.txt":
 			data, _ := readCandidate(root, rel, 1<<20)
 			getMarker(relDir).pythonPackage(data, lower == "pyproject.toml")
+		case "pom.xml", "build.gradle", "build.gradle.kts":
+			// A build file can locate an existing workload. A JVM library
+			// alone does not imply a separately deployed service.
+			if workloadProject(svcs, relDir) != nil {
+				if m := getMarker(relDir); m.lang == "" {
+					m.lang = "java"
+				}
+			}
 		case "dockerfile":
 			getMarker(relDir).docker = true
 		default:
@@ -513,6 +521,7 @@ func discoverCodeMarkerServices(root fs.FS, absRoot string, svcs map[string]*ser
 			m.launch = true
 		}
 	}
+	alignWorkloadProjects(svcs, markers, unclaimed)
 
 	// Skip image-only compose services (like ollama) when checking code-marker language enrichment
 	for _, rec := range svcs {
@@ -555,7 +564,7 @@ func discoverCodeMarkerServices(root fs.FS, absRoot string, svcs map[string]*ser
 			}
 			continue
 		}
-		if !m.runnable(dir) {
+		if unclaimed[dir] || !m.runnable(dir) {
 			unclaimed[dir] = true
 			continue
 		}
@@ -818,6 +827,9 @@ func analyzeCodebase(
 				rec.language = "python"
 			}
 			analyzePythonSource(sig, rel, content)
+		}
+		if isCode && len(rec.configs) > 0 {
+			rec.readConfiguredTargets(sig, res.serviceBindings, rel, content)
 		}
 		return nil
 	})
@@ -1279,7 +1291,9 @@ func checkEnvKeyAndValue(sig *codeSignals, key, value string) {
 	// Record *_SERVICE_URL / *_API_URL / *_ENDPOINT / *_GRPC_ADDR env vars for service-to-service matching
 	for _, suf := range []string{"_SERVICE_URL", "_API_URL", "_BASE_URL", "_ENDPOINT", "_GRPC_ADDR", "_SVC_URL", "_URL", "_ADDR", "_HOST"} {
 		if strings.HasSuffix(upperKey, suf) {
-			sig.calledEnvRef[upperKey] = "env:" + upperKey
+			if sig.calledEnvRef[upperKey] == "" {
+				sig.calledEnvRef[upperKey] = "env:" + upperKey
+			}
 			break
 		}
 	}

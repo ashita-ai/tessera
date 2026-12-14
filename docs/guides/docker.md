@@ -88,6 +88,8 @@ Tessera itself can run outside the cluster. Use repository scans to identify con
 
 Start with a rendered chart, a multi-document YAML file or a JSON List. Local preview accepts up to 32 MiB. The CLI ignores Secret and ConfigMap resources and counts environment references without resolving them. Keep the original render private because it can include sensitive values.
 
+When you have the application source, run `tessera explore .` in the repository as well. The repository scanner can match a literal environment lookup in Go, JavaScript, TypeScript, Python or Java to a Kubernetes Service using a checked-in ConfigMap. It checks the workload and ConfigMap in the same directory and namespace, including `envFrom` prefixes and `configMapKeyRef`. It only uses supported address keys and skips conflicting targets. A shared import by itself adds no dependencies. The evidence points to the code that reads the address. Confirm actual calls with traces. No cluster permissions are needed.
+
 ```bash
 helm template my-app ./chart --namespace shop | tessera explore --k8s - -n shop
 helm template my-app ./chart --namespace shop | tessera discover k8s --file - -n shop
