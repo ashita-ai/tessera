@@ -1,4 +1,4 @@
-import type { DiscoveredService, GraphNode, DiffChange, ExploreReview, ExploreReviewCaller, ExploreReviewFile, ExploreReviewRoute, ExploreSession, GoJSONGroup, GoJSONScan } from "./api";
+import type { ServiceGraph, GoJSONCall, DiscoveredService, GraphNode, DiffChange, ExploreReview, ExploreReviewCaller, ExploreReviewFile, ExploreReviewRoute, ExploreSession, GoJSONGroup, GoJSONScan } from "./api";
 
 export function reviewBase(session: ExploreSession) {
   return session.source === "repository" ? session.review_base?.trim() || undefined : undefined;
@@ -106,8 +106,11 @@ export function filterWireGroups(groups: GoJSONGroup[], query: string) {
     const hits: GoJSONGroup["changes"] = [];
     const rest: GoJSONGroup["changes"] = [];
     for (const change of group.changes) {
-      const uses = prioritizeMatches(change.uses, (use) => matches(use.kind) || matches(use.location) || matches(use.symbol) || matches(use.helper));
-      if (uses) hits.push({ ...change, uses });
+      const uses = prioritizeMatches(change.uses, (use) =>
+        [use.kind, use.location, use.symbol, use.helper, use.request].some(matches));
+      const calls = prioritizeMatches(change.calls, (call) =>
+        [call.operation, call.consumer, call.producer, call.registration, call.call, call.decode].some(matches));
+      if (uses || calls) hits.push({ ...change, calls: calls ?? change.calls, uses: uses ?? change.uses });
       else if ([`${change.package}.${change.type}.${change.field}`, change.location, change.previous_location,
         change.before_shape, change.after_shape].some(matches)) hits.push(change);
       else rest.push(change);
@@ -205,4 +208,15 @@ export function relatedProjects(group: GoJSONGroup, roots: ReturnType<typeof pro
     }
   }
   return [...found].sort((a, b) => a.name.localeCompare(b.name));
+}
+
+// A base call may have vanished or changed providers in the displayed map.
+// Link only when the map independently matches this exact static operation.
+export function mappedCall(call: GoJSONCall, graph?: ServiceGraph) {
+  if (!graph || !call.consumer || !call.call) return;
+  const candidates = graph.edges.filter((edge) =>
+    edge.consumer_name === call.consumer && edge.producer_name === call.producer &&
+    edge.operations?.some((op) => op.source === "static" && op.operation_key === call.operation));
+  if (candidates.length !== 1) return;
+  return `/services/${encodeURIComponent(candidates[0].consumer_id)}?tab=dependencies&operation=${encodeURIComponent(call.operation)}`;
 }

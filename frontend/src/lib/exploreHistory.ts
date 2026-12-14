@@ -1,0 +1,53 @@
+import type { ExploreHistory, HistoryEntry } from "./api";
+
+// History can start at a new HEAD on a working tree map. A pinned map must
+// keep the exact same starting point. Only full Git object IDs are selectable.
+export function historyMatchesSession(history: ExploreHistory, pinnedHead?: string) {
+  const fullID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i;
+  return fullID.test(history.head_commit) && (!pinnedHead || pinnedHead === history.head_commit) &&
+    Array.isArray(history.entries) &&
+    history.entries.every((entry) => fullID.test(entry.base_commit) && fullID.test(entry.head_commit));
+}
+
+export function historyMapContext(entry: HistoryEntry, pinnedHead?: string) {
+  const matchesMap = entry.head_commit === pinnedHead;
+  const map = pinnedHead ? `commit ${pinnedHead.slice(0, 12)}` : "the original working tree scan";
+  return {
+    matchesMap,
+    note: matchesMap ? "This commit matches the map." : `Historical comparison. The map still shows ${map}.`,
+  };
+}
+
+function count(n: number, label: string) {
+  return `${n} ${label}${n === 1 ? "" : "s"}`;
+}
+
+export function historyCounts(history: ExploreHistory) {
+  const { compared_count, incomplete_count, entries } = history;
+  return [
+    `${count(compared_count, "commit")} compared`,
+    `${entries.length} shown`,
+    incomplete_count && `${incomplete_count} incomplete`,
+  ].filter(Boolean).join(" · ");
+}
+
+// Go JSON counts describe groups of changes, separate from the counted
+// fields in the full review and from the compatibility verdict.
+export function historyFindings(row: HistoryEntry) {
+  return [
+    row.breaking_count && count(row.breaking_count, "breaking change"),
+    row.invalid_count && count(row.invalid_count, "invalid file"),
+    row.contract_count && count(row.contract_count, "contract file"),
+    row.wire_count && count(row.wire_count, "Go JSON group"),
+    row.wire_issue_count && count(row.wire_issue_count, "Go scan issue"),
+    row.error && "Review incomplete",
+  ].filter(Boolean).join(" · ");
+}
+
+export function filterHistory(rows: HistoryEntry[], query: string) {
+  const term = query.toLowerCase().trim();
+  if (!term) return rows;
+  return rows.filter((row) =>
+    [row.head_commit, row.base_commit, row.committed_at, row.summary, row.error, historyFindings(row)]
+      .some((text) => text?.toLowerCase().includes(term)));
+}

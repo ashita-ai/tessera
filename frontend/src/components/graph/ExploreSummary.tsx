@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
-import type { ExploreSession, GraphNode } from "@/lib/api";
+import type { ExploreSession, ServiceGraph } from "@/lib/api";
 import { emptyScanHint, exploreCounts, initialScanQuery, missingLinksHint, type exploreNavigation } from "@/lib/explore";
 import { reviewBase } from "@/lib/exploreReview";
 import { ArrowRightIcon, FolderScanIcon, KubernetesIcon } from "@/components/shared/Icons";
@@ -79,12 +79,12 @@ export function InitialScan({ source, head }: { source: ExploreSession["source"]
 
 interface Props {
   session: ExploreSession;
-  nodes?: GraphNode[];
+  graph?: ServiceGraph;
   onWatch: (watching: boolean) => void;
   navigation?: ReturnType<typeof exploreNavigation>;
 }
 
-export function ExploreSummary({ session, navigation, onWatch, nodes }: Props) {
+export function ExploreSummary({ session, navigation, onWatch, graph }: Props) {
   const manifests = session.source === "kubernetes";
   const workspace = session.source === "workspace";
   const base = reviewBase(session);
@@ -110,7 +110,7 @@ export function ExploreSummary({ session, navigation, onWatch, nodes }: Props) {
           <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1">
             <p>Initial scan · {exploreCounts(session)}</p>
             {!manifests && <InitialScan source={session.source} head={head} />}
-            {base && <ExploreReviewAction nodes={nodes} key={JSON.stringify([session.name, base, head])} project={session.name} base={base} head={head} />}
+            {base && <ExploreReviewAction graph={graph} key={JSON.stringify([session.name, base, head])} project={session.name} base={base} head={head} />}
           </div>
         </div>
         {target && (

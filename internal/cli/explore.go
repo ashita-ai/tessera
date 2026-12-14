@@ -78,14 +78,10 @@ func newExploreCmd() *cobra.Command {
 				start.scanTarget = dir
 				info.Name = filepath.Base(dir)
 				if historical {
-					target, err := resolveReviewBase(cmd.Context(), dir, head)
-					if err != nil {
-						return fmt.Errorf("resolve --head: %w", err)
-					}
 					if !cmd.Flags().Changed("base") {
-						base = target + "^1"
+						base = head + "^1"
 					}
-					parent, err := resolveReviewBase(cmd.Context(), dir, base)
+					parent, target, err := resolveReviewPair(cmd.Context(), dir, base, head)
 					if err != nil {
 						return err
 					}
@@ -134,6 +130,7 @@ func localExploreHandler(addr string, next http.Handler, scan []byte, review htt
 		mux := http.NewServeMux()
 		if review != nil {
 			mux.Handle("POST /api/v1/explore/review", review)
+			mux.Handle("POST /api/v1/explore/history", review)
 		}
 		mux.HandleFunc("GET /api/v1/explore/scan", func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Cache-Control", "no-store")

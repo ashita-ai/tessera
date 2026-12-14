@@ -63,10 +63,10 @@ func other(s *payload.Job){ print(s.Label) }`,
 		t.Fatal(err)
 	}
 	want := []Use{
-		{"JSON encode", "worker/out.go:5", "emit", ""}, {"JSON decode", "worker/out.go:6", "emit", ""},
-		{"JSON decode", "worker/process.go:9", "run", ""}, {"JSON encode", "worker/process.go:11", "run", ""},
-		{"Field initializer", "schema/v1/msg.go:3", "New", ""}, {"Field access", "worker/out.go:7", "emit", ""},
-		{"Field access", "worker/process.go:10", "run", ""},
+		{Kind: "JSON encode", Location: "worker/out.go:5", Symbol: "emit"}, {Kind: "JSON decode", Location: "worker/out.go:6", Symbol: "emit"},
+		{Kind: "JSON decode", Location: "worker/process.go:9", Symbol: "run"}, {Kind: "JSON encode", Location: "worker/process.go:11", Symbol: "run"},
+		{Kind: "Field initializer", Location: "schema/v1/msg.go:3", Symbol: "New"}, {Kind: "Field access", Location: "worker/out.go:7", Symbol: "emit"},
+		{Kind: "Field access", Location: "worker/process.go:10", Symbol: "run"},
 	}
 	if !slices.Equal(got[field], want) {
 		t.Fatalf("found %+v, want %+v", got[field], want)
@@ -128,8 +128,95 @@ func alternate(){
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(got[q], []Use{{"JSON decode", "service/handler.go:5", "Server.List", "service/wrappers.go:3"}}) ||
-		!slices.Equal(got[f], []Use{{"Type reference", "service/handler.go:2", "Body", ""}}) {
+	if !slices.Equal(got[q], []Use{{Kind: "JSON decode", Location: "service/handler.go:5", Symbol: "Server.List", Helper: "service/wrappers.go:3"}}) ||
+		!slices.Equal(got[f], []Use{{Kind: "Type reference", Location: "service/handler.go:2", Symbol: "Body"}}) {
 		t.Fatalf("wrong forwarding evidence: %+v", got)
+	}
+}
+
+func TestCollectionReferencesAndIndexing(t *testing.T) {
+	tree := fixture(map[string]string{
+		"go.mod":          "module example.org/app",
+		"events/model.go": "package events; type Record struct { ID string }",
+		"service/client.go": `package service
+import e "example.org/app/events"
+import "encoding/json"
+func consume(data []byte, fixed *[2]*e.Record, byID map[string]e.Record) {
+	var batch []e.Record
+	json.Unmarshal(data, &batch)
+	json.Marshal(fixed)
+	json.Marshal(byID)
+	print(batch[0].ID)
+	entry := byID["key"]
+	print(entry.ID)
+	print(fixed[1].ID)
+	json.Unmarshal(data, fixed[1])
+}
+func nested(matrix map[string][]*e.Record) {
+	print(matrix["key"][0].ID)
+	json.NewEncoder(nil).Encode(matrix)
+}`,
+	})
+	field := Field{"events", "events", "Record", "ID"}
+	got, err := Find(t.Context(), tree, []Field{field})
+	want := []Use{
+		{Kind: "JSON decode", Location: "service/client.go:6", Symbol: "consume"},
+		{Kind: "JSON encode", Location: "service/client.go:7", Symbol: "consume"},
+		{Kind: "JSON encode", Location: "service/client.go:8", Symbol: "consume"},
+		{Kind: "JSON decode", Location: "service/client.go:13", Symbol: "consume"},
+		{Kind: "JSON encode", Location: "service/client.go:17", Symbol: "nested"},
+		{Kind: "Field access", Location: "service/client.go:9", Symbol: "consume"},
+		{Kind: "Field access", Location: "service/client.go:11", Symbol: "consume"},
+		{Kind: "Field access", Location: "service/client.go:12", Symbol: "consume"},
+		{Kind: "Field access", Location: "service/client.go:16", Symbol: "nested"},
+	}
+	if err != nil || !slices.Equal(got[field], want) {
+		t.Fatalf("collection references: got %+v, %v, want %+v", got, err, want)
+	}
+}
+
+func TestContainerAndElementAreDistinct(t *testing.T) {
+	tree := fixture(map[string]string{"model.go": `package records
+import "encoding/json"
+type Record struct { ID string }
+func wrong(batch []Record, byID map[string]Record, nested [][]Record) {
+	print(batch.ID, byID.ID, nested[0].ID)
+	json.Unmarshal(nil, batch)
+	json.Unmarshal(nil, byID["key"])
+	json.Marshal(batch[0][0])
+	json.Marshal(map[Record]int{})
+	const ID = "example"
+	_ = map[string]Record{ID:{}}
+}
+func (r *Record) Decode(out any) { json.Unmarshal(nil, out) }
+func unrelated(r *Record) { r.Decode(nil) }`})
+	field := Field{".", "records", "Record", "ID"}
+	got, err := Find(t.Context(), tree, []Field{field})
+	if err != nil || len(got[field]) == 0 {
+		t.Fatalf("missing type references: %+v, %v", got, err)
+	}
+	for _, u := range got[field] {
+		if u.Kind != "Type reference" {
+			t.Fatalf("misattributed container, key, or receiver: %+v", u)
+		}
+	}
+}
+
+func TestBatchForwarding(t *testing.T) {
+	tree := fixture(map[string]string{"helpers.go": `package records
+import "encoding/json"
+func read(dst any){ json.Unmarshal(nil,dst) }
+type Reader struct{}
+func (*Reader) read(dst any){ json.Unmarshal(nil,dst) }
+func run(reader *Reader, batch []Item) {
+	read(&batch)
+	read(batch)
+	reader.read(&batch)
+	(*Reader).read(reader,&batch)
+}`})
+	field := Field{".", "records", "Item", "ID"}
+	got, err := Find(t.Context(), tree, []Field{field})
+	if err != nil || !slices.Equal(got[field], []Use{{Kind: "JSON decode", Location: "helpers.go:7", Symbol: "run", Helper: "helpers.go:3"}}) {
+		t.Fatalf("wrong forwarding: %+v %v", got, err)
 	}
 }

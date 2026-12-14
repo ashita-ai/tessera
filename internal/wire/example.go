@@ -41,6 +41,13 @@ func Example(c Change) *Witness {
 		if current == nil || !strings.EqualFold(c.Before, c.After) || !incompatible(c.BeforeShape, c.AfterShape) {
 			return nil
 		}
+		// Byte slices emit base64 strings but can also read numeric arrays.
+		// Shape information alone cannot rule out a byte slice (including an
+		// unresolved byte alias). Do not illustrate rejection if it accepts
+		// this exact sample.
+		if (c.AfterShape == "string" || c.AfterShape == "array") && json.Unmarshal(fields[c.Before], new([]byte)) == nil {
+			return nil
+		}
 		var mismatch *json.UnmarshalTypeError
 		if !errors.As(json.Unmarshal(fields[c.Before], current), &mismatch) {
 			return nil

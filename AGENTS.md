@@ -17,6 +17,8 @@ Open the printed address and inspect the pending ChangeSet. The demo uses in-mem
 
 Use `./bin/tessera scan /path/to/project --format json` for a terminal report. Run `./bin/tessera review --base origin/main --routes` to compare tracked files against a local commit. Stage new files for the review to see them. The optional `--routes` flag adds caller evidence and advisory checks for removed HTTP handlers. Contract breaks and review errors affect the exit status.
 
+To replay a single commit, run `./bin/tessera explore . --head HEAD` and choose **Review changes**. Compare the same range with `./bin/tessera review --head HEAD --routes`. Keep the checkout untouched and advisory findings separate from contract verdicts.
+
 For an offline workspace, run `./bin/tessera explore testdata/storefront testdata/specs/catalog.yaml`. Follow `GET /books` to the catalog contract. For discovery changes, keep the rules independent of project names and releases. Use pinned revisions only in fixtures and checks. Verify that a generated SDK matching a server adds no operation-specific calls on its own.
 
 ## Find the right code
@@ -24,6 +26,7 @@ For an offline workspace, run `./bin/tessera explore testdata/storefront testdat
 | Change | Start here |
 |---|---|
 | Commands, local review and demo | `cmd/tessera/main.go` delegates to `internal/cli/` |
+| Go message comparisons and reference evidence | `internal/wire/`, `internal/wireuse/`, `internal/gosource/` |
 | Repository, Compose or Kubernetes discovery | `internal/discovery/` |
 | OTLP, graph, blast radius and drift | `internal/topology/` |
 | OpenAPI, Protobuf, GraphQL or SLO compatibility | `internal/engine/` |

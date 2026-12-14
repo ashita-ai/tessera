@@ -97,3 +97,23 @@ func TestExampleUsesOnlyEstablishedKeyOrShapeEvidence(t *testing.T) {
 		}
 	}
 }
+
+func TestExampleRespectsByteSliceDecoding(t *testing.T) {
+	type original struct {
+		Data []int `json:"data"`
+	}
+	type updated struct {
+		Data []byte `json:"data"`
+	}
+	var current updated
+	if err := transfer(t, original{[]int{1}}, &current); err != nil || len(current.Data) != 1 || current.Data[0] != 1 {
+		t.Fatalf("byte slice should accept the sample: %+v, %v", current, err)
+	}
+	got := Compare(model[original]("a.go"), model[updated]("b.go"))
+	if len(got.Changes) != 1 || got.Changes[0].Kind != "shape_changed" || got.Changes[0].AfterShape != "string" {
+		t.Fatalf("writer still emits a different shape: %+v", got)
+	}
+	if w := Example(got.Changes[0]); w != nil {
+		t.Fatalf("numeric arrays can be decoded into []byte: %+v", w)
+	}
+}

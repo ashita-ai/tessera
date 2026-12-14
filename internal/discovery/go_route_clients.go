@@ -72,7 +72,7 @@ func (v goHTTPValues) urlValue(x ast.Expr, depth int) (string, bool) {
 		switch sel.Sel.Name {
 		case "Parse":
 			if v.fromPackage(sel, "net/url") {
-				return v.path(expr.Args[0], false, depth+1), true
+				return v.path(expr.Args[0], false, depth+1)
 			}
 		case "JoinPath":
 			if base, ok := v.urlValue(sel.X, depth+1); ok {

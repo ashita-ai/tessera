@@ -106,7 +106,7 @@ func read(data []byte) {
 `);
   const base = save("currency", "base-only");
   rmSync(reader);
-  save("parent_key", "parent-only");
+  const parent = save("parent_key", "parent-only");
   const head = save("currency_code", "release-only");
   save("tip_key", "tip-only");
   write("staged_key", "staged-only");
@@ -152,8 +152,39 @@ func read(data []byte) {
         assert.match(text, /Field access · services\/catalog\/read\.go:6/);
         assert.equal(await dialog.evaluate(el => el.scrollWidth - el.clientWidth), 0);
         assert.equal(await wire.evaluate(el => el.scrollWidth - el.clientWidth), 0);
+        assert.match(text, /Synthetic base payload/);
+        assert.match(text, /"currency":"demo"/);
+        await dialog.getByRole("button", { name: "Recent changes" }).click();
+        const list = dialog.getByRole("region", { name: "Recent changes" });
+        await list.getByText(new RegExp(`${Number(git("rev-list", "--first-parent", "--count", head)) - 1} commits compared`)).waitFor();
+        assert.doesNotMatch(await list.innerText(), /(?:tip|staged|dirty)_key/);
+        const select = list.getByRole("button", { name: "Review " + parent.slice(0, 12) });
+        await select.click();
+        await wire.getByText("services/catalog/read.go:5", { exact: true }).waitFor();
+        assert.match(await dialog.innerText(), /"currency" → "parent_key"/);
+        assert.match(await dialog.innerText(), /map still shows/);
+        const rerun = page.waitForResponse(url + "api/v1/explore/review?history=" + parent + "&routes=true");
+        await dialog.getByRole("button", { name: "Check HTTP routes" }).click();
+        const detail = await (await rerun).json();
+        assert.equal(detail.head_commit, parent);
+        assert.equal(detail.route_scan.commit, base);
+        await dialog.getByRole("button", { name: "Back to history" }).click();
+        await select.and(page.locator(":focus")).waitFor();
+        assert.equal(await dialog.evaluate(el => el.scrollWidth - el.clientWidth), 0);
+        await dialog.getByRole("button", { name: "Back to original review" }).click();
+        await wire.getByText("services/catalog/read.go:5", { exact: true }).waitFor();
+        assert.match(await dialog.innerText(), /"currency" → "currency_code"/);
         await page.keyboard.press("Escape");
         await open.and(page.locator(":focus")).waitFor();
+        // A clean checkout can go straight to history without first running
+        // an unrelated comparison of the working tree.
+        const direct = summary.getByRole("button", { name: "Recent changes" });
+        await direct.click();
+        await list.waitFor();
+        await dialog.getByRole("button", { name: "Review selected range" }).click();
+        await wire.getByText("services/catalog/read.go:5", { exact: true }).waitFor();
+        await page.keyboard.press("Escape");
+        await direct.and(page.locator(":focus")).waitFor();
         assert.deepEqual(errors, []);
         assert.deepEqual(checkout(), before);
         console.log("Compared pinned Go JSON changes with base references at 320 px and preserved the dirty checkout");

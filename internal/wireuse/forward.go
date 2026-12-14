@@ -102,7 +102,7 @@ func (s *source) forwardedCall(call *ast.CallExpr) {
 	if f.kind == "" || len(call.Args) <= f.index {
 		return
 	}
-	m := s.value(call.Args[f.index], 0)
+	m := s.codecTarget(call.Args[f.index], f.kind)
 	for _, field := range s.targets[m] {
 		u := s.use(call, f.kind)
 		u.Helper = f.location

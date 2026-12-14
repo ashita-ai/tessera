@@ -108,10 +108,6 @@ func withSelectedSnapshot(ctx context.Context, dir, commit string, include func(
 // Read the NUL-delimited listing relative to the requested directory. Validate
 // all sizes before writing blobs. Track directory spelling as well as filenames
 // so that two separate Git directories cannot merge on a case-insensitive disk.
-func readReviewTree(r *bufio.Reader) ([]reviewBlob, error) {
-	return readSelectedTree(r, nil)
-}
-
 func readSelectedTree(r *bufio.Reader, include func(string) bool) ([]reviewBlob, error) {
 	type entry struct {
 		name string

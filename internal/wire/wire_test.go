@@ -239,3 +239,43 @@ func TestCompareCaseFoldOrder(t *testing.T) {
 		}
 	}
 }
+
+func TestCompareMultipleOldKeysFoldToOneField(t *testing.T) {
+	type original struct {
+		ID    string `json:"id"`
+		Other string `json:"ID"`
+		Extra int    `json:"extra"`
+	}
+	type updated struct {
+		ID string `json:"id"`
+	}
+	var dst updated
+	if err := transfer(t, original{"primary", "secondary", 3}, &dst); err != nil || dst.ID != "secondary" {
+		t.Fatalf("expected the second key to overwrite the first: %+v, %v", dst, err)
+	}
+	got := Compare(model[original]("a.go"), model[updated]("b.go"))
+	if len(got.Issues) != 1 || got.Issues[0].Location != "b.go:3" ||
+		!strings.Contains(got.Issues[0].Message, `"ID" and "id"`) || !strings.Contains(got.Issues[0].Message, "Message.ID") {
+		t.Fatalf("missing case collision warning: %+v", got)
+	}
+	if len(got.Changes) != 1 || got.Changes[0].Before != "extra" || got.Changes[0].Kind != "removed" {
+		t.Fatalf("should retain unrelated loss and avoid claiming the folded key is unknown: %+v", got)
+	}
+	if same := Compare(model[original]("a.go"), model[original]("b.go")); len(same.Issues)+len(same.Changes) != 0 {
+		t.Fatalf("distinct exact spellings still work: %+v", same)
+	}
+}
+
+func TestCompareLocationsIgnoreLineDirectives(t *testing.T) {
+	const prefix = "//line forged.go:440\n"
+	const old = "type M struct {\nID string `json:\"id\"`\n}"
+	// src prepends a physical package line to all three inputs.
+	got := Compare(src(prefix+old), src(prefix+strings.Replace(old, "id", "identifier", 1)))
+	if len(got.Changes) != 1 || got.Changes[0].PreviousLocation != "model.go:4" || got.Changes[0].Location != "model.go:4" {
+		t.Fatalf("untrusted source position: %+v", got)
+	}
+	got = Compare(src(prefix+old), src(prefix+"type M struct {\nID !\n}"))
+	if len(got.Issues) != 1 || got.Issues[0].Location != "model.go:4" {
+		t.Fatalf("untrusted parse error position: %+v", got)
+	}
+}

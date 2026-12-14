@@ -226,3 +226,39 @@ func shadowed(url Thing, other Thing) {
 		t.Fatalf("ambiguous calls: %+v", sig.calls)
 	}
 }
+
+func TestGoImportedRoutesKeepCallerOrigin(t *testing.T) {
+	sig := newCodeSignals()
+	sig.goRoutes = &goRouteIndex{root: fstest.MapFS{
+		"go.mod":         {Data: []byte("module example.org/app")},
+		"routes/path.go": {Data: []byte("package routes; const Search = \"/v2/books/search\"")},
+	}}
+	analyzeGoHTTP(sig, "client.go", `package client
+import ("fmt";"net/http";"net/url";"os";"example.org/app/routes")
+type Client struct { base string }
+func first() Client { return Client{base:"https://a.example.com"} }
+func second() Client { return Client{base:"https://b.example.com"} }
+func (c *Client) search() {
+	http.Get(c.base+routes.Search)
+	u, _ := url.Parse(c.base)
+	http.Get(u.JoinPath(routes.Search).String())
+	http.Get(u.String()+routes.Search)
+	http.Get(fmt.Sprintf("%s"+routes.Search, c.base))
+}
+func known() {
+	http.Get(fmt.Sprintf("%s"+routes.Search,"https://example.com"))
+	http.Get(fmt.Sprintf("%s/v2/books/%s",os.Getenv("API_URL"),id))
+	http.Get(fmt.Sprintf("%s/v2/books/%s","https://other.example.com",id))
+	http.Get("https://catalog/v2/books/"+id.String())
+}
+`)
+	want := []httpCall{
+		{key: "GET /v2/books/search", host: "example.com", location: "client.go:14"},
+		{key: "GET /v2/books/{}", env: "API_URL", location: "client.go:15"},
+		{key: "GET /v2/books/{}", host: "other.example.com", location: "client.go:16"},
+		{key: "GET /v2/books/{}", host: "catalog", location: "client.go:17"},
+	}
+	if !slices.Equal(sig.calls, want) {
+		t.Fatalf("calls %+v want %+v", sig.calls, want)
+	}
+}

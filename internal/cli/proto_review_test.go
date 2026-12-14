@@ -48,7 +48,7 @@ func TestReviewChangedProtoImport(t *testing.T) {
 	git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", "commit", "-qm", "initial")
 	write("messages.proto", strings.Replace(protoMessages, "string currency=1;", "", 1))
 	for _, scope := range []string{root, dir} {
-		report, err := reviewGit(t.Context(), scope, "HEAD")
+		report, err := reviewRange(t.Context(), scope, "HEAD", "")
 		if err != nil || report.Invalid != 0 || len(report.Files) != 2 {
 			t.Fatalf("review: %+v, %v", report, err)
 		}
@@ -65,7 +65,7 @@ func TestReviewChangedProtoImport(t *testing.T) {
 	if err := os.Remove(filepath.Join(dir, "messages.proto")); err != nil {
 		t.Fatal(err)
 	}
-	report, err := reviewGit(t.Context(), dir, "HEAD")
+	report, err := reviewRange(t.Context(), dir, "HEAD", "")
 	if err != nil || report.Invalid != 1 || report.Breaking != 1 || !strings.Contains(report.Files[1].Error, "messages.proto") {
 		t.Fatalf("missing import: %+v, %v", report, err)
 	}

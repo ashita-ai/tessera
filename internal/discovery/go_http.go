@@ -196,26 +196,40 @@ func (v goHTTPValues) recordWrite(node *ast.AssignStmt, direct bool) {
 	}
 }
 
-// Registrations require a fully static path. For requests, preserve dynamic
-// parameter positions. Bound both recursion and expansion of repeated aliases.
-func (v goHTTPValues) path(x ast.Expr, static bool, depth int) string {
+// Keep dynamic parameter positions for requests. A conflicting definition,
+// however, must invalidate the entire expression. Otherwise two competing
+// hosts could collapse into a path-only match against an unrelated service.
+func (v goHTTPValues) path(x ast.Expr, static bool, depth int) (string, bool) {
 	if depth > 12 {
-		return "{}"
+		return "", false
 	}
 	switch expr := x.(type) {
 	case *ast.BasicLit:
-		return goLiteral(expr)
+		value := goLiteral(expr)
+		return value, expr.Kind == token.STRING && len(value) <= 4096
 	case *ast.ParenExpr:
 		return v.path(expr.X, static, depth+1)
 	case *ast.BinaryExpr:
 		if expr.Op == token.ADD {
-			left, right := v.path(expr.X, static, depth+1), v.path(expr.Y, static, depth+1)
-			if len(left)+len(right) <= 4096 {
-				return left + right
+			left, leftOK := v.path(expr.X, static, depth+1)
+			right, rightOK := v.path(expr.Y, static, depth+1)
+			// A stringified ID after a path separator is a dynamic segment.
+			// In the origin position String() needs a known URL instead.
+			if !static && !rightOK && strings.HasSuffix(left, "/") {
+				if call, ok := expr.Y.(*ast.CallExpr); ok && goCallName(call) == "String" && len(call.Args) == 0 {
+					right, rightOK = "{}", true
+				}
 			}
+			if !leftOK || !rightOK || len(left)+len(right) > 4096 {
+				return "", false
+			}
+			return left + right, true
 		}
 	case *ast.Ident:
-		if expr.Obj == nil || v.mutated[expr.Obj] || static && expr.Obj.Kind != ast.Con {
+		if v.mutated[expr.Obj] {
+			return "", false
+		}
+		if expr.Obj == nil || static && expr.Obj.Kind != ast.Con {
 			break
 		}
 		switch d := expr.Obj.Decl.(type) {
@@ -231,18 +245,33 @@ func (v goHTTPValues) path(x ast.Expr, static bool, depth int) string {
 	case *ast.CallExpr:
 		if !static && len(expr.Args) == 0 {
 			if sel, ok := expr.Fun.(*ast.SelectorExpr); ok && sel.Sel.Name == "String" {
-				if raw, ok := v.urlValue(sel.X, depth+1); ok {
-					return raw
-				}
+				return v.urlValue(sel.X, depth+1)
 			}
 		}
 		if !static && len(expr.Args) > 0 {
 			switch goCallName(expr) {
 			case "Sprintf":
-				return goFormatArg.ReplaceAllString(goLiteral(expr.Args[0]), "{}")
+				format := v.constant(expr.Args[0])
+				if format == "" {
+					return "", false
+				}
+				origin := ""
+				if strings.HasPrefix(format, "%s") || strings.HasPrefix(format, "%v") {
+					if len(expr.Args) < 2 {
+						return "", false
+					}
+					var ok bool
+					origin, ok = v.path(expr.Args[1], false, depth+1)
+					if !ok {
+						return "", false
+					}
+					format = format[2:]
+				}
+				raw := origin + goFormatArg.ReplaceAllString(format, "{}")
+				return raw, len(raw) <= 4096
 			case "Getenv", "envOr":
 				if key := goLiteral(expr.Args[0]); key != "" {
-					return "{" + key + "}"
+					return "{" + key + "}", true
 				}
 			}
 		}
@@ -250,26 +279,30 @@ func (v goHTTPValues) path(x ast.Expr, static bool, depth int) string {
 		if id, ok := expr.X.(*ast.Ident); ok && id.Obj == nil {
 			if imported := v.imports[id.Name]; imported != "" && imported != "net/http" {
 				if value := v.index.constant(v.file, imported, expr.Sel.Name, v.aliases[id.Name]); value != "" {
-					return value
+					return value, true
 				}
-				return "{}"
+				return "", false
 			}
 		}
 		if method := v.method(expr); method != "" {
-			return method
+			return method, true
 		}
 		if !static {
-			if field := v.fields[v.fieldName(expr)]; field != nil {
+			key := v.fieldName(expr)
+			if field, found := v.fields[key]; key != "" && found {
+				if field == nil {
+					return "", false
+				}
 				return v.path(field, false, depth+1)
 			}
 		}
 	}
-	return "{}"
+	return "{}", !static
 }
 
 func (v goHTTPValues) constant(expr ast.Expr) string {
-	value := v.path(expr, true, 0)
-	if strings.Contains(value, "{}") {
+	value, ok := v.path(expr, true, 0)
+	if !ok || strings.Contains(value, "{}") {
 		return ""
 	}
 	return value
@@ -462,8 +495,10 @@ func analyzeGoHTTP(sig *codeSignals, path, content string) string {
 			}
 		}
 		if method != "" && address != nil {
-			raw, env := splitOrigin(values.path(address, false, 0))
-			sig.addCall(method, raw, env, fmt.Sprintf("%s:%d", path, line))
+			if value, ok := values.path(address, false, 0); ok {
+				raw, env := splitOrigin(value)
+				sig.addCall(method, raw, env, fmt.Sprintf("%s:%d", path, line))
+			}
 		}
 		return true
 	})

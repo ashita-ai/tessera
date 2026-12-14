@@ -4,6 +4,7 @@ package wire
 
 import (
 	"cmp"
+	"fmt"
 	"maps"
 	"slices"
 	"strings"
@@ -111,6 +112,9 @@ func compareFields(result *Result, pkg, name string, a, b message) {
 		}
 	}
 	var lost []int
+	// A folded match can still lose data if two distinct historical keys
+	// now land on the same field. Neither key is unknown in that case.
+	matched := map[string]string{}
 	for _, key := range slices.Sorted(maps.Keys(a.fields)) {
 		from := a.fields[key]
 		change := Change{
@@ -118,6 +122,15 @@ func compareFields(result *Result, pkg, name string, a, b message) {
 			PreviousLocation: from.location, Location: b.location,
 		}
 		if to, kept := b.lookup(key); kept {
+			if previous, seen := matched[to.key]; !seen {
+				matched[to.key] = key
+			} else if previous != "" {
+				result.Issues = append(result.Issues, Issue{
+					Location: to.location,
+					Message:  fmt.Sprintf("JSON keys %q and %q both decode into %s.%s. One value can overwrite the other.", previous, key, name, to.name),
+				})
+				matched[to.key] = "" // one warning per destination
+			}
 			if !incompatible(from.shape, to.shape) {
 				continue
 			}

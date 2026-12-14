@@ -26,6 +26,7 @@ type Use struct {
 	Location string `json:"location"`
 	Symbol   string `json:"symbol,omitempty"`
 	Helper   string `json:"helper,omitempty"`
+	Request  string `json:"request,omitempty"`
 }
 
 type model struct{ dir, name string }
@@ -40,6 +41,9 @@ type lookup struct {
 const limit = 12
 
 func priority(u Use) int {
+	if u.Request != "" {
+		return -1
+	}
 	switch u.Kind {
 	case "JSON decode", "JSON encode":
 		return 0
@@ -142,6 +146,9 @@ type source struct {
 	fs        *token.FileSet
 	imports   map[string]string
 	jsonAlias string
+	httpAlias string
+	ioAlias   string
+	requests  map[*ast.CallExpr]string
 	local     bool
 	scope     *ast.Scope
 	symbol    string
@@ -193,8 +200,8 @@ func (src *source) readImports(header *ast.File) {
 		name, _ := strconv.Unquote(imp.Path.Value)
 		dir := src.modules.Resolve(src.path, name)
 		alias := src.packages[dir]
-		if name == "encoding/json" {
-			alias = "json"
+		if name == "encoding/json" || name == "net/http" || name == "io" {
+			alias = path.Base(name)
 		}
 		if imp.Name != nil {
 			alias = imp.Name.Name
@@ -202,8 +209,15 @@ func (src *source) readImports(header *ast.File) {
 		if alias == "" || alias == "." || alias == "_" {
 			continue
 		}
-		if name == "encoding/json" {
+		switch name {
+		case "encoding/json":
 			src.jsonAlias = alias
+			continue
+		case "net/http":
+			src.httpAlias = alias
+			continue
+		case "io":
+			src.ioAlias = alias
 			continue
 		}
 		if src.packages[dir] != "" {
@@ -222,27 +236,28 @@ func (src *source) inspect(data []byte) {
 	src.scope = f.Scope
 	for _, decl := range f.Decls {
 		src.symbol = declarationName(decl)
+		src.requests = src.responseRequests(decl)
 		ast.Inspect(decl, func(n ast.Node) bool {
 			switch x := n.(type) {
 			case *ast.CallExpr:
 				if value, kind := src.codec(x); value != nil {
-					src.note(src.value(value, 0), x, kind)
+					src.note(src.codecTarget(value, kind), x, kind)
 				} else {
 					src.forwardedCall(x)
 				}
 			case *ast.Field:
-				src.note(src.named(x.Type), x, "Type reference")
+				src.note(src.element(x.Type), x, "Type reference")
 			case *ast.ValueSpec:
-				src.note(src.named(x.Type), x, "Type reference")
+				src.note(src.element(x.Type), x, "Type reference")
 			case *ast.SelectorExpr:
-				if target := src.targets[src.value(x.X, 0)]; target != nil {
+				if target := src.targets[src.named(valueType(x.X, 0))]; target != nil {
 					if field, ok := target[x.Sel.Name]; ok {
 						src.record(field, src.use(x.Sel, "Field access"))
 					}
 				}
 
 			case *ast.CompositeLit:
-				src.note(src.named(x.Type), x, "Type reference")
+				src.note(src.element(x.Type), x, "Type reference")
 				target := src.targets[src.named(x.Type)]
 				if target == nil {
 					break
@@ -263,11 +278,24 @@ func (src *source) inspect(data []byte) {
 }
 
 func (s *source) use(n ast.Node, kind string) Use {
-	return Use{Kind: kind, Symbol: s.symbol, Location: fmt.Sprintf("%s:%d", s.path, s.fs.PositionFor(n.Pos(), false).Line)}
+	return Use{Kind: kind, Symbol: s.symbol, Location: s.location(n)}
 }
+
+func (s *source) location(n ast.Node) string {
+	return fmt.Sprintf("%s:%d", s.path, s.fs.PositionFor(n.Pos(), false).Line)
+}
+
 func (s *source) note(m model, node ast.Node, kind string) {
-	for _, f := range s.targets[m] {
-		s.record(f, s.use(node, kind))
+	fields := s.targets[m]
+	if len(fields) == 0 {
+		return
+	}
+	u := s.use(node, kind)
+	if call, ok := node.(*ast.CallExpr); ok {
+		u.Request = s.requests[call]
+	}
+	for _, f := range fields {
+		s.record(f, u)
 	}
 }
 
@@ -292,42 +320,83 @@ func (s *source) named(expr ast.Expr) model {
 	}
 }
 
-// Resolve explicit parameter types, var declarations and direct initializers.
+// Codecs visit container elements, whereas a field selector or literal
+// initializer only belongs to the named type at that exact level.
+func (s *source) element(expr ast.Expr) model {
+	for {
+		switch t := ast.Unparen(expr).(type) {
+		case *ast.StarExpr:
+			expr = t.X
+		case *ast.ArrayType:
+			expr = t.Elt
+		case *ast.MapType:
+			expr = t.Value
+		default:
+			return s.named(expr)
+		}
+	}
+}
+
+func (s *source) codecTarget(value ast.Expr, kind string) model {
+	typ := valueType(value, 0)
+	if kind == "JSON decode" {
+		if _, ok := ast.Unparen(typ).(*ast.StarExpr); !ok {
+			return model{} // Decode and Unmarshal require a pointer.
+		}
+	}
+	return s.element(typ)
+}
+
+// Keep the full declared type until each index or dereference is applied.
 // Do not infer a struct from a field name or function/method spelling.
-func (s *source) value(expr ast.Expr, depth int) model {
+func valueType(expr ast.Expr, depth int) ast.Expr {
 	if depth > 6 {
-		return model{}
+		return nil
 	}
 	switch n := ast.Unparen(expr).(type) {
 	case *ast.UnaryExpr:
 		if n.Op == token.AND {
-			return s.value(n.X, depth+1)
+			return &ast.StarExpr{X: valueType(n.X, depth+1)}
 		}
 	case *ast.StarExpr:
-		return s.value(n.X, depth+1)
+		if ptr, ok := ast.Unparen(valueType(n.X, depth+1)).(*ast.StarExpr); ok {
+			return ptr.X
+		}
+	case *ast.IndexExpr:
+		switch container := ast.Unparen(valueType(n.X, depth+1)).(type) {
+		case *ast.ArrayType:
+			return container.Elt
+		case *ast.MapType:
+			return container.Value
+		case *ast.StarExpr:
+			// Indexing implicitly dereferences a pointer to a fixed array.
+			if array, ok := ast.Unparen(container.X).(*ast.ArrayType); ok && array.Len != nil {
+				return array.Elt
+			}
+		}
 	case *ast.CompositeLit:
-		return s.named(n.Type)
+		return n.Type
 	case *ast.Ident:
 		if n.Obj == nil || n.Obj.Kind != ast.Var {
-			return model{}
+			return nil
 		}
 		switch d := n.Obj.Decl.(type) {
 		case *ast.Field:
-			return s.named(d.Type)
+			return d.Type
 		case *ast.ValueSpec:
 			if d.Type != nil {
-				return s.named(d.Type)
+				return d.Type
 			}
 			if len(d.Names) == 1 && len(d.Values) == 1 {
-				return s.value(d.Values[0], depth+1)
+				return valueType(d.Values[0], depth+1)
 			}
 		case *ast.AssignStmt:
 			if len(d.Lhs) == 1 && len(d.Rhs) == 1 && d.Tok == token.DEFINE {
-				return s.value(d.Rhs[0], depth+1)
+				return valueType(d.Rhs[0], depth+1)
 			}
 		}
 	}
-	return model{}
+	return nil
 }
 
 func (s *source) codec(c *ast.CallExpr) (ast.Expr, string) {

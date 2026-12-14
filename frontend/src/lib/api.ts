@@ -54,7 +54,18 @@ export interface ExploreReviewRoute {
   callers?: ExploreReviewCaller[];
 }
 
+export interface GoJSONCall {
+  role: "handler" | "response";
+  operation: string;
+  producer: string;
+  consumer?: string;
+  call?: string;
+  registration?: string;
+  decode: string;
+}
+
 export interface GoJSONChange {
+  calls?: GoJSONCall[];
   package: string;
   type: string;
   field: string;
@@ -62,7 +73,7 @@ export interface GoJSONChange {
   previous_location: string;
   before_shape?: string;
   after_shape?: string;
-  uses?: { location: string; kind: string; symbol?: string; helper?: string }[];
+  uses?: { location: string; kind: string; symbol?: string; helper?: string; request?: string }[];
 }
 
 export interface GoJSONGroup {
@@ -91,6 +102,27 @@ export interface ExploreReview {
   caller_scan?: { commit: string; summary: string; error?: string };
   wire_scan?: GoJSONScan;
   route_scan?: { commit: string; summary: string; removed: ExploreReviewRoute[]; error?: string };
+}
+
+export interface HistoryEntry {
+  head_commit: string;
+  base_commit: string;
+  committed_at: string;
+  breaking_count: number;
+  invalid_count: number;
+  contract_count: number;
+  wire_count: number;
+  wire_issue_count: number;
+  summary: string;
+  error?: string;
+}
+
+export interface ExploreHistory {
+  head_commit: string;
+  compared_count: number;
+  incomplete_count: number;
+  truncated: boolean;
+  entries: HistoryEntry[];
 }
 
 export interface HealthResponse {
@@ -837,8 +869,10 @@ export const api = {
   // Health & Stats
   health: () => req<HealthResponse>("/healthz"),
   exploreScan: (signal?: AbortSignal) => req<DiscoverScanResult>("/api/v1/explore/scan", { signal, cache: "no-store" }),
-  exploreReview: (signal: AbortSignal, routes = false) =>
-    req<ExploreReview>(routes ? "/api/v1/explore/review?routes=true" : "/api/v1/explore/review", {
+  exploreHistory: (signal: AbortSignal) =>
+    req<ExploreHistory>("/api/v1/explore/history", { method: "POST", signal, cache: "no-store" }),
+  exploreReview: (signal: AbortSignal, routes = false, history?: string) =>
+    req<ExploreReview>(`/api/v1/explore/review${buildQuery({ history, routes: routes || undefined })}`, {
       method: "POST", signal, cache: "no-store",
     }),
   stats: () => req<StatsResponse>("/api/v1/stats"),

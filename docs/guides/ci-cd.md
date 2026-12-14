@@ -4,6 +4,41 @@
 
 Run `tessera review --base origin/main --format json` in a checkout with the base revision available. The comparison includes all tracked changes in the working tree, including staged files. It checks schemas including tracked Protobuf imports, flags deletions and includes migration suggestions. Stage new files first. The command exits nonzero if checks fail or it finds a breaking change. Inspect `invalid_count` and `breaking_count` in the JSON report. This comparison uses the exact revision you provide.
 
+### Reproduce a change from Git
+
+```sh
+# Review the last commit against its first parent.
+tessera review --head HEAD --routes
+
+# Compare two local commits, ignoring the checkout and index.
+tessera review --base origin/main --head HEAD --format json
+
+# Open the same range in a temporary browser session.
+tessera explore . --base origin/main --head HEAD
+```
+
+Both commits must be available locally. Fetch enough history in your CI checkout. For a PR, pass the exact base and candidate SHAs for a reproducible result. Tessera records them as `base_commit` and `head_commit`. Without `--head`, the candidate is the tracked working tree.
+
+Open **Recent changes** on the map in a single repository. The list starts at the pinned head or the local `HEAD` at request time. It compares each commit to its first parent and shows contract edits, Go JSON findings and incomplete checks. A merge appears once. Each request stops at 100 comparisons or the time limit. A shallow checkout can end sooner. Select a row to inspect its source references and optionally check HTTP routes. The map stays on the original snapshot. Use `--head` to move the map too.
+
+### Check JSON compatibility in Go
+
+Some messages only exist in source. A field rename can silently discard a nonzero value even when the decoder returns no error. To make these advisories block a job, run the following command.
+
+```sh
+tessera review --base origin/main --head HEAD --fail-on-wire --format json
+```
+
+The optional `wire_scan` lists compared packages, groups of similar edits and coverage issues. Each change includes both declaration locations. When available, `uses` points to examples in the base commit, including field accesses, initializers, type references and JSON calls. References through a local helper include its decoder or encoder location. A repeated key alone cannot establish that two services communicate. A possible rename means a key disappeared and another appeared with the same inferred shape.
+
+In the browser, or with `--callers`, look for `calls` on individual field changes. A response match traces a local decoder back to the HTTP request and pairs that line with a static dependency in the base commit. A handler match identifies a decoder in a registered handler. Verify what it reads. A handler can also decode a cached value or a response from another service. Choose **Follow call** when the map also contains that consumer, provider and static operation. The link opens the matching dependency in a new tab.
+
+A group can include a synthetic example. This tests a representative field with Go’s default JSON behavior in isolation. An old key such as `{"currency":"demo"}` can be accepted and ignored by a reader expecting `currency_code`. Verify the result with real callers and strict readers. Test both rollout orders and assert the decoded values. For a rename, deploy readers that accept both names first, migrate writers, then retire the older spelling after checking stored messages and older clients.
+
+Tessera compares matching package directories, package names and direct struct declarations with at least one explicit JSON tag on either side. It examines tracked production Go files without building the application. It excludes tests, vendored sources, generated `.pb.go` files and hidden directories. Type removals, package moves, untagged structs, dynamic messages and external consumers can escape detection. Embedded fields, custom codecs, parse failures and ambiguous declarations can limit comparison. Limits are 2 MiB per file, 32 MiB and 2,048 files per package.
+
+These findings stay separate from `breaking_count`. Without `--fail-on-wire`, Go advisories alone leave the exit status unchanged. With the flag, a finding, reported comparison issue or Go scan error fails the command. No findings means no detected losses in the supported subset.
+
 ### Find callers of a removed operation
 
 Run `tessera review --base origin/main --callers` from the repository root. When a change breaks compatibility, Tessera scans the tracked source at the same Git commit it used for the comparison. For example, removing `DELETE /books/{id}` might point you to `reader -> catalog` at `services/reader/api.ts:21`. Read that line in the base revision. It may have moved or disappeared in the proposed change.

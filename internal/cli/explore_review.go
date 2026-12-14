@@ -1,20 +1,20 @@
 package cli
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
+	"strings"
 	"sync"
+	"time"
 )
 
 // Only the local explore command supplies the project and revision. The
-// browser can request another comparison, never a path, ref or publication.
-func localReviewHandler(dir, base string) http.Handler {
-	return localRangeHandler(dir, base, "")
-}
-
+// browser can select a listed pair, never supply a new ref or project path.
 func localRangeHandler(dir, base, head string) http.Handler {
 	var running sync.Mutex
 	var callers reviewCallerIndex
+	var listed map[string]string
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("Content-Type", "application/json")
@@ -22,8 +22,12 @@ func localRangeHandler(dir, base, head string) http.Handler {
 			w.WriteHeader(status)
 			_ = json.NewEncoder(w).Encode(map[string]string{"code": code, "error": message})
 		}
-		routes := r.URL.RawQuery == "routes=true"
-		if (r.URL.RawQuery != "" && !routes) || r.ContentLength != 0 {
+		history := r.URL.Path == "/api/v1/explore/history"
+		query := r.URL.RawQuery
+		routes := query == "routes=true" || strings.HasSuffix(query, "&routes=true")
+		key, selected := strings.CutPrefix(strings.TrimSuffix(query, "&routes=true"), "history=")
+		if r.ContentLength != 0 || (history && query != "") ||
+			(query != "" && query != "routes=true" && !(selected && reviewObjectID.MatchString(key))) {
 			fail(http.StatusBadRequest, "REVIEW_ARGUMENTS", "Review uses the project and Git revision selected when explore started.")
 			return
 		}
@@ -32,7 +36,34 @@ func localRangeHandler(dir, base, head string) http.Handler {
 			return
 		}
 		defer running.Unlock()
-		report, err := reviewRange(r.Context(), dir, base, head)
+		if history {
+			ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+			defer cancel()
+			result, err := recentHistory(ctx, dir, head)
+			if err != nil {
+				fail(http.StatusUnprocessableEntity, "HISTORY_UNAVAILABLE", "Cannot read recent local Git history.")
+				return
+			}
+			if r.Context().Err() != nil {
+				return
+			}
+			listed = make(map[string]string, len(result.Entries))
+			for _, entry := range result.Entries {
+				listed[entry.Head] = entry.Base
+			}
+			_ = json.NewEncoder(w).Encode(result)
+			return
+		}
+		from, to := base, head
+		if selected {
+			parent, ok := listed[key]
+			if !ok {
+				fail(http.StatusConflict, "HISTORY_EXPIRED", "This comparison is no longer listed. Load recent changes again.")
+				return
+			}
+			from, to = parent, key
+		}
+		report, err := reviewRange(r.Context(), dir, from, to)
 		if err != nil {
 			// Git errors may contain absolute paths or local configuration.
 			fail(http.StatusUnprocessableEntity, "REVIEW_UNAVAILABLE", "Cannot compare tracked files. Check the local Git revision and run tessera review in the project directory for details.")

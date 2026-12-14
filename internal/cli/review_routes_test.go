@@ -94,7 +94,7 @@ func TestReviewMissingSourceRoutes(t *testing.T) {
 	if both.Breaking != 1 || len(both.Files[0].Callers) != 1 || len(both.RouteScan.Removed) != 1 || len(both.RouteScan.Removed[0].Callers) != 1 {
 		t.Fatalf("missing evidence: %+v", both)
 	}
-	handler := localReviewHandler(dir, "HEAD")
+	handler := localRangeHandler(dir, "HEAD", "")
 	post := func(q string, status int) reviewReport {
 		t.Helper()
 		out := httptest.NewRecorder()

@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -104,7 +105,7 @@ func newReviewCmd() *cobra.Command {
 	cmd.Flags().StringVar(&base, "base", "HEAD", "Local Git baseline (defaults to the first parent with --head)")
 	cmd.Flags().StringVar(&head, "head", "", "Compare a local Git revision instead of the tracked working tree, without checking it out")
 	cmd.Flags().BoolVar(&failWire, "fail-on-wire", false, "Fail on Go JSON field advisories or incomplete Go JSON comparison")
-	cmd.Flags().BoolVar(&callers, "callers", false, "Scan the base revision for possible callers of breaking operations")
+	cmd.Flags().BoolVar(&callers, "callers", false, "Scan base callers of breaking operations and link Go JSON decodes to HTTP calls")
 	cmd.Flags().BoolVar(&routes, "routes", false, "Also check for missing HTTP registrations in tracked source (advisory, includes --callers)")
 	cmd.Flags().StringVarP(&format, "format", "f", "table", "Output format (table|json)")
 	return cmd
@@ -166,13 +167,37 @@ func resolveReviewBase(ctx context.Context, dir, base string) (string, error) {
 	return commit, nil
 }
 
-// Git's raw format supplies old blob IDs and NUL-delimited paths. This also
-// handles renamed files and nested working directories without checking out a tree.
-func reviewGit(ctx context.Context, dir, base string) (*reviewReport, error) {
-	return reviewRange(ctx, dir, base, "")
+func resolveReviewPair(ctx context.Context, dir, base, head string) (string, string, error) {
+	var target string
+	var err error
+	if head != "" {
+		target, err = resolveReviewBase(ctx, dir, head)
+		if err != nil {
+			return "", "", fmt.Errorf("cannot resolve --head %q to a local commit in %s", head, dir)
+		}
+	}
+	// Pin the first parent to the resolved object, even if a branch moves.
+	baseRef := base
+	if target != "" && base == head+"^1" {
+		baseRef = target + "^1"
+	}
+	commit, err := resolveReviewBase(ctx, dir, baseRef)
+	if err != nil {
+		return "", "", err
+	}
+	return commit, target, nil
 }
 
 func reviewRange(ctx context.Context, dir, base, head string) (*reviewReport, error) {
+	commit, target, err := resolveReviewPair(ctx, dir, base, head)
+	if err != nil {
+		return nil, err
+	}
+	return reviewResolved(ctx, dir, base, commit, target, true)
+}
+
+// Summaries defer the full-tree reference search until a user opens a row.
+func reviewResolved(ctx context.Context, dir, base, commit, target string, evidence bool) (*reviewReport, error) {
 	git := func(args ...string) (string, error) {
 		out, err := reviewGitCommand(ctx, dir, args...).Output()
 		if err != nil {
@@ -183,23 +208,6 @@ func reviewRange(ctx context.Context, dir, base, head string) (*reviewReport, er
 			return "", err
 		}
 		return string(out), nil
-	}
-	var target string
-	var err error
-	if head != "" {
-		target, err = resolveReviewBase(ctx, dir, head)
-		if err != nil {
-			return nil, fmt.Errorf("resolve --head: %w", err)
-		}
-	}
-	// Pin the first parent to the resolved object, even if a branch moves.
-	baseRef := base
-	if target != "" && base == head+"^1" {
-		baseRef = target + "^1"
-	}
-	commit, err := resolveReviewBase(ctx, dir, baseRef)
-	if err != nil {
-		return nil, err
 	}
 	diffArgs := []string{"diff", "--no-ext-diff", "--no-textconv", "--raw", "--no-abbrev", "--relative", "-z", "-M", commit}
 	if target != "" {
@@ -218,88 +226,150 @@ func reviewRange(ctx context.Context, dir, base, head string) (*reviewReport, er
 		return nil, err
 	}
 	defer root.Close()
-	reg := newEngineRegistry()
-	report := &reviewReport{Base: base, BaseCommit: commit, HeadCommit: target, Files: []reviewFile{}, hasEdits: raw != ""}
-	wireDirs := map[string]bool{}
-	var protoEdits []protoEdit
-	for raw != "" {
-		var header, oldPath, path string
-		header, raw, _ = strings.Cut(raw, "\x00")
+	edits, rest, err := parseEdits(raw)
+	if err != nil || rest != "" {
+		return nil, errors.New("invalid Git diff")
+	}
+	report := &reviewReport{Base: base, BaseCommit: commit, HeadCommit: target, hasEdits: raw != ""}
+	blob := func(id string) (string, error) { return git("cat-file", "blob", id) }
+	if err := report.reviewSpecs(ctx, root, edits, blob); err != nil {
+		return nil, err
+	}
+	if dirs := edits.goDirs(); len(dirs) > 0 {
+		report.compareWire(ctx, root, dirs, evidence)
+	}
+	return report, ctx.Err()
+}
+
+type gitEdit struct {
+	oldName, name string
+	// Empty for a side with no regular file. The working tree may use a
+	// zero object ID for tracked content that is not in Git yet.
+	before, after string
+}
+type gitEdits []gitEdit
+
+// Parse one NUL-delimited raw diff. In a batch the next commit ID follows
+// the final path. A filename resembling a hash is never a record separator.
+func parseEdits(raw string) (gitEdits, string, error) {
+	var edits gitEdits
+	for strings.HasPrefix(raw, ":") {
+		header, tail, _ := strings.Cut(raw, "\x00")
 		fields := strings.Fields(header)
-		if len(fields) != 5 {
-			return nil, fmt.Errorf("unexpected Git diff header %q", header)
+		if len(fields) != 5 || !reviewObjectID.MatchString(fields[2]) || !reviewObjectID.MatchString(fields[3]) {
+			return nil, "", errors.New("invalid Git diff header")
 		}
-		oldPath, raw, _ = strings.Cut(raw, "\x00")
-		path = oldPath
+		var item gitEdit
+		var ok bool
+		item.oldName, raw, ok = strings.Cut(tail, "\x00")
+		item.name = item.oldName
 		if strings.HasPrefix(fields[4], "R") {
-			path, raw, _ = strings.Cut(raw, "\x00")
+			item.name, raw, ok = strings.Cut(raw, "\x00")
 		}
-		for _, name := range []string{oldPath, path} {
+		if !ok || item.name == "" || item.oldName == "" {
+			return nil, "", errors.New("invalid Git diff path")
+		}
+		if strings.HasPrefix(fields[0], ":100") {
+			item.before = fields[2]
+		}
+		if strings.HasPrefix(fields[1], "100") {
+			item.after = fields[3]
+		}
+		edits = append(edits, item)
+	}
+	return edits, raw, nil
+}
+
+func (edits gitEdits) goDirs() map[string]bool {
+	dirs := map[string]bool{}
+	for _, edit := range edits {
+		for _, name := range []string{edit.oldName, edit.name} {
 			if wireFile(name) {
-				wireDirs[filepath.ToSlash(filepath.Dir(name))] = true
+				dirs[path.Dir(name)] = true
 			}
 		}
+	}
+	return dirs
+}
+
+func (report *reviewReport) reviewSpecs(ctx context.Context, root *os.Root, edits gitEdits, blob func(string) (string, error)) error {
+	reg := newEngineRegistry()
+	report.Files = []reviewFile{}
+	var protoEdits []protoEdit
+	var err error
+	for _, edit := range edits {
+		oldPath, path := edit.oldName, edit.name
 		if !specExtension(path) && !specExtension(oldPath) {
 			continue
 		}
 		var before, after string
-		oldFile := strings.HasPrefix(fields[0], ":100")
-		newFile := strings.HasPrefix(fields[1], "100")
+		// A rename to a different protocol or an undiscoverable extension
+		// removes the former contract even when the blobs are identical.
+		oldFile := edit.before != "" && specExtension(oldPath)
+		newFile := edit.after != "" && specExtension(path)
 		if oldFile {
-			before, err = git("cat-file", "blob", fields[2])
+			before, err = blob(edit.before)
 			if err != nil {
-				return nil, fmt.Errorf("read baseline %s: %w", oldPath, err)
+				return fmt.Errorf("read baseline %s: %w", oldPath, err)
 			}
 		}
-		if newFile && target != "" {
-			after, err = git("cat-file", "blob", fields[3])
+		if newFile && report.HeadCommit != "" {
+			after, err = blob(edit.after)
 			if err != nil {
-				return nil, fmt.Errorf("read candidate %s: %w", path, err)
+				return fmt.Errorf("read candidate %s: %w", path, err)
 			}
 		} else if newFile {
 			data, err := root.ReadFile(path)
 			if err != nil {
-				return nil, err
+				return err
 			}
 			after = string(data)
 		}
-		proto, wasSpec := discovery.DetectSpec(oldPath, before)
-		wasSpec = wasSpec && oldFile
-		if !wasSpec {
-			var ok bool
-			proto, ok = discovery.DetectSpec(path, after)
-			if !ok || !newFile {
+		compare := func(proto domain.Protocol, oldName, newName string, existed, exists bool) {
+			if proto == domain.ProtocolGRPC {
+				protoEdits = append(protoEdits, protoEdit{beforeName: oldName, afterName: newName, before: before, after: after, existed: existed, exists: exists})
+				return
+			}
+			diff, err := reviewSpec(reg, proto, before, after, existed, exists)
+			report.record(reviewFile{Path: newName, beforeName: oldName, Diff: diff}, err)
+		}
+		oldProtocol, wasSpec := discovery.DetectSpec(oldPath, before)
+		if oldFile && wasSpec {
+			if newFile && specKind(path) == oldProtocol {
+				// Always validate the candidate, even if a malformed version
+				// marker would make discovery skip it.
+				compare(oldProtocol, oldPath, path, true, true)
 				continue
 			}
+			compare(oldProtocol, oldPath, oldPath, true, false)
 		}
-		if proto == domain.ProtocolGRPC {
-			protoEdits = append(protoEdits, protoEdit{beforeName: oldPath, afterName: path, before: before, after: after, existed: wasSpec, exists: newFile})
-			continue
+		if newFile {
+			if protocol, ok := discovery.DetectSpec(path, after); ok {
+				compare(protocol, path, path, false, true)
+			}
 		}
-		diff, err := reviewSpec(reg, proto, before, after, wasSpec, newFile)
-		report.record(reviewFile{Path: path, beforeName: oldPath, Diff: diff}, err)
 	}
 	if len(protoEdits) > 0 {
 		if err := report.reviewProtoEdits(ctx, root, protoEdits, reg); err != nil {
-			return nil, err
+			return err
 		}
 		slices.SortFunc(report.Files, func(a, b reviewFile) int { return strings.Compare(a.Path, b.Path) })
 	}
-	if len(wireDirs) > 0 {
-		report.compareWire(ctx, root, wireDirs)
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-	}
-	return report, nil
+	return ctx.Err()
 }
 
-func specExtension(path string) bool {
+func specExtension(path string) bool { return specKind(path) != "" }
+
+func specKind(path string) domain.Protocol {
 	switch strings.ToLower(filepath.Ext(path)) {
-	case ".graphql", ".graphqls", ".gql", ".proto", ".yaml", ".yml", ".json":
-		return true
+	case ".graphql", ".graphqls", ".gql":
+		return domain.ProtocolGraphQL
+	case ".proto":
+		return domain.ProtocolGRPC
+	case ".yaml", ".yml", ".json":
+		return domain.ProtocolOpenAPI
 	}
-	return false
+	return ""
 }
 
 func reviewSpec(reg *engine.Registry, proto domain.Protocol, before, after string, existed, exists bool) (*domain.DiffResult, error) {

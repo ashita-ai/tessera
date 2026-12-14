@@ -173,7 +173,7 @@ func TestReviewSnapshotTreeValidation(t *testing.T) {
 		{"malformed", "100644 blob nope\tbroken\x00", "invalid"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			blobs, err := readReviewTree(bufio.NewReader(strings.NewReader(tc.input)))
+			blobs, err := readSelectedTree(bufio.NewReader(strings.NewReader(tc.input)), nil)
 			if tc.problem == "" {
 				if err != nil || len(blobs) != 1 || blobs[0].size != reviewSnapshotBytes {
 					t.Fatalf("valid listing: %+v, %v", blobs, err)

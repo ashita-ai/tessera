@@ -246,3 +246,19 @@ func TestReviewInvalidHead(t *testing.T) {
 		}
 	}
 }
+
+func TestReviewMovedOutOfDiscovery(t *testing.T) {
+	for name, body := range map[string]string{"api.yaml": callerSpec, "schema.graphql": "type Query { ping: String }", "orders.proto": protoMessages} {
+		t.Run(name, func(t *testing.T) {
+			p := newRangeFixture(t)
+			p.write(name, body)
+			p.save()
+			p.git("mv", name, "retired.txt")
+			head := p.save()
+			r, err := p.read("--head", head)
+			if !errors.Is(err, ErrBreaking) || len(r.Files) != 1 || r.Files[0].Path != name || r.Files[0].Diff.Changes[0].Code != "CONTRACT_REMOVED" {
+				t.Fatalf("missed removal: %+v %v", r, err)
+			}
+		})
+	}
+}

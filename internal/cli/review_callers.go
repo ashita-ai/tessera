@@ -23,6 +23,7 @@ type reviewCallerScan struct {
 // Each explore session owns one index for its fixed project directory.
 // Only the base commit is reusable. Parse the working tree on every request.
 type reviewCallerIndex struct {
+	wire        *wireCallIndex
 	routes      *discovery.RouteIndex
 	commit      string
 	owners      map[reviewOperation]int
@@ -35,7 +36,8 @@ func (idx *reviewCallerIndex) annotate(ctx context.Context, dir string, r *revie
 	if routes {
 		r.RouteScan = newReviewRouteScan(r.BaseCommit)
 	}
-	if r.Breaking > 0 {
+	wire := r.WireScan.hasDecoders()
+	if r.Breaking > 0 || wire {
 		r.CallerScan = &reviewCallerScan{
 			Commit:  r.BaseCommit,
 			Summary: "Possible callers from tracked source in the base revision. Missing matches do not establish that an operation is unused.",
@@ -43,7 +45,7 @@ func (idx *reviewCallerIndex) annotate(ctx context.Context, dir string, r *revie
 	} else if !routes || !r.hasEdits {
 		return
 	}
-	if idx.commit != r.BaseCommit {
+	if idx.commit != r.BaseCommit || wire && idx.wire == nil {
 		var next reviewCallerIndex
 		err := withReviewSnapshot(ctx, dir, r.BaseCommit, func(tree fs.FS) error {
 			project, err := filepath.Abs(dir)
@@ -55,6 +57,9 @@ func (idx *reviewCallerIndex) annotate(ctx context.Context, dir string, r *revie
 				return err
 			}
 			next = indexReviewCallers(found)
+			if wire {
+				next.wire = indexWireCalls(tree, found)
+			}
 			return ctx.Err()
 		})
 		if err != nil {
@@ -69,7 +74,10 @@ func (idx *reviewCallerIndex) annotate(ctx context.Context, dir string, r *revie
 		next.commit = r.BaseCommit
 		*idx = next
 	}
-	if r.CallerScan != nil {
+	if wire {
+		idx.wire.match(r.WireScan)
+	}
+	if r.Breaking > 0 {
 		r.matchCallers(idx)
 	}
 	if routes {

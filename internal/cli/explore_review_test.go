@@ -45,7 +45,7 @@ func TestExploreReviewUsesLocalWorkingTree(t *testing.T) {
 	git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", "commit", "-qm", "initial")
 	commit := git("rev-parse", "HEAD")
 	base := "HEAD"
-	handler := localExploreHandler(addr, http.NotFoundHandler(), []byte(snapshot), localReviewHandler(dir, base))
+	handler := localExploreHandler(addr, http.NotFoundHandler(), []byte(snapshot), localRangeHandler(dir, base, ""))
 	request := func(method, url, origin, body string, status int) []byte {
 		t.Helper()
 		req := httptest.NewRequest(method, url, strings.NewReader(body))
@@ -111,7 +111,7 @@ func TestExploreReviewUsesLocalWorkingTree(t *testing.T) {
 	if s := string(request("GET", "http://"+addr+"/api/v1/explore/scan", "", "", 200)); s != snapshot {
 		t.Fatalf("startup scan changed: %s", s)
 	}
-	handler = localExploreHandler(addr, http.NotFoundHandler(), []byte(snapshot), localReviewHandler(dir, "now-missing"))
+	handler = localExploreHandler(addr, http.NotFoundHandler(), []byte(snapshot), localRangeHandler(dir, "now-missing", ""))
 	request("POST", endpoint, "", "", 422)
 	handler = localExploreHandler(addr, http.NotFoundHandler(), []byte(snapshot), nil)
 	request("POST", endpoint, "", "", 404)

@@ -51,6 +51,8 @@ To watch calls arrive, open **Connect local traces** on the map. Copy the two se
 
 In a Git checkout, choose **Review changes** to compare tracked contract edits with `HEAD`. Stage new files first. To include commits on your branch, start with `tessera explore . --base origin/main`. After fixing an issue, choose **Check again**. Reviews read the working tree and leave the initial map and incoming traces untouched.
 
+**Starting with a clean checkout?** Choose **Recent changes** on the map to look back through up to 100 first-parent commits. Open a result to see what changed and which code to check. To explore the architecture at that exact revision, run `tessera explore . --head <commit>` and open **Review changes**. The map uses the selected commit. Your checkout stays untouched.
+
 For a rendered Kubernetes chart, try `helm template shop ./chart | tessera explore --k8s - -n shop`. This previews the workloads locally without contacting a cluster. If you already have kubectl access, [import a namespace from your workstation](docs/guides/docker.md#import-from-your-workstation) into a running server.
 
 ### Work from the terminal
@@ -63,6 +65,8 @@ tessera review --base HEAD
 **Scan** lists services, owners, routes and inferred dependencies. Use `tessera scan . --format json` to follow each `route_matches` entry from an OpenAPI operation to the source file and line. It works on a local directory without a server or manifest. Inferred routes are a starting point. Check them against your real API.
 
 **Review** compares tracked contract files in the working tree with a local Git commit. Stage new files first. Use `--base origin/main` to include committed branch changes or `--format json` for CI. Each breaking change comes with a migration suggestion. A nonzero exit means a break or a check failure. This offline review checks OpenAPI and GraphQL schemas as well as Protobuf services and their local imports.
+
+When tracked Go source changes, **Review** also checks JSON fields on matching structs. For instance, changing a key from `currency` to `currency_code` can leave an older reader with an empty value after successful decoding. Inspect the example payload, then follow the base references to the specific functions that read or write the message. Use `--fail-on-wire` to require review of these findings and incomplete comparisons in CI.
 
 Add `--callers` to find possible HTTP and gRPC callers of breaking operations. Try `tessera review --base origin/main --callers` from the repository root. Source locations refer to the base commit, so the report can still point to calls you have removed on your branch. Check other repositories and live traffic for callers outside the scan.
 

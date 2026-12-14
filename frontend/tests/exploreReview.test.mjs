@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { api, ApiError } from "../src/lib/api.ts";
 import {
-  filterReviewFiles, filterReviewRoutes, filterWireGroups, filterWireIssues, reviewBase, projectRoots, relatedProjects,
+  filterReviewFiles, filterReviewRoutes, filterWireGroups, filterWireIssues, reviewBase, projectRoots, relatedProjects, mappedCall,
   reviewChanges, reviewMatchesSession, reviewSubtitle, reviewSummary, routeResult, wireGuidance,
 } from "../src/lib/exploreReview.ts";
 
@@ -287,4 +287,16 @@ test("base references link to unambiguous code roots on the map", () => {
   assert.deepEqual(relatedProjects(group("api/nested/job.go:4", "api/sub/main.go:4", "api/main.go:8"), roots), nodes.slice(0, 2));
   assert.deepEqual(relatedProjects(group("api/nested/job.go:4"), roots), [nodes[1]]);
   assert.deepEqual(relatedProjects(group("api/missing/go.go:1", "api/ambiguous/file.go:4", "other/ambiguous.go:6", "api2/file.go:10"), roots), []);
+});
+
+test("base decoder links need an exact static match in the visible map", () => {
+  const call = { role: "response", operation: "GET /jobs", consumer: "reader", producer: "jobs", call: "reader.go:18", decode: "reader.go:35" };
+  const edge = { consumer_id: "reader id", consumer_name: "reader", producer_name: "jobs", operations: [{ source: "static", operation_key: call.operation }] };
+  assert.equal(mappedCall(call, { edges: [edge] }), "/services/reader%20id?tab=dependencies&operation=GET%20%2Fjobs");
+  for (const graph of [undefined, { edges: [] }, { edges: [edge, edge] }, { edges: [{ ...edge, producer_name: "tasks" }] },
+    { edges: [{ ...edge, operations: [{ source: "traffic", operation_key: call.operation }] }] }]) {
+    assert.equal(mappedCall(call, graph), undefined);
+  }
+  const changes = [{ package: "api", type: "Result", field: "Values", calls: [{ ...call, operation: "GET /other" }, call] }];
+  assert.equal(filterWireGroups([{ kind: "removed", before: "items", changes }], "/jobs")[0].changes[0].calls[0], call);
 });

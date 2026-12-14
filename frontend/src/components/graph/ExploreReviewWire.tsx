@@ -2,25 +2,25 @@ import { Link } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { initialScanQuery } from "@/lib/explore";
 import { useId, useMemo, useState } from "react";
-import type { GraphNode, GoJSONChange, GoJSONGroup, GoJSONScan } from "@/lib/api";
-import { projectRoots, relatedProjects, filterWireGroups, filterWireIssues, wireGuidance, type wireSummary } from "@/lib/exploreReview";
+import type { ServiceGraph, GoJSONCall, GoJSONChange, GoJSONGroup, GoJSONScan } from "@/lib/api";
+import { mappedCall, projectRoots, relatedProjects, filterWireGroups, filterWireIssues, wireGuidance, type wireSummary } from "@/lib/exploreReview";
 import { ReviewList, ReviewPage } from "./ExploreReviewList";
 
 interface Props {
-  nodes?: GraphNode[];
+  graph?: ServiceGraph;
   wire: ReturnType<typeof wireSummary>;
   lead: boolean;
   head?: string;
 }
 
-export function ReviewWire({ wire, lead, head, nodes }: Props) {
+export function ReviewWire({ wire, lead, head, graph }: Props) {
   const [open, setOpen] = useState(lead);
   const id = useId();
   const { scan, fields, incomplete, advisory } = wire;
-  const snapshot = useQuery({ ...initialScanQuery, enabled: !!(nodes?.length && fields && open) });
+  const snapshot = useQuery({ ...initialScanQuery, enabled: !!(graph?.nodes.length && fields && open) });
   const roots = useMemo(() => projectRoots(
-    snapshot.isFetchedAfterMount && !snapshot.error ? snapshot.data?.services ?? [] : [], nodes ?? [],
-  ), [snapshot.data, snapshot.error, snapshot.isFetchedAfterMount, nodes]);
+    snapshot.isFetchedAfterMount && !snapshot.error ? snapshot.data?.services ?? [] : [], graph?.nodes ?? [],
+  ), [snapshot.data, snapshot.error, snapshot.isFetchedAfterMount, graph]);
   const coverage = `${scan.packages} Go ${scan.packages === 1 ? "package" : "packages"} scanned`;
   if (!advisory) {
     return <p role="status">{scan.packages ? `${coverage} · No JSON field changes flagged.` : "No Go packages compared."}</p>;
@@ -44,10 +44,10 @@ export function ReviewWire({ wire, lead, head, nodes }: Props) {
         {open && fields > 0 && (
           <>
             <p>Test old → new and new → old messages. Assert the decoded values even when parsing succeeds.</p>
-            <ReviewList rows={scan.groups} label="JSON changes" placeholder="Search keys, fields, functions or files"
+            <ReviewList rows={scan.groups} label="JSON changes" placeholder="Search keys, fields, functions, routes or files"
               filter={filterWireGroups} showSearch={fields > 1 || scan.groups.some((group) =>
                 group.changes.some((change) => (change.uses?.length ?? 0) > 2))}>
-              {(visible) => visible.map((group, index) => <KeyChange roots={roots} key={index} group={group} first={index === 0} head={head} />)}
+              {(visible) => visible.map((group, index) => <KeyChange graph={graph} roots={roots} key={index} group={group} first={index === 0} head={head} />)}
             </ReviewList>
           </>
         )}
@@ -86,8 +86,8 @@ function ScanIssues({ scan }: { scan: GoJSONScan }) {
   );
 }
 
-function KeyChange({ group, first, head, roots }: {
-  group: GoJSONGroup; first: boolean; head?: string; roots: ReturnType<typeof projectRoots>;
+function KeyChange({ group, first, head, roots, graph }: {
+  group: GoJSONGroup; first: boolean; head?: string; graph?: ServiceGraph; roots: ReturnType<typeof projectRoots>;
 }) {
   const [open, setOpen] = useState(first);
   const id = useId();
@@ -135,7 +135,7 @@ function KeyChange({ group, first, head, roots }: {
               </div>
             )}
             <ReviewPage rows={group.changes} label="fields">
-              {(visible) => visible.map((change, index) => <FieldEvidence key={index} change={change} head={head} />)}
+              {(visible) => visible.map((change, index) => <FieldEvidence graph={graph} key={index} change={change} head={head} />)}
             </ReviewPage>
           </>
         )}
@@ -144,37 +144,72 @@ function KeyChange({ group, first, head, roots }: {
   );
 }
 
-function FieldEvidence({ change, head }: { change: GoJSONChange; head?: string }) {
+function FieldEvidence({ change, head, graph }: { change: GoJSONChange; head?: string; graph?: ServiceGraph }) {
   const [all, setAll] = useState(false);
   const uses = change.uses ?? [];
   return (
-    <div className="space-y-0.5 border-t border-line pt-1.5 text-[11px]">
-      <p>Base field · <code className="text-xs text-t1">{change.package}.{change.type}.{change.field}</code></p>
-      <p>Base · <code className="select-all">{change.previous_location}</code>
-        {change.before_shape && <> · <code>{change.before_shape}</code></>}</p>
-      {(change.location || change.after_shape) && (
-        <p>{head ? "Head" : "Working tree"}{change.location && <> · <code className="select-all">{change.location}</code></>}
-          {change.after_shape && <> · <code>{change.after_shape}</code></>}</p>
+    <div className="space-y-1 border-t border-line py-2">
+      <p>Base field · <code className="font-semibold text-t1">{change.package}.{change.type}.{change.field}</code></p>
+      {!!change.calls?.length && (
+        <ReviewPage rows={change.calls} label="HTTP matches">
+          {(calls) => calls.map((call, i) => <BaseOperation key={i} call={call} graph={graph} />)}
+        </ReviewPage>
       )}
-      {uses.length > 0 && (
-        <div className="pt-1">
-          <p className="font-medium text-t1">Base references · {uses.length} {uses.length === 1 ? "example" : "examples"} (up to 12)</p>
-          <ReviewPage key={String(all)} rows={all || uses.length <= 2 ? uses : uses.slice(0, 1)} label="references">
-            {(visible) => visible.map((use, index) => (
-              <p key={index}>{use.kind} · <code className="select-all">{use.location}</code>
-                {use.symbol && <> · <code className="text-t1">{use.symbol}</code></>}
-                {use.helper && <> via <code className="select-all">{use.helper}</code></>}
-              </p>
-            ))}
-          </ReviewPage>
-          {uses.length > 2 && (
-            <button type="button" className="py-1 font-medium text-accent hover:underline"
-              aria-expanded={all} onClick={() => setAll(!all)}>
-              {all ? "Show fewer examples" : "Show all examples"}
-            </button>
+      <div className="grid gap-x-4 gap-y-1 sm:grid-cols-2">
+        <div className="min-w-0">
+          <p>Base · <code className="select-all">{change.previous_location}</code>
+            {change.before_shape && <> · <code>{change.before_shape}</code></>}</p>
+          {(change.location || change.after_shape) && (
+            <p>{head ? "Head" : "Working tree"}{change.location && <> · <code className="select-all">{change.location}</code></>}
+              {change.after_shape && <> · <code>{change.after_shape}</code></>}</p>
           )}
         </div>
-      )}
+        {uses.length > 0 && (
+          <div className="min-w-0">
+            <p className="font-medium text-t1">Base references · {uses.length} {uses.length === 1 ? "example" : "examples"}{uses.length === 12 && " (limit reached)"}</p>
+            <ReviewPage key={String(all)} rows={all || uses.length <= 2 ? uses : uses.slice(0, 1)} label="references">
+              {(visible) => visible.map((use, index) => (
+                <p key={index}>{use.kind} · <code className="select-all">{use.location}</code>
+                  {use.symbol && <> · <code className="text-t1">{use.symbol}</code></>}
+                  {use.helper && <> via <code className="select-all">{use.helper}</code></>}
+                  {use.request && !change.calls?.some((call) => call.call === use.request) &&
+                    <> · Request <code className="select-all">{use.request}</code></>}
+                </p>
+              ))}
+            </ReviewPage>
+            {uses.length > 2 && (
+              <button type="button" className="py-1 font-medium text-accent hover:underline"
+                aria-expanded={all} onClick={() => setAll(!all)}>
+                {all ? "Show fewer examples" : "Show all examples"}
+              </button>
+            )}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function BaseOperation({ call, graph }: { call: GoJSONCall; graph?: ServiceGraph }) {
+  const target = mappedCall(call, graph);
+  return (
+    <div className="rounded border border-accent/20 bg-accent-dim px-2 py-1.5">
+      <div className="flex flex-wrap items-baseline gap-x-3">
+        <span>{call.role === "response" ? "Response decoded" : "Decoder in handler"}</span>
+        <code className="font-semibold text-t1">{call.operation}</code>
+        <span>{call.consumer && <>{call.consumer} → </>}{call.producer}</span>
+        {target && (
+          <Link to={target} target="_blank" rel="noopener noreferrer" className="ml-auto py-1 font-medium text-accent hover:underline">
+            Follow call ↗<span className="sr-only"> {call.operation} on the map in a new tab</span>
+          </Link>
+        )}
+      </div>
+      {call.role === "handler" && <p>Check whether this handler reads the field from the request body.</p>}
+      <div className="flex flex-wrap gap-x-4">
+        {call.call && <p>Base request · <code className="select-all">{call.call}</code></p>}
+        {call.registration && <p>Base route · <code className="select-all">{call.registration}</code></p>}
+        <p>Base decoder · <code className="select-all">{call.decode}</code></p>
+      </div>
     </div>
   );
 }
