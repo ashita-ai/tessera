@@ -63,3 +63,17 @@ cd frontend && npm ci && npm run typecheck && npm run build
    cd frontend && npm run typecheck && npm run build
    ```
 4. Open a pull request describing the change, motivation, and test coverage.
+
+## Measuring discovery changes
+
+Run `go test -run '^$' -bench '^BenchmarkAutoDetect$' -benchmem ./internal/discovery` to scan a synthetic catalog and a client with 120 distinct calls. To use an existing checkout, prefix the command with `TESSERA_BENCH_REPO=/path/to/project`. The benchmark reports the number of nodes, contracts and operation-level caller links alongside runtime and allocations. Check the counts before drawing conclusions about performance.
+
+Run the property tests as part of `go test ./...`. For longer sessions, run one target at a time.
+
+```bash
+go test -run '^$' -fuzz '^FuzzClientEvidence$' -fuzztime 10m ./internal/discovery
+go test -run '^$' -fuzz '^FuzzAlternativeOrder$' -fuzztime 10m ./internal/engine/openapi
+go test -run '^$' -fuzz '^FuzzSchemaIdentity$' -fuzztime 10m ./internal/engine/openapi
+```
+
+Use synthetic, minimal regression cases when a local checkout reveals a problem. Keep source files, private routes, environment values and repository paths out of fixtures and benchmark reports.

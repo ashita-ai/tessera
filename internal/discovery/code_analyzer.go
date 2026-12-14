@@ -648,13 +648,14 @@ func discoverCodeMarkerServices(absRoot string, svcs map[string]*serviceRecord, 
 // to extract exposed routes, required env vars, databases, queues, external APIs, outgoing
 // service calls, git contributors, and synthesized draft OpenAPI specs.
 func analyzeCodebase(
-	absRoot string,
+	root *os.Root,
 	svcs map[string]*serviceRecord,
 	ensureSvc func(name, rootPath, source string, kind domain.NodeKind) *serviceRecord,
 	addDep func(domain.InferredDepInfo),
 	res *AutoDetectResult,
 	synthesizeContracts bool,
 ) {
+	absRoot := root.Name()
 	signalsBySvc := map[string]*codeSignals{}
 	appServices := []*serviceRecord{}
 	goServices := []*serviceRecord{}
@@ -771,12 +772,8 @@ func analyzeCodebase(
 		}
 		sig := signalsBySvc[rec.name]
 
-		fi, err := d.Info()
-		if err != nil || fi.Size() > 1024*1024 {
-			return nil
-		}
-		rawBytes, err := os.ReadFile(path)
-		if err != nil {
+		rawBytes, ok := readCandidate(root, rel, 1<<20)
+		if !ok {
 			return nil
 		}
 		content := string(rawBytes)
@@ -1251,7 +1248,7 @@ func matchPackageToInfra(sig *codeSignals, pkg string) {
 		for _, pat := range patterns {
 			for _, candidate := range pat.packages {
 				c := strings.ToLower(candidate)
-				if p == c || strings.HasPrefix(p, c+"/") || strings.HasPrefix(p, c+".") || strings.HasPrefix(p, c+"-") {
+				if tail, ok := strings.CutPrefix(p, c); ok && (tail == "" || tail[0] == '/' || tail[0] == '.' || tail[0] == '-') {
 					dest[pat.name] = true
 					return
 				}

@@ -359,12 +359,8 @@ func AutoDetectWithOptions(rootDir string, opts AutoDetectOptions) (*AutoDetectR
 		ext := strings.ToLower(filepath.Ext(base))
 		switch ext {
 		case ".proto", ".graphql", ".graphqls", ".gql", ".yaml", ".yml", ".json":
-			fi, err := d.Info()
-			if err != nil || fi.Size() > 2*1024*1024 {
-				return nil
-			}
-			data, err := os.ReadFile(path)
-			if err != nil {
+			data, ok := readCandidate(root, rel, 2<<20)
+			if !ok {
 				return nil
 			}
 			content := string(data)
@@ -505,7 +501,7 @@ func AutoDetectWithOptions(rootDir string, opts AutoDetectOptions) (*AutoDetectR
 
 	// 4b. Deep source-code & config analysis (routes, env vars, DBs, queues, external APIs, git owners, draft OpenAPI)
 	// A spec allowlist also excludes inferred contracts from unrelated routes.
-	analyzeCodebase(absRoot, svcs, ensureSvc, addDep, res, opts.SynthesizeContracts && len(normSpecPaths) == 0)
+	analyzeCodebase(root, svcs, ensureSvc, addDep, res, opts.SynthesizeContracts && len(normSpecPaths) == 0)
 
 	// Refresh knownNames after code analysis (which may have added database/queue/external nodes)
 	knownNames = make([]string, 0, len(svcs))
@@ -684,8 +680,8 @@ func parseDockerCompose(
 		// environment: map or list of KEY=VAL
 		switch e := svcDef.Environment.(type) {
 		case map[string]any:
-			for k, v := range e {
-				if v != nil {
+			for _, k := range sortedKeys(e) {
+				if v := e[k]; v != nil {
 					rec.envVars = append(rec.envVars, envEntry{key: k, value: fmt.Sprint(v), src: "docker-compose:env"})
 				}
 			}
@@ -1058,4 +1054,24 @@ func sortedKeys[T any](m map[string]T) []string {
 	}
 	sort.Strings(out)
 	return out
+}
+
+// Open first, then check the opened file. This avoids a second metadata
+// lookup and bounds allocation even if the path changes during discovery.
+// Only optional auto-detection candidates can be silently skipped here.
+func readCandidate(root *os.Root, rel string, limit int64) ([]byte, bool) {
+	f, err := root.Open(rel)
+	if err != nil {
+		return nil, false
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil || !info.Mode().IsRegular() || info.Size() < 0 || info.Size() > limit {
+		return nil, false
+	}
+	buf := make([]byte, info.Size())
+	if _, err := io.ReadFull(f, buf); err != nil {
+		return nil, false
+	}
+	return buf, true
 }

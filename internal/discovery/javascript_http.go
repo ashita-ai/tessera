@@ -77,7 +77,9 @@ func jsIdentifier(b byte) bool {
 }
 
 func jsTokens(src string) ([]jsToken, string) {
-	var tokens []jsToken
+	// Most source files average several bytes per token. Cap the hint
+	// for bundles containing very long string literals.
+	tokens := make([]jsToken, 0, min(len(src)/6, 16384))
 	var masked []byte
 	line := 1
 	for i := 0; i < len(src); {
