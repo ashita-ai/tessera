@@ -157,7 +157,7 @@ func matchHTTPCall(consumer *serviceRecord, call httpCall, targets []httpTarget,
 		score := 1
 		switch {
 		case call.host != "":
-			if !target.hosts[call.host] && !svcs[target.name].matchesDNS(call.host) {
+			if !svcs[target.name].matchesCodeHost(call.host, consumer, target.hosts) {
 				continue
 			}
 			score = 3
@@ -219,13 +219,15 @@ func addHTTPDependencies(apps []*serviceRecord, svcs map[string]*serviceRecord, 
 	}
 }
 
-func (rec *serviceRecord) matchesDNS(host string) bool {
+func (rec *serviceRecord) matchesCodeHost(host string, caller *serviceRecord, declared map[string]bool) bool {
 	if rec == nil {
 		return false
 	}
-	name, ns := strings.TrimSuffix(host, "."), ""
-	if strings.Contains(name, ".") {
-		name, ns = kubeDNSParts(name)
+	host = strings.TrimSuffix(host, ".")
+	canonical := strings.ToLower(rec.name)
+	if declared[host] || host == canonical || rec.aliases[host] != "" {
+		return rec.matchesCallerNamespace(host, caller)
 	}
-	return (name == strings.ToLower(rec.name) || rec.aliases[name] != "") && rec.matchesNamespace(name, ns)
+	name, ns := kubeDNSParts(host)
+	return name != "" && (name == canonical || rec.aliases[name] != "") && rec.matchesQualifiedHost(host, name, ns)
 }

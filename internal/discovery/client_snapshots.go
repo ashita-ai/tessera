@@ -104,7 +104,7 @@ func (s specInventory) copyOf(producer specInventory, sig *codeSignals, svcs map
 		return false
 	}
 	for _, call := range sig.calls {
-		if call.host != "" && !producer.hosts[call.host] && !svcs[producer.service].matchesDNS(call.host) {
+		if call.host != "" && !svcs[producer.service].matchesCodeHost(call.host, svcs[s.service], producer.hosts) {
 			continue
 		}
 		if call.env != "" && !slices.Contains(svcs[s.service].envServices(call.env, svcs), producer.service) {

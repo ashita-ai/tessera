@@ -120,3 +120,59 @@ spec: {template: {metadata: {labels: {app: inventory, track: stable}}}}`},
 		})
 	}
 }
+
+func TestRepositoryKubernetesCallerNamespaces(t *testing.T) {
+	for _, tc := range []struct {
+		name, host string
+		namespaces []string
+		want       bool
+	}{
+		{"same namespace alias", "shop-public", []string{"retail"}, true},
+		{"other namespace alias", "shop-public", []string{"other"}, false},
+		{"same namespace workload", "stock", []string{"retail"}, true},
+		{"other namespace workload", "stock", []string{"other"}, false},
+		{"ambiguous caller", "shop-public", []string{"retail", "other"}, false},
+		{"qualified caller", "shop-public.retail", []string{"other"}, true},
+		{"qualified disambiguates", "shop-public.retail.svc", []string{"retail", "other"}, true},
+		{"fully qualified", "SHOP-PUBLIC.retail.svc.cluster.local.", []string{"other"}, true},
+		{"wrong namespace", "shop-public.other.svc", []string{"retail"}, false},
+		{"public suffix", "shop-public.retail.svc.example.net", []string{"retail"}, false},
+		{"public two labels", "shop-public.com", []string{"retail"}, false},
+		{"unscoped producer", "payments.example", []string{"retail"}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			write := func(name, src string) { mustWriteFile(t, filepath.Join(root, name), src) }
+			write("deploy/service.yaml", repoService)
+			write("deploy/stock.yaml", repoWorkload)
+			write("services/stock/index.js", `app.get("/items/:id", handler)`)
+			write("services/payments/index.js", `app.get("/items/:id", handler)`)
+			write("services/web/client.js", `fetch("http://`+tc.host+`/items/7")`)
+			for _, ns := range tc.namespaces {
+				write("deploy/web-"+ns+".yaml", `apiVersion: apps/v1
+kind: Deployment
+metadata: {name: web, namespace: `+ns+`}
+spec: {template: {spec: {containers: [{image: web}]}}}
+`)
+			}
+			res, err := discovery.AutoDetect(root, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got []string
+			for _, e := range res.Dependencies {
+				if e.Consumer == "web" && e.Source == "code:http" {
+					got = append(got, e.Producer+" "+e.OperationKey)
+				}
+			}
+			var want []string
+			if tc.want {
+				want = []string{"stock *", "stock GET /items/{id}"}
+			}
+			slices.Sort(got)
+			if !slices.Equal(got, want) {
+				t.Fatalf("caller namespaces %v, host %s: got %v, want %v", tc.namespaces, tc.host, got, want)
+			}
+		})
+	}
+}

@@ -142,12 +142,15 @@ func indexServiceHosts(svcs map[string]*serviceRecord) map[string]*serviceRecord
 
 func serviceHost(host, namespace string, hosts map[string]*serviceRecord) *serviceRecord {
 	host = strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
-	name := host
-	if hosts[host] == nil {
-		name, namespace = kubeDNSParts(host)
+	if rec := hosts[host]; rec != nil {
+		if rec.matchesNamespace(host, namespace) {
+			return rec
+		}
+		return nil
 	}
+	name, ns := kubeDNSParts(host)
 	rec := hosts[name]
-	if rec != nil && !rec.matchesNamespace(name, namespace) {
+	if rec == nil || !rec.matchesQualifiedHost(host, name, ns) {
 		return nil
 	}
 	return rec
@@ -170,12 +173,37 @@ func (rec *serviceRecord) matchesNamespace(name, ns string) bool {
 	return len(rec.kubeNamespaces) == 0 || rec.kubeNamespaces[ns]
 }
 
-// Only a qualified Service DNS name can stand in for its short name.
-// A public hostname with the same first component is unrelated.
+// A short name is local to the caller's namespace. If a checkout deploys
+// the same code in several namespaces, only infer a common destination.
+func (rec *serviceRecord) matchesCallerNamespace(host string, caller *serviceRecord) bool {
+	host = strings.ToLower(strings.TrimSuffix(host, "."))
+	if caller == nil || strings.Contains(host, ".") {
+		return true
+	}
+	for ns := range caller.kubeNamespaces {
+		if !rec.matchesNamespace(host, ns) {
+			return false
+		}
+	}
+	return true
+}
+
+// A two-label address could also be a public domain. Require evidence
+// for that exact namespace, even if a plain service name would match.
+func (rec *serviceRecord) matchesQualifiedHost(host, name, namespace string) bool {
+	if strings.Count(host, ".") == 1 {
+		return rec.aliases[name] == namespace || name == strings.ToLower(rec.name) && rec.kubeNamespaces[namespace]
+	}
+	return rec.matchesNamespace(name, namespace)
+}
+
+// Accept the conventional Kubernetes search suffixes only. A public host
+// such as api.shop.svc.example.com cannot stand in for api.shop.svc.
 func kubeDNSParts(host string) (name, namespace string) {
-	parts := strings.SplitN(host, ".", 4)
-	if len(parts) < 3 || parts[2] != "svc" || parts[1] == "" {
+	name, rest, _ := strings.Cut(host, ".")
+	namespace, suffix, qualified := strings.Cut(rest, ".")
+	if name == "" || namespace == "" || qualified && suffix != "svc" && suffix != "svc.cluster.local" {
 		return "", ""
 	}
-	return parts[0], parts[1]
+	return name, namespace
 }

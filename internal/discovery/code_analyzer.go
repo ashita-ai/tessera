@@ -928,7 +928,7 @@ func analyzeCodebase(
 		// Wire outgoing service-to-service calls inferred from source code URLs & *_SERVICE_URL env vars
 		for _, host := range sortedKeys(sig.calledHosts) {
 			ev := sig.calledHosts[host]
-			if dest := serviceHost(host, "", hosts); dest != nil {
+			if dest := serviceHost(host, "", hosts); dest != nil && dest.matchesCallerNamespace(host, rec) {
 				target := dest.name
 				if target == rec.name {
 					continue
