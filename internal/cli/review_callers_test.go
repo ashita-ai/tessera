@@ -125,19 +125,22 @@ func TestCallerHintsRequireUniqueOperation(t *testing.T) {
 	found.Specs = append(found.Specs, spec)
 	file := reviewFile{beforeName: "one.yaml", Diff: &domain.DiffResult{IsBreaking: true, Changes: []domain.DiffChange{{Code: "CONTRACT_REMOVED", Severity: domain.SeverityBreaking}}}}
 	report := reviewReport{Files: []reviewFile{file}}
-	report.matchCallers(found)
+	index := indexReviewCallers(found)
+	report.matchCallers(&index)
 	if f := report.Files[0]; len(f.Callers) != 0 || !strings.Contains(f.CallerNote, "more than one") {
 		t.Fatalf("ambiguous caller match: %+v", f)
 	}
 	found.Specs = found.Specs[:1]
 	report.Files[0] = file
-	report.matchCallers(found)
+	index = indexReviewCallers(found)
+	report.matchCallers(&index)
 	if c := report.Files[0].Callers; len(c) != 1 || c[0].Consumer != "exact" {
 		t.Fatalf("expected one exact caller: %v", c)
 	}
 	found.Specs[0].Content += "paths: {}\n"
 	report.Files[0] = file
-	report.matchCallers(found)
+	index = indexReviewCallers(found)
+	report.matchCallers(&index)
 	if f := report.Files[0]; len(f.Callers) != 0 || !strings.Contains(f.CallerNote, "already defined") {
 		t.Fatalf("missing reason for unreliable base contract: %+v", f)
 	}

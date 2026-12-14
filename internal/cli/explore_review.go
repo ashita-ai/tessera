@@ -10,6 +10,7 @@ import (
 // browser can request another comparison, never a path, ref or publication.
 func localReviewHandler(dir, base string) http.Handler {
 	var running sync.Mutex
+	var callers reviewCallerIndex
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("Content-Type", "application/json")
@@ -32,9 +33,7 @@ func localReviewHandler(dir, base string) http.Handler {
 			fail(http.StatusUnprocessableEntity, "REVIEW_UNAVAILABLE", "Cannot compare tracked files. Check the local Git revision and run tessera review in the project directory for details.")
 			return
 		}
-		if report.Breaking > 0 {
-			report.findCallers(r.Context(), dir)
-		}
+		callers.annotate(r.Context(), dir, report)
 		_ = json.NewEncoder(w).Encode(report)
 	})
 }

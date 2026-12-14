@@ -19,29 +19,49 @@ type reviewCallerScan struct {
 	Error   string `json:"error,omitempty"`
 }
 
-func (r *reviewReport) findCallers(ctx context.Context, dir string) {
+// Each explore session owns one index for its fixed project directory.
+// Only the base commit is reusable. Parse the working tree on every request.
+type reviewCallerIndex struct {
+	commit      string
+	owners      map[reviewOperation]int
+	operations  map[string][]reviewOperation
+	unreadable  map[string]error
+	byOperation map[reviewOperation][]domain.InferredDepInfo
+}
+
+func (idx *reviewCallerIndex) annotate(ctx context.Context, dir string, r *reviewReport) {
+	if r.Breaking == 0 {
+		return
+	}
 	r.CallerScan = &reviewCallerScan{
 		Commit:  r.BaseCommit,
 		Summary: "Possible callers from tracked source in the base revision. Missing matches do not establish that an operation is unused.",
 	}
-	err := withReviewSnapshot(ctx, dir, r.BaseCommit, func(root string) error {
-		found, err := discovery.AutoDetectWithOptions(root, discovery.AutoDetectOptions{})
+	if idx.commit != r.BaseCommit {
+		var next reviewCallerIndex
+		err := withReviewSnapshot(ctx, dir, r.BaseCommit, func(root string) error {
+			found, err := discovery.AutoDetectWithOptions(root, discovery.AutoDetectOptions{})
+			if err != nil {
+				return err
+			}
+			next = indexReviewCallers(found)
+			return ctx.Err()
+		})
 		if err != nil {
-			return err
+			r.CallerScan.Error = err.Error()
+			return
 		}
-		r.matchCallers(found)
-		return nil
-	})
-	if err != nil {
-		r.CallerScan.Error = err.Error()
+		next.commit = r.BaseCommit
+		*idx = next
 	}
+	r.matchCallers(idx)
 }
 
 type reviewOperation struct {
 	service, key string
 }
 
-func (r *reviewReport) matchCallers(found *discovery.AutoDetectResult) {
+func indexReviewCallers(found *discovery.AutoDetectResult) reviewCallerIndex {
 	reg := newEngineRegistry()
 	// A dependency names a service and operation. If two documents on the
 	// same service expose that key, it cannot identify either interface.
@@ -73,17 +93,23 @@ func (r *reviewReport) matchCallers(found *discovery.AutoDetectResult) {
 		key := reviewOperation{d.Producer, d.OperationKey}
 		byOperation[key] = append(byOperation[key], d)
 	}
+	return reviewCallerIndex{
+		owners: owners, operations: operations, unreadable: unreadable, byOperation: byOperation,
+	}
+}
+
+func (r *reviewReport) matchCallers(idx *reviewCallerIndex) {
 	for i := range r.Files {
 		f := &r.Files[i]
 		if f.Diff == nil || !f.Diff.IsBreaking {
 			continue
 		}
 		path := filepath.ToSlash(f.beforeName)
-		if err := unreadable[path]; err != nil {
+		if err := idx.unreadable[path]; err != nil {
 			f.CallerNote = fmt.Sprintf("Cannot match callers to the base contract %q. %s", path, err)
 			continue
 		}
-		if len(operations[path]) == 0 {
+		if len(idx.operations[path]) == 0 {
 			f.CallerNote = "Discovery could not identify operations for this contract in the base revision."
 			continue
 		}
@@ -99,15 +125,15 @@ func (r *reviewReport) matchCallers(found *discovery.AutoDetectResult) {
 				affected[op] = true
 			}
 		}
-		for _, op := range operations[path] {
+		for _, op := range idx.operations[path] {
 			if !removed && !affected[op.key] {
 				continue
 			}
-			if owners[op] != 1 {
+			if idx.owners[op] != 1 {
 				f.CallerNote = "Skipped operations with more than one matching interface."
 				continue
 			}
-			f.Callers = append(f.Callers, byOperation[op]...)
+			f.Callers = append(f.Callers, idx.byOperation[op]...)
 		}
 		if len(f.Callers) == 0 && f.CallerNote == "" {
 			f.CallerNote = "No matching call sites found. Check other repositories and live traffic."

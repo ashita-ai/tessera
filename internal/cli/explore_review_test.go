@@ -93,6 +93,21 @@ func TestExploreReviewUsesLocalWorkingTree(t *testing.T) {
 	if report := review(); len(report.Files) != 0 || report.Breaking != 0 {
 		t.Fatalf("stale review result: %+v", report)
 	}
+	// The branch can advance while the map stays open. The original
+	// reader was replaced, and the new one issues a different request.
+	git("rm", "services/reader/api.ts")
+	write("services/editor/api.ts", "fetch('/books/42', {method:'DELETE'})\n")
+	git("add", "services/editor")
+	git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", "commit", "-qm", "replace caller")
+	commit = git("rev-parse", "HEAD")
+	write(spec, strings.Replace(callerSpec, "    get: {}\n", "", 1))
+	if report := review(); len(report.Files) != 1 || len(report.Files[0].Callers) != 0 {
+		t.Fatalf("old reader survived a new base commit: %+v", report)
+	}
+	write(spec, strings.Replace(callerSpec, "    delete: {}\n", "", 1))
+	if report := review(); len(report.Files) != 1 || len(report.Files[0].Callers) != 1 || report.Files[0].Callers[0].Consumer != "editor" {
+		t.Fatalf("new caller missing for a subsequent edit: %+v", report)
+	}
 	if s := string(request("GET", "http://"+addr+"/api/v1/explore/scan", "", "", 200)); s != snapshot {
 		t.Fatalf("startup scan changed: %s", s)
 	}

@@ -60,8 +60,9 @@ func newReviewCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if callers && report.Breaking > 0 {
-				report.findCallers(cmd.Context(), dir)
+			if callers {
+				var index reviewCallerIndex
+				index.annotate(cmd.Context(), dir, report)
 			}
 			if format == "json" {
 				if err := json.NewEncoder(cmd.OutOrStdout()).Encode(report); err != nil {
