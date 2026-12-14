@@ -56,3 +56,37 @@ func TestDeclareOnlyKnownOperationsAndClearFields(t *testing.T) {
 	dep["operation_key"] = "*"
 	post("/dependencies", dep, 201)
 }
+
+func TestConditionalDeclarationWrites(t *testing.T) {
+	base := setupTestServer(t).URL + "/api/v1"
+	for _, name := range []string{"consumer", "producer"} {
+		if resp, out := doJSON(t, http.MethodPost, base+"/services", map[string]any{"name": name}); resp.StatusCode != 201 {
+			t.Fatal(out)
+		}
+	}
+	url := base + "/dependencies"
+	save := func(at, field string, status int) map[string]any {
+		t.Helper()
+		resp, out := doJSON(t, http.MethodPost, url, map[string]any{
+			"consumer_service_id": "consumer", "producer_service_id": "producer", "used_fields": []string{field}, "expected_updated_at": at,
+		})
+		if resp.StatusCode != status || status == 409 && out["code"] != "DECLARATION_STALE" {
+			t.Fatalf("want %d got %d %v", status, resp.StatusCode, out)
+		}
+		return out
+	}
+	save("invalid", "name", 400)
+	first := save("", "id", 201)
+	save("", "total", 409)
+	second := save(first["updated_at"].(string), "status", 201)
+	save(first["updated_at"].(string), "total", 409)
+	if first["id"] != second["id"] || first["updated_at"] == second["updated_at"] {
+		t.Fatal("edit must preserve identity and change the timestamp")
+	}
+	resp, _ := doJSON(t, http.MethodDelete, url+"/"+second["id"].(string), nil)
+	if resp.StatusCode >= 300 {
+		t.Fatal(resp.StatusCode)
+	}
+	save(second["updated_at"].(string), "name", 409)
+	save("", "customer", 201)
+}

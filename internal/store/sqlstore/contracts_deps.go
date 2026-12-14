@@ -132,6 +132,46 @@ const dependencyColumns = `id, consumer_service_id, producer_service_id, interfa
 		 latency_p99_ms, confidence, first_seen_at, last_seen_at, created_at, updated_at`
 
 func (s *SQLStore) UpsertDependency(ctx context.Context, dep *domain.ServiceDependency) error {
+	return s.upsertDependency(ctx, dep, true)
+}
+
+// SaveDeclaration is an optimistic edit. A zero timestamp means create only.
+// An update must not recreate a declaration another reviewer has deleted.
+func (s *SQLStore) SaveDeclaration(ctx context.Context, dep *domain.ServiceDependency, expected time.Time) error {
+	if dep.Source != "" && dep.Source != domain.SourceDeclared {
+		return domain.InvalidInput("only declared dependencies can be edited")
+	}
+	dep.Source = domain.SourceDeclared
+	var err error
+	if expected.IsZero() {
+		err = s.upsertDependency(ctx, dep, false)
+	} else {
+		// Match both the original RFC3339Nano encoding and fixed-width timestamps.
+		now := time.Now().UTC()
+		if !now.After(expected) {
+			now = expected.Add(time.Nanosecond)
+		}
+		q := s.rebind(`UPDATE service_dependencies SET
+			used_fields = CASE WHEN ? THEN ? ELSE used_fields END,
+			interface_id = COALESCE(NULLIF(?, ''), interface_id),
+			pinned_version = COALESCE(NULLIF(?, ''), pinned_version),
+			status = 'active', confidence = 1.0, updated_at = ?, last_seen_at = ?
+			WHERE consumer_service_id = ? AND producer_service_id = ?
+			AND operation_key = ? AND source = 'declared' AND updated_at IN (?, ?)
+			RETURNING ` + dependencyColumns)
+		row := s.db.QueryRowContext(ctx, q, dep.UsedFields != nil, marshalJSON(dep.UsedFields),
+			dep.InterfaceID, dep.PinnedVersion, formatTime(now), formatTime(now),
+			dep.ConsumerServiceID, dep.ProducerServiceID, dep.OperationKey,
+			formatTime(expected), expected.UTC().Format(time.RFC3339Nano))
+		err = scanDependency(row, dep)
+	}
+	if errors.Is(err, sql.ErrNoRows) {
+		return domain.Conflict("DECLARATION_STALE", "The declaration changed since you opened it. Review the latest fields before saving again.")
+	}
+	return err
+}
+
+func (s *SQLStore) upsertDependency(ctx context.Context, dep *domain.ServiceDependency, allowUpdate bool) error {
 	// Build the insert locally. In a conflict, the generated ID and timestamps
 	// may be different from the persisted row returned to the caller.
 	d := *dep
@@ -180,6 +220,7 @@ func (s *SQLStore) UpsertDependency(ctx context.Context, dep *domain.ServiceDepe
 			first_seen_at = CASE WHEN excluded.first_seen_at < service_dependencies.first_seen_at THEN excluded.first_seen_at ELSE service_dependencies.first_seen_at END,
 			last_seen_at = CASE WHEN excluded.last_seen_at > service_dependencies.last_seen_at THEN excluded.last_seen_at ELSE service_dependencies.last_seen_at END,
 			updated_at = excluded.updated_at
+		WHERE ?
 		RETURNING ` + dependencyColumns)
 
 	row := s.db.QueryRowContext(ctx, q,
@@ -187,7 +228,7 @@ func (s *SQLStore) UpsertDependency(ctx context.Context, dep *domain.ServiceDepe
 		marshalJSON(d.UsedFields), string(d.Source), string(d.Status), d.PinnedVersion, d.CallSite,
 		d.CallCount, d.ErrorCount, d.LatencyP50Ms, d.LatencyP95Ms, d.LatencyP99Ms,
 		d.Confidence, formatTime(d.FirstSeenAt), formatTime(d.LastSeenAt),
-		formatTime(now), formatTime(now), setFields,
+		formatTime(now), formatTime(now), setFields, allowUpdate,
 	)
 	return scanDependency(row, dep)
 }

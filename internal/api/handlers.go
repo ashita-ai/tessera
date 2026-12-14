@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"net/url"
@@ -556,11 +557,11 @@ func (s *Server) handleListDependencies(w http.ResponseWriter, r *http.Request) 
 
 // A declaration can narrow the scope of an inferred dependency. Once there
 // is a contract, a typo must not silently opt a caller out of every review.
-func (s *Server) validateDeclaredOperation(r *http.Request, producerID, interfaceID, key string) error {
+func validateDeclaredOperation(ctx context.Context, st store.Store, producerID, interfaceID, key string) error {
 	if key == "*" {
 		return nil
 	}
-	interfaces, err := s.store.ListInterfacesByService(r.Context(), producerID)
+	interfaces, err := st.ListInterfacesByService(ctx, producerID)
 	if err != nil {
 		return err
 	}
@@ -569,7 +570,7 @@ func (s *Server) validateDeclaredOperation(r *http.Request, producerID, interfac
 		if iface.ActiveContractID == "" || (interfaceID != "" && iface.ID != interfaceID) {
 			continue
 		}
-		active, err := s.store.GetContract(r.Context(), iface.ActiveContractID)
+		active, err := st.GetContract(ctx, iface.ActiveContractID)
 		if err != nil {
 			return err
 		}
@@ -588,6 +589,7 @@ func (s *Server) validateDeclaredOperation(r *http.Request, producerID, interfac
 
 func (s *Server) handleUpsertDependency(w http.ResponseWriter, r *http.Request) {
 	var in struct {
+		ExpectedUpdatedAt *string                 `json:"expected_updated_at"`
 		ConsumerServiceID string                  `json:"consumer_service_id"`
 		ProducerServiceID string                  `json:"producer_service_id"`
 		InterfaceID       string                  `json:"interface_id"`
@@ -636,18 +638,6 @@ func (s *Server) handleUpsertDependency(w http.ResponseWriter, r *http.Request) 
 			return
 		}
 	}
-	switch in.Source {
-	case "", domain.SourceDeclared:
-		if err := s.validateDeclaredOperation(r, pSvc.ID, in.InterfaceID, in.OperationKey); err != nil {
-			writeErr(w, err)
-			return
-		}
-	case domain.SourceOTLP, domain.SourceStatic:
-		// Discovery can see new operations before a producer publishes them.
-	default:
-		writeErr(w, domain.InvalidInput("source must be declared, otlp or static"))
-		return
-	}
 	dep := &domain.ServiceDependency{
 		ConsumerServiceID: cSvc.ID,
 		ProducerServiceID: pSvc.ID,
@@ -658,7 +648,39 @@ func (s *Server) handleUpsertDependency(w http.ResponseWriter, r *http.Request) 
 		PinnedVersion:     in.PinnedVersion,
 		Confidence:        1.0,
 	}
-	if err := s.store.UpsertDependency(r.Context(), dep); err != nil {
+	ctx := r.Context()
+	switch in.Source {
+	case "", domain.SourceDeclared:
+		// Validate against the same active contract that will govern the
+		// declaration. A concurrent publisher takes this producer lock too.
+		err = s.store.WithServiceTx(ctx, pSvc.ID, func(st store.Store) error {
+			if err := validateDeclaredOperation(ctx, st, pSvc.ID, in.InterfaceID, in.OperationKey); err != nil {
+				return err
+			}
+			if in.ExpectedUpdatedAt == nil {
+				return st.UpsertDependency(ctx, dep)
+			}
+			var expected time.Time
+			if *in.ExpectedUpdatedAt != "" {
+				t, err := time.Parse(time.RFC3339Nano, *in.ExpectedUpdatedAt)
+				if err != nil || t.IsZero() {
+					return domain.InvalidInput("expected_updated_at must be the declaration timestamp or an empty string for creation")
+				}
+				expected = t
+			}
+			return st.SaveDeclaration(ctx, dep, expected)
+		})
+	case domain.SourceOTLP, domain.SourceStatic:
+		// Discovery can see operations before a producer publishes them.
+		if in.ExpectedUpdatedAt != nil {
+			err = domain.InvalidInput("only declared dependencies support expected_updated_at")
+		} else {
+			err = s.store.UpsertDependency(ctx, dep)
+		}
+	default:
+		err = domain.InvalidInput("source must be declared, otlp or static")
+	}
+	if err != nil {
 		writeErr(w, err)
 		return
 	}

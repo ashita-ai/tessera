@@ -352,7 +352,7 @@ const apiDocsHTML = `<!doctype html>
       <div class="endpoint"><div class="ep-head"><span class="method GET">GET</span><code class="path">/api/v1/topology/blast-radius/{id}</code></div><p class="desc">Transitive downstream blast-radius BFS traversal (optional <code>operation</code> and <code>depth</code> query params).</p></div>
       <div class="endpoint"><div class="ep-head"><span class="method GET">GET</span><code class="path">/api/v1/topology/drift</code></div><p class="desc">Contract-vs-reality drift report: shadow operations, zombie endpoints, undeclared consumers, stale dependencies, and SLO breaches.</p></div>
       <div class="endpoint"><div class="ep-head"><span class="method GET">GET</span><code class="path">/api/v1/dependencies</code></div><p class="desc">List directed dependency edges filterable by <code>consumer_service_id</code> and <code>producer_service_id</code>.</p></div>
-      <div class="endpoint"><div class="ep-head"><span class="method POST">POST</span><code class="path">/api/v1/dependencies</code></div><p class="desc">Declare or upsert an explicit consumer → producer dependency edge (optionally operation- and field-scoped).</p></div>
+      <div class="endpoint"><div class="ep-head"><span class="method POST">POST</span><code class="path">/api/v1/dependencies</code></div><p class="desc">Declare a consumer → producer dependency. Include <code>expected_updated_at</code> with the original timestamp when editing or an empty string when creating. Send <code>used_fields: []</code> for full coverage.</p></div>
       <div class="endpoint"><div class="ep-head"><span class="method DELETE">DELETE</span><code class="path">/api/v1/dependencies/{id}</code></div><p class="desc">Remove a dependency edge.</p></div>
     </section>
 
@@ -805,8 +805,10 @@ paths:
         "200": { description: Dependency list }
     post:
       summary: Upsert a service dependency
+      description: Use expected_updated_at with the original updated_at timestamp for edits or an empty string for creation only. Omit it to allow unconditional writes. Send an empty used_fields array to restore full response coverage.
       responses:
         "201": { description: Dependency saved }
+        "409": { description: Declaration changed or was removed }
   /api/v1/dependencies/{id}:
     delete:
       summary: Delete a dependency

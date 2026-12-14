@@ -2,6 +2,7 @@ package sqlstore
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"reflect"
 	"slices"
@@ -120,6 +121,54 @@ func TestSearchBeforePagination(t *testing.T) {
 				if err != nil || want && (len(list) != 1 || list[0].ID != matched.ID) || !want && len(list) != 0 {
 					t.Fatalf("review search %q: %+v, %v", query, list, err)
 				}
+			}
+		})
+	}
+}
+
+func TestDeclarationCompetingEdits(t *testing.T) {
+	databases := map[string]string{"sqlite": "sqlite://:memory:"}
+	if raw := os.Getenv("TESSERA_TEST_POSTGRES"); raw != "" {
+		databases["postgres"] = testPostgresSchema(t, raw)
+	}
+	for name, dsn := range databases {
+		t.Run(name, func(t *testing.T) {
+			ctx := t.Context()
+			st, err := Open(ctx, dsn)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer st.Close()
+			a, b := &domain.Service{Name: "consumer"}, &domain.Service{Name: "producer"}
+			for _, svc := range []*domain.Service{a, b} {
+				if err := st.CreateService(ctx, svc); err != nil {
+					t.Fatal(err)
+				}
+			}
+			initial := domain.ServiceDependency{ConsumerServiceID: a.ID, ProducerServiceID: b.ID, OperationKey: "GET /orders", UsedFields: []string{"id"}, PinnedVersion: "1.0.0"}
+			if err := st.SaveDeclaration(ctx, &initial, time.Time{}); err != nil {
+				t.Fatal(err)
+			}
+			results := make(chan error, 2)
+			start := make(chan struct{})
+			for _, field := range []string{"status", "total"} {
+				go func() {
+					<-start
+					edit := domain.ServiceDependency{ConsumerServiceID: a.ID, ProducerServiceID: b.ID, OperationKey: initial.OperationKey, UsedFields: []string{field}}
+					results <- st.SaveDeclaration(ctx, &edit, initial.UpdatedAt)
+				}()
+			}
+			close(start)
+			e1, e2 := <-results, <-results
+			if e1 != nil {
+				e1, e2 = e2, e1
+			}
+			if e1 != nil || !errors.Is(e2, domain.ErrConflict) {
+				t.Fatalf("competing edits: %v, %v", e1, e2)
+			}
+			rows, err := st.ListAllDependencies(ctx)
+			if err != nil || len(rows) != 1 || rows[0].ID != initial.ID || rows[0].PinnedVersion != "1.0.0" || len(rows[0].UsedFields) != 1 || rows[0].UsedFields[0] == "id" {
+				t.Fatalf("lost declaration: %+v %v", rows, err)
 			}
 		})
 	}

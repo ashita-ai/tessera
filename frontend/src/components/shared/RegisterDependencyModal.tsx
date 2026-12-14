@@ -72,7 +72,7 @@ export function RegisterDependencyModal({ consumer, initial, onClose }: {
       subtitle={`Declare what ${consumer.name} uses from an upstream service.`}>
       <form onSubmit={(e) => {
         e.preventDefault();
-        if (ready && body) save.mutate(body, { onSuccess: onClose });
+        if (ready && body) save.mutate({ ...body, expected_updated_at: existing?.updated_at ?? "" }, { onSuccess: onClose });
       }} className="space-y-4 text-xs leading-relaxed text-t2">
         {!editing && (
           <div>

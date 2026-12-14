@@ -798,6 +798,7 @@ export const api = {
   listDependencies: (params?: { consumer_service_id?: string; producer_service_id?: string }) =>
     req<{ dependencies: ServiceDependency[] }>(`/api/v1/dependencies${buildQuery(params ?? {})}`),
   upsertDependency: (body: {
+    expected_updated_at?: string;
     consumer_service_id: string;
     producer_service_id: string;
     interface_id?: string;
