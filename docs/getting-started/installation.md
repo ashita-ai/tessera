@@ -30,6 +30,17 @@ if ((Get-Content SHA256SUMS) -cnotcontains "$hash  $file") { throw "Checksum mis
 
 Open the loopback URL printed by the command. For regular use, rename the selected file to `tessera` or `tessera.exe` and place it in a directory on your PATH. Try `tessera demo` for a seeded change review.
 
+## Upgrade a persistent server
+
+`explore` and `demo` use temporary databases. For a shared SQLite or PostgreSQL database, plan the upgrade before starting the new server.
+
+1. Stop all writers using the old binary. Back up the database and verify you can restore it.
+2. Start one new server against the existing database. Startup migrates dependency records so the same caller can declare different fields for the same operation on two interfaces. Older binaries use a different key. Keep them stopped.
+3. Check `/healthz`, then inspect a service with shared operations. Compare [the declarations and their interface IDs](../api/reference.md#topology-blast-radius-drift-dependencies) with the callers' actual field usage. An earlier write may already have replaced a declaration. Restore any missing declarations before relying on impact checks.
+4. Start the remaining servers on the same version. Refresh pending reviews if the new checks identify additional breaking changes.
+
+If you need to roll back, stop the new servers and restore the backup before starting the previous binary. Account for any writes made since the backup.
+
 ## Build from source
 
 ### Prerequisites
