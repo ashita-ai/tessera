@@ -7,6 +7,7 @@ trap 'rm -rf "$work"' EXIT
 bin=${TESSERA_BIN:-./bin/tessera}
 test -x "$bin" || { echo "Run make build first." >&2; exit 1; }
 command -v jq >/dev/null || { echo "Install jq to check the JSON maps." >&2; exit 1; }
+command -v helm >/dev/null || { echo "Install Helm to render the Airflow chart." >&2; exit 1; }
 
 check_project() {
     repo=$1
@@ -36,12 +37,29 @@ check_project() {
         }
         # Ordering and local paths are incidental. Compare identities and evidence.
         jq -S '{
-            services: [.services[] | {name, kind}] | sort,
+            services: [.services[] | {name, kind, service_aliases}] | sort,
             specs: [.specs[] | {service_name, interface_name, protocol, rel_path}] | sort,
             dependencies: (.dependencies | sort)
         }' "$work/map.json" > "$work/scan-$pass.json"
     done
     diff -u "$work/scan-1.json" "$work/scan-2.json"
+    if [ "$name" = airflow ]; then
+        # The pinned chart vendors PostgreSQL. Render locally, without cluster access.
+        # Generated Secret data varies between renders. Only check the map.
+        KUBECONFIG=/dev/null helm template airflow "$dir/chart" --namespace airflow > "$work/airflow.yaml"
+        "$bin" discover k8s --file "$work/airflow.yaml" --namespace airflow --format json > "$work/airflow.json"
+        jq -e '([.nodes[].name] | sort) == [
+                "airflow-api-server", "airflow-dag-processor", "airflow-postgresql", "airflow-redis",
+                "airflow-scheduler", "airflow-statsd", "airflow-triggerer", "airflow-worker"
+            ] and all(.nodes[]; .namespace == "airflow") and
+            any(.nodes[]; .name == "airflow-postgresql" and .kind == "database" and
+                .service_aliases == ["airflow-postgresql-hl"]) and
+            ([.nodes[].secret_refs] | add) == 51 and (.edges | length) == 0' \
+            "$work/airflow.json" > /dev/null || {
+            echo "Incorrect Airflow workloads, aliases, Secret references or inferred connections" >&2
+            exit 1
+        }
+    fi
     if [ "$name" = etcd ]; then
         # A shared Swagger 2.0 schema is used by both range and transaction replies.
         spec="$dir/Documentation/dev-guide/apispec/swagger/rpc.swagger.json"

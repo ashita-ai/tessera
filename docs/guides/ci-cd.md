@@ -218,9 +218,11 @@ tessera check \
 
 ## How Tessera itself ships
 
-To verify application discovery locally, run `make test-projects` with Git, Go and jq installed. The command downloads seven pinned revisions into a temporary directory, scans each twice and checks selected relationships and repeatability. It never starts the applications or contacts a cluster. For offline use, set `TESSERA_SAMPLES_DIR` to a directory containing clean checkouts at the revisions listed in `scripts/check-public-projects.sh`. Name each checkout after the repository.
+To verify application discovery locally, run `make test-projects` with Git, Go, jq and Helm installed. The command downloads seven pinned revisions into a temporary directory, scans each twice and checks selected relationships and repeatability. It never starts the applications or contacts a cluster. For offline use, set `TESSERA_SAMPLES_DIR` to a directory containing clean checkouts at the revisions listed in `scripts/check-public-projects.sh`. Name each checkout after the repository.
 
-The tests check the version call in Airflow, Superset's theme endpoint and ambiguous database instances, the cart calls in Online Boutique and the OpenTelemetry Demo, the voting app's emoji client, eShop's event bus reference and etcd's gRPC interfaces. They also verify Online Boutique's Kubernetes workload count, Service alias and checkout connection. These are targeted regression checks. Real traffic still requires traces.
+The tests check the version call in Airflow, Superset's theme endpoint and ambiguous database instances, the cart calls in Online Boutique and the OpenTelemetry Demo, the voting app's emoji client, eShop's event bus reference and etcd's gRPC interfaces. The suite also deletes a shared response field from a copy of etcd's Swagger file and checks both affected operations.
+
+For Kubernetes, the suite verifies Online Boutique's workload count, Service alias and checkout connection. It renders the pinned Airflow chart locally with the bundled PostgreSQL dependency. Expect eight workloads and 51 Secret references. The headless PostgreSQL Service belongs to the database workload. Secret references alone establish no calls, so this map has zero edges. Send traces to see which workloads actually communicate.
 
 To run the same checks on GitHub, open the CI workflow, select **Run workflow** and enable **Check discovery against seven pinned open-source projects**. Ordinary pushes and pull requests skip the external downloads.
 
