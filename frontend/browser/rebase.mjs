@@ -32,18 +32,28 @@ export async function checkRebase(binary, cwd) {
     const [change] = old.changes;
     const active = async () => (await api("interfaces/" + change.interface_id + "/contracts")).contracts[0];
     const baseline = await active();
+    browser = await chromium.launch({ channel: "chrome" });
+    const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
+    page.setDefaultTimeout(15000);
+    const errors = [];
+    page.on("pageerror", error => errors.push(error.message));
+    await page.goto(url);
+    const focus = page.getByRole("region", { name: "Pending review" });
+    await focus.getByRole("heading", { name: /currency/ }).waitFor();
+    assert.match(await focus.innerText(), /billing-svc · Payments/);
+    assert.match(await focus.innerText(), /Test with a response that omits the field/);
     // Publish a compatible edit after the breaking review was opened.
     const raw = baseline.raw_spec.replace("1.0.0", "1.0.1") + "\nx-release: stable\n";
     await api("services/" + old.service_id + "/publish", { interfaces: [{
       interface_name: change.interface_name, protocol: change.protocol, raw_spec: raw, preserve_guarantees: true,
     }] });
 
-    browser = await chromium.launch({ channel: "chrome" });
-    const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
-    page.setDefaultTimeout(15000);
-    const errors = [];
-    page.on("pageerror", error => errors.push(error.message));
-    await page.goto(url + "changesets/" + old.id);
+    await page.reload();
+    await focus.getByRole("heading", { name: /active contract/ }).waitFor();
+    assert.doesNotMatch(await focus.innerText(), /billing-svc|Payments/);
+    assert.match(await focus.innerText(), /Verify first/);
+    await focus.getByRole("link", { name: "Review impact" }).click();
+    await page.waitForURL(url + "changesets/" + old.id);
     const button = name => page.getByRole("button", { name, exact: true });
     await button("Preview rebase").click();
     const dialog = page.getByRole("dialog");

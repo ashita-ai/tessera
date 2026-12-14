@@ -74,9 +74,9 @@ export function QuickSearch() {
   };
 
   return (
-    <div className="relative min-w-0 w-full max-w-sm">
+    <div className="min-w-0 w-full max-w-md sm:relative">
       <div className="relative flex items-center">
-        <SearchIcon className="pointer-events-none absolute left-2.5 h-3.5 w-3.5 text-t3" />
+        <SearchIcon className="pointer-events-none absolute left-2.5 h-4 w-4 text-t3" />
         <input
           ref={inputRef}
           role="combobox"
@@ -86,7 +86,7 @@ export function QuickSearch() {
           aria-controls={open ? listId : undefined}
           aria-activedescendant={activeId}
           autoComplete="off"
-          placeholder="Search Tessera…"
+          placeholder="Search"
           value={input}
           onFocus={() => { setOpen(true); setIndex(0); }}
           onBlur={() => setOpen(false)}
@@ -104,22 +104,22 @@ export function QuickSearch() {
               setIndex((selected + step + options.length) % options.length);
             }
           }}
-          className="w-full rounded-md border border-line bg-bg py-1.5 pl-8 pr-2 text-xs text-t1 placeholder:text-t3 sm:pr-12"
+          className="h-9 w-full rounded-lg border border-line-strong bg-bg pl-9 pr-2 text-base text-t1 placeholder:text-t3 sm:pr-16 sm:text-xs"
         />
-        <kbd className="pointer-events-none absolute right-2 hidden rounded border border-line bg-bg-surface px-1.5 py-0.5 font-mono text-[9.5px] text-t3 sm:block">
+        <kbd className="pointer-events-none absolute right-2 hidden rounded border border-line bg-bg-surface px-1.5 py-0.5 font-mono text-2xs text-t3 sm:block">
           {navigator.platform.includes("Mac") ? "⌘K" : "Ctrl K"}
         </kbd>
       </div>
       {open && (
         <div
-          className="absolute left-0 top-full z-40 mt-1.5 max-h-[55dvh] w-[calc(100vw-1.5rem)] overflow-y-auto rounded-lg border border-line-strong bg-bg-raised p-1.5 shadow-2xl sm:w-full"
+          className="fixed inset-x-2 top-14 z-40 max-h-[55dvh] overflow-y-auto rounded-xl border border-line-strong bg-bg-raised p-1.5 shadow-2xl sm:absolute sm:inset-x-0 sm:top-full sm:mt-2"
           onMouseDown={(event) => event.preventDefault()}
         >
           <div id={listId} role="listbox" aria-label="Search results">
             {options.map((option, i) => (
               <div key={option.path} role="presentation">
                 {option.group !== options[i - 1]?.group && (
-                  <p aria-hidden className="px-2 py-1 font-mono text-[10px] uppercase tracking-wider text-t3">{option.group}</p>
+                  <p aria-hidden className="px-2 py-1 text-2xs font-semibold uppercase tracking-wider text-t3">{option.group}</p>
                 )}
                 <div
                   id={`${listId}-${i}`}
@@ -128,12 +128,12 @@ export function QuickSearch() {
                   aria-label={`${option.group}, ${option.label}, ${option.hint}`}
                   onClick={() => choose(option.path)}
                   className={cn(
-                    "flex cursor-pointer items-center justify-between gap-2 rounded-md px-2 py-2 text-xs hover:bg-bg-hover",
+                    "flex cursor-pointer items-center justify-between gap-2 rounded-md px-2 py-2.5 text-xs hover:bg-bg-hover",
                     selected === i ? "bg-accent-dim text-accent" : "text-t1",
                   )}
                 >
                   <span className="truncate">{option.label}</span>
-                  <span className="max-w-[50%] shrink-0 truncate text-[11px] text-t2">{option.hint}</span>
+                  <span className="max-w-[50%] shrink-0 truncate text-2xs text-t2">{option.hint}</span>
                 </div>
               </div>
             ))}

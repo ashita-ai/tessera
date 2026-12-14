@@ -1,7 +1,8 @@
 import { useMemo, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { api, type AuditEvent } from "@/lib/api";
+import { api, type AuditEvent, type ChangeSet } from "@/lib/api";
+import { ReviewPrompt } from "@/components/diff/ReviewPrompt";
 import { usePendingReviews } from "@/lib/useChangeSets";
 import { pendingReviewsPath } from "@/lib/reviewSearch";
 import { StatCard } from "@/components/shared/StatCard";
@@ -43,6 +44,25 @@ import {
   getNodeColor,
   normalizeNodeKind,
 } from "@/lib/utils";
+
+function PendingReview({ review }: { review: ChangeSet }) {
+  // A queue entry carries the originally assessed impact. Reload the decision
+  // before naming a reviewer, since a response or new baseline can change it.
+  const { data, error } = useQuery({
+    queryKey: ["changeset", review.id],
+    queryFn: () => api.getChangeSet(review.id),
+    refetchOnMount: "always",
+    refetchOnWindowFocus: "always",
+    refetchInterval: (q) => q.state.data?.changeset.status === "pending" ? 15_000 : false,
+  });
+  const href = `/changesets/${encodeURIComponent(review.id)}`;
+  if (error || (data && !data.next_action)) {
+    return <Link to={href} className="block rounded-xl border border-line bg-bg-raised p-4 text-sm text-accent">
+      {error ? "Could not verify the latest decision. " : ""}Open review · {review.title} &rarr;
+    </Link>;
+  }
+  return data?.next_action ? <ReviewPrompt action={data.next_action} href={href} /> : <Skeleton className="h-24" />;
+}
 
 function auditToActivity(ev: AuditEvent): ActivityItem {
   const actionLower = ev.action.toLowerCase();
@@ -113,10 +133,8 @@ export function OverviewPage() {
   const explore = health?.explore;
   const scanLabel = explore?.source === "kubernetes" ? "Manifest scan"
     : explore?.source === "workspace" ? "Workspace scan" : "Code scan";
-  const linkHint = explore?.source === "workspace"
-    ? "Consumer → provider links can come from bundled specs. Counts show traced calls."
-    : explore ? "Arrows group dependencies by caller and provider. Link counts show traced calls between nodes."
-      : "Arrows point from callers to dependencies.";
+  const linkHint = explore?.source === "workspace" ? "Caller → provider · Links may come from bundled specs."
+    : explore ? "Caller → provider · Counts show traced calls." : "";
   const onboarding = !healthPending && !explore;
 
   const { data: teamsData } = useQuery({
@@ -194,7 +212,6 @@ export function OverviewPage() {
       <StatCard
         label="Active Contracts"
         value={kpis.activeContracts}
-        sublabel="governed"
         href="/services"
       />
       <StatCard
@@ -257,22 +274,22 @@ export function OverviewPage() {
         </section>
       )}
 
-      {!explore && metrics}
+      {singleReview && <PendingReview review={singleReview} />}
+      {!explore && !singleReview && metrics}
 
       {/* Main Split: Topology Graph + Right Intelligence Rail */}
       <div className={cn("grid gap-5", !largeMap && "xl:grid-cols-[minmax(0,1fr)_350px]")}>
         {/* Left: Service Topology Canvas */}
         <div className="flex min-w-0 flex-col gap-3">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <h1 className="text-sm font-semibold text-t1">Service Topology</h1>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="min-w-48 flex-1">
+              <h1 className="text-base font-semibold text-t1">Service Topology</h1>
               {!emptyPreview && (
                 <p className="text-xs text-t3">
                   {topoData && (!explore || graph.edges.length > 0) && (
-                    <span className="font-medium text-t2">{topologySource(graph.nodes, graph.edges, scanLabel)} · </span>
+                    <span className="font-medium text-t2">{topologySource(graph.nodes, graph.edges, scanLabel)}{(!graph.edges.length || linkHint) && " · "}</span>
                   )}
-                  {graph.edges.length > 0 && `${linkHint} `}
-                  Select a node to inspect it.
+                  {graph.edges.length > 0 ? linkHint : "Select a node to inspect it."}
                 </p>
               )}
             </div>
@@ -343,7 +360,7 @@ export function OverviewPage() {
                 highlightQuery={searchQuery}
                 onClearSearch={() => setSearchQuery("")}
                 onSelectNode={(node) => setSelectedId(node?.id)}
-                height={explore && graph.nodes.length <= 5 ? 320 : 540}
+                height={explore && graph.nodes.length <= 5 ? 340 : 540}
                 emptyState={
                   onboarding && !teamFilter ? (
                     <div className="w-full max-w-xl rounded-2xl border border-line-strong bg-bg-raised/95 p-6 shadow-2xl backdrop-blur-md">
@@ -713,7 +730,7 @@ export function OverviewPage() {
         {/* In a local preview, use the space from empty panels for map navigation. */}
         <div className={cn("flex min-w-0 flex-col gap-4", largeMap && "xl:grid xl:grid-cols-3")}>
           {/* Pending ChangeSets */}
-          <section hidden={Boolean(explore && !csError && csData && !pendingChangeSets.length)}
+          <section hidden={Boolean(singleReview || explore && !csError && csData && !pendingChangeSets.length)}
             className="rounded-xl border border-line bg-bg-raised p-4">
             <div className="mb-3 flex items-center justify-between">
               <h2 className="text-xs font-semibold uppercase tracking-wider text-t2">
@@ -747,7 +764,7 @@ export function OverviewPage() {
                       className="block rounded-lg border border-line bg-bg p-3 transition-colors hover:border-line-strong"
                     >
                       <div className="flex items-start justify-between gap-2">
-                        <p className="line-clamp-1 text-xs font-medium text-t1">{cs.title}</p>
+                        <p className="line-clamp-2 text-xs font-medium text-t1">{cs.title}</p>
                         <StatusBadge status={cs.status} className="shrink-0" />
                       </div>
                       <div className="mt-1.5 flex items-center justify-between font-mono text-[10.5px] text-t3">
@@ -834,7 +851,7 @@ export function OverviewPage() {
           ))}
         </div>
       </div>
-      {explore && metrics}
+      {(explore || singleReview) && metrics}
     </div>
   );
 }

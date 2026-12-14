@@ -20,12 +20,12 @@ export function SLOBudgetBar({ observedMs, budgetMs, label = "p99 SLO", compact,
 
   return (
     <div className={cn("min-w-[140px]", className)}>
-      <div className="mb-1 flex items-center justify-between gap-2 font-mono text-[10px]">
+      <div className="mb-1 flex flex-wrap items-center justify-between gap-x-2 font-mono text-2xs">
         {!compact && <span className="uppercase tracking-wider text-t3">{label}</span>}
         <span className={cn("ml-auto font-medium", textColor)}>
           {Math.round(observedMs)}ms / {Math.round(budgetMs)}ms
           {breached && (
-            <span className="ml-1 text-[9px] text-red">
+            <span className="ml-1 text-2xs text-red">
               (+{Math.round((ratio - 1) * 100)}%)
             </span>
           )}

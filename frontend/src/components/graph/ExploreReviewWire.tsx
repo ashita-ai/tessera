@@ -43,7 +43,6 @@ export function ReviewWire({ wire, lead, head, graph }: Props) {
       <div id={id} hidden={!open || !fields} className="space-y-2">
         {open && fields > 0 && (
           <>
-            <p>Test old → new and new → old messages. Assert the decoded values even when parsing succeeds.</p>
             <ReviewList rows={scan.groups} label="JSON changes" placeholder="Search keys, fields, functions, routes or files"
               filter={filterWireGroups} showSearch={fields > 1 || scan.groups.some((group) =>
                 group.changes.some((change) => (change.uses?.length ?? 0) > 2))}>
@@ -115,12 +114,14 @@ function KeyChange({ group, first, head, roots, graph }: {
             {group.example && (
               <div className="my-2 rounded border border-line bg-bg-raised px-2 py-1.5">
                 <p className="flex flex-wrap items-baseline gap-x-2">
-                  <span>Synthetic base payload</span>
+                  <span>{group.example.direction === "new_to_old" ? "Synthetic new payload" : "Synthetic base payload"}</span>
                   <code className="select-all text-t1">{group.example.payload}</code>
                 </p>
                 {group.example.outcome === "unknown_key_ignored"
                   ? "In this field-level test, the default Go reader accepts the message and skips the key. A strict reader rejects it."
-                  : "In this field-level test, Go rejects the value because the new type is incompatible."}
+                  : group.example.direction === "new_to_old"
+                    ? "In this field-level test, the old Go reader rejects the new value."
+                    : "In this field-level test, the new Go reader rejects the old value."}
               </div>
             )}
             {!!projects.length && (

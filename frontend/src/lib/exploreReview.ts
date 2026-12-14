@@ -91,7 +91,9 @@ export function wireGuidance(group: GoJSONGroup) {
     };
     case "shape_changed": return {
       label: "Shape changed",
-      advice: "A reader may reject the new value or interpret it differently. Support both shapes before switching writers.",
+      advice: group.changes?.[0]?.after_shape?.startsWith("array[")
+        ? "A shorter fixed array silently drops trailing elements. Check the decoded length as well as the error."
+        : "A reader may reject the new value or interpret it differently. Support both shapes before switching writers.",
     };
   }
 }

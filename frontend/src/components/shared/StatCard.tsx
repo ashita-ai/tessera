@@ -12,31 +12,31 @@ interface Props {
 
 export function StatCard({ label, value, sublabel, alert, warn, href }: Props) {
   const classes = cn(
-    "block rounded-lg border px-4 py-3 transition-colors",
+    "flex min-w-0 flex-col justify-between gap-1 rounded-xl border px-3.5 py-3 transition-colors",
     alert
-      ? "border-red/25 bg-red-dim hover:border-red/40"
+      ? "border-red/30 bg-red-dim hover:border-red/50"
       : warn
-        ? "border-amber/25 bg-amber-dim hover:border-amber/40"
-        : "border-line bg-bg-raised hover:border-line-strong",
+        ? "border-amber/30 bg-amber-dim hover:border-amber/50"
+        : "border-line bg-bg-raised hover:border-accent/40",
   );
 
   const content = (
     <>
       <div className="flex items-center justify-between gap-2">
-        <p className="text-[11px] font-medium uppercase tracking-widest text-t3">{label}</p>
-        {alert && <span className="h-1.5 w-1.5 rounded-full bg-red animate-pulse" />}
-        {!alert && warn && <span className="h-1.5 w-1.5 rounded-full bg-amber" />}
+        <p className="text-xs font-medium text-t2">{label}</p>
+        {alert && <span className="h-2 w-2 shrink-0 rounded-full bg-red" />}
+        {!alert && warn && <span className="h-2 w-2 shrink-0 rounded-full bg-amber" />}
       </div>
-      <div className="mt-1 flex items-baseline justify-between gap-2">
+      <div className="flex min-w-0 flex-wrap items-baseline justify-between gap-x-2">
         <p
           className={cn(
-            "font-mono text-xl font-semibold tracking-tight",
+            "min-w-0 text-2xl font-semibold tabular-nums tracking-tight [overflow-wrap:anywhere]",
             alert ? "text-red" : warn ? "text-amber" : "text-t1",
           )}
         >
           {value}
         </p>
-        {sublabel && <span className="truncate font-mono text-[10px] text-t3">{sublabel}</span>}
+        {sublabel && <span className={cn("min-w-0 text-2xs [overflow-wrap:anywhere]", alert ? "text-red" : warn ? "text-amber" : "text-t3")}>{sublabel}</span>}
       </div>
     </>
   );

@@ -26,6 +26,7 @@ class PageBoundary extends Component<{ children: ReactNode }> {
 }
 
 export function Shell() {
+  const [menuOpen, setMenuOpen] = useState(false);
   const [registerOpen, setRegisterOpen] = useState(false);
   const navigate = useNavigate();
   const { pathname } = useLocation();
@@ -38,10 +39,18 @@ export function Shell() {
 
   return (
     <div className="flex h-dvh flex-col overflow-hidden bg-bg md:flex-row">
-      <Sidebar />
+      <button
+        type="button"
+        className="sr-only z-50 rounded-md bg-accent font-semibold text-bg focus:not-sr-only focus:fixed focus:left-2 focus:top-2 focus:p-3"
+        onClick={() => main.current?.focus()}
+      >
+        Skip to content
+      </button>
+      <Sidebar open={menuOpen} onClose={() => setMenuOpen(false)} />
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-        <Header onOpenRegisterService={() => setRegisterOpen(true)} />
-        <main ref={main} className="flex-1 overflow-y-auto p-3 sm:p-6">
+        <Header onOpenMenu={() => setMenuOpen(true)} onOpenRegisterService={() => setRegisterOpen(true)} />
+        {/* Keep absolutely positioned screen-reader labels within the scroll pane. */}
+        <main ref={main} tabIndex={-1} className="relative flex-1 overflow-y-auto p-3 sm:p-6">
           <div className="mx-auto max-w-[1440px]">
             <PageBoundary key={pathname}>
               <Suspense fallback={<div role="status" className="p-4 text-sm text-t2">Loading page…</div>}>

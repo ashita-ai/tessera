@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  directNeighbors, edgePath, filterLinks, fitBoxes, keyboardTarget, layoutGraph, matchesNode, matchingNodes,
+  directNeighbors, edgeRoute, filterLinks, fitBoxes, keyboardTarget, layoutGraph, matchesNode, matchingNodes,
   operationPreview, topologySource, wrapNodeName,
 } from "../src/components/graph/topologyLayout.ts";
 
@@ -127,7 +127,9 @@ test("same-column, self and reverse edges all produce finite coordinates", () =>
   const { boxes, pitchY, gap } = layoutGraph(nodes, edges, 650, 540, "flow");
   for (const source of boxes) {
     for (const target of boxes) {
-      const path = edgePath(source, target, gap, pitchY, false);
+      const { path, anchor } = edgeRoute(source, target, gap, pitchY, false);
+      if (source === target) assert.equal(anchor, undefined);
+      else assert.ok(Number.isFinite(anchor.x) && Number.isFinite(anchor.y));
       assert.doesNotMatch(path, /NaN|Infinity/);
     }
   }
@@ -248,4 +250,21 @@ test("arrow keys move by visual position independent of API order", () => {
   assert.equal(keyboardTarget(boxes, boxes[0], "ArrowUp"), 3);
   assert.equal(keyboardTarget(boxes, boxes[0], "ArrowRight"), -1);
   assert.equal(keyboardTarget(boxes, boxes[0], "Enter"), -1);
+});
+
+test("traffic counts follow routed edges around intervening nodes", () => {
+  const source = { x: 0, y: 0, width: 156, height: 48 };
+  const gap = 80;
+  const rowHeight = 120;
+  const bypass = edgeRoute(source, { ...source, x: 472 }, gap, rowHeight, false);
+  assert.equal(bypass.anchor.y, rowHeight / 2);
+  assert.ok(Math.abs(bypass.anchor.x - 236) < 2);
+  const vertical = edgeRoute(source, { ...source, y: 120 }, gap, rowHeight, false);
+  assert.ok(vertical.anchor.x > source.width / 2);
+  assert.equal(vertical.anchor.y, 60);
+  const adjacent = edgeRoute(source, { ...source, x: 236 }, gap, rowHeight, false);
+  assert.equal(adjacent.anchor.y, 0);
+  assert.ok(Math.abs(adjacent.anchor.x - 118) < 2);
+  const free = edgeRoute(source, { ...source, x: 472, y: 120 }, gap, rowHeight, true);
+  assert.deepEqual(free.anchor, { x: 236, y: 60 });
 });

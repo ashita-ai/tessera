@@ -93,11 +93,11 @@ export function ExploreSummary({ session, navigation, onWatch, graph }: Props) {
   const target = navigation?.target;
   const warnings = session.warnings ?? [];
   return (
-    <section aria-label="Local preview" className="space-y-2 rounded-xl border border-line-strong bg-bg-raised p-4 text-xs leading-relaxed text-t2 [overflow-wrap:anywhere]">
+    <section aria-label="Local preview" className="space-y-1 rounded-xl border border-line bg-bg-raised px-5 py-4 text-xs leading-relaxed text-t2 [overflow-wrap:anywhere]">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="min-w-0">
+        <div className="min-w-0 flex-[1_1_22rem]">
           <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-            <h2 className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-sm font-semibold text-t1">
+            <h2 className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-lg font-semibold text-t1">
               <span className="inline-flex items-center gap-1.5 text-xs font-medium text-accent">
                 <Icon className="h-4 w-4 shrink-0" />
                 {workspace ? session.name : manifests ? "Kubernetes manifests" : head ? "Git snapshot" : "Local repository"}
@@ -110,21 +110,23 @@ export function ExploreSummary({ session, navigation, onWatch, graph }: Props) {
           <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1">
             <p>Initial scan · {exploreCounts(session)}</p>
             {!manifests && <InitialScan source={session.source} head={head} />}
-            {base && <ExploreReviewAction graph={graph} key={JSON.stringify([session.name, base, head])} project={session.name} base={base} head={head} />}
           </div>
         </div>
-        {target && (
-          <Link to={target.path} className="inline-flex max-w-full items-center gap-1.5 rounded-md border border-accent/30 bg-accent-dim px-3 py-1.5 font-medium text-accent hover:border-accent">
-            <span className="min-w-0">
-              {target.label}
-              {target.operation && <code className="mt-0.5 block max-w-xs text-[11px] text-t2">{target.operation}</code>}
-            </span>
-            <ArrowRightIcon className="h-3 w-3 shrink-0" />
-          </Link>
-        )}
+        <div className="flex max-w-full flex-wrap items-center gap-3">
+          {base && <ExploreReviewAction graph={graph} key={JSON.stringify([session.name, base, head])} project={session.name} base={base} head={head} />}
+          {target && (
+            <Link to={target.path} className="inline-flex max-w-full items-center gap-1.5 rounded-md border border-accent/30 bg-accent-dim px-3 py-1.5 font-medium text-accent hover:border-accent">
+              <span className="min-w-0">
+                {target.label}
+                {target.operation && <code className="mt-0.5 block max-w-xs text-[11px] text-t2">{target.operation}</code>}
+              </span>
+              <ArrowRightIcon className="h-3 w-3 shrink-0" />
+            </Link>
+          )}
+        </div>
       </div>
       {head && base ? (
-        <p>Map pinned to the head commit. Review changes from base <code title={base}>{base.slice(0, 12)}</code>.
+        <p>Review changes from base <code title={base}>{base.slice(0, 12)}</code>.
           {" "}Local file edits are excluded. Map edits stay in memory.</p>
       ) : workspace ? (
         <p>One-time scan. Edits stay in memory. Rerun <code>tessera explore</code> after file changes.</p>

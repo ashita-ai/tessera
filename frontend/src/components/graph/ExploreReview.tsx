@@ -9,6 +9,7 @@ import { historyMapContext, historyMatchesSession } from "@/lib/exploreHistory";
 import { cn, extractErrorMessage } from "@/lib/utils";
 import { pageSize, ReviewList, ReviewPage } from "./ExploreReviewList";
 import { ReviewHistory } from "./ExploreReviewHistory";
+import { ReviewFocus } from "./ReviewFocus";
 import { ReviewWire } from "./ExploreReviewWire";
 
 type Result<T> = { status: "pending" } | { status: "failed"; message: string } | { status: "done"; data: T };
@@ -88,7 +89,7 @@ export function ExploreReviewAction({ project, base, head, graph }: { project: s
   return (
     <>
       <button type="button" aria-haspopup="dialog" onClick={() => check(false)}
-        className="inline-flex items-center gap-1 font-medium text-accent hover:underline">
+        className="inline-flex items-center gap-1.5 rounded-md bg-accent px-3 py-2 font-semibold text-bg hover:opacity-90">
         <GitBranchIcon className="h-3.5 w-3.5" /> Review changes
       </button>
       <button type="button" aria-haspopup="dialog" onClick={showHistory}
@@ -202,6 +203,7 @@ function Comparison({ state, base, head, graph, check, historyAction }: Comparis
         </div>
       </div>
       {state.status === "failed" && <p role="alert" className="rounded-md bg-amber-dim p-3 text-amber">{state.message}</p>}
+      {report?.brief && <ReviewFocus brief={report.brief} />}
       {summary?.wire && <ReviewWire graph={graph} wire={summary.wire} lead={wireFirst} head={head} />}
       {report && state.routes && <ReviewRoutes report={report} sharedFailure={sharedFailure} />}
       {summary?.callerError && !sharedFailure && (

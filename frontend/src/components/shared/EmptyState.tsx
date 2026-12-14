@@ -15,19 +15,19 @@ export function EmptyState({
   return (
     <div
       className={cn(
-        "flex flex-col items-center justify-center rounded-lg border border-dashed border-line bg-bg-raised/60 px-6 py-12 text-center",
+        "flex flex-col items-center justify-center rounded-xl border border-dashed border-line-strong bg-bg-raised/60 px-6 py-10 text-center [overflow-wrap:anywhere]",
         className,
       )}
     >
-      <p className="text-sm font-medium text-t1">{title}</p>
-      {description && <p className="mt-1 max-w-md text-xs text-t3">{description}</p>}
+      <p className="text-sm font-semibold text-t1">{title}</p>
+      {description && <p className="mt-1 max-w-md text-xs text-t2">{description}</p>}
       {action && <div className="mt-4">{action}</div>}
     </div>
   );
 }
 
 export function Skeleton({ className }: { className?: string }) {
-  return <div className={cn("animate-pulse rounded bg-bg-surface", className)} />;
+  return <div className={cn("motion-safe:animate-pulse rounded bg-bg-surface", className)} />;
 }
 
 export function LoadError({ resource, error, retry }: { resource: string; error: Error; retry: () => void }) {

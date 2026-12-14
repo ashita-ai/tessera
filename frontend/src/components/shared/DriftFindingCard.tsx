@@ -29,7 +29,7 @@ export function DriftFindingCard({ finding, onPromote, inService = false }: {
       <div id={description} className="min-w-0 flex-auto basis-64 space-y-1.5">
         <div className="flex flex-wrap items-center gap-2">
           <SeverityBadge severity={finding.severity} />
-          <span className="rounded border border-amber/25 bg-amber-dim px-2 py-0.5 font-mono text-[10px] uppercase tracking-wider text-amber">
+          <span className="rounded border border-amber/25 bg-amber-dim px-2 py-0.5 text-2xs font-semibold uppercase tracking-wide text-amber">
             {driftKindLabel(finding.kind)}
           </span>
           {!inService && (
@@ -69,13 +69,13 @@ export function DriftFindingCard({ finding, onPromote, inService = false }: {
           {promotion?.status === "available" && (
             <button type="button" disabled={!onPromote} aria-describedby={description}
               onClick={() => onPromote?.(promotion.request)}
-              className="rounded-md border border-accent/40 bg-accent-dim px-3 py-1.5 font-mono text-[11px] font-medium text-accent hover:bg-accent-mid disabled:opacity-50">
+              className="rounded-md border border-accent/40 bg-accent-dim px-3 py-1.5 text-xs font-medium text-accent hover:bg-accent-mid disabled:opacity-50">
               {inService ? "Promote to Declared" : "Promote to Declared Dependency"}
             </button>
           )}
           {!inService && (
             <Link to={`${servicePath}?tab=drift`} aria-describedby={description}
-              className="rounded-md border border-line bg-bg px-2.5 py-1.5 font-mono text-[11px] text-t2 hover:border-line-strong hover:text-t1">
+              className="rounded-md border border-line bg-bg px-2.5 py-1.5 text-xs text-t2 hover:border-line-strong hover:text-t1">
               Inspect &rarr;
             </Link>
           )}

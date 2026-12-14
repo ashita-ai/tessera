@@ -7,10 +7,10 @@ export function cn(...inputs: ClassValue[]) {
 }
 
 export const NODE_KIND_COLORS: Record<NodeKind, string> = {
-  service: "#5eead4",  // crisp teal-mint
-  database: "#818cf8", // rich indigo/violet
-  queue: "#fbbf24",    // amber
-  external: "#f472b6", // rose/pink
+  service: "#aeb5ff",
+  database: "#83d5fc",
+  queue: "#ffc477",
+  external: "#f5a0bf",
 };
 
 export function normalizeNodeKind(kind?: string): NodeKind {
@@ -44,21 +44,21 @@ export function nodeKindLabel(kind?: string): string {
 }
 
 export const TEAM_COLORS = [
-  "#5eead4", // teal-mint
-  "#818cf8", // indigo
-  "#f472b6", // pink
-  "#fb923c", // orange
-  "#a3e635", // lime
-  "#facc15", // yellow
-  "#c084fc", // purple
-  "#38bdf8", // sky
-  "#f87171", // red
-  "#34d399", // emerald
+  NODE_KIND_COLORS.service,
+  NODE_KIND_COLORS.database,
+  NODE_KIND_COLORS.external,
+  NODE_KIND_COLORS.queue,
+  "#ccadff",
+  "#fc9d74",
+  "#81d6cb",
+  "#ff8f85",
+  "#bcdb91",
+  "#ffe093",
 ] as const;
 
-/** Stable deterministic team color; defaults to crisp #5eead4 teal-mint when unassigned */
+/** Stable team color with a neutral service fallback. */
 export function getTeamColor(key: string | undefined, indexMap?: Map<string, number>): string {
-  if (!key) return "#5eead4";
+  if (!key) return NODE_KIND_COLORS.service;
   if (indexMap) {
     if (!indexMap.has(key)) {
       indexMap.set(key, indexMap.size);
@@ -72,7 +72,7 @@ export function getTeamColor(key: string | undefined, indexMap?: Map<string, num
   return TEAM_COLORS[hash % TEAM_COLORS.length];
 }
 
-/** Accent color for any topology node: kind-colored for DB/queue/external, team-colored (or crisp #5eead4) for services */
+/** Accent color for any topology node: kind-colored for DB/queue/external, team-colored for services */
 export function getNodeColor(
   node: {
     kind?: string;
@@ -88,7 +88,7 @@ export function getNodeColor(
     return NODE_KIND_COLORS[kind];
   }
   const teamKey = node.team_id || node.owner_team_id || node.team_name || node.owner_team_name;
-  return teamKey ? getTeamColor(teamKey, teamIndexMap) : "#5eead4";
+  return teamKey ? getTeamColor(teamKey, teamIndexMap) : NODE_KIND_COLORS.service;
 }
 
 export function formatDate(date: string | Date | undefined | null): string {
@@ -156,17 +156,17 @@ export function formatErrorRate(errors: number | undefined, calls: number | unde
 export function protocolColor(protocol: string): string {
   switch (protocol.toLowerCase()) {
     case "openapi":
-      return "#5eead4";
+      return NODE_KIND_COLORS.service;
     case "grpc":
-      return "#818cf8";
+      return "#83d5fc";
     case "graphql":
-      return "#f472b6";
+      return "#f5a0bf";
     case "asyncapi":
-      return "#fb923c";
+      return "#ffc477";
     case "json_schema":
-      return "#38bdf8";
+      return "#ccadff";
     default:
-      return "#a1a1aa";
+      return "#c5cadc";
   }
 }
 

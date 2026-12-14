@@ -305,18 +305,18 @@ export function layoutGraph(nodes: GraphNode[], edges: GraphEdge[], width: numbe
   const cols = Math.max(1, Math.min(nodes.length, capacity, Math.max(nodes.length > 5 ? 3 : 2, preferred)));
   const available = (width - 24 - minGap * (cols - 1)) / cols;
   const cardWidth = Math.max(136, Math.min(206, Math.floor(available)));
-  const charCount = Math.floor((cardWidth - 38) / 7.4);
+  const charCount = Math.floor((cardWidth - 48) / 7.8);
   const boxes = nodes.map((node) => {
     const lines = wrapNodeName(node.name, charCount);
-    return { node, x: 0, y: 0, width: cardWidth, height: Math.max(38, lines.length * 15 + 12), lines };
+    return { node, x: 0, y: 0, width: cardWidth, height: Math.max(48, lines.length * 16 + 12), lines };
   });
-  const cardHeight = Math.max(38, ...boxes.map((box) => box.height));
+  const cardHeight = Math.max(48, ...boxes.map((box) => box.height));
   const gap = cols < 2 ? minGap : Math.max(minGap, Math.min(135, (width - 24 - cols * cardWidth) / (cols - 1)));
   const rowHeight = cardHeight + (width < 500 ? 10 : 18);
   if (mode === "flow") flowPositions(boxes, edges, cols, Math.floor((height - 20) / rowHeight));
   else forcePositions(boxes, edges, cols);
   const rowCount = boxes.reduce((max, box) => Math.max(max, box.y + 1), 0);
-  const pitchY = Math.max(rowHeight, Math.min(100, (height - 20) / (rowCount || 1)));
+  const pitchY = Math.max(rowHeight, Math.min(width < 500 ? 112 : 146, (height - 20) / (rowCount || 1)));
   for (const box of boxes) {
     box.x *= cardWidth + gap;
     box.y *= pitchY;
@@ -344,27 +344,38 @@ function rim(box: NodeBox, other: Point) {
 
 // Flow connections use the open channels between columns and rows. A long
 // dependency bypasses intermediate cards rather than disappearing under them.
-export function edgePath(a: NodeBox, b: NodeBox, gap: number, pitchY: number, free: boolean) {
+// Keep the call-count anchor on the routed path, including the horizontal
+// bypass when two services are several columns apart. Omit it on self loops.
+export function edgeRoute(a: NodeBox, b: NodeBox, gap: number, pitchY: number, free: boolean): { path: string; anchor?: Point } {
   if (a === b) {
     const x = a.x + a.width / 2;
-    return `M${x},${a.y - 8}c14,-8 14,24 2,16`;
+    return { path: `M${x},${a.y - 8}c14,-8 14,24 2,16` };
   }
   if (free) {
     const start = rim(a, b);
     const end = rim(b, a);
-    return `M${start.x},${start.y}L${end.x},${end.y}`;
+    return {
+      path: `M${start.x},${start.y}L${end.x},${end.y}`,
+      anchor: { x: (start.x + end.x) / 2, y: (start.y + end.y) / 2 },
+    };
   }
   const direction = Math.sign(b.x - a.x) || (a.x > 0 ? -1 : 1);
   const start = a.x + direction * (a.width / 2 + 1);
   const x = start + direction * gap * 0.43;
-  if (a.x === b.x) {
-    return `M${start},${a.y}C${x},${a.y} ${x},${b.y} ${start + direction * 2},${b.y}`;
-  }
+  // At t=1/2 a cubic Bézier weights endpoints and controls 1:3:3:1.
+  const curve = (bend: number, end: number) => ({
+    path: `M${start},${a.y}C${x},${a.y} ${bend},${b.y} ${end},${b.y}`,
+    anchor: { x: (start + 3 * (x + bend) + end) / 8, y: (a.y + b.y) / 2 },
+  });
+  if (a.x === b.x) return curve(x, start + direction * 2);
   const end = b.x - direction * (b.width / 2 + 3);
   const targetBend = end - direction * gap * 0.42;
   if (Math.abs(b.x - a.x) <= a.width + gap + 1) {
-    return `M${start},${a.y}C${x},${a.y} ${targetBend},${b.y} ${end},${b.y}`;
+    return curve(targetBend, end);
   }
   const mid = b.y + (a.y > b.y || b.y === 0 ? 1 : -1) * pitchY / 2;
-  return `M${start},${a.y}C${x},${a.y} ${x},${mid} ${x + direction * 8},${mid}H${targetBend - direction * 8}C${targetBend},${mid} ${targetBend},${b.y} ${end},${b.y}`;
+  return {
+    path: `M${start},${a.y}C${x},${a.y} ${x},${mid} ${x + direction * 8},${mid}H${targetBend - direction * 8}C${targetBend},${mid} ${targetBend},${b.y} ${end},${b.y}`,
+    anchor: { x: (x + targetBend) / 2, y: mid },
+  };
 }

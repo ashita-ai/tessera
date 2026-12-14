@@ -20,7 +20,8 @@ interface Props {
 }
 
 const kinds: NodeKind[] = ["service", "database", "queue", "external"];
-const control = "rounded-md border border-line-strong bg-bg px-2 py-1.5 text-xs text-t2 hover:text-t1";
+const control = "min-h-9 rounded-lg border border-line-strong bg-bg-raised px-2 py-1.5 text-xs font-medium text-t2 transition-colors hover:border-accent/50 hover:text-t1 md:min-h-8";
+const activeControl = "border-accent/40 bg-accent-dim text-accent";
 
 export function ServiceTopologyGraph({
   graph, view, selectedNodeId, highlightQuery, onSelectNode, onClearSearch, height = 540, emptyState, scanLabel = "Code scan", includeEnvironment = true,
@@ -100,50 +101,48 @@ export function ServiceTopologyGraph({
         </div>
       ) : (
         <>
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line bg-bg-raised p-2">
-            <div className="flex flex-wrap items-center gap-2">
-              <div role="group" aria-label="Map layout" className="flex rounded-md border border-line-strong bg-bg p-0.5">
-                {(["flow", "force"] as const).map((value) => (
-                  <button key={value} type="button" aria-pressed={mode === value} onClick={() => setMode(value)}
-                    className={cn("rounded px-2.5 py-1 text-xs font-medium", mode === value ? "bg-accent-dim text-accent" : "text-t2 hover:text-t1")}>
-                    {value === "flow" ? "Flow" : "Force"}
-                  </button>
-                ))}
-              </div>
-              <select aria-label="Node type" className={control} value={kind}
-                onChange={(event) => { select(); setKind(event.target.value); }}>
-                <option value="all">All nodes ({graph.nodes.length})</option>
-                {kinds.map((key) => (
-                  <option key={key} value={key} disabled={!counts[key]}>
-                    {nodeKindLabel(key)} ({counts[key]})
-                  </option>
-                ))}
-              </select>
-              <select aria-label="Connection type" className={control} value={source}
-                onChange={(event) => { select(); setSource(event.target.value); }}>
-                <option value="all">All links</option>
-                {isolatedCount > 0 && (
-                  <>
-                    <option value="connected">Connected ({graph.nodes.length - isolatedCount})</option>
-                    <option value="isolated">Isolated ({isolatedCount})</option>
-                  </>
-                )}
-                <option value="static">{scanLabel}</option>
-                <option value="declared">Declared</option>
-                <option value="otlp">OTLP traffic</option>
-                <option value="undeclared">Undeclared</option>
-              </select>
-              {observed && (
-                <button type="button" className={cn(control, metrics && "text-accent")} aria-pressed={metrics}
-                  onClick={() => setMetrics(!metrics)}>Call counts</button>
-              )}
+          <div className="flex flex-wrap items-center gap-2 border-b border-line bg-bg-raised p-2 sm:px-3 sm:py-2.5">
+            <div role="group" aria-label="Map layout" className="flex min-h-9 rounded-lg border border-line bg-bg p-0.5 md:min-h-8">
+              {(["flow", "force"] as const).map((value) => (
+                <button key={value} type="button" aria-pressed={mode === value} onClick={() => setMode(value)}
+                  className={cn("rounded-md px-2.5 py-1 text-xs font-medium", mode === value ? "bg-accent-mid text-accent" : "text-t2 hover:text-t1")}>
+                  {value === "flow" ? "Flow" : "Force"}
+                </button>
+              ))}
             </div>
-            <div className="flex items-center gap-1">
+            <select aria-label="Node type" className={cn(control, kind !== "all" && activeControl)} value={kind}
+              onChange={(event) => { select(); setKind(event.target.value); }}>
+              <option value="all">All nodes ({graph.nodes.length})</option>
+              {kinds.map((key) => (
+                <option key={key} value={key} disabled={!counts[key]}>
+                  {nodeKindLabel(key)} ({counts[key]})
+                </option>
+              ))}
+            </select>
+            <select aria-label="Connection type" className={cn(control, source !== "all" && activeControl)} value={source}
+              onChange={(event) => { select(); setSource(event.target.value); }}>
+              <option value="all">All links</option>
+              {isolatedCount > 0 && (
+                <>
+                  <option value="connected">Connected ({graph.nodes.length - isolatedCount})</option>
+                  <option value="isolated">Isolated ({isolatedCount})</option>
+                </>
+              )}
+              <option value="static">{scanLabel}</option>
+              <option value="declared">Declared</option>
+              <option value="otlp">OTLP traffic</option>
+              <option value="undeclared">Undeclared</option>
+            </select>
+            {observed && (
+              <button type="button" className={cn(control, metrics && activeControl)} aria-pressed={metrics}
+                onClick={() => setMetrics(!metrics)}>Call counts</button>
+            )}
+            <div role="group" aria-label="Map zoom" className="ml-auto flex items-center gap-1">
               {filtered && <button type="button" onClick={reset} className="px-2 text-xs text-accent hover:underline">Reset</button>}
-              <button type="button" className={cn(control, "w-8")} aria-label="Zoom out" onClick={() => controls.current?.zoomBy(0.8)}>−</button>
-              <button type="button" className={cn(control, "w-8")} aria-label="Zoom in" onClick={() => controls.current?.zoomBy(1.25)}>+</button>
+              <button type="button" className={cn(control, "w-9 px-0 py-0 text-base md:w-8")} aria-label="Zoom out" onClick={() => controls.current?.zoomBy(0.8)}>−</button>
+              <button type="button" className={cn(control, "w-9 px-0 py-0 text-base md:w-8")} aria-label="Zoom in" onClick={() => controls.current?.zoomBy(1.25)}>+</button>
               <button type="button" className={cn(control, "flex items-center gap-1")} title="Fit graph to view" onClick={() => controls.current?.fit()}>
-                <FitIcon className="h-3 w-3" /> Fit
+                <FitIcon className="h-3.5 w-3.5" /> Fit
               </button>
             </div>
           </div>
@@ -200,16 +199,16 @@ export function ServiceTopologyGraph({
                       ))}
                     </select>
                   )}
-                  <button type="button" className={control} aria-pressed={!!focus}
+                  <button type="button" className={cn(control, focus && activeControl)} aria-pressed={!!focus}
                     onClick={() => setFocus(focus ? undefined : selected.id)}>
                     {focus ? "Show all" : "Focus connections"}
                   </button>
-                  <button type="button" className={cn(control, "text-accent")} onClick={() => {
+                  <button type="button" className={cn(control, activeControl)} onClick={() => {
                     const panel = document.getElementById("node-inspector");
                     panel?.focus({ preventScroll: true });
                     panel?.scrollIntoView({ block: "nearest" });
                   }}>Inspect</button>
-                  <button type="button" aria-label="Clear selection" className="p-1 text-t2 hover:text-t1" onClick={() => select()}>
+                  <button type="button" aria-label="Clear selection" className="rounded-lg p-2 text-t2 hover:bg-bg-hover hover:text-t1" onClick={() => select()}>
                     <CloseIcon className="h-4 w-4" />
                   </button>
                 </div>
@@ -231,7 +230,7 @@ export function ServiceTopologyGraph({
               <button type="button" className="text-xs text-accent" onClick={reset}>Show all nodes and links</button>
             </div>
           )}
-          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line bg-bg-raised px-3 py-2 text-[11px]">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line bg-bg-raised px-3 py-2.5 text-xs">
             <span className="text-t2" role="status">
               {nodes.length} {nodes.length === 1 ? "node" : "nodes"} · {edges.length} {edges.length === 1 ? "link" : "links"}
               {selected && ` · ${formatCompact(selected.observed_calls)} server ${selected.observed_calls === 1 ? "request" : "requests"}`}

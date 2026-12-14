@@ -46,11 +46,21 @@ paths:
   return async page => {
     rmSync(join(cwd, "services"), { recursive: true });
     const open = page.getByRole("button", { name: "Review changes", exact: true });
+    await page.evaluate(() => Object.defineProperty(navigator, "clipboard", { configurable: true,
+      value: { writeText: async (text) => { window.copiedBrief = text; } } }));
     await open.click();
     const dialog = page.getByRole("dialog", { name: "Review changes" });
     await dialog.getByText(/services\/app\/client\.ts:1/).first().waitFor();
     assert.match(await dialog.innerText(), /GET \/books\/\{id\}/);
     assert.equal(await dialog.evaluate(el => el.scrollWidth - el.clientWidth), 0);
+    const focus = dialog.getByRole("region", { name: "Review brief" });
+    await focus.getByRole("button", { name: "Copy brief for agent" }).click();
+    const brief = JSON.parse(await page.evaluate(() => window.copiedBrief));
+    assert.equal(brief.status, "breaking");
+    assert.equal(brief.gate, "fail");
+    assert.equal(brief.coverage.route_check, "not_requested");
+    assert.equal(brief.findings[0].evidence[0].consumer, "app");
+    assert.equal(brief.findings[0].evidence[0].call, "services/app/client.ts:1");
     restore();
     await dialog.getByRole("button", { name: "Check again" }).click();
     await dialog.getByText(/No tracked contract changes/).first().waitFor();
@@ -139,6 +149,8 @@ func read(data []byte) {
         const report = await (await response).json();
         assert.equal(report.base_commit, base);
         assert.equal(report.head_commit, head);
+        assert.equal(report.brief.status, "needs_review");
+        assert.equal(report.brief.gate, "pass");
         const dialog = page.getByRole("dialog", { name: "Review changes" });
         const wire = dialog.getByRole("region", { name: "Go JSON changes" });
         await wire.getByText("services/catalog/read.go:5", { exact: true }).waitFor();

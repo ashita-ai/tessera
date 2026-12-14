@@ -3,7 +3,7 @@ import { select, zoom, zoomIdentity, zoomTransform, type ZoomBehavior } from "d3
 import type { GraphEdge, GraphNode } from "@/lib/api";
 import { formatCompact, formatLatency, getNodeColor, nodeKindLabel, normalizeNodeKind } from "@/lib/utils";
 import { DatabaseIcon, GlobeIcon, QueueIcon, ServiceIcon } from "@/components/shared/Icons";
-import { directNeighbors, edgePath, fitBoxes, isObserved, keyboardTarget, type layoutGraph, type NodeBox, type Point } from "./topologyLayout";
+import { directNeighbors, edgeRoute, fitBoxes, isObserved, keyboardTarget, type layoutGraph, type NodeBox, type Point } from "./topologyLayout";
 
 export const nodeIcons = { service: ServiceIcon, database: DatabaseIcon, queue: QueueIcon, external: GlobeIcon };
 export interface CanvasControls {
@@ -29,19 +29,20 @@ function transformFor(boxes: NodeBox[], width: number, height: number) {
   return zoomIdentity.translate(x, y).scale(k);
 }
 
+const linkColors = { static: "var(--graph-link)", observed: "var(--accent)", undeclared: "var(--amber)" };
+
 // Static labels get priority over optional traffic metrics. Suppress a
 // metric if it would cover a card or an earlier metric.
-function metricLabels(edges: GraphEdge[], positions: Map<string, NodeBox>) {
+function metricLabels(edges: GraphEdge[], routes: ReturnType<typeof edgeRoute>[], positions: Map<string, NodeBox>, active?: string) {
   const occupied = [...positions.values()].map(({ x, y, width, height }) => ({ x, y, width, height }));
-  return edges.map((edge) => {
-    if (!isObserved(edge)) return null;
-    const source = positions.get(edge.consumer_id)!;
-    const target = positions.get(edge.producer_id)!;
-    const x = (source.x + target.x) / 2;
-    const y = (source.y + target.y) / 2;
+  return edges.map((edge, index) => {
+    if (active && edge.consumer_id !== active && edge.producer_id !== active) return null;
+    const { anchor } = routes[index];
+    if (!anchor || !isObserved(edge)) return null;
+    const { x, y } = anchor;
     const text = formatCompact(edge.total_calls);
-    const width = text.length * 7 + 12;
-    const height = 18;
+    const width = text.length * 7.5 + 10;
+    const height = 20;
     if (occupied.some((b) => Math.abs(x - b.x) < (b.width + width) / 2 + 2 &&
                             Math.abs(y - b.y) < (b.height + height) / 2 + 2)) return null;
     occupied.push({ x, y, width, height });
@@ -59,12 +60,21 @@ export function TopologyCanvas({ layout, width, edges, controls, selectedId, mat
   const [tabStop, setTabStop] = useState<string>();
   const marker = useId();
   const { boxes, gap, pitchY, height } = layout;
-  const placed = boxes.map((box) => ({ ...box, ...offsets.get(box.node.id) }));
-  const positions = new Map(placed.map((box) => [box.node.id, box]));
+  const placed = useMemo(() => boxes.map((box) => ({ ...box, ...offsets.get(box.node.id) })), [boxes, offsets]);
+  const positions = useMemo(() => new Map(placed.map((box) => [box.node.id, box])), [placed]);
+  const routes = useMemo(() => edges.map(({ consumer_id: from, producer_id: to }) => {
+    const source = positions.get(from)!;
+    const target = positions.get(to)!;
+    const adjacent = Math.abs(source.x - target.x) <= source.width + gap + 1 &&
+      Math.abs(source.y - target.y) <= pitchY + 1;
+    const straight = (force && adjacent) || offsets.has(from) || offsets.has(to);
+    return edgeRoute(source, target, gap, pitchY, straight);
+  }), [edges, positions, force, offsets, gap, pitchY]);
   const active = hoverId || (selectedId && (!matches || matches.has(selectedId)) ? selectedId : undefined);
   const entryId = tabStop && positions.has(tabStop) ? tabStop : selectedId ?? boxes[0]?.node.id;
   const neighborhood = active && directNeighbors(active, edges);
-  const labels = metrics ? metricLabels(edges, positions) : [];
+  const labels = useMemo(() => metrics ? metricLabels(edges, routes, positions, active) : [],
+    [metrics, edges, routes, positions, active]);
 
   // Fresh traffic counts replace the node objects but leave the map bounds
   // unchanged. Preserve the user's zoom and pan across those refreshes.
@@ -134,18 +144,14 @@ export function TopologyCanvas({ layout, width, edges, controls, selectedId, mat
       ref={svg}
       role="group"
       aria-label="Dependency map. Use arrow keys to move between nodes and Enter to select one."
-      className="block w-full cursor-grab active:cursor-grabbing"
-      style={{
-        height,
-        backgroundImage: "radial-gradient(#27272a 1px, transparent 1px), radial-gradient(ellipse, #0d181a, #09090b 80%)",
-        backgroundSize: "20px 20px, 100% 100%",
-      }}
+      className="topology-canvas block w-full cursor-grab active:cursor-grabbing"
+      style={{ height }}
       onClick={() => onSelect()}
     >
       <defs>
-        {["#71717a", "#5eead4", "#fbbf24"].map((color, index) => (
-          <marker key={color} id={marker + index} viewBox="0 0 8 8" refX={7} refY={4}
-            markerUnits="userSpaceOnUse" markerWidth={8} markerHeight={8} orient="auto">
+        {Object.entries(linkColors).map(([key, color]) => (
+          <marker key={key} id={marker + key} viewBox="0 0 8 8" refX={7} refY={4}
+            markerUnits="userSpaceOnUse" markerWidth={9} markerHeight={9} orient="auto">
             <path d="M0,0L8,4L0,8L2,4Z" fill={color} />
           </marker>
         ))}
@@ -157,34 +163,38 @@ export function TopologyCanvas({ layout, width, edges, controls, selectedId, mat
           const target = positions.get(to)!;
           const relevant = active === from || active === to;
           const observed = isObserved(edge);
-          const style = edge.undeclared ? 2 : observed || relevant ? 1 : 0;
-          const label = labels[index];
-          const adjacent = Math.abs(source.x - target.x) <= source.width + gap + 1 &&
-            Math.abs(source.y - target.y) <= pitchY + 1;
-          const straight = (force && adjacent) || offsets.has(from) || offsets.has(to);
+          const style = edge.undeclared ? "undeclared" : observed || relevant ? "observed" : "static";
+          const title = `${source.node.name} → ${target.node.name}` +
+            (observed ? ` · ${formatCompact(edge.total_calls)} calls · p99 ${formatLatency(edge.max_latency_p99_ms)}` : "") +
+            (edge.undeclared ? " · Undeclared" : "");
           return (
-            <g key={from + ":" + to} opacity={active && !relevant ? 0.14 : 1}>
+            <g key={from + ":" + to} opacity={active && !relevant ? 0.23 : 1}>
+              <title>{title}</title>
               <path
-                d={edgePath(source, target, gap, pitchY, straight)}
-                stroke={style === 2 ? "#fbbf24" : style === 1 ? "#5eead4" : "#71717a"}
-                strokeWidth={relevant ? 2 : 1.4}
-                strokeOpacity={relevant ? 1 : 0.74}
+                d={routes[index].path}
+                stroke={linkColors[style]}
+                strokeWidth={relevant ? 2.3 : 1.6}
+                strokeOpacity={relevant ? 1 : 0.85}
                 fill="none"
-                className={observed ? "edge-flow-pulse" : undefined}
-                strokeDasharray={observed || edge.undeclared ? "5 4" : undefined}
+                className={observed && relevant ? "edge-flow-pulse" : undefined}
+                strokeDasharray={edge.undeclared ? "3 4" : observed ? "6 4" : undefined}
                 markerEnd={`url(#${marker}${style})`}
-              >
-                <title>
-                  {source.node.name} → {target.node.name}
-                  {observed ? ` · ${formatCompact(edge.total_calls)} calls · p99 ${formatLatency(edge.max_latency_p99_ms)}` : ""}
-                </title>
-              </path>
-              {label && (
-                <g transform={`translate(${label.x},${label.y})`}>
-                  <rect x={-label.width / 2} y={-9} width={label.width} height={18} rx={5} fill="#111113" stroke="#3f3f46" />
-                  <text y={4} fontSize={11} textAnchor="middle" fill="#e4e4e7">{label.text}</text>
-                </g>
-              )}
+              />
+            </g>
+          );
+        })}
+        {/* Keep intersecting links behind their counts. When a node is
+            active only its links are labeled, giving crowded paths room. */}
+        {labels.map((label, index) => {
+          if (!label) return null;
+          const edge = edges[index];
+          const color = edge.undeclared ? linkColors.undeclared : linkColors.observed;
+          return (
+            <g key={index} transform={`translate(${label.x},${label.y})`}>
+              <title>{edge.consumer_name} → {edge.producer_name} · {edge.total_calls} calls</title>
+              <rect x={-label.width / 2} y={-10} width={label.width} height={20} rx={5}
+                fill="var(--bg-raised)" stroke={active || edge.undeclared ? color : "var(--line-strong)"} />
+              <text y={4} fontSize={12} className="tabular-nums" textAnchor="middle" fill="var(--text-1)">{label.text}</text>
             </g>
           );
         })}
@@ -195,7 +205,11 @@ export function TopologyCanvas({ layout, width, edges, controls, selectedId, mat
           const isActive = node.id === active;
           const selected = selectedId === node.id;
           const highlighted = matches?.has(node.id);
-          const status = node.has_pending_breaking ? "Review pending" : node.has_drift ? "Drift detected" : "";
+          const status = node.has_pending_breaking && node.has_drift ? "Review + drift"
+            : node.has_pending_breaking ? "Review pending" : node.has_drift ? "Drift detected" : "";
+          const statusColor = node.has_pending_breaking ? "var(--red)" : "var(--amber)";
+          const showStatus = status && lines.length === 1 && w >= 145;
+          const emphasized = isActive || selected || highlighted;
           return (
             <g
               key={node.id}
@@ -205,7 +219,7 @@ export function TopologyCanvas({ layout, width, edges, controls, selectedId, mat
               aria-pressed={selected}
               tabIndex={entryId === node.id ? 0 : -1}
               transform={`translate(${x - w / 2},${y - h / 2})`}
-              opacity={!highlighted && ((neighborhood && !neighborhood.has(node.id)) || (!active && matches)) ? 0.4 : 1}
+              opacity={!emphasized && ((neighborhood && !neighborhood.has(node.id)) || (!active && matches)) ? 0.58 : 1}
               onPointerEnter={(event) => { if (event.pointerType === "mouse") setHoverId(node.id); }}
               onPointerLeave={() => setHoverId(undefined)}
               onFocus={(event) => {
@@ -249,21 +263,35 @@ export function TopologyCanvas({ layout, width, edges, controls, selectedId, mat
               }}
             >
               <title>{[node.name, node.team_name, node.language, status].filter(Boolean).join(" · ")}</title>
-              <rect width={w} height={h} rx={8}
-                fill={isActive || selected ? "#123037" : "#14161a"}
-                stroke={isActive || selected || highlighted ? "#5eead4" : node.has_pending_breaking ? "#f87171" : color + "85"}
-                strokeWidth={isActive || selected || highlighted ? 2 : 1} />
-              <svg x={9} y={h / 2 - 8} width={16} height={16} style={{ color }}>
+              <rect width={w} height={h} y={2} rx={10} fill="var(--bg)" opacity={0.65} />
+              {selected && (
+                <rect width={w + 6} height={h + 6} x={-3} y={-3} rx={13}
+                  fill="none" stroke="var(--accent-mid)" strokeWidth={4} />
+              )}
+              <rect width={w} height={h} rx={10}
+                fill={emphasized ? "var(--graph-node-active)" : "var(--bg-surface)"}
+                stroke={emphasized ? "var(--accent)" : status ? statusColor : color}
+                strokeOpacity={emphasized ? 1 : status ? 0.8 : 0.45}
+                strokeWidth={emphasized ? 2 : 1.2} />
+              <rect x={8} y={h / 2 - 12} width={24} height={24} rx={6} fill={color} fillOpacity={0.13} />
+              <svg x={12} y={h / 2 - 8} width={16} height={16} style={{ color }}>
                 <Icon className="h-4 w-4" />
               </svg>
               {lines.map((line, i) => (
-                <text key={i} x={31} y={h / 2 + (i - (lines.length - 1) / 2) * 15 + 4}
-                  fontSize={12} className="font-mono font-medium" fill="#fafafa"
-                  textLength={Math.min(w - 37, Array.from(line).length * 7.25)} lengthAdjust="spacingAndGlyphs">
+                <text key={i} x={40} y={h / 2 + (i - (lines.length - 1) / 2) * 16 + (showStatus ? -3 : 4.5)}
+                  fontSize={13} className="font-mono font-medium" fill="var(--text-1)"
+                  textLength={Math.min(w - 48, Array.from(line).length * 7.8)} lengthAdjust="spacingAndGlyphs">
                   {line}
                 </text>
               ))}
-              {status && <circle cx={w - 3} cy={3} r={4} fill={node.has_pending_breaking ? "#f87171" : "#fbbf24"} stroke="#09090b" />}
+              {showStatus ? (
+                <text x={40} y={h / 2 + 13} fontSize={11.5} fill={statusColor}>{status}</text>
+              ) : status && (
+                <g transform={`translate(${w - 3},3)`}>
+                  <circle r={7} fill={statusColor} stroke="var(--bg)" />
+                  <text textAnchor="middle" y={4} fontSize={11} fontWeight={700} fill="var(--bg)">!</text>
+                </g>
+              )}
             </g>
           );
         })}

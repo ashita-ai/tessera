@@ -82,7 +82,7 @@ export interface GoJSONGroup {
   after?: string;
   candidate?: boolean;
   changes: GoJSONChange[];
-  example?: { payload: string; outcome: "unknown_key_ignored" | "incompatible_type" };
+  example?: { direction?: "new_to_old" | "old_to_new"; payload: string; outcome: "unknown_key_ignored" | "incompatible_type" };
 }
 
 export interface GoJSONScan {
@@ -92,7 +92,22 @@ export interface GoJSONScan {
   error?: string;
 }
 
+export interface ReviewBrief {
+  status: "breaking" | "incomplete" | "needs_review" | "no_findings";
+  coverage: { route_check: string };
+  next_action: string;
+  findings: Array<{
+    id: string;
+    kind: string;
+    summary: string;
+    operation?: string;
+    path?: string;
+    evidence?: Array<{ operation?: string; consumer?: string; producer?: string; decode?: string; call?: string }>;
+  }>;
+}
+
 export interface ExploreReview {
+  brief?: ReviewBrief;
   base: string;
   base_commit: string;
   head_commit?: string;
@@ -470,7 +485,20 @@ export interface ReviewDifference {
   summary: string;
 }
 
+export interface ReviewAction {
+  kind: string;
+  attention: "mechanical" | "owner_judgment" | "none";
+  service_name?: string;
+  owner_team_name?: string;
+  question?: string;
+  verification?: string;
+  step?: MigrationStep;
+  other_outstanding_consumers: number;
+  path: string;
+}
+
 export interface ChangeSetDetailResponse {
+  next_action?: ReviewAction;
   changeset: ChangeSet;
   acknowledgments: Acknowledgment[];
   replaces_changeset_id?: string;

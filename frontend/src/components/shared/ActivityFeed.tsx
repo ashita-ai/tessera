@@ -28,14 +28,14 @@ export function ActivityFeed({ items, className }: { items: ActivityItem[]; clas
         <div key={item.id} className="flex items-start gap-3 py-2.5 first:pt-0 last:pb-0">
           <div className={cn("mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full", DOT[item.severity ?? "info"])} />
           <div className="min-w-0 flex-1">
-            <p className="text-[12.5px] leading-snug text-t2">
+            <p className="text-xs leading-snug [overflow-wrap:anywhere] text-t2">
               {item.action}{" "}
-              <span className="font-mono text-[11.5px] text-accent">{item.entity}</span>
+              <span className="font-mono text-[12px] text-accent">{item.entity}</span>
             </p>
-            <p className="mt-0.5 text-[11px] text-t3">
+            <p className="mt-0.5 text-2xs text-t3 [overflow-wrap:anywhere]">
               {item.actor || "system"}
               {item.actorType === "agent" && (
-                <span className="ml-1.5 rounded-sm bg-accent-dim px-1 py-px font-mono text-[10px] text-accent">
+                <span className="ml-1.5 rounded-sm bg-accent-dim px-1 py-px font-mono text-2xs text-accent">
                   agent
                 </span>
               )}

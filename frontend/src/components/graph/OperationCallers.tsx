@@ -34,7 +34,7 @@ export function OperationCallers({ detail, operation, interfaceId }: {
                       <SourceBadge source={dep.source} />
                       {dep.status === "unverified" && <span className="text-amber">Unverified</span>}
                       {scope && <span>{scope}</span>}
-                      {!scope && detail.interfaces.length > 1 && <span>Interface unknown</span>}
+                      {!scope && detail.interfaces.length > 1 && <span>{dep.operation_key !== "*" && names.size === 1 && !interfaceId ? "One matching interface" : "Interface unspecified"}</span>}
                       {dep.operation_key === "*" && <span>All operations</span>}
                       {site && <code>{site}</code>}
                       {dep.source === "otlp" && <span>{formatCompact(dep.call_count)} observed {dep.call_count === 1 ? "call" : "calls"}</span>}

@@ -3,35 +3,39 @@
 @tailwind utilities;
 
 :root {
-  --bg: #09090b;
-  --bg-raised: #111113;
-  --bg-surface: #18181b;
-  --bg-hover: #1f1f23;
+  --bg-rgb: 13 15 22;
+  --bg-raised-rgb: 20 23 33;
+  --bg-surface-rgb: 29 33 46;
+  --bg-hover-rgb: 37 42 59;
+  --line-rgb: 44 49 66;
+  --line-strong-rgb: 68 75 97;
+  --text-1-rgb: 245 246 252;
+  --text-2-rgb: 197 202 220;
+  --text-3-rgb: 158 166 190;
+  --accent-rgb: 174 181 255;
+  --amber-rgb: 255 196 119;
+  --red-rgb: 255 143 133;
+  --green-rgb: 112 219 169;
 
-  --accent: #5eead4;
-  --accent-dim: rgba(94, 234, 212, 0.08);
-  --accent-mid: rgba(94, 234, 212, 0.15);
-
-  --red: #f87171;
-  --red-dim: rgba(248, 113, 113, 0.1);
-  --amber: #fbbf24;
-  --amber-dim: rgba(251, 191, 36, 0.08);
-  --green: #4ade80;
-
-  --text-1: #fafafa;
-  --text-2: #a1a1aa;
-  --text-3: #898993;
-
-  --line: #27272a;
-  --line-strong: #3f3f46;
+  --bg: rgb(var(--bg-rgb));
+  --bg-raised: rgb(var(--bg-raised-rgb));
+  --bg-surface: rgb(var(--bg-surface-rgb));
+  --bg-hover: rgb(var(--bg-hover-rgb));
+  --line: rgb(var(--line-rgb));
+  --line-strong: rgb(var(--line-strong-rgb));
+  --text-1: rgb(var(--text-1-rgb));
+  --text-2: rgb(var(--text-2-rgb));
+  --text-3: rgb(var(--text-3-rgb));
+  --accent: rgb(var(--accent-rgb));
+  --accent-dim: rgb(var(--accent-rgb) / 0.1);
+  --accent-mid: rgb(var(--accent-rgb) / 0.18);
+  --red: rgb(var(--red-rgb));
+  --red-dim: rgb(var(--red-rgb) / 0.09);
+  --amber: rgb(var(--amber-rgb));
+  --amber-dim: rgb(var(--amber-rgb) / 0.09);
+  --green: rgb(var(--green-rgb));
 
   color-scheme: dark;
-}
-
-* {
-  margin: 0;
-  padding: 0;
-  box-sizing: border-box;
 }
 
 html {
@@ -40,15 +44,15 @@ html {
 }
 
 body {
-  font-family: 'DM Sans', system-ui, sans-serif;
+  font-family: theme('fontFamily.sans');
   background: var(--bg);
   color: var(--text-1);
-  min-height: 100vh;
+  min-height: 100dvh;
 }
 
 ::-webkit-scrollbar {
-  width: 5px;
-  height: 5px;
+  width: 8px;
+  height: 8px;
 }
 ::-webkit-scrollbar-track {
   background: transparent;
@@ -59,13 +63,25 @@ body {
 }
 
 *:focus-visible {
-  outline: 1.5px solid var(--accent);
+  outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
 
+h1, h2:not(.uppercase) {
+  letter-spacing: -0.018em;
+}
+
+input[type="checkbox"], input[type="radio"] {
+  accent-color: var(--accent);
+}
+
+button, [role="button"], a, select, input, textarea {
+  scroll-margin: 4px;
+}
+
 ::selection {
-  background: var(--accent-mid);
-  color: var(--accent);
+  background: #484e93;
+  color: white;
 }
 
 @keyframes enter {
@@ -80,12 +96,12 @@ body {
 }
 
 .animate-enter {
-  animation: enter 0.3s ease-out both;
+  animation: enter 0.18s ease-out both;
 }
 
 .stagger > * {
   opacity: 0;
-  animation: enter 0.32s ease-out both;
+  animation: enter 0.2s ease-out both;
 }
 .stagger > *:nth-child(1) { animation-delay: 0ms; }
 .stagger > *:nth-child(2) { animation-delay: 35ms; }
@@ -94,64 +110,34 @@ body {
 .stagger > *:nth-child(5) { animation-delay: 140ms; }
 .stagger > *:nth-child(6) { animation-delay: 175ms; }
 
+.topology-canvas {
+  --graph-link: #929ac3;
+  --graph-node-active: #2b3054;
+  background-color: var(--bg);
+  background-image:
+    radial-gradient(rgb(var(--accent-rgb) / 0.13) 1px, transparent 1px),
+    radial-gradient(ellipse at center, rgb(89 98 197 / 0.12), transparent 80%);
+  background-size: 20px 20px, 100% 100%;
+}
+
 /* Topology SVG motion craft */
 @keyframes tessera-flow {
   from {
-    stroke-dashoffset: 28;
+    stroke-dashoffset: 70;
   }
   to {
     stroke-dashoffset: 0;
-  }
-}
-
-@keyframes tessera-flow-slow {
-  from {
-    stroke-dashoffset: 36;
-  }
-  to {
-    stroke-dashoffset: 0;
-  }
-}
-
-@keyframes tessera-breaking-pulse {
-  0%, 100% {
-    opacity: 0.72;
-    transform: scale(1);
-  }
-  50% {
-    opacity: 0.2;
-    transform: scale(1.22);
   }
 }
 
 .edge-flow-pulse {
-  animation: tessera-flow 1.4s linear infinite;
-}
-
-.edge-flow-undeclared {
-  animation: tessera-flow-slow 1.9s linear infinite;
-}
-
-.breaking-halo {
-  transform-box: fill-box;
-  transform-origin: center;
-  animation: tessera-breaking-pulse 2.2s ease-in-out infinite;
-}
-
-/* Glassmorphic tooltip surface */
-.topology-tooltip {
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
-  background: rgba(17, 17, 19, 0.92);
-  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.65), 0 0 0 1px rgba(63, 63, 70, 0.55);
+  animation: tessera-flow 2.6s linear;
 }
 
 @media (prefers-reduced-motion: reduce) {
   .animate-enter,
   .stagger > *,
-  .edge-flow-pulse,
-  .edge-flow-undeclared,
-  .breaking-halo {
+  .edge-flow-pulse {
     animation: none;
     opacity: 1;
   }

@@ -46,6 +46,17 @@ try {
   app: {image: app, depends_on: [catalog]}
   catalog: {image: catalog}
 `);
+  const agent = execFileSync(binary, ["mcp", "--local", "."], {
+    cwd, encoding: "utf8", timeout: 15000,
+    input: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "tessera_context" } }) + "\n",
+  });
+  const { result } = JSON.parse(agent);
+  assert.equal(result.structuredContent.coverage.services, 2);
+  assert(result.structuredContent.results.some(row => row.consumer === "app" && row.producer === "catalog" &&
+    row.source === "docker-compose:depends_on" && !row.operation && !row.call));
+  assert.deepEqual(JSON.parse(result.content[0].text), result.structuredContent);
+  assert.deepEqual(readdirSync(cwd), ["compose.yaml"]);
+  console.log("Inspected a fresh checkout over MCP without a database");
   const review = useBrowser ? await import("../frontend/browser/review.mjs") : null;
   const checkReview = review?.prepareReview(cwd);
   await withExplore(cwd, [], async url => {

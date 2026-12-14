@@ -8,6 +8,7 @@ import { StatusBadge } from "@/components/shared/Badges";
 import { ConsumerResponse } from "@/components/diff/ConsumerResponse";
 import { ConsumerMigrationPlan } from "@/components/diff/ConsumerMigrationPlan";
 import { InterfaceChangeCard } from "@/components/diff/DiffViewer";
+import { ReviewPrompt } from "@/components/diff/ReviewPrompt";
 import { ReviewRebase } from "@/components/diff/ReviewRebase";
 import { EmptyState, Skeleton } from "@/components/shared/EmptyState";
 import { Modal } from "@/components/shared/Modal";
@@ -288,6 +289,8 @@ function ChangeSetReview({ id }: { id: string }) {
         </div>
       </div>
 
+      {canReview && !coverageGaps.length && data.next_action && <ReviewPrompt action={data.next_action} />}
+
       {isPending && conflict && (
         <section className="rounded-lg border border-amber/40 bg-amber-dim p-4 text-xs">
           <div role="alert">
@@ -415,7 +418,7 @@ function ChangeSetReview({ id }: { id: string }) {
                 {coverageGaps.length > 0
                   ? "Approvals are recorded while publication waits."
                   : approvedCount === blockingAffected.length
-                    ? "All required approvals are recorded. Approve again to publish."
+                    ? "All required approvals are recorded. Confirm release readiness with the producer. A renewed approval publishes the change."
                     : "The last approval publishes all changes immediately."}{" "}
                 Enter a plan and optional deadline before choosing Migrating. Choose Block to explain what needs to change.
               </p>
