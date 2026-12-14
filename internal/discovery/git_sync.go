@@ -478,7 +478,14 @@ func (g *GitSyncer) importDetected(
 		if opKey == "" {
 			opKey = "*"
 		}
+		// Only source call evidence carries a repository-relative file and line.
+		// Other evidence can contain infrastructure and environment details.
+		var callSite string
+		if opKey != "*" && (dep.Source == "code:http" || dep.Source == "code:grpc") && !strings.ContainsAny(dep.Evidence, "\r\n\t\x1b") {
+			callSite = dep.Evidence
+		}
 		if err := g.store.UpsertDependency(ctx, &domain.ServiceDependency{
+			CallSite:          callSite,
 			ConsumerServiceID: cSvc.ID,
 			ProducerServiceID: pSvc.ID,
 			OperationKey:      opKey,

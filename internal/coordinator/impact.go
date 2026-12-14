@@ -96,7 +96,7 @@ func (c *Coordinator) computeAffectedServices(ctx context.Context, producerServi
 		sources map[string]bool
 		calls   int64
 		reasons map[string]bool
-		steps   map[domain.MigrationStep]struct{}
+		steps   map[domain.MigrationStep]stepEvidence
 	}
 	aggs := map[string]*consumerAgg{}
 	for _, dep := range deps {
@@ -121,7 +121,7 @@ func (c *Coordinator) computeAffectedServices(ctx context.Context, producerServi
 				if agg == nil {
 					agg = &consumerAgg{
 						ops: map[string]bool{}, sources: map[string]bool{}, reasons: map[string]bool{},
-						steps: make(map[domain.MigrationStep]struct{}),
+						steps: make(map[domain.MigrationStep]stepEvidence),
 					}
 					aggs[dep.ConsumerServiceID] = agg
 				}
@@ -133,10 +133,16 @@ func (c *Coordinator) computeAffectedServices(ctx context.Context, producerServi
 				op = dep.OperationKey
 			}
 			agg.ops[op] = true
-			agg.steps[domain.MigrationStep{
+			step := domain.MigrationStep{
 				InterfaceName: candidate.name, Operation: op, Code: ch.Code, Path: ch.Path,
 				FieldPath: ch.FieldPath, Message: ch.Message, Action: consumerAction(ch),
-			}] = struct{}{}
+			}
+			evidence := agg.steps[step]
+			evidence.specific = evidence.specific || dep.Source != domain.SourceStatic || dep.OperationKey != "*"
+			if dep.Source == domain.SourceStatic && dep.OperationKey != "*" && dep.CallSite != "" && (evidence.site == "" || dep.CallSite < evidence.site) {
+				evidence.site = dep.CallSite
+			}
+			agg.steps[step] = evidence
 			agg.reasons[candidate.name+" · "+ch.Message] = true
 		}
 	}

@@ -92,6 +92,7 @@ var schemaStatements = []string{
 		source TEXT NOT NULL DEFAULT 'declared',
 		status TEXT NOT NULL DEFAULT 'active',
 		pinned_version TEXT NOT NULL DEFAULT '',
+		call_site TEXT NOT NULL DEFAULT '',
 		call_count BIGINT NOT NULL DEFAULT 0,
 		error_count BIGINT NOT NULL DEFAULT 0,
 		latency_p50_ms DOUBLE PRECISION NOT NULL DEFAULT 0,
@@ -223,6 +224,7 @@ var schemaStatements = []string{
 }
 
 var incrementalAlterStatements = []string{
+	`ALTER TABLE service_dependencies ADD COLUMN call_site TEXT NOT NULL DEFAULT ''`,
 	`ALTER TABLE services ADD COLUMN kind TEXT NOT NULL DEFAULT 'service'`,
 	`ALTER TABLE services ADD COLUMN language TEXT NOT NULL DEFAULT ''`,
 	`ALTER TABLE services ADD COLUMN runtime_needs {{JSON}}`,

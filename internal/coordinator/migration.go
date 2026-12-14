@@ -3,7 +3,6 @@ package coordinator
 import (
 	"cmp"
 	"fmt"
-	"maps"
 	"slices"
 
 	"github.com/ashita-ai/tessera/internal/domain"
@@ -76,8 +75,20 @@ func consumerAction(ch *domain.DiffChange) string {
 
 // Duplicate edges can match the same break. Keep a stable order regardless
 // of the order in which observations or declarations arrived.
-func sortedSteps(steps map[domain.MigrationStep]struct{}) []domain.MigrationStep {
-	out := slices.Collect(maps.Keys(steps))
+// Merge multiple reasons for the same step. A concrete call or declaration
+// takes precedence over a general service link, independent of row order.
+type stepEvidence struct {
+	specific bool
+	site     string
+}
+
+func sortedSteps(steps map[domain.MigrationStep]stepEvidence) []domain.MigrationStep {
+	out := make([]domain.MigrationStep, 0, len(steps))
+	for step, evidence := range steps {
+		step.NeedsUsageCheck = !evidence.specific
+		step.CallSite = evidence.site
+		out = append(out, step)
+	}
 	slices.SortFunc(out, func(a, b domain.MigrationStep) int {
 		return cmp.Or(cmp.Compare(a.InterfaceName, b.InterfaceName), cmp.Compare(a.Operation, b.Operation),
 			cmp.Compare(a.Path, b.Path), cmp.Compare(a.FieldPath, b.FieldPath), cmp.Compare(a.Code, b.Code),

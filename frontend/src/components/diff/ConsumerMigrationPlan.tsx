@@ -1,6 +1,6 @@
 import { useState } from "react";
 import type { AffectedService, ChangeSet } from "@/lib/api";
-import { formatMigrationPlan, migrationTarget } from "@/lib/migrationPlan";
+import { formatMigrationPlan, migrationEvidence, migrationTarget } from "@/lib/migrationPlan";
 import { CopyIcon } from "@/components/shared/Icons";
 import { useToast } from "@/components/shared/Toast";
 
@@ -30,6 +30,7 @@ export function ConsumerMigrationPlan({ change, consumer, canShare }: Props) {
     );
   }
 
+  const evidence = migrationEvidence(consumer);
   const plan = () => formatMigrationPlan(change, consumer, window.location.origin);
   const copyPlan = async () => {
     try {
@@ -69,10 +70,23 @@ export function ConsumerMigrationPlan({ change, consumer, canShare }: Props) {
           />
         </label>
       )}
+      {evidence.guidance && (
+        <p className="rounded border border-amber/30 bg-amber-dim px-2.5 py-2 text-xs leading-relaxed text-amber">
+          {evidence.guidance}
+        </p>
+      )}
       <ol className="max-h-72 divide-y divide-line overflow-y-auto text-xs leading-relaxed">
         {steps.map((step, index) => (
           <li key={index} className="space-y-1 py-2 first:pt-0 last:pb-0">
+            {evidence.guidance && (
+              <p className={step.needs_usage_check ? "font-medium text-amber" : "font-medium text-accent"}>
+                {evidence.label(step)}
+              </p>
+            )}
             <p className="font-mono text-[11px] text-t2">{migrationTarget(step)}</p>
+            {step.call_site && (
+              <p className="select-text text-[11px] text-t2">Call site · <code className="text-t1">{step.call_site}</code></p>
+            )}
             <p className="text-t2">{step.message}</p>
             <p className="text-t1">{step.action}</p>
           </li>

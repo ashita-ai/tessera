@@ -303,7 +303,7 @@ func printChangeSet(out io.Writer, result coordinator.Review) {
 				location += " · " + step.FieldPath
 			}
 			fmt.Fprintf(out, "  [%s] %s · %s\n", step.Code, step.InterfaceName, location)
-			fmt.Fprintf(out, "    %s\n    %s\n", step.Message, step.Action)
+			fmt.Fprintf(out, "    %s\n    %s\n", step.Message, migrationInstruction(step))
 		}
 	}
 	if cs.Status == domain.ChangeSetPending && result.Conflict == nil {

@@ -128,7 +128,7 @@ func (s *SQLStore) DeprecateActiveContracts(ctx context.Context, interfaceID str
 }
 
 const dependencyColumns = `id, consumer_service_id, producer_service_id, interface_id, operation_key, used_fields,
-		 source, status, pinned_version, call_count, error_count, latency_p50_ms, latency_p95_ms,
+		 source, status, pinned_version, call_site, call_count, error_count, latency_p50_ms, latency_p95_ms,
 		 latency_p99_ms, confidence, first_seen_at, last_seen_at, created_at, updated_at`
 
 func (s *SQLStore) UpsertDependency(ctx context.Context, dep *domain.ServiceDependency) error {
@@ -163,12 +163,13 @@ func (s *SQLStore) UpsertDependency(ctx context.Context, dep *domain.ServiceDepe
 
 	q := s.rebind(`INSERT INTO service_dependencies
 		(` + dependencyColumns + `)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(consumer_service_id, producer_service_id, operation_key, source)
 		DO UPDATE SET
 			interface_id = CASE WHEN excluded.interface_id != '' THEN excluded.interface_id ELSE service_dependencies.interface_id END,
 			used_fields = CASE WHEN ? THEN excluded.used_fields ELSE service_dependencies.used_fields END,
 			status = excluded.status,
+			call_site = excluded.call_site,
 			pinned_version = CASE WHEN excluded.pinned_version != '' THEN excluded.pinned_version ELSE service_dependencies.pinned_version END,
 			call_count = service_dependencies.call_count + excluded.call_count,
 			error_count = service_dependencies.error_count + excluded.error_count,
@@ -183,7 +184,7 @@ func (s *SQLStore) UpsertDependency(ctx context.Context, dep *domain.ServiceDepe
 
 	row := s.db.QueryRowContext(ctx, q,
 		d.ID, d.ConsumerServiceID, d.ProducerServiceID, d.InterfaceID, d.OperationKey,
-		marshalJSON(d.UsedFields), string(d.Source), string(d.Status), d.PinnedVersion,
+		marshalJSON(d.UsedFields), string(d.Source), string(d.Status), d.PinnedVersion, d.CallSite,
 		d.CallCount, d.ErrorCount, d.LatencyP50Ms, d.LatencyP95Ms, d.LatencyP99Ms,
 		d.Confidence, formatTime(d.FirstSeenAt), formatTime(d.LastSeenAt),
 		formatTime(now), formatTime(now), setFields,
@@ -235,7 +236,7 @@ func scanDependency(row interface{ Scan(...any) error }, dep *domain.ServiceDepe
 	var usedFields, source, status, firstSeen, lastSeen, createdAt, updatedAt string
 	if err := row.Scan(
 		&d.ID, &d.ConsumerServiceID, &d.ProducerServiceID, &d.InterfaceID, &d.OperationKey,
-		&usedFields, &source, &status, &d.PinnedVersion, &d.CallCount, &d.ErrorCount,
+		&usedFields, &source, &status, &d.PinnedVersion, &d.CallSite, &d.CallCount, &d.ErrorCount,
 		&d.LatencyP50Ms, &d.LatencyP95Ms, &d.LatencyP99Ms, &d.Confidence,
 		&firstSeen, &lastSeen, &createdAt, &updatedAt,
 	); err != nil {

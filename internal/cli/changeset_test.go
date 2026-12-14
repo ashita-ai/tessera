@@ -186,3 +186,19 @@ func TestChangeSetUnknownCallers(t *testing.T) {
 		t.Fatalf("unknown callers hidden or approval advice misleading: %v %s", err, out)
 	}
 }
+
+func TestReviewInstructionPrioritizesUsage(t *testing.T) {
+	steps := []domain.MigrationStep{
+		{Operation: "GET /books", Action: "Update the book list.", CallSite: "ui/cart.ts:5"},
+		{Operation: "GET /books/{id}", Action: "Migrate book details.", NeedsUsageCheck: true},
+	}
+	consumers := []domain.AffectedService{{ServiceName: "cart", MigrationSteps: steps}}
+	for _, markdown := range []bool{true, false} {
+		var out strings.Builder
+		printMigrationActions(&out, consumers, markdown)
+		s := out.String()
+		if !strings.Contains(s, "ui/cart.ts:5") || strings.Count(s, "Verify usage") != 1 || !strings.Contains(s, "Migrate book details.") {
+			t.Fatalf("lost review evidence: %s", s)
+		}
+	}
+}

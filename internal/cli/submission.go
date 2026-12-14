@@ -356,7 +356,17 @@ func printMigrationActions(out io.Writer, consumers []domain.AffectedService, ma
 				fmt.Fprintln(out, heading)
 				heading = ""
 			}
-			fmt.Fprintf(out, line, consumer.ServiceName, step.Operation, step.Action)
+			fmt.Fprintf(out, line, consumer.ServiceName, step.Operation, migrationInstruction(step))
 		}
 	}
+}
+
+func migrationInstruction(step domain.MigrationStep) string {
+	if step.NeedsUsageCheck {
+		return "Only a service-level link was inferred. Verify usage before migrating. " + step.Action
+	}
+	if step.CallSite != "" {
+		return "Call at " + step.CallSite + ". " + step.Action
+	}
+	return step.Action
 }

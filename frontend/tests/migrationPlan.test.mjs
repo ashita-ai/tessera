@@ -68,3 +68,45 @@ test("a concurrent baseline change surfaces the server's recovery guidance", asy
   );
   await assert.rejects(api.refreshChangeSet("old"), /Merge the latest contract/);
 });
+
+test("mixed migration evidence distinguishes actual operation matches from possible calls", () => {
+  const change = { service_name: "catalog", id: "review" };
+  const consumer = {
+    service_name: "checkout",
+    blocking: true,
+    migration_steps: [
+      {
+        interface_name: "products",
+        operation: "GET /items",
+        field_path: "price",
+        message: "Price removed",
+        action: "Use the quoted total.",
+        call_site: "client/items.ts:27",
+      },
+      {
+        interface_name: "products",
+        operation: "POST /items",
+        field_path: "metadata",
+        message: "Metadata required",
+        action: "Send a metadata object.",
+        needs_usage_check: true,
+      },
+    ],
+  };
+  const plan = formatMigrationPlan(change, consumer, "https://example.test");
+  assert.match(plan, /Before approving, check whether checkout calls each operation/);
+  assert.ok(plan.includes("1. [Matched operation] products · GET /items · price\nCall site · client/items.ts:27\nPrice removed\nUse the quoted total."));
+  assert.ok(plan.includes("2. [Possible use] products · POST /items · metadata\nMetadata required\nSend a metadata object."));
+  assert.equal(plan.match(/Call site/g).length, 1);
+});
+
+test("a named call site adds source context without introducing speculative guidance", () => {
+  const change = { service_name: "catalog", id: "review" };
+  const step = {
+    interface_name: "catalog", operation: "GET /items", path: "GET /items",
+    message: "Endpoint retired", action: "Switch to the new API.", call_site: "client.go:13",
+  };
+  const plan = formatMigrationPlan(change, { service_name: "consumer", migration_steps: [step] }, "https://example.test");
+  assert.ok(plan.includes("Call site · client.go:13"));
+  assert.doesNotMatch(plan, /Possible use|Before approving/);
+});

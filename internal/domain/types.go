@@ -296,6 +296,7 @@ type DiffResult struct {
 // ServiceDependency represents a directed consumer -> producer dependency edge,
 // optionally scoped to a specific operation and set of fields.
 type ServiceDependency struct {
+	CallSite          string           `json:"call_site,omitempty"`
 	ID                string           `json:"id"`
 	ConsumerServiceID string           `json:"consumer_service_id"`
 	ProducerServiceID string           `json:"producer_service_id"`
@@ -348,13 +349,15 @@ type InterfaceChange struct {
 
 // MigrationStep describes one breaking change matched to a consumer.
 type MigrationStep struct {
-	InterfaceName string `json:"interface_name"`
-	Operation     string `json:"operation"`
-	Code          string `json:"code"`
-	Path          string `json:"path"`
-	FieldPath     string `json:"field_path,omitempty"`
-	Message       string `json:"message"`
-	Action        string `json:"action"`
+	NeedsUsageCheck bool   `json:"needs_usage_check,omitempty"`
+	CallSite        string `json:"call_site,omitempty"`
+	InterfaceName   string `json:"interface_name"`
+	Operation       string `json:"operation"`
+	Code            string `json:"code"`
+	Path            string `json:"path"`
+	FieldPath       string `json:"field_path,omitempty"`
+	Message         string `json:"message"`
+	Action          string `json:"action"`
 }
 
 // AffectedService identifies a downstream service impacted by a ChangeSet,

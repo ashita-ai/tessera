@@ -308,5 +308,5 @@ func sameConsumerImpact(prev, svc domain.AffectedService) bool {
 }
 
 func sameStep(a, b domain.MigrationStep) bool {
-	return a.InterfaceName == b.InterfaceName && a.Operation == b.Operation && a.Code == b.Code && a.Path == b.Path && a.FieldPath == b.FieldPath
+	return a.NeedsUsageCheck == b.NeedsUsageCheck && a.InterfaceName == b.InterfaceName && a.Operation == b.Operation && a.Code == b.Code && a.Path == b.Path && a.FieldPath == b.FieldPath
 }

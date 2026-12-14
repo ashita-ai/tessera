@@ -179,6 +179,9 @@ func workSummary(s domain.AffectedService) string {
 	for _, step := range s.MigrationSteps {
 		target := cmp.Or(step.FieldPath, step.Path)
 		label := step.InterfaceName + " " + step.Operation
+		if step.NeedsUsageCheck {
+			label += " (usage unconfirmed)"
+		}
 		if target != "" && target != step.Operation {
 			label += " " + target
 		}

@@ -161,6 +161,10 @@ func lookup(sku string) {
 	if !check.RequiresProposal || len(check.AffectedServices) != 1 || check.AffectedServices[0].ServiceName != "checkout" {
 		t.Fatalf("expected only the detail lookup caller, got %+v", check)
 	}
+	steps := check.AffectedServices[0].MigrationSteps
+	if len(steps) != 1 || steps[0].NeedsUsageCheck || steps[0].CallSite != "services/checkout/client.go:3" {
+		t.Fatalf("missing source context in check: %+v", steps)
+	}
 }
 
 func TestStaticHTTPInferencePreservesWildcardAndAvoidsGuessing(t *testing.T) {

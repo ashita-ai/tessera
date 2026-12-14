@@ -283,6 +283,8 @@ export interface InterfaceChange {
 }
 
 export interface MigrationStep {
+  needs_usage_check?: boolean;
+  call_site?: string;
   interface_name: string;
   operation: string;
   code: string;

@@ -452,3 +452,62 @@ func TestUnattributedTrafficPreventsAutomaticPublication(t *testing.T) {
 		t.Fatal("review did not resolve after identifying caller")
 	}
 }
+
+func TestUsageEvidenceChangesDuringReview(t *testing.T) {
+	dbs := map[string]string{"sqlite": "sqlite://:memory:"}
+	if dsn := os.Getenv("TESSERA_TEST_POSTGRES"); dsn != "" {
+		dbs["postgres"] = dsn
+	}
+	for db, dsn := range dbs {
+		t.Run(db, func(t *testing.T) {
+			ctx := t.Context()
+			st, err := sqlstore.Open(ctx, dsn)
+			requireOK(t, err)
+			defer st.Close()
+			c := coordinator.New(st, engine.NewRegistry(openapi.New()), nil, false)
+			producer := &domain.Service{Name: uuid.NewString()}
+			consumer := &domain.Service{Name: uuid.NewString()}
+			requireOK(t, st.CreateService(ctx, producer))
+			requireOK(t, st.CreateService(ctx, consumer))
+			_, err = c.Publish(ctx, submission(producer.ID, ordersHTTPv1))
+			requireOK(t, err)
+			record := func(op, site string) {
+				t.Helper()
+				dep := &domain.ServiceDependency{ProducerServiceID: producer.ID, ConsumerServiceID: consumer.ID, OperationKey: op, Source: domain.SourceStatic, CallSite: site}
+				requireOK(t, st.UpsertDependency(ctx, dep))
+				if dep.CallSite != site {
+					t.Fatalf("lost call site %s", site)
+				}
+			}
+			record("*", "")
+			res, err := c.Publish(ctx, submission(producer.ID, ordersHTTPv2BreakCurrency))
+			requireOK(t, err)
+			check := func(cs *domain.ChangeSet, verify bool, site string) {
+				t.Helper()
+				if cs == nil || len(cs.AffectedServices) != 1 || !cs.AffectedServices[0].Blocking || len(cs.AffectedServices[0].MigrationSteps) != 1 {
+					t.Fatalf("incorrect review scope: %+v", cs)
+				}
+				step := cs.AffectedServices[0].MigrationSteps[0]
+				if step.NeedsUsageCheck != verify || step.CallSite != site {
+					t.Fatalf("incorrect call evidence: %+v", step)
+				}
+			}
+			check(res.ChangeSet, true, "")
+			const op = "GET /orders/{id}"
+			record(op, "client.ts:14")
+			if _, _, err = c.Acknowledge(ctx, res.ChangeSet.ID, consumer.ID, domain.AckApproved, "operator", "", nil); !errors.Is(err, domain.ErrConflict) {
+				t.Fatalf("approved stale inference: %v", err)
+			}
+			updated, err := c.RefreshChangeSet(ctx, res.ChangeSet.ID, "operator")
+			requireOK(t, err)
+			check(updated, false, "client.ts:14")
+			// A formatting-only change cannot invalidate a migration plan.
+			record(op, "client.ts:15")
+			_, published, err := c.Acknowledge(ctx, updated.ID, consumer.ID, domain.AckApproved, "operator", "verified", nil)
+			requireOK(t, err)
+			if len(published) != 1 {
+				t.Fatal("line movement prevented publication")
+			}
+		})
+	}
+}
