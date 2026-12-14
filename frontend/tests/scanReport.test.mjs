@@ -81,3 +81,22 @@ test("finds canonical workloads by the Kubernetes Service name", () => {
   const result = { services: [{ name: "stock", service_aliases: ["shop-public"] }] };
   assert.deepEqual(scanReport(result, "shop-public").nodes.map(node => node.name), ["stock"]);
 });
+
+test("source route matches are searchable separately from findings and traffic", () => {
+  const route = {
+    service_name: "inventory",
+    operation: "GET /items/{sku}",
+    route: "GET /v2/items/{id}",
+    location: "src/store.py:72",
+    spec_path: "api/catalog.yaml",
+  };
+  const result = { route_matches: [route] };
+  assert.equal(hasScanResults(result), true);
+  for (const term of ["INVENTORY", "{sku}", "/v2/items", "store.py:72", "catalog.yaml"]) {
+    const report = scanReport(result, term);
+    assert.equal(initialSection(report), "routes");
+    assert.deepEqual(report.routes, [route]);
+    assert.equal(report.checks.length + report.callers.length, 0);
+  }
+  assert.equal(scanReport(result, "missing").routes.length, 0);
+});

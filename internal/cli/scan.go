@@ -62,6 +62,15 @@ func printScanEvidence(out io.Writer, scan *domain.ScanResponse) {
 			}
 		}
 	}
+	if n := len(scan.RouteMatches); n > 0 {
+		fmt.Fprintf(out, "\n%d source routes matched to OpenAPI\n", n)
+		for _, m := range scan.RouteMatches[:min(n, preview)] {
+			fmt.Fprintf(out, "  %s  %s  %s → %s  %s\n", m.ServiceName, m.Route, m.Location, m.SpecPath, m.Operation)
+		}
+		if n > preview {
+			fmt.Fprintf(out, "Use --format json for all %d route matches.\n", n)
+		}
+	}
 	if n := len(scan.ImplementationFindings); n > 0 {
 		fmt.Fprintf(out, "\n%d source and contract findings\n", n)
 		shown := 0

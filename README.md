@@ -46,7 +46,7 @@ tessera scan .
 tessera review --base HEAD
 ```
 
-**Scan** lists services, owners, routes and inferred dependencies. It works on a local directory without a server or manifest. Inferred routes are a starting point. Check them against your real API.
+**Scan** lists services, owners, routes and inferred dependencies. Use `tessera scan . --format json` to follow each `route_matches` entry from an OpenAPI operation to the source file and line. It works on a local directory without a server or manifest. Inferred routes are a starting point. Check them against your real API.
 
 **Review** compares tracked contract files in the working tree with a local Git commit. Stage new files first. Use `--base origin/main` to include committed branch changes or `--format json` for CI. Each breaking change comes with a migration suggestion. A nonzero exit means a break or a check failure. This offline review checks OpenAPI and GraphQL schemas as well as Protobuf services and their local imports. It cannot establish who calls them.
 

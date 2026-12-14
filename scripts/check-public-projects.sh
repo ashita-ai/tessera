@@ -39,6 +39,7 @@ check_project() {
         jq -S '{
             services: [.services[] | {name, kind, service_aliases}] | sort,
             specs: [.specs[] | {service_name, interface_name, protocol, rel_path}] | sort,
+            route_matches: ((.route_matches // []) | sort),
             dependencies: (.dependencies | sort)
         }' "$work/map.json" > "$work/scan-$pass.json"
     done
@@ -108,7 +109,12 @@ check_project() {
 }
 
 check_project apache/airflow 8d7eed76a97ef2c3e0032503d47933bf7ab31eda \
-    'edge("edge3"; "airflow-core"; "GET /api/v2/version")'
+    'edge("edge3"; "airflow-core"; "GET /api/v2/version") and
+     ([.route_matches[] | select(.service_name == "airflow-core")] |
+        (map(select(.spec_path | endswith("/v2-rest-api-generated.yaml"))) | length) == 139 and
+        (map(select(.spec_path | endswith("/_private_ui.yaml"))) | length) == 38 and
+        any(.[]; .operation == "GET /api/v2/dags/{dag_id}" and
+            (.location | endswith("/routes/public/dags.py:209"))))'
 check_project GoogleCloudPlatform/microservices-demo d2e4dbdd50def1eb3afd8a73e0900628fd95fa53 \
     'edge("checkoutservice"; "cartservice"; "hipstershop.CartService/EmptyCart") and
      any(.services[]; .name == "frontend" and .service_aliases == ["frontend-external"]) and

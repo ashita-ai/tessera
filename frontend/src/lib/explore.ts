@@ -1,11 +1,13 @@
 import type { ExploreSession, GraphNode, ServiceGraph } from "./api";
 
-export function exploreCounts({ services, contracts, dependencies }: ExploreSession) {
-  return [
-    `${services} ${services === 1 ? "node" : "nodes"}`,
-    `${contracts} ${contracts === 1 ? "contract" : "contracts"}`,
+export function exploreCounts({ services, contracts, dependencies, route_match_count }: ExploreSession) {
+  const parts = [
+    countLabel(services, "node"),
+    countLabel(contracts, "contract"),
     `${dependencies} ${dependencies === 1 ? "dependency" : "dependencies"}`,
-  ].join(" · ");
+  ];
+  if (route_match_count) parts.push(`${countLabel(route_match_count, "source route")} matched to OpenAPI`);
+  return parts.join(" · ");
 }
 
 interface ExploreRow {

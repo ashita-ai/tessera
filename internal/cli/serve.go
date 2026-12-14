@@ -168,6 +168,7 @@ func runServer(cmd *cobra.Command, cfg config.Config, start serverStart) error {
 		}
 		if info := cfg.Explore; info != nil {
 			warnExploreImport(info, scanResp.Report)
+			info.RouteMatchCount = len(scanResp.RouteMatches)
 			if n := len(scanResp.ImplementationFindings); n > 0 {
 				msg := "1 source and contract finding"
 				if n > 1 {

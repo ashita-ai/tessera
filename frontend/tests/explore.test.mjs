@@ -106,3 +106,10 @@ test("local trace count uses each visible pair once, including mixed evidence", 
   assert.equal(exploreNavigation({ nodes, edges: [traced, db] }).observedCalls, 21);
   assert.equal(exploreNavigation({ nodes: nodes.slice(1), edges: [traced, db] }).observedCalls, 17);
 });
+
+test("preview only includes a source match count when evidence exists", () => {
+  const base = { services: 1, contracts: 1, dependencies: 0 };
+  assert.match(exploreCounts({ ...base, route_match_count: 177 }), /177 source routes matched to OpenAPI/);
+  assert.match(exploreCounts({ ...base, route_match_count: 1 }), /1 source route matched to OpenAPI/);
+  assert.equal(exploreCounts({ ...base, route_match_count: 0 }), exploreCounts(base));
+});

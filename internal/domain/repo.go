@@ -81,6 +81,16 @@ type ClientSnapshot struct {
 	ExtraOperations       []string `json:"extra_operations,omitempty"`
 }
 
+// RouteMatch links one source registration to an unambiguous OpenAPI
+// operation. It describes the method and path only, not the handler's behavior.
+type RouteMatch struct {
+	ServiceName string `json:"service_name"`
+	Route       string `json:"route"`
+	Location    string `json:"location"`
+	Operation   string `json:"operation"`
+	SpecPath    string `json:"spec_path"`
+}
+
 // ImplementationFinding describes a static comparison of source and contract.
 // A scan is advisory and never changes the results of an observed traffic check.
 type ImplementationFinding struct {
@@ -94,6 +104,7 @@ type ImplementationFinding struct {
 
 // ScanResponse is returned by local directory auto-discovery scans.
 type ScanResponse struct {
+	RouteMatches           []RouteMatch            `json:"route_matches,omitempty"`
 	ClientSnapshots        []ClientSnapshot        `json:"client_snapshots,omitempty"`
 	ImplementationFindings []ImplementationFinding `json:"implementation_findings,omitempty"`
 	Path                   string                  `json:"path"`

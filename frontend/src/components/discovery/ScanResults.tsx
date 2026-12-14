@@ -13,6 +13,7 @@ const sections: { id: ScanSection; label: string }[] = [
   { id: "contracts", label: "Server contracts" },
   { id: "snapshots", label: "Client snapshots" },
   { id: "callers", label: "Operation callers" },
+  { id: "routes", label: "Matched routes" },
   { id: "links", label: "General links" },
   { id: "checks", label: "Source checks" },
   { id: "nodes", label: "Nodes" },
@@ -22,6 +23,7 @@ const guidance: Record<ScanSection, string> = {
   contracts: "These specifications belong to the services that provide the interfaces.",
   snapshots: "These bundled copies belong to clients. Compare them with the server before regenerating clients.",
   callers: "Each entry connects a caller to a specific operation. Verify the file and line or manifest before relying on inferred usage.",
+  routes: "Source registrations matched by method and path to one OpenAPI operation. Use traces to confirm actual calls.",
   links: "These connections have no specific operation. Register known calls or connect traces to narrow the impact of a change.",
   checks: "Static source checks are advisory except where an invalid specification prevents publication.",
   nodes: "Inspect the services and infrastructure detected in this project.",
@@ -168,6 +170,18 @@ export function ScanResults({ result }: { result: DiscoverScanResult }) {
             {invalid.some((f) => f.service_name === spec.service_name && f.spec_path === spec.rel_path) && (
               <span className="text-red">Invalid OpenAPI · {result.imported ? "Publication skipped" : "Blocks publication"}</span>
             )}
+          </>
+        );
+      }
+      case "routes": {
+        const match = filtered.routes[i];
+        return (
+          <>
+            <h4 className="font-medium text-t1">{match.service_name}</h4>
+            <p className="font-mono text-accent">{match.operation}</p>
+            {match.route !== match.operation && <p>Registered as <code>{match.route}</code></p>}
+            <p>Source <code className="text-t1">{match.location}</code></p>
+            <p>Contract <code className="text-t1">{match.spec_path}</code></p>
           </>
         );
       }

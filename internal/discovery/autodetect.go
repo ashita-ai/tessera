@@ -41,6 +41,7 @@ type AutoDetectResult struct {
 	serviceBindings        map[domain.KubernetesResource]string
 	envelopes              map[string]map[string]responseEnvelope
 	ClientSnapshots        []domain.ClientSnapshot
+	RouteMatches           []domain.RouteMatch
 	ImplementationFindings []domain.ImplementationFinding
 	RouteLocations         map[string]map[string]string // service -> operation -> repository-relative file:line
 	RootDir                string
@@ -612,7 +613,9 @@ func AutoDetectWithOptions(rootDir string, opts AutoDetectOptions) (*AutoDetectR
 			f.ServiceName = owner[f.SpecPath]
 		}
 	}
-	res.ImplementationFindings = append(res.ImplementationFindings, collectImplementationFindings(res)...)
+	matches, findings := compareImplementations(res)
+	res.RouteMatches = matches
+	res.ImplementationFindings = append(res.ImplementationFindings, findings...)
 	return res, nil
 }
 
@@ -636,6 +639,7 @@ func (r *AutoDetectResult) ToScanResponse(imported bool, report *domain.SyncRepo
 		svcs = []domain.DiscoveredService{}
 	}
 	return &domain.ScanResponse{
+		RouteMatches:           r.RouteMatches,
 		ClientSnapshots:        r.ClientSnapshots,
 		ImplementationFindings: r.ImplementationFindings,
 		Path:                   r.RootDir,

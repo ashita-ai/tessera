@@ -46,7 +46,7 @@ export function findingLabel(code: string) {
 
 export function hasScanResults(result: DiscoverScanResult) {
   return !!(result.services?.length || result.specs?.length || result.dependencies?.length ||
-    result.client_snapshots?.length || result.implementation_findings?.length);
+    result.client_snapshots?.length || result.route_matches?.length || result.implementation_findings?.length);
 }
 
 function hasOperation(edge: InferredDepInfo) {
@@ -60,6 +60,8 @@ export function scanReport(result: DiscoverScanResult, query = "") {
     !term || fields.some((value) => value?.toLowerCase().includes(term));
   const listMatches = (values?: string[]) => values?.some((value) => matches(value));
 
+  const routes = (result.route_matches ?? [])
+    .filter((item) => matches(item.service_name, item.operation, item.route, item.location, item.spec_path));
   const checks = (result.implementation_findings ?? [])
     .filter((item) => matches(item.code, findingLabel(item.code), item.location, item.message, item.operation, item.service_name, item.spec_path))
     .sort((a, b) => Number(skipsPublication(b)) - Number(skipsPublication(a)));
@@ -78,7 +80,7 @@ export function scanReport(result: DiscoverScanResult, query = "") {
   const nodes = (result.services ?? []).filter((node) =>
     matches(node.name, node.kind, node.language, node.root_path, node.source) ||
     Object.values(serviceNeeds(node)).some(listMatches));
-  return { checks, contracts, snapshots, callers, links, nodes };
+  return { checks, contracts, snapshots, callers, routes, links, nodes };
 }
 
 export type ScanSection = keyof ReturnType<typeof scanReport>;
@@ -88,6 +90,7 @@ export function initialSection(report: ReturnType<typeof scanReport>): ScanSecti
   if (report.snapshots.some(snapshotChanged)) return "snapshots";
   if (report.checks.length) return "checks";
   if (report.callers.length) return "callers";
+  if (report.routes.length) return "routes";
   if (report.contracts.length) return "contracts";
   if (report.snapshots.length) return "snapshots";
   if (report.nodes.length) return "nodes";

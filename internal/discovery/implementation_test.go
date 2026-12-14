@@ -20,16 +20,29 @@ func TestImplementationCoverage(t *testing.T) {
 		}, "other": {"GET /tasks": "index.js:3"}},
 		Specs: []AutoDetectSpec{byID, list, doc("inferred:other/openapi.yaml", "  /new: {get: {}}\n")},
 	}
-	findings := collectImplementationFindings(res)
+	matches, findings := compareImplementations(res)
+	if len(matches) != 2 || matches[0].Route != "GET /books" || matches[1] != (domain.RouteMatch{
+		ServiceName: "books", Route: "GET /v2/books/{id}", Location: "server.go:1", Operation: "GET /books/{isbn}", SpecPath: "books.yaml",
+	}) {
+		t.Fatalf("source to contract links: %+v", matches)
+	}
+	res.RouteMatches = matches
+	if got := res.ToScanResponse(false, nil).RouteMatches; len(got) != 2 || got[1] != matches[1] {
+		t.Fatalf("scan omitted source location: %+v", got)
+	}
+	res.Specs = append(res.Specs, doc("another.yaml", "  /books: {get: {}}\n"))
+	if got, _ := compareImplementations(res); len(got) != 1 || got[0].SpecPath != "books.yaml" {
+		t.Fatalf("ambiguous contract owner: %+v", got)
+	}
 	if len(findings) != 2 || findings[0].Code != "UNDOCUMENTED_ROUTE" || findings[0].Location != "server.go:3" || findings[0].SpecPath != "" || findings[1].Operation != "GET /books/new" {
 		t.Fatalf("comparison across owned specs: %+v", findings)
 	}
 	res.Specs = []AutoDetectSpec{doc("different.yaml", "  /other: {get: {}}\n")}
-	if got := collectImplementationFindings(res); len(got) != 1 || got[0].Code != "ROUTE_PREFIX_UNVERIFIED" {
+	if matches, got := compareImplementations(res); len(matches) != 0 || len(got) != 1 || got[0].Code != "ROUTE_PREFIX_UNVERIFIED" {
 		t.Fatalf("expected a single prefix diagnostic, got %+v", got)
 	}
 	res.Specs = []AutoDetectSpec{byID, doc("dup.yaml", "  /item: {get: {}}\n  /item: {delete: {}}\n")}
-	if got := collectImplementationFindings(res); len(got) != 1 || got[0].Code != "INVALID_OPENAPI" || got[0].SpecPath != "dup.yaml" || !strings.Contains(got[0].Message, "line") {
+	if matches, got := compareImplementations(res); len(matches) != 0 || len(got) != 1 || got[0].Code != "INVALID_OPENAPI" || got[0].SpecPath != "dup.yaml" || !strings.Contains(got[0].Message, "line") {
 		t.Fatalf("invalid baseline should suppress uncertain route alerts: %+v", got)
 	}
 }
@@ -60,12 +73,12 @@ paths:
 	if uses := r.ClientSnapshots[0].UsedMissingOperations; len(uses) != 1 || uses[0] != "GET /books/{isbn}" {
 		t.Fatalf("usage attributed incorrectly: %v", uses)
 	}
-	got := collectImplementationFindings(r)
+	_, got := compareImplementations(r)
 	if len(got) != 2 || got[0].Code != "INVALID_OPENAPI" || got[1].Code != "CALLED_ROUTE_UNDOCUMENTED" || got[1].Location != "router.go:10" || !strings.Contains(got[1].Message, "admin, editor") {
 		t.Fatalf("expected only the invalid spec and a corroborated call gap: %+v", got)
 	}
 	r.Specs[0].Content = "openapi: 3.0.3\npaths: ["
-	if got := collectImplementationFindings(r); len(got) != 1 || got[0].Code != "INVALID_OPENAPI" {
+	if _, got := compareImplementations(r); len(got) != 1 || got[0].Code != "INVALID_OPENAPI" {
 		t.Fatalf("made a claim against unreadable paths: %+v", got)
 	}
 }

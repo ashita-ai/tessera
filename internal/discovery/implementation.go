@@ -63,7 +63,8 @@ func sourceCallers(deps []domain.InferredDepInfo) map[calledOperation]map[string
 	return out
 }
 
-func collectImplementationFindings(res *AutoDetectResult) []domain.ImplementationFinding {
+func compareImplementations(res *AutoDetectResult) ([]domain.RouteMatch, []domain.ImplementationFinding) {
+	var matches []domain.RouteMatch
 	var out []domain.ImplementationFinding
 	indexes := map[string]*implementationIndex{}
 	callers := sourceCallers(res.Dependencies)
@@ -131,9 +132,18 @@ func collectImplementationFindings(res *AutoDetectResult) []domain.Implementatio
 		}
 		var unmatched []string
 		for _, key := range sortedKeys(locations) {
-			if route, ok := idx.operations[routeShape(key)]; !ok {
+			route, ok := idx.operations[routeShape(key)]
+			if !ok {
 				unmatched = append(unmatched, key)
-			} else if env := res.envelopes[name][key]; !idx.invalid && len(env.fields) > 0 && route.path != "" {
+				continue
+			}
+			if idx.invalid || route.path == "" {
+				continue
+			}
+			matches = append(matches, domain.RouteMatch{
+				ServiceName: name, Route: key, Location: locations[key], Operation: route.op.Key, SpecPath: route.path,
+			})
+			if env := res.envelopes[name][key]; len(env.fields) > 0 {
 				if msg := misplacedFields(env, route); msg != "" {
 					out = append(out, domain.ImplementationFinding{Code: "RESPONSE_ENVELOPE_MISMATCH", ServiceName: name, Operation: route.op.Key, Location: env.location, SpecPath: route.path, Message: msg})
 				}
@@ -163,5 +173,5 @@ func collectImplementationFindings(res *AutoDetectResult) []domain.Implementatio
 		}
 		out = append(out, uncalled...)
 	}
-	return out
+	return matches, out
 }

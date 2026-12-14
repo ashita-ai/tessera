@@ -15,6 +15,7 @@ export type DriftFindingKind =
   | "slo_breach";
 
 export interface ExploreSession {
+  route_match_count?: number;
   source: "repository" | "kubernetes";
   name: string;
   services: number;
@@ -540,6 +541,14 @@ export interface ClientSnapshot {
   extra_operations?: string[];
 }
 
+export interface RouteMatch {
+  service_name: string;
+  route: string;
+  operation: string;
+  location: string;
+  spec_path: string;
+}
+
 export interface ImplementationFinding {
   code: string;
   service_name: string;
@@ -551,6 +560,7 @@ export interface ImplementationFinding {
 
 export interface DiscoverScanResult {
   client_snapshots?: ClientSnapshot[];
+  route_matches?: RouteMatch[];
   implementation_findings?: ImplementationFinding[];
   path: string;
   imported: boolean;
