@@ -257,8 +257,15 @@ type Contract struct {
 	PublishedAt     time.Time          `json:"published_at"`
 }
 
+// DiffLocation preserves the exact path of a finding repeated across responses.
+type DiffLocation struct {
+	Operation string `json:"operation"`
+	Path      string `json:"path"`
+}
+
 // DiffChange represents a single semantic or wire-level change between two contract specs.
 type DiffChange struct {
+	Locations []DiffLocation `json:"locations,omitempty"`
 	// AffectedOperations lists known users of a shared schema type when
 	// Operation alone cannot describe the impact. Empty means unknown.
 	AffectedOperations []string       `json:"affected_operations,omitempty"`

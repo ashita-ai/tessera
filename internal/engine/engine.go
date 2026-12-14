@@ -88,6 +88,9 @@ func FinalizeDiff(proto domain.Protocol, mode domain.CompatibilityMode, changes 
 		Protocol: proto,
 		Changes:  slices.Clone(changes),
 	}
+	if proto == domain.ProtocolOpenAPI {
+		res.Changes = groupResponseWarnings(res.Changes)
+	}
 	if res.Changes == nil {
 		res.Changes = []domain.DiffChange{}
 	}

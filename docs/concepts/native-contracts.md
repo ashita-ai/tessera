@@ -49,6 +49,8 @@ Tessera parses OpenAPI YAML/JSON natively, expands internal `$ref` pointers (up 
 | **Add `security` requirement** | **BREAKING** (`AUTH_REQUIREMENT_ADDED`) | — | Unauthenticated callers immediately receive `401`/`403`. |
 | **Remove `2xx` / `default` status** | — | **BREAKING** (`RESPONSE_STATUS_REMOVED`) | Callers handling `200`/`201` break if the status code disappears. |
 
+When several responses add the same enum value at the same field path, Tessera reports one warning. For example, adding `busy` to `error.code` in 50 responses produces one finding. Run `tessera diff before.yaml after.yaml --format json` to inspect every operation and response path in `changes[].locations`. A finding spanning multiple operations also includes `affected_operations`. The warning total counts findings. Each breaking change keeps its individual scope for consumer review.
+
 ### Concrete Example: Contravariance vs. Covariance
 
 Suppose `POST /orders` changes `quantity` from `integer` to `number` (request) and `total` from `number` to `integer` (response):
