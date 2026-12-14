@@ -164,7 +164,7 @@ func newScanCmd() *cobra.Command {
 func newDiscoverCmd() *cobra.Command {
 	discoverCmd := &cobra.Command{
 		Use:   "discover",
-		Short: "Discover live topology from running Docker containers or Kubernetes clusters",
+		Short: "Map running Docker containers, Kubernetes clusters or rendered manifests",
 	}
 
 	// tessera discover docker
@@ -192,11 +192,7 @@ func newDiscoverCmd() *cobra.Command {
 				}
 				resp = out
 			}
-			if dockerFmt == "json" {
-				return writeJSON(cmd.OutOrStdout(), resp)
-			}
-			printInfraSummary(cmd.OutOrStdout(), resp)
-			return nil
+			return writeInfraReport(cmd.OutOrStdout(), resp, dockerFmt)
 		},
 	}
 	dockerCmd.Flags().BoolVar(&dockerImport, "import", false, "Import discovered containers into a running Tessera server")
@@ -205,18 +201,25 @@ func newDiscoverCmd() *cobra.Command {
 	dockerCmd.Flags().StringVarP(&dockerFmt, "format", "f", "table", "Output format (table|json)")
 
 	// tessera discover k8s
-	var k8sServer, k8sKey, k8sFmt, k8sNS, k8sCtx string
+	var k8sServer, k8sKey, k8sFmt, k8sNS, k8sCtx, k8sFile string
 	var k8sImport bool
 	k8sCmd := &cobra.Command{
-		Use:   "k8s",
-		Args:  cobra.NoArgs,
-		Short: "Inspect a live Kubernetes cluster via kubectl to map workloads, datastores, and service edges",
+		Use:     "k8s",
+		Args:    cobra.NoArgs,
+		Short:   "Map Kubernetes workloads and Services from rendered manifests or kubectl",
+		Example: "  helm template my-app ./chart | tessera discover k8s --file -\n  tessera discover k8s --file deployment.yaml -n shop\n  tessera discover k8s --context dev -n shop",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			var resp *domain.InfraDiscoveryResponse
 			if err := validateFormat(k8sFmt); err != nil {
 				return err
 			}
-			if k8sImport {
+			if cmd.Flags().Changed("file") {
+				out, err := previewKubernetes(cmd.InOrStdin(), k8sFile, k8sNS)
+				if err != nil {
+					return err
+				}
+				resp = out
+			} else if k8sImport {
 				var out domain.InfraDiscoveryResponse
 				payload := map[string]any{
 					"namespace":   k8sNS,
@@ -234,11 +237,7 @@ func newDiscoverCmd() *cobra.Command {
 				}
 				resp = out
 			}
-			if k8sFmt == "json" {
-				return writeJSON(cmd.OutOrStdout(), resp)
-			}
-			printInfraSummary(cmd.OutOrStdout(), resp)
-			return nil
+			return writeInfraReport(cmd.OutOrStdout(), resp, k8sFmt)
 		},
 	}
 	k8sCmd.Flags().StringVarP(&k8sNS, "namespace", "n", "", "Kubernetes namespace (defaults to all non-system namespaces)")
@@ -248,6 +247,9 @@ func newDiscoverCmd() *cobra.Command {
 	addAPIKeyFlag(k8sCmd, &k8sKey)
 	k8sCmd.Flags().StringVarP(&k8sFmt, "format", "f", "table", "Output format (table|json)")
 
+	k8sCmd.Flags().StringVar(&k8sFile, "file", "", "Preview rendered YAML or JSON locally, using - for stdin")
+	k8sCmd.MarkFlagsMutuallyExclusive("file", "context")
+	k8sCmd.MarkFlagsMutuallyExclusive("file", "import")
 	discoverCmd.AddCommand(dockerCmd, k8sCmd)
 	return discoverCmd
 }
@@ -491,7 +493,7 @@ func printScanSummary(out io.Writer, resp *domain.ScanResponse) {
 }
 
 func printInfraSummary(out io.Writer, resp *domain.InfraDiscoveryResponse) {
-	fmt.Fprintf(out, "Tessera Live Discovery (%s): %d node(s), %d edge(s)\n", resp.Source, len(resp.Nodes), len(resp.Edges))
+	fmt.Fprintf(out, "Tessera Discovery (%s): %d node(s), %d edge(s)\n", resp.Source, len(resp.Nodes), len(resp.Edges))
 	if resp.Imported && resp.Report != nil {
 		fmt.Fprintf(out, "Imported into server: %d node(s), %d edge(s)\n", len(resp.Report.ServicesDiscovered), resp.Report.DependenciesInferred)
 	}
@@ -501,9 +503,16 @@ func printInfraSummary(out io.Writer, resp *domain.InfraDiscoveryResponse) {
 	fmt.Fprintln(out)
 	if len(resp.Nodes) > 0 {
 		tw := tabwriter.NewWriter(out, 0, 2, 2, ' ', 0)
-		fmt.Fprintln(tw, "KIND\tNAME\tIMAGE\tNAMESPACE\tOWNERS")
-		for _, n := range resp.Nodes {
-			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", n.Kind, n.Name, n.Image, n.Namespace, strings.Join(n.InferredOwners, ", "))
+		if resp.Source == "kubernetes" {
+			fmt.Fprintln(tw, "NAMESPACE\tNAME\tWORKLOAD\tKIND\tSERVICE ALIASES\tOWNERS")
+			for _, n := range resp.Nodes {
+				fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n", n.Namespace, n.Name, n.WorkloadKind, n.Kind, strings.Join(n.ServiceAliases, ", "), strings.Join(n.InferredOwners, ", "))
+			}
+		} else {
+			fmt.Fprintln(tw, "KIND\tNAME\tIMAGE\tNAMESPACE\tOWNERS")
+			for _, n := range resp.Nodes {
+				fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", n.Kind, n.Name, n.Image, n.Namespace, strings.Join(n.InferredOwners, ", "))
+			}
 		}
 		_ = tw.Flush()
 		fmt.Fprintln(out)

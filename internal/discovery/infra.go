@@ -4,8 +4,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os/exec"
+	"reflect"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -294,14 +297,14 @@ func ParseDockerInspectJSON(raw []byte) (*domain.InfraDiscoveryResponse, error) 
 	}, nil
 }
 
-// DiscoverKubernetes inspects a live Kubernetes cluster using `kubectl get deployments,statefulsets,services -o json`,
+// DiscoverKubernetes inspects a live Kubernetes cluster using `kubectl get deployments,statefulsets,daemonsets,services -o json`,
 // classifies workloads and datastores, extracts label owners and DNS env references, and optionally imports them.
 func DiscoverKubernetes(ctx context.Context, st store.Store, kubeContext, namespace string, autoImport bool) (*domain.InfraDiscoveryResponse, error) {
 	if _, err := exec.LookPath("kubectl"); err != nil {
 		return nil, domain.InvalidInput("kubectl CLI not found in PATH; install kubectl and configure a kubeconfig context")
 	}
 
-	args := []string{"get", "deployments,statefulsets,services", "-o", "json"}
+	args := []string{"get", "deployments,statefulsets,daemonsets,services", "-o", "json"}
 	if strings.TrimSpace(kubeContext) != "" {
 		if strings.HasPrefix(strings.TrimSpace(kubeContext), "-") {
 			return nil, domain.InvalidInput("invalid kube context")
@@ -321,13 +324,28 @@ func DiscoverKubernetes(ctx context.Context, st store.Store, kubeContext, namesp
 	kCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	out, err := runInfraCmd(kCtx, "kubectl", args...)
+	partial := false
+	if err != nil && strings.Contains(strings.ToLower(out), "forbidden") && strings.Contains(strings.ToLower(out), "daemonsets") {
+		// Existing read-only roles may only have access to the original resources.
+		args[1] = "deployments,statefulsets,services"
+		out, err = runInfraCmd(kCtx, "kubectl", args...)
+		partial = true
+	}
 	if err != nil {
-		return nil, domain.InvalidInput(fmt.Sprintf("kubectl cluster query failed: %s", strings.TrimSpace(out)))
+		if kCtx.Err() != nil {
+			return nil, fmt.Errorf("kubectl cluster query: %w", kCtx.Err())
+		}
+		// Even stderr may contain configuration from credential plugins.
+		return nil, domain.InvalidInput("kubectl cluster query failed. Check the context, namespace and list permissions on workloads and Services")
 	}
 
 	res, err := ParseKubernetesListJSON([]byte(out), ns)
 	if err != nil {
 		return nil, err
+	}
+
+	if partial {
+		res.Warnings = append(res.Warnings, "DaemonSets were excluded because the current context lacks list permission.")
 	}
 
 	if autoImport && st != nil {
@@ -341,258 +359,15 @@ func DiscoverKubernetes(ctx context.Context, st store.Store, kubeContext, namesp
 	return res, nil
 }
 
-// ParseKubernetesListJSON parses `kubectl get deployments,statefulsets,services -o json` output.
-func ParseKubernetesListJSON(raw []byte, targetNamespace string) (*domain.InfraDiscoveryResponse, error) {
-	var list struct {
-		Items []struct {
-			Kind     string `json:"kind"`
-			Metadata struct {
-				Name      string            `json:"name"`
-				Namespace string            `json:"namespace"`
-				Labels    map[string]string `json:"labels"`
-			} `json:"metadata"`
-			Spec struct {
-				Template struct {
-					Spec struct {
-						Containers     []k8sJSONContainer `json:"containers"`
-						InitContainers []k8sJSONContainer `json:"initContainers"`
-					} `json:"spec"`
-				} `json:"template"`
-			} `json:"spec"`
-		} `json:"items"`
-	}
-	if err := json.Unmarshal(raw, &list); err != nil {
-		return nil, fmt.Errorf("parse kubectl json: %w", err)
-	}
-
-	type k8sRec struct {
-		node    domain.InfraNode
-		envList []envEntry
-	}
-	byName := map[string]*k8sRec{}
-	k8sServiceNames := map[string]string{} // k8s Service name -> node name
-
-	systemNS := map[string]bool{
-		"kube-system": true, "kube-public": true, "kube-node-lease": true,
-	}
-
-	for _, item := range list.Items {
-		ns := item.Metadata.Namespace
-		if targetNamespace == "" && systemNS[ns] {
-			continue
-		}
-		name := strings.TrimSpace(item.Metadata.Name)
-		if name == "" || name == "kubernetes" {
-			continue
-		}
-
-		if item.Kind == "Service" {
-			k8sServiceNames[strings.ToLower(name)] = name
-			if _, ok := byName[name]; !ok {
-				// Track Service name so env refs to it resolve even if Deployment has different name
-				byName[name] = &k8sRec{
-					node: domain.InfraNode{
-						Name:      name,
-						Kind:      domain.NodeService,
-						Namespace: ns,
-						Runtime:   "kubernetes",
-						Tags:      []string{"live-infra", "kubernetes", "ns:" + ns},
-					},
-				}
-			}
-			continue
-		}
-
-		if item.Kind != "Deployment" && item.Kind != "StatefulSet" && item.Kind != "DaemonSet" {
-			continue
-		}
-
-		nodeKind := domain.NodeService
-		primaryImage := ""
-		for _, c := range item.Spec.Template.Spec.Containers {
-			if primaryImage == "" {
-				primaryImage = c.Image
-			}
-			if k, skip := classifyImageKind(c.Image); !skip && k != domain.NodeService {
-				nodeKind = k
-				break
-			}
-		}
-
-		var owners []string
-		for _, lk := range []string{"owner", "team", "app.kubernetes.io/part-of", "app.kubernetes.io/owner"} {
-			if v := strings.TrimSpace(item.Metadata.Labels[lk]); v != "" {
-				owners = append(owners, v)
-			}
-		}
-		owners = uniqueSorted(owners)
-
-		sig := newCodeSignals()
-		var envs []envEntry
-		for _, c := range append(item.Spec.Template.Spec.Containers, item.Spec.Template.Spec.InitContainers...) {
-			for _, ev := range c.Env {
-				if ev.Name == "" || ignoredEnvVars[ev.Name] {
-					continue
-				}
-				sig.envVars[ev.Name] = true
-				checkEnvKeyAndValue(sig, ev.Name, ev.Value)
-				if ev.Value != "" {
-					envs = append(envs, envEntry{key: ev.Name, value: ev.Value, src: "kubernetes:env"})
-				}
-			}
-		}
-
-		var needs *domain.RuntimeNeeds
-		if nodeKind == domain.NodeService {
-			needs = &domain.RuntimeNeeds{
-				EnvVars:        sortedKeys(sig.envVars),
-				Databases:      sortedKeys(sig.databases),
-				Queues:         sortedKeys(sig.queues),
-				ExternalAPIs:   sortedKeys(sig.externalAPIs),
-				InferredOwners: owners,
-			}
-		}
-
-		tags := []string{"live-infra", "kubernetes", strings.ToLower(item.Kind)}
-		if ns != "" {
-			tags = append(tags, "ns:"+ns)
-		}
-		if nodeKind != domain.NodeService {
-			tags = append(tags, string(nodeKind))
-		}
-
-		byName[name] = &k8sRec{
-			node: domain.InfraNode{
-				Name:           name,
-				Kind:           nodeKind,
-				Image:          primaryImage,
-				Namespace:      ns,
-				Runtime:        "kubernetes",
-				InferredOwners: owners,
-				RuntimeNeeds:   needs,
-				Tags:           tags,
-			},
-			envList: envs,
-		}
-		k8sServiceNames[strings.ToLower(name)] = name
-	}
-
-	svcLookup := map[string]*serviceRecord{}
-	for k, v := range k8sServiceNames {
-		svcLookup[k] = &serviceRecord{name: v, kind: byName[v].node.Kind}
-	}
-
-	edgeDedup := map[string]bool{}
-	edges := []domain.InferredDepInfo{}
-	addEdge := func(consumer, producer, source, evidence string) {
-		if consumer == "" || producer == "" || consumer == producer {
-			return
-		}
-		key := consumer + "->" + producer
-		if edgeDedup[key] {
-			return
-		}
-		edgeDedup[key] = true
-		edges = append(edges, domain.InferredDepInfo{
-			Consumer:     consumer,
-			Producer:     producer,
-			OperationKey: "*",
-			Source:       source,
-			Evidence:     evidence,
-		})
-	}
-
-	names := make([]string, 0, len(byName))
-	for n := range byName {
-		names = append(names, n)
-	}
-	sort.Strings(names)
-
-	extraExternal := map[string]domain.InfraNode{}
-	for _, name := range names {
-		rec := byName[name]
-		if rec.node.Kind != domain.NodeService {
-			continue
-		}
-		for _, ev := range rec.envList {
-			targets := extractReferencedServices(ev.value, svcLookup)
-			for _, t := range targets {
-				if canonical, ok := k8sServiceNames[t]; ok {
-					addEdge(name, canonical, "kubernetes:env", "env:"+ev.key)
-				}
-			}
-			upperK := strings.ToUpper(ev.key)
-			if strings.HasSuffix(upperK, "_HOST") || strings.HasSuffix(upperK, "_ADDR") {
-				cleanV := strings.ToLower(strings.TrimSpace(ev.value))
-				if idx := strings.IndexByte(cleanV, '.'); idx > 0 {
-					cleanV = cleanV[:idx]
-				}
-				if idx := strings.IndexByte(cleanV, ':'); idx > 0 {
-					cleanV = cleanV[:idx]
-				}
-				if canonical, ok := k8sServiceNames[cleanV]; ok {
-					addEdge(name, canonical, "kubernetes:env", "env:"+ev.key)
-				}
-			}
-		}
-		if rec.node.RuntimeNeeds != nil {
-			for _, ext := range rec.node.RuntimeNeeds.ExternalAPIs {
-				if _, exists := byName[ext]; !exists {
-					extraExternal[ext] = domain.InfraNode{
-						Name:    ext,
-						Kind:    domain.NodeExternal,
-						Runtime: "kubernetes",
-						Tags:    []string{"live-infra", "kubernetes", "external"},
-					}
-				}
-				addEdge(name, ext, "kubernetes:env", "external API env var")
-			}
-		}
-	}
-
-	nodes := make([]domain.InfraNode, 0, len(byName)+len(extraExternal))
-	for _, n := range names {
-		nodes = append(nodes, byName[n].node)
-	}
-	extNames := make([]string, 0, len(extraExternal))
-	for n := range extraExternal {
-		extNames = append(extNames, n)
-	}
-	sort.Strings(extNames)
-	for _, n := range extNames {
-		nodes = append(nodes, extraExternal[n])
-	}
-
-	sort.Slice(edges, func(i, j int) bool {
-		if edges[i].Consumer != edges[j].Consumer {
-			return edges[i].Consumer < edges[j].Consumer
-		}
-		return edges[i].Producer < edges[j].Producer
-	})
-
-	return &domain.InfraDiscoveryResponse{
-		Source:   "kubernetes",
-		Imported: false,
-		Nodes:    nodes,
-		Edges:    edges,
-	}, nil
-}
-
-type k8sJSONContainer struct {
-	Name  string `json:"name"`
-	Image string `json:"image"`
-	Env   []struct {
-		Name  string `json:"name"`
-		Value string `json:"value"`
-	} `json:"env"`
-}
-
 func importInfraDiscovery(ctx context.Context, st store.Store, res *domain.InfraDiscoveryResponse) (*domain.SyncReport, error) {
 	report := &domain.SyncReport{
 		ServicesDiscovered: []string{},
 		SyncedAt:           time.Now().UTC(),
 	}
 
+	if err := resolveKubeNames(ctx, st, res); err != nil {
+		return nil, fmt.Errorf("resolve Kubernetes services: %w", err)
+	}
 	svcByName := map[string]*domain.Service{}
 	for _, n := range res.Nodes {
 		kind := n.Kind
@@ -601,23 +376,43 @@ func importInfraDiscovery(ctx context.Context, st store.Store, res *domain.Infra
 		}
 		existing, err := st.GetServiceByName(ctx, n.Name, "production")
 		if err == nil {
+			if !compatibleInfra(existing, n) {
+				report.Errors = append(report.Errors, fmt.Sprintf("service %s belongs to a different Kubernetes resource. Refresh discovery", n.Name))
+				continue
+			}
 			updated := false
 			if existing.Kind == domain.NodeService && kind != domain.NodeService {
 				existing.Kind = kind
 				updated = true
 			}
-			if n.RuntimeNeeds != nil {
-				existing.RuntimeNeeds = n.RuntimeNeeds
+			needs := mergeRuntimeNeeds(existing.RuntimeNeeds, n.RuntimeNeeds)
+			if !reflect.DeepEqual(needs, existing.RuntimeNeeds) {
+				existing.RuntimeNeeds = needs
+				updated = true
+			}
+			if key := kubeIdentity(n); key != "" && existing.Metadata[kubeResourceKey] != key {
+				if existing.Metadata == nil {
+					existing.Metadata = map[string]any{}
+				}
+				existing.Metadata[kubeResourceKey] = key
+				existing.Tags = uniqueSorted(slices.Concat(existing.Tags, n.Tags))
 				updated = true
 			}
 			if updated {
-				_ = st.UpdateService(ctx, existing)
+				if err := st.UpdateService(ctx, existing); err != nil {
+					report.Errors = append(report.Errors, fmt.Sprintf("update %s: %v", n.Name, err))
+					continue
+				}
 			}
 			svcByName[n.Name] = existing
 			report.ServicesDiscovered = append(report.ServicesDiscovered, existing.Name)
 			continue
 		}
 
+		if !errors.Is(err, domain.ErrNotFound) {
+			report.Errors = append(report.Errors, fmt.Sprintf("lookup %s: %v", n.Name, err))
+			continue
+		}
 		svc := &domain.Service{
 			Name:            n.Name,
 			DisplayName:     n.Name,
@@ -630,8 +425,11 @@ func importInfraDiscovery(ctx context.Context, st store.Store, res *domain.Infra
 			Tier:            domain.TierStandard,
 			Tags:            n.Tags,
 		}
+		if key := kubeIdentity(n); key != "" {
+			svc.Metadata = map[string]any{kubeResourceKey: key}
+		}
 		if err := st.CreateService(ctx, svc); err != nil {
-			if again, getErr := st.GetServiceByName(ctx, n.Name, "production"); getErr == nil {
+			if again, getErr := st.GetServiceByName(ctx, n.Name, "production"); getErr == nil && compatibleInfra(again, n) {
 				svcByName[n.Name] = again
 				report.ServicesDiscovered = append(report.ServicesDiscovered, again.Name)
 			} else {
@@ -688,8 +486,19 @@ func infraNodeDescription(n domain.InfraNode) string {
 func runInfraCmd(ctx context.Context, name string, args ...string) (string, error) {
 	cmd := exec.CommandContext(ctx, name, args...)
 	var buf bytes.Buffer
+	// Diagnostics from clients such as kubectl do not belong to stdout
+	// JSON. On failure never return partial workload configuration.
+	var diagnostics bytes.Buffer
 	cmd.Stdout = &buf
-	cmd.Stderr = &buf
-	err := cmd.Run()
-	return buf.String(), err
+	cmd.Stderr = &diagnostics
+	if err := cmd.Run(); err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err().Error(), ctx.Err()
+		}
+		if diagnostics.Len() == 0 {
+			return err.Error(), err
+		}
+		return diagnostics.String(), err
+	}
+	return buf.String(), nil
 }

@@ -82,6 +82,31 @@ docker run -d --name tessera \
   ghcr.io/ashita-ai/tessera:latest
 ```
 
+## Map a Kubernetes application
+
+Tessera itself can run outside the cluster. Use repository scans to identify contract owners and code references. Use rendered manifests or a live deployment to check the actual workload names and declared connections. Use OTLP spans to verify traffic, individual calls and latency.
+
+Start with a rendered chart, a multi-document YAML file or a JSON List. Local preview accepts up to 32 MiB. The CLI ignores Secret and ConfigMap resources and counts environment references without resolving them. Keep the original render private because it can include sensitive values.
+
+```bash
+helm template my-app ./chart --namespace shop | tessera discover k8s --file - -n shop
+tessera discover k8s --file manifests.yaml -n shop --format json
+```
+
+A namespace flag filters the preview and supplies the namespace for documents that omit it. Without a flag, those documents belong to `default`. File preview cannot be combined with `--context` or `--import`.
+
+For a live preview, use an explicit context and namespace. The CLI needs kubectl on its PATH. The browser and `--import` use **the server's** kubectl, kubeconfig and network access. The minimal container image does not bundle kubectl. To try an import locally, start `tessera serve --addr 127.0.0.1:9440 --otlp-grpc off` in another terminal on a machine with kubectl configured.
+
+```bash
+tessera discover k8s --context dev --namespace shop
+tessera discover k8s --context dev --namespace shop --import
+```
+
+- Grant `list` on Services, Deployments, StatefulSets and DaemonSets in the selected namespace. No Secret or ConfigMap permission is needed. Omitting the namespace queries all namespaces and filters out the standard system namespaces.
+- A Service that selects exactly one workload becomes an alias. An ambiguous selector produces a warning. A selectorless Service remains separate. Jobs and CronJobs are excluded.
+- A literal address in a container or init container environment variable can create a possible dependency. A shared configuration reference alone cannot prove that two applications call each other. If a chart supplies all connection strings through Secrets, the workload inventory can be complete and the link count can still be zero.
+- Repeated imports preserve the identity of namespaced workloads when the namespace filter changes. Keep separate clusters in separate Tessera stores if they reuse namespace and workload names.
+
 ## Kubernetes Deployment Snippet
 
 ```yaml

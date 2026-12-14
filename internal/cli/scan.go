@@ -3,9 +3,11 @@ package cli
 import (
 	"fmt"
 	"io"
+	"os"
 	"strings"
 	"text/tabwriter"
 
+	"github.com/ashita-ai/tessera/internal/discovery"
 	"github.com/ashita-ai/tessera/internal/domain"
 )
 
@@ -75,4 +77,46 @@ func printScanEvidence(out io.Writer, scan *domain.ScanResponse) {
 			fmt.Fprintf(out, "Use --format json for %d more findings.\n", n-shown)
 		}
 	}
+}
+
+// Keep rendered charts local. They may contain secrets alongside the
+// workload manifests, so file mode does not send the input to a server.
+func previewKubernetes(input io.Reader, filename, namespace string) (*domain.InfraDiscoveryResponse, error) {
+	if filename != "-" {
+		f, err := os.Open(filename)
+		if err != nil {
+			return nil, err
+		}
+		defer f.Close()
+		input = f
+	}
+	const limit = 32 << 20
+	raw, err := io.ReadAll(io.LimitReader(input, limit+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(raw) > limit {
+		return nil, fmt.Errorf("rendered manifests exceed 32 MiB. Split them by namespace")
+	}
+	if len(raw) == 0 {
+		return nil, fmt.Errorf("empty Kubernetes input. Provide rendered YAML or a kubectl JSON list")
+	}
+	return discovery.ParseKubernetesManifests(raw, namespace)
+}
+
+func writeInfraReport(out io.Writer, resp *domain.InfraDiscoveryResponse, format string) error {
+	if format == "json" {
+		if err := writeJSON(out, resp); err != nil {
+			return err
+		}
+	} else {
+		printInfraSummary(out, resp)
+		if len(resp.Nodes) > 0 && len(resp.Edges) == 0 && resp.Source == "kubernetes" {
+			fmt.Fprintln(out, "No direct service addresses were resolved. Send OTLP traces to confirm which services communicate.")
+		}
+	}
+	if resp.Report != nil && len(resp.Report.Errors) > 0 {
+		return fmt.Errorf("incomplete import: %s", strings.Join(resp.Report.Errors, "; "))
+	}
+	return nil
 }

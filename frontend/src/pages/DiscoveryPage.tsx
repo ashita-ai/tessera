@@ -26,6 +26,8 @@ import {
   RefreshIcon,
   TrashIcon,
 } from "@/components/shared/Icons";
+import { KubernetesResults } from "@/components/discovery/KubernetesResults";
+import { helmPreview, kubernetesScope } from "@/lib/kubernetes";
 import { ScanResults } from "@/components/discovery/ScanResults";
 import { hasScanResults, skipsPublication } from "@/lib/scanReport";
 import { invalidateContracts } from "@/lib/queryInvalidation";
@@ -118,23 +120,21 @@ export function DiscoveryPage() {
   const [syncBanner, setSyncBanner] = useState<{ repoName: string; report: SyncReport } | null>(null);
   const [syncingId, setSyncingId] = useState<string | null>(null);
 
-  // Card 1: Repo / Folder Scanner
+  // Repo / folder scanner
   const [scanPath, setScanPath] = useState(".");
   const [scanTeamId, setScanTeamId] = useState("");
   const [synthesizeContracts, setSynthesizeContracts] = useState(true);
 
-
-  // Card 2: Live Docker Discovery
+  // Docker discovery
   const [dockerResult, setDockerResult] = useState<InfraDiscoveryResponse | null>(null);
   const [dockerError, setDockerError] = useState<string | null>(null);
 
-  // Card 3: Live Kubernetes Discovery
+  // Kubernetes discovery
   const [k8sNamespace, setK8sNamespace] = useState("");
   const [k8sContext, setK8sContext] = useState("");
-  const [k8sResult, setK8sResult] = useState<InfraDiscoveryResponse | null>(null);
-  const [k8sError, setK8sError] = useState<string | null>(null);
+  const scope = kubernetesScope(k8sContext, k8sNamespace);
 
-  // Card 4: Live OTLP Traffic Simulator
+  // OTLP traffic simulator
   const [activePreset, setActivePreset] = useState<NodeKind>("service");
   const [simConsumer, setSimConsumer] = useState(TRACE_PRESETS[0].consumer);
   const [simProducer, setSimProducer] = useState(TRACE_PRESETS[0].producer);
@@ -270,36 +270,19 @@ export function DiscoveryPage() {
   });
 
   const k8sMut = useMutation({
-    mutationFn: (autoImport: boolean) => {
-      setK8sResult(null);
-      setK8sError(null);
-      return api.discoverK8s({
-        namespace: k8sNamespace.trim() || undefined,
-        context: k8sContext.trim() || undefined,
-        auto_import: autoImport,
-      });
+    mutationFn: (autoImport: boolean) => api.discoverK8s({ ...scope, auto_import: autoImport }),
+    onSettled: (_result, _error, autoImport) => {
+      if (autoImport) invalidateGraph();
     },
-    onSuccess: (res, autoImport) => {
-      setK8sResult(res);
-      if (autoImport) {
-        invalidateGraph();
-        toast.success(
-          "Kubernetes cluster imported",
-          `Mapped ${res.nodes?.length ?? 0} workload(s) and ${res.edges?.length ?? 0} link(s).`,
-        );
-      } else {
-        toast.info(
-          "Kubernetes scan complete",
-          `Found ${res.nodes?.length ?? 0} workload(s) and ${res.edges?.length ?? 0} cross-service edge(s).`,
-        );
+    onSuccess: (res) => {
+      if (res.report?.errors?.length) {
+        toast.error("Import incomplete", res.report.errors[0]);
+      } else if (res.imported && res.nodes?.length) {
+        toast.success("Kubernetes map updated");
       }
     },
-    onError: (err) => {
-      const msg = extractErrorMessage(err);
-      setK8sError(msg);
-      toast.error("Kubernetes scan failed", msg);
-    },
   });
+  const k8sResult = k8sMut.data;
 
   const simMut = useMutation({
     mutationFn: () =>
@@ -348,7 +331,7 @@ export function DiscoveryPage() {
         <div>
           <h1 className="text-lg font-semibold text-t1">Plug In &amp; Discover</h1>
           <p className="text-xs text-t3">
-            Point Tessera at any codebase, running Docker host, Kubernetes cluster, or OTLP stream to instantly map who talks to what and what each service needs. Teams are optional.
+            Start with Kubernetes or Docker to map workloads, scan code for contracts, or connect traces to see actual calls. Teams are optional.
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -403,7 +386,105 @@ export function DiscoveryPage() {
 
       {/* 4 INSTANT PLUG-IN CARDS (2x2 Grid) */}
       <div className="grid gap-5 lg:grid-cols-2">
-        {/* CARD 1: Scan Any Repo / Folder */}
+        <section id="k8s" aria-labelledby="k8s-title" className="flex min-w-0 flex-col rounded-xl border border-line bg-bg-raised">
+          <div className="flex items-center gap-2.5 border-b border-line px-5 py-3.5">
+            <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-amber/30 bg-amber-dim text-amber">
+              <KubernetesIcon className="h-3.5 w-3.5" />
+            </span>
+            <div>
+              <h2 id="k8s-title" className="text-xs font-semibold uppercase tracking-wider text-t1">Kubernetes</h2>
+              <p className="text-[11px] text-t3">Map workloads, Service aliases and inferred connections.</p>
+            </div>
+          </div>
+
+          <div className="flex-1 space-y-4 p-5 text-xs leading-relaxed text-t2">
+            <p id="k8s-scope">
+              Tessera uses <code className="text-t1">kubectl</code> on the server. Leave both fields blank
+              to use the server’s current context and query all namespaces.
+            </p>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <label className="block font-medium">
+                Server context
+                <input
+                  type="text"
+                  aria-describedby="k8s-scope"
+                  value={k8sContext}
+                  disabled={k8sMut.isPending}
+                  onChange={(event) => { k8sMut.reset(); setK8sContext(event.target.value); }}
+                  placeholder="Current context"
+                  className="mt-1 block w-full rounded-md border border-line bg-bg px-3 py-2 font-mono text-t1 placeholder:text-t3"
+                />
+              </label>
+              <label className="block font-medium">
+                Namespace
+                <input
+                  type="text"
+                  aria-describedby="k8s-scope"
+                  value={k8sNamespace}
+                  disabled={k8sMut.isPending}
+                  onChange={(event) => { k8sMut.reset(); setK8sNamespace(event.target.value); }}
+                  placeholder="All namespaces"
+                  className="mt-1 block w-full rounded-md border border-line bg-bg px-3 py-2 font-mono text-t1 placeholder:text-t3"
+                />
+              </label>
+            </div>
+            <p>Preview reads the selected scope. Import scans it and saves the resulting map in Tessera.</p>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={k8sMut.isPending}
+                onClick={() => k8sMut.mutate(false)}
+                className="rounded-md border border-line-strong bg-bg px-3.5 py-1.5 font-medium text-t1 hover:bg-bg-hover disabled:opacity-50"
+              >
+                {k8sMut.isPending && !k8sMut.variables ? "Previewing…" : "Preview cluster"}
+              </button>
+              <button
+                type="button"
+                disabled={k8sMut.isPending}
+                onClick={() => k8sMut.mutate(true)}
+                className="rounded-md bg-accent px-3.5 py-1.5 font-semibold text-bg hover:opacity-90 disabled:opacity-50"
+              >
+                {k8sMut.isPending && k8sMut.variables ? "Importing…" : "Import cluster"}
+              </button>
+              {k8sResult?.imported && !!k8sResult.nodes?.length && (
+                <Link to="/" className="ml-auto inline-flex items-center gap-1 text-accent hover:underline">
+                  View on map <ArrowRightIcon className="h-3 w-3" />
+                </Link>
+              )}
+            </div>
+
+            {k8sMut.error && (
+              <div role="alert" className="rounded-lg border border-amber/30 bg-amber-dim p-3 text-amber [overflow-wrap:anywhere]">
+                <p className="font-semibold">{k8sMut.variables ? "Kubernetes import failed" : "Kubernetes preview failed"}</p>
+                <p className="mt-1 text-t1">{extractErrorMessage(k8sMut.error)}</p>
+                <p className="mt-1 text-t2">Check the context and read permissions on the Tessera server, or try the offline preview below.</p>
+              </div>
+            )}
+
+            {k8sResult && (
+              <>
+                <ImportErrors report={k8sResult.report} />
+                <KubernetesResults result={k8sResult} />
+              </>
+            )}
+
+            <div className="space-y-1.5 border-t border-line pt-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="font-medium text-t1">Preview a Helm chart offline</h3>
+                <button type="button" aria-label="Copy Helm preview command"
+                  onClick={() => copyText("helm", helmPreview)}
+                  className="inline-flex items-center gap-1 text-accent hover:underline">
+                  {copiedKey === "helm" ? <CheckIcon className="h-3 w-3" /> : <CopyIcon className="h-3 w-3" />}
+                  <span role="status">{copiedKey === "helm" ? "Copied" : "Copy"}</span>
+                </button>
+              </div>
+              <p>Run in a terminal with your local chart path. This reads rendered manifests without contacting a cluster.</p>
+              <code className="block rounded-md border border-line bg-bg p-2 text-[11px] text-t1 [overflow-wrap:anywhere]">{helmPreview}</code>
+            </div>
+          </div>
+        </section>
+
+        {/* Scan a repository or folder */}
         <section id="repo" className="flex min-w-0 flex-col rounded-xl border border-line bg-bg-raised">
           <div className="flex items-center justify-between gap-2 border-b border-line px-5 py-3.5">
             <div className="flex items-center gap-2.5">
@@ -412,7 +493,7 @@ export function DiscoveryPage() {
               </span>
               <div>
                 <h2 className="text-xs font-semibold uppercase tracking-wider text-t1">
-                  1. Scan Any Repo / Folder
+                  Scan Any Repo / Folder
                 </h2>
                 <p className="text-[11px] text-t3">
                   Zero-config code, routes, DBs, queues, env vars &amp; git maintainers
@@ -524,7 +605,7 @@ export function DiscoveryPage() {
           </div>
         </section>
 
-        {/* CARD 2: Live Docker Containers */}
+        {/* Live Docker containers */}
         <section id="docker" className="flex min-w-0 flex-col rounded-xl border border-line bg-bg-raised">
           <div className="flex items-center justify-between gap-2 border-b border-line px-5 py-3.5">
             <div className="flex items-center gap-2.5">
@@ -533,7 +614,7 @@ export function DiscoveryPage() {
               </span>
               <div>
                 <h2 className="text-xs font-semibold uppercase tracking-wider text-t1">
-                  2. Live Docker Containers
+                  Live Docker Containers
                 </h2>
                 <p className="text-[11px] text-t3">
                   Inspect running containers, databases, caches &amp; env-linked connections
@@ -588,94 +669,7 @@ export function DiscoveryPage() {
           </div>
         </section>
 
-        {/* CARD 3: Live Kubernetes Cluster */}
-        <section id="k8s" className="flex min-w-0 flex-col rounded-xl border border-line bg-bg-raised">
-          <div className="flex items-center justify-between gap-2 border-b border-line px-5 py-3.5">
-            <div className="flex items-center gap-2.5">
-              <span className="flex h-7 w-7 items-center justify-center rounded-md border border-amber/30 bg-amber-dim text-amber">
-                <KubernetesIcon className="h-3.5 w-3.5" />
-              </span>
-              <div>
-                <h2 className="text-xs font-semibold uppercase tracking-wider text-t1">
-                  3. Live Kubernetes Cluster
-                </h2>
-                <p className="text-[11px] text-t3">
-                  Discover Deployments, StatefulSets, Services &amp; cross-service URLs
-                </p>
-              </div>
-            </div>
-            <span className="rounded border border-amber/30 bg-amber-dim px-2 py-0.5 font-mono text-[10px] text-amber">
-              kubectl
-            </span>
-          </div>
-
-          <div className="flex-1 space-y-4 p-5">
-            <div className="grid gap-3 sm:grid-cols-2">
-              <div>
-                <label className="mb-1 block text-[10.5px] font-medium uppercase tracking-wider text-t3">
-                  Namespace (Optional)
-                </label>
-                <input
-                  type="text"
-                  value={k8sNamespace}
-                  onChange={(e) => setK8sNamespace(e.target.value)}
-                  placeholder="all namespaces"
-                  className="w-full rounded-md border border-line bg-bg px-3 py-2 font-mono text-xs text-t1 placeholder:text-t3 focus:border-accent"
-                />
-              </div>
-              <div>
-                <label className="mb-1 block text-[10.5px] font-medium uppercase tracking-wider text-t3">
-                  Kube Context (Optional)
-                </label>
-                <input
-                  type="text"
-                  value={k8sContext}
-                  onChange={(e) => setK8sContext(e.target.value)}
-                  placeholder="current-context"
-                  className="w-full rounded-md border border-line bg-bg px-3 py-2 font-mono text-xs text-t1 placeholder:text-t3 focus:border-accent"
-                />
-              </div>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                disabled={k8sMut.isPending}
-                onClick={() => k8sMut.mutate(false)}
-                className="rounded-md border border-line-strong bg-bg px-3.5 py-1.5 text-xs font-medium text-t1 transition-colors hover:bg-bg-hover disabled:opacity-50"
-              >
-                {k8sMut.isPending ? "Scanning..." : "Scan Cluster"}
-              </button>
-              <button
-                type="button"
-                disabled={k8sMut.isPending}
-                onClick={() => k8sMut.mutate(true)}
-                className="rounded-md bg-accent px-3.5 py-1.5 text-xs font-semibold text-bg transition-opacity hover:opacity-90 disabled:opacity-50"
-              >
-                Import Cluster
-              </button>
-              {k8sResult?.imported && (
-                <Link
-                  to="/"
-                  className="ml-auto inline-flex items-center gap-1 font-mono text-[11px] text-accent hover:underline"
-                >
-                  View on map <ArrowRightIcon className="h-3 w-3" />
-                </Link>
-              )}
-            </div>
-
-            {k8sError && (
-              <div className="rounded-lg border border-amber/30 bg-amber-dim px-3.5 py-2.5 text-xs text-amber">
-                <p className="font-semibold">Kubernetes cluster unavailable</p>
-                <p className="mt-0.5 text-[11px] text-t2">{k8sError}</p>
-              </div>
-            )}
-
-            {k8sResult && <InfraResultPanel result={k8sResult} emptyMessage="No workloads discovered in the selected Kubernetes scope." />}
-          </div>
-        </section>
-
-        {/* CARD 4: Live OTLP Traffic */}
+        {/* Live OTLP traffic */}
         <section id="otlp" className="flex min-w-0 flex-col rounded-xl border border-line bg-bg-raised">
           <div className="flex items-center justify-between gap-2 border-b border-line px-5 py-3.5">
             <div className="flex items-center gap-2.5">
@@ -684,7 +678,7 @@ export function DiscoveryPage() {
               </span>
               <div>
                 <h2 className="text-xs font-semibold uppercase tracking-wider text-t1">
-                  4. Live OTLP Traffic
+                  Live OTLP Traffic
                 </h2>
                 <p className="text-[11px] text-t3">
                   Stream real traces from any OpenTelemetry SDK or simulate calls

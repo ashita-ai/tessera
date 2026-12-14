@@ -106,6 +106,11 @@ type ScanResponse struct {
 
 // InfraNode describes a live workload, database, queue, or external dependency discovered from Docker or Kubernetes.
 type InfraNode struct {
+	ResourceName   string        `json:"resource_name,omitempty"` // Original workload name, before namespace disambiguation.
+	WorkloadKind   string        `json:"workload_kind,omitempty"`
+	ServiceAliases []string      `json:"service_aliases,omitempty"`
+	SecretRefs     int           `json:"secret_refs,omitempty"`
+	ConfigMapRefs  int           `json:"config_map_refs,omitempty"`
 	Name           string        `json:"name"`
 	Kind           NodeKind      `json:"kind"`
 	Image          string        `json:"image,omitempty"`

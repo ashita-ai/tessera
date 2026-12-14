@@ -471,6 +471,10 @@ export interface InfraDiscoveryNode {
   runtime?: string;
   image?: string;
   namespace?: string;
+  workload_kind?: string;
+  service_aliases?: string[];
+  secret_refs?: number;
+  config_map_refs?: number;
   env_vars?: string[];
   runtime_needs?: RuntimeNeeds;
   inferred_owners?: string[];
@@ -479,6 +483,7 @@ export interface InfraDiscoveryNode {
 export interface InfraDiscoveryEdge {
   consumer: string;
   producer: string;
+  source?: string;
   operation?: string;
   operation_key?: string;
   reason?: string;

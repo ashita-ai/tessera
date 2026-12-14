@@ -112,6 +112,17 @@ Tessera builds and maintains your service contract graph across **three layers**
    - `stale_dependency` — declared dependencies with zero observed calls
    - `slo_breach` — live p99 latency or error rate violating contracted SLO guarantees
 
+### Map a Kubernetes application
+
+Preview a rendered chart locally without granting cluster access.
+
+```bash
+helm template my-app ./chart --namespace shop | tessera discover k8s --file - -n shop
+tessera discover k8s --file manifests.yaml --format json
+```
+
+For a deployed application, run `tessera discover k8s --context dev -n shop`. The preview reads your local kubectl context. With `--import` or in the browser, **the server** runs kubectl using its own credentials. See the [discovery guide](docs/guides/docker.md#map-a-kubernetes-application) for permissions and limits.
+
 ---
 
 ## Protocol-Native Engines
