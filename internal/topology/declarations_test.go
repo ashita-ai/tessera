@@ -98,7 +98,8 @@ func TestDeclarationCoverageAgreesWithGraphAndDrift(t *testing.T) {
 			if !ok || f.Kind != domain.DriftUndeclaredConsumer || iface != f.InterfaceID || (f.PromotionIssue != "") != (f.ObservedCalls >= 7) {
 				t.Fatalf("wrong scope: %+v", f)
 			}
-			if f.ObservedCalls == 2 && (f.InterfaceName != "private" || f.OperationKey != shared) {
+			if f.ObservedCalls == 2 && (f.InterfaceName != "private" || f.OperationKey != shared ||
+				f.Message != "web called GET /items/{id} on shop 2 times without a declaration") {
 				t.Fatal(f)
 			}
 			delete(want, f.ObservedCalls)
@@ -197,6 +198,10 @@ func TestGraphOnlyResolvesRoutesWhereCoverageCanDependOnThem(t *testing.T) {
 	}
 	if !slices.Equal(st.requested, []string{"template"}) || len(g.Edges) != 4 {
 		t.Fatalf("requested %v, edges %v", st.requested, g.Edges)
+	}
+	report, err := topology.NewDriftAnalyzer(st, time.Hour).Analyze(ctx, "untracked")
+	if err != nil || len(report.Findings) != 1 || report.Findings[0].Message != "web called GET /1 on untracked once without a declaration" {
+		t.Fatalf("single call drift: %+v, %v", report, err)
 	}
 	for _, edge := range g.Edges {
 		if edge.Undeclared != (edge.ProducerID == "untracked") {

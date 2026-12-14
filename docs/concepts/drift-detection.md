@@ -58,8 +58,9 @@ curl -s http://localhost:9440/api/v1/topology/drift | jq
       "service_name": "orders-api",
       "consumer_service_id": "svc-fulfillment",
       "consumer_name": "fulfillment-worker",
+      "operation_key": "GET /orders/{id}",
       "observed_calls": 1890,
-      "message": "Undeclared consumer \"fulfillment-worker\" called \"orders-api\" 1890 time(s) in live traffic"
+      "message": "fulfillment-worker called GET /orders/{id} on orders-api 1890 times without a declaration"
     },
     {
       "kind": "slo_breach",

@@ -92,3 +92,5 @@ Use synthetic, minimal regression cases when a local checkout reveals a problem.
 ### Measure topology builds
 
 Run `go test -run '^$' -bench '^BenchmarkBuildServiceGraph$' -benchmem ./internal/topology`. The in-memory SQLite fixture has 650 services, each with a 64 KiB document, 50 operations and an open review. Setup is excluded from the measurement. The benchmark fails if any node loses its operation count or pending review.
+
+Run `go test -run '^$' -bench '^BenchmarkDrift$' -benchmem -count=5 ./internal/topology` to check drift at 150 and 1,500 services. Each service declares one call and makes one observed call. Every second caller uses a different operation from the one it declared. The benchmark checks both the whole catalog and a single producer. Compare the two sizes to spot a query that grows with all possible service pairs or loads the entire catalog for one service.

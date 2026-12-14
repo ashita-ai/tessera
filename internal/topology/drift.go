@@ -257,7 +257,11 @@ func dependencyDrift(svc domain.Service, deps []domain.ServiceDependency, routes
 		missing[group] = f
 	}
 	for _, f := range missing {
-		f.Message = fmt.Sprintf("%s called %s on %s %d time(s) without a declaration", f.ConsumerName, f.OperationKey, svc.Name, f.ObservedCalls)
+		frequency := "once"
+		if f.ObservedCalls != 1 {
+			frequency = fmt.Sprintf("%d times", f.ObservedCalls)
+		}
+		f.Message = fmt.Sprintf("%s called %s on %s %s without a declaration", f.ConsumerName, f.OperationKey, svc.Name, frequency)
 		add(f)
 	}
 	if !earlyTraffic || len(seen) == 0 {
