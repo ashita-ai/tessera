@@ -21,10 +21,10 @@ type reviewCallerScan struct {
 
 func (r *reviewReport) findCallers(ctx context.Context, dir string) {
 	r.CallerScan = &reviewCallerScan{
-		Commit:  r.commit,
+		Commit:  r.BaseCommit,
 		Summary: "Possible callers from tracked source in the base revision. Missing matches do not establish that an operation is unused.",
 	}
-	err := withReviewSnapshot(ctx, dir, r.commit, func(root string) error {
+	err := withReviewSnapshot(ctx, dir, r.BaseCommit, func(root string) error {
 		found, err := discovery.AutoDetectWithOptions(root, discovery.AutoDetectOptions{})
 		if err != nil {
 			return err

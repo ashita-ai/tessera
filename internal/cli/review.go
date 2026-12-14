@@ -23,7 +23,7 @@ import (
 var ErrBreaking = errors.New("breaking changes detected")
 
 type reviewReport struct {
-	commit     string
+	BaseCommit string            `json:"base_commit"`
 	CallerScan *reviewCallerScan `json:"caller_scan,omitempty"`
 	Base       string            `json:"base"`
 	Files      []reviewFile      `json:"files"`
@@ -113,6 +113,21 @@ func (r reviewReport) print(w io.Writer) {
 	fmt.Fprintf(w, "\nCompared %d tracked contract(s) with %s. %d breaking change(s), %d invalid file(s).\n", len(r.Files), r.Base, r.Breaking, r.Invalid)
 }
 
+func resolveReviewBase(ctx context.Context, dir, base string) (string, error) {
+	if strings.TrimSpace(base) == "" {
+		return "", errors.New("--base requires a local Git revision")
+	}
+	out, err := reviewGitCommand(ctx, dir, "rev-parse", "--verify", "--end-of-options", base+"^{commit}").Output()
+	if err != nil {
+		return "", fmt.Errorf("cannot resolve %q in %s: %w. Use --base with a local commit or run tessera scan to inspect a project without a Git baseline", base, dir, err)
+	}
+	commit := strings.TrimSpace(string(out))
+	if !reviewObjectID.MatchString(commit) {
+		return "", fmt.Errorf("unexpected commit ID for %q", base)
+	}
+	return commit, nil
+}
+
 // Git's raw format supplies old blob IDs and NUL-delimited paths. This also
 // handles renamed files and nested working directories without checking out a tree.
 func reviewGit(ctx context.Context, dir, base string) (*reviewReport, error) {
@@ -127,11 +142,11 @@ func reviewGit(ctx context.Context, dir, base string) (*reviewReport, error) {
 		}
 		return string(out), nil
 	}
-	commit, err := git("rev-parse", "--verify", "--end-of-options", base+"^{commit}")
+	commit, err := resolveReviewBase(ctx, dir, base)
 	if err != nil {
-		return nil, fmt.Errorf("cannot resolve %q in %s: %w. Use --base with a local commit or run tessera scan to inspect a project without a Git baseline", base, dir, err)
+		return nil, err
 	}
-	raw, err := git("diff", "--no-ext-diff", "--no-textconv", "--raw", "--no-abbrev", "--relative", "-z", "-M", strings.TrimSpace(commit), "--", ".")
+	raw, err := git("diff", "--no-ext-diff", "--no-textconv", "--raw", "--no-abbrev", "--relative", "-z", "-M", commit, "--", ".")
 	if err != nil {
 		return nil, err
 	}
@@ -145,7 +160,7 @@ func reviewGit(ctx context.Context, dir, base string) (*reviewReport, error) {
 	}
 	defer root.Close()
 	reg := newEngineRegistry()
-	report := &reviewReport{Base: base, commit: strings.TrimSpace(commit), Files: []reviewFile{}}
+	report := &reviewReport{Base: base, BaseCommit: commit, Files: []reviewFile{}}
 	var protoEdits []protoEdit
 	for raw != "" {
 		var header, oldPath, path string

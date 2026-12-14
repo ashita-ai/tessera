@@ -10,6 +10,8 @@ tessera explore .
 
 Open the local URL printed in the terminal. Pick a service to inspect its callers and contracts. The server chooses a free loopback port and stores this session in memory. It leaves your checkout and configured database untouched. Press Ctrl+C to discard the session.
 
+In a Git checkout, choose **Review changes** to compare tracked contract edits with `HEAD`. Stage new files first. To include commits on your branch, start with `tessera explore . --base origin/main`. After fixing an issue, choose **Check again**. Reviews read the working tree and leave the initial map and incoming traces untouched.
+
 For a rendered Kubernetes chart, try `helm template shop ./chart | tessera explore --k8s - -n shop`. This previews the workloads locally without contacting a cluster.
 
 ### Work from the terminal

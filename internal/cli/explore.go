@@ -18,7 +18,7 @@ import (
 
 func newExploreCmd() *cobra.Command {
 	var port uint16
-	var manifest, namespace string
+	var manifest, namespace, base string
 	cmd := &cobra.Command{
 		Use:     "explore [directory]",
 		Short:   "Serve a temporary local map of a project or rendered Kubernetes manifests",
@@ -29,6 +29,9 @@ func newExploreCmd() *cobra.Command {
 			var start serverStart
 			info := &config.ExploreInfo{Source: "repository"}
 			if cmd.Flags().Changed("k8s") {
+				if cmd.Flags().Changed("base") {
+					return fmt.Errorf("--base requires a local Git working tree")
+				}
 				if len(args) > 0 {
 					return fmt.Errorf("choose either a repository directory or --k8s")
 				}
@@ -72,6 +75,11 @@ func newExploreCmd() *cobra.Command {
 				}
 				start.scanTarget = dir
 				info.Name = filepath.Base(dir)
+				if _, err := resolveReviewBase(cmd.Context(), dir, base); err == nil {
+					info.ReviewBase = base
+				} else if cmd.Flags().Changed("base") {
+					return err
+				}
 			}
 			cfg := config.Config{
 				HTTPAddr: fmt.Sprintf("127.0.0.1:%d", port), OTLPGRPCAddr: "off", DatabaseURL: "sqlite://:memory:",
@@ -81,6 +89,7 @@ func newExploreCmd() *cobra.Command {
 		},
 	}
 	cmd.Flags().Uint16Var(&port, "port", 0, "Local HTTP port (default selects a free port)")
+	cmd.Flags().StringVar(&base, "base", "HEAD", "Local Git revision for on-demand review of tracked contract changes")
 	cmd.Flags().StringVar(&manifest, "k8s", "", "Rendered Kubernetes YAML or JSON file, or - for stdin")
 	cmd.Flags().StringVarP(&namespace, "namespace", "n", "", "Limit a rendered map to this Kubernetes namespace")
 	return cmd
@@ -104,9 +113,12 @@ func exploreSnapshot(name string, scan *domain.ScanResponse) ([]byte, error) {
 
 // The temporary server uses no API key. Only its own loopback origin can
 // act on the project from a browser. A local CLI can omit Origin.
-func localExploreHandler(addr string, next http.Handler, scan []byte) http.Handler {
+func localExploreHandler(addr string, next http.Handler, scan []byte, review http.Handler) http.Handler {
 	if len(scan) > 0 {
 		mux := http.NewServeMux()
+		if review != nil {
+			mux.Handle("POST /api/v1/explore/review", review)
+		}
 		mux.HandleFunc("GET /api/v1/explore/scan", func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Cache-Control", "no-store")
 			w.Header().Set("Content-Type", "application/json")

@@ -10,6 +10,7 @@ import (
 // ExploreInfo describes a local snapshot. It contains no configuration values,
 // absolute paths or repository URLs.
 type ExploreInfo struct {
+	ReviewBase      string   `json:"review_base,omitempty"`
 	RouteMatchCount int      `json:"route_match_count,omitempty"`
 	Source          string   `json:"source"`
 	Name            string   `json:"name"`

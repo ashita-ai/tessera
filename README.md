@@ -39,6 +39,8 @@ To watch calls arrive, open **Connect local traces** on the map. Copy the two se
 
 **Server requests** counts requests received by instrumented services. **Calls between nodes** counts traced dependencies, including database calls. A single request can show up in both totals. If you see server requests without any callers, check that the client is instrumented and propagates trace context.
 
+In a Git checkout, choose **Review changes** to compare tracked contract edits with `HEAD`. Stage new files first. To include commits on your branch, start with `tessera explore . --base origin/main`. After fixing an issue, choose **Check again**. Reviews read the working tree and leave the initial map and incoming traces untouched.
+
 For a rendered Kubernetes chart, try `helm template shop ./chart | tessera explore --k8s - -n shop`. This previews the workloads locally without contacting a cluster. If you already have kubectl access, [import a namespace from your workstation](docs/guides/docker.md#import-from-your-workstation) into a running server.
 
 [Try it with Apache Airflow](docs/getting-started/airflow.md). Follow a caller to its Python handler, break one query parameter in a copy and compare the result with a rendered Helm chart.

@@ -253,7 +253,11 @@ func runServer(cmd *cobra.Command, cfg config.Config, start serverStart) error {
 	}
 
 	if cfg.Explore != nil {
-		httpSrv.Handler = localExploreHandler(addr, apiSrv, initialScan)
+		var review http.Handler
+		if cfg.Explore.ReviewBase != "" {
+			review = localReviewHandler(scanTarget, cfg.Explore.ReviewBase)
+		}
+		httpSrv.Handler = localExploreHandler(addr, apiSrv, initialScan, review)
 	} else if start.localDemo {
 		httpSrv.Handler = localDemoHandler(addr, apiSrv)
 	}
