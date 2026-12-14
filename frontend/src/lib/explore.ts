@@ -1,4 +1,4 @@
-import type { ExploreSession, ServiceGraph } from "./api";
+import type { ExploreSession, GraphNode, ServiceGraph } from "./api";
 
 export function exploreCounts({ services, contracts, dependencies }: ExploreSession) {
   return [
@@ -8,19 +8,94 @@ export function exploreCounts({ services, contracts, dependencies }: ExploreSess
   ].join(" · ");
 }
 
-// Use current, visible nodes for navigation. The initial scan counts stay
-// fixed even as the user filters the map or edits the in-memory session.
-export function exploreTarget({ nodes, edges }: ServiceGraph) {
-  const services = nodes.filter((node) => !node.kind || node.kind === "service");
-  const callers = new Set(edges.map((edge) => edge.consumer_id));
-  const caller = services.find((node) => callers.has(node.id));
-  const provider = services.find((node) => node.interface_count > 0);
-  const target = caller ?? provider ?? services[0] ?? nodes[0];
-  if (!target) return null;
-  const path = `/services/${encodeURIComponent(target.id)}`;
-  if (caller) return { path: path + "?tab=dependencies", label: `Inspect dependencies for ${target.name}` };
-  if (provider) return { path, label: `Inspect interfaces for ${target.name}` };
-  return { path, label: `Inspect ${target.name}` };
+interface ExploreRow {
+  node: GraphNode;
+  path: string;
+  detail?: string;
+}
+
+export interface ExploreGroup {
+  title: string;
+  rows: ExploreRow[];
+}
+
+function countLabel(count: number, noun: string) {
+  return `${count} ${noun}${count === 1 ? "" : "s"}`;
+}
+
+function nodeRow(node: GraphNode): ExploreRow {
+  let detail;
+  if (node.operation_count) detail = countLabel(node.operation_count, "operation");
+  else if (node.interface_count) detail = countLabel(node.interface_count, "interface");
+  else if (node.needs_count) detail = countLabel(node.needs_count, "runtime need");
+  return { node, path: `/services/${encodeURIComponent(node.id)}`, detail };
+}
+
+// Rank direct relationships on the current map. Multiple operations or
+// observations of a single caller/provider pair count as one connection.
+export function exploreNavigation({ nodes, edges }: ServiceGraph) {
+  const index = new Map(nodes.map((node) => [node.id, {
+    node, providers: new Set<string>(), callers: new Set<string>(),
+  }]));
+  for (const edge of edges) {
+    const caller = index.get(edge.consumer_id);
+    const provider = index.get(edge.producer_id);
+    if (!caller || !provider || caller === provider) continue;
+    caller.providers.add(provider.node.id);
+    provider.callers.add(caller.node.id);
+  }
+  const entries = [...index.values()];
+  const ranked = (by: "providers" | "callers") => entries
+    .filter((entry) => entry[by].size)
+    .sort((a, b) => b[by].size - a[by].size || a.node.name.localeCompare(b.node.name))
+    .map((entry) => {
+      return {
+        node: entry.node,
+        path: `/services/${encodeURIComponent(entry.node.id)}?tab=dependencies`,
+        detail: countLabel(entry[by].size, by === "providers" ? "provider" : "caller"),
+      };
+    });
+
+  const callers = ranked("providers");
+  const groups: ExploreGroup[] = [];
+  const inventory = [...nodes].sort((a, b) =>
+    (b.operation_count ?? 0) - (a.operation_count ?? 0) ||
+    (b.interface_count ?? 0) - (a.interface_count ?? 0) ||
+    (b.needs_count ?? 0) - (a.needs_count ?? 0) || a.name.localeCompare(b.name));
+  const isolated = inventory.filter((node) => {
+    const entry = index.get(node.id)!;
+    return !entry.callers.size && !entry.providers.size;
+  });
+  if (callers.length) {
+    groups.push({ title: "Mapped callers", rows: callers });
+    const providers = ranked("callers");
+    const shared = providers.filter(({ node }) => index.get(node.id)!.callers.size > 1);
+    groups.push(shared.length
+      ? { title: "Shared providers", rows: shared }
+      : { title: "Mapped providers", rows: providers });
+    if (isolated.length) {
+      groups.push({ title: "Unlinked nodes", rows: isolated.map(nodeRow) });
+    } else {
+      const interfaces = inventory.filter((node) => node.interface_count > 0);
+      if (interfaces.length) groups.push({ title: "Nodes with interfaces", rows: interfaces.map(nodeRow) });
+    }
+  } else {
+    for (const [kind, label] of Object.entries({
+      service: "services", database: "databases", queue: "queues", external: "external APIs",
+    })) {
+      const rows = inventory.filter((node) => (node.kind || "service") === kind).map(nodeRow);
+      if (rows.length) groups.push({ title: `Unlinked ${label}`, rows });
+    }
+  }
+
+  const first = groups[0]?.rows[0];
+  const target = first ? {
+    path: first.path,
+    label: callers.length ? `Inspect dependencies for ${first.node.name}`
+      : first.node.interface_count ? `Inspect interfaces for ${first.node.name}`
+      : `Inspect ${first.node.name}`,
+  } : null;
+  return { groups, target, hasLinks: callers.length > 0 };
 }
 
 export function missingLinksHint(source: ExploreSession["source"]) {

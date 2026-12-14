@@ -7,6 +7,8 @@ import { reviewsForService } from "@/lib/reviewSearch";
 import { StatCard } from "@/components/shared/StatCard";
 import { ActivityFeed, type ActivityItem } from "@/components/shared/ActivityFeed";
 import { topologySource } from "@/components/graph/topologyLayout";
+import { exploreNavigation } from "@/lib/explore";
+import { ExploreGroupCard } from "@/components/graph/ExploreGroupCard";
 import { ExploreSummary } from "@/components/graph/ExploreSummary";
 import { ServiceTopologyGraph } from "@/components/graph/ServiceTopologyGraph";
 import {
@@ -150,6 +152,10 @@ export function OverviewPage() {
 
   const teams = teamsData?.teams ?? [];
   const graph = topoData ?? { nodes: [], edges: [] };
+  const navigation = useMemo(
+    () => explore && topoData && !topoError ? exploreNavigation(topoData) : undefined,
+    [explore, topoData, topoError],
+  );
   const largeMap = graph.nodes.length > 15;
   const emptyPreview = explore && topoData && !teamFilter && !topoError && !graph.nodes.length;
   const selectedReviews = selectedNode ? reviewsForService(pendingChangeSets, selectedNode.id) : [];
@@ -208,7 +214,7 @@ export function OverviewPage() {
 
   return (
     <div className="space-y-5 animate-enter">
-      {explore && <ExploreSummary session={explore} graph={topoError ? undefined : topoData} />}
+      {explore && <ExploreSummary session={explore} navigation={navigation} />}
       {onboarding && topoData && !teamFilter && graph.nodes.length === 0 && !topoError && (
         <section className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-accent/30 bg-accent-dim p-5">
           <div>
@@ -665,10 +671,11 @@ export function OverviewPage() {
           </div>
         </div>
 
-        {/* Right Column: Pending ChangeSets, Drift Highlights, Live Activity Feed */}
+        {/* In a local preview, use the space from empty panels for map navigation. */}
         <div className={cn("flex min-w-0 flex-col gap-4", largeMap && "xl:grid xl:grid-cols-3")}>
           {/* Pending ChangeSets */}
-          <section className="rounded-xl border border-line bg-bg-raised p-4">
+          <section hidden={Boolean(explore && !csError && csData && !pendingChangeSets.length)}
+            className="rounded-xl border border-line bg-bg-raised p-4">
             <div className="mb-3 flex items-center justify-between">
               <h2 className="text-xs font-semibold uppercase tracking-wider text-t2">
                 Pending ChangeSets
@@ -722,7 +729,8 @@ export function OverviewPage() {
           </section>
 
           {/* Drift Highlights */}
-          <section className="rounded-xl border border-line bg-bg-raised p-4">
+          <section hidden={Boolean(explore && !driftError && driftData && !driftFindings.length)}
+            className="rounded-xl border border-line bg-bg-raised p-4">
             <div className="mb-3 flex items-center justify-between">
               <h2 className="text-xs font-semibold uppercase tracking-wider text-t2">
                 Drift Highlights
@@ -766,7 +774,8 @@ export function OverviewPage() {
           </section>
 
           {/* Live Activity Feed */}
-          <section className="rounded-xl border border-line bg-bg-raised p-4">
+          <section hidden={Boolean(explore && !auditError && auditData && !activityItems.length)}
+            className="rounded-xl border border-line bg-bg-raised p-4">
             <div className="mb-3 flex items-center justify-between">
               <h2 className="text-xs font-semibold uppercase tracking-wider text-t2">
                 Live Activity
@@ -781,6 +790,9 @@ export function OverviewPage() {
               <ActivityFeed items={activityItems} />
             ) : <Skeleton className="h-12" />}
           </section>
+          {navigation?.groups.map((group) => (
+            <ExploreGroupCard key={group.title} group={group} />
+          ))}
         </div>
       </div>
       {explore && metrics}

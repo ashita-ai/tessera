@@ -1,12 +1,17 @@
 import { Link } from "react-router-dom";
-import type { ExploreSession, ServiceGraph } from "@/lib/api";
-import { exploreCounts, exploreTarget, missingLinksHint } from "@/lib/explore";
+import type { ExploreSession } from "@/lib/api";
+import { exploreCounts, missingLinksHint, type exploreNavigation } from "@/lib/explore";
 import { ArrowRightIcon, FolderScanIcon, KubernetesIcon } from "@/components/shared/Icons";
 
-export function ExploreSummary({ session, graph }: { session: ExploreSession; graph?: ServiceGraph }) {
+interface Props {
+  session: ExploreSession;
+  navigation?: ReturnType<typeof exploreNavigation>;
+}
+
+export function ExploreSummary({ session, navigation }: Props) {
   const manifests = session.source === "kubernetes";
   const Icon = manifests ? KubernetesIcon : FolderScanIcon;
-  const target = graph && exploreTarget(graph);
+  const target = navigation?.target;
   const warnings = session.warnings ?? [];
   return (
     <section aria-label="Local preview" className="space-y-2 rounded-xl border border-line-strong bg-bg-raised p-4 text-xs leading-relaxed text-t2 [overflow-wrap:anywhere]">
@@ -29,7 +34,7 @@ export function ExploreSummary({ session, graph }: { session: ExploreSession; gr
         )}
       </div>
       <p>Local preview. The map and edits stay in memory until Tessera stops. Your files stay unchanged.</p>
-      {graph && graph.nodes.length > 0 && graph.edges.length === 0 && session.dependencies === 0 && (
+      {target && !navigation.hasLinks && session.dependencies === 0 && (
         <p><span className="font-medium text-t1">No links inferred.</span> {missingLinksHint(session.source)}</p>
       )}
       {warnings.length === 1 && warnings[0].length <= 160 ? (
