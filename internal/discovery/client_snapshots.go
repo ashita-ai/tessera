@@ -16,6 +16,7 @@ type specInventory struct {
 	service, title, path string
 	hosts, operations    map[string]bool
 	implemented          map[string]bool
+	unresolvedPaths      map[string]bool
 }
 
 // Read only path keys and server identity for discovery. This inventory is
@@ -31,7 +32,7 @@ func inventory(spec AutoDetectSpec, sig *codeSignals) specInventory {
 		Servers []struct{ URL string }
 		Paths   yaml.Node
 	}
-	if openapi.UnmarshalDocument(spec.Content, &doc) != nil || doc.Paths.Kind != yaml.MappingNode {
+	if openapi.UnmarshalDocument(spec.Content, &doc) != nil || (doc.Paths.Kind != yaml.MappingNode && doc.Paths.Kind != yaml.AliasNode) {
 		return info
 	}
 	info.title = strings.TrimSpace(doc.Info.Title)
@@ -46,29 +47,63 @@ func inventory(spec AutoDetectSpec, sig *codeSignals) specInventory {
 			shapes[routeShape(key)] = true
 		}
 	}
+	add := func(key string) {
+		info.operations[key] = true
+		if shapes[routeShape(key)] {
+			info.implemented[key] = true
+		}
+	}
+	// A shallow scan sees only explicit method keys. Let the contract
+	// engine resolve Path Item references and YAML aliases on valid input.
 	items := doc.Paths.Content
+	inheritedPaths := doc.Paths.Kind == yaml.AliasNode
 	for i := 0; i+1 < len(items); i += 2 {
 		path, methods := items[i].Value, items[i+1]
-		if !strings.HasPrefix(path, "/") || methods.Kind != yaml.MappingNode {
+		if path == "<<" {
+			inheritedPaths = true
 			continue
 		}
-		for j := 0; j+1 < len(methods.Content); j += 2 {
-			if method := strings.ToUpper(methods.Content[j].Value); isHTTPMethod(method) {
-				key := method + " " + path
-				info.operations[key] = true
-				if shapes[routeShape(key)] {
-					info.implemented[key] = true
-				}
+		if !strings.HasPrefix(path, "/") {
+			continue
+		}
+		unresolved := methods.Kind != yaml.MappingNode
+		for j := 0; methods.Kind == yaml.MappingNode && j+1 < len(methods.Content); j += 2 {
+			key := methods.Content[j].Value
+			if key == "$ref" || key == "<<" {
+				unresolved = true
+			} else if method := strings.ToUpper(key); isHTTPMethod(method) {
+				add(method + " " + path)
 			}
+		}
+		if unresolved {
+			if info.unresolvedPaths == nil {
+				info.unresolvedPaths = map[string]bool{}
+			}
+			info.unresolvedPaths[path] = true
+		}
+	}
+	if inheritedPaths || len(info.unresolvedPaths) != 0 {
+		if parsed, err := openapi.New().Parse(spec.Content); err == nil {
+			clear(info.operations)
+			clear(info.implemented)
+			for _, op := range parsed.Operations {
+				add(op.Key)
+			}
+			info.unresolvedPaths = nil
+		} else if inheritedPaths {
+			// A merge at the paths root can supply arbitrary operations.
+			clear(info.operations)
+			clear(info.implemented)
 		}
 	}
 	return info
 }
 
-func operationDifference(left, right map[string]bool) []string {
+func operationDifference(left, right specInventory) []string {
 	missing := map[string]bool{}
-	for key := range left {
-		if !right[key] {
+	for key := range left.operations {
+		_, path, _ := strings.Cut(key, " ")
+		if !right.operations[key] && !right.unresolvedPaths[path] {
 			missing[key] = true
 		}
 	}
@@ -153,8 +188,8 @@ func classifyOpenAPI(res *AutoDetectResult, signals map[string]*codeSignals, svc
 				canonical := index[producer]
 				res.ClientSnapshots = append(res.ClientSnapshots, domain.ClientSnapshot{
 					Consumer: info.service, Producer: canonical.service, RelPath: spec.RelPath, ProducerPath: canonical.path,
-					MissingOperations: operationDifference(canonical.operations, info.operations),
-					ExtraOperations:   operationDifference(info.operations, canonical.operations),
+					MissingOperations: operationDifference(canonical, info),
+					ExtraOperations:   operationDifference(info, canonical),
 				})
 				delete(svcs[info.service].ifaces, spec.InterfaceName)
 				continue

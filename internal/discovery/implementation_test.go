@@ -82,3 +82,46 @@ paths:
 		t.Fatalf("made a claim against unreadable paths: %+v", got)
 	}
 }
+
+func TestIndirectPathItemsWithDuplicateKeys(t *testing.T) {
+	const raw = `openapi: 3.1.0
+info: {title: Books, version: 1.0.0}
+servers: [{url: https://api.example.test/v2}]
+components:
+  pathItems:
+    read: &read
+      get: {}
+paths:
+  /books: {get: {}}
+  /authors/{name}: {$ref: '#/components/pathItems/read'}
+  /editors: *read
+  /translations:
+    <<: *read
+`
+	spec := AutoDetectSpec{ServiceName: "books", Protocol: domain.ProtocolOpenAPI, RelPath: "books.yaml", Content: raw}
+	sig := &codeSignals{routes: map[string]bool{"GET /authors/{id}": true, "GET /editors": true, "GET /translations": true}}
+	inv := inventory(spec, sig)
+	if len(inv.operations) != 4 || !inv.implemented["GET /authors/{name}"] || !inv.implemented["GET /editors"] || !inv.implemented["GET /translations"] {
+		t.Errorf("lost referenced operations from a valid inventory: %+v", inv)
+	}
+	spec.Content += "  /books: {post: {}}\n"
+	partial := inventory(spec, nil)
+	if extra := operationDifference(inv, partial); len(extra) > 0 {
+		t.Errorf("reported unresolved paths as client-only operations: %v", extra)
+	}
+	if missing := operationDifference(partial, inv); len(missing) != 1 || missing[0] != "POST /books" {
+		t.Errorf("lost a known client gap: %v", missing)
+	}
+	locations := map[string]string{
+		"GET /v2/books": "routes.go:2", "GET /v2/authors/{id}": "routes.go:3",
+		"GET /v2/editors": "routes.go:4", "GET /v2/translations": "routes.go:5", "GET /v2/other": "routes.go:6",
+	}
+	r := &AutoDetectResult{Specs: []AutoDetectSpec{spec}, RouteLocations: map[string]map[string]string{"books": locations}}
+	for k := range locations {
+		r.Dependencies = append(r.Dependencies, domain.InferredDepInfo{Consumer: "client", Producer: "books", OperationKey: k, Source: "code:http", Evidence: "client.go:12"})
+	}
+	matches, got := compareImplementations(r)
+	if len(matches) > 0 || len(got) != 2 || got[0].Code != "INVALID_OPENAPI" || got[1].Code != "CALLED_ROUTE_UNDOCUMENTED" || got[1].Operation != "GET /v2/other" {
+		t.Fatalf("expected the duplicate diagnostic and only the independent gap: %+v", got)
+	}
+}

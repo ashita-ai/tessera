@@ -19,11 +19,12 @@ type documentedRoute struct {
 }
 
 type implementationIndex struct {
-	paths       []string
-	operations  map[string]documentedRoute
-	swaggerBase string
-	invalid     bool
-	unreadable  bool
+	paths           []string
+	operations      map[string]documentedRoute
+	unresolvedPaths map[string]bool
+	swaggerBase     string
+	invalid         bool
+	unreadable      bool
 }
 
 // Some projects register the server prefix in a proxy, others in the app.
@@ -115,6 +116,12 @@ func compareImplementations(res *AutoDetectResult) ([]domain.RouteMatch, []domai
 			idx.paths = append(idx.paths, spec.RelPath)
 			prefixes, _ := serverPrefixes(spec.Content)
 			for _, prefix := range prefixes {
+				for p := range inv.unresolvedPaths {
+					if idx.unresolvedPaths == nil {
+						idx.unresolvedPaths = map[string]bool{}
+					}
+					idx.unresolvedPaths[routeShape(normalizeRoutePath(prefix+p))] = true
+				}
 				for key := range inv.operations {
 					method, p, _ := strings.Cut(key, " ")
 					idx.operations[routeShape(method+" "+normalizeRoutePath(prefix+p))] = documentedRoute{}
@@ -183,6 +190,9 @@ func compareImplementations(res *AutoDetectResult) ([]domain.RouteMatch, []domai
 			// A consistently mounted Swagger API need not document handlers
 			// outside its base path, such as a UI on the same server.
 			_, p, _ := strings.Cut(key, " ")
+			if idx.unresolvedPaths[routeShape(p)] {
+				continue
+			}
 			if base != "" && p != base && !strings.HasPrefix(p, base+"/") {
 				continue
 			}
