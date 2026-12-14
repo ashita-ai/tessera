@@ -2,6 +2,7 @@ import { useState } from "react";
 import type { DiffChange, InterfaceChange } from "@/lib/api";
 import { DirectionBadge, ProtocolBadge, SeverityBadge } from "@/components/shared/Badges";
 import { cn } from "@/lib/utils";
+import { AffectedOperations } from "./AffectedOperations";
 
 export function DiffChangeList({ changes }: { changes: DiffChange[] }) {
   if (!changes || changes.length === 0) {
@@ -13,7 +14,7 @@ export function DiffChangeList({ changes }: { changes: DiffChange[] }) {
   }
 
   return (
-    <div className="divide-y divide-line overflow-hidden rounded-lg border border-line bg-bg">
+    <div className="min-w-0 divide-y divide-line overflow-hidden rounded-lg border border-line bg-bg [overflow-wrap:anywhere]">
       {changes.map((ch, idx) => (
         <div
           key={`${ch.code}-${ch.path}-${idx}`}
@@ -45,6 +46,10 @@ export function DiffChangeList({ changes }: { changes: DiffChange[] }) {
             </p>
           )}
 
+          {(!!ch.locations?.length || !!ch.affected_operations?.length) && (
+            <AffectedOperations change={ch} />
+          )}
+
           {(ch.old_value || ch.new_value) && (
             <div className="mt-2 flex flex-wrap items-center gap-2 font-mono text-[11px]">
               {ch.old_value && (
@@ -70,7 +75,7 @@ export function InterfaceChangeCard({ change }: { change: InterfaceChange }) {
   const [showRaw, setShowRaw] = useState(false);
 
   return (
-    <div className="rounded-xl border border-line bg-bg-raised p-4">
+    <div className="min-w-0 rounded-xl border border-line bg-bg-raised p-4 [overflow-wrap:anywhere]">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-2.5">
           <ProtocolBadge protocol={change.protocol} />
@@ -81,7 +86,7 @@ export function InterfaceChangeCard({ change }: { change: InterfaceChange }) {
           </span>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           {change.diff.breaking_count > 0 && (
             <span className="rounded border border-red/30 bg-red-dim px-2 py-0.5 font-mono text-[10px] text-red">
               {change.diff.breaking_count} breaking

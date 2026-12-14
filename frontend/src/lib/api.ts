@@ -246,6 +246,8 @@ export interface BlastRadiusResult {
 }
 
 export interface DiffChange {
+  affected_operations?: string[];
+  locations?: { operation: string; path: string }[];
   code: string;
   operation?: string;
   path: string;
