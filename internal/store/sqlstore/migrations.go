@@ -2,6 +2,7 @@ package sqlstore
 
 import (
 	"context"
+	"crypto/sha256"
 	"fmt"
 	"strings"
 )
@@ -227,6 +228,20 @@ var incrementalAlterStatements = []string{
 	`ALTER TABLE services ADD COLUMN runtime_needs {{JSON}}`,
 }
 
+// Fingerprint both sets of ordered statements so a new migration is applied
+// once without a separate version counter. No SQL statement can contain NUL.
+func migrationFingerprint() string {
+	h := sha256.New()
+	for _, group := range [][]string{schemaStatements, incrementalAlterStatements} {
+		for _, stmt := range group {
+			h.Write([]byte(stmt))
+			h.Write([]byte{0})
+		}
+		h.Write([]byte{0})
+	}
+	return fmt.Sprintf("%x", h.Sum(nil))
+}
+
 func (s *SQLStore) migrate(ctx context.Context) error {
 	tx, err := s.pool.BeginTx(ctx, nil)
 	if err != nil {
@@ -234,6 +249,7 @@ func (s *SQLStore) migrate(ctx context.Context) error {
 	}
 	defer tx.Rollback()
 
+	var fingerprint string
 	jsonType := "TEXT"
 	if s.dialect == DialectPostgres {
 		jsonType = "JSONB"
@@ -242,6 +258,23 @@ func (s *SQLStore) migrate(ctx context.Context) error {
 		// setup until commit. A failed migration releases the lock too.
 		if _, err := tx.ExecContext(ctx, "SELECT pg_advisory_xact_lock(hashtext('ashita.tessera.schema'))"); err != nil {
 			return fmt.Errorf("lock schema: %w", err)
+		}
+
+		// IF NOT EXISTS on an index or column still locks its table. A
+		// restarting replica must not replay DDL against active reviews.
+		if _, err := tx.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS tessera_migrations (
+            fingerprint TEXT PRIMARY KEY,
+            applied_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+        )`); err != nil {
+			return fmt.Errorf("create migration history: %w", err)
+		}
+		fingerprint = migrationFingerprint()
+		var applied bool
+		if err := tx.QueryRowContext(ctx, s.rebind("SELECT EXISTS (SELECT 1 FROM tessera_migrations WHERE fingerprint = ?)"), fingerprint).Scan(&applied); err != nil {
+			return fmt.Errorf("read migration history: %w", err)
+		}
+		if applied {
+			return tx.Commit()
 		}
 	}
 	for i, stmt := range schemaStatements {
@@ -261,6 +294,11 @@ func (s *SQLStore) migrate(ctx context.Context) error {
 				continue
 			}
 			return fmt.Errorf("incremental migration failed: %w", err)
+		}
+	}
+	if s.dialect == DialectPostgres {
+		if _, err := tx.ExecContext(ctx, s.rebind("INSERT INTO tessera_migrations (fingerprint) VALUES (?)"), fingerprint); err != nil {
+			return fmt.Errorf("record migration: %w", err)
 		}
 	}
 	return tx.Commit()
