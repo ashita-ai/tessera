@@ -2,8 +2,6 @@ package coordinator_test
 
 import (
 	"errors"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
@@ -160,11 +158,7 @@ func TestCheckedPublicationRevalidatesConsumerImpact(t *testing.T) {
 }
 
 func TestConcurrentCheckedPublication(t *testing.T) {
-	dbs := map[string]string{"sqlite": "sqlite://" + filepath.Join(t.TempDir(), "shared.db")}
-	if url := os.Getenv("TESSERA_TEST_POSTGRES"); url != "" {
-		dbs["postgres"] = url
-	}
-	for name, url := range dbs {
+	for name, url := range testDatabases(t) {
 		t.Run(name, func(t *testing.T) {
 			ctx := t.Context()
 			// Separate pools exercise the database lock across server replicas.

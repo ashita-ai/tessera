@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -35,13 +36,19 @@ func submission(serviceID string, specs ...string) coordinator.PublishInput {
 	return in
 }
 
-// CI can run the same conflict scenarios against a disposable PostgreSQL database.
-func TestPublicationLifecycle(t *testing.T) {
-	databases := map[string]string{"sqlite": "sqlite://:memory:"}
+// File-backed SQLite supports lifecycle tests that close and reopen the pool.
+// CI also passes a disposable PostgreSQL database shared by parallel packages.
+func testDatabases(t *testing.T) map[string]string {
+	t.Helper()
+	databases := map[string]string{"sqlite": "sqlite://" + filepath.Join(t.TempDir(), "shared.db")}
 	if url := os.Getenv("TESSERA_TEST_POSTGRES"); url != "" {
 		databases["postgres"] = url
 	}
-	for name, url := range databases {
+	return databases
+}
+
+func TestPublicationLifecycle(t *testing.T) {
+	for name, url := range testDatabases(t) {
 		t.Run(name, func(t *testing.T) {
 			ctx := t.Context()
 			st, err := sqlstore.Open(ctx, url)
@@ -454,11 +461,7 @@ func TestUnattributedTrafficPreventsAutomaticPublication(t *testing.T) {
 }
 
 func TestUsageEvidenceChangesDuringReview(t *testing.T) {
-	dbs := map[string]string{"sqlite": "sqlite://:memory:"}
-	if dsn := os.Getenv("TESSERA_TEST_POSTGRES"); dsn != "" {
-		dbs["postgres"] = dsn
-	}
-	for db, dsn := range dbs {
+	for db, dsn := range testDatabases(t) {
 		t.Run(db, func(t *testing.T) {
 			ctx := t.Context()
 			st, err := sqlstore.Open(ctx, dsn)

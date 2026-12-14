@@ -1,7 +1,6 @@
 package coordinator_test
 
 import (
-	"os"
 	"testing"
 
 	"github.com/google/uuid"
@@ -15,11 +14,7 @@ import (
 )
 
 func TestPublishedCompatibilityIsInherited(t *testing.T) {
-	databases := map[string]string{"sqlite": "sqlite://:memory:"}
-	if raw := os.Getenv("TESSERA_TEST_POSTGRES"); raw != "" {
-		databases["postgres"] = raw
-	}
-	for name, dsn := range databases {
+	for name, dsn := range testDatabases(t) {
 		t.Run(name, func(t *testing.T) {
 			ctx := t.Context()
 			st, err := sqlstore.Open(ctx, dsn)
