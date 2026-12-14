@@ -1,7 +1,6 @@
 package discovery
 
 import (
-	"bytes"
 	"fmt"
 	"io"
 	"io/fs"
@@ -54,24 +53,28 @@ type AutoDetectResult struct {
 }
 
 type serviceRecord struct {
-	name         string
-	kind         domain.NodeKind
-	language     string
-	image        string
-	rootPath     string
-	hasExplicitR bool
-	imageOnly    bool
-	source       string
-	envVars      []envEntry
-	ifaces       map[string]bool
-	deps         map[string]bool
-	runtimeNeeds *domain.RuntimeNeeds
+	kubeNamespaces map[string]bool
+	destinations   map[string][]string
+	name           string
+	aliases        map[string]string // Service name to Kubernetes namespace
+	kind           domain.NodeKind
+	language       string
+	image          string
+	rootPath       string
+	hasExplicitR   bool
+	imageOnly      bool
+	source         string
+	envVars        []envEntry
+	ifaces         map[string]bool
+	deps           map[string]bool
+	runtimeNeeds   *domain.RuntimeNeeds
 }
 
 type envEntry struct {
-	key   string
-	value string
-	src   string // "docker-compose:env" or "kubernetes:env"
+	namespace string
+	key       string
+	value     string
+	src       string // "docker-compose:env" or "kubernetes:env"
 }
 
 var composeFileNames = map[string]bool{
@@ -203,6 +206,11 @@ func AutoDetectWithOptions(rootDir string, opts AutoDetectOptions) (*AutoDetectR
 		if rec.kind == domain.NodeService && kind != domain.NodeService {
 			rec.kind = kind
 		}
+		// A directory like services/stock owns its source even if a
+		// deployment snapshot for the same name appeared earlier.
+		if source == "directory" && rec.source == "kubernetes" && !rec.hasExplicitR {
+			rec.rootPath = normRoot
+		}
 		// Prefer higher-fidelity source and rootPath
 		if sourcePriority(source) > sourcePriority(rec.source) {
 			rec.source = source
@@ -223,6 +231,7 @@ func AutoDetectWithOptions(rootDir string, opts AutoDetectOptions) (*AutoDetectR
 	}
 	var rawSpecs []DiscoveredSpec
 	var aspireFiles []string
+	var kube repoKubernetes
 	manifestSpecPaths := map[string]bool{}
 	var explicitDeps []domain.InferredDepInfo
 
@@ -383,7 +392,7 @@ func AutoDetectWithOptions(rootDir string, opts AutoDetectOptions) (*AutoDetectR
 
 			// Check for Kubernetes manifests in YAML files
 			if ext == ".yaml" || ext == ".yml" {
-				parseK8sManifests(data, filepath.Dir(rel), ensureSvc)
+				kube.read(data, filepath.Dir(rel), ensureSvc)
 			}
 		}
 		return nil
@@ -404,6 +413,7 @@ func AutoDetectWithOptions(rootDir string, opts AutoDetectOptions) (*AutoDetectR
 		}
 	}
 	unclaimed := discoverCodeMarkerServices(root, svcs, ensureSvc, specDirs)
+	kube.resolve(svcs, explicitDeps, ensureSvc)
 	rawSpecs = bundleGRPCSpecs(root, rawSpecs, res, manifestSpecPaths, normSpecPaths)
 	rawSpecs = assignGRPCSpecs(rawSpecs, svcs, res, manifestSpecPaths, normSpecPaths)
 
@@ -495,10 +505,20 @@ func AutoDetectWithOptions(rootDir string, opts AutoDetectOptions) (*AutoDetectR
 	}
 	sort.Strings(knownNames)
 
+	hosts := indexServiceHosts(svcs)
 	for _, svcName := range knownNames {
 		rec := svcs[svcName]
 		for _, env := range rec.envVars {
-			targets := extractReferencedServices(env.value, svcs)
+			targets := extractReferencedServices(env, hosts)
+			// Named endpoints can differ from the provider name. Even an
+			// external literal must take precedence over a key-based guess.
+			if env.namespace != "" || (strings.Contains(env.value, "://") && !strings.Contains(env.value, "$")) {
+				if rec.destinations == nil {
+					rec.destinations = map[string][]string{}
+				}
+				key := strings.ToUpper(env.key)
+				rec.destinations[key] = uniqueSorted(append(rec.destinations[key], targets...))
+			}
 			for _, target := range targets {
 				if target == svcName {
 					continue
@@ -550,14 +570,15 @@ func AutoDetectWithOptions(rootDir string, opts AutoDetectOptions) (*AutoDetectR
 			kind = domain.NodeService
 		}
 		res.Services = append(res.Services, domain.DiscoveredService{
-			Name:         rec.name,
-			Kind:         kind,
-			Language:     rec.language,
-			RootPath:     rec.rootPath,
-			Source:       rec.source,
-			Interfaces:   sortedKeys(rec.ifaces),
-			Dependencies: sortedKeys(rec.deps),
-			RuntimeNeeds: rec.runtimeNeeds,
+			Name:           rec.name,
+			Kind:           kind,
+			Language:       rec.language,
+			RootPath:       rec.rootPath,
+			Source:         rec.source,
+			Interfaces:     sortedKeys(rec.ifaces),
+			ServiceAliases: sortedKeys(rec.aliases),
+			Dependencies:   sortedKeys(rec.deps),
+			RuntimeNeeds:   rec.runtimeNeeds,
 		})
 	}
 	sort.Slice(res.Specs, func(i, j int) bool {
@@ -723,87 +744,6 @@ func parseDockerCompose(
 	}
 }
 
-func parseK8sManifests(
-	data []byte,
-	manifestDir string,
-	ensureSvc func(name, rootPath, source string, kind domain.NodeKind) *serviceRecord,
-) {
-	dec := yaml.NewDecoder(bytes.NewReader(data))
-	for {
-		var doc struct {
-			APIVersion string `yaml:"apiVersion"`
-			Kind       string `yaml:"kind"`
-			Metadata   struct {
-				Name   string            `yaml:"name"`
-				Labels map[string]string `yaml:"labels"`
-			} `yaml:"metadata"`
-			Spec struct {
-				Template struct {
-					Spec struct {
-						Containers     []k8sContainer `yaml:"containers"`
-						InitContainers []k8sContainer `yaml:"initContainers"`
-					} `yaml:"spec"`
-				} `yaml:"template"`
-			} `yaml:"spec"`
-		}
-		err := dec.Decode(&doc)
-		if err == io.EOF {
-			break
-		}
-		if err != nil {
-			break
-		}
-		if doc.APIVersion == "" || doc.Kind == "" {
-			continue
-		}
-		switch doc.Kind {
-		case "Deployment", "StatefulSet", "DaemonSet", "Service":
-			name := strings.TrimSpace(doc.Metadata.Name)
-			if name == "" {
-				name = doc.Metadata.Labels["app.kubernetes.io/name"]
-			}
-			if name == "" {
-				name = doc.Metadata.Labels["app"]
-			}
-			if name == "" {
-				continue
-			}
-			nodeKind := domain.NodeService
-			for _, c := range doc.Spec.Template.Spec.Containers {
-				if k, skip := classifyImageKind(c.Image); !skip && k != domain.NodeService {
-					nodeKind = k
-					break
-				}
-			}
-			rootPath := ""
-			normDir := normalizeRelPath(manifestDir)
-			if normDir != "" && !strings.HasPrefix(normDir, "k8s") && !strings.HasPrefix(normDir, "deploy") && !strings.HasPrefix(normDir, "manifests") {
-				rootPath = normDir
-			}
-			rec := ensureSvc(name, rootPath, "kubernetes", nodeKind)
-			if rec == nil {
-				continue
-			}
-			for _, c := range append(doc.Spec.Template.Spec.Containers, doc.Spec.Template.Spec.InitContainers...) {
-				for _, ev := range c.Env {
-					if ev.Value != "" {
-						rec.envVars = append(rec.envVars, envEntry{key: ev.Name, value: ev.Value, src: "kubernetes:env"})
-					}
-				}
-			}
-		}
-	}
-}
-
-type k8sContainer struct {
-	Name  string `yaml:"name"`
-	Image string `yaml:"image"`
-	Env   []struct {
-		Name  string `yaml:"name"`
-		Value string `yaml:"value"`
-	} `yaml:"env"`
-}
-
 func isInfraImage(image string) bool {
 	if image == "" {
 		return false
@@ -823,30 +763,23 @@ func isInfraImage(image string) bool {
 	return false
 }
 
-func extractReferencedServices(val string, svcs map[string]*serviceRecord) []string {
-	if val == "" {
+func extractReferencedServices(env envEntry, hosts map[string]*serviceRecord) []string {
+	val := env.value
+	if env.namespace != "" {
+		id, ok := kubeDestination(val, env.key, env.namespace)
+		if ok {
+			if rec := serviceHost(id.name, id.namespace, hosts); rec != nil {
+				return []string{rec.name}
+			}
+		}
 		return nil
 	}
 	found := map[string]bool{}
 	checkHost := func(host string) {
-		host = strings.ToLower(strings.TrimSpace(host))
-		if host == "" {
-			return
-		}
-		// Exact match
-		if _, ok := svcs[host]; ok {
-			found[host] = true
-			return
-		}
-		// K8s DNS form: <svc>.<ns>.svc(.cluster.local)
-		if idx := strings.IndexByte(host, '.'); idx > 0 {
-			prefix := host[:idx]
-			if _, ok := svcs[prefix]; ok {
-				found[prefix] = true
-			}
+		if rec := serviceHost(host, "", hosts); rec != nil {
+			found[rec.name] = true
 		}
 	}
-
 	for _, m := range hostURLPattern.FindAllStringSubmatch(val, -1) {
 		if len(m) > 1 {
 			checkHost(m[1])

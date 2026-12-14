@@ -439,6 +439,9 @@ func printScanSummary(out io.Writer, resp *domain.ScanResponse) {
 			fmt.Fprintf(out, "  (%s)", s.RootPath)
 		}
 		fmt.Fprintln(out)
+		if len(s.ServiceAliases) > 0 {
+			fmt.Fprintf(out, "    Kubernetes Services: %s\n", strings.Join(s.ServiceAliases, ", "))
+		}
 		if s.RuntimeNeeds != nil && len(s.RuntimeNeeds.InferredOwners) > 0 {
 			fmt.Fprintf(out, "    Owners:    %s\n", strings.Join(s.RuntimeNeeds.InferredOwners, ", "))
 		}

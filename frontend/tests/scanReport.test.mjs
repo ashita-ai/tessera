@@ -76,3 +76,8 @@ test("calls missing from a client copy appear first and only once", () => {
   assert.deepEqual(groups.map((group) => group.ops), [["POST /items"], ["GET /items"], ["PATCH /old"]]);
   assert.equal(skipsPublication({ code: "CALLED_ROUTE_UNDOCUMENTED" }), false);
 });
+
+test("finds canonical workloads by the Kubernetes Service name", () => {
+  const result = { services: [{ name: "stock", service_aliases: ["shop-public"] }] };
+  assert.deepEqual(scanReport(result, "shop-public").nodes.map(node => node.name), ["stock"]);
+});

@@ -64,11 +64,15 @@ Tessera discovers all of the following automatically from connected Git reposito
 |---|---|
 | `tessera.yaml` / `tessera.yml` | Service name, owning team, tier, `otel_service_name`, interface list, SLO guarantees, and explicit `dependencies` (with `used_fields`). |
 | `docker-compose.yml` | Service definitions (`services:`), explicit `depends_on:` edges, and cross-service environment URLs (e.g., `ORDERS_API_URL=http://orders-api:8080`). |
-| Kubernetes manifests (`Deployment`, `Service`, `Ingress`) | Service names, labels, container env service URLs, and ports. |
+| Kubernetes YAML (`Deployment`, `StatefulSet`, `DaemonSet`, `Service`) | Workload names, Service selectors, pod labels and literal destinations in container environment variables. |
 | OpenAPI 3.x (`.yaml`, `.yml`, `.json`) | Endpoints, parameters, request/response schemas, status codes, and security requirements. |
 | Protobuf (`.proto`) | Services, RPC methods, streaming modes, messages, wire tags, and enums. |
 | GraphQL SDL (`.graphql`, `.gql`) | `Query`, `Mutation`, `Subscription` operations, arguments, input types, and object types. |
 | `CODEOWNERS` (`.github/CODEOWNERS`, `CODEOWNERS`, `docs/CODEOWNERS`) | Path-to-team ownership mappings so auto-discovered services automatically attach to the right owning team. |
+
+Repository scans group a Service with its workload when the selector matches exactly one workload in the same directory and namespace. Repeated definitions must agree. An independently declared service keeps its own identity. Look for `service_aliases` in `tessera scan . --format json` or search the scan preview by DNS name.
+
+For a chart or multiple deployment variants, [map the rendered application](../guides/docker.md#map-a-kubernetes-application) to resolve selectors across the complete set of resources. Use OpenTelemetry to confirm actual traffic.
 
 ### Connect a Git Repository via API
 

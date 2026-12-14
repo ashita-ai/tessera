@@ -40,14 +40,15 @@ type SyncReport struct {
 
 // DiscoveredService describes a service or infrastructure node automatically detected in a repository or directory.
 type DiscoveredService struct {
-	Name         string        `json:"name"`
-	Kind         NodeKind      `json:"kind,omitempty"`
-	Language     string        `json:"language,omitempty"`
-	RootPath     string        `json:"root_path,omitempty"`
-	Source       string        `json:"source"`
-	Interfaces   []string      `json:"interfaces,omitempty"`
-	Dependencies []string      `json:"dependencies,omitempty"`
-	RuntimeNeeds *RuntimeNeeds `json:"runtime_needs,omitempty"`
+	ServiceAliases []string      `json:"service_aliases,omitempty"`
+	Name           string        `json:"name"`
+	Kind           NodeKind      `json:"kind,omitempty"`
+	Language       string        `json:"language,omitempty"`
+	RootPath       string        `json:"root_path,omitempty"`
+	Source         string        `json:"source"`
+	Interfaces     []string      `json:"interfaces,omitempty"`
+	Dependencies   []string      `json:"dependencies,omitempty"`
+	RuntimeNeeds   *RuntimeNeeds `json:"runtime_needs,omitempty"`
 }
 
 // DiscoveredSpecInfo describes an API specification file assigned to a discovered service.

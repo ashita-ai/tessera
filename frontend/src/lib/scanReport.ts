@@ -5,6 +5,7 @@ import type {
 export function serviceNeeds(svc: DiscoveredService) {
   const rn = svc.runtime_needs;
   return {
+    "Kubernetes Services": svc.service_aliases ?? [],
     Routes: svc.exposed_routes?.length ? svc.exposed_routes : (rn?.exposed_routes ?? []),
     Databases: svc.databases?.length ? svc.databases : (rn?.databases ?? []),
     Queues: svc.queues?.length ? svc.queues : (rn?.queues ?? []),

@@ -235,11 +235,9 @@ func ParseDockerInspectJSON(raw []byte) (*domain.InfraDiscoveryResponse, error) 
 			continue
 		}
 		for _, ev := range rec.envList {
-			targets := extractReferencedServices(ev.value, svcLookup)
+			targets := extractReferencedServices(ev, svcLookup)
 			for _, t := range targets {
-				if canonical, ok := aliasMap[t]; ok {
-					addEdge(name, canonical, "docker:env", "env:"+ev.key)
-				}
+				addEdge(name, t, "docker:env", "env:"+ev.key)
 			}
 			// Direct host match for *_HOST / *_ADDR env vars (e.g. REDIS_HOST=redis)
 			upperK := strings.ToUpper(ev.key)

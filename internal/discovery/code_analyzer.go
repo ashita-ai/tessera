@@ -695,11 +695,18 @@ func analyzeCodebase(
 	// Seed env vars already parsed from docker-compose & k8s into each service's signals
 	for _, rec := range appServices {
 		sig := signalsBySvc[rec.name]
+		// Deployment endpoints were resolved in their namespace. Reuse
+		// infrastructure hints without adding unscoped host or key guesses.
+		infra := &codeSignals{databases: sig.databases, queues: sig.queues, externalAPIs: sig.externalAPIs, calledHosts: map[string]string{}, calledEnvRef: map[string]string{}}
 		for _, ev := range rec.envVars {
 			key := strings.TrimSpace(ev.key)
 			if key != "" && !ignoredEnvVars[key] {
 				sig.envVars[key] = true
-				checkEnvKeyAndValue(sig, key, ev.value)
+				if _, explicit := rec.destinations[strings.ToUpper(key)]; explicit {
+					checkEnvKeyAndValue(infra, key, ev.value)
+				} else {
+					checkEnvKeyAndValue(sig, key, ev.value)
+				}
 			}
 		}
 	}
@@ -841,6 +848,7 @@ func analyzeCodebase(
 		}
 	}
 
+	hosts := indexServiceHosts(svcs)
 	specs := classifyOpenAPI(res, signalsBySvc, svcs)
 	for _, snapshot := range res.ClientSnapshots {
 		addDep(domain.InferredDepInfo{Consumer: snapshot.Consumer, Producer: snapshot.Producer, OperationKey: "*", Source: "code:client-snapshot", Evidence: snapshot.RelPath + " → " + snapshot.ProducerPath})
@@ -920,7 +928,8 @@ func analyzeCodebase(
 		// Wire outgoing service-to-service calls inferred from source code URLs & *_SERVICE_URL env vars
 		for _, host := range sortedKeys(sig.calledHosts) {
 			ev := sig.calledHosts[host]
-			for _, target := range matchHostToKnownServices(host, svcs) {
+			if dest := serviceHost(host, "", hosts); dest != nil {
+				target := dest.name
 				if target == rec.name {
 					continue
 				}
@@ -935,7 +944,7 @@ func analyzeCodebase(
 		}
 		for _, envKey := range sortedKeys(sig.calledEnvRef) {
 			ev := sig.calledEnvRef[envKey]
-			for _, target := range matchEnvKeyToKnownServices(envKey, svcs) {
+			for _, target := range rec.envServices(envKey, svcs) {
 				// A frontend origin is frequently only a redirect or CORS
 				// target. Keep actual HTTP calls, not a name-only guess.
 				if target == rec.name || (isFrontendService(svcs[target]) && strings.HasSuffix(envKey, "FRONTEND_URL")) || (rec.source == "kubernetes" && rec.name == target+"-api") {
@@ -1366,25 +1375,12 @@ func recordSourceHost(sig *codeSignals, host string) {
 	}
 }
 
-func matchHostToKnownServices(host string, svcs map[string]*serviceRecord) []string {
-	h := strings.ToLower(strings.TrimSpace(host))
-	if h == "" {
-		return nil
-	}
-	found := map[string]bool{}
-	if _, ok := svcs[h]; ok {
-		found[h] = true
-	}
-	if idx := strings.IndexByte(h, '.'); idx > 0 {
-		prefix := h[:idx]
-		if _, ok := svcs[prefix]; ok && serviceDNSName(h, prefix) {
-			found[prefix] = true
+func (rec *serviceRecord) envServices(envKey string, svcs map[string]*serviceRecord) []string {
+	if rec != nil {
+		if targets, ok := rec.destinations[strings.ToUpper(envKey)]; ok {
+			return targets
 		}
 	}
-	return sortedKeys(found)
-}
-
-func matchEnvKeyToKnownServices(envKey string, svcs map[string]*serviceRecord) []string {
 	upper := stripFrontendEnvPrefix(strings.ToUpper(strings.TrimSpace(envKey)))
 	stem := ""
 	for _, suf := range []string{"_SERVICE_URL", "_API_URL", "_BASE_URL", "_SVC_URL", "_ENDPOINT", "_GRPC_ADDR", "_URL", "_ADDR", "_HOST"} {

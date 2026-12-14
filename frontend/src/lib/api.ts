@@ -461,6 +461,7 @@ export interface Repository {
 }
 
 export interface DiscoveredService {
+  service_aliases?: string[];
   name: string;
   root_path?: string;
   source: string;

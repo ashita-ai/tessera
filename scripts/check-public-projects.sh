@@ -55,7 +55,9 @@ check_project() {
 check_project apache/airflow 8d7eed76a97ef2c3e0032503d47933bf7ab31eda \
     'edge("edge3"; "airflow-core"; "GET /api/v2/version")'
 check_project GoogleCloudPlatform/microservices-demo d2e4dbdd50def1eb3afd8a73e0900628fd95fa53 \
-    'edge("checkoutservice"; "cartservice"; "hipstershop.CartService/EmptyCart")'
+    'edge("checkoutservice"; "cartservice"; "hipstershop.CartService/EmptyCart") and
+     any(.services[]; .name == "frontend" and .service_aliases == ["frontend-external"]) and
+     (any(.services[]; .name == "frontend-external") | not)'
 check_project open-telemetry/opentelemetry-demo bc82e79f8e7224c4604e9f6bf1df2d81cd471d73 \
     'edge("checkout"; "cart"; "oteldemo.CartService/GetCart")'
 check_project dotnet/eShop f75cb1d7f56b6a65dbe0eb578a3e8317a542d6bd \

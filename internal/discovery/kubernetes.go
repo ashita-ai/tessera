@@ -41,9 +41,10 @@ type kubeContainer struct {
 }
 
 type kubeObject struct {
-	Kind     string
-	Metadata kubeMetadata
-	Spec     struct {
+	APIVersion string `yaml:"apiVersion"`
+	Kind       string
+	Metadata   kubeMetadata
+	Spec       struct {
 		Selector map[string]any
 		Template struct {
 			Metadata kubeMetadata
@@ -243,6 +244,13 @@ func matchesSelector(sel map[string]any, labels map[string]string) bool {
 type kubeLabel struct{ namespace, key, value string }
 type kubeLabelIndex map[kubeLabel][]*kubeWorkload
 
+func (index kubeLabelIndex) add(w *kubeWorkload) {
+	for key, value := range w.labels {
+		label := kubeLabel{w.node.Namespace, key, value}
+		index[label] = append(index[label], w)
+	}
+}
+
 // Start with the rarest matching pod label in the Service's namespace.
 // Two matches are enough to know an alias would be ambiguous.
 func (index kubeLabelIndex) resolve(id kubeID, selector map[string]any) (match *kubeWorkload, ambiguous bool) {
@@ -320,10 +328,7 @@ func kubeGraph(items []kubeObject, target string) (*domain.InfraDiscoveryRespons
 			services = append(services, item)
 		} else {
 			w := add(item)
-			for key, value := range w.labels {
-				label := kubeLabel{ns, key, value}
-				pods[label] = append(pods[label], w)
-			}
+			pods.add(w)
 		}
 	}
 	// A Service routes to matching pod labels in its own namespace. Resolve

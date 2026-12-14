@@ -148,7 +148,7 @@ func matchHTTPCall(consumer *serviceRecord, call httpCall, targets []httpTarget,
 	hints := consumer.deps
 	if call.env != "" {
 		hints = map[string]bool{}
-		for _, name := range matchEnvKeyToKnownServices(call.env, svcs) {
+		for _, name := range consumer.envServices(call.env, svcs) {
 			hints[name] = true
 		}
 	}
@@ -157,7 +157,7 @@ func matchHTTPCall(consumer *serviceRecord, call httpCall, targets []httpTarget,
 		score := 1
 		switch {
 		case call.host != "":
-			if !target.hosts[call.host] && !serviceDNSName(call.host, target.name) {
+			if !target.hosts[call.host] && !svcs[target.name].matchesDNS(call.host) {
 				continue
 			}
 			score = 3
@@ -219,7 +219,13 @@ func addHTTPDependencies(apps []*serviceRecord, svcs map[string]*serviceRecord, 
 	}
 }
 
-func serviceDNSName(host, name string) bool {
-	parts := strings.Split(host, ".")
-	return len(parts) >= 3 && parts[0] == strings.ToLower(name) && parts[2] == "svc"
+func (rec *serviceRecord) matchesDNS(host string) bool {
+	if rec == nil {
+		return false
+	}
+	name, ns := strings.TrimSuffix(host, "."), ""
+	if strings.Contains(name, ".") {
+		name, ns = kubeDNSParts(name)
+	}
+	return (name == strings.ToLower(rec.name) || rec.aliases[name] != "") && rec.matchesNamespace(name, ns)
 }
