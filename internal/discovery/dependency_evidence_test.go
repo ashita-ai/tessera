@@ -71,3 +71,40 @@ func main() { _ = os.Getenv("REDIS_URL") }
 		t.Errorf("evidence = %q, want %q", evidence, want)
 	}
 }
+
+func TestDriverEvidenceCannotChooseBetweenInstances(t *testing.T) {
+	root := t.TempDir()
+	mustWriteFile(t, filepath.Join(root, "compose.yaml"), `services:
+  worker: {build: ./worker, depends_on: [db-light]}
+  db: {image: postgres:16}
+  db-light: {image: postgres:17}
+  kafka: {image: apache/kafka:latest}
+  other: {image: apache/kafka:latest}
+`)
+	mustWriteFile(t, filepath.Join(root, "worker", "main.go"), `package main
+import "os"
+func main() {
+  _ = os.Getenv("PGHOST")
+  _ = os.Getenv("KAFKA_BROKERS")
+}
+`)
+	res, err := discovery.AutoDetect(root, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var needs *domain.RuntimeNeeds
+	for _, svc := range res.Services {
+		if svc.Name == "worker" {
+			needs = svc.RuntimeNeeds
+		}
+		if svc.Name == "postgres" {
+			t.Fatal("invented a third database")
+		}
+	}
+	if needs == nil || !slices.Contains(needs.Databases, "postgres") || !slices.Contains(needs.Queues, "kafka") {
+		t.Fatalf("lost runtime needs %+v", needs)
+	}
+	if len(res.Dependencies) != 1 || res.Dependencies[0].Producer != "db-light" || res.Dependencies[0].Source != "docker-compose:depends_on" {
+		t.Fatalf("ambiguous driver attributed to an instance: %+v", res.Dependencies)
+	}
+}

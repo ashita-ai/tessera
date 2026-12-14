@@ -824,19 +824,19 @@ func analyzeCodebase(
 
 	grpcCalls.addDependencies(addDep)
 
-	// Build a lookup of existing infrastructure nodes (e.g. from docker-compose) so we don't duplicate
-	existingInfraByType := map[string]string{} // e.g. "postgres" -> "postgres" or "db"
+	// A driver or environment key identifies a technology, not an instance.
+	// Keep ambiguous requirements on the consumer without choosing a peer.
+	// Explicit Compose, manifest and URL references remain independent.
+	instances := map[string][]string{}
+	patterns := slices.Concat(dbPatterns, queuePatterns)
 	for name, rec := range svcs {
-		if rec.kind == domain.NodeDatabase || rec.kind == domain.NodeQueue || rec.kind == domain.NodeExternal {
-			ln := strings.ToLower(name)
-			li := strings.ToLower(rec.image)
-			existingInfraByType[ln] = name
-			for _, p := range append(append([]infraPattern{}, dbPatterns...), queuePatterns...) {
-				if strings.Contains(ln, p.name) || (li != "" && strings.Contains(li, p.name)) {
-					if _, exists := existingInfraByType[p.name]; !exists {
-						existingInfraByType[p.name] = name
-					}
-				}
+		if rec.kind != domain.NodeDatabase && rec.kind != domain.NodeQueue {
+			continue
+		}
+		lower, image := strings.ToLower(name), strings.ToLower(rec.image)
+		for _, p := range patterns {
+			if rec.kind == p.kind && (strings.Contains(lower, p.name) || strings.Contains(image, p.name)) {
+				instances[p.name] = append(instances[p.name], name)
 			}
 		}
 	}
@@ -880,41 +880,28 @@ func analyzeCodebase(
 			}
 		}
 
-		// Wire Databases
-		for _, dbName := range codeDatabases {
-			nodeName := dbName
-			if mapped, ok := existingInfraByType[dbName]; ok {
-				nodeName = mapped
+		connectInfra := func(needs []string, kind domain.NodeKind) {
+			for _, technology := range needs {
+				name := technology
+				switch names := instances[technology]; len(names) {
+				case 0:
+					if target := svcs[name]; target != nil && target.kind != kind {
+						continue
+					}
+					ensureSvc(name, "", "code-analysis", kind)
+				case 1:
+					name = names[0]
+				default:
+					continue
+				}
+				addDep(domain.InferredDepInfo{
+					Consumer: rec.name, Producer: name, OperationKey: "*",
+					Source: "code:" + string(kind), Evidence: string(kind) + " dependency: " + technology,
+				})
 			}
-			if _, exists := svcs[nodeName]; !exists {
-				ensureSvc(nodeName, "", "code-analysis", domain.NodeDatabase)
-			}
-			addDep(domain.InferredDepInfo{
-				Consumer:     rec.name,
-				Producer:     nodeName,
-				OperationKey: "*",
-				Source:       "code:database",
-				Evidence:     "database dependency: " + dbName,
-			})
 		}
-
-		// Wire Queues
-		for _, qName := range codeQueues {
-			nodeName := qName
-			if mapped, ok := existingInfraByType[qName]; ok {
-				nodeName = mapped
-			}
-			if _, exists := svcs[nodeName]; !exists {
-				ensureSvc(nodeName, "", "code-analysis", domain.NodeQueue)
-			}
-			addDep(domain.InferredDepInfo{
-				Consumer:     rec.name,
-				Producer:     nodeName,
-				OperationKey: "*",
-				Source:       "code:queue",
-				Evidence:     "queue dependency: " + qName,
-			})
-		}
+		connectInfra(codeDatabases, domain.NodeDatabase)
+		connectInfra(codeQueues, domain.NodeQueue)
 
 		// Wire External APIs
 		for _, extName := range codeExternal {
