@@ -305,10 +305,10 @@ func touchesFields(ch *domain.DiffChange, fields []string) bool {
 		u := normalizeField(field)
 		// GraphQL shared fields carry the field name on the declaring type,
 		// while callers can project it at any depth in a selection.
-		if strings.HasPrefix(ch.Code, "GQL_FIELD_") && strings.Contains("."+u+".", "."+fp+".") {
+		if strings.HasPrefix(ch.Code, "GQL_FIELD_") && strings.Contains("."+strings.ToLower(u)+".", "."+strings.ToLower(fp)+".") {
 			return true
 		}
-		if u == "" || fp == "" || fieldPathsOverlap(u, fp) {
+		if u == "" || fp == "" || fieldPathsOverlap(u, fp, ch.ExcludedKeys) {
 			return true
 		}
 	}
@@ -317,11 +317,18 @@ func touchesFields(ch *domain.DiffChange, fields []string) bool {
 
 // Parent selections cover their children. A dictionary wildcard covers
 // exactly one key at that depth (labels.*.id includes labels.us.id).
-func fieldPathsOverlap(a, b string) bool {
-	for {
+func fieldPathsOverlap(a, b string, excluded map[int][]string) bool {
+	for depth := 0; ; depth++ {
 		left, restA, moreA := strings.Cut(a, ".")
 		right, restB, moreB := strings.Cut(b, ".")
-		if left != right && left != "*" && right != "*" {
+		// JSON property names are case-sensitive. Only an exact name can
+		// rule out a match, even though projections normally fold case.
+		if right == "*" && left != "*" {
+			if _, found := slices.BinarySearch(excluded[depth], left); found {
+				return false
+			}
+		}
+		if !strings.EqualFold(left, right) && left != "*" && right != "*" {
 			return false
 		}
 		if !moreA || !moreB {
@@ -332,7 +339,7 @@ func fieldPathsOverlap(a, b string) bool {
 }
 
 func normalizeField(path string) string {
-	return strings.TrimPrefix(strings.ReplaceAll(strings.ToLower(strings.TrimSpace(path)), "[]", ""), ".")
+	return strings.TrimPrefix(strings.ReplaceAll(strings.TrimSpace(path), "[]", ""), ".")
 }
 
 func mapKeys(m map[string]bool) []string {

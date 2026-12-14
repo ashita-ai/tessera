@@ -279,6 +279,9 @@ type DiffChange struct {
 	OldValue           string         `json:"old_value,omitempty"`
 	NewValue           string         `json:"new_value,omitempty"`
 	FieldPath          string         `json:"field_path,omitempty"`
+	// ExcludedKeys records named properties outside a dictionary wildcard,
+	// indexed by zero-based field segment. Preserve these in pending reviews.
+	ExcludedKeys map[int][]string `json:"excluded_keys,omitempty"`
 }
 
 // DiffResult summarizes a protocol-native diff between two contract revisions.

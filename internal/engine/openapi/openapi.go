@@ -406,7 +406,12 @@ func diffSchema(op, loc, fieldPath string, oldS, newS *schema, isRequest bool, m
 				Message:  fmt.Sprintf("%s now %s additional properties at %s", op, action, loc),
 			})
 		} else if !oldS.closed && (oldS.additional != nil || newS.additional != nil) {
-			diffSchema(op, loc+".*", joinFieldPath(fieldPath, "*"), unconstrainedIfNil(oldS.additional), unconstrainedIfNil(newS.additional), isRequest, mode, changes)
+			start := len(*changes)
+			wildcard := joinFieldPath(fieldPath, "*")
+			diffSchema(op, loc+".*", wildcard, unconstrainedIfNil(oldS.additional), unconstrainedIfNil(newS.additional), isRequest, mode, changes)
+			if !isRequest {
+				excludeNamedFields((*changes)[start:], wildcard, oldS, newS)
+			}
 		}
 	}
 
@@ -515,6 +520,44 @@ func diffSchema(op, loc, fieldPath string, oldS, newS *schema, isRequest bool, m
 				Message:   fmt.Sprintf("New %s field %q added to %s", dir, subField, op),
 			})
 		}
+	}
+}
+
+// A wildcard represents only additionalProperties. Shared named properties
+// are compared separately, even if their own schemas also changed.
+func excludeNamedFields(changes []domain.DiffChange, wildcard string, oldS, newS *schema) {
+	if len(changes) == 0 || len(oldS.properties) == 0 || len(newS.properties) == 0 {
+		return
+	}
+	var keys []string
+	// Avoid quadratic growth when a large set of explicit keys accompanies
+	// many nested changes. Retain broader review coverage in that case.
+	budget := (64 << 10) / len(changes)
+	for key := range oldS.properties {
+		if newS.properties[key] == nil || key == "*" || strings.ContainsAny(key, ".[]") {
+			continue
+		}
+		budget -= len(key) + 3
+		if budget < 0 {
+			return
+		}
+		keys = append(keys, key)
+	}
+	if len(keys) == 0 {
+		return
+	}
+	sort.Strings(keys)
+	path := strings.TrimPrefix(strings.ReplaceAll(wildcard, "[]", ""), ".")
+	depth := strings.Count(path, ".")
+	for i := range changes {
+		ch := &changes[i]
+		if ch.Severity != domain.SeverityBreaking {
+			continue
+		}
+		if ch.ExcludedKeys == nil {
+			ch.ExcludedKeys = make(map[int][]string)
+		}
+		ch.ExcludedKeys[depth] = keys
 	}
 }
 

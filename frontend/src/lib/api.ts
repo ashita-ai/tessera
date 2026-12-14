@@ -268,6 +268,7 @@ export interface DiffChange {
   message: string;
   old_value?: string;
   new_value?: string;
+  excluded_keys?: Record<number, string[]>;
   field_path?: string;
   suggestion?: string;
 }

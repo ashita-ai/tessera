@@ -61,7 +61,7 @@ An explicit response code can replace an existing range or default. For example,
 
 ### Dictionaries and closed objects
 
-Tessera compares [`additionalProperties`](https://json-schema.org/understanding-json-schema/reference/object#additionalproperties) for JSON objects. For example, changing the value type of `scores` from string to integer affects `scores.*`. A caller reading `scores.eu` will see the change. A caller reading only `profile.id` will not. Use `*` at the dictionary key position to describe a field read across entries, such as `prices.*.currency`.
+Tessera compares [`additionalProperties`](https://json-schema.org/understanding-json-schema/reference/object#additionalproperties) for JSON objects. For example, changing the value type of `scores` from string to integer affects `scores.*`. A caller reading `scores.eu` will see the change. A caller reading only `profile.id` will not. If both versions declare `scores.currency` in `properties`, that key gets its own comparison. A caller reading only that key can skip the dictionary value change. Use `*` at the dictionary key position to describe a field read across entries, such as `prices.*.currency`.
 
 Setting `additionalProperties: false` on a previously open request can reject payloads that used to work. On a response, adding a field to a previously closed object can break clients whose decoders reject unknown keys.
 

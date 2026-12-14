@@ -184,3 +184,22 @@ func TestDottedKeyOnClosedResponseKeepsEnclosingScope(t *testing.T) {
 		}
 	}
 }
+
+func TestLargeDictionaryChangesKeepConservativeScope(t *testing.T) {
+	var keys []string
+	for i := range 64 {
+		keys = append(keys, strings.Repeat("k", 520+i)+": {}")
+	}
+	const changed = "{type: object, properties: {one: {type: string}, two: {type: string}}}"
+	schema := "{type: object, properties: {" + strings.Join(keys, ", ") + "}, additionalProperties: " + changed + "}"
+	next := strings.ReplaceAll(schema, "type: string", "type: integer")
+	diff := compareSchemas(t, composedDoc("{}", schema), composedDoc("{}", next), domain.CompatBackward)
+	if diff.BreakingCount != 2 {
+		t.Fatalf("expected two changes, got %d", diff.BreakingCount)
+	}
+	for _, ch := range diff.Changes {
+		if len(ch.ExcludedKeys) != 0 {
+			t.Fatal("duplicated large sets of property names across changes")
+		}
+	}
+}
