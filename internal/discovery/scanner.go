@@ -1,10 +1,12 @@
 package discovery
 
 import (
+	"encoding/json"
 	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 
 	"github.com/vektah/gqlparser/v2/ast"
@@ -90,11 +92,44 @@ func DetectSpec(filename, content string) (domain.Protocol, bool) {
 			OpenAPI string `yaml:"openapi"`
 			Swagger string `yaml:"swagger"`
 		}
-		if err := openapi.UnmarshalDocument(content, &header); err == nil && (header.OpenAPI != "" || header.Swagger != "") {
+		err := openapi.UnmarshalDocument(content, &header)
+		if header.OpenAPI != "" || header.Swagger != "" || (err != nil && hasAPIVersion(content)) {
 			return domain.ProtocolOpenAPI, true
 		}
 	}
 	return "", false
+}
+
+// Keep a malformed document visible to scan and review when its root
+// version marker is intact. A dependency named openapi is not evidence.
+var apiVersionLine = regexp.MustCompile(`(?m)^["']?(?:openapi|swagger)["']?[ \t]*:[ \t]*["']?[23]\.\d+\b`)
+
+func hasAPIVersion(content string) bool {
+	content = strings.TrimSpace(strings.TrimPrefix(content, "\uFEFF"))
+	if !strings.HasPrefix(content, "{") {
+		return apiVersionLine.MatchString(content)
+	}
+	// A JSON header may follow a nested info object. Check top-level
+	// fields only, stopping at the first unreadable value.
+	dec := json.NewDecoder(strings.NewReader(content))
+	if _, err := dec.Token(); err != nil {
+		return false
+	}
+	for dec.More() {
+		token, err := dec.Token()
+		key, ok := token.(string)
+		if err != nil || !ok {
+			return false
+		}
+		var value json.RawMessage
+		if dec.Decode(&value) != nil {
+			return false
+		}
+		if key == "openapi" || key == "swagger" {
+			return apiVersionLine.MatchString(key + ":" + string(value))
+		}
+	}
+	return false
 }
 
 // ScanDirectory walks rootDir to discover tessera.yaml manifests, OpenAPI/gRPC/GraphQL specs, and CODEOWNERS.

@@ -41,3 +41,23 @@ func TestUnicodeEscapesPreserveValidation(t *testing.T) {
 		t.Fatalf("changed single-quoted YAML scalar: %+v, %v", parsed, err)
 	}
 }
+
+func TestDocumentRequiresOneCompleteContract(t *testing.T) {
+	const valid = "openapi: 3.1.0\npaths: {}\n"
+	for _, raw := range []string{
+		valid + "---\n" + valid,
+		valid + "---\n[",
+		`{"openapi":"3.1.0","paths":{}},"info":{`,
+		`{"openapi":"3.1.0","paths":{}} {"paths":{}}`,
+	} {
+		if _, err := openapi.New().Parse(raw); err == nil {
+			t.Errorf("accepted trailing content: %s", raw)
+		}
+		if _, err := openapi.New().Diff(valid, raw, domain.CompatBackward); err == nil {
+			t.Errorf("compared only the first document: %s", raw)
+		}
+	}
+	if _, err := openapi.New().Parse("---\n" + valid + "...\n# end of API\n"); err != nil {
+		t.Fatalf("single YAML document with explicit terminator: %v", err)
+	}
+}

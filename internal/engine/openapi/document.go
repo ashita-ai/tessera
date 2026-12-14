@@ -2,6 +2,8 @@ package openapi
 
 import (
 	"encoding/json"
+	"fmt"
+	"io"
 	"regexp"
 	"strconv"
 	"strings"
@@ -29,5 +31,22 @@ func UnmarshalDocument(raw string, dest any) error {
 			return string(utf16.DecodeRune(rune(high), rune(low)))
 		})
 	}
-	return yaml.Unmarshal([]byte(raw), dest)
+	// yaml.Unmarshal stops after the first document, so a malformed suffix
+	// or a second contract could otherwise pass a compatibility check.
+	decoder := yaml.NewDecoder(strings.NewReader(raw))
+	if err := decoder.Decode(dest); err != nil {
+		if err == io.EOF {
+			return fmt.Errorf("empty OpenAPI document")
+		}
+		return err
+	}
+	var extra yaml.Node
+	switch err := decoder.Decode(&extra); err {
+	case io.EOF:
+		return nil
+	case nil:
+		return fmt.Errorf("expected one OpenAPI document, found another at line %d", extra.Line)
+	default:
+		return fmt.Errorf("invalid trailing content: %w", err)
+	}
 }

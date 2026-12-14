@@ -2,6 +2,8 @@
 
 Tessera v2 parses OpenAPI 3.0 and 3.1 specifications (YAML or JSON) natively with internal `$ref` expansion, OpenAPI 3.0 `nullable: true` and OpenAPI 3.1 `type: ["string", "null"]` support, security requirement tracking, and directional request/response variance diffing.
 
+Keep one OpenAPI document per file. Tessera rejects duplicate keys, unexpected trailing content and multiple YAML documents. Stage new files before running `tessera review` so it can report incomplete contracts with a recognizable top-level version marker.
+
 ## 1. Define Your Service Manifest
 
 Create a `tessera.yaml` alongside your OpenAPI spec:

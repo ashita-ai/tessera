@@ -69,6 +69,15 @@ func TestReviewWorkingTree(t *testing.T) {
 	if err != nil || report2.Invalid != 1 || report2.Breaking != 2 {
 		t.Fatalf("invalid spec hid breaks: %+v %v", report2, err)
 	}
+	// A new file has no valid baseline to fall back to during detection.
+	write("api/draft.yaml", "openapi: 3.1.0\npaths: [")
+	write("api/public.json", `{"info":{"title":"Demo"},"openapi":"3.1.0","paths":{`)
+	write("api/package.json", `{"dependencies":{"openapi":"3.1.0"},"scripts":{`)
+	git("add", "api/draft.yaml", "api/public.json", "api/package.json")
+	report3, err := reviewGit(t.Context(), base, "HEAD")
+	if err != nil || report3.Invalid != 3 || report3.Breaking != 2 || len(report3.Files) != len(report2.Files)+2 {
+		t.Fatalf("new invalid contracts escaped review: %+v %v", report3, err)
+	}
 	if _, err := reviewGit(t.Context(), base, "--bad-ref"); err == nil {
 		t.Fatal("invalid base accepted")
 	}

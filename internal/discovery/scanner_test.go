@@ -150,3 +150,26 @@ func TestDetectOpenAPIWithEscapedJSONTitle(t *testing.T) {
 		t.Fatalf("escaped JSON title prevented discovery: %s, %v", protocol, ok)
 	}
 }
+
+func TestIncompleteDocumentsRetainRootVersionEvidence(t *testing.T) {
+	for _, raw := range []string{
+		"openapi: 3.1.0\npaths: [",
+		"---\n'swagger': '2.0'\npaths: {}\npaths: {}",
+		`{"info":{"title":"Demo"}, "openapi":"3.0.3","paths":{`,
+		`{"swagger": "2.0", "paths": [`,
+	} {
+		if protocol, ok := discovery.DetectSpec("draft.yaml", raw); !ok || protocol != domain.ProtocolOpenAPI {
+			t.Errorf("lost invalid spec %q", raw)
+		}
+	}
+	for _, raw := range []string{
+		"dependencies:\n  swagger: 2.0\nbroken: [",
+		`{"dependencies":{"openapi":"3.0.3"},"scripts":{`,
+		`{"openapi":{"generator":"test"}, "scripts":{`,
+		"kind: ConfigMap\ndata:\n  spec: |\n    openapi: 3.1.0\n---\nkind: Service",
+	} {
+		if _, ok := discovery.DetectSpec("config.yaml", raw); ok {
+			t.Errorf("misclassified %q", raw)
+		}
+	}
+}
