@@ -136,6 +136,8 @@ jobs:
           go-version: '1.26.x'
       - name: Build Linux, macOS and Windows downloads
         run: scripts/package.sh "$ARCH" "$VERSION"
+      - name: Open a local map with the Linux download
+        run: node scripts/smoke-download.mjs bin/release "$VERSION"
       - name: Exercise the release container on its native CPU
         run: |
           docker build --target packaged --tag "tessera:$ARCH" \
@@ -182,8 +184,28 @@ jobs:
           compression-level: 0
           retention-days: 7
 
+  desktop:
+    needs: [go, downloads]
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-15-intel, macos-latest, windows-latest, windows-11-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: tessera-downloads
+          path: dist
+      - name: Open a local map with the native desktop download
+        run: node scripts/smoke-download.mjs dist ${{ needs.go.outputs.version }}
+
   release:
-    needs: [downloads, image]
+    needs: [downloads, desktop, image]
     if: github.event_name == 'push' && github.ref_type == 'tag' && startsWith(github.ref, 'refs/tags/v2.')
     runs-on: ubuntu-latest
     timeout-minutes: 15

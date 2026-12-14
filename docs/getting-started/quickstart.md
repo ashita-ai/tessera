@@ -2,7 +2,7 @@
 
 ### Start with your repository
 
-From the Tessera source checkout, run `make build` and `export PATH="$PWD/bin:$PATH"`. The UI is already embedded. In the project you want to map, run one command.
+[Install a binary for your platform](installation.md) or run `make build` and `export PATH="$PWD/bin:$PATH"` from a Tessera source checkout. The UI is already embedded. In the project you want to map, run one command.
 
 ```bash
 tessera explore .

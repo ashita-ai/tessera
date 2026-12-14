@@ -2,7 +2,35 @@
 
 Tessera v2 ships as a single static Go binary (`CGO_ENABLED=0`) with the React + D3 UI embedded via `go:embed` and a pure-Go SQLite driver (`modernc.org/sqlite`) alongside PostgreSQL (`pgx/v5`). Install Git for repository sync and local revision reviews.
 
-## Option 1: Build from Source
+## Run a downloaded binary
+
+Choose a successful run on the intended revision under [GitHub Actions](https://github.com/ashita-ai/tessera/actions/workflows/ci.yml). Download and extract the **tessera-downloads** artifact. The archive contains six executables and `SHA256SUMS`. You only need the executable for your operating system and CPU.
+
+| Operating system | Intel or AMD 64-bit | Arm64 |
+|---|---|---|
+| Linux | `tessera-linux-amd64` | `tessera-linux-arm64` |
+| macOS | `tessera-darwin-amd64` | `tessera-darwin-arm64` (Apple silicon) |
+| Windows | `tessera-windows-amd64.exe` | `tessera-windows-arm64.exe` |
+
+On Linux and macOS, open a terminal in the extracted directory. With all six files present, run `sha256sum -c SHA256SUMS` on Linux or `shasum -a 256 -c SHA256SUMS` on macOS. After all checks pass, select the matching file from the table. For example, on Apple silicon run
+
+```sh
+chmod +x tessera-darwin-arm64
+./tessera-darwin-arm64 explore /path/to/project
+```
+
+On Windows, open PowerShell in the extracted directory. For an Intel or AMD processor, run
+
+```powershell
+$file = 'tessera-windows-amd64.exe'
+$hash = (Get-FileHash $file -Algorithm SHA256).Hash.ToLowerInvariant()
+if ((Get-Content SHA256SUMS) -cnotcontains "$hash  $file") { throw "Checksum mismatch" }
+& ".\$file" explore C:\path\to\project
+```
+
+Open the loopback URL printed by the command. For regular use, rename the selected file to `tessera` or `tessera.exe` and place it in a directory on your PATH. Try `tessera demo` for a seeded change review.
+
+## Build from source
 
 ### Prerequisites
 
@@ -13,18 +41,18 @@ Tessera v2 ships as a single static Go binary (`CGO_ENABLED=0`) with the React +
 git clone https://github.com/ashita-ai/tessera.git
 cd tessera
 
-# Build the React + D3 frontend and compile the static Go binary to ./bin/tessera
-make all
+# Use the checked-in React bundle and compile the binary to ./bin/tessera
+make build
 
 # Optional: install into your PATH
 cp bin/tessera /usr/local/bin/tessera
 tessera --help
 ```
 
-To rebuild only the Go binary (reusing the previously built `internal/ui/dist` assets):
+After editing the frontend, rebuild the embedded assets and the Go binary together.
 
 ```bash
-make build
+make all
 ```
 
 To build a fully static Linux binary (`CGO_ENABLED=0`):
@@ -33,7 +61,7 @@ To build a fully static Linux binary (`CGO_ENABLED=0`):
 CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags="-s -w" -o bin/tessera-linux-amd64 ./cmd/tessera
 ```
 
-## Option 2: Docker (Single Container with SQLite)
+## Docker with SQLite
 
 The repository includes a multi-stage `Dockerfile` (Node 22 UI build &rarr; Go 1.26 static build &rarr; Alpine 3.23 runtime image):
 
@@ -53,7 +81,7 @@ By default, the container runs:
 tessera serve  # The working directory is /data. Set DATABASE_URL to override SQLite.
 ```
 
-## Option 3: Docker Compose (with PostgreSQL 16)
+## Docker Compose with PostgreSQL 16
 
 For production-like setups backed by PostgreSQL:
 
@@ -68,13 +96,15 @@ This starts:
 
 See the [Docker & PostgreSQL Guide](../guides/docker.md) for production hardening, TLS termination, and Kubernetes deployment manifests.
 
-## Verify Your Installation
+## Verify a running server
+
+Use the address printed by `explore` or `demo`. For the default HTTP port, check the server with curl.
 
 ```bash
-curl -s http://localhost:9440/healthz
+curl -s http://127.0.0.1:9440/healthz
 ```
 
-Expected response:
+A development build on SQLite returns a response like this.
 
 ```json
 {
