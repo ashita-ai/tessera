@@ -507,7 +507,27 @@ export interface InferredDepInfo {
   evidence?: string;
 }
 
+export interface ClientSnapshot {
+  consumer: string;
+  producer: string;
+  rel_path: string;
+  producer_path: string;
+  missing_operations?: string[];
+  extra_operations?: string[];
+}
+
+export interface ImplementationFinding {
+  code: string;
+  service_name: string;
+  operation?: string;
+  spec_path?: string;
+  location?: string;
+  message: string;
+}
+
 export interface DiscoverScanResult {
+  client_snapshots?: ClientSnapshot[];
+  implementation_findings?: ImplementationFinding[];
   path: string;
   imported: boolean;
   services: DiscoveredService[];

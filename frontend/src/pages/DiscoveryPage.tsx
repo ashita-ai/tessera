@@ -3,14 +3,13 @@ import { Link, useLocation } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   api,
-  type DiscoveredService,
   type DiscoverScanResult,
   type InfraDiscoveryResponse,
   type Protocol,
   type NodeKind,
   type SyncReport,
 } from "@/lib/api";
-import { LanguageBadge, NodeKindBadge, ProtocolBadge, StatusBadge } from "@/components/shared/Badges";
+import { LanguageBadge, NodeKindBadge, StatusBadge } from "@/components/shared/Badges";
 import { EmptyState, LoadError, Skeleton } from "@/components/shared/EmptyState";
 import { Modal } from "@/components/shared/Modal";
 import { useToast } from "@/components/shared/Toast";
@@ -27,6 +26,8 @@ import {
   RefreshIcon,
   TrashIcon,
 } from "@/components/shared/Icons";
+import { ScanResults } from "@/components/discovery/ScanResults";
+import { hasScanResults, skipsPublication } from "@/lib/scanReport";
 import { invalidateContracts } from "@/lib/queryInvalidation";
 import { cn, extractErrorMessage, formatDate } from "@/lib/utils";
 
@@ -98,18 +99,6 @@ const TRACE_PRESETS: TracePreset[] = [
     latency: "145",
   },
 ];
-
-function extractServiceNeeds(svc: DiscoveredService) {
-  const rn = svc.runtime_needs;
-  return {
-    databases: svc.databases?.length ? svc.databases : (rn?.databases ?? []),
-    queues: svc.queues?.length ? svc.queues : (rn?.queues ?? []),
-    externalApis: svc.external_apis?.length ? svc.external_apis : (rn?.external_apis ?? []),
-    envVars: svc.env_vars?.length ? svc.env_vars : (rn?.env_vars ?? []),
-    owners: svc.inferred_owners?.length ? svc.inferred_owners : (rn?.inferred_owners ?? []),
-    routes: svc.exposed_routes?.length ? svc.exposed_routes : (rn?.exposed_routes ?? []),
-  };
-}
 
 export function DiscoveryPage() {
   const qc = useQueryClient();
@@ -212,7 +201,6 @@ export function DiscoveryPage() {
   });
 
   const scanMut = useMutation({
-
     mutationFn: (autoImport: boolean) =>
       api.discoverScan({
         path: scanPath.trim(),
@@ -221,24 +209,28 @@ export function DiscoveryPage() {
         synthesize_contracts: synthesizeContracts,
       }),
     onSuccess: (res, autoImport) => {
-      if (!res.services?.length && !res.specs?.length && !res.report?.errors?.length) {
+      if (!hasScanResults(res) && !res.report?.errors?.length) {
         toast.info("No services or contracts found", "Check the scan path or try a repository with an API definition.");
         return;
       }
+      if (autoImport) invalidateGraph();
+      if (res.implementation_findings?.some(skipsPublication)) {
+        toast.error("Invalid OpenAPI specification", "See Source checks for files that need a fix before publication.");
+        return;
+      }
       if (autoImport) {
-        invalidateGraph();
         if (res.report?.errors?.length) {
           toast.error("Import incomplete", res.report.errors[0]);
           return;
         }
         toast.success(
           "Repo scanned & mapped",
-          `${res.services?.length ?? 0} service(s), ${res.dependencies?.length ?? 0} edge(s), ${res.report?.contracts_published ?? 0} contract(s) mapped.`,
+          `Nodes mapped · ${res.report?.services_discovered?.length ?? 0}   Contracts published · ${res.report?.contracts_published ?? 0}`,
         );
       } else {
         toast.info(
           "Repo scan preview ready",
-          `Found ${res.services?.length ?? 0} service(s), ${res.specs?.length ?? 0} spec(s), ${res.dependencies?.length ?? 0} inferred edge(s).`,
+          "Review contracts, client copies and connections before importing.",
         );
       }
     },
@@ -248,7 +240,6 @@ export function DiscoveryPage() {
   });
 
   const scanResult = scanMut.data;
-  const importedNames = new Set(scanResult?.report?.services_discovered ?? []);
 
   const dockerMut = useMutation({
     mutationFn: (autoImport: boolean) => {
@@ -503,7 +494,7 @@ export function DiscoveryPage() {
               >
                 {scanMut.isPending && scanMut.variables ? "Mapping…" : "Scan & Map"}
               </button>
-              {scanResult?.imported && importedNames.size > 0 && (
+              {scanResult?.imported && !!scanResult.report?.services_discovered?.length && (
                 <Link
                   to="/"
                   className="ml-auto inline-flex items-center gap-1 font-mono text-[11px] text-accent hover:underline"
@@ -520,181 +511,15 @@ export function DiscoveryPage() {
             )}
 
             {scanResult && (
-              <div className="space-y-3 rounded-lg border border-line bg-bg p-3.5">
+              <section aria-label="Repository scan results" className="min-w-0 space-y-3 rounded-lg border border-line bg-bg p-3 [overflow-wrap:anywhere]">
                 <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line pb-2">
-                  <span className="truncate font-mono text-[11px] text-accent">
-                    {scanResult.path}
-                  </span>
-                  <span className="font-mono text-[10.5px] text-t3">
-                    {scanResult.services?.length ?? 0} node(s) &middot;{" "}
-                    {scanResult.specs?.length ?? 0} spec(s) &middot;{" "}
-                    {scanResult.dependencies?.length ?? 0} edge(s)
-                  </span>
+                  <h3 className="text-xs font-semibold text-t1">{scanResult.imported ? "Import results" : "Scan preview"}</h3>
+                  <span className="font-mono text-[11px] text-t2">{scanResult.path}</span>
                 </div>
-
                 <ImportErrors report={scanResult.report} />
                 <ScanGuidance result={scanResult} />
-                {(scanResult.services?.length ?? 0) > 0 && (
-                  <div className="max-h-72 space-y-2 overflow-y-auto pr-0.5">
-                    {scanResult.services.map((svc, i) => {
-                      const needs = extractServiceNeeds(svc);
-                      return (
-                        <div
-                          key={`${svc.name}-${i}`}
-                          className="space-y-1.5 rounded-lg border border-line/80 bg-bg-raised p-2.5"
-                        >
-                          <div className="flex flex-wrap items-center justify-between gap-2">
-                            <div className="flex flex-wrap items-center gap-1.5">
-                              {importedNames.has(svc.name) ? (
-                                <Link to={`/services/${encodeURIComponent(svc.name)}`} className="font-mono text-xs font-semibold text-accent hover:underline">
-                                  {svc.name} &rarr;
-                                </Link>
-                              ) : (
-                                <span className="font-mono text-xs font-semibold text-t1">{svc.name}</span>
-                              )}
-                              <NodeKindBadge kind={svc.kind} />
-                              {svc.language && <LanguageBadge language={svc.language} />}
-                            </div>
-                            <span className="font-mono text-[10px] text-t3">{svc.source}</span>
-                          </div>
-
-                          {/* Routes + Runtime Needs chips */}
-                          {(needs.databases.length > 0 ||
-                            needs.queues.length > 0 ||
-                            needs.externalApis.length > 0 ||
-                            needs.envVars.length > 0 ||
-                            needs.routes.length > 0) && (
-                            <div className="flex flex-wrap gap-1 pt-0.5">
-                              {needs.routes.slice(0, 3).map((r) => (
-                                <span
-                                  key={`rt-${r}`}
-                                  className="rounded border border-accent/25 bg-accent-dim px-1.5 py-0.5 font-mono text-[9.5px] text-accent"
-                                >
-                                  {r}
-                                </span>
-                              ))}
-                              {needs.routes.length > 3 && (
-                                <span className="rounded bg-bg px-1.5 py-0.5 font-mono text-[9.5px] text-t3">
-                                  +{needs.routes.length - 3} routes
-                                </span>
-                              )}
-                              {needs.databases.map((db) => (
-                                <span
-                                  key={`db-${db}`}
-                                  className="rounded border border-[#818cf8]/35 bg-[#818cf8]/10 px-1.5 py-0.5 font-mono text-[9.5px] text-[#a5b4fc]"
-                                >
-                                  db: {db}
-                                </span>
-                              ))}
-                              {needs.queues.map((q) => (
-                                <span
-                                  key={`q-${q}`}
-                                  className="rounded border border-amber/35 bg-amber-dim px-1.5 py-0.5 font-mono text-[9.5px] text-amber"
-                                >
-                                  queue: {q}
-                                </span>
-                              ))}
-                              {needs.externalApis.map((ext) => (
-                                <span
-                                  key={`ext-${ext}`}
-                                  className="rounded border border-[#f472b6]/35 bg-[#f472b6]/10 px-1.5 py-0.5 font-mono text-[9.5px] text-[#f9a8d4]"
-                                >
-                                  ext: {ext}
-                                </span>
-                              ))}
-                              {needs.envVars.slice(0, 4).map((env) => (
-                                <span
-                                  key={`env-${env}`}
-                                  className="rounded border border-line bg-bg px-1.5 py-0.5 font-mono text-[9.5px] text-t2"
-                                >
-                                  ${env}
-                                </span>
-                              ))}
-                              {needs.envVars.length > 4 && (
-                                <span className="rounded bg-bg px-1.5 py-0.5 font-mono text-[9.5px] text-t3">
-                                  +{needs.envVars.length - 4} env
-                                </span>
-                              )}
-                            </div>
-                          )}
-
-                          {needs.owners.length > 0 && (
-                            <p className="font-mono text-[10px] text-t3">
-                              Contributors:{" "}
-                              <span className="text-t2">{needs.owners.slice(0, 4).join(", ")}</span>
-                            </p>
-                          )}
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
-
-                {(scanResult.specs?.length ?? 0) > 0 && (
-                  <div>
-                    <p className="mb-1 font-mono text-[10px] uppercase tracking-wider text-t3">
-                      Detected Contract Specs ({scanResult.specs.length})
-                    </p>
-                    <div className="max-h-32 space-y-1 overflow-y-auto">
-                      {scanResult.specs.map((sp, i) => (
-                        <div
-                          key={`${sp.rel_path}-${i}`}
-                          className="flex items-center justify-between gap-2 rounded bg-bg-raised px-2.5 py-1.5"
-                        >
-                          <div className="min-w-0">
-                            <span className="block truncate font-mono text-[11px] text-t2">
-                              {sp.rel_path}
-                            </span>
-                            <span className="font-mono text-[10px] text-t3">
-                              {sp.service_name} / {sp.interface_name}
-                            </span>
-                          </div>
-                          <ProtocolBadge protocol={sp.protocol} />
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                )}
-
-                {(scanResult.dependencies?.length ?? 0) > 0 && (
-                  <div>
-                    <p className="mb-1 font-mono text-[10px] uppercase tracking-wider text-t3">
-                      Inferred Dependency Edges ({scanResult.dependencies.length})
-                    </p>
-                    <div className="max-h-32 space-y-1 overflow-y-auto font-mono text-[11px]">
-                      {scanResult.dependencies.map((d, i) => (
-                        <div key={i} className="rounded bg-bg-raised px-2.5 py-1 text-t2">
-                          <span className="text-t1">{d.consumer}</span> &rarr;{" "}
-                          <span className="text-accent">{d.producer}</span>
-                          {d.evidence && (
-                            <span className="ml-2 text-[10px] text-t3">{d.evidence}</span>
-                          )}
-                          {!d.evidence && d.source && (
-                            <span className="ml-2 text-[10px] text-t3">({d.source})</span>
-                          )}
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                )}
-
-                {scanResult.codeowners && Object.keys(scanResult.codeowners).length > 0 && (
-                  <div>
-                    <p className="mb-1 font-mono text-[10px] uppercase tracking-wider text-t3">
-                      CODEOWNERS Mappings
-                    </p>
-                    <div className="flex flex-wrap gap-1.5 font-mono text-[10.5px]">
-                      {Object.entries(scanResult.codeowners)
-                        .slice(0, 8)
-                        .map(([pattern, owner]) => (
-                          <span key={pattern} className="rounded bg-bg-raised px-2 py-0.5 text-t2">
-                            {pattern} &rarr; <span className="text-accent">@{owner}</span>
-                          </span>
-                        ))}
-                    </div>
-                  </div>
-                )}
-              </div>
+                {hasScanResults(scanResult) && <ScanResults result={scanResult} />}
+              </section>
             )}
           </div>
         </section>
@@ -1191,8 +1016,8 @@ function ScanGuidance({ result }: { result: DiscoverScanResult }) {
       </Link>
     );
   }
-  if (report?.errors?.length) return null;
-  if (!result.services?.length && !result.specs?.length) {
+  if (report?.errors?.length || result.implementation_findings?.some(skipsPublication)) return null;
+  if (!hasScanResults(result)) {
     return (
       <p role="status" className="text-xs leading-relaxed text-amber">
         No services or contracts found. Try a project root containing tessera.yaml, an API spec or a service manifest.
@@ -1203,15 +1028,15 @@ function ScanGuidance({ result }: { result: DiscoverScanResult }) {
   return (
     <p role="status" className="text-xs leading-relaxed text-t2">
       {!result.imported ? (
-        <>Preview only. Check the detected services and contracts below, then choose Scan &amp; Map to import them.</>
+        <>Preview only. Review the results below, then choose Scan &amp; Map to import.</>
       ) : !result.specs?.length ? (
-        <>No contracts detected. Open a mapped service below and choose Publish Contract to start checking changes.</>
+        <>No server contracts detected. Open a mapped service in Nodes and choose Publish Contract to start checking changes.</>
       ) : !result.dependencies?.length ? (
-        <>Open a service below to inspect its contracts. To find callers,{" "}
+        <>To find callers,{" "}
           <Link to="/discovery#otlp" className="text-accent hover:underline">connect traces</Link> or register dependencies.
         </>
       ) : (
-        <>Open a service below to verify its operations and callers before proposing a contract change.</>
+        <>Use Nodes to open a service and verify its operations and callers.</>
       )}
     </p>
   );
