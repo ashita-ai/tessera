@@ -1,0 +1,188 @@
+package cli
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/ashita-ai/tessera/internal/api"
+	"github.com/ashita-ai/tessera/internal/config"
+	"github.com/ashita-ai/tessera/internal/coordinator"
+	"github.com/ashita-ai/tessera/internal/domain"
+	"github.com/ashita-ai/tessera/internal/store/sqlstore"
+)
+
+func runChangeSet(t *testing.T, args ...string) (string, error) {
+	t.Helper()
+	return runCLI(t, append([]string{"changeset"}, args...)...)
+}
+
+func TestChangeSetReviewLifecycle(t *testing.T) {
+	ctx := t.Context()
+	st, err := sqlstore.Open(ctx, "sqlite://:memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	reg := newEngineRegistry()
+	coord := coordinator.New(st, reg, nil, false)
+	if err := SeedDemo(ctx, st, coord); err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(api.NewServer(config.Config{AuthDisabled: true}, st, reg, coord, nil, nil, nil, nil))
+	defer server.Close()
+	t.Setenv("TESSERA_URL", server.URL+"/")
+	run := func(args ...string) string {
+		t.Helper()
+		out, err := runChangeSet(t, args...)
+		if err != nil {
+			t.Fatalf("%v failed: %v", args, err)
+		}
+		return out
+	}
+	contains := func(out string, want ...string) {
+		t.Helper()
+		for _, field := range want {
+			if !strings.Contains(out, field) {
+				t.Fatalf("expected %q in output:\n%s", field, out)
+			}
+		}
+	}
+
+	var page struct {
+		ChangeSets []domain.ChangeSet `json:"changesets"`
+	}
+	if err := json.Unmarshal([]byte(run("--format", "json", "list", "pending")), &page); err != nil || len(page.ChangeSets) != 1 {
+		t.Fatalf("invalid pending list: %v %+v", err, page)
+	}
+	cs := page.ChangeSets[0]
+	contains(run("list", "--limit", "1"), cs.ID, "orders-api", "--offset 1")
+	contains(run("list", "--offset", "1"), "No pending")
+	contains(run("list", "-q", "billing-svc"), cs.ID)
+	contains(run("list", "--query", "no-such-consumer"), "No pending")
+	if out, err := runChangeSet(t, "refresh", cs.ID); err == nil || !strings.Contains(err.Error(), "CHANGESET_CURRENT") || out != "" {
+		t.Fatalf("current proposal refreshed: %q %v", out, err)
+	}
+	if len(cs.AffectedServices) != 1 || len(cs.AffectedServices[0].MigrationSteps) == 0 {
+		t.Fatalf("missing migration plan: %+v", cs)
+	}
+	step := cs.AffectedServices[0].MigrationSteps[0]
+	contains(run("show", cs.ID), "billing-svc", "no response", "currency", step.InterfaceName, step.Code, step.Action, "changeset ack")
+	const deadline = "2027-04-30T09:30:00Z"
+	contains(run("ack", cs.ID, "--consumer", "billing-svc", "--response", "migrating", "--actor", "Ann", "--deadline", deadline, "--notes", "Updating invoice generation"), "migrating", "pending")
+	contains(run("show", cs.ID), deadline, "migrating by Ann", "Updating invoice generation")
+
+	// The checkout service now depends on a second operation affected by the proposal.
+	checkout, err := st.GetServiceByName(ctx, "checkout-svc", "production")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.UpsertDependency(ctx, &domain.ServiceDependency{
+		ProducerServiceID: cs.ServiceID, ConsumerServiceID: checkout.ID,
+		OperationKey: "GET /orders/legacy-export", Source: domain.SourceDeclared,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	conflict := run("show", cs.ID)
+	contains(conflict, "CHANGESET_IMPACT_CHANGED", "[added] checkout-svc", "GET /orders/legacy-export", "Original review", "changeset refresh "+cs.ID)
+	if strings.Contains(conflict, "changeset ack") {
+		t.Fatalf("suggested ack on stale review: %s", conflict)
+	}
+	var replacement coordinator.Review
+	if err := json.Unmarshal([]byte(run("refresh", cs.ID, "--actor", "Sam", "-f", "json")), &replacement); err != nil {
+		t.Fatal(err)
+	}
+	id := replacement.ChangeSet.ID
+	if id == "" || id == cs.ID || replacement.ChangeSet.Status != domain.ChangeSetPending {
+		t.Fatalf("bad replacement: %+v", replacement)
+	}
+	detail := run("show", id)
+	contains(detail, "billing-svc", "checkout-svc", "GET /orders/legacy-export")
+	if strings.Count(detail, "no response") != 2 || strings.Contains(detail, "by Ann") {
+		t.Fatal("previous response incorrectly carried forward")
+	}
+	contains(run("ack", id, "--consumer", checkout.ID, "--response", "blocked"), "blocked", "pending")
+	contains(run("ack", id, "--consumer", "billing-svc", "--response", "approved"), "approved", "pending")
+	out := run("ack", id, "--consumer", checkout.ID, "--response", "approved", "-f", "json")
+	var published struct {
+		ChangeSet domain.ChangeSet  `json:"changeset"`
+		Contracts []domain.Contract `json:"published_contracts"`
+	}
+	if err := json.Unmarshal([]byte(out), &published); err != nil || published.ChangeSet.Status != domain.ChangeSetPublished || len(published.Contracts) != 1 {
+		t.Fatalf("invalid response after approval: %v %s", err, out)
+	}
+	contains(run("list"), "No pending")
+	contains(run("show", id), "[published]", "approved")
+	contains(run("show", cs.ID), "[withdrawn]", "migrating by Ann")
+}
+
+func TestChangeSetValidation(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("unexpected request %s", r.URL)
+	}))
+	defer server.Close()
+	t.Setenv("TESSERA_URL", server.URL)
+	for _, tc := range []struct{ args, want string }{
+		{"show", "ID"},
+		{"ack id --response approved", "--consumer"},
+		{"ack id --consumer billing --response approve", "--response"},
+		{"ack id --consumer billing --response migrating --deadline tomorrow", "RFC3339"},
+		{"ack id --consumer billing --response approved --format unknown", "--format"},
+		{"refresh ..", "ID"},
+		{"list --limit 0", "--limit"},
+	} {
+		if out, err := runChangeSet(t, strings.Fields(tc.args)...); err == nil || !strings.Contains(err.Error(), tc.want) || out != "" {
+			t.Errorf("invalid command %q: %q %v", tc.args, out, err)
+		}
+	}
+}
+
+func TestChangeSetStaleAndAuth(t *testing.T) {
+	t.Setenv("TESSERA_API_KEY", "env-key")
+	t.Setenv("TESSERA_URL", "http://not-used.invalid")
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-API-Key") != "override" || r.URL.Path != "/api/v1/changesets/stale" {
+			t.Error("unexpected credentials or path")
+		}
+		w.Write([]byte(`{"changeset":{"id":"stale","status":"pending"},"conflict":{"code":"CHANGESET_STALE","message":"Merge and resubmit."}}`))
+	}))
+	defer srv.Close()
+	out, err := runChangeSet(t, "--server", srv.URL, "show", "stale", "--api-key", "override")
+	if err != nil || !strings.Contains(out, "Merge and resubmit.") || strings.Contains(out, "changeset refresh") || strings.Contains(out, "changeset ack") {
+		t.Fatalf("bad stale guidance: %s %v", out, err)
+	}
+	if out, err := runChangeSet(t, "ack", "--help"); err != nil || strings.Contains(out, "env-key") {
+		t.Fatalf("help exposed API key or returned error: %v", err)
+	}
+}
+
+func TestServerJSONProtectsAPIKeyOnRedirect(t *testing.T) {
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Error("unexpected cross-origin request")
+	}))
+	defer other.Close()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-API-Key") != "env-key" {
+			t.Error("missing API key")
+		}
+		http.Redirect(w, r, other.URL, http.StatusTemporaryRedirect)
+	}))
+	defer srv.Close()
+	t.Setenv("TESSERA_API_KEY", "env-key")
+	if _, err := runChangeSet(t, "list", "--server", srv.URL); err == nil || !strings.Contains(err.Error(), "307") {
+		t.Fatalf("expected redirect error, got %v", err)
+	}
+}
+
+func TestChangeSetUnknownCallers(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(`{"changeset":{"id":"draft","status":"pending","affected_services":[{"service_name":"billing","blocking":true}]},"coverage_gaps":["GET /invoices/{id}", "Query.invoice"]}`))
+	}))
+	defer srv.Close()
+	out, err := runChangeSet(t, "show", "draft", "--server", srv.URL)
+	if err != nil || !strings.Contains(out, "GET /invoices/{id}") || !strings.Contains(out, "Query.invoice") || !strings.Contains(out, "Add the missing dependencies") || strings.Contains(out, "The last required approval publishes") {
+		t.Fatalf("unknown callers hidden or approval advice misleading: %v %s", err, out)
+	}
+}

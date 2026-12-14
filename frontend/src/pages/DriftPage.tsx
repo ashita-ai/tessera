@@ -1,10 +1,11 @@
+import { invalidateDependencies } from "@/lib/queryInvalidation";
 import { useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, type DriftFindingKind } from "@/lib/api";
 import { SeverityBadge } from "@/components/shared/Badges";
 import { SLOBudgetBar } from "@/components/shared/SLOBudgetBar";
-import { EmptyState, Skeleton } from "@/components/shared/EmptyState";
+import { EmptyState, LoadError, Skeleton } from "@/components/shared/EmptyState";
 import { useToast } from "@/components/shared/Toast";
 import { cn, driftKindLabel, extractErrorMessage, formatCompact, formatTimestamp } from "@/lib/utils";
 
@@ -22,34 +23,21 @@ export function DriftPage() {
   const toast = useToast();
   const [kindFilter, setKindFilter] = useState<"all" | DriftFindingKind>("all");
 
-  const { data, isLoading } = useQuery({
+  const { data, isLoading, error, refetch } = useQuery({
     queryKey: ["drift"],
     queryFn: () => api.drift(),
   });
 
   const promoteMut = useMutation({
-    mutationFn: async (vars: { consumer_service_id: string; producer_service_id: string; operation_key?: string }) => {
-      try {
-        return await api.promoteEdge(vars);
-      } catch {
-        return await api.upsertDependency({
-          consumer_service_id: vars.consumer_service_id,
-          producer_service_id: vars.producer_service_id,
-          operation_key: vars.operation_key || "*",
-          source: "declared",
-        });
-      }
-    },
+    mutationFn: api.promoteEdge,
     onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ["drift"] });
-      qc.invalidateQueries({ queryKey: ["topology"] });
-      qc.invalidateQueries({ queryKey: ["stats"] });
+      invalidateDependencies(qc);
       toast.success("Promoted to declared dependency", "Edge is now verified in the service graph.");
     },
     onError: (err) => toast.error("Promote failed", extractErrorMessage(err)),
   });
 
-  const findings = data?.findings ?? [];
+  const findings = useMemo(() => data?.findings ?? [], [data]);
 
   const counts = useMemo(() => {
     const c: Record<string, number> = { all: findings.length };
@@ -89,6 +77,7 @@ export function DriftPage() {
             <button
               key={k.id}
               type="button"
+              aria-pressed={active}
               onClick={() => setKindFilter(k.id)}
               className={cn(
                 "inline-flex items-center gap-2 rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors",
@@ -122,12 +111,21 @@ export function DriftPage() {
             <Skeleton key={i} className="h-24 w-full rounded-xl" />
           ))}
         </div>
+      ) : error ? (
+        <LoadError resource="drift findings" error={error} retry={refetch} />
       ) : filtered.length === 0 ? (
         <EmptyState
-          title="Zero drift findings"
+          title={kindFilter === "all" ? "No drift detected" : "No findings in this category"}
+          action={kindFilter === "all" ? (
+            <Link to="/discovery#otlp" className="text-xs text-accent hover:underline">Connect or simulate traffic &rarr;</Link>
+          ) : (
+            <button type="button" className="text-xs text-accent hover:underline" onClick={() => setKindFilter("all")}>
+              Show all findings
+            </button>
+          )}
           description={
             kindFilter === "all"
-              ? "Every observed operation, consumer edge, and p99 SLO aligns with active contracts."
+              ? "No discrepancies found in the available data. Connect traces and contracts to check coverage."
               : `No ${driftKindLabel(kindFilter).toLowerCase()} findings right now.`
           }
         />
@@ -169,7 +167,7 @@ export function DriftPage() {
                       Consumer:{" "}
                       {f.consumer_service_id ? (
                         <Link
-                          to={`/services/${f.consumer_service_id}`}
+                          to={`/services/${f.consumer_service_id}?tab=dependencies`}
                           className="text-t1 hover:text-accent"
                         >
                           {f.consumer_name}
@@ -212,7 +210,7 @@ export function DriftPage() {
                 )}
 
                 <Link
-                  to={`/services/${f.service_id}`}
+                  to={`/services/${f.service_id}?tab=drift`}
                   className="rounded-md border border-line bg-bg px-2.5 py-1.5 font-mono text-[10.5px] text-t2 hover:border-line-strong hover:text-t1"
                 >
                   Inspect &rarr;

@@ -235,7 +235,7 @@ func ParseDockerInspectJSON(raw []byte) (*domain.InfraDiscoveryResponse, error) 
 			targets := extractReferencedServices(ev.value, svcLookup)
 			for _, t := range targets {
 				if canonical, ok := aliasMap[t]; ok {
-					addEdge(name, canonical, "docker:env", fmt.Sprintf("%s=%s", ev.key, redactSecretVal(ev.key, ev.value)))
+					addEdge(name, canonical, "docker:env", "env:"+ev.key)
 				}
 			}
 			// Direct host match for *_HOST / *_ADDR env vars (e.g. REDIS_HOST=redis)
@@ -246,7 +246,7 @@ func ParseDockerInspectJSON(raw []byte) (*domain.InfraDiscoveryResponse, error) 
 					cleanV = cleanV[:idx]
 				}
 				if canonical, ok := aliasMap[cleanV]; ok {
-					addEdge(name, canonical, "docker:env", fmt.Sprintf("%s=%s", ev.key, ev.value))
+					addEdge(name, canonical, "docker:env", "env:"+ev.key)
 				}
 			}
 		}
@@ -518,7 +518,7 @@ func ParseKubernetesListJSON(raw []byte, targetNamespace string) (*domain.InfraD
 			targets := extractReferencedServices(ev.value, svcLookup)
 			for _, t := range targets {
 				if canonical, ok := k8sServiceNames[t]; ok {
-					addEdge(name, canonical, "kubernetes:env", fmt.Sprintf("%s=%s", ev.key, redactSecretVal(ev.key, ev.value)))
+					addEdge(name, canonical, "kubernetes:env", "env:"+ev.key)
 				}
 			}
 			upperK := strings.ToUpper(ev.key)
@@ -531,7 +531,7 @@ func ParseKubernetesListJSON(raw []byte, targetNamespace string) (*domain.InfraD
 					cleanV = cleanV[:idx]
 				}
 				if canonical, ok := k8sServiceNames[cleanV]; ok {
-					addEdge(name, canonical, "kubernetes:env", fmt.Sprintf("%s=%s", ev.key, ev.value))
+					addEdge(name, canonical, "kubernetes:env", "env:"+ev.key)
 				}
 			}
 		}
@@ -683,20 +683,6 @@ func infraNodeDescription(n domain.InfraNode) string {
 		parts = append(parts, "namespace "+n.Namespace)
 	}
 	return strings.Join(parts, " · ")
-}
-
-func redactSecretVal(key, val string) string {
-	uk := strings.ToUpper(key)
-	if strings.Contains(uk, "SECRET") || strings.Contains(uk, "PASSWORD") || strings.Contains(uk, "TOKEN") || strings.Contains(uk, "KEY") {
-		return "[redacted]"
-	}
-	// Strip password from user:pass@host URIs
-	if at := strings.IndexByte(val, '@'); at > 0 {
-		if scheme := strings.Index(val, "://"); scheme > 0 && scheme+3 < at {
-			return val[:scheme+3] + "***@" + val[at+1:]
-		}
-	}
-	return val
 }
 
 func runInfraCmd(ctx context.Context, name string, args ...string) (string, error) {

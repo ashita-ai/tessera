@@ -110,6 +110,15 @@ var tools = []toolSpec{
 		},
 	},
 	{
+		Name:        "tessera_get_changeset",
+		Description: "Inspect a proposal, consumer migration steps, responses, and any changes since review. This tool only reads the review.",
+		InputSchema: map[string]any{
+			"type":       "object",
+			"required":   []string{"changeset_id"},
+			"properties": map[string]any{"changeset_id": map[string]any{"type": "string", "description": "ID from tessera_pending_changesets"}},
+		},
+	},
+	{
 		Name:        "tessera_pending_changesets",
 		Description: "List pending atomic breaking-change proposals awaiting downstream service acknowledgments.",
 		InputSchema: map[string]any{
@@ -133,12 +142,16 @@ func (s *Server) ServeStdio(ctx context.Context, r io.Reader, w io.Writer) error
 		}
 		var req rpcRequest
 		if err := json.Unmarshal([]byte(line), &req); err != nil {
-			_ = enc.Encode(rpcResponse{JSONRPC: "2.0", Error: &rpcError{Code: -32700, Message: "parse error"}})
+			if err := enc.Encode(rpcResponse{JSONRPC: "2.0", Error: &rpcError{Code: -32700, Message: "parse error"}}); err != nil {
+				return err
+			}
 			continue
 		}
 		resp := s.Handle(ctx, req)
 		if resp != nil {
-			_ = enc.Encode(resp)
+			if err := enc.Encode(resp); err != nil {
+				return err
+			}
 		}
 	}
 	return scanner.Err()
@@ -151,7 +164,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req rpcRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8*1024*1024)).Decode(&req); err != nil {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusBadRequest)
 		_ = json.NewEncoder(w).Encode(rpcResponse{JSONRPC: "2.0", Error: &rpcError{Code: -32700, Message: "invalid json"}})
@@ -261,9 +274,10 @@ func (s *Server) callTool(ctx context.Context, name string, args map[string]any)
 		return s.coordinator.Check(ctx, coordinator.PublishInput{
 			ServiceID: svcID,
 			Interfaces: []coordinator.InterfaceSubmission{{
-				InterfaceName: str("interface_name"),
-				Protocol:      domain.Protocol(str("protocol")),
-				RawSpec:       str("raw_spec"),
+				InterfaceName:      str("interface_name"),
+				Protocol:           domain.Protocol(str("protocol")),
+				RawSpec:            str("raw_spec"),
+				PreserveGuarantees: true,
 			}},
 		})
 	case "tessera_drift_report":
@@ -272,6 +286,12 @@ func (s *Server) callTool(ctx context.Context, name string, args map[string]any)
 			return nil, err
 		}
 		return s.drift.Analyze(ctx, svcID)
+	case "tessera_get_changeset":
+		id := str("changeset_id")
+		if id == "" {
+			return nil, domain.InvalidInput("changeset_id is required")
+		}
+		return s.coordinator.GetReview(ctx, id)
 	case "tessera_pending_changesets":
 		svcID, err := resolveServiceID(str("service"))
 		if err != nil {

@@ -236,9 +236,8 @@ func (s *SQLStore) ListServices(ctx context.Context, f store.ServiceFilter) ([]d
 		args = append(args, f.Environment)
 	}
 	if f.Query != "" {
-		where = append(where, "(LOWER(s.name) LIKE ? OR LOWER(s.description) LIKE ?)")
-		pat := "%" + strings.ToLower(f.Query) + "%"
-		args = append(args, pat, pat)
+		where = append(where, `LOWER(s.id || ' ' || s.name || ' ' || s.display_name || ' ' || s.description || ' ' || s.otel_service_name || ' ' || COALESCE(t.name,'')) LIKE ? ESCAPE '!'`)
+		args = append(args, searchPattern(f.Query))
 	}
 	limit := f.Limit
 	if limit <= 0 {
@@ -247,7 +246,7 @@ func (s *SQLStore) ListServices(ctx context.Context, f store.ServiceFilter) ([]d
 	q := fmt.Sprintf(`SELECT s.id, s.name, s.display_name, s.description, s.environment, s.owner_team_id, COALESCE(t.name, ''),
 		s.kind, s.language, s.runtime_needs, s.repo_url, s.repo_path, s.otel_service_name, s.tier, s.tags, s.metadata, s.created_at, s.updated_at, s.deleted_at
 		FROM services s LEFT JOIN teams t ON t.id = s.owner_team_id
-		WHERE %s ORDER BY s.name ASC LIMIT ? OFFSET ?`, strings.Join(where, " AND "))
+		WHERE %s ORDER BY s.name ASC, s.id ASC LIMIT ? OFFSET ?`, strings.Join(where, " AND "))
 	args = append(args, limit, f.Offset)
 
 	rows, err := s.db.QueryContext(ctx, s.rebind(q), args...)

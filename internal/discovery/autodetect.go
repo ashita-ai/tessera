@@ -141,6 +141,19 @@ func AutoDetectWithOptions(rootDir string, opts AutoDetectOptions) (*AutoDetectR
 		return nil, fmt.Errorf("%q is not a directory", absRoot)
 	}
 
+	root, err := os.OpenRoot(absRoot)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+
+	normSpecPaths := make([]string, 0, len(specPaths))
+	for _, sp := range specPaths {
+		if n := normalizeRelPath(sp); n != "" {
+			normSpecPaths = append(normSpecPaths, n)
+		}
+	}
+
 	res := &AutoDetectResult{
 		RootDir:      absRoot,
 		CodeOwners:   map[string]string{},
@@ -150,7 +163,7 @@ func AutoDetectWithOptions(rootDir string, opts AutoDetectOptions) (*AutoDetectR
 
 	// 1. Parse CODEOWNERS if present
 	for _, candidate := range []string{"CODEOWNERS", ".github/CODEOWNERS", "docs/CODEOWNERS"} {
-		if data, err := os.ReadFile(filepath.Join(absRoot, candidate)); err == nil {
+		if data, err := root.ReadFile(candidate); err == nil {
 			res.CodeOwners = ParseCodeOwners(string(data))
 			break
 		}
@@ -208,7 +221,7 @@ func AutoDetectWithOptions(rootDir string, opts AutoDetectOptions) (*AutoDetectR
 	// 2. Walk directory tree
 	err = filepath.WalkDir(absRoot, func(path string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
-			return nil
+			return walkErr
 		}
 		rel, _ := filepath.Rel(absRoot, path)
 		rel = filepath.ToSlash(rel)
@@ -228,6 +241,9 @@ func AutoDetectWithOptions(rootDir string, opts AutoDetectOptions) (*AutoDetectR
 			return nil
 		}
 
+		if !d.Type().IsRegular() {
+			return nil
+		}
 		base := d.Name()
 		lowerBase := strings.ToLower(base)
 
@@ -235,11 +251,15 @@ func AutoDetectWithOptions(rootDir string, opts AutoDetectOptions) (*AutoDetectR
 		if lowerBase == "tessera.yaml" || lowerBase == "tessera.yml" {
 			data, err := os.ReadFile(path)
 			if err != nil {
-				return nil
+				return err
 			}
 			var m Manifest
 			if err := yaml.Unmarshal(data, &m); err != nil {
 				return fmt.Errorf("parse %s: %w", rel, err)
+			}
+			m.Service = strings.TrimSpace(m.Service)
+			if m.Service == "" {
+				return domain.InvalidInput(fmt.Sprintf("%s: service is required", rel))
 			}
 			relDir := filepath.ToSlash(filepath.Dir(rel))
 			if relDir == "." {
@@ -250,76 +270,69 @@ func AutoDetectWithOptions(rootDir string, opts AutoDetectOptions) (*AutoDetectR
 				RelDir:   relDir,
 				Manifest: m,
 			})
-			if m.Service != "" {
-				rec := ensureSvc(m.Service, relDir, "tessera.yaml", domain.NodeService)
-				res.ServiceMeta[m.Service] = m
-				if m.Team != "" {
-					res.ServiceTeams[m.Service] = cleanTeamSlug(m.Team)
+			rec := ensureSvc(m.Service, relDir, "tessera.yaml", domain.NodeService)
+			rec.rootPath, rec.hasExplicitR, rec.imageOnly = relDir, true, false
+			res.ServiceMeta[m.Service] = m
+			if m.Team != "" {
+				res.ServiceTeams[m.Service] = cleanTeamSlug(m.Team)
+			}
+			for _, inf := range m.Interfaces {
+				specAbs := inf.Spec
+				if !filepath.IsAbs(specAbs) {
+					specAbs = filepath.Join(filepath.Dir(path), inf.Spec)
 				}
-				for _, inf := range m.Interfaces {
-					specAbs := inf.Spec
-					if !filepath.IsAbs(specAbs) {
-						specAbs = filepath.Join(filepath.Dir(path), inf.Spec)
+				specRel, err := filepath.Rel(absRoot, specAbs)
+				if err != nil || !filepath.IsLocal(specRel) {
+					return domain.InvalidInput(fmt.Sprintf("%s: spec %q must be inside the scanned repository", rel, inf.Spec))
+				}
+				specRel = normalizeRelPath(specRel)
+				if len(normSpecPaths) > 0 && !matchesAnyPrefix(specRel, normSpecPaths) {
+					continue
+				}
+				manifestSpecPaths[specRel] = true
+				raw, readErr := root.ReadFile(specRel)
+				if readErr != nil {
+					return domain.InvalidInput(fmt.Sprintf("%s: read spec %q: %v", rel, inf.Spec, readErr))
+				}
+				proto := inf.Protocol
+				if proto == "" {
+					if p, ok := engine.DetectProtocol(specAbs, string(raw)); ok {
+						proto = p
 					}
-					specRel, _ := filepath.Rel(absRoot, specAbs)
-					specRel = normalizeRelPath(specRel)
-					manifestSpecPaths[specRel] = true
-					raw, readErr := os.ReadFile(specAbs)
-					if readErr != nil {
-						continue
-					}
-					proto := inf.Protocol
-					if proto == "" {
-						if p, ok := engine.DetectProtocol(specAbs, string(raw)); ok {
-							proto = p
-						}
-					}
-					if proto == "" {
-						continue
-					}
-					ifaceName := strings.TrimSpace(inf.Name)
-					if ifaceName == "" {
-						ifaceName = strings.TrimSuffix(filepath.Base(specAbs), filepath.Ext(specAbs))
-					}
-					res.Specs = append(res.Specs, AutoDetectSpec{
-						ServiceName:       m.Service,
-						InterfaceName:     ifaceName,
-						RelPath:           specRel,
-						AbsPath:           specAbs,
-						Protocol:          proto,
-						Content:           string(raw),
-						CompatibilityMode: inf.CompatibilityMode,
-						Guarantees:        inf.Guarantees,
+				}
+				if proto != domain.ProtocolOpenAPI && proto != domain.ProtocolGraphQL && proto != domain.ProtocolGRPC {
+					return domain.InvalidInput(fmt.Sprintf("%s: specify a supported protocol for %q", rel, inf.Spec))
+				}
+				ifaceName := strings.TrimSpace(inf.Name)
+				if ifaceName == "" {
+					ifaceName = strings.TrimSuffix(filepath.Base(specAbs), filepath.Ext(specAbs))
+				}
+				res.Specs = append(res.Specs, AutoDetectSpec{
+					ServiceName:       m.Service,
+					InterfaceName:     ifaceName,
+					RelPath:           specRel,
+					AbsPath:           specAbs,
+					Protocol:          proto,
+					Content:           string(raw),
+					CompatibilityMode: inf.CompatibilityMode,
+					Guarantees:        inf.Guarantees,
+				})
+				rec.ifaces[ifaceName] = true
+			}
+			for _, dep := range m.Dependencies {
+				dep.Service = strings.TrimSpace(dep.Service)
+				if dep.Service == "" || dep.Service == m.Service {
+					continue
+				}
+				if len(dep.Operations) == 0 {
+					dep.Operations = []string{"*"}
+				}
+				for _, op := range dep.Operations {
+					explicitDeps = append(explicitDeps, domain.InferredDepInfo{
+						Consumer: m.Service, Producer: dep.Service,
+						OperationKey: strings.TrimSpace(op), UsedFields: dep.UsedFields,
+						Source: "tessera.yaml", Evidence: rel,
 					})
-					rec.ifaces[ifaceName] = true
-				}
-				for _, dep := range m.Dependencies {
-					if dep.Service == "" || dep.Service == m.Service {
-						continue
-					}
-					ensureSvc(dep.Service, "", "tessera.yaml", domain.NodeService)
-					rec.deps[dep.Service] = true
-					if len(dep.Operations) == 0 {
-						explicitDeps = append(explicitDeps, domain.InferredDepInfo{
-							Consumer:     m.Service,
-							Producer:     dep.Service,
-							OperationKey: "*",
-							UsedFields:   dep.UsedFields,
-							Source:       "tessera.yaml",
-							Evidence:     rel,
-						})
-					} else {
-						for _, op := range dep.Operations {
-							explicitDeps = append(explicitDeps, domain.InferredDepInfo{
-								Consumer:     m.Service,
-								Producer:     dep.Service,
-								OperationKey: op,
-								UsedFields:   dep.UsedFields,
-								Source:       "tessera.yaml",
-								Evidence:     rel,
-							})
-						}
-					}
 				}
 			}
 			return nil
@@ -337,7 +350,7 @@ func AutoDetectWithOptions(rootDir string, opts AutoDetectOptions) (*AutoDetectR
 
 		ext := strings.ToLower(filepath.Ext(base))
 		switch ext {
-		case ".proto", ".graphql", ".gql", ".yaml", ".yml", ".json":
+		case ".proto", ".graphql", ".graphqls", ".gql", ".yaml", ".yml", ".json":
 			fi, err := d.Info()
 			if err != nil || fi.Size() > 2*1024*1024 {
 				return nil
@@ -349,7 +362,7 @@ func AutoDetectWithOptions(rootDir string, opts AutoDetectOptions) (*AutoDetectR
 			content := string(data)
 
 			// Check for contract spec first
-			if proto, ok := engine.DetectProtocol(base, content); ok && (proto == domain.ProtocolOpenAPI || proto == domain.ProtocolGRPC || proto == domain.ProtocolGraphQL) {
+			if proto, ok := DetectSpec(base, content); ok {
 				rawSpecs = append(rawSpecs, DiscoveredSpec{
 					Path:     path,
 					RelPath:  normalizeRelPath(rel),
@@ -375,13 +388,6 @@ func AutoDetectWithOptions(rootDir string, opts AutoDetectOptions) (*AutoDetectR
 	discoverCodeMarkerServices(absRoot, svcs, ensureSvc)
 
 	// 3. Assign discovered specs (not already claimed by tessera.yaml) to services
-	normSpecPaths := make([]string, 0, len(specPaths))
-	for _, sp := range specPaths {
-		if n := normalizeRelPath(sp); n != "" {
-			normSpecPaths = append(normSpecPaths, n)
-		}
-	}
-
 	// Track existing interface names per service to ensure uniqueness
 	usedIfaceNames := map[string]map[string]bool{}
 	for _, sp := range res.Specs {
@@ -413,7 +419,8 @@ func AutoDetectWithOptions(rootDir string, opts AutoDetectOptions) (*AutoDetectR
 	}
 
 	// 4. Infer static dependencies from compose depends_on and compose/k8s environment variables
-	depDedup := map[string]bool{}
+	type depKey struct{ consumer, producer, operation, source string }
+	depDedup := map[depKey]int{}
 	addDep := func(d domain.InferredDepInfo) {
 		if d.Consumer == "" || d.Producer == "" || d.Consumer == d.Producer {
 			return
@@ -421,11 +428,19 @@ func AutoDetectWithOptions(rootDir string, opts AutoDetectOptions) (*AutoDetectR
 		if d.OperationKey == "" {
 			d.OperationKey = "*"
 		}
-		key := d.Consumer + "->" + d.Producer + "|" + d.OperationKey + "|" + d.Source
-		if depDedup[key] {
+		key := depKey{d.Consumer, d.Producer, d.OperationKey, d.Source}
+		if index, exists := depDedup[key]; exists {
+			// Multiple declarations for one operation are cumulative. An
+			// unspecified projection must continue to cover every field.
+			prev := &res.Dependencies[index]
+			if len(prev.UsedFields) == 0 || len(d.UsedFields) == 0 {
+				prev.UsedFields = nil
+			} else {
+				prev.UsedFields = uniqueSorted(append(prev.UsedFields, d.UsedFields...))
+			}
 			return
 		}
-		depDedup[key] = true
+		depDedup[key] = len(res.Dependencies)
 		res.Dependencies = append(res.Dependencies, d)
 		if c, ok := svcs[d.Consumer]; ok {
 			c.deps[d.Producer] = true
@@ -433,6 +448,12 @@ func AutoDetectWithOptions(rootDir string, opts AutoDetectOptions) (*AutoDetectR
 	}
 
 	for _, d := range explicitDeps {
+		// A consumer's manifest can name a remote service. Create the
+		// referenced node after local spec ownership has been resolved.
+		if svcs[d.Producer] == nil {
+			target := ensureSvc(d.Producer, "", "tessera.yaml", domain.NodeService)
+			target.imageOnly = true
+		}
 		addDep(d)
 	}
 	for _, cd := range composeDepends {
@@ -467,14 +488,15 @@ func AutoDetectWithOptions(rootDir string, opts AutoDetectOptions) (*AutoDetectR
 					Producer:     target,
 					OperationKey: "*",
 					Source:       env.src,
-					Evidence:     fmt.Sprintf("%s=%s", env.key, env.value),
+					Evidence:     "env:" + env.key,
 				})
 			}
 		}
 	}
 
 	// 4b. Deep source-code & config analysis (routes, env vars, DBs, queues, external APIs, git owners, draft OpenAPI)
-	analyzeCodebase(absRoot, svcs, ensureSvc, addDep, res, opts.SynthesizeContracts)
+	// A spec allowlist also excludes inferred contracts from unrelated routes.
+	analyzeCodebase(absRoot, svcs, ensureSvc, addDep, res, opts.SynthesizeContracts && len(normSpecPaths) == 0)
 
 	// Refresh knownNames after code analysis (which may have added database/queue/external nodes)
 	knownNames = make([]string, 0, len(svcs))

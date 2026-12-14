@@ -1231,7 +1231,7 @@ export function ServiceTopologyGraph({
       {/* Empty state if 0 total nodes */}
       {graph.nodes.length === 0 && (
         emptyState ? (
-          <div className="pointer-events-auto absolute inset-0 z-10 flex items-center justify-center p-6">
+          <div className="pointer-events-auto absolute inset-0 z-10 flex justify-center overflow-y-auto p-2 sm:p-6 [&>*]:my-auto">
             {emptyState}
           </div>
         ) : (

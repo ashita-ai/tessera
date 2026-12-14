@@ -18,80 +18,20 @@ import (
 )
 
 func (s *Server) handleStats(w http.ResponseWriter, r *http.Request) {
-	ctx := r.Context()
-
-	teams, err := s.store.ListTeams(ctx)
+	stats, err := s.store.Stats(r.Context())
 	if err != nil {
 		writeErr(w, err)
 		return
 	}
-	services, err := s.store.ListServices(ctx, store.ServiceFilter{Limit: 10000})
+	drift, err := s.drift.Analyze(r.Context(), "")
 	if err != nil {
 		writeErr(w, err)
 		return
 	}
-	repos, err := s.store.ListRepos(ctx)
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	pendingCS, err := s.store.ListChangeSets(ctx, store.ChangeSetFilter{
-		Status: domain.ChangeSetPending,
-		Limit:  1000,
-	})
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	deps, err := s.store.ListAllDependencies(ctx)
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	obsOps, err := s.store.ListAllObservedOperations(ctx)
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-
-	ifaceCount := 0
-	contractCount := 0
-	for _, svc := range services {
-		ifaces, err := s.store.ListInterfacesByService(ctx, svc.ID)
-		if err != nil {
-			continue
-		}
-		ifaceCount += len(ifaces)
-		for _, iface := range ifaces {
-			contracts, err := s.store.ListContractsByInterface(ctx, iface.ID)
-			if err != nil {
-				continue
-			}
-			contractCount += len(contracts)
-		}
-	}
-
-	var observedCalls int64
-	for _, op := range obsOps {
-		observedCalls += op.CallCount
-	}
-
-	driftCount := 0
-	if report, err := s.drift.Analyze(ctx, ""); err == nil && report != nil {
-		driftCount = len(report.Findings)
-	}
-
-	writeJSON(w, http.StatusOK, map[string]any{
-		"teams":              len(teams),
-		"services":           len(services),
-		"interfaces":         ifaceCount,
-		"contracts":          contractCount,
-		"repos":              len(repos),
-		"pending_changesets": len(pendingCS),
-		"drift_findings":     driftCount,
-		"observed_calls":     observedCalls,
-		"dependencies":       len(deps),
-	})
+	writeJSON(w, http.StatusOK, struct {
+		store.Stats
+		DriftFindings int `json:"drift_findings"`
+	}{stats, len(drift.Findings)})
 }
 
 func (s *Server) handleListRepos(w http.ResponseWriter, r *http.Request) {
@@ -419,7 +359,7 @@ func (s *Server) handlePromoteEdge(w http.ResponseWriter, r *http.Request) {
 			"producer_service_id": pSvc.ID,
 			"producer_service":    pSvc.Name,
 			"operation_key":       opKey,
-			"used_fields":         in.UsedFields,
+			"used_fields":         dep.UsedFields,
 		},
 	})
 

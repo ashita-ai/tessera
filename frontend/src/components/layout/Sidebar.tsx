@@ -1,5 +1,6 @@
 import { NavLink } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
+import { useChangeSets } from "@/lib/useChangeSets";
 import { api } from "@/lib/api";
 import { cn } from "@/lib/utils";
 import {
@@ -25,17 +26,14 @@ const NAV = [
 ];
 
 export function Sidebar() {
-  const { data: health } = useQuery({
+  const { data: health, isError: healthError } = useQuery({
     queryKey: ["health"],
     queryFn: api.health,
     staleTime: 60_000,
+    refetchInterval: 60_000,
   });
 
-  const { data: csData } = useQuery({
-    queryKey: ["changesets", "pending"],
-    queryFn: () => api.listChangeSets({ status: "pending" }),
-    staleTime: 20_000,
-  });
+  const { changesets, hasNextPage } = useChangeSets("pending");
 
   const { data: driftData } = useQuery({
     queryKey: ["drift"],
@@ -43,20 +41,20 @@ export function Sidebar() {
     staleTime: 30_000,
   });
 
-  const pendingCount = csData?.changesets?.length ?? 0;
+  const pendingCount = changesets.length;
   const driftCount = driftData?.findings?.length ?? 0;
 
   return (
-    <aside className="flex w-56 shrink-0 flex-col border-r border-line bg-bg-raised">
+    <aside className="flex shrink-0 border-b border-line bg-bg-raised md:w-56 md:flex-col md:border-b-0 md:border-r">
       {/* Real Tessera Logo */}
-      <div className="flex h-12 items-center border-b border-line/60 px-5">
+      <div className="hidden h-12 items-center border-b border-line/60 px-5 md:flex">
         <NavLink to="/" className="flex items-center gap-2 focus-visible:rounded">
           <img src="/images/logo.png" alt="Tessera" className="h-6 w-auto" />
         </NavLink>
       </div>
 
       {/* Navigation */}
-      <nav className="flex flex-1 flex-col gap-0.5 px-3 py-3">
+      <nav aria-label="Main navigation" className="flex flex-1 gap-0.5 overflow-x-auto p-1.5 md:flex-col md:p-3">
         {NAV.map(({ to, label, icon: Icon, end, badgeKey }) => {
           const badgeCount =
             badgeKey === "changesets" ? pendingCount : badgeKey === "drift" ? driftCount : 0;
@@ -68,7 +66,7 @@ export function Sidebar() {
               end={end}
               className={({ isActive }) =>
                 cn(
-                  "flex items-center justify-between gap-2.5 rounded-md px-3 py-2 text-[13px] font-medium transition-colors",
+                  "flex shrink-0 items-center justify-between gap-2.5 rounded-md px-3 py-2 text-[13px] font-medium transition-colors",
                   isActive
                     ? "bg-accent-dim text-accent"
                     : "text-t3 hover:bg-bg-hover hover:text-t2",
@@ -88,7 +86,7 @@ export function Sidebar() {
                       : "bg-amber-dim text-amber",
                   )}
                 >
-                  {badgeCount}
+                  {badgeCount}{badgeKey === "changesets" && hasNextPage && "+"}
                 </span>
               )}
             </NavLink>
@@ -97,13 +95,13 @@ export function Sidebar() {
       </nav>
 
       {/* Footer status */}
-      <div className="flex items-center justify-between border-t border-line px-5 py-3">
+      <div className="hidden items-center justify-between border-t border-line px-5 py-3 md:flex">
         <span className="font-mono text-[10px] text-t3">
-          v{health?.version ?? "2.0.0"}
+          {health?.version && `v${health.version}`}
         </span>
         <span className="inline-flex items-center gap-1.5 font-mono text-[10px] text-t3">
-          <span className="h-1.5 w-1.5 rounded-full bg-green" />
-          online
+          <span className={cn("h-1.5 w-1.5 rounded-full", healthError ? "bg-red" : health ? "bg-green" : "bg-t3")} />
+          {healthError ? "unavailable" : health ? "online" : "checking"}
         </span>
       </div>
     </aside>

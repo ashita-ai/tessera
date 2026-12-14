@@ -2,6 +2,8 @@ import { useMemo, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, type AuditEvent, type GraphNode } from "@/lib/api";
+import { useChangeSets } from "@/lib/useChangeSets";
+import { reviewsForService } from "@/lib/reviewSearch";
 import { StatCard } from "@/components/shared/StatCard";
 import { ActivityFeed, type ActivityItem } from "@/components/shared/ActivityFeed";
 import { ServiceTopologyGraph } from "@/components/graph/ServiceTopologyGraph";
@@ -23,7 +25,7 @@ import {
   PulseIcon,
   SearchIcon,
 } from "@/components/shared/Icons";
-import { Skeleton } from "@/components/shared/EmptyState";
+import { EmptyState, Skeleton } from "@/components/shared/EmptyState";
 import { useToast } from "@/components/shared/Toast";
 import {
   cn,
@@ -50,6 +52,8 @@ function auditToActivity(ev: AuditEvent): ActivityItem {
 
   const entityLabel =
     (typeof ev.payload?.service_name === "string" && ev.payload.service_name) ||
+    (typeof ev.payload?.service === "string" && ev.payload.service) ||
+    (typeof ev.payload?.repo_name === "string" && ev.payload.repo_name) ||
     (typeof ev.payload?.title === "string" && ev.payload.title) ||
     (typeof ev.payload?.name === "string" && ev.payload.name) ||
     `${ev.entity_type}:${ev.entity_id.slice(0, 8)}`;
@@ -109,22 +113,19 @@ export function OverviewPage() {
     retry: false,
   });
 
-  const { data: topoData, isLoading: topoLoading } = useQuery({
+  const { data: topoData, isLoading: topoLoading, error: topoError, refetch: refetchTopology } = useQuery({
     queryKey: ["topology", teamFilter],
     queryFn: () => api.topology(teamFilter ? { team_id: teamFilter } : undefined),
   });
 
-  const { data: csData } = useQuery({
-    queryKey: ["changesets"],
-    queryFn: () => api.listChangeSets({ limit: 50 }),
-  });
+  const { changesets: pendingChangeSets, data: csData, error: csError } = useChangeSets("pending");
 
-  const { data: driftData } = useQuery({
+  const { data: driftData, error: driftError } = useQuery({
     queryKey: ["drift"],
     queryFn: () => api.drift(),
   });
 
-  const { data: auditData } = useQuery({
+  const { data: auditData, error: auditError } = useQuery({
     queryKey: ["audit", "overview"],
     queryFn: () => api.listAudit({ limit: 15 }),
   });
@@ -137,17 +138,17 @@ export function OverviewPage() {
 
   const teams = teamsData?.teams ?? [];
   const graph = topoData ?? { nodes: [], edges: [] };
-  const allChangeSets = csData?.changesets ?? [];
-  const pendingChangeSets = allChangeSets.filter((c) => c.status === "pending");
+  const selectedReviews = selectedNode ? reviewsForService(pendingChangeSets, selectedNode.id) : [];
+  const singleReview = pendingChangeSets.length === 1 ? pendingChangeSets[0] : undefined;
+  const firstService = graph.nodes.find((node) => normalizeNodeKind(node.kind) === "service");
   const driftFindings = driftData?.findings ?? [];
 
   // Prefer GET /api/v1/stats when available, smoothly fallback to derived metrics
   const kpis = useMemo(() => {
     const derivedCalls = graph.nodes.reduce((sum, n) => sum + (n.observed_calls || 0), 0);
-    const derivedInterfaces = graph.nodes.reduce((sum, n) => sum + (n.interface_count || 0), 0);
     return {
       services: statsData?.services ?? graph.nodes.length,
-      activeContracts: statsData?.contracts ?? derivedInterfaces,
+      activeContracts: statsData?.active_contracts ?? "—",
       pendingChangeSets: statsData?.pending_changesets ?? pendingChangeSets.length,
       driftAlerts: statsData?.drift_findings ?? driftFindings.length,
       observedCalls: statsData?.observed_calls ?? derivedCalls,
@@ -161,6 +162,40 @@ export function OverviewPage() {
 
   return (
     <div className="space-y-5 animate-enter">
+      {topoData && !teamFilter && graph.nodes.length === 0 && !topoError && (
+        <section className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-accent/30 bg-accent-dim p-5">
+          <div>
+            <h1 className="text-base font-semibold text-t1">Find your first breaking change</h1>
+            <p className="mt-1 max-w-xl text-xs leading-relaxed text-t2">
+              Compare two sample contracts without saving anything. To see which services would break,
+              run <code className="text-accent">tessera demo --addr 127.0.0.1:9441</code> in a terminal and open{" "}
+              <a className="text-accent underline" href="http://127.0.0.1:9441" target="_blank" rel="noreferrer">the temporary demo</a>.
+            </p>
+          </div>
+          <Link to="/diff" className="rounded-md bg-accent px-4 py-2 text-xs font-semibold text-bg hover:opacity-90">
+            Try a sample diff &rarr;
+          </Link>
+        </section>
+      )}
+
+      {firstService && !teamFilter && !topoError && kpis.activeContracts === 0 && !kpis.pendingChangeSets && (
+        <section className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-accent/30 bg-accent-dim p-4">
+          <div>
+            <h2 className="text-sm font-semibold text-t1">Give your map a contract to check</h2>
+            <p className="mt-1 max-w-xl text-xs leading-relaxed text-t2">
+              Open a service and publish its OpenAPI, gRPC or GraphQL definition. Tessera uses that first
+              version to detect breaking changes in later revisions.
+            </p>
+          </div>
+          <Link
+            to={graph.nodes.length === 1 ? `/services/${firstService.id}` : "/services"}
+            className="rounded-md bg-accent px-3 py-2 text-xs font-semibold text-bg hover:opacity-90"
+          >
+            {graph.nodes.length === 1 ? `Open ${firstService.name}` : "Choose a service"} &rarr;
+          </Link>
+        </section>
+      )}
+
       {/* KPI Row */}
       <div className="stagger grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
         <StatCard label="Services" value={kpis.services} href="/services" />
@@ -174,21 +209,21 @@ export function OverviewPage() {
           label="Pending ChangeSets"
           value={kpis.pendingChangeSets}
           alert={kpis.pendingChangeSets > 0}
-          sublabel={kpis.pendingChangeSets > 0 ? "awaiting ack" : "all clear"}
-          href="/changesets"
+          sublabel={singleReview ? `Review ${singleReview.service_name} →` : kpis.pendingChangeSets > 0 ? "Review queue →" : undefined}
+          href={singleReview ? `/changesets/${singleReview.id}` : "/changesets?status=pending"}
         />
         <StatCard
           label="Drift Alerts"
           value={kpis.driftAlerts}
           warn={kpis.driftAlerts > 0}
-          sublabel={kpis.driftAlerts > 0 ? "contract vs live" : "in sync"}
+          sublabel={kpis.driftAlerts > 0 ? "contract vs live" : undefined}
           href="/drift"
         />
         <StatCard
           label="Observed Calls"
           value={formatCompact(kpis.observedCalls)}
           sublabel="via OTLP"
-          href="/discovery"
+          href="/discovery#otlp"
         />
       </div>
 
@@ -211,6 +246,7 @@ export function OverviewPage() {
                   type="text"
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
+                  aria-label="Highlight service on map"
                   placeholder="Highlight service..."
                   className="w-44 rounded-md border border-line bg-bg-raised py-1.5 pl-8 pr-2.5 text-xs text-t1 placeholder:text-t3 focus:border-line-strong"
                 />
@@ -234,6 +270,12 @@ export function OverviewPage() {
           <div className="relative">
             {topoLoading ? (
               <Skeleton className="h-[540px] w-full rounded-xl border border-line" />
+            ) : topoError ? (
+              <EmptyState
+                title="Topology unavailable"
+                description={extractErrorMessage(topoError)}
+                action={<button type="button" className="text-xs text-accent" onClick={() => refetchTopology()}>Retry</button>}
+              />
             ) : (
               <ServiceTopologyGraph
                 graph={graph}
@@ -250,10 +292,10 @@ export function OverviewPage() {
                         </span>
                         <div>
                           <h2 className="text-sm font-semibold text-t1">
-                            Plug Tessera Into Your Stack
+                            Map your own services
                           </h2>
                           <p className="text-xs text-t3">
-                            No teams or YAML required — point at a repo, running containers, K8s, or OTLP to see who talks to what and what they need.
+                            Start with a repository or add live traffic. You can set up teams later.
                           </p>
                         </div>
                       </div>
@@ -324,7 +366,7 @@ export function OverviewPage() {
                               Send OTLP Trace
                             </p>
                             <p className="mt-0.5 text-[11px] text-t3">
-                              Point OTEL_EXPORTER_OTLP_ENDPOINT or simulate live calls
+                              Connect an OpenTelemetry SDK or simulate live calls
                             </p>
                           </div>
                         </Link>
@@ -392,12 +434,14 @@ export function OverviewPage() {
                       ))}
                     </div>
 
-                    {selectedNode.has_pending_breaking && (
+                    {(selectedNode.has_pending_breaking || selectedReviews.length > 0) && (
                       <Link
-                        to="/changesets"
+                        to={selectedReviews.length === 1
+                          ? `/changesets/${selectedReviews[0].id}`
+                          : `/changesets?status=pending&q=${encodeURIComponent(selectedNode.name)}`}
                         className="flex items-center justify-between rounded-lg border border-red/30 bg-red-dim px-3 py-2 text-xs text-red transition-colors hover:border-red/50"
                       >
-                        <span className="font-medium">Pending breaking ChangeSet</span>
+                        <span className="font-medium">Review pending changes</span>
                         <ArrowRightIcon className="h-3.5 w-3.5" />
                       </Link>
                     )}
@@ -586,19 +630,23 @@ export function OverviewPage() {
               <h2 className="text-xs font-semibold uppercase tracking-wider text-t2">
                 Pending ChangeSets
               </h2>
-              <Link to="/changesets" className="font-mono text-[11px] text-accent hover:underline">
+              <Link to="/changesets?status=pending" className="font-mono text-[11px] text-accent hover:underline">
                 View all
               </Link>
             </div>
 
-            {pendingChangeSets.length === 0 ? (
+            {csError ? (
+              <p role="alert" className="text-xs text-amber">{extractErrorMessage(csError)}</p>
+            ) : !csData ? (
+              <Skeleton className="h-12" />
+            ) : pendingChangeSets.length === 0 ? (
               <p className="py-4 text-center text-xs text-t3">
                 No breaking ChangeSets awaiting approval.
               </p>
             ) : (
               <div className="space-y-2.5">
                 {pendingChangeSets.slice(0, 4).map((cs) => {
-                  const totalAffected = cs.affected_services?.length ?? 0;
+                  const consumers = (cs.affected_services ?? []).map((service) => service.service_name);
                   const breakingCount = (cs.changes ?? []).reduce(
                     (acc, c) => acc + (c.diff?.breaking_count ?? 0),
                     0,
@@ -617,14 +665,11 @@ export function OverviewPage() {
                         <span className="truncate text-accent">{cs.service_name}</span>
                         <span className="text-red">{breakingCount} breaking</span>
                       </div>
-                      <div className="mt-2">
-                        <div className="flex items-center justify-between font-mono text-[10px] text-t3">
-                          <span>{totalAffected} affected consumer(s)</span>
-                          <span>Review &rarr;</span>
-                        </div>
-                        <div className="mt-1 h-1 w-full overflow-hidden rounded-full bg-bg-surface">
-                          <div className="h-full w-1/3 rounded-full bg-amber" />
-                        </div>
+                      <div className="mt-2 flex items-center justify-between gap-2 text-[11px]">
+                        <span className="truncate text-t2" title={consumers.join(", ")}>
+                          {consumers.length ? `Affects ${consumers.join(", ")}` : "Caller coverage unknown"}
+                        </span>
+                        <span className="shrink-0 font-medium text-accent">Review &rarr;</span>
                       </div>
                     </Link>
                   );
@@ -644,16 +689,20 @@ export function OverviewPage() {
               </Link>
             </div>
 
-            {driftFindings.length === 0 ? (
+            {driftError ? (
+              <p role="alert" className="text-xs text-amber">{extractErrorMessage(driftError)}</p>
+            ) : !driftData ? (
+              <Skeleton className="h-12" />
+            ) : driftFindings.length === 0 ? (
               <p className="py-4 text-center text-xs text-t3">
-                All observed traffic matches published contracts.
+                {kpis.observedCalls ? "No drift detected in observed traffic." : "Send traces to compare traffic with contracts."}
               </p>
             ) : (
               <div className="space-y-2">
                 {driftFindings.slice(0, 4).map((f, i) => (
                   <Link
                     key={`${f.kind}-${f.service_id}-${f.operation_key}-${i}`}
-                    to={`/services/${f.service_id}`}
+                    to={`/services/${f.service_id}?tab=drift`}
                     className="block rounded-lg border border-line bg-bg p-2.5 transition-colors hover:border-line-strong"
                   >
                     <div className="flex items-center justify-between gap-2">
@@ -683,7 +732,11 @@ export function OverviewPage() {
                 Audit log
               </Link>
             </div>
-            <ActivityFeed items={activityItems} />
+            {auditError ? (
+              <p role="alert" className="text-xs text-amber">{extractErrorMessage(auditError)}</p>
+            ) : auditData ? (
+              <ActivityFeed items={activityItems} />
+            ) : <Skeleton className="h-12" />}
           </section>
         </div>
       </div>

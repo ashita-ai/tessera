@@ -25,14 +25,14 @@ type AutoDetectOptions struct {
 
 // codeSignals accumulates everything detected from source code and config files for one service.
 type codeSignals struct {
-	language     string
-	routes       map[string]bool
-	envVars      map[string]bool
-	databases    map[string]bool
-	queues       map[string]bool
-	externalAPIs map[string]bool
-	calledHosts  map[string]string // host -> evidence
-	calledEnvRef map[string]string // envKey -> evidence
+	language      string
+	routes        map[string]bool
+	envVars       map[string]bool
+	databases     map[string]bool
+	queues        map[string]bool
+	externalAPIs  map[string]bool
+	calledHosts   map[string]string // host -> evidence
+	calledEnvRef  map[string]string // envKey -> evidence
 	callsLocalAPI bool
 }
 
@@ -368,6 +368,7 @@ func isComposeFile(lowerBase string) bool {
 		strings.HasPrefix(lowerBase, "compose.") ||
 		strings.HasPrefix(lowerBase, "compose-")
 }
+
 // classifyImageKind determines whether a container image represents a database, queue, or application service.
 // Returns (kind, skip): skip=true only for local observability/dev sidecars (jaeger, prometheus, grafana, mailhog).
 func classifyImageKind(image string) (domain.NodeKind, bool) {
@@ -454,6 +455,9 @@ func discoverCodeMarkerServices(absRoot string, svcs map[string]*serviceRecord, 
 			return nil
 		}
 
+		if !d.Type().IsRegular() {
+			return nil
+		}
 		base := d.Name()
 		lower := strings.ToLower(base)
 		relDir := normalizeRelPath(filepath.Dir(rel))
@@ -603,7 +607,8 @@ func discoverCodeMarkerServices(absRoot string, svcs map[string]*serviceRecord, 
 		}
 	}
 
-	// 3. If NO application services exist yet, treat the repo root itself as a single service!
+	// Infer a root service only when there is application evidence. A directory
+	// alone is not a service. Standalone specs are assigned in the next pass.
 	if appServiceCount == 0 {
 		rootM := markers[""]
 		svcName := filepath.Base(absRoot)
@@ -616,6 +621,9 @@ func discoverCodeMarkerServices(absRoot string, svcs map[string]*serviceRecord, 
 		}
 		if lang == "" {
 			lang = detectDominantLanguage(absRoot)
+		}
+		if rootM == nil && lang == "" {
+			return
 		}
 		if svcName != "" && svcName != "." && svcName != "/" {
 			rec := ensureSvc(svcName, "", "code-marker", domain.NodeService)
@@ -657,7 +665,8 @@ func analyzeCodebase(
 				goServices = append(goServices, rec)
 			}
 			if rec.rootPath == "" {
-				if rootSvc == nil || rec.hasExplicitR {
+				if rootSvc == nil || (rec.hasExplicitR && !rootSvc.hasExplicitR) ||
+					(rec.hasExplicitR == rootSvc.hasExplicitR && rec.name < rootSvc.name) {
 					rootSvc = rec
 				}
 			}
@@ -732,6 +741,9 @@ func analyzeCodebase(
 			return nil
 		}
 
+		if !d.Type().IsRegular() {
+			return nil
+		}
 		base := d.Name()
 		lowerBase := strings.ToLower(base)
 		ext := strings.ToLower(filepath.Ext(base))
@@ -1599,6 +1611,9 @@ func detectDominantLanguage(absRoot string) string {
 			if skipDirs[d.Name()] || (strings.HasPrefix(d.Name(), ".") && path != absRoot) {
 				return filepath.SkipDir
 			}
+			return nil
+		}
+		if !d.Type().IsRegular() || isTestFile(strings.ToLower(d.Name())) {
 			return nil
 		}
 		switch strings.ToLower(filepath.Ext(d.Name())) {

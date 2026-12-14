@@ -13,6 +13,9 @@ Tessera v2 ships an **embedded JSON-RPC 2.0 Model Context Protocol (MCP) server*
 | `tessera_check_contract` | `service`, `interface_name`, `protocol` (`openapi`\|`grpc`\|`graphql`), `raw_spec` | *(none)* | Full dry-run protocol-native diff + consumer field-filtered blast radius (`safe_to_ship`, `requires_proposal`, `affected_services`). |
 | `tessera_drift_report` | *(none)* | `service` | Shadow endpoints, zombie operations, undeclared consumers, stale dependencies, and live SLO breaches. |
 | `tessera_pending_changesets` | *(none)* | `service` | Open breaking-change proposals awaiting downstream service acknowledgments. |
+| `tessera_get_changeset` | `changeset_id` | *(none)* | One proposal, recorded responses, consumer migration plans and any differences since review. |
+
+HTTP clients need at least a read key when authentication is enabled. The spec check retains current operational guarantees.
 
 Service arguments accept a UUID, service name (e.g. `orders-api`), or `otel_service_name`.
 

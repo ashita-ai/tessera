@@ -2,11 +2,16 @@ package notify_test
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/ashita-ai/tessera/internal/domain"
 	"github.com/ashita-ai/tessera/internal/notify"
+	"github.com/ashita-ai/tessera/internal/store/sqlstore"
 )
 
 func TestWebhookSignAndSSRFGuard(t *testing.T) {
@@ -31,5 +36,61 @@ func TestWebhookSignAndSSRFGuard(t *testing.T) {
 	}, notify.Event{Type: "test", Summary: "hi"})
 	if err == nil || !strings.Contains(err.Error(), "blocked private IP") {
 		t.Fatalf("expected SSRF private IP rejection, got %v", err)
+	}
+}
+
+func TestOnlyAffectedTeamsReceiveEvents(t *testing.T) {
+	ctx := t.Context()
+	st, err := sqlstore.Open(ctx, "sqlite://:memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	delivered := make(chan string, 4)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		delivered <- r.URL.Path
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer server.Close()
+	for _, team := range []string{"", "orders", "unrelated"} {
+		if err := st.CreateWebhook(ctx, &domain.WebhookConfig{TeamID: team, URL: server.URL + "/" + team, Enabled: true}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	disp := notify.NewDispatcher(st, "", nil, true)
+	disp.Emit(ctx, notify.Event{Type: "changeset.created"}, []string{"orders"})
+	seen := map[string]bool{}
+	for range 2 {
+		select {
+		case path := <-delivered:
+			seen[path] = true
+		case <-time.After(3 * time.Second):
+			t.Fatal("missing delivery")
+		}
+	}
+	if !seen["/"] || !seen["/orders"] {
+		t.Fatalf("unexpected targets %v", seen)
+	}
+	select {
+	case path := <-delivered:
+		t.Fatalf("unexpected additional delivery %s", path)
+	case <-time.After(100 * time.Millisecond):
+	}
+}
+
+func TestWebhookRejectsRedirect(t *testing.T) {
+	var followed atomic.Bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/other" {
+			followed.Store(true)
+			return
+		}
+		http.Redirect(w, r, "/other", http.StatusTemporaryRedirect)
+	}))
+	defer server.Close()
+	disp := notify.NewDispatcher(nil, "", nil, true)
+	err := disp.Deliver(t.Context(), domain.WebhookConfig{URL: server.URL}, notify.Event{})
+	if err == nil || followed.Load() {
+		t.Fatalf("redirect response %v, followed %v", err, followed.Load())
 	}
 }

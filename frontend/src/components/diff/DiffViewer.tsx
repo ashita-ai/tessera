@@ -38,6 +38,13 @@ export function DiffChangeList({ changes }: { changes: DiffChange[] }) {
 
           <p className="mt-1.5 text-[13px] text-t2">{ch.message}</p>
 
+          {ch.suggestion && (
+            <p className="mt-2 rounded-md border border-accent/20 bg-accent-dim px-3 py-2 text-xs leading-relaxed text-t1">
+              <span className="mr-2 font-semibold text-accent">Suggested fix</span>
+              {ch.suggestion}
+            </p>
+          )}
+
           {(ch.old_value || ch.new_value) && (
             <div className="mt-2 flex flex-wrap items-center gap-2 font-mono text-[11px]">
               {ch.old_value && (

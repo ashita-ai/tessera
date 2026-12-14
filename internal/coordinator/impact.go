@@ -1,0 +1,295 @@
+package coordinator
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"sort"
+	"strings"
+
+	"github.com/ashita-ai/tessera/internal/domain"
+	"github.com/ashita-ai/tessera/internal/topology"
+)
+
+type consumerEvidence struct {
+	hasDependencies bool
+	hasTraffic      bool
+	gaps            []string
+}
+
+type breakingChange struct {
+	interfaceID string
+	name        string
+	operation   string
+	change      *domain.DiffChange
+}
+
+// computeAffectedServices cross-references breaking changes against downstream dependencies
+// (both declared and OTLP-observed) and filters out consumers unaffected by field-level usage.
+func (c *Coordinator) computeAffectedServices(ctx context.Context, producerServiceID string, changes []domain.InterfaceChange) ([]domain.AffectedService, consumerEvidence, error) {
+	var evidence consumerEvidence
+	// Keep the interface on every change. Operation names alone are not
+	// unique across a service's public and internal interfaces.
+	brokenOps := map[string][]breakingChange{}
+	var all []breakingChange
+	for _, iface := range changes {
+		for i := range iface.Diff.Changes {
+			ch := &iface.Diff.Changes[i]
+			if ch.Severity != domain.SeverityBreaking {
+				continue
+			}
+			operations := ch.AffectedOperations
+			if ch.Operation != "" || len(operations) == 0 {
+				// An empty key represents an interface-wide or unknown impact.
+				operations = []string{ch.Operation}
+			}
+			for _, op := range operations {
+				item := breakingChange{iface.InterfaceID, iface.InterfaceName, op, ch}
+				brokenOps[op] = append(brokenOps[op], item)
+				all = append(all, item)
+			}
+		}
+	}
+	if len(all) == 0 {
+		return []domain.AffectedService{}, evidence, nil
+	}
+	deps, err := c.store.ListDependencies(ctx, "", producerServiceID)
+	if err != nil {
+		return nil, evidence, err
+	}
+
+	// Traces can precede publication. A concrete path may match a literal
+	// on another interface more closely than a broken template. Also scope
+	// interface-wide breaks (e.g. SLO or protobuf wire changes) to callers
+	// of that interface when the operation identifies it unambiguously.
+	routes := map[string]domain.Operation{}
+	owners := map[string]string{}
+	ifaces, err := c.store.ListInterfacesByService(ctx, producerServiceID)
+	if err != nil {
+		return nil, evidence, err
+	}
+	for _, iface := range ifaces {
+		if iface.ActiveContractID == "" {
+			continue
+		}
+		active, err := c.store.GetContract(ctx, iface.ActiveContractID)
+		if err != nil {
+			return nil, evidence, err
+		}
+		for _, op := range active.Operations {
+			routes[op.Key] = op
+			if prev, seen := owners[op.Key]; seen && prev != iface.ID {
+				owners[op.Key] = ""
+			} else {
+				owners[op.Key] = iface.ID
+			}
+		}
+	}
+	deps = reconcileDependencies(deps, routes, owners)
+	observed, err := c.store.ListObservedOperations(ctx, producerServiceID)
+	if err != nil {
+		return nil, evidence, err
+	}
+	evidence = analyzeCoverage(deps, observed, brokenOps, routes, owners)
+	type consumerAgg struct {
+		ops     map[string]bool
+		sources map[string]bool
+		calls   int64
+		reasons map[string]bool
+		steps   map[domain.MigrationStep]struct{}
+	}
+	aggs := map[string]*consumerAgg{}
+	for _, dep := range deps {
+		if dep.Status == domain.DepRejected {
+			continue
+		}
+		candidates := all
+		if dep.OperationKey != "*" {
+			candidates = slices.Concat(brokenOps[dep.OperationKey], brokenOps[""])
+		}
+		var agg *consumerAgg
+		for _, candidate := range candidates {
+			if dep.InterfaceID != "" && dep.InterfaceID != candidate.interfaceID {
+				continue
+			}
+			ch := candidate.change
+			if !touchesFields(ch, dep.UsedFields) {
+				continue
+			}
+			if agg == nil {
+				agg = aggs[dep.ConsumerServiceID]
+				if agg == nil {
+					agg = &consumerAgg{
+						ops: map[string]bool{}, sources: map[string]bool{}, reasons: map[string]bool{},
+						steps: make(map[domain.MigrationStep]struct{}),
+					}
+					aggs[dep.ConsumerServiceID] = agg
+				}
+				agg.sources[string(dep.Source)] = true
+				agg.calls += dep.CallCount
+			}
+			op := candidate.operation
+			if op == "" {
+				op = dep.OperationKey
+			}
+			agg.ops[op] = true
+			agg.steps[domain.MigrationStep{
+				InterfaceName: candidate.name, Operation: op, Code: ch.Code, Path: ch.Path,
+				FieldPath: ch.FieldPath, Message: ch.Message, Action: consumerAction(ch),
+			}] = struct{}{}
+			agg.reasons[candidate.name+" · "+ch.Message] = true
+		}
+	}
+
+	out := make([]domain.AffectedService, 0, len(aggs))
+	for consumerID, agg := range aggs {
+		cSvc, err := c.store.GetService(ctx, consumerID)
+		if errors.Is(err, domain.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return nil, evidence, err
+		}
+		ops := mapKeys(agg.ops)
+		sources := mapKeys(agg.sources)
+		out = append(out, domain.AffectedService{
+			ServiceID:          cSvc.ID,
+			ServiceName:        cSvc.Name,
+			OwnerTeamID:        cSvc.OwnerTeamID,
+			OwnerTeamName:      cSvc.OwnerTeamName,
+			AffectedOperations: ops,
+			ObservedCalls:      agg.calls,
+			DependencySources:  sources,
+			Blocking:           true,
+			MigrationSteps:     sortedSteps(agg.steps),
+			Reason:             strings.Join(mapKeys(agg.reasons), " "),
+		})
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].ObservedCalls != out[j].ObservedCalls {
+			return out[i].ObservedCalls > out[j].ObservedCalls
+		}
+		if out[i].ServiceName == out[j].ServiceName {
+			return out[i].ServiceID < out[j].ServiceID
+		}
+		return out[i].ServiceName < out[j].ServiceName
+	})
+	return out, evidence, nil
+}
+
+// A known dependency on one route cannot account for anonymous server
+// spans on another. Compare normalized operations before field filtering:
+// callers with explicit projections are still evidence for their operation.
+func analyzeCoverage(deps []domain.ServiceDependency, observed []domain.ObservedOperation, broken map[string][]breakingChange, routes map[string]domain.Operation, owners map[string]string) consumerEvidence {
+	type target struct{ iface, op string }
+	known := make(map[target]bool, len(deps))
+	for _, dep := range deps {
+		if dep.Status != domain.DepRejected {
+			known[target{dep.InterfaceID, dep.OperationKey}] = true
+		}
+	}
+	evidence := consumerEvidence{hasDependencies: len(known) > 0}
+	gaps := map[string]bool{}
+	for _, obs := range observed {
+		if obs.CallCount <= 0 {
+			continue
+		}
+		evidence.hasTraffic = true
+		op := topology.MatchContractOp(obs.OperationKey, routes)
+		if op == "" {
+			op = obs.OperationKey
+		}
+		if known[target{"", "*"}] || known[target{"", op}] {
+			continue
+		}
+		for _, scope := range []string{op, ""} {
+			for _, change := range broken[scope] {
+				id := change.interfaceID
+				if scope == "" && (routes[op].Key == "" || (owners[op] != "" && owners[op] != id)) {
+					continue
+				}
+				if !known[target{id, op}] && !known[target{id, "*"}] {
+					gaps[op] = true
+					break
+				}
+			}
+		}
+	}
+	evidence.gaps = mapKeys(gaps)
+	return evidence
+}
+
+// Attach explicit projections to matching telemetry. The static scanner can
+// infer a service relationship but cannot overrule a declaration of its scope.
+// Keep observed operations that nobody declared, including unknown fields.
+func reconcileDependencies(deps []domain.ServiceDependency, routes map[string]domain.Operation, owners map[string]string) []domain.ServiceDependency {
+	type key struct{ consumer, op string }
+	declared := map[key]domain.ServiceDependency{}
+	hasDeclarations := map[string]bool{}
+	for i := range deps {
+		d := &deps[i]
+		if d.Source == domain.SourceOTLP && d.OperationKey != "*" {
+			if op := topology.MatchContractOp(d.OperationKey, routes); op != "" {
+				d.OperationKey = op
+			}
+		}
+		if d.InterfaceID == "" && d.OperationKey != "*" {
+			d.InterfaceID = owners[d.OperationKey]
+		}
+		if d.Source == domain.SourceDeclared && d.Status == domain.DepActive {
+			declared[key{d.ConsumerServiceID, d.OperationKey}] = *d
+			hasDeclarations[d.ConsumerServiceID] = true
+		}
+	}
+	out := deps[:0]
+	for _, d := range deps {
+		if d.Source == domain.SourceStatic && d.OperationKey == "*" && d.InterfaceID == "" && hasDeclarations[d.ConsumerServiceID] {
+			continue
+		}
+		if d.Source == domain.SourceOTLP && len(d.UsedFields) == 0 {
+			projection, ok := declared[key{d.ConsumerServiceID, d.OperationKey}]
+			if !ok {
+				projection = declared[key{d.ConsumerServiceID, "*"}]
+			}
+			if projection.InterfaceID == "" || projection.InterfaceID == d.InterfaceID {
+				d.UsedFields = projection.UsedFields
+			}
+		}
+		out = append(out, d)
+	}
+	return out
+}
+
+// Only a response projection can be ruled out by a consumer field list.
+// A removed GraphQL root is the entire operation, even when it has a FieldPath.
+func touchesFields(ch *domain.DiffChange, fields []string) bool {
+	if len(fields) == 0 || ch.Direction != "response" || ch.FieldPath == "" || (ch.Operation != "" && ch.Operation == ch.Path) {
+		return true
+	}
+	fp := normalizeField(ch.FieldPath)
+	for _, field := range fields {
+		u := normalizeField(field)
+		// GraphQL shared fields carry the field name on the declaring type,
+		// while callers can project it at any depth in a selection.
+		if strings.HasPrefix(ch.Code, "GQL_FIELD_") && strings.Contains("."+u+".", "."+fp+".") {
+			return true
+		}
+		if u == "" || u == "*" || fp == "" || u == fp || strings.HasPrefix(u, fp+".") || strings.HasPrefix(fp, u+".") {
+			return true
+		}
+	}
+	return false
+}
+
+func normalizeField(path string) string {
+	return strings.TrimPrefix(strings.ReplaceAll(strings.ToLower(strings.TrimSpace(path)), "[]", ""), ".")
+}
+
+func mapKeys(m map[string]bool) []string {
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
+}

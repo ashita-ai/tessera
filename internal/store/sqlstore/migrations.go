@@ -228,25 +228,40 @@ var incrementalAlterStatements = []string{
 }
 
 func (s *SQLStore) migrate(ctx context.Context) error {
+	tx, err := s.pool.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
 	jsonType := "TEXT"
 	if s.dialect == DialectPostgres {
 		jsonType = "JSONB"
+		// Concurrent CREATE TABLE IF NOT EXISTS can still race while
+		// PostgreSQL creates the table's composite type. Serialize schema
+		// setup until commit. A failed migration releases the lock too.
+		if _, err := tx.ExecContext(ctx, "SELECT pg_advisory_xact_lock(hashtext('ashita.tessera.schema'))"); err != nil {
+			return fmt.Errorf("lock schema: %w", err)
+		}
 	}
 	for i, stmt := range schemaStatements {
 		q := strings.ReplaceAll(stmt, "{{JSON}}", jsonType)
-		if _, err := s.db.ExecContext(ctx, q); err != nil {
+		if _, err := tx.ExecContext(ctx, q); err != nil {
 			return fmt.Errorf("migration statement %d failed: %w", i, err)
 		}
 	}
 	for _, stmt := range incrementalAlterStatements {
 		q := strings.ReplaceAll(stmt, "{{JSON}}", jsonType)
-		if _, err := s.db.ExecContext(ctx, q); err != nil {
-			msg := strings.ToLower(err.Error())
-			if strings.Contains(msg, "duplicate column") || strings.Contains(msg, "already exists") {
+		if s.dialect == DialectPostgres {
+			// A duplicate-column error would abort the whole transaction.
+			q = strings.Replace(q, "ADD COLUMN ", "ADD COLUMN IF NOT EXISTS ", 1)
+		}
+		if _, err := tx.ExecContext(ctx, q); err != nil {
+			if s.dialect == DialectSQLite && strings.Contains(strings.ToLower(err.Error()), "duplicate column") {
 				continue
 			}
 			return fmt.Errorf("incremental migration failed: %w", err)
 		}
 	}
-	return nil
+	return tx.Commit()
 }

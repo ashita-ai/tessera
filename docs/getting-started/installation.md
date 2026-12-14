@@ -1,13 +1,13 @@
 # Installation
 
-Tessera v2 ships as a single static Go binary (`CGO_ENABLED=0`, ~24 MB) with the React + D3 UI embedded via `go:embed` and a pure-Go SQLite driver (`modernc.org/sqlite`) alongside PostgreSQL (`pgx/v5`). There are no runtime dependencies.
+Tessera v2 ships as a single static Go binary (`CGO_ENABLED=0`) with the React + D3 UI embedded via `go:embed` and a pure-Go SQLite driver (`modernc.org/sqlite`) alongside PostgreSQL (`pgx/v5`). Install Git for repository sync and local revision reviews.
 
 ## Option 1: Build from Source
 
 ### Prerequisites
 
-- **Go 1.26+** (matching `go.mod`)
-- **Node.js 22+ & npm** (only required when building the embedded web UI)
+- **Go 1.26.5+** (matching `go.mod`)
+- **Node.js 22.6+ & npm** (only required when building the embedded web UI)
 
 ```bash
 git clone https://github.com/ashita-ai/tessera.git
@@ -50,7 +50,7 @@ docker run --rm \
 By default, the container runs:
 
 ```bash
-tessera serve --addr :9440 --otlp-grpc :4317 --db sqlite:///data/tessera.db
+tessera serve  # The working directory is /data. Set DATABASE_URL to override SQLite.
 ```
 
 ## Option 3: Docker Compose (with PostgreSQL 16)

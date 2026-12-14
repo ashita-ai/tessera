@@ -27,19 +27,29 @@ func (e *Engine) Parse(rawSpec string) (*engine.ParsedSpec, error) {
 		return nil, err
 	}
 	ops := make([]domain.Operation, 0)
+	// A small descriptor graph can represent an exponential number of paths.
+	remaining := 100_000
 	svcs := fd.Services()
 	for i := 0; i < svcs.Len(); i++ {
 		svc := svcs.Get(i)
 		methods := svc.Methods()
 		for j := 0; j < methods.Len(); j++ {
 			m := methods.Get(j)
-			key := fmt.Sprintf("%s/%s", svc.FullName(), m.Name())
+			key := methodKey(m)
+			request, err := collectMessageFields(m.Input(), &remaining)
+			if err != nil {
+				return nil, fmt.Errorf("%s request: %w", key, err)
+			}
+			response, err := collectMessageFields(m.Output(), &remaining)
+			if err != nil {
+				return nil, fmt.Errorf("%s response: %w", key, err)
+			}
 			ops = append(ops, domain.Operation{
 				Key:            key,
 				Method:         rpcModeLabel(m),
 				Path:           key,
-				RequestFields:  collectMessageFields(m.Input(), "", map[protoreflect.FullName]bool{}),
-				ResponseFields: collectMessageFields(m.Output(), "", map[protoreflect.FullName]bool{}),
+				RequestFields:  request,
+				ResponseFields: response,
 			})
 		}
 	}
@@ -85,24 +95,26 @@ func (e *Engine) Diff(oldSpec, newSpec string, mode domain.CompatibilityMode) (*
 		newSvc, ok := newSvcs[svcName]
 		if !ok {
 			changes = append(changes, domain.DiffChange{
-				Code:      "GRPC_SERVICE_REMOVED",
-				Path:      svcName,
-				Direction: "operation",
-				Severity:  domain.SeverityBreaking,
-				Message:   fmt.Sprintf("gRPC service %s was removed", svcName),
+				Code:               "GRPC_SERVICE_REMOVED",
+				AffectedOperations: serviceOperations(oldSvc),
+				Path:               svcName,
+				Direction:          "operation",
+				Severity:           engine.DirectionalSeverity(mode, true),
+				Message:            fmt.Sprintf("gRPC service %s was removed", svcName),
 			})
 			continue
 		}
-		diffServiceMethods(oldSvc, newSvc, &changes)
+		diffServiceMethods(oldSvc, newSvc, mode, &changes)
 	}
 	for _, svcName := range sortedKeys(newSvcs) {
 		if _, ok := oldSvcs[svcName]; !ok {
 			changes = append(changes, domain.DiffChange{
-				Code:      "GRPC_SERVICE_ADDED",
-				Path:      svcName,
-				Direction: "operation",
-				Severity:  domain.SeverityInfo,
-				Message:   fmt.Sprintf("gRPC service %s was added", svcName),
+				Code:               "GRPC_SERVICE_ADDED",
+				AffectedOperations: serviceOperations(newSvcs[svcName]),
+				Path:               svcName,
+				Direction:          "operation",
+				Severity:           engine.DirectionalSeverity(mode, false),
+				Message:            fmt.Sprintf("gRPC service %s was added", svcName),
 			})
 		}
 	}
@@ -110,20 +122,24 @@ func (e *Engine) Diff(oldSpec, newSpec string, mode domain.CompatibilityMode) (*
 	// Messages (wire numbers, wire types, cardinality, oneof membership)
 	oldMsgs := mapMessages(oldFD)
 	newMsgs := mapMessages(newFD)
+	usage := rpcTypeUsage(oldFD, oldMsgs)
 	for _, msgName := range sortedKeys(oldMsgs) {
 		oldMsg := oldMsgs[msgName]
 		newMsg, ok := newMsgs[msgName]
 		if !ok {
 			changes = append(changes, domain.DiffChange{
-				Code:      "GRPC_MESSAGE_REMOVED",
-				Path:      msgName,
-				Direction: "wire",
-				Severity:  domain.SeverityBreaking,
-				Message:   fmt.Sprintf("Message %s was removed", msgName),
+				Code:               "GRPC_MESSAGE_REMOVED",
+				AffectedOperations: usage[string(oldMsg.FullName())],
+				Path:               msgName,
+				Direction:          "wire",
+				Severity:           domain.SeverityBreaking,
+				Message:            fmt.Sprintf("Message %s was removed", msgName),
 			})
 			continue
 		}
+		start := len(changes)
 		diffMessage(msgName, oldMsg, newMsg, &changes)
+		usage.Scope(string(oldMsg.FullName()), changes[start:])
 	}
 	for _, msgName := range sortedKeys(newMsgs) {
 		if _, ok := oldMsgs[msgName]; !ok {
@@ -138,28 +154,74 @@ func (e *Engine) Diff(oldSpec, newSpec string, mode domain.CompatibilityMode) (*
 	}
 
 	// Enums
-	oldEnums := mapEnums(oldFD)
-	newEnums := mapEnums(newFD)
+	oldEnums := mapEnums(oldFD, oldMsgs)
+	newEnums := mapEnums(newFD, newMsgs)
 	for _, enumName := range sortedKeys(oldEnums) {
 		oldEnum := oldEnums[enumName]
 		newEnum, ok := newEnums[enumName]
 		if !ok {
 			changes = append(changes, domain.DiffChange{
-				Code:      "GRPC_ENUM_REMOVED",
-				Path:      enumName,
-				Direction: "wire",
-				Severity:  domain.SeverityBreaking,
-				Message:   fmt.Sprintf("Enum %s was removed", enumName),
+				Code:               "GRPC_ENUM_REMOVED",
+				AffectedOperations: usage[string(oldEnum.FullName())],
+				Path:               enumName,
+				Direction:          "wire",
+				Severity:           domain.SeverityBreaking,
+				Message:            fmt.Sprintf("Enum %s was removed", enumName),
 			})
 			continue
 		}
+		start := len(changes)
 		diffEnum(enumName, oldEnum, newEnum, &changes)
+		usage.Scope(string(oldEnum.FullName()), changes[start:])
 	}
 
 	return engine.FinalizeDiff(domain.ProtocolGRPC, mode, changes), nil
 }
 
-func diffServiceMethods(oldSvc, newSvc protoreflect.ServiceDescriptor, changes *[]domain.DiffChange) {
+func methodKey(m protoreflect.MethodDescriptor) string {
+	return fmt.Sprintf("%s/%s", m.Parent().FullName(), m.Name())
+}
+
+// Use the old descriptor graph so removing a field or an entire message
+// cannot erase the evidence of which clients still use it.
+func rpcTypeUsage(fd protoreflect.FileDescriptor, messages map[string]protoreflect.MessageDescriptor) engine.TypeUsage {
+	roots := map[string][]string{}
+	for i := 0; i < fd.Services().Len(); i++ {
+		methods := fd.Services().Get(i).Methods()
+		for j := 0; j < methods.Len(); j++ {
+			m := methods.Get(j)
+			roots[methodKey(m)] = []string{string(m.Input().FullName()), string(m.Output().FullName())}
+		}
+	}
+	refs := map[string][]string{}
+	for _, msg := range messages {
+		name := string(msg.FullName())
+		for i := 0; i < msg.Fields().Len(); i++ {
+			f := msg.Fields().Get(i)
+			if f.IsMap() {
+				f = f.MapValue()
+			}
+			if f.Message() != nil {
+				refs[name] = append(refs[name], string(f.Message().FullName()))
+			}
+			if f.Enum() != nil {
+				refs[name] = append(refs[name], string(f.Enum().FullName()))
+			}
+		}
+	}
+	return engine.IndexTypeUsage(roots, refs)
+}
+
+func serviceOperations(svc protoreflect.ServiceDescriptor) []string {
+	var operations []string
+	for i := 0; i < svc.Methods().Len(); i++ {
+		operations = append(operations, methodKey(svc.Methods().Get(i)))
+	}
+	sort.Strings(operations)
+	return operations
+}
+
+func diffServiceMethods(oldSvc, newSvc protoreflect.ServiceDescriptor, mode domain.CompatibilityMode, changes *[]domain.DiffChange) {
 	oldMethods := map[string]protoreflect.MethodDescriptor{}
 	for i := 0; i < oldSvc.Methods().Len(); i++ {
 		m := oldSvc.Methods().Get(i)
@@ -173,7 +235,7 @@ func diffServiceMethods(oldSvc, newSvc protoreflect.ServiceDescriptor, changes *
 
 	for _, name := range sortedKeys(oldMethods) {
 		om := oldMethods[name]
-		opKey := fmt.Sprintf("%s/%s", oldSvc.FullName(), name)
+		opKey := methodKey(om)
 		nm, ok := newMethods[name]
 		if !ok {
 			*changes = append(*changes, domain.DiffChange{
@@ -181,12 +243,12 @@ func diffServiceMethods(oldSvc, newSvc protoreflect.ServiceDescriptor, changes *
 				Operation: opKey,
 				Path:      opKey,
 				Direction: "operation",
-				Severity:  domain.SeverityBreaking,
+				Severity:  engine.DirectionalSeverity(mode, true),
 				Message:   fmt.Sprintf("RPC method %s was removed", opKey),
 			})
 			continue
 		}
-		if om.Input().Name() != nm.Input().Name() {
+		if om.Input().FullName() != nm.Input().FullName() {
 			*changes = append(*changes, domain.DiffChange{
 				Code:      "GRPC_METHOD_INPUT_CHANGED",
 				Operation: opKey,
@@ -195,10 +257,10 @@ func diffServiceMethods(oldSvc, newSvc protoreflect.ServiceDescriptor, changes *
 				Severity:  domain.SeverityBreaking,
 				OldValue:  string(om.Input().FullName()),
 				NewValue:  string(nm.Input().FullName()),
-				Message:   fmt.Sprintf("RPC %s request type changed from %s to %s", opKey, om.Input().Name(), nm.Input().Name()),
+				Message:   fmt.Sprintf("RPC %s request type changed from %s to %s", opKey, om.Input().FullName(), nm.Input().FullName()),
 			})
 		}
-		if om.Output().Name() != nm.Output().Name() {
+		if om.Output().FullName() != nm.Output().FullName() {
 			*changes = append(*changes, domain.DiffChange{
 				Code:      "GRPC_METHOD_OUTPUT_CHANGED",
 				Operation: opKey,
@@ -207,7 +269,7 @@ func diffServiceMethods(oldSvc, newSvc protoreflect.ServiceDescriptor, changes *
 				Severity:  domain.SeverityBreaking,
 				OldValue:  string(om.Output().FullName()),
 				NewValue:  string(nm.Output().FullName()),
-				Message:   fmt.Sprintf("RPC %s response type changed from %s to %s", opKey, om.Output().Name(), nm.Output().Name()),
+				Message:   fmt.Sprintf("RPC %s response type changed from %s to %s", opKey, om.Output().FullName(), nm.Output().FullName()),
 			})
 		}
 		if om.IsStreamingClient() != nm.IsStreamingClient() || om.IsStreamingServer() != nm.IsStreamingServer() {
@@ -225,13 +287,13 @@ func diffServiceMethods(oldSvc, newSvc protoreflect.ServiceDescriptor, changes *
 	}
 	for _, name := range sortedKeys(newMethods) {
 		if _, ok := oldMethods[name]; !ok {
-			opKey := fmt.Sprintf("%s/%s", newSvc.FullName(), name)
+			opKey := methodKey(newMethods[name])
 			*changes = append(*changes, domain.DiffChange{
 				Code:      "GRPC_METHOD_ADDED",
 				Operation: opKey,
 				Path:      opKey,
 				Direction: "operation",
-				Severity:  domain.SeverityInfo,
+				Severity:  engine.DirectionalSeverity(mode, false),
 				Message:   fmt.Sprintf("RPC method %s was added", opKey),
 			})
 		}
@@ -308,14 +370,18 @@ func diffMessage(msgName string, oldMsg, newMsg protoreflect.MessageDescriptor, 
 			if _, reusedOld := oldByNum[nf.Number()]; reusedOld {
 				continue // already reported above
 			}
+			code, severity, label := "GRPC_FIELD_ADDED", domain.SeverityInfo, "Field"
+			if nf.Cardinality() == protoreflect.Required {
+				code, severity, label = "GRPC_REQUIRED_FIELD_ADDED", domain.SeverityBreaking, "Required field"
+			}
 			*changes = append(*changes, domain.DiffChange{
-				Code:      "GRPC_FIELD_ADDED",
+				Code:      code,
 				Path:      msgName + "." + fname,
 				FieldPath: fname,
 				Direction: "wire",
-				Severity:  domain.SeverityInfo,
+				Severity:  severity,
 				NewValue:  fmt.Sprintf("%s (#%d)", fieldTypeLabel(nf), nf.Number()),
-				Message:   fmt.Sprintf("Field %s.%s (#%d) was added", msgName, fname, nf.Number()),
+				Message:   fmt.Sprintf("%s %s.%s (#%d) was added", label, msgName, fname, nf.Number()),
 			})
 		}
 	}
@@ -334,7 +400,7 @@ func diffField(fpath, fname string, of, nf protoreflect.FieldDescriptor, changes
 			Message:   fmt.Sprintf("Field %s changed wire type from %s to %s (incompatible protobuf wire encoding)", fpath, fieldTypeLabel(of), fieldTypeLabel(nf)),
 		})
 	}
-	if of.IsList() != nf.IsList() || of.IsMap() != nf.IsMap() {
+	if of.Cardinality() != nf.Cardinality() || of.IsMap() != nf.IsMap() {
 		*changes = append(*changes, domain.DiffChange{
 			Code:      "GRPC_FIELD_CARDINALITY_CHANGED",
 			Path:      fpath,
@@ -420,10 +486,10 @@ func wireTypesCompatible(a, b protoreflect.FieldDescriptor) bool {
 			if a.IsMap() && b.IsMap() {
 				return wireTypesCompatible(a.MapKey(), b.MapKey()) && wireTypesCompatible(a.MapValue(), b.MapValue())
 			}
-			return a.Message().Name() == b.Message().Name()
+			return a.Message().FullName() == b.Message().FullName()
 		}
 		if a.Kind() == protoreflect.EnumKind {
-			return a.Enum().Name() == b.Enum().Name()
+			return a.Enum().FullName() == b.Enum().FullName()
 		}
 		return true
 	}
@@ -457,27 +523,37 @@ func compileProto(rawSpec string) (protoreflect.FileDescriptor, error) {
 	return files[0], nil
 }
 
-func collectMessageFields(md protoreflect.MessageDescriptor, prefix string, seen map[protoreflect.FullName]bool) []string {
-	if md == nil || seen[md.FullName()] {
+func collectMessageFields(root protoreflect.MessageDescriptor, remaining *int) ([]string, error) {
+	seen := map[protoreflect.FullName]bool{}
+	var out []string
+	var walk func(protoreflect.MessageDescriptor, string) error
+	walk = func(md protoreflect.MessageDescriptor, prefix string) error {
+		if seen[md.FullName()] {
+			return nil
+		}
+		seen[md.FullName()] = true
+		defer delete(seen, md.FullName())
+		*remaining -= md.Fields().Len()
+		if *remaining < 0 || len(seen) > 128 {
+			return fmt.Errorf("expanded protobuf exceeds 128 levels or 100000 field paths")
+		}
+		for i := 0; i < md.Fields().Len(); i++ {
+			f := md.Fields().Get(i)
+			p := prefix + string(f.Name())
+			out = append(out, p)
+			if f.Kind() == protoreflect.MessageKind && !f.IsMap() {
+				if err := walk(f.Message(), p+"."); err != nil {
+					return err
+				}
+			}
+		}
 		return nil
 	}
-	seen[md.FullName()] = true
-	defer delete(seen, md.FullName())
-
-	var out []string
-	for i := 0; i < md.Fields().Len(); i++ {
-		f := md.Fields().Get(i)
-		p := string(f.Name())
-		if prefix != "" {
-			p = prefix + "." + p
-		}
-		out = append(out, p)
-		if f.Kind() == protoreflect.MessageKind && !f.IsMap() {
-			out = append(out, collectMessageFields(f.Message(), p, seen)...)
-		}
+	if err := walk(root, ""); err != nil {
+		return nil, err
 	}
 	sort.Strings(out)
-	return out
+	return out, nil
 }
 
 func mapServices(fd protoreflect.FileDescriptor) map[string]protoreflect.ServiceDescriptor {
@@ -510,11 +586,17 @@ func mapMessages(fd protoreflect.FileDescriptor) map[string]protoreflect.Message
 	return out
 }
 
-func mapEnums(fd protoreflect.FileDescriptor) map[string]protoreflect.EnumDescriptor {
+func mapEnums(fd protoreflect.FileDescriptor, messages map[string]protoreflect.MessageDescriptor) map[string]protoreflect.EnumDescriptor {
 	out := map[string]protoreflect.EnumDescriptor{}
 	for i := 0; i < fd.Enums().Len(); i++ {
 		e := fd.Enums().Get(i)
 		out[string(e.Name())] = e
+	}
+	for name, msg := range messages {
+		for i := 0; i < msg.Enums().Len(); i++ {
+			e := msg.Enums().Get(i)
+			out[name+"."+string(e.Name())] = e
+		}
 	}
 	return out
 }
@@ -538,9 +620,9 @@ func fieldTypeLabel(f protoreflect.FieldDescriptor) string {
 	}
 	switch f.Kind() {
 	case protoreflect.MessageKind:
-		return string(f.Message().Name())
+		return string(f.Message().FullName())
 	case protoreflect.EnumKind:
-		return string(f.Enum().Name())
+		return string(f.Enum().FullName())
 	default:
 		return f.Kind().String()
 	}
@@ -552,6 +634,9 @@ func cardinalityLabel(f protoreflect.FieldDescriptor) string {
 	}
 	if f.IsList() {
 		return "repeated"
+	}
+	if f.Cardinality() == protoreflect.Required {
+		return "required"
 	}
 	return "singular"
 }

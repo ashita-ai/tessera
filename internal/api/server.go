@@ -145,6 +145,7 @@ func (s *Server) buildRouter() http.Handler {
 	mux.HandleFunc("GET /api/v1/changesets/{id}", s.handleGetChangeSet)
 	mux.HandleFunc("POST /api/v1/changesets/{id}/acknowledge", s.handleAcknowledgeChangeSet)
 	mux.HandleFunc("POST /api/v1/changesets/{id}/force-publish", s.handleForcePublishChangeSet)
+	mux.HandleFunc("POST /api/v1/changesets/{id}/refresh", s.handleRefreshChangeSet)
 	mux.HandleFunc("POST /api/v1/changesets/{id}/withdraw", s.handleWithdrawChangeSet)
 
 	// Audit Log, API Keys, Webhooks
@@ -193,9 +194,14 @@ func (s *Server) withCORS(next http.Handler) http.Handler {
 	})
 }
 
+func (s *Server) isAdmin(r *http.Request) bool {
+	key, ok := r.Context().Value(authCtxKey{}).(*domain.APIKey)
+	return s.cfg.AuthDisabled || (ok && hasScope(key.Scopes, "admin"))
+}
+
 func (s *Server) withAuth(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if s.cfg.AuthDisabled || !strings.HasPrefix(r.URL.Path, "/api/") {
+		if s.cfg.AuthDisabled || (!strings.HasPrefix(r.URL.Path, "/api/") && r.URL.Path != "/mcp") {
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -220,6 +226,9 @@ func (s *Server) withAuth(next http.Handler) http.Handler {
 			required = "write"
 		case http.MethodDelete:
 			required = "admin"
+		}
+		if r.URL.Path == "/mcp" {
+			required = "read"
 		}
 		if !hasScope(key.Scopes, required) {
 			writeJSON(w, http.StatusForbidden, map[string]any{"error": "insufficient scope"})
@@ -303,9 +312,12 @@ func randomToken(prefix string) string {
 }
 
 func decodeJSON(r *http.Request, dst any) error {
-	dec := json.NewDecoder(io.LimitReader(r.Body, 8*1024*1024))
+	dec := json.NewDecoder(http.MaxBytesReader(nil, r.Body, 8*1024*1024))
 	if err := dec.Decode(dst); err != nil {
 		return domain.InvalidInput("invalid JSON payload: " + err.Error())
+	}
+	if err := dec.Decode(new(any)); err != io.EOF {
+		return domain.InvalidInput("expected a single JSON payload within 8 MiB")
 	}
 	return nil
 }

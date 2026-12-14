@@ -24,9 +24,13 @@ Every `ServiceInterface` declares a `compatibility_mode` (default `backward`):
 
 ---
 
+Shared GraphQL and Protobuf type changes include `affected_operations` when the original schema identifies the operations that use the type. Tessera follows nested and recursive types, and falls back to broader review when it cannot safely narrow the impact.
+
 ## 1. OpenAPI 3.0 / 3.1 Engine (Contravariant Requests vs. Covariant Responses)
 
-Tessera parses OpenAPI YAML/JSON natively, expands internal `$ref` pointers (up to 12 levels deep), handles both OpenAPI 3.0 `nullable: true` and OpenAPI 3.1 `type: ["string", "null"]`, and applies **directional type variance**:
+The engine compares each declared request and response media type, including wildcard coverage. It respects `readOnly` and `writeOnly` properties and compares security alternatives and required scopes. Changes inside the definitions of named security schemes still need a manual review.
+
+Tessera parses OpenAPI YAML/JSON natively, expands internal `$ref` pointers (up to 128 levels and 100,000 nodes, with recursive references bounded and unresolved or external references reported as errors), handles both OpenAPI 3.0 `nullable: true` and OpenAPI 3.1 `type: ["string", "null"]`, and applies **directional type variance**:
 
 | Change | Request (Contravariant) | Response (Covariant) | Why |
 |---|---|---|---|

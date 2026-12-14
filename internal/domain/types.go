@@ -33,6 +33,15 @@ const (
 	CompatNone     CompatibilityMode = "none"
 )
 
+// Valid reports whether a compatibility comparison mode is supported.
+func (mode CompatibilityMode) Valid() bool {
+	switch mode {
+	case CompatBackward, CompatForward, CompatFull, CompatNone:
+		return true
+	}
+	return false
+}
+
 // SemverMode controls version number assignment when publishing contracts.
 type SemverMode string
 
@@ -154,7 +163,7 @@ type Team struct {
 	Name            string         `json:"name"`
 	Slug            string         `json:"slug"`
 	SlackChannel    string         `json:"slack_channel,omitempty"`
-	SlackWebhookURL string         `json:"slack_webhook_url,omitempty"`
+	SlackWebhookURL string         `json:"-"`
 	Metadata        map[string]any `json:"metadata,omitempty"`
 	CreatedAt       time.Time      `json:"created_at"`
 	UpdatedAt       time.Time      `json:"updated_at"`
@@ -203,15 +212,15 @@ type ServiceInterface struct {
 
 // ServiceGuarantees captures operational/behavioral SLA & SLO expectations on a service interface.
 type ServiceGuarantees struct {
-	LatencyP99Ms     *float64       `json:"latency_p99_ms,omitempty"`
-	LatencyP95Ms     *float64       `json:"latency_p95_ms,omitempty"`
-	AvailabilityPct  *float64       `json:"availability_pct,omitempty"`
-	RateLimitRPS     *int           `json:"rate_limit_rps,omitempty"`
-	AuthScheme       string         `json:"auth_scheme,omitempty"`
-	Idempotent       *bool          `json:"idempotent,omitempty"`
-	DeprecationDays  *int           `json:"deprecation_days,omitempty"`
-	MaxErrorRatePct  *float64       `json:"max_error_rate_pct,omitempty"`
-	CustomGuarantees map[string]any `json:"custom,omitempty"`
+	LatencyP99Ms     *float64       `json:"latency_p99_ms,omitempty" yaml:"latency_p99_ms,omitempty"`
+	LatencyP95Ms     *float64       `json:"latency_p95_ms,omitempty" yaml:"latency_p95_ms,omitempty"`
+	AvailabilityPct  *float64       `json:"availability_pct,omitempty" yaml:"availability_pct,omitempty"`
+	RateLimitRPS     *int           `json:"rate_limit_rps,omitempty" yaml:"rate_limit_rps,omitempty"`
+	AuthScheme       string         `json:"auth_scheme,omitempty" yaml:"auth_scheme,omitempty"`
+	Idempotent       *bool          `json:"idempotent,omitempty" yaml:"idempotent,omitempty"`
+	DeprecationDays  *int           `json:"deprecation_days,omitempty" yaml:"deprecation_days,omitempty"`
+	MaxErrorRatePct  *float64       `json:"max_error_rate_pct,omitempty" yaml:"max_error_rate_pct,omitempty"`
+	CustomGuarantees map[string]any `json:"custom,omitempty" yaml:"custom,omitempty"`
 }
 
 // Operation is a single callable unit extracted from a contract spec:
@@ -250,27 +259,31 @@ type Contract struct {
 
 // DiffChange represents a single semantic or wire-level change between two contract specs.
 type DiffChange struct {
-	Code        string         `json:"code"`
-	Operation   string         `json:"operation,omitempty"`
-	Path        string         `json:"path"`
-	Direction   string         `json:"direction,omitempty"` // "request", "response", "wire", "operation", "slo", "auth"
-	Severity    ChangeSeverity `json:"severity"`
-	Message     string         `json:"message"`
-	OldValue    string         `json:"old_value,omitempty"`
-	NewValue    string         `json:"new_value,omitempty"`
-	FieldPath   string         `json:"field_path,omitempty"`
+	// AffectedOperations lists known users of a shared schema type when
+	// Operation alone cannot describe the impact. Empty means unknown.
+	AffectedOperations []string       `json:"affected_operations,omitempty"`
+	Code               string         `json:"code"`
+	Operation          string         `json:"operation,omitempty"`
+	Path               string         `json:"path"`
+	Direction          string         `json:"direction,omitempty"` // "request", "response", "wire", "operation", "slo", "auth"
+	Severity           ChangeSeverity `json:"severity"`
+	Message            string         `json:"message"`
+	Suggestion         string         `json:"suggestion,omitempty"`
+	OldValue           string         `json:"old_value,omitempty"`
+	NewValue           string         `json:"new_value,omitempty"`
+	FieldPath          string         `json:"field_path,omitempty"`
 }
 
 // DiffResult summarizes a protocol-native diff between two contract revisions.
 type DiffResult struct {
-	Protocol       Protocol     `json:"protocol"`
-	IsBreaking     bool         `json:"is_breaking"`
-	ChangeType     ChangeType   `json:"change_type"`
-	Changes        []DiffChange `json:"changes"`
-	BreakingCount  int          `json:"breaking_count"`
-	WarningCount   int          `json:"warning_count"`
-	InfoCount      int          `json:"info_count"`
-	Summary        string       `json:"summary"`
+	Protocol      Protocol     `json:"protocol"`
+	IsBreaking    bool         `json:"is_breaking"`
+	ChangeType    ChangeType   `json:"change_type"`
+	Changes       []DiffChange `json:"changes"`
+	BreakingCount int          `json:"breaking_count"`
+	WarningCount  int          `json:"warning_count"`
+	InfoCount     int          `json:"info_count"`
+	Summary       string       `json:"summary"`
 }
 
 // ServiceDependency represents a directed consumer -> producer dependency edge,
@@ -315,28 +328,41 @@ type ObservedOperation struct {
 
 // InterfaceChange is one interface's proposed update inside an atomic ChangeSet.
 type InterfaceChange struct {
-	InterfaceID     string             `json:"interface_id"`
-	InterfaceName   string             `json:"interface_name"`
-	Protocol        Protocol           `json:"protocol"`
-	CurrentVersion  string             `json:"current_version,omitempty"`
-	ProposedVersion string             `json:"proposed_version"`
-	RawSpec         string             `json:"raw_spec"`
-	Guarantees      *ServiceGuarantees `json:"guarantees,omitempty"`
-	Diff            DiffResult         `json:"diff"`
+	CompatibilityMode CompatibilityMode  `json:"compatibility_mode,omitempty"`
+	InterfaceID       string             `json:"interface_id"`
+	InterfaceName     string             `json:"interface_name"`
+	Protocol          Protocol           `json:"protocol"`
+	CurrentVersion    string             `json:"current_version,omitempty"`
+	ProposedVersion   string             `json:"proposed_version"`
+	RawSpec           string             `json:"raw_spec"`
+	Guarantees        *ServiceGuarantees `json:"guarantees,omitempty"`
+	Diff              DiffResult         `json:"diff"`
+}
+
+// MigrationStep describes one breaking change matched to a consumer.
+type MigrationStep struct {
+	InterfaceName string `json:"interface_name"`
+	Operation     string `json:"operation"`
+	Code          string `json:"code"`
+	Path          string `json:"path"`
+	FieldPath     string `json:"field_path,omitempty"`
+	Message       string `json:"message"`
+	Action        string `json:"action"`
 }
 
 // AffectedService identifies a downstream service impacted by a ChangeSet,
 // enriched with live traffic data and ownership.
 type AffectedService struct {
-	ServiceID          string   `json:"service_id"`
-	ServiceName        string   `json:"service_name"`
-	OwnerTeamID        string   `json:"owner_team_id"`
-	OwnerTeamName      string   `json:"owner_team_name"`
-	AffectedOperations []string `json:"affected_operations"`
-	ObservedCalls      int64    `json:"observed_calls"`
-	DependencySources  []string `json:"dependency_sources"`
-	Blocking           bool     `json:"blocking"`
-	Reason             string   `json:"reason,omitempty"`
+	MigrationSteps     []MigrationStep `json:"migration_steps,omitempty"`
+	ServiceID          string          `json:"service_id"`
+	ServiceName        string          `json:"service_name"`
+	OwnerTeamID        string          `json:"owner_team_id"`
+	OwnerTeamName      string          `json:"owner_team_name"`
+	AffectedOperations []string        `json:"affected_operations"`
+	ObservedCalls      int64           `json:"observed_calls"`
+	DependencySources  []string        `json:"dependency_sources"`
+	Blocking           bool            `json:"blocking"`
+	Reason             string          `json:"reason,omitempty"`
 }
 
 // ChangeSet is an atomic breaking-change proposal spanning one or more interfaces
@@ -409,7 +435,7 @@ type WebhookConfig struct {
 	TeamID    string    `json:"team_id,omitempty"` // empty = global
 	Kind      string    `json:"kind"`              // "webhook" or "slack"
 	URL       string    `json:"url"`
-	Secret    string    `json:"secret,omitempty"`
+	Secret    string    `json:"-"`
 	Events    []string  `json:"events"`
 	Enabled   bool      `json:"enabled"`
 	CreatedAt time.Time `json:"created_at"`
@@ -420,11 +446,11 @@ type WebhookConfig struct {
 type DriftFindingKind string
 
 const (
-	DriftShadowOperation    DriftFindingKind = "shadow_operation"     // Observed in traffic, missing from contract
-	DriftZombieOperation    DriftFindingKind = "zombie_operation"     // In contract, 0 traffic for zombie window
-	DriftUndeclaredConsumer DriftFindingKind = "undeclared_consumer"  // Observed caller not declared
-	DriftStaleDependency    DriftFindingKind = "stale_dependency"     // Declared dependency with 0 recent traffic
-	DriftSLOBreach          DriftFindingKind = "slo_breach"           // Observed latency/error rate violates contract SLO
+	DriftShadowOperation    DriftFindingKind = "shadow_operation"    // Observed in traffic, missing from contract
+	DriftZombieOperation    DriftFindingKind = "zombie_operation"    // In contract, 0 traffic for zombie window
+	DriftUndeclaredConsumer DriftFindingKind = "undeclared_consumer" // Observed caller not declared
+	DriftStaleDependency    DriftFindingKind = "stale_dependency"    // Declared dependency with 0 recent traffic
+	DriftSLOBreach          DriftFindingKind = "slo_breach"          // Observed latency/error rate violates contract SLO
 )
 
 // DriftFinding represents one contract-vs-reality mismatch.

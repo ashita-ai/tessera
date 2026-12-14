@@ -338,11 +338,12 @@ const apiDocsHTML = `<!doctype html>
 
     <section id="changesets">
       <h2>Atomic ChangeSets &amp; Acknowledgments</h2>
-      <div class="endpoint"><div class="ep-head"><span class="method GET">GET</span><code class="path">/api/v1/changesets</code></div><p class="desc">List ChangeSets filterable by <code>service_id</code> and <code>status</code>.</p></div>
-      <div class="endpoint"><div class="ep-head"><span class="method GET">GET</span><code class="path">/api/v1/changesets/{id}</code></div><p class="desc">Inspect a ChangeSet and all downstream consumer acknowledgments.</p></div>
-      <div class="endpoint"><div class="ep-head"><span class="method POST">POST</span><code class="path">/api/v1/changesets/{id}/acknowledge</code></div><p class="desc">Record a consumer service response (<code>approved</code>, <code>migrating</code>, or <code>blocked</code>). Auto-publishes the ChangeSet once all blocking consumers approve.</p></div>
+      <div class="endpoint"><div class="ep-head"><span class="method GET">GET</span><code class="path">/api/v1/changesets</code></div><p class="desc">Search with <code>q</code> and filter by <code>service_id</code> or <code>status</code> before pagination.</p></div>
+      <div class="endpoint"><div class="ep-head"><span class="method GET">GET</span><code class="path">/api/v1/changesets/{id}</code></div><p class="desc">Inspect migration plans, consumer responses, traffic coverage gaps and changes since the review began.</p></div>
+      <div class="endpoint"><div class="ep-head"><span class="method POST">POST</span><code class="path">/api/v1/changesets/{id}/acknowledge</code></div><p class="desc">Record a consumer service response (<code>approved</code>, <code>migrating</code>, or <code>blocked</code>). Auto-publishes the ChangeSet once all blocking consumers approve and there are no traffic coverage gaps.</p></div>
       <div class="endpoint"><div class="ep-head"><span class="method POST">POST</span><code class="path">/api/v1/changesets/{id}/force-publish</code></div><p class="desc">Admin override to publish a pending ChangeSet with a mandatory audit-logged reason.</p></div>
-      <div class="endpoint"><div class="ep-head"><span class="method POST">POST</span><code class="path">/api/v1/changesets/{id}/withdraw</code></div><p class="desc">Withdraw a pending ChangeSet.</p></div>
+      <div class="endpoint"><div class="ep-head"><span class="method POST">POST</span><code class="path">/api/v1/changesets/{id}/refresh</code></div><p class="desc">As the producer team or an administrator, replace a pending ChangeSet after consumer impact changes. The new review starts without approvals. Merge a newer contract manually.</p></div>
+      <div class="endpoint"><div class="ep-head"><span class="method POST">POST</span><code class="path">/api/v1/changesets/{id}/withdraw</code></div><p class="desc">Withdraw a pending ChangeSet as the producer team or an administrator.</p></div>
     </section>
 
     <section id="topology">
@@ -375,7 +376,7 @@ const apiDocsHTML = `<!doctype html>
       <h2>Audit Log, API Keys &amp; Webhooks</h2>
       <div class="endpoint"><div class="ep-head"><span class="method GET">GET</span><code class="path">/api/v1/audit</code></div><p class="desc">Append-only audit trail filterable by <code>entity_type</code>, <code>entity_id</code>, and <code>action</code>.</p></div>
       <div class="endpoint"><div class="ep-head"><span class="method GET">GET</span><code class="path">/api/v1/api-keys</code></div><p class="desc">List API keys for human users, CI pipelines, and AI agents.</p></div>
-      <div class="endpoint"><div class="ep-head"><span class="method POST">POST</span><code class="path">/api/v1/api-keys</code></div><p class="desc">Issue a new scoped API key (raw token returned once).</p></div>
+      <div class="endpoint"><div class="ep-head"><span class="method POST">POST</span><code class="path">/api/v1/api-keys</code></div><p class="desc">Admin only. Issue a new scoped API key (raw token returned once).</p></div>
       <div class="endpoint"><div class="ep-head"><span class="method DELETE">DELETE</span><code class="path">/api/v1/api-keys/{id}</code></div><p class="desc">Revoke an API key.</p></div>
       <div class="endpoint"><div class="ep-head"><span class="method GET">GET</span><code class="path">/api/v1/webhooks</code></div><p class="desc">List HMAC-signed outbound webhooks and Slack channels.</p></div>
       <div class="endpoint"><div class="ep-head"><span class="method POST">POST</span><code class="path">/api/v1/webhooks</code></div><p class="desc">Register a webhook or Slack notification target (SSRF-protected).</p></div>
@@ -630,6 +631,7 @@ paths:
       summary: Dry-run PR compatibility check & blast radius
       parameters:
         - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: environment, in: query, schema: { type: string } }
       responses:
         "200": { description: Check verdict }
   /api/v1/services/{id}/publish:
@@ -637,7 +639,9 @@ paths:
       summary: Publish contracts or create an atomic ChangeSet
       parameters:
         - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: environment, in: query, schema: { type: string } }
       responses:
+        "200": { description: No change or existing review }
         "201": { description: Contracts published }
         "202": { description: Atomic ChangeSet created }
   /api/v1/interfaces/{id}/contracts:
@@ -809,6 +813,12 @@ paths:
   /api/v1/changesets:
     get:
       summary: List atomic ChangeSets
+      parameters:
+        - { name: q, in: query, schema: { type: string }, description: Search reviews and migration steps }
+        - { name: status, in: query, schema: { type: string } }
+        - { name: service_id, in: query, schema: { type: string } }
+        - { name: limit, in: query, schema: { type: integer } }
+        - { name: offset, in: query, schema: { type: integer } }
       responses:
         "200": { description: ChangeSet list }
   /api/v1/changesets/{id}:
@@ -823,6 +833,7 @@ paths:
       summary: Submit consumer acknowledgment for a ChangeSet
       parameters:
         - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: environment, in: query, schema: { type: string } }
       responses:
         "200": { description: Updated ChangeSet }
   /api/v1/changesets/{id}/force-publish:
@@ -832,9 +843,25 @@ paths:
         - { name: id, in: path, required: true, schema: { type: string } }
       responses:
         "200": { description: Force-published ChangeSet }
+  /api/v1/changesets/{id}/refresh:
+    post:
+      summary: Recalculate consumer impact and start a fresh review
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                actor: { type: string }
+      responses:
+        "201": { description: Pending replacement ChangeSet without approvals }
+        "403": { description: Requires the producer team or an administrator }
+        "409": { description: Review is current or closed, contract changed or a replacement already exists }
   /api/v1/changesets/{id}/withdraw:
     post:
-      summary: Withdraw a pending ChangeSet
+      summary: Withdraw a pending ChangeSet as the producer team or an administrator
       parameters:
         - { name: id, in: path, required: true, schema: { type: string } }
       responses:
@@ -850,7 +877,7 @@ paths:
       responses:
         "200": { description: API key list }
     post:
-      summary: Create API key
+      summary: Create API key (admin only)
       responses:
         "201": { description: Issued API key }
   /api/v1/api-keys/{id}:

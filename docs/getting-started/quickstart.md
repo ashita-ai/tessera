@@ -1,24 +1,39 @@
 # Quickstart
 
-Go from zero to a live microservice topology, native contract checks, and drift detection in under 60 seconds.
+### Start with your repository
 
-## 1. Build and Start Tessera
-
-Build the embedded React + D3 UI and the static Go binary, then launch Tessera with an in-memory SQLite database and a realistic seeded microservice graph:
+From a source checkout, run `make build` and add the binary to this shell's path with `export PATH="$PWD/bin:$PATH"`. The UI is already embedded. With Tessera installed, open a terminal in any project and run either command.
 
 ```bash
-make all
-./bin/tessera serve --db sqlite://:memory: --seed-demo
+tessera scan .
+tessera review --base HEAD
 ```
 
-Tessera starts two listeners immediately:
+**Scan** lists services, owners, routes and inferred dependencies. It works on a local directory without a server or manifest. Inferred routes are a starting point. Check them against your real API.
 
-- **HTTP (`:9440`)** — Embedded React + D3 UI (`/`), REST v1 API (`/api/v1/*`), interactive API docs (`/docs`), OpenAPI spec (`/openapi.yaml`), OTLP/HTTP trace receiver (`/v1/traces`), and MCP endpoint (`POST /mcp`).
-- **OTLP/gRPC (`:4317`)** — Embedded OpenTelemetry gRPC trace receiver.
+**Review** compares tracked contract files in the working tree with a local Git commit. Stage new files first. Use `--base origin/main` to include committed branch changes or `--format json` for CI. Each breaking change comes with a migration suggestion. A nonzero exit means a break or a check failure. This offline review checks standalone OpenAPI, Protobuf and GraphQL schemas. It cannot establish who calls them.
 
-Open [http://localhost:9440](http://localhost:9440) in your browser to inspect the seeded demo topology (`orders-api`, `billing-svc`, `checkout-svc`, `web-bff`, and `fulfillment-worker`).
+To explore the map in a browser, run `tessera serve --addr 127.0.0.1:9440 --otlp-grpc off --db sqlite://:memory: --scan .` from the **baseline** checkout. Open [the map](http://127.0.0.1:9440). Keep the server running, edit a spec and use `tessera check --service NAME --interface INTERFACE --spec PATH` with the names from the scan. The in-memory map disappears on shutdown.
 
-## 2. Inspect the Live Topology from the CLI
+### Try a complete review without a project
+
+```bash
+tessera demo
+```
+
+1. Open [ChangeSets](http://127.0.0.1:9440/changesets) and select **Drop currency field & retire legacy-export**.
+2. Open Billing’s migration plan and copy the verification steps. Billing reads `currency`. Checkout uses the same endpoint and only reads `id`, `status` and `total_cents`.
+3. Mark Billing **Migrating**, enter a plan, then **Approve** to simulate migration. Check the published version and the [audit log](http://127.0.0.1:9440/audit).
+
+You can also follow the review in a second terminal. Run `tessera changeset list --query currency`, then paste the `show` command printed below the results. The plan explains which caller to update and what to test before approving.
+
+The demo uses an in-memory database, sample traffic and loopback HTTP. Stop it with Ctrl+C and run it again to reset. For a collector integration, use `tessera serve --db sqlite://:memory: --seed-demo` to also start OTLP gRPC on port 4317.
+
+## Explore the demo further
+
+Restart the demo for a fresh baseline. Run the commands below from the source checkout in a second terminal.
+
+### Inspect the Live Topology from the CLI
 
 ```bash
 ./bin/tessera map --server http://localhost:9440
@@ -37,7 +52,7 @@ curl -s http://localhost:9440/api/v1/topology | jq
 curl -s "http://localhost:9440/api/v1/topology/blast-radius/orders-api?depth=5" | jq
 ```
 
-## 3. Run a Local Protocol-Native Diff
+### Run a Local Protocol-Native Diff
 
 `tessera diff` works completely offline and auto-detects OpenAPI, Protobuf (`.proto`), and GraphQL (`.graphql`) specs. It exits with code `1` on breaking changes.
 
@@ -77,7 +92,7 @@ EOF
 
 Tessera compiles both descriptors with `bufbuild/protocompile` (no `protoc` required) and flags `GRPC_FIELD_WIRE_TYPE_CHANGED` (`int64` &rarr; `sint64`).
 
-## 4. Dry-Run a Breaking Change Against Live Consumers
+### Dry-Run a Breaking Change Against Live Consumers
 
 Test a proposed spec against `orders-api`'s active contract and live consumer topology without mutating state:
 
@@ -120,9 +135,9 @@ EOF
 
 Because downstream consumers actively call `GET /orders/{id}` and read `total_cents`, Tessera returns `BLOCKED`, prints the impacted downstream services with live call counts, and exits with status `1`.
 
-## 5. Publish and Coordinate an Atomic ChangeSet
+### Publish and Coordinate an Atomic ChangeSet
 
-When you run `tessera publish` with a breaking change, Tessera opens **one atomic ChangeSet** rather than immediately breaking consumers:
+Submit the same draft for consumer review. A single `--spec` update retains the current operational guarantees. To edit them, use a manifest.
 
 ```bash
 ./bin/tessera publish \
@@ -131,30 +146,25 @@ When you run `tessera publish` with a breaking change, Tessera opens **one atomi
   --interface orders-http \
   --spec /tmp/orders_proposed.yaml \
   --title "Remove legacy total_cents field" \
-  --ref "PR#412" \
+  --ref "PR#413" \
   --actor alice
 ```
 
-List pending ChangeSets and acknowledge as a downstream consumer service:
+Set `ID` to the ID printed by `publish`. Inspect the steps for each service before acknowledging on its behalf. In the demo, simulate an ongoing migration and then a successful client test.
 
 ```bash
-# List pending ChangeSets
-curl -s "http://localhost:9440/api/v1/changesets?status=pending" | jq
-
-# Approve as checkout-svc (replace <changeset-id>)
-curl -s -X POST "http://localhost:9440/api/v1/changesets/<changeset-id>/acknowledge" \
-  -H "Content-Type: application/json" \
-  -d '{
-    "consumer_service_id": "checkout-svc",
-    "response": "approved",
-    "actor": "bob",
-    "notes": "Migrated to amount_minor_units in PR#889"
-  }' | jq
+./bin/tessera changeset list --query total_cents
+./bin/tessera changeset show "$ID"
+./bin/tessera changeset ack "$ID" --consumer checkout-svc --response migrating --notes "Updating the response decoder"
+./bin/tessera changeset ack "$ID" --consumer checkout-svc --response approved --notes "Tested without total_cents"
+./bin/tessera changeset show "$ID"
 ```
 
-Once every blocking consumer service approves, Tessera automatically publishes all contracts in the ChangeSet and notifies subscribed webhooks and Slack channels.
+In CI, add `--format json` to the publish command to read `.changeset.id` from a proposed change. [Handle a stalled review](../concepts/changesets.md#when-a-review-stalls) if Tessera reports a conflict.
 
-## 6. Inspect Drift & Shadow APIs
+Once every blocking consumer service approves and there are no traffic coverage gaps, Tessera automatically publishes all contracts in the ChangeSet and notifies subscribed webhooks and Slack channels.
+
+### Inspect Drift & Shadow APIs
 
 Compare published contracts against live OTLP traffic:
 
@@ -162,7 +172,7 @@ Compare published contracts against live OTLP traffic:
 curl -s http://localhost:9440/api/v1/topology/drift | jq
 ```
 
-You'll see findings for shadow operations, zombie endpoints with zero traffic, undeclared callers, stale dependencies, and live SLO breaches.
+The demo includes shadow operations, undeclared callers and an SLO breach. Inactivity findings require telemetry covering the configured observation window.
 
 ---
 

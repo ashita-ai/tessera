@@ -51,6 +51,12 @@ func (s *SQLStore) GetContract(ctx context.Context, id string) (*domain.Contract
 	return scanContractRow(s.db.QueryRowContext(ctx, q, id), id)
 }
 
+func (s *SQLStore) GetContractByVersion(ctx context.Context, interfaceID, version string) (*domain.Contract, error) {
+	q := s.rebind(`SELECT id, interface_id, service_id, version, protocol, raw_spec, spec_hash, operations, guarantees, status, published_by_team, published_by, commit_sha, published_at
+		FROM contracts WHERE interface_id = ? AND version = ?`)
+	return scanContractRow(s.db.QueryRowContext(ctx, q, interfaceID, version), version)
+}
+
 func (s *SQLStore) GetActiveContract(ctx context.Context, interfaceID string) (*domain.Contract, error) {
 	q := s.rebind(`SELECT id, interface_id, service_id, version, protocol, raw_spec, spec_hash, operations, guarantees, status, published_by_team, published_by, commit_sha, published_at
 		FROM contracts WHERE interface_id = ? AND status = 'active'
@@ -121,64 +127,72 @@ func (s *SQLStore) DeprecateActiveContracts(ctx context.Context, interfaceID str
 	return err
 }
 
+const dependencyColumns = `id, consumer_service_id, producer_service_id, interface_id, operation_key, used_fields,
+		 source, status, pinned_version, call_count, error_count, latency_p50_ms, latency_p95_ms,
+		 latency_p99_ms, confidence, first_seen_at, last_seen_at, created_at, updated_at`
+
 func (s *SQLStore) UpsertDependency(ctx context.Context, dep *domain.ServiceDependency) error {
+	// Build the insert locally. In a conflict, the generated ID and timestamps
+	// may be different from the persisted row returned to the caller.
+	d := *dep
 	now := time.Now().UTC()
-	if dep.ID == "" {
-		dep.ID = uuid.NewString()
+	if d.ID == "" {
+		d.ID = uuid.NewString()
 	}
-	if dep.OperationKey == "" {
-		dep.OperationKey = "*"
+	if d.OperationKey == "" {
+		d.OperationKey = "*"
 	}
-	if dep.Source == "" {
-		dep.Source = domain.SourceDeclared
+	if d.Source == "" {
+		d.Source = domain.SourceDeclared
 	}
-	if dep.Status == "" {
-		dep.Status = domain.DepActive
+	if d.Status == "" {
+		d.Status = domain.DepActive
 	}
-	if dep.UsedFields == nil {
-		dep.UsedFields = []string{}
+	// An explicit empty list restores full coverage. Omitted projections
+	// (e.g. routine OTLP updates) leave previously declared fields intact.
+	setFields := d.UsedFields != nil
+	if !setFields {
+		d.UsedFields = []string{}
 	}
-	if dep.FirstSeenAt.IsZero() {
-		dep.FirstSeenAt = now
+	if d.LastSeenAt.IsZero() {
+		d.LastSeenAt = now
 	}
-	if dep.LastSeenAt.IsZero() {
-		dep.LastSeenAt = now
+	if d.FirstSeenAt.IsZero() {
+		d.FirstSeenAt = d.LastSeenAt
 	}
-	dep.CreatedAt = now
-	dep.UpdatedAt = now
 
 	q := s.rebind(`INSERT INTO service_dependencies
-		(id, consumer_service_id, producer_service_id, interface_id, operation_key, used_fields,
-		 source, status, pinned_version, call_count, error_count, latency_p50_ms, latency_p95_ms,
-		 latency_p99_ms, confidence, first_seen_at, last_seen_at, created_at, updated_at)
+		(` + dependencyColumns + `)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(consumer_service_id, producer_service_id, operation_key, source)
 		DO UPDATE SET
 			interface_id = CASE WHEN excluded.interface_id != '' THEN excluded.interface_id ELSE service_dependencies.interface_id END,
-			used_fields = CASE WHEN excluded.used_fields != '[]' THEN excluded.used_fields ELSE service_dependencies.used_fields END,
+			used_fields = CASE WHEN ? THEN excluded.used_fields ELSE service_dependencies.used_fields END,
 			status = excluded.status,
 			pinned_version = CASE WHEN excluded.pinned_version != '' THEN excluded.pinned_version ELSE service_dependencies.pinned_version END,
 			call_count = service_dependencies.call_count + excluded.call_count,
 			error_count = service_dependencies.error_count + excluded.error_count,
-			latency_p50_ms = CASE WHEN excluded.latency_p50_ms > 0 THEN excluded.latency_p50_ms ELSE service_dependencies.latency_p50_ms END,
-			latency_p95_ms = CASE WHEN excluded.latency_p95_ms > 0 THEN excluded.latency_p95_ms ELSE service_dependencies.latency_p95_ms END,
-			latency_p99_ms = CASE WHEN excluded.latency_p99_ms > 0 THEN excluded.latency_p99_ms ELSE service_dependencies.latency_p99_ms END,
+			latency_p50_ms = CASE WHEN excluded.last_seen_at >= service_dependencies.last_seen_at AND excluded.latency_p50_ms > 0 THEN excluded.latency_p50_ms ELSE service_dependencies.latency_p50_ms END,
+			latency_p95_ms = CASE WHEN excluded.last_seen_at >= service_dependencies.last_seen_at AND excluded.latency_p95_ms > 0 THEN excluded.latency_p95_ms ELSE service_dependencies.latency_p95_ms END,
+			latency_p99_ms = CASE WHEN excluded.last_seen_at >= service_dependencies.last_seen_at AND excluded.latency_p99_ms > 0 THEN excluded.latency_p99_ms ELSE service_dependencies.latency_p99_ms END,
 			confidence = excluded.confidence,
-			last_seen_at = excluded.last_seen_at,
-			updated_at = excluded.updated_at`)
+			first_seen_at = CASE WHEN excluded.first_seen_at < service_dependencies.first_seen_at THEN excluded.first_seen_at ELSE service_dependencies.first_seen_at END,
+			last_seen_at = CASE WHEN excluded.last_seen_at > service_dependencies.last_seen_at THEN excluded.last_seen_at ELSE service_dependencies.last_seen_at END,
+			updated_at = excluded.updated_at
+		RETURNING ` + dependencyColumns)
 
-	_, err := s.db.ExecContext(ctx, q,
-		dep.ID, dep.ConsumerServiceID, dep.ProducerServiceID, dep.InterfaceID, dep.OperationKey,
-		marshalJSON(dep.UsedFields), string(dep.Source), string(dep.Status), dep.PinnedVersion,
-		dep.CallCount, dep.ErrorCount, dep.LatencyP50Ms, dep.LatencyP95Ms, dep.LatencyP99Ms,
-		dep.Confidence, formatTime(dep.FirstSeenAt), formatTime(dep.LastSeenAt),
-		formatTime(dep.CreatedAt), formatTime(dep.UpdatedAt),
+	row := s.db.QueryRowContext(ctx, q,
+		d.ID, d.ConsumerServiceID, d.ProducerServiceID, d.InterfaceID, d.OperationKey,
+		marshalJSON(d.UsedFields), string(d.Source), string(d.Status), d.PinnedVersion,
+		d.CallCount, d.ErrorCount, d.LatencyP50Ms, d.LatencyP95Ms, d.LatencyP99Ms,
+		d.Confidence, formatTime(d.FirstSeenAt), formatTime(d.LastSeenAt),
+		formatTime(now), formatTime(now), setFields,
 	)
-	return err
+	return scanDependency(row, dep)
 }
 
 func (s *SQLStore) ListDependencies(ctx context.Context, consumerID, producerID string) ([]domain.ServiceDependency, error) {
-	var where []string
+	where := []string{"consumer_service_id IN (SELECT id FROM services WHERE deleted_at IS NULL)", "producer_service_id IN (SELECT id FROM services WHERE deleted_at IS NULL)"}
 	var args []any
 	if consumerID != "" {
 		where = append(where, "consumer_service_id = ?")
@@ -188,13 +202,8 @@ func (s *SQLStore) ListDependencies(ctx context.Context, consumerID, producerID 
 		where = append(where, "producer_service_id = ?")
 		args = append(args, producerID)
 	}
-	q := `SELECT id, consumer_service_id, producer_service_id, interface_id, operation_key, used_fields,
-		source, status, pinned_version, call_count, error_count, latency_p50_ms, latency_p95_ms,
-		latency_p99_ms, confidence, first_seen_at, last_seen_at, created_at, updated_at
-		FROM service_dependencies`
-	if len(where) > 0 {
-		q += " WHERE " + strings.Join(where, " AND ")
-	}
+	q := "SELECT " + dependencyColumns + " FROM service_dependencies"
+	q += " WHERE " + strings.Join(where, " AND ")
 	q += " ORDER BY call_count DESC, updated_at DESC"
 	return s.queryDependencies(ctx, s.rebind(q), args...)
 }
@@ -213,25 +222,34 @@ func (s *SQLStore) queryDependencies(ctx context.Context, q string, args ...any)
 	out := []domain.ServiceDependency{}
 	for rows.Next() {
 		var d domain.ServiceDependency
-		var usedFields, source, status, firstSeen, lastSeen, createdAt, updatedAt string
-		if err := rows.Scan(
-			&d.ID, &d.ConsumerServiceID, &d.ProducerServiceID, &d.InterfaceID, &d.OperationKey,
-			&usedFields, &source, &status, &d.PinnedVersion, &d.CallCount, &d.ErrorCount,
-			&d.LatencyP50Ms, &d.LatencyP95Ms, &d.LatencyP99Ms, &d.Confidence,
-			&firstSeen, &lastSeen, &createdAt, &updatedAt,
-		); err != nil {
+		if err := scanDependency(rows, &d); err != nil {
 			return nil, err
 		}
-		d.UsedFields = unmarshalJSON(usedFields, []string{})
-		d.Source = domain.DependencySource(source)
-		d.Status = domain.DependencyStatus(status)
-		d.FirstSeenAt = parseTime(firstSeen)
-		d.LastSeenAt = parseTime(lastSeen)
-		d.CreatedAt = parseTime(createdAt)
-		d.UpdatedAt = parseTime(updatedAt)
 		out = append(out, d)
 	}
 	return out, rows.Err()
+}
+
+func scanDependency(row interface{ Scan(...any) error }, dep *domain.ServiceDependency) error {
+	var d domain.ServiceDependency
+	var usedFields, source, status, firstSeen, lastSeen, createdAt, updatedAt string
+	if err := row.Scan(
+		&d.ID, &d.ConsumerServiceID, &d.ProducerServiceID, &d.InterfaceID, &d.OperationKey,
+		&usedFields, &source, &status, &d.PinnedVersion, &d.CallCount, &d.ErrorCount,
+		&d.LatencyP50Ms, &d.LatencyP95Ms, &d.LatencyP99Ms, &d.Confidence,
+		&firstSeen, &lastSeen, &createdAt, &updatedAt,
+	); err != nil {
+		return err
+	}
+	d.UsedFields = unmarshalJSON(usedFields, []string{})
+	d.Source = domain.DependencySource(source)
+	d.Status = domain.DependencyStatus(status)
+	d.FirstSeenAt = parseTime(firstSeen)
+	d.LastSeenAt = parseTime(lastSeen)
+	d.CreatedAt = parseTime(createdAt)
+	d.UpdatedAt = parseTime(updatedAt)
+	*dep = d
+	return nil
 }
 
 func (s *SQLStore) DeleteDependency(ctx context.Context, id string) error {
@@ -251,11 +269,11 @@ func (s *SQLStore) RecordObservedOperation(ctx context.Context, op *domain.Obser
 	if op.ID == "" {
 		op.ID = uuid.NewString()
 	}
-	if op.FirstSeenAt.IsZero() {
-		op.FirstSeenAt = now
-	}
 	if op.LastSeenAt.IsZero() {
 		op.LastSeenAt = now
+	}
+	if op.FirstSeenAt.IsZero() {
+		op.FirstSeenAt = op.LastSeenAt
 	}
 
 	q := s.rebind(`INSERT INTO observed_operations
@@ -265,10 +283,11 @@ func (s *SQLStore) RecordObservedOperation(ctx context.Context, op *domain.Obser
 		DO UPDATE SET
 			call_count = observed_operations.call_count + excluded.call_count,
 			error_count = observed_operations.error_count + excluded.error_count,
-			latency_p50_ms = CASE WHEN excluded.latency_p50_ms > 0 THEN excluded.latency_p50_ms ELSE observed_operations.latency_p50_ms END,
-			latency_p95_ms = CASE WHEN excluded.latency_p95_ms > 0 THEN excluded.latency_p95_ms ELSE observed_operations.latency_p95_ms END,
-			latency_p99_ms = CASE WHEN excluded.latency_p99_ms > 0 THEN excluded.latency_p99_ms ELSE observed_operations.latency_p99_ms END,
-			last_seen_at = excluded.last_seen_at`)
+			latency_p50_ms = CASE WHEN excluded.last_seen_at >= observed_operations.last_seen_at AND excluded.latency_p50_ms > 0 THEN excluded.latency_p50_ms ELSE observed_operations.latency_p50_ms END,
+			latency_p95_ms = CASE WHEN excluded.last_seen_at >= observed_operations.last_seen_at AND excluded.latency_p95_ms > 0 THEN excluded.latency_p95_ms ELSE observed_operations.latency_p95_ms END,
+			latency_p99_ms = CASE WHEN excluded.last_seen_at >= observed_operations.last_seen_at AND excluded.latency_p99_ms > 0 THEN excluded.latency_p99_ms ELSE observed_operations.latency_p99_ms END,
+			first_seen_at = CASE WHEN excluded.first_seen_at < observed_operations.first_seen_at THEN excluded.first_seen_at ELSE observed_operations.first_seen_at END,
+			last_seen_at = CASE WHEN excluded.last_seen_at > observed_operations.last_seen_at THEN excluded.last_seen_at ELSE observed_operations.last_seen_at END`)
 	_, err := s.db.ExecContext(ctx, q,
 		op.ID, op.ServiceID, string(op.Protocol), op.OperationKey,
 		op.CallCount, op.ErrorCount, op.LatencyP50Ms, op.LatencyP95Ms, op.LatencyP99Ms,

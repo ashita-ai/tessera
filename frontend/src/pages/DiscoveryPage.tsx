@@ -7,10 +7,11 @@ import {
   type DiscoverScanResult,
   type InfraDiscoveryResponse,
   type Protocol,
+  type NodeKind,
   type SyncReport,
 } from "@/lib/api";
 import { LanguageBadge, NodeKindBadge, ProtocolBadge, StatusBadge } from "@/components/shared/Badges";
-import { EmptyState, Skeleton } from "@/components/shared/EmptyState";
+import { EmptyState, LoadError, Skeleton } from "@/components/shared/EmptyState";
 import { Modal } from "@/components/shared/Modal";
 import { useToast } from "@/components/shared/Toast";
 import {
@@ -26,12 +27,22 @@ import {
   RefreshIcon,
   TrashIcon,
 } from "@/components/shared/Icons";
+import { invalidateContracts } from "@/lib/queryInvalidation";
 import { cn, extractErrorMessage, formatDate } from "@/lib/utils";
 
-const OTEL_COLLECTOR_SNIPPET = `exporters:
+const SDK_SETUP = `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT=${window.location.origin}/v1/traces
+OTEL_EXPORTER_OTLP_TRACES_PROTOCOL=http/protobuf`;
+
+const OTEL_COLLECTOR_SNIPPET = `receivers:
+  otlp:
+    protocols:
+      grpc: {}
+      http: {}
+processors:
+  batch: {}
+exporters:
   otlphttp/tessera:
-    endpoint: http://localhost:9440
-    # Tessera embeds OTLP/HTTP at /v1/traces and OTLP/gRPC on :4317
+    endpoint: ${window.location.origin}
 service:
   pipelines:
     traces:
@@ -40,7 +51,7 @@ service:
       exporters: [otlphttp/tessera]`;
 
 interface TracePreset {
-  id: string;
+  id: NodeKind;
   label: string;
   consumer: string;
   producer: string;
@@ -51,7 +62,7 @@ interface TracePreset {
 
 const TRACE_PRESETS: TracePreset[] = [
   {
-    id: "svc",
+    id: "service",
     label: "Service → Service",
     consumer: "checkout-bff",
     producer: "payments-service",
@@ -60,7 +71,7 @@ const TRACE_PRESETS: TracePreset[] = [
     latency: "42",
   },
   {
-    id: "db",
+    id: "database",
     label: "Service → Database",
     consumer: "orders-service",
     producer: "postgres-orders",
@@ -78,7 +89,7 @@ const TRACE_PRESETS: TracePreset[] = [
     latency: "12",
   },
   {
-    id: "ext",
+    id: "external",
     label: "Service → External",
     consumer: "payments-service",
     producer: "stripe-api",
@@ -122,7 +133,7 @@ export function DiscoveryPage() {
   const [scanPath, setScanPath] = useState(".");
   const [scanTeamId, setScanTeamId] = useState("");
   const [synthesizeContracts, setSynthesizeContracts] = useState(true);
-  const [scanResult, setScanResult] = useState<DiscoverScanResult | null>(null);
+
 
   // Card 2: Live Docker Discovery
   const [dockerResult, setDockerResult] = useState<InfraDiscoveryResponse | null>(null);
@@ -135,7 +146,7 @@ export function DiscoveryPage() {
   const [k8sError, setK8sError] = useState<string | null>(null);
 
   // Card 4: Live OTLP Traffic Simulator
-  const [activePreset, setActivePreset] = useState<string>("svc");
+  const [activePreset, setActivePreset] = useState<NodeKind>("service");
   const [simConsumer, setSimConsumer] = useState(TRACE_PRESETS[0].consumer);
   const [simProducer, setSimProducer] = useState(TRACE_PRESETS[0].producer);
   const [simOp, setSimOp] = useState(TRACE_PRESETS[0].operation);
@@ -150,7 +161,7 @@ export function DiscoveryPage() {
   });
   const teams = teamsData?.teams ?? [];
 
-  const { data: reposData, isLoading: reposLoading } = useQuery({
+  const { data: reposData, isLoading: reposLoading, error: reposError, refetch: refetchRepos } = useQuery({
     queryKey: ["repos"],
     queryFn: api.listRepos,
     retry: false,
@@ -159,10 +170,7 @@ export function DiscoveryPage() {
 
   const invalidateGraph = () => {
     qc.invalidateQueries({ queryKey: ["services"] });
-    qc.invalidateQueries({ queryKey: ["topology"] });
-    qc.invalidateQueries({ queryKey: ["stats"] });
-    qc.invalidateQueries({ queryKey: ["drift"] });
-    qc.invalidateQueries({ queryKey: ["changesets"] });
+    invalidateContracts(qc);
   };
 
   const syncMut = useMutation({
@@ -175,6 +183,10 @@ export function DiscoveryPage() {
       setSyncBanner({ repoName: vars.name, report });
       qc.invalidateQueries({ queryKey: ["repos"] });
       invalidateGraph();
+      if (report.errors?.length) {
+        toast.error("Repository sync incomplete", report.errors[0]);
+        return;
+      }
       toast.success(
         `Synced ${vars.name}`,
         `${report.services_discovered?.length ?? 0} service(s), ${report.contracts_published} contract(s) published, ${report.dependencies_inferred} dep(s) inferred.`,
@@ -182,6 +194,9 @@ export function DiscoveryPage() {
     },
     onError: (err) => {
       setSyncingId(null);
+      setSyncBanner(null);
+      qc.invalidateQueries({ queryKey: ["repos"] });
+      invalidateGraph();
       toast.error("Repository sync failed", extractErrorMessage(err));
     },
   });
@@ -197,6 +212,7 @@ export function DiscoveryPage() {
   });
 
   const scanMut = useMutation({
+
     mutationFn: (autoImport: boolean) =>
       api.discoverScan({
         path: scanPath.trim(),
@@ -205,9 +221,16 @@ export function DiscoveryPage() {
         synthesize_contracts: synthesizeContracts,
       }),
     onSuccess: (res, autoImport) => {
-      setScanResult(res);
+      if (!res.services?.length && !res.specs?.length && !res.report?.errors?.length) {
+        toast.info("No services or contracts found", "Check the scan path or try a repository with an API definition.");
+        return;
+      }
       if (autoImport) {
         invalidateGraph();
+        if (res.report?.errors?.length) {
+          toast.error("Import incomplete", res.report.errors[0]);
+          return;
+        }
         toast.success(
           "Repo scanned & mapped",
           `${res.services?.length ?? 0} service(s), ${res.dependencies?.length ?? 0} edge(s), ${res.report?.contracts_published ?? 0} contract(s) mapped.`,
@@ -219,11 +242,17 @@ export function DiscoveryPage() {
         );
       }
     },
-    onError: (err) => toast.error("Repo scan failed", extractErrorMessage(err)),
+    onError: (_err, autoImport) => {
+      if (autoImport) invalidateGraph();
+    },
   });
+
+  const scanResult = scanMut.data;
+  const importedNames = new Set(scanResult?.report?.services_discovered ?? []);
 
   const dockerMut = useMutation({
     mutationFn: (autoImport: boolean) => {
+      setDockerResult(null);
       setDockerError(null);
       return api.discoverDocker(autoImport);
     },
@@ -251,6 +280,7 @@ export function DiscoveryPage() {
 
   const k8sMut = useMutation({
     mutationFn: (autoImport: boolean) => {
+      setK8sResult(null);
       setK8sError(null);
       return api.discoverK8s({
         namespace: k8sNamespace.trim() || undefined,
@@ -285,6 +315,7 @@ export function DiscoveryPage() {
       api.simulateTrace({
         consumer_service: simConsumer.trim(),
         producer_service: simProducer.trim(),
+        kind: activePreset,
         operation: simOp.trim(),
         latency_ms: Number(simLatency) || 35,
         protocol: simProtocol,
@@ -308,8 +339,13 @@ export function DiscoveryPage() {
     setSimLatency(p.latency);
   };
 
-  const copyText = (key: string, text: string) => {
-    navigator.clipboard.writeText(text);
+  const copyText = async (key: string, text: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch {
+      toast.error("Clipboard unavailable", "Select the settings and copy them manually.");
+      return;
+    }
     setCopiedKey(key);
     window.setTimeout(() => setCopiedKey(null), 1800);
   };
@@ -348,7 +384,7 @@ export function DiscoveryPage() {
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-accent/35 bg-accent-dim px-4 py-3 text-xs">
           <div className="space-y-0.5">
             <p className="font-semibold text-accent">
-              Sync Complete — {syncBanner.repoName}
+              {syncBanner.report.errors?.length ? "Sync incomplete" : "Sync complete"} · {syncBanner.repoName}
               {syncBanner.report.commit_sha && (
                 <span className="ml-2 font-mono text-[10.5px] text-t2">
                   @{syncBanner.report.commit_sha.slice(0, 8)}
@@ -362,6 +398,7 @@ export function DiscoveryPage() {
               {syncBanner.report.changesets_created} ChangeSets opened &middot;{" "}
               {syncBanner.report.dependencies_inferred} dependencies inferred
             </p>
+            <ImportErrors report={syncBanner.report} />
           </div>
           <button
             type="button"
@@ -376,7 +413,7 @@ export function DiscoveryPage() {
       {/* 4 INSTANT PLUG-IN CARDS (2x2 Grid) */}
       <div className="grid gap-5 lg:grid-cols-2">
         {/* CARD 1: Scan Any Repo / Folder */}
-        <section id="repo" className="flex flex-col rounded-xl border border-line bg-bg-raised">
+        <section id="repo" className="flex min-w-0 flex-col rounded-xl border border-line bg-bg-raised">
           <div className="flex items-center justify-between gap-2 border-b border-line px-5 py-3.5">
             <div className="flex items-center gap-2.5">
               <span className="flex h-7 w-7 items-center justify-center rounded-md border border-accent/25 bg-accent-dim text-accent">
@@ -392,7 +429,7 @@ export function DiscoveryPage() {
               </div>
             </div>
             <span className="rounded border border-accent/25 bg-accent-dim px-2 py-0.5 font-mono text-[10px] text-accent">
-              Local FS
+              Server
             </span>
           </div>
 
@@ -400,12 +437,14 @@ export function DiscoveryPage() {
             <div className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_185px]">
               <div>
                 <label className="mb-1 block text-[10.5px] font-medium uppercase tracking-wider text-t3">
-                  Directory or Repo Path
+                  Path on the Tessera server or Git URL
                 </label>
                 <input
                   type="text"
+                  aria-label="Path on the Tessera server or Git URL"
                   value={scanPath}
-                  onChange={(e) => setScanPath(e.target.value)}
+                  disabled={scanMut.isPending}
+                  onChange={(e) => { scanMut.reset(); setScanPath(e.target.value); }}
                   placeholder=". or /Users/you/code/my-repo"
                   className="w-full rounded-md border border-line bg-bg px-3 py-2 font-mono text-xs text-t1 placeholder:text-t3 focus:border-accent"
                 />
@@ -415,8 +454,10 @@ export function DiscoveryPage() {
                   Team (Optional)
                 </label>
                 <select
+                  aria-label="Team for discovered services"
                   value={scanTeamId}
-                  onChange={(e) => setScanTeamId(e.target.value)}
+                  disabled={scanMut.isPending}
+                  onChange={(e) => { scanMut.reset(); setScanTeamId(e.target.value); }}
                   className="w-full rounded-md border border-line bg-bg px-2.5 py-2 text-xs text-t1 focus:border-accent"
                 >
                   <option value="">No team / infer from git</option>
@@ -433,11 +474,17 @@ export function DiscoveryPage() {
               <input
                 type="checkbox"
                 checked={synthesizeContracts}
-                onChange={(e) => setSynthesizeContracts(e.target.checked)}
+                disabled={scanMut.isPending}
+                onChange={(e) => { scanMut.reset(); setSynthesizeContracts(e.target.checked); }}
                 className="accent-[#5eead4]"
               />
-              <span>Auto-generate draft contracts from code routes (Go / TS / Python)</span>
+              <span>Generate OpenAPI contracts from Go, TypeScript or Python routes</span>
             </label>
+
+            <p className="text-xs leading-relaxed text-t2">
+              Preview reads the project without changing your map. Scan &amp; Map imports services and
+              dependencies, publishes eligible contracts and opens reviews for changes that need approval.
+            </p>
 
             <div className="flex flex-wrap items-center gap-2">
               <button
@@ -446,7 +493,7 @@ export function DiscoveryPage() {
                 onClick={() => scanMut.mutate(false)}
                 className="rounded-md border border-line-strong bg-bg px-3.5 py-1.5 text-xs font-medium text-t1 transition-colors hover:bg-bg-hover disabled:opacity-50"
               >
-                {scanMut.isPending ? "Scanning..." : "Preview"}
+                {scanMut.isPending && !scanMut.variables ? "Scanning…" : "Preview"}
               </button>
               <button
                 type="button"
@@ -454,9 +501,9 @@ export function DiscoveryPage() {
                 onClick={() => scanMut.mutate(true)}
                 className="rounded-md bg-accent px-3.5 py-1.5 text-xs font-semibold text-bg transition-opacity hover:opacity-90 disabled:opacity-50"
               >
-                Scan &amp; Map
+                {scanMut.isPending && scanMut.variables ? "Mapping…" : "Scan & Map"}
               </button>
-              {scanResult?.imported && (
+              {scanResult?.imported && importedNames.size > 0 && (
                 <Link
                   to="/"
                   className="ml-auto inline-flex items-center gap-1 font-mono text-[11px] text-accent hover:underline"
@@ -465,6 +512,12 @@ export function DiscoveryPage() {
                 </Link>
               )}
             </div>
+
+            {scanMut.error && (
+              <p role="alert" className="break-words rounded-md border border-red/30 bg-red-dim p-3 text-xs text-red">
+                {extractErrorMessage(scanMut.error)}
+              </p>
+            )}
 
             {scanResult && (
               <div className="space-y-3 rounded-lg border border-line bg-bg p-3.5">
@@ -479,6 +532,8 @@ export function DiscoveryPage() {
                   </span>
                 </div>
 
+                <ImportErrors report={scanResult.report} />
+                <ScanGuidance result={scanResult} />
                 {(scanResult.services?.length ?? 0) > 0 && (
                   <div className="max-h-72 space-y-2 overflow-y-auto pr-0.5">
                     {scanResult.services.map((svc, i) => {
@@ -490,9 +545,13 @@ export function DiscoveryPage() {
                         >
                           <div className="flex flex-wrap items-center justify-between gap-2">
                             <div className="flex flex-wrap items-center gap-1.5">
-                              <span className="font-mono text-xs font-semibold text-t1">
-                                {svc.name}
-                              </span>
+                              {importedNames.has(svc.name) ? (
+                                <Link to={`/services/${encodeURIComponent(svc.name)}`} className="font-mono text-xs font-semibold text-accent hover:underline">
+                                  {svc.name} &rarr;
+                                </Link>
+                              ) : (
+                                <span className="font-mono text-xs font-semibold text-t1">{svc.name}</span>
+                              )}
                               <NodeKindBadge kind={svc.kind} />
                               {svc.language && <LanguageBadge language={svc.language} />}
                             </div>
@@ -641,7 +700,7 @@ export function DiscoveryPage() {
         </section>
 
         {/* CARD 2: Live Docker Containers */}
-        <section id="docker" className="flex flex-col rounded-xl border border-line bg-bg-raised">
+        <section id="docker" className="flex min-w-0 flex-col rounded-xl border border-line bg-bg-raised">
           <div className="flex items-center justify-between gap-2 border-b border-line px-5 py-3.5">
             <div className="flex items-center gap-2.5">
               <span className="flex h-7 w-7 items-center justify-center rounded-md border border-[#818cf8]/30 bg-[#818cf8]/10 text-[#818cf8]">
@@ -663,7 +722,7 @@ export function DiscoveryPage() {
 
           <div className="flex-1 space-y-4 p-5">
             <p className="text-xs leading-relaxed text-t3">
-              Reads your local Docker daemon to auto-classify running services, Postgres/Redis/Mongo databases, Kafka/RabbitMQ brokers, and cross-container links inferred from environment URLs and networks.
+              Reads the Tessera server's Docker daemon to auto-classify running services, Postgres/Redis/Mongo databases, Kafka/RabbitMQ brokers, and cross-container links inferred from environment URLs and networks.
             </p>
 
             <div className="flex flex-wrap items-center gap-2">
@@ -705,7 +764,7 @@ export function DiscoveryPage() {
         </section>
 
         {/* CARD 3: Live Kubernetes Cluster */}
-        <section id="k8s" className="flex flex-col rounded-xl border border-line bg-bg-raised">
+        <section id="k8s" className="flex min-w-0 flex-col rounded-xl border border-line bg-bg-raised">
           <div className="flex items-center justify-between gap-2 border-b border-line px-5 py-3.5">
             <div className="flex items-center gap-2.5">
               <span className="flex h-7 w-7 items-center justify-center rounded-md border border-amber/30 bg-amber-dim text-amber">
@@ -792,7 +851,7 @@ export function DiscoveryPage() {
         </section>
 
         {/* CARD 4: Live OTLP Traffic */}
-        <section id="otlp" className="flex flex-col rounded-xl border border-line bg-bg-raised">
+        <section id="otlp" className="flex min-w-0 flex-col rounded-xl border border-line bg-bg-raised">
           <div className="flex items-center justify-between gap-2 border-b border-line px-5 py-3.5">
             <div className="flex items-center gap-2.5">
               <span className="flex h-7 w-7 items-center justify-center rounded-md border border-[#f472b6]/30 bg-[#f472b6]/10 text-[#f472b6]">
@@ -813,11 +872,11 @@ export function DiscoveryPage() {
           </div>
 
           <div className="flex-1 space-y-3.5 p-5">
-            {/* One-line env var */}
+            {/* Trace SDK settings */}
             <div>
               <div className="mb-1 flex items-center justify-between">
                 <span className="font-mono text-[10px] uppercase tracking-wider text-t3">
-                  One-Line SDK Setup
+                  OTLP/HTTP trace settings
                 </span>
                 <div className="flex items-center gap-3">
                   <button
@@ -830,7 +889,7 @@ export function DiscoveryPage() {
                   <button
                     type="button"
                     onClick={() =>
-                      copyText("env", "OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:9440")
+                      copyText("env", SDK_SETUP)
                     }
                     className="inline-flex items-center gap-1 font-mono text-[10px] text-t3 hover:text-accent"
                   >
@@ -844,7 +903,7 @@ export function DiscoveryPage() {
                 </div>
               </div>
               <pre className="overflow-x-auto rounded-lg border border-line bg-bg px-3 py-2 font-mono text-[11px] text-accent">
-                OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:9440
+                {SDK_SETUP}
               </pre>
             </div>
 
@@ -949,17 +1008,21 @@ export function DiscoveryPage() {
                 </div>
                 <div>
                   <label className="mb-1 block text-[10px] uppercase tracking-wider text-t3">
-                    Protocol
+                    {activePreset === "service" ? "Protocol" : "Target"}
                   </label>
                   <select
+                    disabled={activePreset !== "service"}
                     value={simProtocol}
                     onChange={(e) => setSimProtocol(e.target.value as Protocol)}
                     className="w-full rounded border border-line bg-bg-raised px-2 py-1.5 font-mono text-xs text-t1"
                   >
-                    <option value="openapi">HTTP</option>
-                    <option value="grpc">gRPC</option>
-                    <option value="graphql">GraphQL</option>
-                    <option value="asyncapi">Async</option>
+                    {activePreset === "service" ? (
+                      <>
+                        <option value="openapi">HTTP</option>
+                        <option value="grpc">gRPC</option>
+                        <option value="graphql">GraphQL</option>
+                      </>
+                    ) : <option value={simProtocol}>{activePreset}</option>}
                   </select>
                 </div>
                 <div>
@@ -976,6 +1039,7 @@ export function DiscoveryPage() {
                 </div>
               </div>
 
+              <p className="text-[11px] text-t3">Test traffic is saved to this map and can affect reviews.</p>
               <button
                 type="submit"
                 disabled={simMut.isPending}
@@ -983,6 +1047,12 @@ export function DiscoveryPage() {
               >
                 {simMut.isPending ? "Ingesting OTLP Span..." : "Send Test OTLP Trace"}
               </button>
+              {simMut.data && (
+                <p role="status" className="text-xs text-t2">
+                  Recorded {simMut.data.spans_processed} spans.{" "}
+                  <Link to="/" className="text-accent hover:underline">See the updated map &rarr;</Link>
+                </p>
+              )}
             </form>
           </div>
         </section>
@@ -1005,6 +1075,8 @@ export function DiscoveryPage() {
         <div className="p-4">
           {reposLoading ? (
             <Skeleton className="h-28 w-full rounded-lg" />
+          ) : reposError ? (
+            <LoadError resource="repositories" error={reposError} retry={refetchRepos} />
           ) : repos.length === 0 ? (
             <EmptyState
               title="No Git repositories connected yet"
@@ -1110,6 +1182,53 @@ export function DiscoveryPage() {
   );
 }
 
+function ScanGuidance({ result }: { result: DiscoverScanResult }) {
+  const report = result.report;
+  if (report?.changesets_created) {
+    return (
+      <Link to="/changesets?status=pending" className="block text-xs text-accent hover:underline">
+        Review {report.changesets_created} new {report.changesets_created === 1 ? "ChangeSet" : "ChangeSets"} &rarr;
+      </Link>
+    );
+  }
+  if (report?.errors?.length) return null;
+  if (!result.services?.length && !result.specs?.length) {
+    return (
+      <p role="status" className="text-xs leading-relaxed text-amber">
+        No services or contracts found. Try a project root containing tessera.yaml, an API spec or a service manifest.
+        You can also{" "}<Link to="/discovery#otlp" className="text-accent hover:underline">send a test trace</Link>.
+      </p>
+    );
+  }
+  return (
+    <p role="status" className="text-xs leading-relaxed text-t2">
+      {!result.imported ? (
+        <>Preview only. Check the detected services and contracts below, then choose Scan &amp; Map to import them.</>
+      ) : !result.specs?.length ? (
+        <>No contracts detected. Open a mapped service below and choose Publish Contract to start checking changes.</>
+      ) : !result.dependencies?.length ? (
+        <>Open a service below to inspect its contracts. To find callers,{" "}
+          <Link to="/discovery#otlp" className="text-accent hover:underline">connect traces</Link> or register dependencies.
+        </>
+      ) : (
+        <>Open a service below to verify its operations and callers before proposing a contract change.</>
+      )}
+    </p>
+  );
+}
+
+function ImportErrors({ report }: { report?: SyncReport }) {
+  if (!report?.errors?.length) return null;
+  return (
+    <div role="alert" className="rounded-md border border-amber/30 bg-amber-dim p-3 text-xs text-amber">
+      <p className="font-semibold">Import incomplete</p>
+      <ul className="mt-1 max-h-40 list-inside list-disc overflow-auto break-words">
+        {report.errors.map((message, index) => <li key={index}>{message}</li>)}
+      </ul>
+    </div>
+  );
+}
+
 function InfraResultPanel({
   result,
   emptyMessage,
@@ -1132,6 +1251,7 @@ function InfraResultPanel({
         </span>
       </div>
 
+      <ImportErrors report={result.report} />
       {warnings.length > 0 && (
         <div className="space-y-1 rounded-md border border-amber/30 bg-amber-dim px-3 py-2 text-[11px] text-amber">
           {warnings.map((w, i) => (
@@ -1226,9 +1346,12 @@ function RegisterRepoModal({
     onSuccess: (repo) => {
       qc.invalidateQueries({ queryKey: ["repos"] });
       qc.invalidateQueries({ queryKey: ["services"] });
-      qc.invalidateQueries({ queryKey: ["topology"] });
-      qc.invalidateQueries({ queryKey: ["stats"] });
-      toast.success("Repository connected", `${repo.name} is ready.`);
+      invalidateContracts(qc);
+      if (repo.last_sync_error) {
+        toast.error("Repository connected with sync errors", repo.last_sync_error);
+      } else {
+        toast.success("Repository connected", repo.name);
+      }
       setName("");
       setGitUrl("");
       setTeamId("");

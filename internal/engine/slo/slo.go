@@ -1,6 +1,8 @@
 package slo
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
 
 	"github.com/ashita-ai/tessera/internal/domain"
@@ -15,7 +17,7 @@ func Diff(oldG, newG *domain.ServiceGuarantees, mode domain.CompatibilityMode) [
 	}
 	var changes []domain.DiffChange
 
-	// If guarantees were newly added where none existed, that's a compatible improvement.
+	// New guarantees can also introduce caller requirements such as authentication.
 	if oldG == nil && newG != nil {
 		changes = append(changes, domain.DiffChange{
 			Code:      "SLO_ADDED",
@@ -24,7 +26,7 @@ func Diff(oldG, newG *domain.ServiceGuarantees, mode domain.CompatibilityMode) [
 			Severity:  domain.SeverityInfo,
 			Message:   "Service operational guarantees added",
 		})
-		return changes
+		oldG = &domain.ServiceGuarantees{}
 	}
 
 	// Removing all guarantees weakens consumer expectations.
@@ -56,8 +58,8 @@ func Diff(oldG, newG *domain.ServiceGuarantees, mode domain.CompatibilityMode) [
 				Path:      "guarantees.availability_pct",
 				Direction: "slo",
 				Severity:  sevForMode(mode),
-				OldValue:  fmt.Sprintf("%.4g%%", *oldG.AvailabilityPct),
-				Message:   fmt.Sprintf("Availability SLO (%.4g%%) was removed", *oldG.AvailabilityPct),
+				OldValue:  fmt.Sprintf("%g%%", *oldG.AvailabilityPct),
+				Message:   fmt.Sprintf("Availability SLO (%g%%) was removed", *oldG.AvailabilityPct),
 			})
 		} else if *newG.AvailabilityPct < *oldG.AvailabilityPct {
 			changes = append(changes, domain.DiffChange{
@@ -65,9 +67,9 @@ func Diff(oldG, newG *domain.ServiceGuarantees, mode domain.CompatibilityMode) [
 				Path:      "guarantees.availability_pct",
 				Direction: "slo",
 				Severity:  sevForMode(mode),
-				OldValue:  fmt.Sprintf("%.4g%%", *oldG.AvailabilityPct),
-				NewValue:  fmt.Sprintf("%.4g%%", *newG.AvailabilityPct),
-				Message:   fmt.Sprintf("Availability SLO lowered from %.4g%% to %.4g%%", *oldG.AvailabilityPct, *newG.AvailabilityPct),
+				OldValue:  fmt.Sprintf("%g%%", *oldG.AvailabilityPct),
+				NewValue:  fmt.Sprintf("%g%%", *newG.AvailabilityPct),
+				Message:   fmt.Sprintf("Availability SLO lowered from %g%% to %g%%", *oldG.AvailabilityPct, *newG.AvailabilityPct),
 			})
 		} else if *newG.AvailabilityPct > *oldG.AvailabilityPct {
 			changes = append(changes, domain.DiffChange{
@@ -75,9 +77,9 @@ func Diff(oldG, newG *domain.ServiceGuarantees, mode domain.CompatibilityMode) [
 				Path:      "guarantees.availability_pct",
 				Direction: "slo",
 				Severity:  domain.SeverityInfo,
-				OldValue:  fmt.Sprintf("%.4g%%", *oldG.AvailabilityPct),
-				NewValue:  fmt.Sprintf("%.4g%%", *newG.AvailabilityPct),
-				Message:   fmt.Sprintf("Availability SLO improved from %.4g%% to %.4g%%", *oldG.AvailabilityPct, *newG.AvailabilityPct),
+				OldValue:  fmt.Sprintf("%g%%", *oldG.AvailabilityPct),
+				NewValue:  fmt.Sprintf("%g%%", *newG.AvailabilityPct),
+				Message:   fmt.Sprintf("Availability SLO improved from %g%% to %g%%", *oldG.AvailabilityPct, *newG.AvailabilityPct),
 			})
 		}
 	}
@@ -148,8 +150,14 @@ func Diff(oldG, newG *domain.ServiceGuarantees, mode domain.CompatibilityMode) [
 		}
 	}
 
-	// Deprecation notice window shortened.
-	if oldG.DeprecationDays != nil && newG.DeprecationDays != nil && *newG.DeprecationDays < *oldG.DeprecationDays {
+	// Losing the notice period entirely is at least as disruptive as shortening it.
+	if oldG.DeprecationDays != nil && newG.DeprecationDays == nil {
+		changes = append(changes, domain.DiffChange{
+			Code: "SLO_DEPRECATION_WINDOW_REMOVED", Path: "guarantees.deprecation_days", Direction: "slo",
+			Severity: sevForMode(mode), OldValue: fmt.Sprintf("%d", *oldG.DeprecationDays),
+			Message: fmt.Sprintf("The %d-day deprecation notice period was removed", *oldG.DeprecationDays),
+		})
+	} else if oldG.DeprecationDays != nil && *newG.DeprecationDays < *oldG.DeprecationDays {
 		changes = append(changes, domain.DiffChange{
 			Code:      "SLO_DEPRECATION_WINDOW_SHORTENED",
 			Path:      "guarantees.deprecation_days",
@@ -161,6 +169,19 @@ func Diff(oldG, newG *domain.ServiceGuarantees, mode domain.CompatibilityMode) [
 		})
 	}
 
+	// Compatible edits, including adding an SLO to an existing block,
+	// must not disappear as no-ops. Compare the persisted JSON form so a
+	// numeric custom value decoded as float64 still matches its original.
+	if len(changes) == 0 {
+		before, errBefore := json.Marshal(oldG)
+		after, errAfter := json.Marshal(newG)
+		if errBefore != nil || errAfter != nil || !bytes.Equal(before, after) {
+			changes = append(changes, domain.DiffChange{
+				Code: "SLO_UPDATED", Path: "guarantees", Direction: "slo", Severity: domain.SeverityInfo,
+				Message: "Operational guarantees changed without a detected regression",
+			})
+		}
+	}
 	return changes
 }
 
@@ -174,8 +195,8 @@ func diffMaxThreshold(changes *[]domain.DiffChange, path, label, unit string, ol
 			Path:      path,
 			Direction: "slo",
 			Severity:  sevForMode(mode),
-			OldValue:  fmt.Sprintf("%.4g%s", *oldVal, unit),
-			Message:   fmt.Sprintf("%s (%.4g%s) was removed", label, *oldVal, unit),
+			OldValue:  fmt.Sprintf("%g%s", *oldVal, unit),
+			Message:   fmt.Sprintf("%s (%g%s) was removed", label, *oldVal, unit),
 		})
 		return
 	}
@@ -185,9 +206,9 @@ func diffMaxThreshold(changes *[]domain.DiffChange, path, label, unit string, ol
 			Path:      path,
 			Direction: "slo",
 			Severity:  sevForMode(mode),
-			OldValue:  fmt.Sprintf("%.4g%s", *oldVal, unit),
-			NewValue:  fmt.Sprintf("%.4g%s", *newVal, unit),
-			Message:   fmt.Sprintf("%s relaxed from %.4g%s to %.4g%s", label, *oldVal, unit, *newVal, unit),
+			OldValue:  fmt.Sprintf("%g%s", *oldVal, unit),
+			NewValue:  fmt.Sprintf("%g%s", *newVal, unit),
+			Message:   fmt.Sprintf("%s relaxed from %g%s to %g%s", label, *oldVal, unit, *newVal, unit),
 		})
 	} else if *newVal < *oldVal {
 		*changes = append(*changes, domain.DiffChange{
@@ -195,9 +216,9 @@ func diffMaxThreshold(changes *[]domain.DiffChange, path, label, unit string, ol
 			Path:      path,
 			Direction: "slo",
 			Severity:  domain.SeverityInfo,
-			OldValue:  fmt.Sprintf("%.4g%s", *oldVal, unit),
-			NewValue:  fmt.Sprintf("%.4g%s", *newVal, unit),
-			Message:   fmt.Sprintf("%s tightened from %.4g%s to %.4g%s", label, *oldVal, unit, *newVal, unit),
+			OldValue:  fmt.Sprintf("%g%s", *oldVal, unit),
+			NewValue:  fmt.Sprintf("%g%s", *newVal, unit),
+			Message:   fmt.Sprintf("%s tightened from %g%s to %g%s", label, *oldVal, unit, *newVal, unit),
 		})
 	}
 }

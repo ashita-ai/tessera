@@ -6,7 +6,7 @@ ui:
 	cd frontend && npm ci && npm run build
 
 build:
-	go build -ldflags="-s -w" -o bin/tessera ./cmd/tessera
+	CGO_ENABLED=0 go build -ldflags="-s -w" -o bin/tessera ./cmd/tessera
 
 test:
 	go test -race -v ./cmd/... ./internal/...
@@ -15,7 +15,7 @@ vet:
 	go vet ./cmd/... ./internal/...
 
 demo: build
-	./bin/tessera serve --db sqlite://:memory: --seed-demo
+	./bin/tessera demo
 
 clean:
 	rm -rf bin/ tessera.db tessera.db-wal tessera.db-shm

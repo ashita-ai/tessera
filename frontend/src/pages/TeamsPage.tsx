@@ -2,7 +2,7 @@ import { useEffect, useState, type FormEvent } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, type Team } from "@/lib/api";
 import { StatusBadge } from "@/components/shared/Badges";
-import { EmptyState, Skeleton } from "@/components/shared/EmptyState";
+import { EmptyState, LoadError, Skeleton } from "@/components/shared/EmptyState";
 import { Modal } from "@/components/shared/Modal";
 import { useToast } from "@/components/shared/Toast";
 import {
@@ -19,11 +19,9 @@ import { cn, extractErrorMessage, formatDate, getTeamColor } from "@/lib/utils";
 
 const WEBHOOK_EVENTS = [
   "changeset.created",
-  "changeset.acknowledged",
-  "changeset.published",
-  "changeset.force_published",
+  "changeset.resolved",
+  "contract.force_published",
   "contract.published",
-  "drift.detected",
 ];
 
 export function TeamsPage() {
@@ -37,17 +35,17 @@ export function TeamsPage() {
   const [createdToken, setCreatedToken] = useState<{ name: string; token: string } | null>(null);
   const [copiedToken, setCopiedToken] = useState(false);
 
-  const { data: teamsData, isLoading: teamsLoading } = useQuery({
+  const { data: teamsData, isLoading: teamsLoading, error: teamsError, refetch: refetchTeams } = useQuery({
     queryKey: ["teams"],
     queryFn: api.listTeams,
   });
 
-  const { data: webhooksData, isLoading: webhooksLoading } = useQuery({
+  const { data: webhooksData, isLoading: webhooksLoading, error: webhooksError, refetch: refetchWebhooks } = useQuery({
     queryKey: ["webhooks"],
     queryFn: () => api.listWebhooks(),
   });
 
-  const { data: keysData, isLoading: keysLoading } = useQuery({
+  const { data: keysData, isLoading: keysLoading, error: keysError, refetch: refetchKeys } = useQuery({
     queryKey: ["api-keys"],
     queryFn: () => api.listAPIKeys(),
   });
@@ -151,6 +149,8 @@ export function TeamsPage() {
         <div className="p-4">
           {teamsLoading ? (
             <Skeleton className="h-24 w-full rounded-lg" />
+          ) : teamsError ? (
+            <LoadError resource="teams" error={teamsError} retry={refetchTeams} />
           ) : teams.length === 0 ? (
             <EmptyState
               title="No teams yet"
@@ -195,7 +195,7 @@ export function TeamsPage() {
                     ) : (
                       <span className="text-t3">no slack channel</span>
                     )}
-                    {t.slack_webhook_url && (
+                    {t.has_slack_webhook && (
                       <span className="rounded border border-green/30 bg-green/10 px-1.5 py-0.5 text-[10px] text-green">
                         slack webhook
                       </span>
@@ -230,6 +230,8 @@ export function TeamsPage() {
         <div className="p-4">
           {webhooksLoading ? (
             <Skeleton className="h-24 w-full rounded-lg" />
+          ) : webhooksError ? (
+            <LoadError resource="webhooks" error={webhooksError} retry={refetchWebhooks} />
           ) : webhooks.length === 0 ? (
             <EmptyState
               title="No outbound webhooks configured"
@@ -309,6 +311,8 @@ export function TeamsPage() {
             <div className="p-4">
               <Skeleton className="h-24 w-full rounded-lg" />
             </div>
+          ) : keysError ? (
+            <LoadError resource="API keys" error={keysError} retry={refetchKeys} />
           ) : apiKeys.length === 0 ? (
             <div className="p-4">
               <EmptyState
@@ -434,13 +438,15 @@ function TeamFormModal({
   const toast = useToast();
   const [name, setName] = useState(initial?.name || "");
   const [slackChannel, setSlackChannel] = useState(initial?.slack_channel || "");
-  const [slackWebhook, setSlackWebhook] = useState(initial?.slack_webhook_url || "");
+  const [slackWebhook, setSlackWebhook] = useState("");
+  const [removeWebhook, setRemoveWebhook] = useState(false);
 
   useEffect(() => {
     if (open) {
       setName(initial?.name || "");
       setSlackChannel(initial?.slack_channel || "");
-      setSlackWebhook(initial?.slack_webhook_url || "");
+      setSlackWebhook("");
+      setRemoveWebhook(false);
     }
   }, [open, initial]);
 
@@ -450,7 +456,7 @@ function TeamFormModal({
         ? api.updateTeam(initial.id, {
             name: name.trim(),
             slack_channel: slackChannel.trim(),
-            slack_webhook_url: slackWebhook.trim(),
+            slack_webhook_url: removeWebhook ? "" : slackWebhook.trim() || undefined,
           })
         : api.createTeam({
             name: name.trim(),
@@ -510,11 +516,20 @@ function TeamFormModal({
           </label>
           <input
             type="url"
+            aria-label="Slack incoming webhook URL"
+            autoComplete="off"
+            disabled={removeWebhook}
             value={slackWebhook}
             onChange={(e) => setSlackWebhook(e.target.value)}
-            placeholder="https://hooks.slack.com/services/..."
+            placeholder={initial?.has_slack_webhook ? "Leave blank to keep the current webhook" : "https://hooks.slack.com/services/..."}
             className="w-full rounded-md border border-line bg-bg px-3 py-2 font-mono text-xs text-t1"
           />
+          {initial?.has_slack_webhook && (
+            <label className="mt-2 flex items-center gap-2 text-xs text-t2">
+              <input type="checkbox" checked={removeWebhook} onChange={(e) => setRemoveWebhook(e.target.checked)} />
+              Remove the existing Slack webhook
+            </label>
+          )}
         </div>
         <div className="flex justify-end gap-2 border-t border-line pt-3">
           <button
@@ -553,7 +568,7 @@ function WebhookFormModal({
   const [teamId, setTeamId] = useState("");
   const [url, setUrl] = useState("");
   const [secret, setSecret] = useState("");
-  const [events, setEvents] = useState<string[]>(["changeset.created", "changeset.published"]);
+  const [events, setEvents] = useState<string[]>(["changeset.created", "changeset.resolved"]);
 
   const toggleEvent = (ev: string) => {
     setEvents((prev) => (prev.includes(ev) ? prev.filter((x) => x !== ev) : [...prev, ev]));

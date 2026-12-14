@@ -3,6 +3,7 @@ package discovery
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"fmt"
 	"log/slog"
 	"os"
@@ -27,8 +28,8 @@ type GitSyncer struct {
 	syncTimeout time.Duration
 	logger      *slog.Logger
 
-	mu        sync.Mutex
-	repoLocks map[string]*sync.Mutex
+	// Bounded lock striping avoids retaining every scanned URL.
+	repoLocks [256]sync.Mutex
 }
 
 // NewGitSyncer constructs a GitSyncer with safe defaults.
@@ -45,18 +46,11 @@ func NewGitSyncer(st store.Store, coord *coordinator.Coordinator, cacheDir strin
 		cacheDir:    cacheDir,
 		syncTimeout: 60 * time.Second,
 		logger:      logger,
-		repoLocks:   map[string]*sync.Mutex{},
 	}
 }
 
 func (g *GitSyncer) lockRepo(repoID string) func() {
-	g.mu.Lock()
-	m, ok := g.repoLocks[repoID]
-	if !ok {
-		m = &sync.Mutex{}
-		g.repoLocks[repoID] = m
-	}
-	g.mu.Unlock()
+	m := &g.repoLocks[sha256.Sum256([]byte(repoID))[0]]
 	m.Lock()
 	return m.Unlock
 }
@@ -113,13 +107,13 @@ func validateBranch(branch string) error {
 // SyncRepo clones or pulls a registered repository (or reads it if it points to a local directory),
 // runs full auto-detection, publishes contracts, upserts static dependencies, and persists sync status.
 func (g *GitSyncer) SyncRepo(ctx context.Context, repoID string) (*domain.SyncReport, error) {
+	unlock := g.lockRepo(repoID)
+	defer unlock()
+
 	repo, err := g.store.GetRepo(ctx, repoID)
 	if err != nil {
 		return nil, err
 	}
-
-	unlock := g.lockRepo(repo.ID)
-	defer unlock()
 
 	recordErr := func(syncErr error) (*domain.SyncReport, error) {
 		now := time.Now().UTC()
@@ -170,7 +164,7 @@ func (g *GitSyncer) SyncRepo(ctx context.Context, repoID string) (*domain.SyncRe
 
 	repo.LastSyncedAt = &now
 	repo.LastSyncedCommit = commitSHA
-	repo.LastSyncError = ""
+	repo.LastSyncError = strings.Join(report.Errors, "\n")
 	repo.LastSyncSummary = report
 	if err := g.store.UpdateRepo(ctx, repo); err != nil {
 		return report, err
@@ -222,11 +216,10 @@ func (g *GitSyncer) ScanAndImport(ctx context.Context, targetPathOrURL, ownerTea
 		commitSHA = g.readGitHead(ctx, workDir)
 	} else {
 		repoURL = target
-		cacheKey := "scan-" + cleanTeamSlug(target)
-		if len(cacheKey) > 64 {
-			cacheKey = cacheKey[:64]
-		}
-		workDir, commitSHA, err = g.checkoutRemote(ctx, cacheKey, target, "")
+		// Serialize checkout and reading the worktree together.
+		unlock := g.lockRepo("scan-" + target)
+		defer unlock()
+		workDir, commitSHA, err = g.checkoutRemote(ctx, "scan", target, "")
 		if err != nil {
 			return nil, err
 		}
@@ -262,17 +255,26 @@ func (g *GitSyncer) ScanAndImport(ctx context.Context, targetPathOrURL, ownerTea
 }
 
 func (g *GitSyncer) checkoutRemote(ctx context.Context, repoID, gitURL, branch string) (string, string, error) {
-	if err := os.MkdirAll(g.cacheDir, 0o750); err != nil {
+	// A basename is useful for inferring a service name but does not
+	// identify a remote. Isolate repositories, including a changed origin
+	// on an existing registration, without embedding credentials in paths.
+	cacheKey := sha256.Sum256([]byte(repoID + "\x00" + gitURL))
+	cacheDir := filepath.Join(g.cacheDir, fmt.Sprintf("%x", cacheKey))
+	name, _, _ := strings.Cut(gitURL, "?")
+	name = cleanTeamSlug(strings.TrimSuffix(filepath.Base(name), ".git"))
+	if name == "" {
+		name = "repository"
+	}
+	if err := os.MkdirAll(cacheDir, 0o750); err != nil {
 		return "", "", fmt.Errorf("create repo cache dir: %w", err)
 	}
-	dest := filepath.Join(g.cacheDir, repoID)
+	dest := filepath.Join(cacheDir, name)
 	gitDir := filepath.Join(dest, ".git")
 
 	cmdCtx, cancel := context.WithTimeout(ctx, g.syncTimeout)
 	defer cancel()
 
 	if _, err := os.Stat(gitDir); os.IsNotExist(err) {
-		_ = os.RemoveAll(dest)
 		args := []string{"clone", "--depth", "1"}
 		if branch != "" {
 			args = append(args, "--branch", branch)
@@ -281,6 +283,8 @@ func (g *GitSyncer) checkoutRemote(ctx context.Context, repoID, gitURL, branch s
 		if out, err := runGit(cmdCtx, "", args...); err != nil {
 			return "", "", fmt.Errorf("git clone failed: %w (%s)", err, strings.TrimSpace(out))
 		}
+	} else if err != nil {
+		return "", "", fmt.Errorf("inspect cached repository: %w", err)
 	} else {
 		fetchArgs := []string{"fetch", "--depth", "1", "origin"}
 		if branch != "" {
@@ -409,7 +413,9 @@ func (g *GitSyncer) importDetected(
 				updated = true
 			}
 			if updated {
-				_ = g.store.UpdateService(ctx, existing)
+				if err := g.store.UpdateService(ctx, existing); err != nil {
+					return nil, fmt.Errorf("update service %s: %w", ds.Name, err)
+				}
 			}
 			svcByName[ds.Name] = existing
 			report.ServicesDiscovered = append(report.ServicesDiscovered, existing.Name)
@@ -460,6 +466,11 @@ func (g *GitSyncer) importDetected(
 		src := domain.SourceStatic
 		conf := 0.85
 		if dep.Source == "tessera.yaml" {
+			// A manifest describes the complete projection for this operation.
+			// Removing used_fields restores conservative all-field matching.
+			if dep.UsedFields == nil {
+				dep.UsedFields = []string{}
+			}
 			src = domain.SourceDeclared
 			conf = 1.0
 		}
@@ -480,6 +491,12 @@ func (g *GitSyncer) importDetected(
 			continue
 		}
 		report.DependenciesInferred++
+	}
+
+	// Failed imports leave holes in the consumer graph. Never evaluate a
+	// breaking update against a partial set of reviewers.
+	if len(report.Errors) > 0 {
+		return nil, fmt.Errorf("contract publication stopped during topology import: %s", strings.Join(report.Errors, ". "))
 	}
 
 	// Group specs by service and publish via Coordinator
@@ -507,12 +524,12 @@ func (g *GitSyncer) importDetected(
 		}
 		subs := specsByService[svcName]
 		res, err := g.coord.Publish(ctx, coordinator.PublishInput{
-			ServiceID: svc.ID,
-			Title:     fmt.Sprintf("Repo sync update for %s", svc.Name),
-			SourceRef: commitSHA,
-			CommitSHA: commitSHA,
-			Actor:     actor,
-			ActorType: "system",
+			ServiceID:  svc.ID,
+			Title:      fmt.Sprintf("Repo sync update for %s", svc.Name),
+			SourceRef:  commitSHA,
+			CommitSHA:  commitSHA,
+			Actor:      actor,
+			ActorType:  "system",
 			Interfaces: subs,
 		})
 		if err != nil {

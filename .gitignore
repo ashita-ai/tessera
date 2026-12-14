@@ -1,6 +1,6 @@
 # Binaries & build outputs
 bin/
-tessera
+/tessera
 *.exe
 *.out
 *.test

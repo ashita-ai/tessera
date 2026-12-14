@@ -1,6 +1,6 @@
 # Docker & PostgreSQL Deployment
 
-Tessera v2 builds into a minimal Alpine container (~25–30 MB) running as non-root user `tessera` (UID `10001`), exposing:
+Tessera v2 builds into a Alpine container with Git running as non-root user `tessera` (UID `10001`), exposing:
 
 - **`:9440`** — HTTP REST v1 API, embedded React + D3 Web UI, OTLP/HTTP (`/v1/traces`), MCP (`/mcp`), `/docs`, `/openapi.yaml`, and `/healthz`
 - **`:4317`** — Embedded OTLP/gRPC trace receiver

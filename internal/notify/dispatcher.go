@@ -39,8 +39,11 @@ type Dispatcher struct {
 // NewDispatcher creates a notification dispatcher.
 func NewDispatcher(st store.Store, defaultSecret string, allowedDomains []string, allowPrivate bool) *Dispatcher {
 	return &Dispatcher{
-		store:          st,
-		client:         &http.Client{Timeout: 8 * time.Second},
+		store: st,
+		client: &http.Client{
+			Timeout:       8 * time.Second,
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		},
 		defaultSecret:  defaultSecret,
 		allowedDomains: allowedDomains,
 		allowPrivate:   allowPrivate,
@@ -62,19 +65,19 @@ func (d *Dispatcher) Emit(ctx context.Context, ev Event, teamIDs []string) {
 			teamSet[id] = true
 		}
 	}
-	for tid := range teamSet {
-		hooks, err := d.store.ListWebhooks(ctx, tid)
-		if err == nil {
-			for _, h := range hooks {
-				if !h.Enabled || seenURLs[h.URL] {
-					continue
-				}
-				if eventMatches(h.Events, ev.Type) {
-					seenURLs[h.URL] = true
-					targets = append(targets, h)
-				}
+	// The empty filter lists every webhook. Restrict delivery to global
+	// subscriptions and explicitly affected teams before deduplicating.
+	hooks, err := d.store.ListWebhooks(ctx, "")
+	if err == nil {
+		for _, h := range hooks {
+			if !teamSet[h.TeamID] || !h.Enabled || seenURLs[h.URL] || !eventMatches(h.Events, ev.Type) {
+				continue
 			}
+			seenURLs[h.URL] = true
+			targets = append(targets, h)
 		}
+	}
+	for tid := range teamSet {
 		if tid != "" {
 			if team, err := d.store.GetTeam(ctx, tid); err == nil && team.SlackWebhookURL != "" && !seenURLs[team.SlackWebhookURL] {
 				seenURLs[team.SlackWebhookURL] = true
@@ -148,6 +151,9 @@ func (d *Dispatcher) Deliver(ctx context.Context, w domain.WebhookConfig, ev Eve
 			return nil
 		}
 		lastErr = fmt.Errorf("webhook returned HTTP %d", resp.StatusCode)
+		if resp.StatusCode < 500 && resp.StatusCode != http.StatusTooManyRequests && resp.StatusCode != http.StatusRequestTimeout {
+			return lastErr
+		}
 	}
 	return lastErr
 }

@@ -1,17 +1,13 @@
-import { useEffect, useMemo, useState, type ChangeEvent, type FormEvent } from "react";
-import { Link, useNavigate, useParams } from "react-router-dom";
+import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   api,
-  type CheckResult,
-  type CompatibilityMode,
+  loadServiceCatalog,
   type NodeKind,
-  type Protocol,
-  type ServiceGuarantees,
   type ServiceInterface,
   type ServiceTier,
 } from "@/lib/api";
-import { PROTOCOL_SAMPLES } from "@/lib/samples";
 import {
   LanguageBadge,
   MethodBadge,
@@ -25,9 +21,12 @@ import {
 import { SLOBudgetBar } from "@/components/shared/SLOBudgetBar";
 import { Modal } from "@/components/shared/Modal";
 import { useToast } from "@/components/shared/Toast";
-import { EmptyState, Skeleton } from "@/components/shared/EmptyState";
+import { EmptyState, LoadError, Skeleton } from "@/components/shared/EmptyState";
 import { BlastRadiusDiagram } from "@/components/graph/BlastRadiusDiagram";
-import { DiffChangeList } from "@/components/diff/DiffViewer";
+import { invalidateDependencies } from "@/lib/queryInvalidation";
+import { reviewsForService } from "@/lib/reviewSearch";
+import { useChangeSets } from "@/lib/useChangeSets";
+import { PublishContractModal } from "@/components/diff/PublishContractModal";
 import {
   ChevronDownIcon,
   DatabaseIcon,
@@ -54,15 +53,21 @@ import {
   normalizeNodeKind,
 } from "@/lib/utils";
 
-type DetailTab = "interfaces" | "dependencies" | "drift";
-
 export function ServiceDetailPage() {
   const { id } = useParams<{ id: string }>();
+  return id ? <ServiceDetails key={id} id={id} /> : null;
+}
+
+function ServiceDetails({ id }: { id: string }) {
   const navigate = useNavigate();
   const qc = useQueryClient();
   const toast = useToast();
 
-  const [activeTab, setActiveTab] = useState<DetailTab>("interfaces");
+  const [params, setParams] = useSearchParams();
+  const tab = params.get("tab");
+  const activeTab = tab === "dependencies" || tab === "drift" ? tab : "interfaces";
+  const tabsRef = useRef<HTMLDivElement>(null);
+  const { changesets } = useChangeSets("pending");
   const [opSearch, setOpSearch] = useState("");
   const [collapsedIfaces, setCollapsedIfaces] = useState<Record<string, boolean>>({});
   const [historyIface, setHistoryIface] = useState<ServiceInterface | null>(null);
@@ -76,13 +81,18 @@ export function ServiceDetailPage() {
 
   const { data: detail, isLoading, error } = useQuery({
     queryKey: ["service", id],
-    queryFn: () => api.getService(id!),
-    enabled: Boolean(id),
+    queryFn: () => api.getService(id),
   });
+
+  useEffect(() => {
+    if (activeTab !== "interfaces" && detail?.service.id) {
+      tabsRef.current?.scrollIntoView({ block: "start" });
+    }
+  }, [activeTab, detail?.service.id]);
 
   const { data: allServicesData } = useQuery({
     queryKey: ["services"],
-    queryFn: () => api.listServices({ limit: 300 }),
+    queryFn: loadServiceCatalog,
   });
 
   const { data: teamsData } = useQuery({
@@ -90,19 +100,19 @@ export function ServiceDetailPage() {
     queryFn: api.listTeams,
   });
 
-  const { data: blastData } = useQuery({
+  const { data: blastData, error: blastError, refetch: refetchBlast } = useQuery({
     queryKey: ["blast-radius", detail?.service.id],
     queryFn: () => api.blastRadius(detail!.service.id),
     enabled: Boolean(detail?.service.id),
   });
 
-  const { data: driftData } = useQuery({
+  const { data: driftData, error: driftError, refetch: refetchDrift } = useQuery({
     queryKey: ["drift", detail?.service.id],
     queryFn: () => api.drift({ service_id: detail!.service.id }),
     enabled: Boolean(detail?.service.id),
   });
 
-  const { data: historyContractsData, isLoading: historyLoading } = useQuery({
+  const { data: historyContractsData, isLoading: historyLoading, error: historyError, refetch: refetchHistory } = useQuery({
     queryKey: ["contracts", historyIface?.id],
     queryFn: () => api.listContracts(historyIface!.id),
     enabled: Boolean(historyIface?.id),
@@ -139,33 +149,16 @@ export function ServiceDetailPage() {
   const deleteDepMut = useMutation({
     mutationFn: (depId: string) => api.deleteDependency(depId),
     onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ["service", id] });
-      qc.invalidateQueries({ queryKey: ["topology"] });
-      qc.invalidateQueries({ queryKey: ["blast-radius", detail?.service.id] });
+      invalidateDependencies(qc);
       toast.success("Dependency removed");
     },
     onError: (err) => toast.error("Failed to remove dependency", extractErrorMessage(err)),
   });
 
   const promoteMut = useMutation({
-    mutationFn: async (vars: { consumer_service_id: string; producer_service_id: string; operation_key?: string }) => {
-      try {
-        return await api.promoteEdge(vars);
-      } catch {
-        // Fallback to direct declared upsert if promote-edge endpoint isn't mounted yet
-        return await api.upsertDependency({
-          consumer_service_id: vars.consumer_service_id,
-          producer_service_id: vars.producer_service_id,
-          operation_key: vars.operation_key || "*",
-          source: "declared",
-        });
-      }
-    },
+    mutationFn: api.promoteEdge,
     onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ["service", id] });
-      qc.invalidateQueries({ queryKey: ["topology"] });
-      qc.invalidateQueries({ queryKey: ["drift"] });
-      qc.invalidateQueries({ queryKey: ["drift", detail?.service.id] });
+      invalidateDependencies(qc);
       toast.success("Edge promoted to declared dependency");
     },
     onError: (err) => toast.error("Promote failed", extractErrorMessage(err)),
@@ -183,7 +176,7 @@ export function ServiceDetailPage() {
   if (error || !detail) {
     return (
       <EmptyState
-        title="Service not found"
+        title="Unable to load service"
         description={error ? extractErrorMessage(error) : "This service does not exist or was deleted."}
         action={
           <Link to="/services" className="rounded-md bg-accent px-3.5 py-1.5 text-xs font-semibold text-bg">
@@ -201,6 +194,7 @@ export function ServiceDetailPage() {
   const viewedContract =
     historyContracts.find((c) => c.id === selectedContractId) ?? historyContracts[0] ?? null;
 
+  const reviews = reviewsForService(changesets, service.id);
   const nodeKind = normalizeNodeKind(service.kind);
   const rn = service.runtime_needs;
   const databases = rn?.databases ?? [];
@@ -218,7 +212,7 @@ export function ServiceDetailPage() {
     exposedRoutes.length > 0;
 
   return (
-    <div className="space-y-5 animate-enter">
+    <div className="space-y-5 animate-enter [overflow-wrap:anywhere]">
       {/* Breadcrumb + Header */}
       <div className="rounded-xl border border-line bg-bg-raised p-5">
         <div className="flex flex-wrap items-center gap-2 font-mono text-[11px] text-t3">
@@ -327,194 +321,218 @@ export function ServiceDetailPage() {
         </div>
       </div>
 
-      {/* Prominent "What It Needs & Ownership" Summary Card */}
-      <section className="rounded-xl border border-line bg-bg-raised p-5">
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line/70 pb-3">
-          <div>
-            <h2 className="text-xs font-semibold uppercase tracking-wider text-t1">
-              What It Needs &amp; Ownership
-            </h2>
-            <p className="text-[11px] text-t3">
-              Runtime dependencies, required environment variables, code-detected routes, and maintainers inferred from repos &amp; live infrastructure.
-            </p>
-          </div>
-          {!hasRuntimeNeeds && (
-            <Link
-              to="/discovery"
-              className="rounded-md border border-accent/30 bg-accent-dim px-2.5 py-1 font-mono text-[10.5px] text-accent transition-colors hover:bg-accent-mid"
-            >
-              Scan Repo / Infra to Populate
+      {reviews.length > 0 && (
+        <section className="rounded-xl border border-amber/30 bg-amber-dim px-4 py-3">
+          <h2 className="text-xs font-semibold text-amber">Pending reviews for {service.name}</h2>
+          <ul className="mt-1 divide-y divide-line">
+            {reviews.slice(0, 3).map((review) => (
+              <li key={review.id}>
+                <Link
+                  to={`/changesets/${review.id}`}
+                  className="flex flex-wrap items-center justify-between gap-1 py-2 text-xs text-t1 hover:underline"
+                >
+                  <span>{review.title}</span>
+                  <span className="text-accent">
+                    {review.service_id === service.id ? "Review proposal" : `Review impact from ${review.service_name}`} &rarr;
+                  </span>
+                </Link>
+              </li>
+            ))}
+          </ul>
+          {reviews.length > 3 && (
+            <Link to={`/changesets?status=pending&q=${encodeURIComponent(service.name)}`} className="text-xs text-accent hover:underline">
+              Find all matching reviews &rarr;
             </Link>
           )}
-        </div>
+        </section>
+      )}
 
-        <div className="mt-4 grid gap-4 md:grid-cols-2 lg:grid-cols-3">
-          {/* Databases & Caches */}
-          <div className="rounded-lg border border-line bg-bg p-3.5">
-            <div className="mb-2 flex items-center gap-1.5 font-mono text-[10px] uppercase tracking-wider text-[#a5b4fc]">
-              <DatabaseIcon className="h-3.5 w-3.5" />
-              <span>Databases &amp; Caches ({databases.length})</span>
+      {hasRuntimeNeeds ? (
+        <section className="rounded-xl border border-line bg-bg-raised p-5">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line/70 pb-3">
+            <div>
+              <h2 className="text-xs font-semibold uppercase tracking-wider text-t1">
+                What It Needs &amp; Ownership
+              </h2>
+              <p className="text-[11px] text-t3">
+                Runtime dependencies, required environment variables, code-detected routes, and maintainers inferred from repos &amp; live infrastructure.
+              </p>
             </div>
-            {databases.length > 0 ? (
-              <div className="flex flex-wrap gap-1.5">
-                {databases.map((db) => (
-                  <span
-                    key={db}
-                    className="rounded border border-[#818cf8]/35 bg-[#818cf8]/12 px-2 py-0.5 font-mono text-[11px] text-[#a5b4fc]"
-                  >
-                    {db}
-                  </span>
-                ))}
-              </div>
-            ) : (
-              <p className="text-[11px] text-t3">None detected yet</p>
-            )}
           </div>
 
-          {/* Queues & Topics */}
-          <div className="rounded-lg border border-line bg-bg p-3.5">
-            <div className="mb-2 flex items-center gap-1.5 font-mono text-[10px] uppercase tracking-wider text-amber">
-              <QueueIcon className="h-3.5 w-3.5" />
-              <span>Queues &amp; Topics ({queues.length})</span>
-            </div>
-            {queues.length > 0 ? (
-              <div className="flex flex-wrap gap-1.5">
-                {queues.map((q) => (
-                  <span
-                    key={q}
-                    className="rounded border border-amber/35 bg-amber-dim px-2 py-0.5 font-mono text-[11px] text-amber"
-                  >
-                    {q}
-                  </span>
-                ))}
+          <div className="mt-4 grid gap-4 md:grid-cols-2 lg:grid-cols-3">
+            {/* Databases & Caches */}
+            <div className="rounded-lg border border-line bg-bg p-3.5">
+              <div className="mb-2 flex items-center gap-1.5 font-mono text-[10px] uppercase tracking-wider text-[#a5b4fc]">
+                <DatabaseIcon className="h-3.5 w-3.5" />
+                <span>Databases &amp; Caches ({databases.length})</span>
               </div>
-            ) : (
-              <p className="text-[11px] text-t3">None detected yet</p>
-            )}
-          </div>
-
-          {/* External APIs */}
-          <div className="rounded-lg border border-line bg-bg p-3.5">
-            <div className="mb-2 flex items-center gap-1.5 font-mono text-[10px] uppercase tracking-wider text-[#f9a8d4]">
-              <GlobeIcon className="h-3.5 w-3.5" />
-              <span>External APIs ({externalApis.length})</span>
-            </div>
-            {externalApis.length > 0 ? (
-              <div className="flex flex-wrap gap-1.5">
-                {externalApis.map((ext) => (
-                  <span
-                    key={ext}
-                    className="rounded border border-[#f472b6]/35 bg-[#f472b6]/12 px-2 py-0.5 font-mono text-[11px] text-[#f9a8d4]"
-                  >
-                    {ext}
-                  </span>
-                ))}
-              </div>
-            ) : (
-              <p className="text-[11px] text-t3">None detected yet</p>
-            )}
-          </div>
-
-          {/* Required Environment Variables */}
-          <div className="rounded-lg border border-line bg-bg p-3.5 md:col-span-2 lg:col-span-2">
-            <div className="mb-2 flex items-center justify-between gap-2">
-              <span className="flex items-center gap-1.5 font-mono text-[10px] uppercase tracking-wider text-t2">
-                <KeyEnvIcon className="h-3.5 w-3.5 text-accent" />
-                <span>Required Environment Variables ({envVars.length})</span>
-              </span>
-              {envVars.length > 0 && (
-                <span className="font-mono text-[9.5px] text-t3">onboarding cheat-sheet</span>
-              )}
-            </div>
-            {envVars.length > 0 ? (
-              <div className="flex flex-wrap gap-1.5">
-                {envVars.map((env) => (
-                  <span
-                    key={env}
-                    className="rounded border border-line-strong bg-bg-surface px-2 py-0.5 font-mono text-[10.5px] text-t1"
-                  >
-                    {env}
-                  </span>
-                ))}
-              </div>
-            ) : (
-              <p className="text-[11px] text-t3">No required environment variables detected yet</p>
-            )}
-          </div>
-
-          {/* Inferred Maintainers & Optional Team */}
-          <div className="rounded-lg border border-line bg-bg p-3.5">
-            <div className="mb-2 flex items-center gap-1.5 font-mono text-[10px] uppercase tracking-wider text-accent">
-              <TeamIcon className="h-3.5 w-3.5" />
-              <span>Inferred Maintainers</span>
-            </div>
-            <div className="space-y-2">
-              {service.owner_team_name && (
-                <div className="flex items-center gap-1.5 text-[11px]">
-                  <span className="text-t3">Team:</span>
-                  <span className="rounded border border-accent/25 bg-accent-dim px-2 py-0.5 font-mono text-[10.5px] text-accent">
-                    {service.owner_team_name}
-                  </span>
-                </div>
-              )}
-              {inferredOwners.length > 0 ? (
+              {databases.length > 0 ? (
                 <div className="flex flex-wrap gap-1.5">
-                  {inferredOwners.map((owner) => (
+                  {databases.map((db) => (
                     <span
-                      key={owner}
-                      className="rounded border border-line-strong bg-bg-surface px-2 py-0.5 font-mono text-[10.5px] text-t2"
+                      key={db}
+                      className="rounded border border-[#818cf8]/35 bg-[#818cf8]/12 px-2 py-0.5 font-mono text-[11px] text-[#a5b4fc]"
                     >
-                      {owner}
+                      {db}
                     </span>
                   ))}
                 </div>
-              ) : !service.owner_team_name ? (
-                <p className="text-[11px] text-t3">
-                  No team assigned — scan a git repo to infer contributors automatically.
-                </p>
-              ) : null}
+              ) : (
+                <p className="text-[11px] text-t3">None detected yet</p>
+              )}
             </div>
-          </div>
 
-          {/* Code-Detected Routes (shown when present) */}
-          {exposedRoutes.length > 0 && (
-            <div className="rounded-lg border border-line bg-bg p-3.5 md:col-span-2 lg:col-span-3">
-              <div className="mb-2 flex items-center justify-between gap-2">
-                <span className="font-mono text-[10px] uppercase tracking-wider text-accent">
-                  Code-Detected Routes ({exposedRoutes.length})
-                </span>
-                <span className="font-mono text-[9.5px] text-t3">
-                  extracted directly from source handlers
-                </span>
+            {/* Queues & Topics */}
+            <div className="rounded-lg border border-line bg-bg p-3.5">
+              <div className="mb-2 flex items-center gap-1.5 font-mono text-[10px] uppercase tracking-wider text-amber">
+                <QueueIcon className="h-3.5 w-3.5" />
+                <span>Queues &amp; Topics ({queues.length})</span>
               </div>
-              <div className="flex flex-wrap gap-1.5">
-                {exposedRoutes.map((route) => {
-                  const parts = route.trim().split(/\s+/);
-                  const hasMethod = parts.length >= 2 && /^[A-Z]+$/.test(parts[0]);
-                  return (
+              {queues.length > 0 ? (
+                <div className="flex flex-wrap gap-1.5">
+                  {queues.map((q) => (
                     <span
-                      key={route}
-                      className="inline-flex items-center gap-1.5 rounded border border-line bg-bg-raised px-2 py-1 font-mono text-[11px] text-t1"
+                      key={q}
+                      className="rounded border border-amber/35 bg-amber-dim px-2 py-0.5 font-mono text-[11px] text-amber"
                     >
-                      {hasMethod ? (
-                        <>
-                          <MethodBadge method={parts[0]} className="min-w-0 px-1 py-0 text-[9px]" />
-                          <span>{parts.slice(1).join(" ")}</span>
-                        </>
-                      ) : (
-                        <span>{route}</span>
-                      )}
+                      {q}
                     </span>
-                  );
-                })}
+                  ))}
+                </div>
+              ) : (
+                <p className="text-[11px] text-t3">None detected yet</p>
+              )}
+            </div>
+
+            {/* External APIs */}
+            <div className="rounded-lg border border-line bg-bg p-3.5">
+              <div className="mb-2 flex items-center gap-1.5 font-mono text-[10px] uppercase tracking-wider text-[#f9a8d4]">
+                <GlobeIcon className="h-3.5 w-3.5" />
+                <span>External APIs ({externalApis.length})</span>
+              </div>
+              {externalApis.length > 0 ? (
+                <div className="flex flex-wrap gap-1.5">
+                  {externalApis.map((ext) => (
+                    <span
+                      key={ext}
+                      className="rounded border border-[#f472b6]/35 bg-[#f472b6]/12 px-2 py-0.5 font-mono text-[11px] text-[#f9a8d4]"
+                    >
+                      {ext}
+                    </span>
+                  ))}
+                </div>
+              ) : (
+                <p className="text-[11px] text-t3">None detected yet</p>
+              )}
+            </div>
+
+            {/* Required Environment Variables */}
+            <div className="rounded-lg border border-line bg-bg p-3.5 md:col-span-2 lg:col-span-2">
+              <div className="mb-2 flex items-center justify-between gap-2">
+                <span className="flex items-center gap-1.5 font-mono text-[10px] uppercase tracking-wider text-t2">
+                  <KeyEnvIcon className="h-3.5 w-3.5 text-accent" />
+                  <span>Required Environment Variables ({envVars.length})</span>
+                </span>
+                {envVars.length > 0 && (
+                  <span className="font-mono text-[9.5px] text-t3">onboarding cheat-sheet</span>
+                )}
+              </div>
+              {envVars.length > 0 ? (
+                <div className="flex flex-wrap gap-1.5">
+                  {envVars.map((env) => (
+                    <span
+                      key={env}
+                      className="rounded border border-line-strong bg-bg-surface px-2 py-0.5 font-mono text-[10.5px] text-t1"
+                    >
+                      {env}
+                    </span>
+                  ))}
+                </div>
+              ) : (
+                <p className="text-[11px] text-t3">No required environment variables detected yet</p>
+              )}
+            </div>
+
+            {/* Inferred Maintainers & Optional Team */}
+            <div className="rounded-lg border border-line bg-bg p-3.5">
+              <div className="mb-2 flex items-center gap-1.5 font-mono text-[10px] uppercase tracking-wider text-accent">
+                <TeamIcon className="h-3.5 w-3.5" />
+                <span>Inferred Maintainers</span>
+              </div>
+              <div className="space-y-2">
+                {service.owner_team_name && (
+                  <div className="flex items-center gap-1.5 text-[11px]">
+                    <span className="text-t3">Team:</span>
+                    <span className="rounded border border-accent/25 bg-accent-dim px-2 py-0.5 font-mono text-[10.5px] text-accent">
+                      {service.owner_team_name}
+                    </span>
+                  </div>
+                )}
+                {inferredOwners.length > 0 ? (
+                  <div className="flex flex-wrap gap-1.5">
+                    {inferredOwners.map((owner) => (
+                      <span
+                        key={owner}
+                        className="rounded border border-line-strong bg-bg-surface px-2 py-0.5 font-mono text-[10.5px] text-t2"
+                      >
+                        {owner}
+                      </span>
+                    ))}
+                  </div>
+                ) : !service.owner_team_name ? (
+                  <p className="text-[11px] text-t3">
+                    No team assigned — scan a git repo to infer contributors automatically.
+                  </p>
+                ) : null}
               </div>
             </div>
-          )}
-        </div>
-      </section>
 
-      {/* Sub-Tabs */}
-      <div className="flex items-center gap-1 border-b border-line">
+            {/* Code-Detected Routes (shown when present) */}
+            {exposedRoutes.length > 0 && (
+              <div className="rounded-lg border border-line bg-bg p-3.5 md:col-span-2 lg:col-span-3">
+                <div className="mb-2 flex items-center justify-between gap-2">
+                  <span className="font-mono text-[10px] uppercase tracking-wider text-accent">
+                    Code-Detected Routes ({exposedRoutes.length})
+                  </span>
+                  <span className="font-mono text-[9.5px] text-t3">
+                    extracted directly from source handlers
+                  </span>
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {exposedRoutes.map((route) => {
+                    const parts = route.trim().split(/\s+/);
+                    const hasMethod = parts.length >= 2 && /^[A-Z]+$/.test(parts[0]);
+                    return (
+                      <span
+                        key={route}
+                        className="inline-flex items-center gap-1.5 rounded border border-line bg-bg-raised px-2 py-1 font-mono text-[11px] text-t1"
+                      >
+                        {hasMethod ? (
+                          <>
+                            <MethodBadge method={parts[0]} className="min-w-0 px-1 py-0 text-[9px]" />
+                            <span>{parts.slice(1).join(" ")}</span>
+                          </>
+                        ) : (
+                          <span>{route}</span>
+                        )}
+                      </span>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+          </div>
+        </section>
+      ) : (
+        <p className="text-xs text-t2">
+          <Link to="/discovery#repo" className="text-accent hover:underline">Scan a repository</Link>{" "}
+          to find runtime dependencies, routes and maintainers.
+        </p>
+      )}
+
+      <div ref={tabsRef} role="group" aria-label="Service views" className="flex flex-wrap items-center gap-1 border-b border-line">
+
         {(
           [
             { id: "interfaces", label: "Interfaces & Operations", count: interfaces.length },
@@ -529,7 +547,8 @@ export function ServiceDetailPage() {
           <button
             key={t.id}
             type="button"
-            onClick={() => setActiveTab(t.id)}
+            aria-pressed={activeTab === t.id}
+            onClick={() => setParams(t.id === "interfaces" ? {} : { tab: t.id }, { replace: true })}
             className={cn(
               "relative flex items-center gap-2 px-4 py-2.5 text-xs font-medium transition-colors",
               activeTab === t.id ? "text-accent" : "text-t3 hover:text-t2",
@@ -564,6 +583,7 @@ export function ServiceDetailPage() {
                   type="text"
                   value={opSearch}
                   onChange={(e) => setOpSearch(e.target.value)}
+                  aria-label="Search operations, fields, or status codes"
                   placeholder="Search operations, fields, or status codes..."
                   className="w-full rounded-md border border-line bg-bg-raised py-1.5 pl-8 pr-3 text-xs text-t1 placeholder:text-t3 focus:border-line-strong"
                 />
@@ -896,7 +916,11 @@ export function ServiceDetailPage() {
               </div>
 
               {(downstream?.length ?? 0) === 0 ? (
-                <p className="py-6 text-center text-xs text-t3">No downstream consumers recorded.</p>
+                <p className="py-6 text-center text-xs text-t3">
+                  No downstream consumers recorded.{" "}
+                  <Link to="/discovery#otlp" className="text-accent hover:underline">Connect traces</Link>{" "}
+                  or register a dependency from the calling service.
+                </p>
               ) : (
                 <div className="divide-y divide-line/60">
                   {downstream.map((dep) => {
@@ -978,7 +1002,9 @@ export function ServiceDetailPage() {
                 Multi-hop downstream propagation if a breaking change ships to {service.name}.
               </p>
             </div>
-            {blastData ? (
+            {blastError ? (
+              <LoadError resource="blast radius" error={blastError} retry={refetchBlast} />
+            ) : blastData ? (
               <BlastRadiusDiagram blast={blastData} />
             ) : (
               <Skeleton className="h-48 w-full rounded-lg" />
@@ -990,10 +1016,15 @@ export function ServiceDetailPage() {
       {/* TAB 3: Per-Service Drift */}
       {activeTab === "drift" && (
         <div className="space-y-3">
-          {serviceDrift.length === 0 ? (
+          {driftError ? (
+            <LoadError resource="drift findings" error={driftError} retry={refetchDrift} />
+          ) : !driftData ? (
+            <Skeleton className="h-24 w-full rounded-lg" />
+          ) : serviceDrift.length === 0 ? (
             <EmptyState
               title="No drift detected for this service"
-              description="Observed OTLP traffic, consumers, and p99 latency are in sync with published contracts."
+              description="No discrepancies found in the available data."
+              action={!totalObservedCalls && <Link className="text-xs text-accent" to="/discovery#otlp">Connect traces to check live traffic &rarr;</Link>}
             />
           ) : (
             serviceDrift.map((f, i) => (
@@ -1060,6 +1091,8 @@ export function ServiceDetailPage() {
       >
         {historyLoading ? (
           <Skeleton className="h-64 w-full rounded-lg" />
+        ) : historyError ? (
+          <LoadError resource="contract history" error={historyError} retry={refetchHistory} />
         ) : historyContracts.length === 0 ? (
           <p className="py-8 text-center text-xs text-t3">No published versions found.</p>
         ) : (
@@ -1112,14 +1145,15 @@ export function ServiceDetailPage() {
         )}
       </Modal>
 
-      {/* Publish Contract Modal (with Dry-Run Check before Publish!) */}
-      <PublishContractModal
-        open={publishOpen}
-        onClose={() => setPublishOpen(false)}
-        serviceId={service.id}
-        serviceName={service.name}
-        existingInterfaces={interfaces}
-      />
+      {publishOpen && (
+        <PublishContractModal
+          key={service.id}
+          onClose={() => setPublishOpen(false)}
+          serviceId={service.id}
+          serviceName={service.name}
+          existingInterfaces={interfaces}
+        />
+      )}
 
       {/* Register Dependency Modal */}
       <RegisterDependencyModal
@@ -1172,412 +1206,6 @@ export function ServiceDetailPage() {
   );
 }
 
-/* ── Publish Contract Modal with Dry-Run Check ─────────────────────── */
-function PublishContractModal({
-  open,
-  onClose,
-  serviceId,
-  serviceName,
-  existingInterfaces,
-}: {
-  open: boolean;
-  onClose: () => void;
-  serviceId: string;
-  serviceName: string;
-  existingInterfaces: ServiceInterface[];
-}) {
-  const qc = useQueryClient();
-  const toast = useToast();
-  const navigate = useNavigate();
-
-  const [interfaceName, setInterfaceName] = useState(existingInterfaces[0]?.name || "http-api");
-  const [protocol, setProtocol] = useState<Protocol>(existingInterfaces[0]?.protocol || "openapi");
-  const [compatMode, setCompatMode] = useState<CompatibilityMode>("backward");
-  const [rawSpec, setRawSpec] = useState("");
-  const [title, setTitle] = useState("");
-  const [sourceRef, setSourceRef] = useState("");
-  // Optional SLO fields
-  const [latencyP99, setLatencyP99] = useState("");
-  const [availabilityPct, setAvailabilityPct] = useState("");
-  const [rateLimitRps, setRateLimitRps] = useState("");
-  const [authScheme, setAuthScheme] = useState("");
-  const [idempotent, setIdempotent] = useState(false);
-
-  const [checkResult, setCheckResult] = useState<CheckResult | null>(null);
-
-  const buildPayload = () => {
-    const guarantees: ServiceGuarantees = {};
-    if (latencyP99.trim()) guarantees.latency_p99_ms = Number(latencyP99);
-    if (availabilityPct.trim()) guarantees.availability_pct = Number(availabilityPct);
-    if (rateLimitRps.trim()) guarantees.rate_limit_rps = Number(rateLimitRps);
-    if (authScheme.trim()) guarantees.auth_scheme = authScheme.trim();
-    if (idempotent) guarantees.idempotent = true;
-
-    const hasGuarantees = Object.keys(guarantees).length > 0;
-    return {
-      title: title.trim() || `Update ${interfaceName} (${protocol})`,
-      source_ref: sourceRef.trim() || undefined,
-      actor: "web-ui",
-      actor_type: "human",
-      interfaces: [
-        {
-          interface_name: interfaceName.trim(),
-          protocol,
-          raw_spec: rawSpec,
-          compatibility_mode: compatMode,
-          guarantees: hasGuarantees ? guarantees : undefined,
-        },
-      ],
-    };
-  };
-
-  const checkMut = useMutation({
-    mutationFn: () => api.checkService(serviceId, buildPayload()),
-    onSuccess: (res) => {
-      setCheckResult(res);
-      toast.info("Dry-run check complete", res.summary);
-    },
-    onError: (err) => toast.error("Dry-run check failed", extractErrorMessage(err)),
-  });
-
-  const publishMut = useMutation({
-    mutationFn: () => api.publishService(serviceId, buildPayload()),
-    onSuccess: (res) => {
-      qc.invalidateQueries({ queryKey: ["service", serviceId] });
-      qc.invalidateQueries({ queryKey: ["topology"] });
-      qc.invalidateQueries({ queryKey: ["changesets"] });
-      qc.invalidateQueries({ queryKey: ["stats"] });
-      qc.invalidateQueries({ queryKey: ["drift"] });
-
-      if (res.action === "proposal_created" && res.changeset) {
-        toast.info("Breaking ChangeSet opened", res.summary);
-        onClose();
-        navigate(`/changesets/${res.changeset.id}`);
-      } else {
-        toast.success("Contract published", res.summary);
-        setCheckResult(null);
-        onClose();
-      }
-    },
-    onError: (err) => toast.error("Publish failed", extractErrorMessage(err)),
-  });
-
-  const handleFileUpload = (e: ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    const ext = file.name.split(".").pop()?.toLowerCase();
-    if (ext === "proto") setProtocol("grpc");
-    else if (ext === "graphql" || ext === "gql") setProtocol("graphql");
-    else if (ext === "yaml" || ext === "yml" || ext === "json") setProtocol("openapi");
-    const reader = new FileReader();
-    reader.onload = () => {
-      setRawSpec(String(reader.result ?? ""));
-      setCheckResult(null);
-    };
-    reader.readAsText(file);
-  };
-
-  const loadSample = (p: "openapi" | "grpc" | "graphql") => {
-    setProtocol(p);
-    setRawSpec(PROTOCOL_SAMPLES[p].newSpec);
-    if (!interfaceName) setInterfaceName(`${p}-api`);
-    setCheckResult(null);
-  };
-
-  return (
-    <Modal
-      open={open}
-      onClose={onClose}
-      title={`Publish Contract — ${serviceName}`}
-      subtitle="Run a dry-run compatibility & blast-radius check before publishing or opening a breaking ChangeSet."
-      size="xl"
-    >
-      <div className="space-y-4">
-        <div className="grid gap-3 sm:grid-cols-3">
-          <div>
-            <label className="mb-1 block text-[11px] font-medium uppercase tracking-wider text-t3">
-              Interface Name *
-            </label>
-            <input
-              list="existing-ifaces"
-              value={interfaceName}
-              onChange={(e) => {
-                setInterfaceName(e.target.value);
-                const found = existingInterfaces.find((i) => i.name === e.target.value);
-                if (found) {
-                  setProtocol(found.protocol);
-                  setCompatMode(found.compatibility_mode);
-                  if (found.active_contract?.raw_spec && !rawSpec) {
-                    setRawSpec(found.active_contract.raw_spec);
-                  }
-                }
-              }}
-              placeholder="http-api"
-              className="w-full rounded-md border border-line bg-bg px-3 py-1.5 font-mono text-xs text-t1"
-            />
-            <datalist id="existing-ifaces">
-              {existingInterfaces.map((i) => (
-                <option key={i.id} value={i.name} />
-              ))}
-            </datalist>
-          </div>
-
-          <div>
-            <label className="mb-1 block text-[11px] font-medium uppercase tracking-wider text-t3">
-              Protocol
-            </label>
-            <select
-              value={protocol}
-              onChange={(e) => setProtocol(e.target.value as Protocol)}
-              className="w-full rounded-md border border-line bg-bg px-3 py-1.5 font-mono text-xs text-t1"
-            >
-              <option value="openapi">openapi</option>
-              <option value="grpc">grpc</option>
-              <option value="graphql">graphql</option>
-            </select>
-          </div>
-
-          <div>
-            <label className="mb-1 block text-[11px] font-medium uppercase tracking-wider text-t3">
-              Compatibility Mode
-            </label>
-            <select
-              value={compatMode}
-              onChange={(e) => setCompatMode(e.target.value as CompatibilityMode)}
-              className="w-full rounded-md border border-line bg-bg px-3 py-1.5 font-mono text-xs text-t1"
-            >
-              <option value="backward">backward</option>
-              <option value="forward">forward</option>
-              <option value="full">full</option>
-              <option value="none">none</option>
-            </select>
-          </div>
-        </div>
-
-        <div className="grid gap-3 sm:grid-cols-2">
-          <div>
-            <label className="mb-1 block text-[11px] font-medium uppercase tracking-wider text-t3">
-              Change Title
-            </label>
-            <input
-              type="text"
-              value={title}
-              onChange={(e) => setTitle(e.target.value)}
-              placeholder="Add idempotency_key header to POST /orders"
-              className="w-full rounded-md border border-line bg-bg px-3 py-1.5 text-xs text-t1"
-            />
-          </div>
-          <div>
-            <label className="mb-1 block text-[11px] font-medium uppercase tracking-wider text-t3">
-              Source Ref (PR / Commit)
-            </label>
-            <input
-              type="text"
-              value={sourceRef}
-              onChange={(e) => setSourceRef(e.target.value)}
-              placeholder="PR #482 or main@a1b2c3d"
-              className="w-full rounded-md border border-line bg-bg px-3 py-1.5 font-mono text-xs text-t1"
-            />
-          </div>
-        </div>
-
-        {/* Spec Input Toolbar */}
-        <div>
-          <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
-            <label className="text-[11px] font-medium uppercase tracking-wider text-t3">
-              Contract Specification *
-            </label>
-            <div className="flex flex-wrap items-center gap-1.5">
-              <button
-                type="button"
-                onClick={() => loadSample("openapi")}
-                className="rounded border border-line bg-bg px-2 py-0.5 font-mono text-[10px] text-t2 hover:text-accent"
-              >
-                Sample OpenAPI
-              </button>
-              <button
-                type="button"
-                onClick={() => loadSample("grpc")}
-                className="rounded border border-line bg-bg px-2 py-0.5 font-mono text-[10px] text-t2 hover:text-accent"
-              >
-                Sample gRPC
-              </button>
-              <button
-                type="button"
-                onClick={() => loadSample("graphql")}
-                className="rounded border border-line bg-bg px-2 py-0.5 font-mono text-[10px] text-t2 hover:text-accent"
-              >
-                Sample GraphQL
-              </button>
-              <label className="cursor-pointer rounded border border-line-strong bg-bg-surface px-2 py-0.5 font-mono text-[10px] text-t1 hover:border-accent/50">
-                Upload File
-                <input
-                  type="file"
-                  accept=".yaml,.yml,.json,.proto,.graphql,.gql"
-                  onChange={handleFileUpload}
-                  className="hidden"
-                />
-              </label>
-            </div>
-          </div>
-          <textarea
-            rows={10}
-            value={rawSpec}
-            onChange={(e) => {
-              setRawSpec(e.target.value);
-              setCheckResult(null);
-            }}
-            placeholder="Paste OpenAPI YAML/JSON, Protobuf .proto, or GraphQL SDL here..."
-            className="w-full rounded-lg border border-line bg-bg p-3 font-mono text-[11.5px] leading-relaxed text-t1 placeholder:text-t3 focus:border-accent"
-          />
-        </div>
-
-        {/* Optional SLO Guarantees */}
-        <div className="rounded-lg border border-line bg-bg p-3">
-          <p className="mb-2 font-mono text-[10px] font-medium uppercase tracking-wider text-t3">
-            Operational SLO Guarantees (Optional)
-          </p>
-          <div className="grid gap-2.5 sm:grid-cols-5">
-            <input
-              type="number"
-              value={latencyP99}
-              onChange={(e) => setLatencyP99(e.target.value)}
-              placeholder="p99 ms (120)"
-              className="rounded border border-line bg-bg-raised px-2.5 py-1.5 font-mono text-[11px] text-t1 placeholder:text-t3"
-            />
-            <input
-              type="number"
-              step="0.01"
-              value={availabilityPct}
-              onChange={(e) => setAvailabilityPct(e.target.value)}
-              placeholder="SLA % (99.95)"
-              className="rounded border border-line bg-bg-raised px-2.5 py-1.5 font-mono text-[11px] text-t1 placeholder:text-t3"
-            />
-            <input
-              type="number"
-              value={rateLimitRps}
-              onChange={(e) => setRateLimitRps(e.target.value)}
-              placeholder="Rate RPS (500)"
-              className="rounded border border-line bg-bg-raised px-2.5 py-1.5 font-mono text-[11px] text-t1 placeholder:text-t3"
-            />
-            <input
-              type="text"
-              value={authScheme}
-              onChange={(e) => setAuthScheme(e.target.value)}
-              placeholder="Auth (mtls/jwt)"
-              className="rounded border border-line bg-bg-raised px-2.5 py-1.5 font-mono text-[11px] text-t1 placeholder:text-t3"
-            />
-            <label className="flex items-center gap-2 rounded border border-line bg-bg-raised px-2.5 py-1.5 font-mono text-[11px] text-t2">
-              <input
-                type="checkbox"
-                checked={idempotent}
-                onChange={(e) => setIdempotent(e.target.checked)}
-                className="accent-[#5eead4]"
-              />
-              Idempotent
-            </label>
-          </div>
-        </div>
-
-        {/* Dry-Run Check Verdict Preview */}
-        {checkResult && (
-          <div
-            className={cn(
-              "space-y-3 rounded-xl border p-3.5",
-              checkResult.requires_proposal
-                ? "border-red/35 bg-red-dim/40"
-                : "border-green/30 bg-green/5",
-            )}
-          >
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <span
-                  className={cn(
-                    "rounded px-2 py-0.5 font-mono text-[10px] font-semibold uppercase",
-                    checkResult.requires_proposal
-                      ? "bg-red-dim text-red"
-                      : "bg-green/15 text-green",
-                  )}
-                >
-                  {checkResult.requires_proposal ? "Breaking — Requires ChangeSet" : "Safe to Ship"}
-                </span>
-                <span className="text-xs font-medium text-t1">{checkResult.summary}</span>
-              </div>
-              <span className="font-mono text-[10.5px] uppercase text-t3">
-                semver: {checkResult.change_type}
-              </span>
-            </div>
-
-            {checkResult.changes?.[0]?.diff?.changes && (
-              <DiffChangeList changes={checkResult.changes[0].diff.changes} />
-            )}
-
-            {(checkResult.affected_services?.length ?? 0) > 0 && (
-              <div className="rounded-lg border border-line bg-bg p-3">
-                <p className="mb-1.5 font-mono text-[10px] uppercase tracking-wider text-t3">
-                  Impacted Downstream Consumers ({checkResult.affected_services.length})
-                </p>
-                <div className="space-y-1.5">
-                  {checkResult.affected_services.map((a) => (
-                    <div
-                      key={a.service_id}
-                      className="flex flex-wrap items-center justify-between gap-2 font-mono text-[11px]"
-                    >
-                      <span className="text-t1">
-                        {a.service_name}{" "}
-                        <span className="text-t3">({a.owner_team_name})</span>
-                      </span>
-                      <span className="text-t2">
-                        {formatCompact(a.observed_calls)} calls &middot;{" "}
-                        {a.blocking ? (
-                          <span className="text-red">blocking ack</span>
-                        ) : (
-                          <span className="text-t3">informational</span>
-                        )}
-                      </span>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
-          </div>
-        )}
-
-        {/* Footer Actions */}
-        <div className="flex flex-wrap items-center justify-end gap-2 border-t border-line pt-3">
-          <button
-            type="button"
-            onClick={onClose}
-            className="rounded-md border border-line px-3.5 py-1.5 text-xs text-t2 hover:bg-bg-hover"
-          >
-            Cancel
-          </button>
-          <button
-            type="button"
-            disabled={!rawSpec.trim() || !interfaceName.trim() || checkMut.isPending}
-            onClick={() => checkMut.mutate()}
-            className="rounded-md border border-accent/40 bg-accent-dim px-3.5 py-1.5 text-xs font-semibold text-accent transition-colors hover:bg-accent-mid disabled:opacity-50"
-          >
-            {checkMut.isPending ? "Checking..." : "Dry-Run Check"}
-          </button>
-          <button
-            type="button"
-            disabled={!rawSpec.trim() || !interfaceName.trim() || publishMut.isPending}
-            onClick={() => publishMut.mutate()}
-            className="rounded-md bg-accent px-4 py-1.5 text-xs font-semibold text-bg transition-opacity hover:opacity-90 disabled:opacity-50"
-          >
-            {publishMut.isPending
-              ? "Publishing..."
-              : checkResult?.requires_proposal
-                ? "Open Breaking ChangeSet"
-                : "Publish Contract"}
-          </button>
-        </div>
-      </div>
-    </Modal>
-  );
-}
-
 /* ── Register Dependency Modal ─────────────────────────────────────── */
 function RegisterDependencyModal({
   open,
@@ -1603,10 +1231,7 @@ function RegisterDependencyModal({
   const mut = useMutation({
     mutationFn: api.upsertDependency,
     onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ["service", consumerServiceId] });
-      qc.invalidateQueries({ queryKey: ["topology"] });
-      qc.invalidateQueries({ queryKey: ["blast-radius"] });
-      qc.invalidateQueries({ queryKey: ["drift"] });
+      invalidateDependencies(qc);
       toast.success("Dependency registered");
       setOperationKey("*");
       setUsedFieldsRaw("");

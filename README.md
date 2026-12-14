@@ -17,7 +17,40 @@
 
 In ancient Rome, a *tessera hospitalis* was a tablet broken in half between two parties as a contract of mutual obligation. Each side kept one piece; fitting them together proved the relationship.
 
-**Tessera v2** is a single static Go binary (`CGO_ENABLED=0`, ~24 MB) with zero runtime dependencies. It **maps your live service topology** from OpenTelemetry traces and repositories, **diffs native OpenAPI, gRPC (Protobuf), and GraphQL contracts** without lossy JSON Schema flattening, enforces **operational SLO guarantees**, and coordinates breaking changes through **consumer-aware atomic ChangeSets** — with an embedded React + D3 UI and a built-in **MCP server** for AI coding agents.
+**Tessera v2** is a single static Go binary (`CGO_ENABLED=0`) with embedded storage and UI. Git-based workflows require Git on the machine running the command. It **maps your live service topology** from OpenTelemetry traces and repositories, **diffs native OpenAPI, gRPC (Protobuf), and GraphQL contracts** without lossy JSON Schema flattening, enforces **operational SLO guarantees**, and coordinates breaking changes through **consumer-aware atomic ChangeSets** — with an embedded React + D3 UI and a built-in **MCP server** for AI coding agents.
+
+---
+
+## 60-Second Quickstart
+
+### Start with your repository
+
+From a source checkout, run `make build` and add the binary to this shell's path with `export PATH="$PWD/bin:$PATH"`. The UI is already embedded. With Tessera installed, open a terminal in any project and run either command.
+
+```bash
+tessera scan .
+tessera review --base HEAD
+```
+
+**Scan** lists services, owners, routes and inferred dependencies. It works on a local directory without a server or manifest. Inferred routes are a starting point. Check them against your real API.
+
+**Review** compares tracked contract files in the working tree with a local Git commit. Stage new files first. Use `--base origin/main` to include committed branch changes or `--format json` for CI. Each breaking change comes with a migration suggestion. A nonzero exit means a break or a check failure. This offline review checks standalone OpenAPI, Protobuf and GraphQL schemas. It cannot establish who calls them.
+
+To explore the map in a browser, run `tessera serve --addr 127.0.0.1:9440 --otlp-grpc off --db sqlite://:memory: --scan .` from the **baseline** checkout. Open [the map](http://127.0.0.1:9440). Keep the server running, edit a spec and use `tessera check --service NAME --interface INTERFACE --spec PATH` with the names from the scan. The in-memory map disappears on shutdown.
+
+### Try a complete review without a project
+
+```bash
+tessera demo
+```
+
+1. Open [ChangeSets](http://127.0.0.1:9440/changesets) and select **Drop currency field & retire legacy-export**.
+2. Open Billing’s migration plan and copy the verification steps. Billing reads `currency`. Checkout uses the same endpoint and only reads `id`, `status` and `total_cents`.
+3. Mark Billing **Migrating**, enter a plan, then **Approve** to simulate migration. Check the published version and the [audit log](http://127.0.0.1:9440/audit).
+
+You can also follow the review in a second terminal. Run `tessera changeset list --query currency`, then paste the `show` command printed below the results. The plan explains which caller to update and what to test before approving.
+
+The demo uses an in-memory database, sample traffic and loopback HTTP. Stop it with Ctrl+C and run it again to reset. For a collector integration, use `tessera serve --db sqlite://:memory: --seed-demo` to also start OTLP gRPC on port 4317.
 
 ---
 
@@ -61,33 +94,6 @@ flowchart LR
 
 ---
 
-## 60-Second Quickstart
-
-Run Tessera locally with an embedded in-memory SQLite database and a realistic seeded microservice topology (OpenAPI + gRPC + GraphQL services, live OTLP edges, a pending ChangeSet, and drift findings):
-
-```bash
-# 1. Build the embedded UI + static Go binary
-make all
-
-# 2. Launch with seeded demo topology on :9440 (HTTP/UI/OTLP/MCP) and :4317 (OTLP gRPC)
-./bin/tessera serve --db sqlite://:memory: --seed-demo
-
-# 3. Explore the interactive Service Topology & Contract UI
-open http://localhost:9440
-
-# 4. Inspect interactive API docs or OpenAPI spec
-open http://localhost:9440/docs
-curl -s http://localhost:9440/api/v1/stats | jq
-```
-
-Try an offline protocol-native diff immediately (zero server required):
-
-```bash
-tessera diff api/v1/orders.proto api/v2/orders.proto
-```
-
----
-
 ## Auto-Discovery
 
 Tessera builds and maintains your service contract graph across **three layers** so you never have to hand-maintain spreadsheets of service dependencies:
@@ -99,7 +105,7 @@ Tessera builds and maintains your service contract graph across **three layers**
 3. **Drift & Shadow API Reconciliation (`/api/v1/topology/drift`)**
    Continuously compares published contracts against live OTLP traffic to surface:
    - `shadow_operation` — live traffic hitting undocumented endpoints
-   - `zombie_operation` — contracted operations with zero traffic (safe to delete)
+   - `zombie_operation` — inactive operations to investigate after checking telemetry coverage
    - `undeclared_consumer` — live callers not registered as declared dependencies (one-click promote via `POST /api/v1/discover/promote-edge`)
    - `stale_dependency` — declared dependencies with zero observed calls
    - `slo_breach` — live p99 latency or error rate violating contracted SLO guarantees
@@ -119,9 +125,11 @@ Tessera never flattens service specs into lossy JSON Schema. Each protocol runs 
 
 ### Consumer-Aware Atomic ChangeSets
 
-- **One atomic ChangeSet per PR** spanning all modified interfaces of a service.
+- **One atomic ChangeSet per submission** covering changed interfaces. Retrying an identical pending review returns the existing proposal.
 - **Consumer `used_fields` filtering** prevents false-positive blocks when a removed response field isn't used by a downstream caller.
-- **Per-consumer acknowledgments** (`approved`, `migrating`, `blocked`) with migration deadlines and notes. When every blocking consumer approves, Tessera auto-publishes all contracts in the ChangeSet atomically.
+- **Missing consumer coverage** holds a breaking proposal for manual review by default. [Review options](docs/concepts/changesets.md#when-a-review-stalls)
+- **Stale review protection** prevents approval or forced publication after a baseline changes or a new blocking consumer appears. Withdraw the old proposal, merge the latest changes and resubmit.
+- **Per-consumer acknowledgments** (`approved`, `migrating`, `blocked`) with migration deadlines and notes. When all blocking consumers approve and affected traffic has known callers, Tessera auto-publishes all contracts in the ChangeSet atomically.
 - **Admin `force-publish`** escape hatch (mandatory reason, written to the append-only audit log) + **HMAC-SHA256 signed webhooks** (with SSRF protection) and **Slack Block Kit** alerts.
 
 ---
@@ -130,9 +138,17 @@ Tessera never flattens service specs into lossy JSON Schema. Each protocol runs 
 
 | Command | Purpose | Example |
 |---|---|---|
+| `tessera scan` | Map local services and dependencies | `tessera scan .` |
+| `tessera review` | Check tracked contract changes against a local Git revision | `tessera review --base origin/main` |
+| `tessera demo` | Try a pending proposal on loopback | `tessera demo` |
 | `tessera serve` | Start HTTP server (`:9440`), OTLP/gRPC (`:4317`), embedded UI, `/v1/traces`, `/mcp`, `/docs` | `tessera serve --addr :9440 --otlp-grpc :4317 --db sqlite://./tessera.db` |
 | `tessera diff` | Offline protocol-native diff (auto-detects protocol; exits `1` on breaking) | `tessera diff old.yaml new.yaml --mode backward --format table` |
 | `tessera check` | CI / PR compatibility & live blast-radius dry-run gate (`table`, `markdown`, `json`) | `tessera check --service orders-api --spec api/openapi.yaml --format markdown` |
+| `tessera changeset list` | Search pending proposals | `tessera changeset list --query currency` |
+| `tessera changeset show` | Inspect migration plans, responses and conflicts | `tessera changeset show ID` |
+| `tessera changeset ack` | Record a consumer response | `tessera changeset ack ID --consumer billing-svc --response migrating` |
+| `tessera changeset refresh` | Start a fresh review when consumer impact changes | `tessera changeset refresh ID` |
+| `tessera changeset withdraw` | Close an obsolete draft | `tessera changeset withdraw ID --confirm` |
 | `tessera publish` | Auto-publish compatible updates or open an atomic ChangeSet on breaking changes | `tessera publish --manifest tessera.yaml --ref "PR#412" --actor alice` |
 | `tessera map` | Print live service topology from server or scan a local repo for specs & `CODEOWNERS` | `tessera map` / `tessera map --local .` |
 | `tessera mcp` | Run embedded JSON-RPC 2.0 MCP server over stdio for AI coding agents | `tessera mcp --db sqlite://./tessera.db` |
@@ -171,13 +187,14 @@ export OTEL_EXPORTER_OTLP_TRACES_ENDPOINT="http://localhost:9440/v1/traces"
 
 ## MCP for AI Agents
 
-Tessera ships an embedded **Model Context Protocol (MCP)** server over both **stdio** (`tessera mcp`) and **HTTP** (`POST http://localhost:9440/mcp`), exposing five tools:
+Tessera ships an embedded **Model Context Protocol (MCP)** server over both **stdio** (`tessera mcp`) and **HTTP** (`POST http://localhost:9440/mcp`). It offers six read-only tools.
 
 - `tessera_service_map` — live service topology with call counts & latencies
 - `tessera_blast_radius` — direct & transitive downstream services impacted by a service or operation
 - `tessera_check_contract` — dry-run proposed OpenAPI, `.proto`, or GraphQL specs before editing code
 - `tessera_drift_report` — shadow APIs, zombie operations, undeclared consumers, and live SLO breaches
 - `tessera_pending_changesets` — open breaking-change proposals awaiting acknowledgments
+- `tessera_get_changeset` — the proposal, migration plans, responses and conflicts for a `changeset_id`
 
 Add Tessera to Claude Code, Cursor, or Antigravity (stdio):
 
@@ -192,7 +209,7 @@ Add Tessera to Claude Code, Cursor, or Antigravity (stdio):
 }
 ```
 
-Or connect any remote MCP client over HTTP to `POST http://localhost:9440/mcp`.
+Or connect an HTTP client to `POST http://localhost:9440/mcp`. When authentication is enabled, include a read key.
 
 ---
 
@@ -233,7 +250,7 @@ tessera serve --addr :9440 --otlp-grpc :4317
 | `AUTH_DISABLED` | Disable API key checks for local dev (`false` in production) | `true` |
 | `ENVIRONMENT` | Deployment label (`development` or `production`) | `development` |
 | `TESSERA_ZOMBIE_DAYS` | Days of zero traffic before flagging a contracted operation as zombie | `30` |
-| `TESSERA_ZERO_TRAFFIC_AUTOPASS` | Allow breaking changes on operations with zero traffic & zero consumers to pass | `false` |
+| `TESSERA_ZERO_TRAFFIC_AUTOPASS` | Allow a breaking change with no known callers only when the service has no observed calls | `false` |
 | `WEBHOOK_SECRET` | Default HMAC-SHA256 signing secret for outbound webhooks | *(empty)* |
 | `WEBHOOK_ALLOWED_DOMAINS` | Comma-separated domain allowlist for outbound webhooks | *(all public)* |
 | `TESSERA_ALLOW_PRIVATE_WEBHOOKS` | Permit webhook delivery to loopback/private IPs (local dev only) | `false` |

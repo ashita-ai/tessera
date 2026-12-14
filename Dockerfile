@@ -18,7 +18,8 @@ RUN CGO_ENABLED=0 GOOS=linux go build -ldflags="-s -w" -o /out/tessera ./cmd/tes
 
 # Stage 3: Minimal runtime image
 FROM alpine:3.21
-RUN apk add --no-cache ca-certificates tzdata && adduser -D -u 10001 tessera
+RUN apk add --no-cache ca-certificates tzdata git && adduser -D -u 10001 tessera \
+    && mkdir -p /data && chown tessera:tessera /data
 WORKDIR /data
 COPY --from=go-builder /out/tessera /usr/local/bin/tessera
 USER tessera
@@ -26,4 +27,4 @@ EXPOSE 9440 4317
 HEALTHCHECK --interval=30s --timeout=5s --start-period=5s \
   CMD wget -qO- http://127.0.0.1:9440/healthz || exit 1
 ENTRYPOINT ["tessera"]
-CMD ["serve", "--addr", ":9440", "--otlp-grpc", ":4317", "--db", "sqlite:///data/tessera.db"]
+CMD ["serve"]

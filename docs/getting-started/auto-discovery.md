@@ -102,7 +102,7 @@ See the [Git Repository Sync Guide](../guides/git-repo-sync.md) for authenticati
 Once both contracts (Layer 2) and live OTLP traffic (Layer 1) flow into Tessera, `GET /api/v1/topology/drift` reconciles declared reality against runtime reality:
 
 - **`shadow_operation`** — Live traffic hitting an endpoint not present in any active contract.
-- **`zombie_operation`** — Contracted endpoint with zero traffic for `TESSERA_ZOMBIE_DAYS` (safe to deprecate/delete).
+- **`zombie_operation`** — Contracted endpoint with zero traffic for `TESSERA_ZOMBIE_DAYS` (verify telemetry coverage and callers before deprecation).
 - **`undeclared_consumer`** — Service observed calling a producer in OTLP traces without a declared dependency.
 - **`stale_dependency`** — Declared dependency with zero observed traffic.
 - **`slo_breach`** — Observed p99 latency or error rate exceeding contracted SLO guarantees.

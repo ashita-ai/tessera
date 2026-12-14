@@ -1,4 +1,4 @@
-import { useEffect, type ReactNode } from "react";
+import { useEffect, useId, useRef, type ReactNode } from "react";
 import { CloseIcon } from "./Icons";
 import { cn } from "@/lib/utils";
 
@@ -19,10 +19,35 @@ const SIZE_CLASSES: Record<NonNullable<ModalProps["size"]>, string> = {
 };
 
 export function Modal({ open, onClose, title, subtitle, size = "md", children }: ModalProps) {
+  const label = useId();
+  const panel = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const previous = document.activeElement;
+    const root = panel.current;
+    if (!root) return;
+    if (!root.contains(previous)) root.focus();
+    return () => {
+      if (previous instanceof HTMLElement) previous.focus();
+    };
+  }, [open]);
+
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
+      const root = panel.current;
+      if (!root || e.defaultPrevented) return;
       if (e.key === "Escape") onClose();
+      if (e.key !== "Tab") return;
+      const controls = [...root.querySelectorAll<HTMLElement>(
+        'button:enabled, a[href], input:enabled, select:enabled, textarea:enabled, [tabindex="0"]',
+      )].filter((el) => el.tabIndex >= 0 && el.getClientRects().length);
+      const first = controls[0] ?? root;
+      const last = controls.at(-1) ?? root;
+      if (document.activeElement === root || document.activeElement === (e.shiftKey ? first : last)) {
+        e.preventDefault();
+        (e.shiftKey ? last : first).focus();
+      }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -37,6 +62,9 @@ export function Modal({ open, onClose, title, subtitle, size = "md", children }:
         onClick={onClose}
       />
       <div
+        ref={panel}
+        tabIndex={-1}
+        aria-labelledby={label}
         role="dialog"
         aria-modal="true"
         className={cn(
@@ -46,7 +74,7 @@ export function Modal({ open, onClose, title, subtitle, size = "md", children }:
       >
         <div className="flex items-start justify-between gap-4 border-b border-line px-5 py-4">
           <div className="min-w-0">
-            <h2 className="text-sm font-semibold text-t1">{title}</h2>
+            <h2 id={label} className="text-sm font-semibold text-t1">{title}</h2>
             {subtitle && <p className="mt-0.5 text-xs text-t3">{subtitle}</p>}
           </div>
           <button

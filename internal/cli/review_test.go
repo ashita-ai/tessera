@@ -1,0 +1,75 @@
+package cli
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestReviewWorkingTree(t *testing.T) {
+	dir := t.TempDir()
+	git := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = dir
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %s %v", args, out, err)
+		}
+	}
+	write := func(name, body string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	git("init", "-q")
+	if err := os.Mkdir(filepath.Join(dir, "api"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	const schema = "type Query { order: String, id: ID }"
+	write("api/order schema.graphql", schema)
+	write("api/to-delete.proto", `syntax="proto3"; message Order { string id = 1; }`)
+	write("api/old.gql", schema)
+	write("api/invalid.yaml", "openapi: 3.0.3\npaths: {}\n")
+	git("add", ".")
+	git("-c", "user.name=Tessera", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", "commit", "-qm", "baseline")
+	base := filepath.Join(dir, "api")
+	empty, err := reviewGit(t.Context(), base, "HEAD")
+	if err != nil || len(empty.Files) != 0 {
+		t.Fatalf("clean checkout: %+v %v", empty, err)
+	}
+	git("mv", "api/old.gql", "api/renamed.gql")
+	git("rm", "api/to-delete.proto")
+	write("api/new.yaml", "openapi: 3.0.3\npaths: {}\n")
+	write("api/query.graphql", "query { id }")
+	git("add", ".")
+	write("api/order schema.graphql", "type Query { id: ID }")
+	write("api/untracked.proto", "not a schema")
+	cmd := NewRootCmd()
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	cmd.SetArgs([]string{"review", base, "--format", "json"})
+	if err := cmd.Execute(); !errors.Is(err, ErrBreaking) {
+		t.Fatalf("expected failing verdict, got %v", err)
+	}
+	var report reviewReport
+	if err := json.Unmarshal(out.Bytes(), &report); err != nil {
+		t.Fatal(err)
+	}
+	if len(report.Files) != 4 || report.Invalid != 0 || report.Breaking != 2 || !strings.Contains(out.String(), "suggestion") {
+		t.Fatalf("incorrect review: %s", out.String())
+	}
+	write("api/invalid.yaml", "[")
+	report2, err := reviewGit(t.Context(), base, "HEAD")
+	if err != nil || report2.Invalid != 1 || report2.Breaking != 2 {
+		t.Fatalf("invalid spec hid breaks: %+v %v", report2, err)
+	}
+	if _, err := reviewGit(t.Context(), base, "--bad-ref"); err == nil {
+		t.Fatal("invalid base accepted")
+	}
+}

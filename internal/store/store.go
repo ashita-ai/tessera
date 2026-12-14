@@ -18,6 +18,7 @@ type ServiceFilter struct {
 
 // ChangeSetFilter controls changeset listing queries.
 type ChangeSetFilter struct {
+	Query     string
 	ServiceID string
 	Status    domain.ChangeSetStatus
 	Limit     int
@@ -38,6 +39,7 @@ type Store interface {
 	Close() error
 	Ping(ctx context.Context) error
 	Dialect() string
+	Stats(ctx context.Context) (Stats, error)
 
 	// Teams
 	CreateTeam(ctx context.Context, t *domain.Team) error
@@ -65,6 +67,7 @@ type Store interface {
 	// Contracts
 	CreateContract(ctx context.Context, c *domain.Contract) error
 	GetContract(ctx context.Context, id string) (*domain.Contract, error)
+	GetContractByVersion(ctx context.Context, interfaceID, version string) (*domain.Contract, error)
 	GetActiveContract(ctx context.Context, interfaceID string) (*domain.Contract, error)
 	ListContractsByInterface(ctx context.Context, interfaceID string) ([]domain.Contract, error)
 	DeprecateActiveContracts(ctx context.Context, interfaceID string) error
@@ -79,6 +82,10 @@ type Store interface {
 	RecordObservedOperation(ctx context.Context, op *domain.ObservedOperation) error
 	ListObservedOperations(ctx context.Context, serviceID string) ([]domain.ObservedOperation, error)
 	ListAllObservedOperations(ctx context.Context) ([]domain.ObservedOperation, error)
+
+	// WithServiceTx serializes contract transitions for one producer. Use only
+	// the supplied store inside fn. Returning an error rolls back all writes.
+	WithServiceTx(ctx context.Context, serviceID string, fn func(Store) error) error
 
 	// Atomic ChangeSets & Acknowledgments
 	CreateChangeSet(ctx context.Context, cs *domain.ChangeSet) error
@@ -110,4 +117,17 @@ type Store interface {
 	ListRepos(ctx context.Context) ([]domain.Repo, error)
 	UpdateRepo(ctx context.Context, r *domain.Repo) error
 	DeleteRepo(ctx context.Context, id string) error
+}
+
+// Stats contains counts for the topology overview.
+type Stats struct {
+	Teams             int   `json:"teams"`
+	Services          int   `json:"services"`
+	Interfaces        int   `json:"interfaces"`
+	Contracts         int   `json:"contracts"`
+	ActiveContracts   int   `json:"active_contracts"`
+	Repos             int   `json:"repos"`
+	PendingChangeSets int   `json:"pending_changesets"`
+	ObservedCalls     int64 `json:"observed_calls"`
+	Dependencies      int   `json:"dependencies"`
 }

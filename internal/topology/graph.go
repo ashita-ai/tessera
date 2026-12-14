@@ -2,7 +2,10 @@ package topology
 
 import (
 	"context"
+	"maps"
+	"slices"
 	"sort"
+	"strings"
 
 	"github.com/ashita-ai/tessera/internal/domain"
 	"github.com/ashita-ai/tessera/internal/store"
@@ -74,13 +77,13 @@ type BlastRadiusHop struct {
 
 // BlastRadiusResult describes direct and transitive downstream impact of changing a service/operation.
 type BlastRadiusResult struct {
-	SourceServiceID   string           `json:"source_service_id"`
-	SourceServiceName string           `json:"source_service_name"`
-	OperationFilter   string           `json:"operation_filter,omitempty"`
-	ImpactedServices  []BlastRadiusHop `json:"impacted_services"`
-	TotalServices     int              `json:"total_services"`
-	TotalTeams        int              `json:"total_teams"`
-	TotalObservedCalls int64           `json:"total_observed_calls"`
+	SourceServiceID    string           `json:"source_service_id"`
+	SourceServiceName  string           `json:"source_service_name"`
+	OperationFilter    string           `json:"operation_filter,omitempty"`
+	ImpactedServices   []BlastRadiusHop `json:"impacted_services"`
+	TotalServices      int              `json:"total_services"`
+	TotalTeams         int              `json:"total_teams"`
+	TotalObservedCalls int64            `json:"total_observed_calls"`
 }
 
 // GraphBuilder constructs service maps and blast-radius analyses from live Store state.
@@ -93,12 +96,46 @@ func NewGraphBuilder(st store.Store) *GraphBuilder {
 	return &GraphBuilder{store: st}
 }
 
+func activeHTTPRoutes(ctx context.Context, st store.Store, serviceID string) (map[string]domain.Operation, error) {
+	ifaces, err := st.ListInterfacesByService(ctx, serviceID)
+	if err != nil {
+		return nil, err
+	}
+	ops := make(map[string]domain.Operation)
+	for _, iface := range ifaces {
+		if iface.Protocol != domain.ProtocolOpenAPI || iface.ActiveContractID == "" {
+			continue
+		}
+		c, err := st.GetContract(ctx, iface.ActiveContractID)
+		if err != nil {
+			return nil, err
+		}
+		for _, op := range c.Operations {
+			ops[op.Key] = op
+		}
+	}
+	return ops, nil
+}
+
+func listServices(ctx context.Context, st store.Store, environment string) ([]domain.Service, error) {
+	filter := store.ServiceFilter{Environment: environment, Limit: 1000}
+	var out []domain.Service
+	for {
+		page, err := st.ListServices(ctx, filter)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, page...)
+		if len(page) < filter.Limit {
+			return out, nil
+		}
+		filter.Offset += len(page)
+	}
+}
+
 // BuildServiceGraph builds the complete service topology (optionally filtered by team or environment).
 func (g *GraphBuilder) BuildServiceGraph(ctx context.Context, teamID, environment string) (*ServiceGraph, error) {
-	svcs, err := g.store.ListServices(ctx, store.ServiceFilter{
-		Environment: environment,
-		Limit:       1000,
-	})
+	svcs, err := listServices(ctx, g.store, environment)
 	if err != nil {
 		return nil, err
 	}
@@ -145,10 +182,15 @@ func (g *GraphBuilder) BuildServiceGraph(ctx context.Context, teamID, environmen
 			}
 		}
 		for _, d := range allDeps {
-			if included[d.ConsumerServiceID] {
+			if d.Status == domain.DepRejected {
+				continue
+			}
+			// Traverse only from team-owned services. Using the growing
+			// included set here makes hop depth depend on edge ordering.
+			if svcByID[d.ConsumerServiceID].OwnerTeamID == teamID {
 				included[d.ProducerServiceID] = true
 			}
-			if included[d.ProducerServiceID] {
+			if svcByID[d.ProducerServiceID].OwnerTeamID == teamID {
 				included[d.ConsumerServiceID] = true
 			}
 		}
@@ -159,15 +201,20 @@ func (g *GraphBuilder) BuildServiceGraph(ctx context.Context, teamID, environmen
 		if !included[s.ID] {
 			continue
 		}
-		ifaces, _ := g.store.ListInterfacesByService(ctx, s.ID)
+		ifaces, err := g.store.ListInterfacesByService(ctx, s.ID)
+		if err != nil {
+			return nil, err
+		}
 		protoSet := map[domain.Protocol]bool{}
 		opCount := 0
 		for _, iface := range ifaces {
 			protoSet[iface.Protocol] = true
 			if iface.ActiveContractID != "" {
-				if c, err := g.store.GetContract(ctx, iface.ActiveContractID); err == nil {
-					opCount += len(c.Operations)
+				c, err := g.store.GetContract(ctx, iface.ActiveContractID)
+				if err != nil {
+					return nil, err
 				}
+				opCount += len(c.Operations)
 			}
 		}
 		protos := make([]domain.Protocol, 0, len(protoSet))
@@ -254,9 +301,20 @@ func (g *GraphBuilder) BuildServiceGraph(ctx context.Context, teamID, environmen
 
 	edges := make([]GraphEdge, 0, len(edgeMap))
 	for k, e := range edgeMap {
-		hasDeclared := edgeSources[k][string(domain.SourceDeclared)]
-		hasOTLP := edgeSources[k][string(domain.SourceOTLP)]
-		e.Undeclared = hasOTLP && !hasDeclared
+		declared := map[string]domain.Operation{}
+		for _, op := range e.Operations {
+			if op.Source == string(domain.SourceDeclared) {
+				declared[op.OperationKey] = domain.Operation{Key: op.OperationKey}
+			}
+		}
+		if _, all := declared["*"]; !all {
+			for _, op := range e.Operations {
+				if op.Source == string(domain.SourceOTLP) && op.CallCount > 0 && MatchContractOp(op.OperationKey, declared) == "" {
+					e.Undeclared = true
+					break
+				}
+			}
+		}
 		for src := range edgeSources[k] {
 			e.Sources = append(e.Sources, src)
 		}
@@ -266,6 +324,9 @@ func (g *GraphBuilder) BuildServiceGraph(ctx context.Context, teamID, environmen
 	sort.Slice(edges, func(i, j int) bool {
 		if edges[i].TotalCalls != edges[j].TotalCalls {
 			return edges[i].TotalCalls > edges[j].TotalCalls
+		}
+		if edges[i].ConsumerName == edges[j].ConsumerName {
+			return edges[i].ProducerName < edges[j].ProducerName
 		}
 		return edges[i].ConsumerName < edges[j].ConsumerName
 	})
@@ -283,7 +344,7 @@ func (g *GraphBuilder) BlastRadius(ctx context.Context, producerServiceID, opera
 	if err != nil {
 		return nil, err
 	}
-	allSvcs, err := g.store.ListServices(ctx, store.ServiceFilter{Limit: 1000})
+	allSvcs, err := listServices(ctx, g.store, "")
 	if err != nil {
 		return nil, err
 	}
@@ -294,6 +355,15 @@ func (g *GraphBuilder) BlastRadius(ctx context.Context, producerServiceID, opera
 	allDeps, err := g.store.ListAllDependencies(ctx)
 	if err != nil {
 		return nil, err
+	}
+
+	// A trace may predate contract discovery and retain a concrete path.
+	var routes map[string]domain.Operation
+	if strings.Contains(operationKey, " /") {
+		routes, err = activeHTTPRoutes(ctx, g.store, src.ID)
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	// Adjacency: producer -> []ServiceDependency
@@ -325,13 +395,17 @@ func (g *GraphBuilder) BlastRadius(ctx context.Context, producerServiceID, opera
 		// Group edges from cur.serviceID by consumer service
 		grouped := map[string][]domain.ServiceDependency{}
 		for _, d := range downstream[cur.serviceID] {
-			if cur.depth == 0 && operationKey != "" && d.OperationKey != "*" && d.OperationKey != operationKey {
-				continue
+			if cur.depth == 0 && operationKey != "" && operationKey != "*" && d.OperationKey != "*" && d.OperationKey != operationKey {
+				if d.Source != domain.SourceOTLP || MatchContractOp(d.OperationKey, routes) != operationKey {
+					continue
+				}
+				d.OperationKey = operationKey
 			}
 			grouped[d.ConsumerServiceID] = append(grouped[d.ConsumerServiceID], d)
 		}
 
-		for consumerID, edges := range grouped {
+		for _, consumerID := range slices.Sorted(maps.Keys(grouped)) {
+			edges := grouped[consumerID]
 			if visited[consumerID] {
 				continue
 			}
@@ -373,6 +447,9 @@ func (g *GraphBuilder) BlastRadius(ctx context.Context, producerServiceID, opera
 	sort.Slice(hops, func(i, j int) bool {
 		if hops[i].Depth != hops[j].Depth {
 			return hops[i].Depth < hops[j].Depth
+		}
+		if hops[i].ObservedCalls == hops[j].ObservedCalls {
+			return hops[i].ServiceName < hops[j].ServiceName
 		}
 		return hops[i].ObservedCalls > hops[j].ObservedCalls
 	})

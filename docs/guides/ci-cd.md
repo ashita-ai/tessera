@@ -1,6 +1,12 @@
 # CI/CD & PR Gates
 
-The highest-leverage place to catch a breaking service change is **on the pull request**, before merge.
+## Start without a server
+
+Run `tessera review --base origin/main --format json` in a checkout with the base revision available. The comparison includes all tracked changes in the working tree, including staged files. It checks standalone schemas, flags deletions and includes migration suggestions. Stage new files first. The command exits nonzero if checks fail or it finds a breaking change. Inspect `invalid_count` and `breaking_count` in the JSON report. This comparison uses the exact revision you provide.
+
+## Check consumers on a running server
+
+For `check` and `publish`, use `--interface` to target a specific interface. With a single `--spec`, Tessera tries the filename stem and then a unique interface of that protocol. If several match, it asks you to specify one. Use an explicit name when creating a second interface. A spec-only submission preserves operational guarantees. A manifest submits the full policy.
 
 Tessera v2 provides two CI-first commands:
 

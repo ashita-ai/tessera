@@ -1,0 +1,87 @@
+package coordinator
+
+import (
+	"cmp"
+	"fmt"
+	"maps"
+	"slices"
+
+	"github.com/ashita-ai/tessera/internal/domain"
+)
+
+// Consumers need to know what to check in their callers. DiffChange.Suggestion
+// separately describes compatibility options for the producer.
+func consumerAction(ch *domain.DiffChange) string {
+	field := ch.FieldPath
+	if field == "" {
+		field = ch.Path
+	}
+	switch ch.Code {
+	case "RESPONSE_FIELD_REMOVED":
+		return fmt.Sprintf("Remove reads of %q or agree on a replacement. Test with a response that omits the field.", field)
+	case "RESPONSE_FIELD_MADE_OPTIONAL", "RESPONSE_MADE_NULLABLE":
+		return fmt.Sprintf("Handle a missing or null %q and test the fallback in your response parser.", field)
+	case "RESPONSE_STATUS_REMOVED":
+		return fmt.Sprintf("Update the client branch for HTTP %s and test how it handles the remaining success responses.", ch.OldValue)
+	case "REQUEST_FIELD_ADDED_REQUIRED", "REQUEST_FIELD_MADE_REQUIRED", "REQUEST_PARAM_ADDED_REQUIRED", "REQUEST_PARAM_MADE_REQUIRED":
+		return fmt.Sprintf("Send %q on every request, including retries. Test a request from each caller.", field)
+	case "REQUEST_BODY_MADE_OPTIONAL", "REQUEST_PARAM_MADE_OPTIONAL", "REQUEST_FIELD_MADE_OPTIONAL":
+		return fmt.Sprintf("Keep sending %q until every server accepts requests without it.", field)
+	case "RESPONSE_FIELD_MADE_REQUIRED":
+		return fmt.Sprintf("Keep handling missing %q until every server guarantees the field.", field)
+	case "REQUEST_MEDIA_TYPE_ADDED", "RESPONSE_MEDIA_TYPE_ADDED":
+		return fmt.Sprintf("Keep using the previous format until every server supports %q.", ch.NewValue)
+	case "GRPC_SERVICE_ADDED", "GRPC_METHOD_ADDED", "GQL_FIELD_ADDED":
+		return "Wait for the new operation or field to reach every server before using it in clients."
+	case "REQUEST_MEDIA_TYPE_REMOVED":
+		return fmt.Sprintf("Replace %q in Content-Type and serialize the request in a supported format.", ch.OldValue)
+	case "RESPONSE_MEDIA_TYPE_REMOVED":
+		return fmt.Sprintf("Check clients requesting %q. Update Accept and test decoding an available response format.", ch.OldValue)
+	case "REQUEST_BODY_MADE_REQUIRED":
+		return "Check for requests without a body and update each caller to send a valid payload."
+	case "REQUEST_ENUM_VALUE_REMOVED":
+		return fmt.Sprintf("Stop sending %q for %q. Test queued and retried requests for the retired value.", ch.OldValue, field)
+	case "REQUEST_FIELD_REMOVED":
+		return fmt.Sprintf("Remove %q from request builders and update request fixtures.", field)
+	case "ENDPOINT_REMOVED", "GRPC_METHOD_REMOVED", "GRPC_SERVICE_REMOVED":
+		return "Move callers to a supported operation. Verify the old operation receives no more calls before approving."
+	case "AUTH_REQUIREMENT_ADDED", "AUTH_REQUIREMENTS_CHANGED", "SLO_AUTH_SCHEME_CHANGED":
+		return "Check the client's credentials and permissions. Verify authenticated requests against the proposed policy."
+	case "SLO_IDEMPOTENCY_REMOVED":
+		return "Review automatic retries and add duplicate protection before retrying writes."
+	case "SLO_RATE_LIMIT_TIGHTENED", "SLO_RATE_LIMIT_ADDED":
+		return "Compare peak request rates with the new quota and test throttling and retry backoff."
+	case "SLO_DEPRECATION_WINDOW_REMOVED", "SLO_DEPRECATION_WINDOW_SHORTENED":
+		return "Confirm the migration can finish within the new notice period or request a later retirement date."
+	case "GQL_FIELD_REMOVED":
+		return fmt.Sprintf("Remove %q from queries and fragments. Validate persisted operations against the proposed schema.", ch.Path)
+	case "GQL_ARG_ADDED_REQUIRED", "GQL_INPUT_FIELD_ADDED_REQUIRED", "GQL_ARG_DEFAULT_REMOVED", "GQL_INPUT_FIELD_DEFAULT_REMOVED":
+		return fmt.Sprintf("Supply %q explicitly. Validate variable payloads and persisted operations.", ch.Path)
+	case "GRPC_FIELD_NUMBER_CHANGED", "GRPC_FIELD_NUMBER_REUSED", "GRPC_FIELD_WIRE_TYPE_CHANGED":
+		return fmt.Sprintf("Test old and new bindings against the same serialized %q values in both directions. Block rollout if decoding changes.", ch.Path)
+	}
+	switch ch.Direction {
+	case "wire":
+		return "Regenerate client bindings and test both old and new messages during a rolling upgrade."
+	case "slo":
+		return "Check timeout and error budgets against the revised guarantee. Test how the caller handles degraded service."
+	case "request":
+		return fmt.Sprintf("Update request validation for %q and test existing payloads against the new contract.", field)
+	case "response":
+		return fmt.Sprintf("Update response handling for %q and verify it with old and new payloads.", field)
+	default:
+		return fmt.Sprintf("Check callers of %q against the proposed contract and verify the migration before approval.", ch.Path)
+	}
+}
+
+// Duplicate edges can match the same break. Keep a stable order regardless
+// of the order in which observations or declarations arrived.
+func sortedSteps(steps map[domain.MigrationStep]struct{}) []domain.MigrationStep {
+	out := slices.Collect(maps.Keys(steps))
+	slices.SortFunc(out, func(a, b domain.MigrationStep) int {
+		return cmp.Or(cmp.Compare(a.InterfaceName, b.InterfaceName), cmp.Compare(a.Operation, b.Operation),
+			cmp.Compare(a.Path, b.Path), cmp.Compare(a.FieldPath, b.FieldPath), cmp.Compare(a.Code, b.Code),
+			cmp.Compare(a.Message, b.Message), cmp.Compare(a.Action, b.Action))
+	})
+	return out
+}

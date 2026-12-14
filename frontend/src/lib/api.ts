@@ -25,6 +25,7 @@ export interface StatsResponse {
   services: number;
   interfaces: number;
   contracts: number;
+  active_contracts?: number;
   repos: number;
   pending_changesets: number;
   drift_findings: number;
@@ -37,7 +38,7 @@ export interface Team {
   name: string;
   slug: string;
   slack_channel?: string;
-  slack_webhook_url?: string;
+  has_slack_webhook?: boolean;
   metadata?: Record<string, unknown>;
   created_at?: string;
   updated_at?: string;
@@ -254,6 +255,7 @@ export interface DiffChange {
   old_value?: string;
   new_value?: string;
   field_path?: string;
+  suggestion?: string;
 }
 
 export interface DiffResult {
@@ -278,6 +280,16 @@ export interface InterfaceChange {
   diff: DiffResult;
 }
 
+export interface MigrationStep {
+  interface_name: string;
+  operation: string;
+  code: string;
+  path: string;
+  field_path?: string;
+  message: string;
+  action: string;
+}
+
 export interface AffectedService {
   service_id: string;
   service_name: string;
@@ -288,6 +300,7 @@ export interface AffectedService {
   dependency_sources?: string[];
   blocking: boolean;
   reason?: string;
+  migration_steps?: MigrationStep[];
 }
 
 export interface ChangeSet {
@@ -323,9 +336,17 @@ export interface Acknowledgment {
   responded_at: string;
 }
 
+export interface ReviewDifference {
+  kind: "added" | "removed" | "changed" | "baseline";
+  name: string;
+  summary: string;
+}
+
 export interface ChangeSetDetailResponse {
   changeset: ChangeSet;
   acknowledgments: Acknowledgment[];
+  coverage_gaps?: string[];
+  conflict?: { code: string; message: string; details?: ReviewDifference[] };
 }
 
 export interface InterfaceSubmission {
@@ -361,7 +382,7 @@ export interface CheckResult {
 }
 
 export interface PublishResult {
-  action: "published" | "proposal_created" | "no_change" | "force_published";
+  action: "published" | "proposal_created" | "proposal_existing" | "no_change" | "force_published";
   contracts?: Contract[];
   changeset?: ChangeSet;
   affected_services?: AffectedService[];
@@ -465,6 +486,7 @@ export interface InfraDiscoveryResponse {
   nodes: InfraDiscoveryNode[];
   edges: InfraDiscoveryEdge[];
   warnings?: string[];
+  report?: SyncReport;
 }
 
 export interface DiscoveredSpecInfo {
@@ -537,11 +559,59 @@ export interface WebhookConfig {
   updated_at?: string;
 }
 
+// The embedded UI keeps credentials in memory only. A late response from
+// an earlier session must never sign out a newly authenticated user.
+type Access = "anonymous" | "required" | "connected";
+let access: Access = "anonymous";
+let apiKey = "";
+let generation = 0;
+const subscribers = new Set<() => void>();
+
+function updateAccess(state: Access, key = "") {
+  access = state;
+  apiKey = key;
+  generation++;
+  subscribers.forEach((listener) => listener());
+}
+
+export const session = {
+  status: () => access,
+  subscribe(listener: () => void) {
+    subscribers.add(listener);
+    return () => { subscribers.delete(listener); };
+  },
+  disconnect: () => updateAccess("required"),
+  async connect(input: string) {
+    const key = input.trim();
+    if (!key) throw new Error("Enter your API key.");
+    // Confirm access without exposing the candidate key to other requests.
+    const res = await fetch("/api/v1/stats", {
+      headers: { "X-API-Key": key }, redirect: "error", mode: "same-origin", cache: "no-store",
+    });
+    if (res.status === 401) throw new Error("This key is invalid, revoked or expired.");
+    if (res.status === 403) throw new Error("This key needs read access.");
+    if (!res.ok) throw new Error("Tessera could not verify your key. Try again.");
+    const stats = await res.json();
+    if (typeof stats?.services !== "number") throw new Error("Unexpected server response.");
+    updateAccess("connected", key);
+  },
+};
+
 async function req<T>(path: string, init?: RequestInit): Promise<T> {
+  const started = generation;
+  const protectedPath = path.startsWith("/api/");
+  const authenticated = protectedPath && apiKey !== "";
   const res = await fetch(path, {
-    headers: { "Content-Type": "application/json", ...(init?.headers ?? {}) },
     ...init,
+    headers: {
+      "Content-Type": "application/json", ...init?.headers,
+      ...(authenticated ? { "X-API-Key": apiKey } : {}),
+    },
+    ...(authenticated ? { redirect: "error", mode: "same-origin", cache: "no-store" } : {}),
   });
+  if (res.status === 401 && protectedPath && started === generation && access !== "required") {
+    session.disconnect();
+  }
   if (!res.ok) {
     const text = await res.text();
     let msg = text || `HTTP ${res.status}`;
@@ -585,8 +655,8 @@ export const api = {
     req<Team>(`/api/v1/teams/${encodeURIComponent(id)}`, { method: "PATCH", body: JSON.stringify(body) }),
 
   // Services
-  listServices: (params?: { team_id?: string; environment?: string; kind?: NodeKind; q?: string; limit?: number }) =>
-    req<{ services: Service[] }>(`/api/v1/services${buildQuery(params ?? {})}`),
+  listServices: (params?: { team_id?: string; environment?: string; kind?: NodeKind; q?: string; limit?: number; offset?: number }, signal?: AbortSignal) =>
+    req<{ services: Service[] }>(`/api/v1/services${buildQuery(params ?? {})}`, { signal }),
   createService: (body: {
     name: string;
     display_name?: string;
@@ -731,6 +801,7 @@ export const api = {
     used_fields?: string[];
   }) => req<ServiceDependency>("/api/v1/discover/promote-edge", { method: "POST", body: JSON.stringify(body) }),
   simulateTrace: (body: {
+    kind: NodeKind;
     consumer_service: string;
     producer_service: string;
     operation: string;
@@ -740,7 +811,7 @@ export const api = {
   }) => req<SimulateTraceResult>("/api/v1/discover/simulate-trace", { method: "POST", body: JSON.stringify(body) }),
 
   // ChangeSets
-  listChangeSets: (params?: { service_id?: string; status?: string; limit?: number }) =>
+  listChangeSets: (params?: { service_id?: string; status?: string; q?: string; limit?: number; offset?: number }) =>
     req<{ changesets: ChangeSet[] }>(`/api/v1/changesets${buildQuery(params ?? {})}`),
   getChangeSet: (id: string) => req<ChangeSetDetailResponse>(`/api/v1/changesets/${encodeURIComponent(id)}`),
   acknowledgeChangeSet: (
@@ -767,9 +838,14 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ actor }),
     }),
+  refreshChangeSet: (id: string) =>
+    req<{ changeset: ChangeSet }>(`/api/v1/changesets/${encodeURIComponent(id)}/refresh`, {
+      method: "POST",
+      body: JSON.stringify({ actor: "web-ui" }),
+    }),
 
   // Audit, API Keys, Webhooks
-  listAudit: (params?: { entity_type?: string; entity_id?: string; action?: string; limit?: number }) =>
+  listAudit: (params?: { entity_type?: string; entity_id?: string; action?: string; limit?: number; offset?: number }) =>
     req<{ events: AuditEvent[] }>(`/api/v1/audit${buildQuery({ limit: 100, ...params })}`),
   listAPIKeys: (teamId?: string) =>
     req<{ api_keys: APIKey[] }>(`/api/v1/api-keys${buildQuery({ team_id: teamId })}`),
@@ -795,3 +871,18 @@ export const api = {
   deleteWebhook: (id: string) =>
     req<void>(`/api/v1/webhooks/${encodeURIComponent(id)}`, { method: "DELETE" }),
 };
+
+// The service catalog filters tags, maintainers and runtime metadata locally.
+// Page through the server so those filters also see services past the first page.
+export async function loadServiceCatalog({ signal }: { signal: AbortSignal }) {
+  const services = new Map<string, Service>();
+  const limit = 300;
+  for (let offset = 0; ; offset += limit) {
+    signal.throwIfAborted();
+    const page = await api.listServices({ limit, offset }, signal);
+    const size = services.size;
+    for (const service of page.services) services.set(service.id, service);
+    if (page.services.length < limit) return { services: Array.from(services.values()) };
+    if (services.size === size) throw new Error("The server repeated a service page. Reload the catalog.");
+  }
+}

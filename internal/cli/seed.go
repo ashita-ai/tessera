@@ -10,7 +10,7 @@ import (
 )
 
 // SeedDemo populates a rich, realistic microservice topology (HTTP OpenAPI + gRPC + GraphQL,
-// live OTLP traffic, a pending atomic ChangeSet, and shadow/zombie/SLO drift findings)
+// sample traffic, a pending atomic ChangeSet, and shadow and SLO drift findings)
 // when the database is empty.
 func SeedDemo(ctx context.Context, st store.Store, coord *coordinator.Coordinator) error {
 	teams, err := st.ListTeams(ctx)
@@ -278,7 +278,7 @@ type OrderView {
 }
 `
 
-	_, _ = coord.Publish(ctx, coordinator.PublishInput{
+	if _, err := coord.Publish(ctx, coordinator.PublishInput{
 		ServiceID: orders.ID,
 		Actor:     "demo-seed",
 		Interfaces: []coordinator.InterfaceSubmission{
@@ -294,8 +294,10 @@ type OrderView {
 				RawSpec:       ordersProto,
 			},
 		},
-	})
-	_, _ = coord.Publish(ctx, coordinator.PublishInput{
+	}); err != nil {
+		return err
+	}
+	if _, err := coord.Publish(ctx, coordinator.PublishInput{
 		ServiceID: billing.ID,
 		Actor:     "demo-seed",
 		Interfaces: []coordinator.InterfaceSubmission{{
@@ -303,8 +305,10 @@ type OrderView {
 			Protocol:      domain.ProtocolOpenAPI,
 			RawSpec:       billingOpenAPI,
 		}},
-	})
-	_, _ = coord.Publish(ctx, coordinator.PublishInput{
+	}); err != nil {
+		return err
+	}
+	if _, err := coord.Publish(ctx, coordinator.PublishInput{
 		ServiceID: webBFF.ID,
 		Actor:     "demo-seed",
 		Interfaces: []coordinator.InterfaceSubmission{{
@@ -312,7 +316,9 @@ type OrderView {
 			Protocol:      domain.ProtocolGraphQL,
 			RawSpec:       webGraphQL,
 		}},
-	})
+	}); err != nil {
+		return err
+	}
 
 	now := time.Now().UTC()
 
@@ -333,7 +339,9 @@ type OrderView {
 		{ConsumerServiceID: fulfillment.ID, ProducerServiceID: orderEvents.ID, OperationKey: "consume order-events", Source: domain.SourceStatic, CallCount: 84200, LatencyP99Ms: 4.5, Confidence: 0.95, LastSeenAt: now},
 	}
 	for _, d := range deps {
-		_ = st.UpsertDependency(ctx, d)
+		if err := st.UpsertDependency(ctx, d); err != nil {
+			return err
+		}
 	}
 
 	// Observed server operations (including 1 shadow endpoint + 1 SLO breach on POST /orders)
@@ -345,10 +353,12 @@ type OrderView {
 		{ServiceID: billing.ID, Protocol: domain.ProtocolOpenAPI, OperationKey: "POST /charges", CallCount: 83900, ErrorCount: 18, LatencyP99Ms: 140, LastSeenAt: now},
 	}
 	for _, o := range obs {
-		_ = st.RecordObservedOperation(ctx, o)
+		if err := st.RecordObservedOperation(ctx, o); err != nil {
+			return err
+		}
 	}
 
-	// Open one realistic pending atomic ChangeSet (removes `currency` on HTTP + changes wire encoding on gRPC)
+	// Open one realistic pending atomic ChangeSet (removes currency and retires a legacy endpoint)
 	breakingHTTP := `openapi: 3.0.3
 info:
   title: Orders HTTP API
@@ -400,10 +410,10 @@ paths:
                   id: { type: string }
                   status: { type: string }
 `
-	_, _ = coord.Publish(ctx, coordinator.PublishInput{
+	if _, err := coord.Publish(ctx, coordinator.PublishInput{
 		ServiceID:   orders.ID,
 		Title:       "Drop currency field & retire legacy-export",
-		Description: "Consolidating multi-currency into Billing Service; removing currency from GET /orders/{id}.",
+		Description: "Billing will handle currency conversion. GET /orders/{id} will no longer return currency.",
 		SourceRef:   "PR#412",
 		Actor:       "evan",
 		Interfaces: []coordinator.InterfaceSubmission{{
@@ -412,7 +422,9 @@ paths:
 			RawSpec:       breakingHTTP,
 			Guarantees:    &domain.ServiceGuarantees{LatencyP99Ms: &p99Orders, AvailabilityPct: &avail, AuthScheme: "bearer", Idempotent: &idem},
 		}},
-	})
+	}); err != nil {
+		return err
+	}
 
 	// Seed 2 realistic demo repositories linked to the demo teams with recent sync summaries.
 	syncedCommerce := now.Add(-2 * time.Minute)
@@ -423,7 +435,7 @@ paths:
 		DefaultBranch:       "main",
 		OwnerTeamID:         commerce.ID,
 		SpecPaths:           []string{"services/orders-api", "services/checkout-svc", "services/fulfillment-worker"},
-		SyncEnabled:         true,
+		SyncEnabled:         false,
 		PollIntervalSeconds: 3600,
 		LastSyncedAt:        &syncedCommerce,
 		LastSyncedCommit:    "a4f9c21d8b7e3c10",
@@ -445,7 +457,7 @@ paths:
 		DefaultBranch:       "main",
 		OwnerTeamID:         payments.ID,
 		SpecPaths:           []string{"services/billing-svc", "apps/web-bff"},
-		SyncEnabled:         true,
+		SyncEnabled:         false,
 		PollIntervalSeconds: 3600,
 		LastSyncedAt:        &syncedPayments,
 		LastSyncedCommit:    "7e2b910f44d18a9e",
@@ -462,7 +474,9 @@ paths:
 		},
 	}
 	for _, r := range []*domain.Repo{commerceRepo, paymentsRepo} {
-		_ = st.CreateRepo(ctx, r)
+		if err := st.CreateRepo(ctx, r); err != nil {
+			return err
+		}
 	}
 	return nil
 }

@@ -7,7 +7,7 @@ Tessera v2 serves its REST v1 API, interactive API documentation (`/docs`), Open
 - **Base URL**: `http://localhost:9440`
 - **Content Type**: `application/json`
 - **Service Lookup**: Endpoints accepting `{id}` for a service (e.g., `/api/v1/services/{id}`, `/api/v1/topology/blast-radius/{id}`) resolve by **UUID**, **service name** (e.g., `orders-api`), or **`otel_service_name`**.
-- **Authentication**: Disabled by default (`AUTH_DISABLED=true`) for local development. When `AUTH_DISABLED=false`, send an API key on all `/api/*` routes via either:
+- **Authentication**: Disabled by default (`AUTH_DISABLED=true`) for local development. When `AUTH_DISABLED=false`, send an API key on `/mcp` and all `/api/*` routes via either:
   - `X-API-Key: tsr_<token>`
   - `Authorization: Bearer tsr_<token>`
 - **Error Format**: Errors return JSON `{"code": "NOT_FOUND", "error": "..."}` with standard HTTP status codes (`400`, `401`, `403`, `404`, `409`, `500`).
@@ -19,7 +19,7 @@ Tessera v2 serves its REST v1 API, interactive API documentation (`/docs`), Open
 | Method | Path | Description |
 |---|---|---|
 | `GET` | `/healthz` | Health check returning `status`, `version`, and `dialect` (`sqlite` or `postgres`). |
-| `GET` | `/api/v1/stats` | High-level counts across teams, services, interfaces, active contracts, dependencies, pending ChangeSets, and drift findings. |
+| `GET` | `/api/v1/stats` | High-level counts across teams, services, interfaces, `active_contracts`, historical and current versions combined (`contracts`), dependencies, pending ChangeSets, and drift findings. |
 | `GET` | `/docs` | Interactive API documentation UI. |
 | `GET` | `/openapi.yaml` | Machine-readable OpenAPI 3.x specification for the Tessera REST v1 API. |
 | `POST` | `/v1/traces` | OTLP/HTTP trace ingestion (protobuf `application/x-protobuf` or JSON `application/json`). |
@@ -99,10 +99,12 @@ curl -s -X POST http://localhost:9440/api/v1/services/orders-api/interfaces \
 | Method | Path | Description |
 |---|---|---|
 | `POST` | `/api/v1/services/{id}/check` | Dry-run compatibility diff + live consumer blast-radius check across one or more interfaces (does not mutate state). |
-| `POST` | `/api/v1/services/{id}/publish` | Publish interfaces atomically. Returns `201` (`published` / `force_published`), `202` (`proposal_created` with `changeset`), or `200` (`no_change`). |
+| `POST` | `/api/v1/services/{id}/publish` | Publish interfaces atomically. Returns `201` (`published` / `force_published`), `202` (`proposal_created` with `changeset`), or `200` (`no_change` or `proposal_existing` on an identical retry). |
 | `GET` | `/api/v1/interfaces/{id}/contracts` | List immutable contract version history for an interface. |
 | `GET` | `/api/v1/contracts/{id}` | Fetch a specific contract version including `raw_spec`, `operations`, and `guarantees`. |
 | `POST` | `/api/v1/diff` | Stateless protocol-native + SLO diff between `old_spec`/`new_spec` and optional `old_guarantees`/`new_guarantees`. |
+
+Specify `?environment=staging` on check or publish to resolve a service ID or name within staging. A missing match returns 404. The CLI sends the manifest environment when supplied. Use `--environment` to select it explicitly for `check`, `publish` or `changeset ack`.
 
 ### Check a Proposed Contract Change (`POST /api/v1/services/{id}/check`)
 
@@ -190,7 +192,7 @@ curl -s -X POST http://localhost:9440/api/v1/services/orders-api/publish \
 | `GET` | `/api/v1/topology/blast-radius/{id}` | Direct & transitive downstream BFS blast radius. Query params: `operation`, `depth` (default `5`). |
 | `GET` | `/api/v1/topology/drift` | Reconcile contracts vs. live OTLP traffic (`shadow_operation`, `zombie_operation`, `undeclared_consumer`, `stale_dependency`, `slo_breach`). Query param: `service_id`. |
 | `GET` | `/api/v1/dependencies` | List dependency edges. Query params: `consumer_service_id`, `producer_service_id`. |
-| `POST` | `/api/v1/dependencies` | Upsert a declared dependency edge (supports operation-scoped `operation_key` and field-aware `used_fields`). |
+| `POST` | `/api/v1/dependencies` | Upsert a dependency by consumer, producer, operation and source. Omitting `used_fields` keeps the previous projection. Send `[]` to include all fields. Returns the stored edge with its stable ID. |
 | `DELETE` | `/api/v1/dependencies/{id}` | Delete a dependency edge (`admin` scope). |
 
 ```bash
@@ -255,11 +257,16 @@ curl -s -X POST http://localhost:9440/api/v1/discover/promote-edge \
 
 | Method | Path | Description |
 |---|---|---|
-| `GET` | `/api/v1/changesets` | List ChangeSets. Query params: `service_id`, `status` (`pending`\|`published`\|`withdrawn`), `limit`, `offset`. |
-| `GET` | `/api/v1/changesets/{id}` | Get a ChangeSet and all recorded consumer `acknowledgments`. |
-| `POST` | `/api/v1/changesets/{id}/acknowledge` | Submit a consumer service acknowledgment (`approved`\|`migrating`\|`blocked`). Auto-publishes when all blocking consumers approve. |
+| `GET` | `/api/v1/changesets` | List ChangeSets. Search with `q` across proposal metadata, producers, interface names, consumers and migration steps before pagination. Additional filters include `service_id`, `status` (`pending`\|`published`\|`withdrawn`), `limit`, `offset`. |
+| `GET` | `/api/v1/changesets/{id}` | Get a ChangeSet, recorded `acknowledgments` and an optional `conflict` with `code` and `message`. A stale proposal returns 409 on approval or force publication. |
+| `POST` | `/api/v1/changesets/{id}/acknowledge` | Submit a consumer service acknowledgment (`approved`\|`migrating`\|`blocked`). Auto-publishes once all blocking consumers approve and there are no traffic coverage gaps. |
 | `POST` | `/api/v1/changesets/{id}/force-publish` | Bypass remaining pending acknowledgments (`reason` required, audit-logged). |
-| `POST` | `/api/v1/changesets/{id}/withdraw` | Cancel a pending ChangeSet. |
+| `POST` | `/api/v1/changesets/{id}/withdraw` | Cancel a pending ChangeSet as the producer team or an administrator. |
+| `POST` | `/api/v1/changesets/{id}/refresh` | Replace a review after a change in consumer impact. The producer team or an administrator may send an optional `{"actor":"alice"}` body. Returns `201` with `{"changeset": ...}` and a new ID. |
+
+Checks and pending review details list any observed operations with missing consumer identities in `coverage_gaps`. Each affected service can include `migration_steps` with `interface_name`, `operation`, `code`, `path`, optional `field_path`, `message` and `action`. Review detail can include `conflict.details` with `kind` (`added`, `removed`, `changed` or `baseline`), `name` and `summary`.
+
+Only `CHANGESET_IMPACT_CHANGED` can be refreshed. Refresh returns `409` for unchanged scope (`CHANGESET_CURRENT`), a newer contract (`CHANGESET_STALE`), a closed review (`CHANGESET_NOT_PENDING`) or an existing replacement (`CHANGESET_ALREADY_PENDING`). A successful refresh withdraws the old review and keeps its approvals on the old ID. [Review lifecycle](../concepts/changesets.md#when-a-review-stalls)
 
 ```bash
 # Acknowledge a pending ChangeSet
@@ -285,11 +292,13 @@ curl -s -X POST http://localhost:9440/api/v1/changesets/<changeset-id>/force-pub
 
 ## Audit Log, API Keys & Webhooks
 
+Team responses expose `has_slack_webhook`. Webhook responses return only the URL origin and omit signing secrets. Use the full URL when creating a webhook.
+
 | Method | Path | Description |
 |---|---|---|
 | `GET` | `/api/v1/audit` | Query append-only audit events. Query params: `entity_type`, `entity_id`, `action`, `limit`, `offset`. |
 | `GET` | `/api/v1/api-keys` | List API keys (prefix & metadata only; hashes are never exposed). Query param: `team_id`. |
-| `POST` | `/api/v1/api-keys` | Create an API key (`name` and `team_id` required; optional `scopes`, `agent_name`, `agent_framework`, `expires_at`). Returns plaintext `token` (`tsr_...`) **once**. |
+| `POST` | `/api/v1/api-keys` | Create an API key (admin only, `name` and `team_id` required; optional `scopes`, `agent_name`, `agent_framework`, `expires_at`). Returns plaintext `token` (`tsr_...`) **once**. |
 | `DELETE` | `/api/v1/api-keys/{id}` | Revoke an API key (`admin` scope). |
 | `GET` | `/api/v1/webhooks` | List configured webhooks and Slack targets. Query param: `team_id`. |
 | `POST` | `/api/v1/webhooks` | Register an HMAC-signed webhook (`kind: "webhook"`) or Slack Block Kit endpoint (`kind: "slack"`). |

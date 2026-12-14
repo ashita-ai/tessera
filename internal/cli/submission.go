@@ -1,0 +1,362 @@
+package cli
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"text/tabwriter"
+
+	"github.com/spf13/cobra"
+	"gopkg.in/yaml.v3"
+
+	"github.com/ashita-ai/tessera/internal/coordinator"
+	"github.com/ashita-ai/tessera/internal/discovery"
+	"github.com/ashita-ai/tessera/internal/domain"
+	"github.com/ashita-ai/tessera/internal/engine"
+)
+
+func newCheckCmd() *cobra.Command {
+	var opts submissionOptions
+
+	cmd := &cobra.Command{
+		Use:     "check",
+		Short:   "Check proposed specs against active contracts and known consumers without publishing",
+		Example: "  tessera check\n  tessera check --service orders-api --spec openapi.yaml --format markdown",
+		Args:    cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			svc, subs, err := opts.load(cmd)
+			if err != nil {
+				return err
+			}
+			payload := coordinator.PublishInput{Interfaces: subs}
+			var res coordinator.CheckResult
+			if err := serverJSON(cmd.Context(), http.MethodPost, opts.serverURL, opts.apiKey, opts.servicePath(svc, "check"), payload, &res); err != nil {
+				return err
+			}
+			switch opts.format {
+			case "json":
+				if err := writeJSON(cmd.OutOrStdout(), res); err != nil {
+					return err
+				}
+			case "markdown":
+				printCheckMarkdown(cmd.OutOrStdout(), res)
+			default:
+				printCheckTable(cmd.OutOrStdout(), res)
+			}
+			if !res.SafeToShip {
+				return ErrBreaking
+			}
+			return nil
+		},
+	}
+	opts.bind(cmd)
+	return cmd
+}
+
+func newPublishCmd() *cobra.Command {
+	var opts submissionOptions
+	var title, sourceRef, actor string
+	var force bool
+	var forceReason string
+
+	cmd := &cobra.Command{
+		Use:     "publish",
+		Short:   "Publish compatible updates or open a ChangeSet for review",
+		Example: "  tessera publish --manifest tessera.yaml\n  tessera publish --service orders-api --spec openapi.yaml --format json",
+		Args:    cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if force && strings.TrimSpace(forceReason) == "" {
+				return fmt.Errorf("--force requires a non-empty --force-reason for the audit history")
+			}
+			if !force && forceReason != "" {
+				return fmt.Errorf("--force-reason requires --force")
+			}
+			svc, subs, err := opts.load(cmd)
+			if err != nil {
+				return err
+			}
+			payload := coordinator.PublishInput{
+				Title:       title,
+				SourceRef:   sourceRef,
+				Actor:       actor,
+				Force:       force,
+				ForceReason: forceReason,
+				Interfaces:  subs,
+			}
+			var res coordinator.PublishResult
+			if err := serverJSON(cmd.Context(), http.MethodPost, opts.serverURL, opts.apiKey, opts.servicePath(svc, "publish"), payload, &res); err != nil {
+				return err
+			}
+			if opts.format == "json" {
+				return writeJSON(cmd.OutOrStdout(), res)
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "Action:  %s\nSummary: %s\n", res.Action, res.Summary)
+			if res.ChangeSet != nil {
+				fmt.Fprintf(cmd.OutOrStdout(), "Review and respond at %s/changesets/%s\n", strings.TrimRight(opts.serverURL, "/"), res.ChangeSet.ID)
+				fmt.Fprintf(cmd.OutOrStdout(), "In the terminal, run tessera changeset show %s\n", res.ChangeSet.ID)
+			}
+			return nil
+		},
+	}
+	opts.bind(cmd)
+	cmd.Flags().StringVar(&title, "title", "", "ChangeSet title if breaking")
+	cmd.Flags().StringVar(&sourceRef, "ref", "", "PR URL or commit SHA")
+	cmd.Flags().StringVar(&actor, "actor", os.Getenv("USER"), "Actor name")
+	cmd.Flags().BoolVar(&force, "force", false, "Force publish breaking changes (audit-logged)")
+	cmd.Flags().StringVar(&forceReason, "force-reason", "", "Reason for force publish")
+	return cmd
+}
+
+// Check and publish must submit the same interfaces for the same inputs.
+type submissionOptions struct {
+	serverURL, apiKey, serviceRef, environment       string
+	manifestPath, specFile, ifaceName, proto, format string
+}
+
+func (o *submissionOptions) bind(cmd *cobra.Command) {
+	cmd.Flags().StringVar(&o.serverURL, "server", envOr("TESSERA_URL", "http://localhost:9440"), "Tessera server URL")
+	addAPIKeyFlag(cmd, &o.apiKey)
+	cmd.Flags().StringVarP(&o.serviceRef, "service", "s", "", "Service name or ID (required for --spec)")
+	cmd.Flags().StringVar(&o.environment, "environment", "", "Service environment (overrides the manifest)")
+	cmd.Flags().StringVar(&o.manifestPath, "manifest", "tessera.yaml", "Manifest path (also detects tessera.yml)")
+	cmd.Flags().StringVar(&o.specFile, "spec", "", "Submit a single spec instead of a manifest")
+	cmd.Flags().StringVar(&o.ifaceName, "interface", "", "Interface name for --spec")
+	cmd.Flags().StringVarP(&o.proto, "protocol", "p", "", "Protocol override for --spec (openapi|grpc|graphql)")
+	formats := "table|json"
+	if cmd.Name() == "check" {
+		formats += "|markdown"
+	}
+	cmd.Flags().StringVarP(&o.format, "format", "f", "table", "Output format ("+formats+")")
+	cmd.MarkFlagsMutuallyExclusive("manifest", "spec")
+}
+
+func (o *submissionOptions) servicePath(service, operation string) string {
+	return inEnvironment("/api/v1/services/"+url.PathEscape(service)+"/"+operation, o.environment)
+}
+
+func (o *submissionOptions) load(cmd *cobra.Command) (string, []coordinator.InterfaceSubmission, error) {
+	if cmd.Name() == "check" {
+		if o.format != "table" && o.format != "json" && o.format != "markdown" {
+			return "", nil, fmt.Errorf("--format must be table, json or markdown")
+		}
+	} else if err := validateFormat(o.format); err != nil {
+		return "", nil, err
+	}
+	if o.specFile == "" && (cmd.Flags().Changed("spec") || o.ifaceName != "" || o.proto != "") {
+		return "", nil, fmt.Errorf("provide --spec <path> and --service <name> to submit a single contract")
+	}
+	if o.specFile != "" {
+		return o.loadSingleSpec(cmd.Context())
+	}
+	if !cmd.Flags().Changed("manifest") {
+		if _, err := os.Stat("tessera.yaml"); errors.Is(err, os.ErrNotExist) {
+			if _, err := os.Stat("tessera.yml"); err == nil {
+				o.manifestPath = "tessera.yml"
+			}
+		}
+	}
+	return o.loadManifest()
+}
+
+func (o *submissionOptions) loadSingleSpec(ctx context.Context) (string, []coordinator.InterfaceSubmission, error) {
+	serviceRef, specFile, ifaceName := o.serviceRef, o.specFile, o.ifaceName
+	if serviceRef == "" {
+		return "", nil, fmt.Errorf("--service is required when using --spec")
+	}
+	raw, err := os.ReadFile(specFile)
+	if err != nil {
+		return "", nil, err
+	}
+	proto := domain.Protocol(o.proto)
+	if proto == "" {
+		p, ok := engine.DetectProtocol(specFile, string(raw))
+		if !ok {
+			return "", nil, fmt.Errorf("could not detect protocol for %s; pass --protocol", specFile)
+		}
+		proto = p
+	}
+	if ifaceName == "" {
+		ifaceName = strings.TrimSuffix(filepath.Base(specFile), filepath.Ext(specFile))
+		var result struct {
+			Interfaces []domain.ServiceInterface `json:"interfaces"`
+		}
+		if err := serverJSON(ctx, http.MethodGet, o.serverURL, o.apiKey, o.servicePath(serviceRef, "interfaces"), nil, &result); err != nil {
+			return "", nil, err
+		}
+		var candidates []string
+		for _, iface := range result.Interfaces {
+			if iface.Name == ifaceName {
+				candidates = []string{ifaceName}
+				break
+			}
+			if iface.Protocol == proto {
+				candidates = append(candidates, iface.Name)
+			}
+		}
+		if len(candidates) > 1 {
+			return "", nil, fmt.Errorf("multiple %s interfaces on %s. Specify --interface (%s)", proto, serviceRef, strings.Join(candidates, ", "))
+		}
+		if len(candidates) == 1 {
+			ifaceName = candidates[0]
+		}
+	}
+	return serviceRef, []coordinator.InterfaceSubmission{{
+		InterfaceName:      ifaceName,
+		Protocol:           proto,
+		RawSpec:            string(raw),
+		PreserveGuarantees: true,
+	}}, nil
+}
+
+func (o *submissionOptions) loadManifest() (string, []coordinator.InterfaceSubmission, error) {
+	manifestPath := o.manifestPath
+	data, err := os.ReadFile(manifestPath)
+	if err != nil {
+		return "", nil, fmt.Errorf("read %s (or pass --service and --spec): %w", manifestPath, err)
+	}
+	var m discovery.Manifest
+	if err := yaml.Unmarshal(data, &m); err != nil {
+		return "", nil, fmt.Errorf("parse %s: %w", manifestPath, err)
+	}
+	if o.environment == "" {
+		o.environment = strings.TrimSpace(m.Environment)
+	}
+	svc := o.serviceRef
+	if svc == "" {
+		svc = strings.TrimSpace(m.Service)
+	}
+	if svc == "" {
+		return "", nil, fmt.Errorf("service name missing in %s", manifestPath)
+	}
+	if len(m.Interfaces) == 0 {
+		return "", nil, fmt.Errorf("%s has no interfaces. Add interfaces with spec paths or use --service and --spec", manifestPath)
+	}
+	baseDir := filepath.Dir(manifestPath)
+	subs := make([]coordinator.InterfaceSubmission, 0, len(m.Interfaces))
+	for i, inf := range m.Interfaces {
+		if inf.Spec == "" {
+			return "", nil, fmt.Errorf("%s is missing interfaces[%d].spec", manifestPath, i)
+		}
+		specPath := inf.Spec
+		if !filepath.IsAbs(specPath) {
+			specPath = filepath.Join(baseDir, specPath)
+		}
+		raw, err := os.ReadFile(specPath)
+		if err != nil {
+			return "", nil, fmt.Errorf("read spec %s: %w", specPath, err)
+		}
+		proto := inf.Protocol
+		if proto == "" {
+			p, ok := engine.DetectProtocol(specPath, string(raw))
+			if !ok {
+				return "", nil, fmt.Errorf("cannot detect protocol for %s", specPath)
+			}
+			proto = p
+		}
+		name := strings.TrimSpace(inf.Name)
+		if name == "" {
+			name = strings.TrimSuffix(filepath.Base(specPath), filepath.Ext(specPath))
+		}
+		subs = append(subs, coordinator.InterfaceSubmission{
+			InterfaceName:     name,
+			Protocol:          proto,
+			RawSpec:           string(raw),
+			CompatibilityMode: inf.CompatibilityMode,
+			Guarantees:        inf.Guarantees,
+		})
+	}
+	return svc, subs, nil
+}
+
+func printCheckTable(out io.Writer, res coordinator.CheckResult) {
+	status := "PASS"
+	if !res.SafeToShip {
+		status = "BLOCKED"
+	}
+	fmt.Fprintf(out, "[%s] %s — %s\n\n", status, res.ServiceName, res.Summary)
+	for _, ch := range res.Changes {
+		fmt.Fprintf(out, "Interface: %s (%s) %s -> %s\n", ch.InterfaceName, ch.Protocol, ch.CurrentVersion, ch.ProposedVersion)
+		for _, d := range ch.Diff.Changes {
+			fmt.Fprintf(out, "  [%s] %s: %s\n", strings.ToUpper(string(d.Severity)), d.Code, d.Message)
+			if d.Suggestion != "" {
+				fmt.Fprintf(out, "    %s\n", d.Suggestion)
+			}
+		}
+	}
+	if len(res.AffectedServices) > 0 {
+		fmt.Fprintln(out, "\nAffected consumers")
+		tw := tabwriter.NewWriter(out, 0, 2, 2, ' ', 0)
+		fmt.Fprintln(tw, "SERVICE\tTEAM\tOBSERVED CALLS\tOPERATIONS")
+		for _, a := range res.AffectedServices {
+			fmt.Fprintf(tw, "%s\t%s\t%d\t%s\n", a.ServiceName, a.OwnerTeamName, a.ObservedCalls, strings.Join(a.AffectedOperations, ", "))
+		}
+		_ = tw.Flush()
+		printMigrationActions(out, res.AffectedServices, false)
+	}
+	if len(res.CoverageGaps) > 0 {
+		printUnknownCallers(out, res.CoverageGaps)
+	} else if res.RequiresProposal {
+		fmt.Fprintln(out, "\nNo contracts were published. To request review, run tessera publish with the same contract inputs.")
+	}
+}
+
+func printCheckMarkdown(out io.Writer, res coordinator.CheckResult) {
+	icon := "✅"
+	if !res.SafeToShip {
+		icon = "🚨"
+	}
+	fmt.Fprintf(out, "## %s Tessera Contract Check: `%s`\n\n%s\n\n", icon, res.ServiceName, res.Summary)
+	for _, ch := range res.Changes {
+		fmt.Fprintf(out, "### `%s` (%s) `%s` → `%s`\n", ch.InterfaceName, ch.Protocol, ch.CurrentVersion, ch.ProposedVersion)
+		for _, d := range ch.Diff.Changes {
+			fmt.Fprintf(out, "- **%s** `%s`: %s\n", strings.ToUpper(string(d.Severity)), d.Code, d.Message)
+			if d.Suggestion != "" {
+				fmt.Fprintf(out, "    %s\n", d.Suggestion)
+			}
+		}
+		fmt.Fprintln(out)
+	}
+	if len(res.AffectedServices) > 0 {
+		fmt.Fprintln(out, "### Impacted Downstream Services")
+		fmt.Fprintln(out, "| Service | Team | Live Calls | Operations |")
+		fmt.Fprintln(out, "|---|---|---|---|")
+		for _, a := range res.AffectedServices {
+			fmt.Fprintf(out, "| `%s` | %s | %d | `%s` |\n", a.ServiceName, a.OwnerTeamName, a.ObservedCalls, strings.Join(a.AffectedOperations, ", "))
+		}
+
+		printMigrationActions(out, res.AffectedServices, true)
+	}
+	if len(res.CoverageGaps) > 0 {
+		printUnknownCallers(out, res.CoverageGaps)
+	}
+}
+
+func printUnknownCallers(out io.Writer, gaps []string) {
+	fmt.Fprintln(out, "\nAdd the missing dependencies for these observed operations, then run tessera check again.")
+	for _, op := range gaps {
+		fmt.Fprintf(out, "- %s\n", op)
+	}
+}
+
+func printMigrationActions(out io.Writer, consumers []domain.AffectedService, markdown bool) {
+	heading, line := "Consumer migration steps", "  %s · %s  %s\n"
+	if markdown {
+		heading, line = "### Consumer migration steps", "- `%s` · `%s`  %s\n"
+	}
+	for _, consumer := range consumers {
+		for _, step := range consumer.MigrationSteps {
+			if heading != "" {
+				fmt.Fprintln(out)
+				fmt.Fprintln(out, heading)
+				heading = ""
+			}
+			fmt.Fprintf(out, line, consumer.ServiceName, step.Operation, step.Action)
+		}
+	}
+}

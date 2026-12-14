@@ -16,7 +16,7 @@ jobs:
           node-version: "22"
           cache: "npm"
           cache-dependency-path: frontend/package-lock.json
-      - run: cd frontend && npm ci && npm run typecheck && npm run build
+      - run: cd frontend && npm ci && npm run lint && npm run typecheck && npm test && npm run build
       - uses: actions/upload-artifact@v4
         with:
           name: ui-dist
@@ -24,6 +24,18 @@ jobs:
 
   go:
     needs: frontend
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: tessera
+          POSTGRES_USER: tessera
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd "pg_isready -U tessera"
+          --health-interval 5s --health-timeout 5s --health-retries 10
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -38,6 +50,8 @@ jobs:
       - name: Vet
         run: go vet ./cmd/... ./internal/...
       - name: Test (with race detector)
+        env:
+          TESSERA_TEST_POSTGRES: postgres://tessera@localhost:${{ job.services.postgres.ports[5432] }}/tessera?sslmode=disable
         run: go test -race -count=1 ./cmd/... ./internal/...
       - name: Build static binary
         run: CGO_ENABLED=0 go build -ldflags="-s -w" -o bin/tessera ./cmd/tessera

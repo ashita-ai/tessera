@@ -2,8 +2,8 @@ package coordinator
 
 import (
 	"context"
+	"errors"
 	"fmt"
-	"sort"
 	"strings"
 	"time"
 
@@ -16,12 +16,14 @@ import (
 
 // InterfaceSubmission is one interface contract proposed for check or publish.
 type InterfaceSubmission struct {
-	InterfaceName     string                    `json:"interface_name"`
-	Protocol          domain.Protocol           `json:"protocol"`
-	RawSpec           string                    `json:"raw_spec"`
-	Version           string                    `json:"version,omitempty"`
-	CompatibilityMode domain.CompatibilityMode  `json:"compatibility_mode,omitempty"`
-	Guarantees        *domain.ServiceGuarantees `json:"guarantees,omitempty"`
+	// Spec-only clients cannot express an intentional SLO removal.
+	PreserveGuarantees bool                      `json:"preserve_guarantees,omitempty"`
+	InterfaceName      string                    `json:"interface_name"`
+	Protocol           domain.Protocol           `json:"protocol"`
+	RawSpec            string                    `json:"raw_spec"`
+	Version            string                    `json:"version,omitempty"`
+	CompatibilityMode  domain.CompatibilityMode  `json:"compatibility_mode,omitempty"`
+	Guarantees         *domain.ServiceGuarantees `json:"guarantees,omitempty"`
 }
 
 // PublishInput submits one or more interface updates atomically for a service (e.g. a PR).
@@ -40,6 +42,7 @@ type PublishInput struct {
 
 // CheckResult is the dry-run compatibility + live-traffic blast-radius verdict (used by PR gates & MCP).
 type CheckResult struct {
+	CoverageGaps     []string                 `json:"coverage_gaps,omitempty"`
 	ServiceID        string                   `json:"service_id"`
 	ServiceName      string                   `json:"service_name"`
 	SafeToShip       bool                     `json:"safe_to_ship"`
@@ -52,7 +55,7 @@ type CheckResult struct {
 
 // PublishResult reports whether the submission auto-published contracts or opened a blocking ChangeSet.
 type PublishResult struct {
-	Action           string                   `json:"action"` // "published", "proposal_created", "no_change", "force_published"
+	Action           string                   `json:"action"` // "published", "proposal_created", "proposal_existing", "no_change", "force_published"
 	Contracts        []domain.Contract        `json:"contracts,omitempty"`
 	ChangeSet        *domain.ChangeSet        `json:"changeset,omitempty"`
 	AffectedServices []domain.AffectedService `json:"affected_services,omitempty"`
@@ -80,23 +83,31 @@ func New(st store.Store, reg *engine.Registry, notifier *notify.Dispatcher, allo
 
 // Check runs a full dry-run compatibility & live-consumer blast-radius evaluation without mutating state.
 func (c *Coordinator) Check(ctx context.Context, in PublishInput) (*CheckResult, error) {
-	if len(in.Interfaces) == 0 {
-		return nil, domain.InvalidInput("at least one interface submission is required")
-	}
 	svc, err := c.store.GetService(ctx, in.ServiceID)
 	if err != nil {
 		return nil, err
 	}
 
+	return c.check(ctx, svc, in)
+}
+
+func (c *Coordinator) check(ctx context.Context, svc *domain.Service, in PublishInput) (*CheckResult, error) {
+	if len(in.Interfaces) == 0 {
+		return nil, domain.InvalidInput("at least one interface submission is required")
+	}
 	overallChangeType := domain.ChangePatch
 	hasBreaking := false
-	brokenOps := map[string][]domain.DiffChange{}
+	seen := map[string]bool{}
 	var interfaceChanges []domain.InterfaceChange
 
 	for _, sub := range in.Interfaces {
-		if sub.InterfaceName == "" {
+		if strings.TrimSpace(sub.InterfaceName) == "" {
 			return nil, domain.InvalidInput("interface_name is required")
 		}
+		if seen[sub.InterfaceName] {
+			return nil, domain.InvalidInput(fmt.Sprintf("duplicate interface %q", sub.InterfaceName))
+		}
+		seen[sub.InterfaceName] = true
 		if !sub.Protocol.Valid() {
 			return nil, domain.InvalidInput(fmt.Sprintf("unsupported protocol %q", sub.Protocol))
 		}
@@ -109,16 +120,22 @@ func (c *Coordinator) Check(ctx context.Context, in PublishInput) (*CheckResult,
 			return nil, domain.InvalidInput(fmt.Sprintf("parse %s (%s): %v", sub.InterfaceName, sub.Protocol, err))
 		}
 
-		// Look up existing interface & active contract (if any)
-		var existingIface *domain.ServiceInterface
-		var activeContract *domain.Contract
-		if iface, err := c.store.GetInterfaceByName(ctx, svc.ID, sub.InterfaceName); err == nil {
-			existingIface = iface
-			if ac, err := c.store.GetActiveContract(ctx, iface.ID); err == nil {
-				activeContract = ac
-			}
+		existingIface, activeContract, err := c.baseline(ctx, svc.ID, sub.InterfaceName)
+		if err != nil {
+			return nil, err
+		}
+		if existingIface != nil && existingIface.Protocol != sub.Protocol {
+			return nil, domain.Conflict("INTERFACE_PROTOCOL_MISMATCH", fmt.Sprintf("%s uses %s. Choose a new interface name for %s", sub.InterfaceName, existingIface.Protocol, sub.Protocol))
 		}
 
+		if sub.PreserveGuarantees {
+			if sub.Guarantees != nil {
+				return nil, domain.InvalidInput("cannot set both guarantees and preserve_guarantees")
+			}
+			if activeContract != nil {
+				sub.Guarantees = activeContract.Guarantees
+			}
+		}
 		mode := sub.CompatibilityMode
 		if mode == "" && existingIface != nil {
 			mode = existingIface.CompatibilityMode
@@ -127,6 +144,9 @@ func (c *Coordinator) Check(ctx context.Context, in PublishInput) (*CheckResult,
 			mode = domain.CompatBackward
 		}
 
+		if !mode.Valid() {
+			return nil, domain.InvalidInput(fmt.Sprintf("unsupported compatibility mode %q", mode))
+		}
 		var diffRes *domain.DiffResult
 		currentVersion := ""
 		if activeContract == nil {
@@ -157,17 +177,22 @@ func (c *Coordinator) Check(ctx context.Context, in PublishInput) (*CheckResult,
 			}
 		}
 
+		// Preserve spec-only edits (e.g. API documentation) as patch
+		// versions. An unchanged manifest entry should remain a no-op.
+		if activeContract != nil && activeContract.SpecHash != parsed.SpecHash && len(diffRes.Changes) == 0 {
+			diffRes = engine.FinalizeDiff(sub.Protocol, mode, []domain.DiffChange{{
+				Code: "SPEC_UPDATED", Path: sub.InterfaceName, Severity: domain.SeverityInfo,
+				Message: "Specification changed without a detected compatibility difference",
+			}})
+			diffRes.ChangeType = domain.ChangePatch
+		}
 		proposedVer := sub.Version
-		if proposedVer == "" {
-			if activeContract == nil {
-				proposedVer = "1.0.0"
-			} else if activeContract.SpecHash == parsed.SpecHash && len(diffRes.Changes) == 0 {
-				proposedVer = activeContract.Version
-			} else {
-				proposedVer = NextVersion(activeContract.Version, diffRes.ChangeType)
-			}
-		} else if existingIface != nil && existingIface.SemverMode == domain.SemverEnforce && activeContract != nil {
-			if err := ValidateEnforcedVersion(activeContract.Version, proposedVer, diffRes.ChangeType); err != nil {
+		if activeContract != nil && len(diffRes.Changes) == 0 {
+			proposedVer = currentVersion
+		} else if proposedVer == "" {
+			proposedVer = NextVersion(currentVersion, diffRes.ChangeType)
+		} else if existingIface != nil && existingIface.SemverMode == domain.SemverEnforce {
+			if err := ValidateEnforcedVersion(currentVersion, proposedVer, diffRes.ChangeType); err != nil {
 				return nil, err
 			}
 		}
@@ -175,15 +200,6 @@ func (c *Coordinator) Check(ctx context.Context, in PublishInput) (*CheckResult,
 		if diffRes.IsBreaking {
 			hasBreaking = true
 			overallChangeType = domain.ChangeMajor
-			for _, ch := range diffRes.Changes {
-				if ch.Severity == domain.SeverityBreaking {
-					op := ch.Operation
-					if op == "" {
-						op = "*"
-					}
-					brokenOps[op] = append(brokenOps[op], ch)
-				}
-			}
 		} else if diffRes.ChangeType == domain.ChangeMinor && overallChangeType == domain.ChangePatch {
 			overallChangeType = domain.ChangeMinor
 		}
@@ -193,19 +209,19 @@ func (c *Coordinator) Check(ctx context.Context, in PublishInput) (*CheckResult,
 			ifaceID = existingIface.ID
 		}
 		interfaceChanges = append(interfaceChanges, domain.InterfaceChange{
-			InterfaceID:     ifaceID,
-			InterfaceName:   sub.InterfaceName,
-			Protocol:        sub.Protocol,
-			CurrentVersion:  currentVersion,
-			ProposedVersion: proposedVer,
-			RawSpec:         sub.RawSpec,
-			Guarantees:      sub.Guarantees,
-			Diff:            *diffRes,
+			InterfaceID:       ifaceID,
+			CompatibilityMode: mode,
+			InterfaceName:     sub.InterfaceName,
+			Protocol:          sub.Protocol,
+			CurrentVersion:    currentVersion,
+			ProposedVersion:   proposedVer,
+			RawSpec:           sub.RawSpec,
+			Guarantees:        sub.Guarantees,
+			Diff:              *diffRes,
 		})
 	}
 
-	// Consumer-aware & traffic-weighted blast-radius calculation!
-	affected, err := c.computeAffectedServices(ctx, svc.ID, brokenOps)
+	affected, evidence, err := c.computeAffectedServices(ctx, svc.ID, interfaceChanges)
 	if err != nil {
 		return nil, err
 	}
@@ -217,20 +233,26 @@ func (c *Coordinator) Check(ctx context.Context, in PublishInput) (*CheckResult,
 		}
 	}
 
-	requiresProposal := hasBreaking && (blockingCount > 0 || !c.allowZeroTrafficAutoPass && len(affected) > 0)
+	unknownCallers := hasBreaking && !evidence.hasDependencies && (evidence.hasTraffic || !c.allowZeroTrafficAutoPass)
+	requiresProposal := blockingCount > 0 || unknownCallers || len(evidence.gaps) > 0
 	safeToShip := !requiresProposal
 
 	var summary string
 	switch {
 	case !hasBreaking:
 		summary = fmt.Sprintf("Compatible update to %s (%d interface(s)) — safe to auto-publish", svc.Name, len(interfaceChanges))
+	case len(evidence.gaps) > 0:
+		summary = fmt.Sprintf("Breaking change on %s. Observed calls have no known consumer for %s. Identify callers before publication.", svc.Name, summarize(evidence.gaps))
+	case requiresProposal && blockingCount == 0:
+		summary = fmt.Sprintf("Breaking change on %s. No known callers. Verify consumers and resubmit, or force-publish with a reason after review", svc.Name)
 	case blockingCount == 0:
-		summary = fmt.Sprintf("Breaking change detected on %s, but 0 active downstream consumers are impacted — safe to publish", svc.Name)
+		summary = fmt.Sprintf("Breaking change on %s. No known consumer matches. Verify dependency coverage before publishing", svc.Name)
 	default:
 		summary = fmt.Sprintf("Breaking change on %s impacts %d downstream service(s) — requires atomic ChangeSet approval", svc.Name, blockingCount)
 	}
 
 	return &CheckResult{
+		CoverageGaps:     evidence.gaps,
 		ServiceID:        svc.ID,
 		ServiceName:      svc.Name,
 		SafeToShip:       safeToShip,
@@ -242,30 +264,79 @@ func (c *Coordinator) Check(ctx context.Context, in PublishInput) (*CheckResult,
 	}, nil
 }
 
-// Publish evaluates the submission and either auto-publishes, force-publishes, or creates an atomic ChangeSet.
-func (c *Coordinator) Publish(ctx context.Context, in PublishInput) (*PublishResult, error) {
-	svc, err := c.store.GetService(ctx, in.ServiceID)
-	if err != nil {
-		return nil, err
+func (c *Coordinator) baseline(ctx context.Context, serviceID, name string) (*domain.ServiceInterface, *domain.Contract, error) {
+	iface, err := c.store.GetInterfaceByName(ctx, serviceID, name)
+	if errors.Is(err, domain.ErrNotFound) {
+		return nil, nil, nil
 	}
-	check, err := c.Check(ctx, in)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
+	active, err := c.store.GetActiveContract(ctx, iface.ID)
+	if errors.Is(err, domain.ErrNotFound) && iface.ActiveContractID == "" {
+		return iface, nil, nil
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	return iface, active, nil
+}
 
-	// Detect pure no-op (all specs identical to active contracts and no guarantee changes)
-	allUnchanged := true
+// Publish checks and applies a submission under a producer lock. The notifier
+// runs after commit so consumers never see a rolled-back state.
+func (c *Coordinator) Publish(ctx context.Context, in PublishInput) (*PublishResult, error) {
+	if in.Force && strings.TrimSpace(in.ForceReason) == "" {
+		return nil, domain.InvalidInput("force_reason is required for forced publication")
+	}
+	var res *PublishResult
+	var svc *domain.Service
+	err := c.store.WithServiceTx(ctx, in.ServiceID, func(st store.Store) error {
+		var err error
+		svc, err = st.GetService(ctx, in.ServiceID)
+		if err != nil {
+			return err
+		}
+		tx := *c
+		tx.store = st
+		res, err = tx.publish(ctx, svc, in)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	if res.Action == "proposal_created" {
+		cs := res.ChangeSet
+		c.notifyChangeSet(ctx, "changeset.created", cs, fmt.Sprintf("%s — %s", cs.Title, res.Summary))
+	} else if c.notifier != nil && len(res.Contracts) > 0 {
+		teamIDs := []string{svc.OwnerTeamID}
+		for _, a := range res.AffectedServices {
+			teamIDs = append(teamIDs, a.OwnerTeamID)
+		}
+		c.notifier.Emit(ctx, notify.Event{
+			Type:    "contract." + res.Action,
+			Service: svc.Name,
+			Summary: res.Summary,
+			Payload: map[string]any{"service_id": svc.ID, "action": res.Action, "contracts": len(res.Contracts)},
+		}, teamIDs)
+	}
+	return res, nil
+}
+
+func (c *Coordinator) publish(ctx context.Context, svc *domain.Service, in PublishInput) (*PublishResult, error) {
+	check, err := c.check(ctx, svc, in)
+	if err != nil {
+		return nil, err
+	}
+	// A manifest can include untouched siblings. Publishing them would reuse
+	// their current version and abort an otherwise valid update.
+	var changes []domain.InterfaceChange
 	for _, ch := range check.Changes {
 		if len(ch.Diff.Changes) > 0 || ch.CurrentVersion == "" {
-			allUnchanged = false
-			break
+			changes = append(changes, ch)
 		}
 	}
-	if allUnchanged {
-		return &PublishResult{
-			Action:  "no_change",
-			Summary: fmt.Sprintf("No changes detected for %s", svc.Name),
-		}, nil
+	if len(changes) == 0 {
+		return &PublishResult{Action: "no_change", Summary: fmt.Sprintf("No changes detected for %s", svc.Name)}, nil
 	}
 
 	actor := in.Actor
@@ -277,7 +348,6 @@ func (c *Coordinator) Publish(ctx context.Context, in PublishInput) (*PublishRes
 		actorType = "human"
 	}
 
-	// If breaking & blocking consumers exist (and not forced) -> open ONE atomic ChangeSet!
 	if check.RequiresProposal && !in.Force {
 		title := in.Title
 		if title == "" {
@@ -293,38 +363,34 @@ func (c *Coordinator) Publish(ctx context.Context, in PublishInput) (*PublishRes
 			ChangeType:       check.ChangeType,
 			ProposedByTeamID: svc.OwnerTeamID,
 			ProposedByActor:  actor,
-			Changes:          check.Changes,
+			Changes:          changes,
 			AffectedServices: check.AffectedServices,
 		}
-		if err := c.store.CreateChangeSet(ctx, cs); err != nil {
+		existing, err := c.pendingMatch(ctx, cs)
+		if err != nil {
 			return nil, err
 		}
-		_ = c.store.AppendAuditEvent(ctx, &domain.AuditEvent{
-			EntityType: "changeset",
-			EntityID:   cs.ID,
-			Action:     "changeset.created",
-			Actor:      actor,
-			ActorType:  actorType,
-			Payload: map[string]any{
-				"service":           svc.Name,
-				"affected_services": len(cs.AffectedServices),
-				"source_ref":        in.SourceRef,
-			},
-		})
-		c.notifyChangeSet(ctx, "changeset.created", cs, fmt.Sprintf(
-			"Breaking change proposed for *%s* (`%s`). %d downstream service(s) require acknowledgment.",
-			svc.Name, cs.Title, len(cs.AffectedServices),
-		))
+		if existing != nil {
+			return &PublishResult{Action: "proposal_existing", ChangeSet: existing, AffectedServices: existing.AffectedServices,
+				Summary: fmt.Sprintf("Identical ChangeSet %s is already pending", existing.ID)}, nil
+		}
+		if err := c.createReview(ctx, cs, actor, actorType, ""); err != nil {
+			return nil, err
+		}
+		summary := fmt.Sprintf("Created ChangeSet %s awaiting %d consumer approval(s)", cs.ID, len(cs.AffectedServices))
+		if len(cs.AffectedServices) == 0 || len(check.CoverageGaps) > 0 {
+			summary = check.Summary
+		}
 		return &PublishResult{
 			Action:           "proposal_created",
 			ChangeSet:        cs,
 			AffectedServices: cs.AffectedServices,
-			Summary:          fmt.Sprintf("Created atomic ChangeSet %s awaiting %d consumer service acknowledgment(s)", cs.ID, len(cs.AffectedServices)),
+			Summary:          summary,
 		}, nil
 	}
 
 	// Publish all interfaces (either compatible, zero-consumer, or force-published)
-	contracts, err := c.publishChanges(ctx, svc, check.Changes, actor, in.CommitSHA)
+	contracts, err := c.publishChanges(ctx, svc, changes, actor, in.CommitSHA)
 	if err != nil {
 		return nil, err
 	}
@@ -336,7 +402,7 @@ func (c *Coordinator) Publish(ctx context.Context, in PublishInput) (*PublishRes
 		auditAction = "contract.force_published"
 	}
 
-	_ = c.store.AppendAuditEvent(ctx, &domain.AuditEvent{
+	if err := c.store.AppendAuditEvent(ctx, &domain.AuditEvent{
 		EntityType: "service",
 		EntityID:   svc.ID,
 		Action:     auditAction,
@@ -349,19 +415,8 @@ func (c *Coordinator) Publish(ctx context.Context, in PublishInput) (*PublishRes
 			"force_reason": in.ForceReason,
 			"commit_sha":   in.CommitSHA,
 		},
-	})
-
-	if c.notifier != nil {
-		teamIDs := []string{svc.OwnerTeamID}
-		for _, a := range check.AffectedServices {
-			teamIDs = append(teamIDs, a.OwnerTeamID)
-		}
-		c.notifier.Emit(ctx, notify.Event{
-			Type:    auditAction,
-			Service: svc.Name,
-			Summary: fmt.Sprintf("Published %d contract(s) for %s (%s)", len(contracts), svc.Name, action),
-			Payload: map[string]any{"service_id": svc.ID, "action": action, "contracts": len(contracts)},
-		}, teamIDs)
+	}); err != nil {
+		return nil, err
 	}
 
 	return &PublishResult{
@@ -372,175 +427,19 @@ func (c *Coordinator) Publish(ctx context.Context, in PublishInput) (*PublishRes
 	}, nil
 }
 
-// Acknowledge records a downstream consumer service's sign-off on a ChangeSet and auto-publishes
-// the ChangeSet as soon as every blocking consumer service has approved.
-func (c *Coordinator) Acknowledge(ctx context.Context, changeSetID, consumerServiceID string, resp domain.AckResponse, actor, notes string, deadline *time.Time) (*domain.ChangeSet, []domain.Contract, error) {
-	cs, err := c.store.GetChangeSet(ctx, changeSetID)
-	if err != nil {
-		return nil, nil, err
-	}
-	if cs.Status != domain.ChangeSetPending {
-		return nil, nil, domain.Conflict("CHANGESET_NOT_PENDING", fmt.Sprintf("changeset is already %s", cs.Status))
-	}
-	consumerSvc, err := c.store.GetService(ctx, consumerServiceID)
-	if err != nil {
-		return nil, nil, err
-	}
-
-	ack := &domain.Acknowledgment{
-		ChangeSetID:       cs.ID,
-		ConsumerServiceID: consumerSvc.ID,
-		ConsumerTeamID:    consumerSvc.OwnerTeamID,
-		Response:          resp,
-		Actor:             actor,
-		MigrationDeadline: deadline,
-		Notes:             notes,
-		RespondedAt:       time.Now().UTC(),
-	}
-	if err := c.store.UpsertAcknowledgment(ctx, ack); err != nil {
-		return nil, nil, err
-	}
-	_ = c.store.AppendAuditEvent(ctx, &domain.AuditEvent{
-		EntityType: "changeset",
-		EntityID:   cs.ID,
-		Action:     "changeset.acknowledged",
-		Actor:      actor,
-		ActorType:  "human",
-		Payload: map[string]any{
-			"consumer_service": consumerSvc.Name,
-			"response":         string(resp),
-			"notes":            notes,
-		},
-	})
-
-	// Check if all blocking affected services have approved!
-	acks, err := c.store.ListAcknowledgments(ctx, cs.ID)
-	if err != nil {
-		return nil, nil, err
-	}
-	ackBySvc := map[string]domain.AckResponse{}
-	for _, a := range acks {
-		ackBySvc[a.ConsumerServiceID] = a.Response
-	}
-	allApproved := true
-	for _, aff := range cs.AffectedServices {
-		if !aff.Blocking {
-			continue
-		}
-		if ackBySvc[aff.ServiceID] != domain.AckApproved {
-			allApproved = false
-			break
-		}
-	}
-
-	if !allApproved {
-		return cs, nil, nil
-	}
-
-	// All blocking consumers approved -> atomically publish all contracts in the ChangeSet!
-	svc, err := c.store.GetService(ctx, cs.ServiceID)
-	if err != nil {
-		return nil, nil, err
-	}
-	contracts, err := c.publishChanges(ctx, svc, cs.Changes, actor, cs.SourceRef)
-	if err != nil {
-		return nil, nil, err
-	}
-	now := time.Now().UTC()
-	cs.Status = domain.ChangeSetPublished
-	cs.ResolvedAt = &now
-	if err := c.store.UpdateChangeSet(ctx, cs); err != nil {
-		return nil, nil, err
-	}
-	_ = c.store.AppendAuditEvent(ctx, &domain.AuditEvent{
-		EntityType: "changeset",
-		EntityID:   cs.ID,
-		Action:     "changeset.published",
-		Actor:      actor,
-		ActorType:  "system",
-		Payload:    map[string]any{"contracts": len(contracts)},
-	})
-	c.notifyChangeSet(ctx, "changeset.resolved", cs, fmt.Sprintf(
-		"All consumers approved ChangeSet *%s* for *%s* — %d contract(s) published.",
-		cs.Title, svc.Name, len(contracts),
-	))
-	return cs, contracts, nil
-}
-
-// ForcePublishChangeSet bypasses remaining pending acknowledgments (admin escape hatch, audit-logged).
-func (c *Coordinator) ForcePublishChangeSet(ctx context.Context, changeSetID, actor, reason string) (*domain.ChangeSet, []domain.Contract, error) {
-	cs, err := c.store.GetChangeSet(ctx, changeSetID)
-	if err != nil {
-		return nil, nil, err
-	}
-	if cs.Status != domain.ChangeSetPending {
-		return nil, nil, domain.Conflict("CHANGESET_NOT_PENDING", fmt.Sprintf("changeset is %s", cs.Status))
-	}
-	svc, err := c.store.GetService(ctx, cs.ServiceID)
-	if err != nil {
-		return nil, nil, err
-	}
-	contracts, err := c.publishChanges(ctx, svc, cs.Changes, actor, cs.SourceRef)
-	if err != nil {
-		return nil, nil, err
-	}
-	now := time.Now().UTC()
-	cs.Status = domain.ChangeSetPublished
-	cs.ForcePublished = true
-	cs.ForceReason = reason
-	cs.ResolvedAt = &now
-	if err := c.store.UpdateChangeSet(ctx, cs); err != nil {
-		return nil, nil, err
-	}
-	_ = c.store.AppendAuditEvent(ctx, &domain.AuditEvent{
-		EntityType: "changeset",
-		EntityID:   cs.ID,
-		Action:     "changeset.force_published",
-		Actor:      actor,
-		ActorType:  "human",
-		Payload:    map[string]any{"reason": reason, "contracts": len(contracts)},
-	})
-	c.notifyChangeSet(ctx, "contract.force_published", cs, fmt.Sprintf(
-		"ChangeSet *%s* for *%s* was FORCE-PUBLISHED by %s. Reason: %s",
-		cs.Title, svc.Name, actor, reason,
-	))
-	return cs, contracts, nil
-}
-
-// WithdrawChangeSet cancels a pending ChangeSet.
-func (c *Coordinator) WithdrawChangeSet(ctx context.Context, changeSetID, actor string) (*domain.ChangeSet, error) {
-	cs, err := c.store.GetChangeSet(ctx, changeSetID)
-	if err != nil {
-		return nil, err
-	}
-	if cs.Status != domain.ChangeSetPending {
-		return nil, domain.Conflict("CHANGESET_NOT_PENDING", fmt.Sprintf("changeset is %s", cs.Status))
-	}
-	now := time.Now().UTC()
-	cs.Status = domain.ChangeSetWithdrawn
-	cs.ResolvedAt = &now
-	if err := c.store.UpdateChangeSet(ctx, cs); err != nil {
-		return nil, err
-	}
-	_ = c.store.AppendAuditEvent(ctx, &domain.AuditEvent{
-		EntityType: "changeset",
-		EntityID:   cs.ID,
-		Action:     "changeset.withdrawn",
-		Actor:      actor,
-		ActorType:  "human",
-	})
-	return cs, nil
-}
-
 func (c *Coordinator) publishChanges(ctx context.Context, svc *domain.Service, changes []domain.InterfaceChange, actor, commitSHA string) ([]domain.Contract, error) {
 	out := make([]domain.Contract, 0, len(changes))
 	for _, ch := range changes {
 		iface, err := c.store.GetInterfaceByName(ctx, svc.ID, ch.InterfaceName)
-		if err != nil {
+		if err != nil && !errors.Is(err, domain.ErrNotFound) {
+			return nil, err
+		}
+		if iface == nil {
 			iface = &domain.ServiceInterface{
-				ServiceID: svc.ID,
-				Name:      ch.InterfaceName,
-				Protocol:  ch.Protocol,
+				ServiceID:         svc.ID,
+				Name:              ch.InterfaceName,
+				Protocol:          ch.Protocol,
+				CompatibilityMode: ch.CompatibilityMode,
 			}
 			if err := c.store.CreateInterface(ctx, iface); err != nil {
 				return nil, err
@@ -584,129 +483,6 @@ func (c *Coordinator) publishChanges(ctx context.Context, svc *domain.Service, c
 	return out, nil
 }
 
-// computeAffectedServices cross-references breaking changes against downstream dependencies
-// (both declared and OTLP-observed) and filters out consumers unaffected by field-level usage.
-func (c *Coordinator) computeAffectedServices(ctx context.Context, producerServiceID string, brokenOps map[string][]domain.DiffChange) ([]domain.AffectedService, error) {
-	if len(brokenOps) == 0 {
-		return []domain.AffectedService{}, nil
-	}
-	deps, err := c.store.ListDependencies(ctx, "", producerServiceID)
-	if err != nil {
-		return nil, err
-	}
-	if len(deps) == 0 {
-		return []domain.AffectedService{}, nil
-	}
-
-	type consumerAgg struct {
-		ops     map[string]bool
-		sources map[string]bool
-		calls   int64
-		matched bool
-	}
-	aggs := map[string]*consumerAgg{}
-
-	hasWildcardBreak := len(brokenOps["*"]) > 0
-
-	for _, dep := range deps {
-		if dep.Status == domain.DepRejected {
-			continue
-		}
-		var relevantChanges []domain.DiffChange
-		if hasWildcardBreak {
-			relevantChanges = append(relevantChanges, brokenOps["*"]...)
-		}
-		if dep.OperationKey == "*" {
-			for _, chs := range brokenOps {
-				relevantChanges = append(relevantChanges, chs...)
-			}
-		} else {
-			if chs, ok := brokenOps[dep.OperationKey]; ok {
-				relevantChanges = append(relevantChanges, chs...)
-			}
-		}
-		if len(relevantChanges) == 0 {
-			continue
-		}
-
-		// Consumer-driven field filter: if the consumer explicitly declared UsedFields,
-		// skip breaking field changes that don't touch any field the consumer uses!
-		if len(dep.UsedFields) > 0 && !changesTouchUsedFields(relevantChanges, dep.UsedFields) {
-			continue
-		}
-
-		agg, ok := aggs[dep.ConsumerServiceID]
-		if !ok {
-			agg = &consumerAgg{ops: map[string]bool{}, sources: map[string]bool{}}
-			aggs[dep.ConsumerServiceID] = agg
-		}
-		agg.matched = true
-		agg.ops[dep.OperationKey] = true
-		agg.sources[string(dep.Source)] = true
-		agg.calls += dep.CallCount
-	}
-
-	out := make([]domain.AffectedService, 0, len(aggs))
-	for consumerID, agg := range aggs {
-		if !agg.matched {
-			continue
-		}
-		cSvc, err := c.store.GetService(ctx, consumerID)
-		if err != nil {
-			continue
-		}
-		ops := mapKeys(agg.ops)
-		sources := mapKeys(agg.sources)
-		blocking := true
-		reason := fmt.Sprintf("Depends on broken operation(s): %s", strings.Join(ops, ", "))
-		if agg.calls > 0 {
-			reason = fmt.Sprintf("%s (%d observed call(s))", reason, agg.calls)
-		}
-		out = append(out, domain.AffectedService{
-			ServiceID:          cSvc.ID,
-			ServiceName:        cSvc.Name,
-			OwnerTeamID:        cSvc.OwnerTeamID,
-			OwnerTeamName:      cSvc.OwnerTeamName,
-			AffectedOperations: ops,
-			ObservedCalls:      agg.calls,
-			DependencySources:  sources,
-			Blocking:           blocking,
-			Reason:             reason,
-		})
-	}
-	sort.Slice(out, func(i, j int) bool {
-		if out[i].ObservedCalls != out[j].ObservedCalls {
-			return out[i].ObservedCalls > out[j].ObservedCalls
-		}
-		return out[i].ServiceName < out[j].ServiceName
-	})
-	return out, nil
-}
-
-func changesTouchUsedFields(changes []domain.DiffChange, usedFields []string) bool {
-	used := map[string]bool{}
-	for _, f := range usedFields {
-		used[strings.ToLower(strings.TrimSpace(f))] = true
-	}
-	for _, ch := range changes {
-		// Operation-level, auth, SLO, or request-required breaks always affect the consumer.
-		if ch.FieldPath == "" || ch.Direction == "operation" || ch.Direction == "auth" || ch.Direction == "slo" || ch.Direction == "request" {
-			return true
-		}
-		fp := strings.ToLower(ch.FieldPath)
-		if used[fp] {
-			return true
-		}
-		// Prefix/ancestor match (e.g. consumer uses "user.email" and "user" was removed)
-		for u := range used {
-			if strings.HasPrefix(u, fp+".") || strings.HasPrefix(fp, u+".") {
-				return true
-			}
-		}
-	}
-	return false
-}
-
 func (c *Coordinator) notifyChangeSet(ctx context.Context, evType string, cs *domain.ChangeSet, summary string) {
 	if c.notifier == nil {
 		return
@@ -726,13 +502,4 @@ func (c *Coordinator) notifyChangeSet(ctx context.Context, evType string, cs *do
 			"affected_services": len(cs.AffectedServices),
 		},
 	}, teamIDs)
-}
-
-func mapKeys(m map[string]bool) []string {
-	out := make([]string, 0, len(m))
-	for k := range m {
-		out = append(out, k)
-	}
-	sort.Strings(out)
-	return out
 }
