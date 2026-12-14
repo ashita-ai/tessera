@@ -8,6 +8,8 @@ import (
 	"net"
 	"net/http"
 	"os/signal"
+	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -34,15 +36,56 @@ func newDemoCmd() *cobra.Command {
 		Short: "Explore a sample breaking change locally with an in-memory database",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			cfg := config.LoadFromEnv()
-			cfg.HTTPAddr = addr
-			cfg.OTLPGRPCAddr = "off"
-			cfg.DatabaseURL = "sqlite://:memory:"
-			return runServer(cmd, cfg, serverStart{seedDemo: true})
+			cfg, err := demoConfig(addr)
+			if err != nil {
+				return err
+			}
+			return runServer(cmd, cfg, serverStart{localDemo: true})
 		},
 	}
-	cmd.Flags().StringVar(&addr, "addr", "127.0.0.1:9440", "HTTP listen address")
+	cmd.Flags().StringVar(&addr, "addr", "127.0.0.1:9440", "Loopback HTTP address (use 127.0.0.1:0 for a free port)")
 	return cmd
+}
+
+// A fresh demo has no API keys. Keep it independent of deployment settings
+// and bind a literal loopback address, even for the localhost shorthand.
+func demoConfig(addr string) (config.Config, error) {
+	host, port, err := net.SplitHostPort(addr)
+	if strings.EqualFold(host, "localhost") {
+		host = "127.0.0.1"
+	}
+	ip := net.ParseIP(host)
+	p, portErr := strconv.ParseUint(port, 10, 16)
+	if err != nil || !ip.IsLoopback() || portErr != nil {
+		return config.Config{}, errors.New("demo requires a loopback address and numeric port, e.g. --addr 127.0.0.1:9440")
+	}
+	return config.Config{
+		HTTPAddr:     net.JoinHostPort(ip.String(), strconv.Itoa(int(p))),
+		OTLPGRPCAddr: "off",
+		DatabaseURL:  "sqlite://:memory:",
+		AuthDisabled: true,
+		Environment:  "development",
+		ZombieWindow: 30 * 24 * time.Hour,
+	}, nil
+}
+
+// The CLI defaults to localhost even when the printed demo URL uses an IP.
+// Allow both hosts on the actual bound port, keeping browser origins separate.
+func localDemoHandler(addr string, next http.Handler) http.Handler {
+	_, port, _ := net.SplitHostPort(addr)
+	alias := net.JoinHostPort("localhost", port)
+	return http.NewCrossOriginProtection().Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		host := r.Host
+		if port == "80" && !strings.HasSuffix(host, ":80") {
+			host += ":80"
+		}
+		origin := r.Header.Get("Origin")
+		if (host != addr && host != alias) || (origin != "" && origin != "http://"+strings.TrimSuffix(host, ":80")) {
+			http.Error(w, "Open the local address printed by tessera demo", http.StatusForbidden)
+			return
+		}
+		next.ServeHTTP(w, r)
+	}))
 }
 
 func newServeCmd() *cobra.Command {
@@ -80,6 +123,7 @@ func newServeCmd() *cobra.Command {
 type serverStart struct {
 	scanTarget string
 	seedDemo   bool
+	localDemo  bool
 	manifests  *domain.InfraDiscoveryResponse
 }
 
@@ -154,7 +198,7 @@ func runServer(cmd *cobra.Command, cfg config.Config, start serverStart) error {
 		}
 	}
 
-	if start.seedDemo {
+	if start.seedDemo || start.localDemo {
 		if err := SeedDemo(ctx, st, coord); err != nil {
 			return fmt.Errorf("seed demo: %w", err)
 		}
@@ -190,7 +234,10 @@ func runServer(cmd *cobra.Command, cfg config.Config, start serverStart) error {
 		info.Services = stats.Services
 		info.Contracts = stats.ActiveContracts
 		info.Dependencies = stats.Dependencies
-		cfg.CORSAllowedOrigins = []string{"http://" + listener.Addr().String()}
+	}
+	addr := listener.Addr().String()
+	if cfg.Explore != nil || start.localDemo {
+		cfg.CORSAllowedOrigins = []string{"http://" + strings.TrimSuffix(addr, ":80")}
 	}
 	apiSrv := api.NewServer(cfg, st, reg, coord, otlpRx, mcpSrv, syncer, logger)
 	httpSrv := &http.Server{
@@ -199,9 +246,10 @@ func runServer(cmd *cobra.Command, cfg config.Config, start serverStart) error {
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 
-	addr := listener.Addr().String()
 	if cfg.Explore != nil {
 		httpSrv.Handler = localExploreHandler(addr, apiSrv)
+	} else if start.localDemo {
+		httpSrv.Handler = localDemoHandler(addr, apiSrv)
 	}
 	if host, port, err := net.SplitHostPort(addr); err == nil && net.ParseIP(host).IsUnspecified() {
 		addr = net.JoinHostPort("localhost", port)
@@ -210,7 +258,7 @@ func runServer(cmd *cobra.Command, cfg config.Config, start serverStart) error {
 	if cfg.Explore != nil {
 		printExplore(cmd, addr, cfg.Explore)
 	}
-	if cmd.Name() == "demo" {
+	if start.localDemo {
 		fmt.Fprintf(cmd.OutOrStdout(), "Review the pending orders-api change at http://%s/changesets and check which consumer uses currency.\n", addr)
 		fmt.Fprintf(cmd.OutOrStdout(), "To review in another terminal, run tessera changeset list --server http://%s\n", addr)
 	}
