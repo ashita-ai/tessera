@@ -97,9 +97,9 @@ func (idx *grpcCallIndex) addDependencies(add func(domain.InferredDepInfo)) {
 
 // Bindings that can denote different client types cannot identify the
 // producer reliably. Exclude those calls instead of using declaration order.
-type grpcBindings map[string]string
+type grpcBindings[K comparable] map[K]string
 
-func (b grpcBindings) bind(id, service string) {
+func (b grpcBindings[K]) bind(id K, service string) {
 	if prior, ok := b[id]; ok && prior != service {
 		service = ""
 	}
@@ -119,11 +119,11 @@ func grpcGoClient(x ast.Expr) string {
 // on another struct cannot inherit their bindings.
 func grpcGoCalls(rel, src string, record grpcCall) {
 	fs := token.NewFileSet()
-	file, err := parser.ParseFile(fs, rel, src, parser.SkipObjectResolution)
+	file, err := parser.ParseFile(fs, rel, src, 0)
 	if err != nil {
 		return
 	}
-	structs := map[string]grpcBindings{}
+	structs := map[*ast.Object]grpcBindings[string]{}
 	for _, decl := range file.Decls {
 		gen, ok := decl.(*ast.GenDecl)
 		if !ok || gen.Tok != token.TYPE {
@@ -135,13 +135,13 @@ func grpcGoCalls(rel, src string, record grpcCall) {
 			if !ok {
 				continue
 			}
-			fields := grpcBindings{}
+			fields := grpcBindings[string]{}
 			for _, field := range st.Fields.List {
 				for _, name := range field.Names {
 					fields.bind(name.Name, grpcGoClient(field.Type))
 				}
 			}
-			structs[ts.Name.Name] = fields
+			structs[ts.Name.Obj] = fields
 		}
 	}
 	for _, decl := range file.Decls {
@@ -149,25 +149,10 @@ func grpcGoCalls(rel, src string, record grpcCall) {
 		if !ok || fn.Body == nil {
 			continue
 		}
-		clients := grpcBindings{}
-		receivers := grpcBindings{}
-		for _, group := range []*ast.FieldList{fn.Recv, fn.Type.Params} {
-			if group == nil {
-				continue
-			}
-			for _, field := range group.List {
-				typ := field.Type
-				if ptr, ok := typ.(*ast.StarExpr); ok {
-					typ = ptr.X
-				}
-				for _, name := range field.Names {
-					if id, ok := typ.(*ast.Ident); ok {
-						receivers.bind(name.Name, id.Name)
-					}
-					clients.bind(name.Name, grpcGoClient(typ))
-				}
-			}
-		}
+		// Bind by declaration identity. A parameter of a function literal,
+		// range variable or inner short declaration can hide an outer client.
+		clients := grpcBindings[*ast.Object]{}
+		receivers := map[*ast.Object]*ast.Object{}
 		client := func(x ast.Expr) string {
 			switch e := x.(type) {
 			case *ast.CallExpr:
@@ -175,20 +160,34 @@ func grpcGoCalls(rel, src string, record grpcCall) {
 					return c
 				}
 			case *ast.Ident:
-				return clients[e.Name]
+				return clients[e.Obj]
 			case *ast.SelectorExpr:
 				if id, ok := e.X.(*ast.Ident); ok {
-					return structs[receivers[id.Name]][e.Sel.Name]
+					return structs[receivers[id.Obj]][e.Sel.Name]
 				}
 			}
 			return ""
 		}
-		ast.Inspect(fn.Body, func(n ast.Node) bool {
+		ast.Inspect(fn, func(n ast.Node) bool {
 			switch x := n.(type) {
+			case *ast.Field:
+				typ := x.Type
+				if ptr, ok := typ.(*ast.StarExpr); ok {
+					typ = ptr.X
+				}
+				for _, name := range x.Names {
+					if name.Obj == nil {
+						continue
+					}
+					if id, ok := typ.(*ast.Ident); ok {
+						receivers[name.Obj] = id.Obj
+					}
+					clients.bind(name.Obj, grpcGoClient(typ))
+				}
 			case *ast.AssignStmt:
 				if len(x.Lhs) == 1 && len(x.Rhs) == 1 {
-					if id, ok := x.Lhs[0].(*ast.Ident); ok {
-						clients.bind(id.Name, client(x.Rhs[0]))
+					if id, ok := x.Lhs[0].(*ast.Ident); ok && id.Obj != nil {
+						clients.bind(id.Obj, client(x.Rhs[0]))
 					}
 				}
 			case *ast.ValueSpec:
@@ -197,7 +196,9 @@ func grpcGoCalls(rel, src string, record grpcCall) {
 					if len(x.Values) == 1 {
 						service = client(x.Values[0])
 					}
-					clients.bind(id.Name, service)
+					if id.Obj != nil {
+						clients.bind(id.Obj, service)
+					}
 				}
 			case *ast.CallExpr:
 				if sel, ok := x.Fun.(*ast.SelectorExpr); ok {
@@ -218,7 +219,7 @@ func grpcStubCalls(ext, src string, record grpcCall) {
 		src = grpcPythonCode(src)
 	}
 	tokens, _ := jsTokens(src)
-	bindings := grpcBindings{}
+	bindings := grpcBindings[string]{}
 	assignments := map[int]string{}
 	for i, t := range tokens {
 		if t.literal || i+1 >= len(tokens) {
@@ -258,20 +259,45 @@ func grpcStubCalls(ext, src string, record grpcCall) {
 			assignments[start-2] = name
 		}
 	}
+	var scopes []*grpcStubScope
 	if ext != ".java" {
+		if len(assignments) == 0 {
+			return
+		}
+		if ext == ".py" {
+			scopes = grpcPythonScopes(tokens, src)
+		} else {
+			scopes = grpcJSScopes(tokens)
+		}
 		for i, t := range tokens {
-			if t.literal || i+2 >= len(tokens) || tokens[i+1].value != "=" || tokens[i+2].value == "=" || tokens[i+2].value == ">" || i > 0 && tokens[i-1].value == "." {
+			if t.literal || i > 0 && tokens[i-1].value == "." {
 				continue
 			}
-			bindings.bind(t.value, assignments[i])
+			if i+2 >= len(tokens) || tokens[i+1].value != "=" || tokens[i+2].value == "=" || tokens[i+2].value == ">" {
+				continue
+			}
+			scope := scopes[i]
+			// A JS assignment without a new declaration can invalidate an
+			// enclosing client. Python assignments are local by default.
+			if ext != ".py" {
+				if owner := scope.owner(t.value); owner != nil {
+					scope = owner
+				}
+			}
+			scope.bind(t.value, assignments[i])
 		}
 	}
 	for i, t := range tokens {
-		if i > 0 && tokens[i-1].value == "." {
+		if t.literal || i+3 >= len(tokens) || tokens[i+1].value != "." || i > 0 && tokens[i-1].value == "." {
 			continue
 		}
 		name := bindings[t.value]
-		if t.literal || name == "" {
+		if scopes != nil {
+			if owner := scopes[i].owner(t.value); owner != nil {
+				name = owner.names[t.value]
+			}
+		}
+		if name == "" {
 			continue
 		}
 		call := tokens[i+1:]

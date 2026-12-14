@@ -106,8 +106,10 @@ func (c *Coordinator) recordResponse(ctx context.Context, cs *domain.ChangeSet, 
 
 func (c *Coordinator) resolve(ctx context.Context, id, actor, reason string, ack *domain.Acknowledgment) (*domain.ChangeSet, []domain.Contract, error) {
 	var contracts []domain.Contract
+	var a assessment
 	cs, err := c.withPending(ctx, id, func(tx *Coordinator, cs *domain.ChangeSet) error {
-		a, err := tx.assess(ctx, cs)
+		var err error
+		a, err = tx.assess(ctx, cs)
 		if err != nil {
 			return err
 		}
@@ -126,7 +128,7 @@ func (c *Coordinator) resolve(ctx context.Context, id, actor, reason string, ack
 		if err != nil {
 			return err
 		}
-		contracts, err = tx.publishChanges(ctx, svc, cs.Changes, actor, cs.SourceRef)
+		contracts, err = tx.publishChanges(ctx, svc, a.changes, actor, cs.SourceRef)
 		if err != nil {
 			return err
 		}
@@ -157,7 +159,7 @@ func (c *Coordinator) resolve(ctx context.Context, id, actor, reason string, ack
 	} else if cs.Status == domain.ChangeSetPublished {
 		c.notifyChangeSet(ctx, "changeset.resolved", cs, fmt.Sprintf("All consumers approved ChangeSet *%s* for *%s*. Published %d contract(s).", cs.Title, cs.ServiceName, len(contracts)))
 	}
-	return cs, contracts, nil
+	return a.pendingView(cs), contracts, nil
 }
 
 // WithdrawChangeSet also works for proposals whose baseline has moved.
@@ -206,7 +208,7 @@ func (c *Coordinator) RefreshChangeSet(ctx context.Context, id, actor string) (*
 			ServiceID: old.ServiceID, ServiceName: svc.Name, Title: old.Title, Description: old.Description,
 			SourceRef: old.SourceRef, Status: domain.ChangeSetPending, ChangeType: old.ChangeType,
 			ProposedByTeamID: svc.OwnerTeamID, ProposedByActor: old.ProposedByActor, ExpiresAt: old.ExpiresAt,
-			Changes: old.Changes, AffectedServices: a.affected,
+			Changes: a.changes, AffectedServices: a.affected,
 		}
 		existing, err := tx.pendingMatch(ctx, replacement)
 		if err != nil {
