@@ -4,7 +4,7 @@ import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
 import { chmodSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 
 const [, , directory, version] = process.argv;
@@ -22,8 +22,8 @@ assert.equal(execFileSync(binary, ["--version"], { encoding: "utf8", timeout: 10
 const cwd = mkdtempSync(join(tmpdir(), "tessera first run "));
 try {
   writeFileSync(join(cwd, "compose.yaml"), `services:
-  app: {image: app, depends_on: [cache]}
-  cache: {image: 'redis:7'}
+  app: {image: app, depends_on: [catalog]}
+  catalog: {image: catalog}
 `);
   const child = spawn(binary, ["explore", "."], {
     cwd, stdio: ["ignore", "pipe", "inherit"], timeout: 30000,
@@ -50,7 +50,48 @@ try {
     const [asset] = page.match(/\/assets\/index-[\w-]+\.js/) ?? [];
     assert(asset, "Missing embedded UI");
     assert.match((await get(asset)).headers.get("content-type"), /javascript/);
-    console.log(`${binary} served the UI and mapped both services`);
+    // The two SDKs export separately. The server only supplies its route
+    // template in the span name, as seen with Go's otelhttp instrumentation.
+    const attr = (key, stringValue) => ({ key, value: { stringValue } });
+    async function exportSpan(service, span) {
+      const response = await fetch(new URL("v1/traces", url), {
+        method: "POST",
+        signal: AbortSignal.timeout(5000),
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          resourceSpans: [{
+            resource: { attributes: [attr("service.name", service)] },
+            scopeSpans: [{ spans: [span] }],
+          }],
+        }),
+      });
+      assert.equal(response.status, 200, await response.text());
+    }
+    const traceId = "0123456789abcdef0123456789abcdef";
+    const parentSpanId = "1111111111111111";
+    const method = attr("http.request.method", "GET");
+    await exportSpan("app", {
+      traceId, spanId: parentSpanId, kind: 3, name: "HTTP GET",
+      attributes: [method, attr("server.address", "127.0.0.1")],
+    });
+    await exportSpan("catalog", {
+      traceId, parentSpanId, spanId: "2222222222222222", kind: 2, name: "GET /items/{id}",
+      attributes: [method, attr("url.path", "/items/42")],
+    });
+    const graph = await (await get("api/v1/topology")).json();
+    assert.equal(graph.nodes.length, 2);
+    assert.equal(graph.edges.length, 1);
+    const [edge] = graph.edges;
+    assert.equal(edge.consumer_name, "app");
+    assert.equal(edge.producer_name, "catalog");
+    assert.equal(edge.total_calls, 1);
+    assert(edge.operations.some(op => op.operation_key === "GET /items/{id}" && op.call_count === 1));
+
+    const scan = await (await get("api/v1/explore/scan")).json();
+    assert.equal(scan.path, basename(cwd));
+    assert.deepEqual(scan.services.map(node => node.name).sort(), ["app", "catalog"]);
+    assert(!scan.dependencies.some(dep => dep.operation_key === "GET /items/{id}"));
+    console.log(`${binary} served the UI, preserved the initial scan and mapped a split OTLP call`);
   } finally {
     child.kill();
     await closed;
