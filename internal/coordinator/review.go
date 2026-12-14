@@ -3,6 +3,7 @@ package coordinator
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"reflect"
@@ -40,10 +41,10 @@ type baselineChange struct {
 }
 
 type assessment struct {
-	coverageGaps []string
-	stale        []baselineChange
-	affected     []domain.AffectedService
-	changes      []domain.InterfaceChange
+	stale   []baselineChange
+	changes []domain.InterfaceChange // original work, excluding unchanged legacy siblings
+	current *CheckResult             // re-evaluated only on the reviewed baselines
+	invalid string
 }
 
 // Early v2 stored every submitted interface in a pending review, including
@@ -77,6 +78,7 @@ func (c *Coordinator) assess(ctx context.Context, cs *domain.ChangeSet) (assessm
 		return a, domain.Conflict("CHANGESET_NOT_PENDING", fmt.Sprintf("changeset is already %s", cs.Status))
 	}
 	a.changes = make([]domain.InterfaceChange, 0, len(cs.Changes))
+	in := PublishInput{ServiceID: cs.ServiceID}
 	for _, ch := range cs.Changes {
 		iface, active, err := c.baseline(ctx, cs.ServiceID, ch.InterfaceName)
 		if err != nil {
@@ -95,6 +97,11 @@ func (c *Coordinator) assess(ctx context.Context, cs *domain.ChangeSet) (assessm
 			continue
 		}
 		a.changes = append(a.changes, ch)
+		in.Interfaces = append(in.Interfaces, InterfaceSubmission{
+			InterfaceName: ch.InterfaceName, Protocol: ch.Protocol, CompatibilityMode: ch.CompatibilityMode,
+			RawSpec: ch.RawSpec, Guarantees: ch.Guarantees, Version: ch.ProposedVersion,
+			ExpectedContractID: new(activeID(active)),
+		})
 	}
 	// Only filter mixed proposals. Never discard every original entry.
 	if len(a.changes) == 0 {
@@ -103,10 +110,46 @@ func (c *Coordinator) assess(ctx context.Context, cs *domain.ChangeSet) (assessm
 	if len(a.stale) > 0 {
 		return a, nil
 	}
-	affected, evidence, err := c.computeAffectedServices(ctx, cs.ServiceID, a.changes)
-	a.affected = affected
-	a.coverageGaps = evidence.gaps
-	return a, err
+	// A newer engine can detect breaks that were absent from the persisted
+	// diff. Re-run the same checks as publication, including SLOs and policy,
+	// before trusting the original approvals. Keep the stored review immutable.
+	svc := &domain.Service{ID: cs.ServiceID, Name: cs.ServiceName}
+	check, err := c.check(ctx, svc, in, false)
+	if err != nil {
+		// Keep rejected drafts readable and withdrawable. Storage failures and
+		// concurrent baseline changes must still reach the caller unchanged.
+		var problem *domain.AppError
+		if errors.Is(err, domain.ErrInvalidInput) || errors.Is(err, domain.ErrUnsupportedProtocol) ||
+			(errors.As(err, &problem) && problem.Code == "CONTRACT_VERSION_EXISTS") {
+			a.invalid = err.Error()
+			return a, nil
+		}
+		return a, err
+	}
+	a.current = check
+	return a, nil
+}
+
+// Compare the actual breaking findings, even when both reviewer sets are
+// empty. Editorial changes, nonbreaking diagnostics and order do not reset a
+// review. Use the persisted representation to normalize omitted empty scopes.
+func sameBreakingChanges(before, after domain.DiffResult) bool {
+	var keys [2][]string
+	for i, diff := range []domain.DiffResult{before, after} {
+		for _, change := range diff.Changes {
+			if change.Severity != domain.SeverityBreaking {
+				continue
+			}
+			change.Message, change.Suggestion = "", ""
+			key, err := json.Marshal(change)
+			if err != nil {
+				return false
+			}
+			keys[i] = append(keys[i], string(key))
+		}
+		slices.Sort(keys[i])
+	}
+	return slices.Equal(keys[0], keys[1])
 }
 
 func (b baselineChange) versions() string {
@@ -122,7 +165,19 @@ func (a assessment) conflict(cs *domain.ChangeSet) *ReviewConflict {
 		first := a.stale[0]
 		return &ReviewConflict{Code: "CHANGESET_STALE", Message: fmt.Sprintf("The active contract changed for %s (%s). Preview a rebase against the latest contract or merge the changes manually and resubmit.", first.reviewed.InterfaceName, first.versions())}
 	}
-	if !sameImpact(cs.AffectedServices, a.affected) {
+	if a.invalid != "" {
+		return &ReviewConflict{Code: "CHANGESET_INVALID", Message: "This draft no longer passes validation. Withdraw it and resubmit a corrected proposal. " + a.invalid}
+	}
+	var changed []string
+	for i, ch := range a.changes {
+		if !sameBreakingChanges(ch.Diff, a.current.Changes[i].Diff) {
+			changed = append(changed, ch.InterfaceName)
+		}
+	}
+	if len(changed) > 0 {
+		return &ReviewConflict{Code: "CHANGESET_IMPACT_CHANGED", Message: fmt.Sprintf("A fresh check found different breaking changes for %s. Refresh the review to update the diff and collect new approvals.", summarize(changed))}
+	}
+	if !sameImpact(cs.AffectedServices, a.current.AffectedServices) {
 		return &ReviewConflict{Code: "CHANGESET_IMPACT_CHANGED", Message: "The affected consumers, owners or migration steps have changed. Refresh the review to collect new approvals."}
 	}
 	return nil
@@ -145,14 +200,16 @@ func (c *Coordinator) GetReview(ctx context.Context, id string) (*Review, error)
 	if err != nil {
 		return nil, err
 	}
-	r.CoverageGaps = a.coverageGaps
+	if a.current != nil {
+		r.CoverageGaps = a.current.CoverageGaps
+	}
 	r.ChangeSet = a.pendingView(cs)
 	r.Conflict = a.conflict(cs)
 	if r.Conflict == nil {
 		return r, nil
 	}
-	if len(a.stale) == 0 {
-		r.Conflict.Details = impactDetails(cs.AffectedServices, a.affected)
+	if a.current != nil {
+		r.Conflict.Details = impactDetails(cs.AffectedServices, a.current.AffectedServices)
 		return r, nil
 	}
 	for _, b := range a.stale {

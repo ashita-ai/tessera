@@ -120,7 +120,7 @@ func (c *Coordinator) resolve(ctx context.Context, id, actor, reason string, ack
 			ready, err := tx.recordResponse(ctx, cs, ack)
 			// Keep the approval on file, but do not auto-publish when a broken
 			// operation has observed traffic and no identifiable caller.
-			if err != nil || !ready || len(a.coverageGaps) > 0 {
+			if err != nil || !ready || len(a.current.CoverageGaps) > 0 {
 				return err
 			}
 		}
@@ -194,13 +194,19 @@ func (c *Coordinator) RefreshChangeSet(ctx context.Context, id, actor string) (*
 			return err
 		}
 		conflict := a.conflict(old)
-		if len(a.stale) > 0 {
-			return domain.Conflict(conflict.Code, conflict.Message)
-		}
 		if conflict == nil {
 			return domain.Conflict("CHANGESET_CURRENT", "The current review still applies. No approvals were reset.")
 		}
-		replacement, err = tx.replaceReview(ctx, old, actor, old.ChangeType, a.changes, a.affected)
+		if conflict.Code != "CHANGESET_IMPACT_CHANGED" {
+			return domain.Conflict(conflict.Code, conflict.Message)
+		}
+		check := a.current
+		// A recheck treats a version-only legacy edit as a no-op. Refresh
+		// keeps the reviewed versions, including explicit overrides.
+		for i, ch := range a.changes {
+			check.Changes[i].ProposedVersion = ch.ProposedVersion
+		}
+		replacement, err = tx.replaceReview(ctx, old, actor, check.ChangeType, check.Changes, check.AffectedServices)
 		return err
 	})
 	if err != nil {
@@ -291,7 +297,8 @@ func sameProposal(a, b *domain.ChangeSet) bool {
 	for _, ch := range b.Changes {
 		prev, ok := byName[ch.InterfaceName]
 		if !ok || prev.CompatibilityMode != ch.CompatibilityMode || prev.InterfaceID != ch.InterfaceID || prev.Protocol != ch.Protocol || prev.CurrentVersion != ch.CurrentVersion ||
-			prev.ProposedVersion != ch.ProposedVersion || prev.RawSpec != ch.RawSpec || !reflect.DeepEqual(prev.Guarantees, ch.Guarantees) {
+			prev.ProposedVersion != ch.ProposedVersion || prev.RawSpec != ch.RawSpec || !reflect.DeepEqual(prev.Guarantees, ch.Guarantees) ||
+			!sameBreakingChanges(prev.Diff, ch.Diff) {
 			return false
 		}
 	}
