@@ -221,6 +221,10 @@ func (o *submissionOptions) loadSingleSpec(ctx context.Context) (string, []coord
 		}
 		proto = p
 	}
+	content, err := submissionSource(proto, specFile, raw)
+	if err != nil {
+		return "", nil, err
+	}
 	if ifaceName == "" {
 		ifaceName = strings.TrimSuffix(filepath.Base(specFile), filepath.Ext(specFile))
 		var result struct {
@@ -249,7 +253,7 @@ func (o *submissionOptions) loadSingleSpec(ctx context.Context) (string, []coord
 	return serviceRef, []coordinator.InterfaceSubmission{{
 		InterfaceName:      ifaceName,
 		Protocol:           proto,
-		RawSpec:            string(raw),
+		RawSpec:            content,
 		PreserveGuarantees: true,
 	}}, nil
 }
@@ -299,6 +303,10 @@ func (o *submissionOptions) loadManifest() (string, []coordinator.InterfaceSubmi
 			}
 			proto = p
 		}
+		content, err := submissionSource(proto, specPath, raw)
+		if err != nil {
+			return "", nil, err
+		}
 		name := strings.TrimSpace(inf.Name)
 		if name == "" {
 			name = strings.TrimSuffix(filepath.Base(specPath), filepath.Ext(specPath))
@@ -306,7 +314,7 @@ func (o *submissionOptions) loadManifest() (string, []coordinator.InterfaceSubmi
 		subs = append(subs, coordinator.InterfaceSubmission{
 			InterfaceName:     name,
 			Protocol:          proto,
-			RawSpec:           string(raw),
+			RawSpec:           content,
 			CompatibilityMode: inf.CompatibilityMode,
 			Guarantees:        inf.Guarantees,
 		})
@@ -420,4 +428,24 @@ func migrationInstruction(step domain.MigrationStep) string {
 		return "Call at " + step.CallSite + ". " + step.Action
 	}
 	return step.Action
+}
+
+// Keep local import resolution within the current project. For an explicit
+// input outside the working tree, limit discovery to its own directory.
+func submissionSource(protocol domain.Protocol, filename string, raw []byte) (string, error) {
+	if protocol != domain.ProtocolGRPC {
+		return string(raw), nil
+	}
+	abs, err := filepath.Abs(filename)
+	if err != nil {
+		return "", err
+	}
+	base, err := os.Getwd()
+	if err != nil {
+		return "", err
+	}
+	if rel, err := filepath.Rel(base, abs); err != nil || !filepath.IsLocal(rel) {
+		base = filepath.Dir(abs)
+	}
+	return discovery.BundleProtoFile(base, abs, string(raw))
 }

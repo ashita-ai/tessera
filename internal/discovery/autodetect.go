@@ -404,6 +404,7 @@ func AutoDetectWithOptions(rootDir string, opts AutoDetectOptions) (*AutoDetectR
 		}
 	}
 	unclaimed := discoverCodeMarkerServices(root, svcs, ensureSvc, specDirs)
+	rawSpecs = bundleGRPCSpecs(root, rawSpecs, res, manifestSpecPaths, normSpecPaths)
 	rawSpecs = assignGRPCSpecs(rawSpecs, svcs, res, manifestSpecPaths, normSpecPaths)
 
 	// 3. Assign discovered specs (not already claimed by tessera.yaml) to services
@@ -579,7 +580,17 @@ func AutoDetectWithOptions(rootDir string, opts AutoDetectOptions) (*AutoDetectR
 	})
 
 	markUsedGaps(res)
-	res.ImplementationFindings = collectImplementationFindings(res)
+	if len(res.ImplementationFindings) > 0 {
+		owner := map[string]string{}
+		for _, spec := range res.Specs {
+			owner[spec.RelPath] = spec.ServiceName
+		}
+		for i := range res.ImplementationFindings {
+			f := &res.ImplementationFindings[i]
+			f.ServiceName = owner[f.SpecPath]
+		}
+	}
+	res.ImplementationFindings = append(res.ImplementationFindings, collectImplementationFindings(res)...)
 	return res, nil
 }
 

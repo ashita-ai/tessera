@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -119,13 +120,18 @@ func reviewGit(ctx context.Context, dir, base string) (*reviewReport, error) {
 	if err != nil {
 		return nil, err
 	}
-	root, err := os.OpenRoot(dir)
+	absRoot, err := filepath.Abs(dir)
+	if err != nil {
+		return nil, err
+	}
+	root, err := os.OpenRoot(absRoot)
 	if err != nil {
 		return nil, err
 	}
 	defer root.Close()
 	reg := newEngineRegistry()
 	report := &reviewReport{Base: base, Files: []reviewFile{}}
+	var protoEdits []protoEdit
 	for raw != "" {
 		var header, oldPath, path string
 		header, raw, _ = strings.Cut(raw, "\x00")
@@ -166,15 +172,22 @@ func reviewGit(ctx context.Context, dir, base string) (*reviewReport, error) {
 				continue
 			}
 		}
-		diff, err := reviewSpec(reg, proto, before, after, wasSpec, newFile)
-		file := reviewFile{Path: path, Diff: diff}
-		if err != nil {
-			file.Error = err.Error()
-			report.Invalid++
-		} else {
-			report.Breaking += diff.BreakingCount
+		if proto == domain.ProtocolGRPC {
+			protoEdits = append(protoEdits, protoEdit{beforeName: oldPath, afterName: path, before: before, after: after, existed: wasSpec, exists: newFile})
+			continue
 		}
-		report.Files = append(report.Files, file)
+		diff, err := reviewSpec(reg, proto, before, after, wasSpec, newFile)
+		report.record(reviewFile{Path: path, Diff: diff}, err)
+	}
+	if len(protoEdits) > 0 {
+		tracked, err := git("ls-files", "--cached", "-z", "--", "*.proto")
+		if err != nil {
+			return nil, err
+		}
+		if err := report.reviewProtoEdits(root, tracked, protoEdits, reg); err != nil {
+			return nil, err
+		}
+		slices.SortFunc(report.Files, func(a, b reviewFile) int { return strings.Compare(a.Path, b.Path) })
 	}
 	return report, nil
 }

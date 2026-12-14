@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { CloseIcon } from "./Icons";
 import { cn } from "@/lib/utils";
 
@@ -55,8 +56,10 @@ export function Modal({ open, onClose, title, subtitle, size = "md", children }:
 
   if (!open) return null;
 
-  return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+  // Keep fixed dialogs out of transformed page containers. Otherwise the
+  // scrolling page can clip the close button behind the mobile header.
+  return createPortal(
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 [overflow-wrap:anywhere]">
       <div
         className="fixed inset-0 bg-black/70 backdrop-blur-sm transition-opacity"
         onClick={onClose}
@@ -88,6 +91,7 @@ export function Modal({ open, onClose, title, subtitle, size = "md", children }:
         </div>
         <div className="flex-1 overflow-y-auto px-5 py-4">{children}</div>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }

@@ -1,11 +1,10 @@
 package grpcengine
 
 import (
-	"context"
 	"fmt"
 	"sort"
+	"strings"
 
-	"github.com/bufbuild/protocompile"
 	"google.golang.org/protobuf/reflect/protoreflect"
 
 	"github.com/ashita-ai/tessera/internal/domain"
@@ -22,13 +21,13 @@ func New() *Engine { return &Engine{} }
 func (e *Engine) Protocol() domain.Protocol { return domain.ProtocolGRPC }
 
 func (e *Engine) Parse(rawSpec string) (*engine.ParsedSpec, error) {
-	fd, err := compileProto(rawSpec)
+	fd, canonical, err := compileProto(rawSpec, false)
 	if err != nil {
 		return nil, err
 	}
 	ops := make([]domain.Operation, 0)
 	// A small descriptor graph can represent an exponential number of paths.
-	remaining := 100_000
+	remaining := fieldBudget{paths: 100_000, bytes: 16 << 20}
 	svcs := fd.Services()
 	for i := 0; i < svcs.Len(); i++ {
 		svc := svcs.Get(i)
@@ -57,17 +56,17 @@ func (e *Engine) Parse(rawSpec string) (*engine.ParsedSpec, error) {
 	return &engine.ParsedSpec{
 		Protocol:   domain.ProtocolGRPC,
 		Title:      string(fd.Package()),
-		SpecHash:   engine.HashSpec(rawSpec),
+		SpecHash:   engine.HashSpec(canonical),
 		Operations: ops,
 	}, nil
 }
 
 func (e *Engine) Diff(oldSpec, newSpec string, mode domain.CompatibilityMode) (*domain.DiffResult, error) {
-	oldFD, err := compileProto(oldSpec)
+	oldFD, _, err := compileProto(oldSpec, false)
 	if err != nil {
 		return nil, fmt.Errorf("compile old proto: %w", err)
 	}
-	newFD, err := compileProto(newSpec)
+	newFD, _, err := compileProto(newSpec, false)
 	if err != nil {
 		return nil, fmt.Errorf("compile new proto: %w", err)
 	}
@@ -120,12 +119,17 @@ func (e *Engine) Diff(oldSpec, newSpec string, mode domain.CompatibilityMode) (*
 	}
 
 	// Messages (wire numbers, wire types, cardinality, oneof membership)
-	oldMsgs := mapMessages(oldFD)
-	newMsgs := mapMessages(newFD)
+	oldMsgs, oldEnums := linkedTypes(oldFD)
+	newMsgs, newEnums := linkedTypes(newFD)
 	usage := rpcTypeUsage(oldFD, oldMsgs)
-	for _, msgName := range sortedKeys(oldMsgs) {
-		oldMsg := oldMsgs[msgName]
-		newMsg, ok := newMsgs[msgName]
+	locations := rpcLocations(oldFD)
+	for _, key := range sortedKeys(oldMsgs) {
+		oldMsg := oldMsgs[key]
+		if !inContract(oldFD, oldMsg, usage) {
+			continue
+		}
+		msgName := strings.TrimPrefix(key, ".")
+		newMsg, ok := newMsgs[key]
 		if !ok {
 			changes = append(changes, domain.DiffChange{
 				Code:               "GRPC_MESSAGE_REMOVED",
@@ -140,9 +144,15 @@ func (e *Engine) Diff(oldSpec, newSpec string, mode domain.CompatibilityMode) (*
 		start := len(changes)
 		diffMessage(msgName, oldMsg, newMsg, &changes)
 		usage.Scope(string(oldMsg.FullName()), changes[start:])
+		locations[oldMsg.FullName()].scopeFields(oldMsg, newMsg, changes[start:])
 	}
-	for _, msgName := range sortedKeys(newMsgs) {
-		if _, ok := oldMsgs[msgName]; !ok {
+	var newUsage engine.TypeUsage
+	if newFD.Imports().Len() > 0 {
+		newUsage = rpcTypeUsage(newFD, newMsgs)
+	}
+	for _, key := range sortedKeys(newMsgs) {
+		if _, ok := oldMsgs[key]; !ok && inContract(newFD, newMsgs[key], newUsage) {
+			msgName := strings.TrimPrefix(key, ".")
 			changes = append(changes, domain.DiffChange{
 				Code:      "GRPC_MESSAGE_ADDED",
 				Path:      msgName,
@@ -154,11 +164,13 @@ func (e *Engine) Diff(oldSpec, newSpec string, mode domain.CompatibilityMode) (*
 	}
 
 	// Enums
-	oldEnums := mapEnums(oldFD, oldMsgs)
-	newEnums := mapEnums(newFD, newMsgs)
-	for _, enumName := range sortedKeys(oldEnums) {
-		oldEnum := oldEnums[enumName]
-		newEnum, ok := newEnums[enumName]
+	for _, key := range sortedKeys(oldEnums) {
+		oldEnum := oldEnums[key]
+		if !inContract(oldFD, oldEnum, usage) {
+			continue
+		}
+		enumName := strings.TrimPrefix(key, ".")
+		newEnum, ok := newEnums[key]
 		if !ok {
 			changes = append(changes, domain.DiffChange{
 				Code:               "GRPC_ENUM_REMOVED",
@@ -173,6 +185,7 @@ func (e *Engine) Diff(oldSpec, newSpec string, mode domain.CompatibilityMode) (*
 		start := len(changes)
 		diffEnum(enumName, oldEnum, newEnum, &changes)
 		usage.Scope(string(oldEnum.FullName()), changes[start:])
+		locations[oldEnum.FullName()].scopeEnum(oldEnum, changes[start:])
 	}
 
 	return engine.FinalizeDiff(domain.ProtocolGRPC, mode, changes), nil
@@ -504,26 +517,9 @@ func wireTypesCompatible(a, b protoreflect.FieldDescriptor) bool {
 	return false
 }
 
-func compileProto(rawSpec string) (protoreflect.FileDescriptor, error) {
-	const virtualFile = "contract.proto"
-	compiler := protocompile.Compiler{
-		Resolver: protocompile.WithStandardImports(&protocompile.SourceResolver{
-			Accessor: protocompile.SourceAccessorFromMap(map[string]string{
-				virtualFile: rawSpec,
-			}),
-		}),
-	}
-	files, err := compiler.Compile(context.Background(), virtualFile)
-	if err != nil {
-		return nil, fmt.Errorf("invalid protobuf spec: %w", err)
-	}
-	if len(files) == 0 {
-		return nil, fmt.Errorf("empty protobuf descriptor set")
-	}
-	return files[0], nil
-}
+type fieldBudget struct{ paths, bytes int }
 
-func collectMessageFields(root protoreflect.MessageDescriptor, remaining *int) ([]string, error) {
+func collectMessageFields(root protoreflect.MessageDescriptor, remaining *fieldBudget) ([]string, error) {
 	seen := map[protoreflect.FullName]bool{}
 	var out []string
 	var walk func(protoreflect.MessageDescriptor, string) error
@@ -533,15 +529,22 @@ func collectMessageFields(root protoreflect.MessageDescriptor, remaining *int) (
 		}
 		seen[md.FullName()] = true
 		defer delete(seen, md.FullName())
-		*remaining -= md.Fields().Len()
-		if *remaining < 0 || len(seen) > 128 {
+		remaining.paths -= md.Fields().Len()
+		if remaining.paths < 0 || len(seen) > 128 {
 			return fmt.Errorf("expanded protobuf exceeds 128 levels or 100000 field paths")
 		}
 		for i := 0; i < md.Fields().Len(); i++ {
 			f := md.Fields().Get(i)
+			remaining.bytes -= len(prefix) + len(f.Name())
+			if remaining.bytes < 0 {
+				return fmt.Errorf("expanded protobuf exceeds 16 MiB of field paths")
+			}
 			p := prefix + string(f.Name())
 			out = append(out, p)
-			if f.Kind() == protoreflect.MessageKind && !f.IsMap() {
+			if f.IsMap() {
+				f = f.MapValue()
+			}
+			if f.Kind() == protoreflect.MessageKind {
 				if err := walk(f.Message(), p+"."); err != nil {
 					return err
 				}
@@ -561,42 +564,6 @@ func mapServices(fd protoreflect.FileDescriptor) map[string]protoreflect.Service
 	for i := 0; i < fd.Services().Len(); i++ {
 		s := fd.Services().Get(i)
 		out[string(s.Name())] = s
-	}
-	return out
-}
-
-func mapMessages(fd protoreflect.FileDescriptor) map[string]protoreflect.MessageDescriptor {
-	out := map[string]protoreflect.MessageDescriptor{}
-	var walk func(prefix string, msgs protoreflect.MessageDescriptors)
-	walk = func(prefix string, msgs protoreflect.MessageDescriptors) {
-		for i := 0; i < msgs.Len(); i++ {
-			m := msgs.Get(i)
-			if m.IsMapEntry() {
-				continue
-			}
-			name := string(m.Name())
-			if prefix != "" {
-				name = prefix + "." + name
-			}
-			out[name] = m
-			walk(name, m.Messages())
-		}
-	}
-	walk("", fd.Messages())
-	return out
-}
-
-func mapEnums(fd protoreflect.FileDescriptor, messages map[string]protoreflect.MessageDescriptor) map[string]protoreflect.EnumDescriptor {
-	out := map[string]protoreflect.EnumDescriptor{}
-	for i := 0; i < fd.Enums().Len(); i++ {
-		e := fd.Enums().Get(i)
-		out[string(e.Name())] = e
-	}
-	for name, msg := range messages {
-		for i := 0; i < msg.Enums().Len(); i++ {
-			e := msg.Enums().Get(i)
-			out[name+"."+string(e.Name())] = e
-		}
 	}
 	return out
 }

@@ -27,6 +27,7 @@ import { invalidateDependencies } from "@/lib/queryInvalidation";
 import { reviewsForService } from "@/lib/reviewSearch";
 import { useChangeSets } from "@/lib/useChangeSets";
 import { PublishContractModal } from "@/components/diff/PublishContractModal";
+import { ContractSource } from "@/components/diff/ContractSource";
 import {
   ChevronDownIcon,
   DatabaseIcon,
@@ -1104,6 +1105,7 @@ function ServiceDetails({ id }: { id: string }) {
                   <button
                     key={c.id}
                     type="button"
+                    aria-pressed={active}
                     onClick={() => setSelectedContractId(c.id)}
                     className={cn(
                       "w-full rounded-lg border px-3 py-2.5 text-left transition-colors",
@@ -1136,9 +1138,7 @@ function ServiceDetails({ id }: { id: string }) {
                   </div>
                   <span className="text-t3">{formatTimestamp(viewedContract.published_at)}</span>
                 </div>
-                <pre className="max-h-[420px] overflow-auto rounded-lg border border-line bg-bg p-4 font-mono text-[11.5px] leading-relaxed text-t2">
-                  {viewedContract.raw_spec}
-                </pre>
+                <ContractSource key={viewedContract.id} protocol={viewedContract.protocol} spec={viewedContract.raw_spec} />
               </div>
             )}
           </div>

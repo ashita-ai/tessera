@@ -4,11 +4,13 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { api, type CompatibilityMode, type Protocol, type ServiceInterface } from "@/lib/api";
 import { invalidateContracts } from "@/lib/queryInvalidation";
 import { contractDraft, toSubmission, type ContractDraft } from "@/lib/contractDraft";
+import { parseProtoBundle } from "@/lib/protoBundle";
 import { PROTOCOL_SAMPLES } from "@/lib/samples";
 import { cn, extractErrorMessage, formatCompact } from "@/lib/utils";
 import { Modal } from "@/components/shared/Modal";
 import { useToast } from "@/components/shared/Toast";
 import { DiffChangeList } from "./DiffViewer";
+import { ContractSource } from "./ContractSource";
 
 export function PublishContractModal({
   onClose,
@@ -81,13 +83,15 @@ export function PublishContractModal({
     const file = e.target.files?.[0];
     if (!file) return;
     const ext = file.name.split(".").pop()?.toLowerCase();
-    const protocol = ext === "proto" ? "grpc" : ext === "graphql" || ext === "gql" ? "graphql" : "openapi";
-    if (selected && protocol !== selected.protocol) {
-      toast.error(`Choose a ${protocol} interface for this file.`);
-      return;
-    }
     try {
-      update({ protocol, spec: await file.text() });
+      const spec = await file.text();
+      const protocol = ext === "proto" || (ext === "json" && parseProtoBundle(spec)) ? "grpc"
+        : ext === "graphql" || ext === "gql" ? "graphql" : "openapi";
+      if (selected && protocol !== selected.protocol) {
+        toast.error(`Choose a ${protocol} interface for this file.`);
+        return;
+      }
+      update({ protocol, spec });
     } catch (err) {
       toast.error("Could not read contract", extractErrorMessage(err));
     }
@@ -231,7 +235,7 @@ export function PublishContractModal({
                 Sample GraphQL
               </button>
               <label className="cursor-pointer rounded border border-line-strong bg-bg-surface px-2 py-0.5 font-mono text-[10px] text-t1 hover:border-accent/50">
-                Upload File
+                {draft.protocol === "grpc" && draft.spec ? "Replace entire spec" : "Upload File"}
                 <input
                   type="file"
                   accept=".yaml,.yml,.json,.proto,.graphql,.gql"
@@ -241,14 +245,7 @@ export function PublishContractModal({
               </label>
             </div>
           </div>
-          <textarea
-            rows={10}
-            value={draft.spec}
-            aria-label="Contract specification"
-            onChange={(e) => update({ spec: e.target.value })}
-            placeholder="Paste OpenAPI YAML/JSON, Protobuf .proto, or GraphQL SDL here..."
-            className="w-full rounded-lg border border-line bg-bg p-3 font-mono text-[11.5px] leading-relaxed text-t1 placeholder:text-t3 focus:border-accent"
-          />
+          <ContractSource key={selectedId} protocol={draft.protocol} spec={draft.spec} onEdit={(spec) => update({ spec })} />
         </div>
 
         {/* Optional SLO Guarantees */}

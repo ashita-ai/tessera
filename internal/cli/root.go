@@ -291,7 +291,18 @@ func newDiffCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			res, err := eng.Diff(string(oldBytes), string(newBytes), mode)
+			before, after := string(oldBytes), string(newBytes)
+			if proto == domain.ProtocolGRPC {
+				before, err = discovery.BundleProtoFile("", args[0], before)
+				if err != nil {
+					return fmt.Errorf("old protobuf: %w", err)
+				}
+				after, err = discovery.BundleProtoFile("", args[1], after)
+				if err != nil {
+					return fmt.Errorf("new protobuf: %w", err)
+				}
+			}
+			res, err := eng.Diff(before, after, mode)
 			if err != nil {
 				return err
 			}

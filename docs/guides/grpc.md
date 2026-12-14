@@ -58,6 +58,34 @@ service OrderService {
 
 Tessera extracts canonical operation keys in the form `<package>.<Service>/<Method>` — here, `orders.v1.OrderService/GetOrder` — which match OpenTelemetry gRPC span attributes (`rpc.service` + `rpc.method`) automatically.
 
+### Share messages across files
+
+Keep the service declaration in `orders.proto` and put its request and response types in `messages.proto`. For example, this service uses an imported response.
+
+```protobuf
+syntax = "proto3";
+package shop;
+import "messages.proto";
+message Lookup { string id = 1; }
+service Orders { rpc Find(Lookup) returns (Order); }
+```
+
+Save this second file as `messages.proto` in the same directory.
+
+```protobuf
+syntax = "proto3";
+package shop;
+message Order { string id = 1; string currency = 2; }
+```
+
+Run `tessera scan .` from your repository root. After committing both files, remove `currency` from the message and run `tessera review`. The report includes the affected service even if you only edited the imported file. Stage newly added files so Git can include them. A single edit can affect multiple contracts.
+
+- Local review follows tracked imports independently in each revision. For `tessera diff old/orders.proto new/orders.proto`, put each version's dependencies under its own directory. For `check` and `publish`, run the command from your project root.
+- Discovery checks repository-relative imports and sibling filenames. Qualified imports can resolve through a unique matching directory. Missing imports, cycles, unsafe paths and ambiguous matches produce diagnostics. Resolution is offline. Keep third-party definitions in the repository unless they are built-in Google or gateway descriptors.
+- When a project defines services, type-only files travel with the RPCs that use them. To publish a separate message contract, name it explicitly in `tessera.yaml`. A missing import in a type-only file still appears in the scan findings.
+- Tessera stores the root and its transitive imports together. The contract stays usable when the source checkout changes. Bundles have a limit of 128 files and 8 MiB encoded. The contract viewer can display, copy or edit individual sources. Use the CLI to assemble a new bundle from disk.
+- A change to a shared message reports the RPCs that depend on it. Field-level filtering applies only when the field path is unambiguous and a narrower review is safe.
+
 ## 3. Run Local Wire-Compatibility Diffs
 
 ```bash

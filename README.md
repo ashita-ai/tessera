@@ -36,7 +36,7 @@ tessera review --base HEAD
 
 **Scan** lists services, owners, routes and inferred dependencies. It works on a local directory without a server or manifest. Inferred routes are a starting point. Check them against your real API.
 
-**Review** compares tracked contract files in the working tree with a local Git commit. Stage new files first. Use `--base origin/main` to include committed branch changes or `--format json` for CI. Each breaking change comes with a migration suggestion. A nonzero exit means a break or a check failure. This offline review checks standalone OpenAPI, Protobuf and GraphQL schemas. It cannot establish who calls them.
+**Review** compares tracked contract files in the working tree with a local Git commit. Stage new files first. Use `--base origin/main` to include committed branch changes or `--format json` for CI. Each breaking change comes with a migration suggestion. A nonzero exit means a break or a check failure. This offline review checks OpenAPI and GraphQL schemas as well as Protobuf services and their local imports. It cannot establish who calls them.
 
 To explore the map in a browser, run `tessera serve --addr 127.0.0.1:9440 --otlp-grpc off --db sqlite://:memory: --scan .` from the **baseline** checkout. Open [the map](http://127.0.0.1:9440). Keep the server running, edit a spec and use `tessera check --service NAME --interface INTERFACE --spec PATH` with the names from the scan. The in-memory map disappears on shutdown.
 

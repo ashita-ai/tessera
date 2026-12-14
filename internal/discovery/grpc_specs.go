@@ -2,17 +2,15 @@ package discovery
 
 import (
 	"cmp"
-	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 
-	"github.com/bufbuild/protocompile"
 	"github.com/bufbuild/protocompile/ast"
-	"github.com/bufbuild/protocompile/linker"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protoreflect"
 	"google.golang.org/protobuf/types/descriptorpb"
@@ -221,20 +219,23 @@ func alignGRPCRoots(res *AutoDetectResult, svcs map[string]*serviceRecord) {
 // tell us which declarations to retain, and the AST preserves their original
 // wire tags, options, streaming modes and nested definitions.
 func splitGRPC(sp DiscoveredSpec) []grpcPart {
-	const file = "contract.proto"
-	compiler := protocompile.Compiler{
-		Resolver: protocompile.WithStandardImports(&protocompile.SourceResolver{
-			Accessor: protocompile.SourceAccessorFromMap(map[string]string{file: sp.Content}),
-		}),
-		RetainASTs: true,
-	}
-	files, err := compiler.Compile(context.Background(), file)
-	if err != nil || len(files) != 1 {
+	fd, err := grpcengine.CompileBundle(sp.Content)
+	if err != nil || fd.AST() == nil || fd.Services().Len() == 0 {
 		return nil
 	}
-	fd, ok := files[0].(linker.Result)
-	if !ok || fd.AST() == nil || fd.Services().Len() == 0 {
+	root, _, imports, err := grpcengine.DecodeBundle(sp.Content)
+	if err != nil {
 		return nil
+	}
+	// Copied service declarations may use identically named imported types
+	// with different wire fields. Include dependency content in deduplication.
+	var importKey [32]byte
+	if len(imports) > 0 {
+		encoded, err := json.Marshal(imports)
+		if err != nil {
+			return nil
+		}
+		importKey = sha256.Sum256(encoded)
 	}
 	// Bound the work of copying and validating each service's projection.
 	count := fd.Services().Len()
@@ -248,7 +249,10 @@ func splitGRPC(sp DiscoveredSpec) []grpcPart {
 		keep := grpcReachable(svc)
 		if count > 1 {
 			part.spec.Name = part.name
-			part.spec.Content = grpcSource(fd.AST(), part.name, keep)
+			part.spec.Content, err = grpcengine.EncodeBundle(root, grpcSource(fd.AST(), part.name, keep), imports)
+			if err != nil {
+				return nil
+			}
 			if _, err := grpcengine.New().Parse(part.spec.Content); err != nil {
 				return nil
 			}
@@ -281,7 +285,7 @@ func splitGRPC(sp DiscoveredSpec) []grpcPart {
 		if err != nil {
 			return nil
 		}
-		part.key = sha256.Sum256(data)
+		part.key = sha256.Sum256(append(data, importKey[:]...))
 		parts = append(parts, part)
 	}
 	return parts

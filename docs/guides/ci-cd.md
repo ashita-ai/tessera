@@ -2,7 +2,7 @@
 
 ## Start without a server
 
-Run `tessera review --base origin/main --format json` in a checkout with the base revision available. The comparison includes all tracked changes in the working tree, including staged files. It checks standalone schemas, flags deletions and includes migration suggestions. Stage new files first. The command exits nonzero if checks fail or it finds a breaking change. Inspect `invalid_count` and `breaking_count` in the JSON report. This comparison uses the exact revision you provide.
+Run `tessera review --base origin/main --format json` in a checkout with the base revision available. The comparison includes all tracked changes in the working tree, including staged files. It checks schemas including tracked Protobuf imports, flags deletions and includes migration suggestions. Stage new files first. The command exits nonzero if checks fail or it finds a breaking change. Inspect `invalid_count` and `breaking_count` in the JSON report. This comparison uses the exact revision you provide.
 
 ## Check consumers on a running server
 
@@ -178,7 +178,7 @@ Breaking change on orders-api impacts 2 downstream service(s) — requires atomi
 
 ## Offline Diff Gate (No Tessera Server Required)
 
-Even before deploying a central Tessera server, you can run `tessera diff` directly against `origin/main` in any CI pipeline:
+For multi-file contracts, run `tessera review --base origin/main` to include changes to tracked message imports. For a single self-contained file, compare the two versions directly.
 
 ```bash
 git show origin/main:proto/orders.proto > /tmp/old.proto
