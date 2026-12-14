@@ -37,7 +37,7 @@ check_project() {
         }
         # Ordering and local paths are incidental. Compare identities and evidence.
         jq -S '{
-            services: [.services[] | {name, kind, service_aliases, routes: .runtime_needs.exposed_routes}] | sort,
+            services: [.services[] | {name, kind, service_aliases, routes: .runtime_needs.exposed_routes, locations: .runtime_needs.route_locations}] | sort,
             specs: [.specs[] | {service_name, interface_name, protocol, rel_path}] | sort,
             route_matches: ((.route_matches // []) | sort),
             dependencies: (.dependencies | sort)
@@ -110,6 +110,8 @@ check_project() {
 
 check_project apache/airflow 8d7eed76a97ef2c3e0032503d47933bf7ab31eda \
     'edge("edge3"; "airflow-core"; "GET /api/v2/version") and
+     any(.services[]; .name == "airflow-core" and
+        (.runtime_needs.route_locations["GET /api/v2/version"] | endswith("/routes/public/version.py:28"))) and
      all(.services[]; .name != "RELEASE-NAME-kerberos-kdc") and
      ([.route_matches[] | select(.service_name == "airflow-core")] |
         (map(select(.spec_path | endswith("/v2-rest-api-generated.yaml"))) | length) == 139 and

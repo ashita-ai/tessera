@@ -16,7 +16,11 @@ git -C "$sample/airflow" checkout -q --detach FETCH_HEAD
 tessera explore "$sample/airflow"
 ```
 
-Open the printed address and select **View scan report**. The counts below belong to this checkout. Different revisions and chart settings can produce different maps.
+Open the printed address. Choose **Follow edge3 → airflow-core** and look for the call in `NavTabs.tsx:38`. Select **Find operation** to open one of the 181 contracted operations. The service page shows the Python registration, the two response fields and the expected status code.
+
+![The version handler at line 28 returns git_version and version](../assets/airflow-operation.png)
+
+Return to **Overview** and select **View scan report**. The counts below belong to this checkout. Different revisions and chart settings can produce different maps.
 
 1. Search for `GET /api/v2/version`. Under **Operation callers**, find the call from `edge3` to `airflow-core`. The source location tells you where to check the caller's intent.
 2. With the same search, open **Matched routes**. Find the registration in `routes/public/version.py:28` and its OpenAPI file.

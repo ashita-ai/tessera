@@ -1,8 +1,8 @@
 <p align="center">
-  <img src="assets/logo.png" alt="Tessera" width="300">
+  <img src="assets/logo.png" alt="Tessera" width="200">
 </p>
 
-<h3 align="center">Service topology mapping & native service contract coordination — built in Go</h3>
+<h3 align="center">Map service calls and find out who a breaking change affects</h3>
 
 <p align="center">
   <a href="#60-second-quickstart">Quickstart</a> &bull;
@@ -15,25 +15,27 @@
 
 ---
 
-In ancient Rome, a *tessera hospitalis* was a tablet broken in half between two parties as a contract of mutual obligation. Each side kept one piece; fitting them together proved the relationship.
-
-**Tessera v2** is a single static Go binary (`CGO_ENABLED=0`) with embedded storage and UI. Git-based workflows require Git on the machine running the command. It **maps your live service topology** from OpenTelemetry traces and repositories, **diffs native OpenAPI, gRPC (Protobuf), and GraphQL contracts** without lossy JSON Schema flattening, enforces **operational SLO guarantees**, and coordinates breaking changes through **consumer-aware atomic ChangeSets** — with an embedded React + D3 UI and a built-in **MCP server** for AI coding agents.
-
----
+**Tessera** follows a call from the client to the server handler, compares OpenAPI, Protobuf and GraphQL contracts, and shows which consumers depend on a changed operation or field. You can use it locally with just a repository. Add OpenTelemetry traces to compare the map with live traffic and coordinate breaking changes with downstream teams.
 
 ## 60-Second Quickstart
 
 ### Start with your repository
 
-[CI builds](https://github.com/ashita-ai/tessera/actions/workflows/ci.yml) provide a `tessera-downloads` artifact for Linux, macOS and Windows on AMD64 and Arm64. [Verify your file](docs/getting-started/installation.md) with `SHA256SUMS`, rename it to `tessera` (or `tessera.exe`) and run `chmod +x tessera` on Unix. Check the installed build with `tessera --version`.
-
-From the Tessera source checkout, run `make build` and `export PATH="$PWD/bin:$PATH"`. The UI is already embedded. In the project you want to map, run one command.
+[Install a binary](docs/getting-started/installation.md) or run `make build` and `export PATH="$PWD/bin:$PATH"` from the Tessera checkout. The web UI is embedded. In the project you want to map, run
 
 ```bash
 tessera explore .
 ```
 
-Open the local URL printed in the terminal. Pick a service to inspect its callers and contracts. Open **View scan report** to search source locations, contracts and warnings from the initial scan. The server chooses a free loopback port and stores this session in memory. It leaves your checkout and configured database untouched. Press Ctrl+C to discard the session.
+Open the address printed in the terminal. If Tessera finds a specific call, choose **Follow** to see its source file and line. Select **Find operation** on the upstream dependency to check the matching handler and contract. For a broader view, open **View scan report** and search for a service, route or file.
+
+The [Airflow walkthrough](docs/getting-started/airflow.md) follows `GET /api/v2/version` from a TypeScript caller to a Python handler. Here’s what the provider page shows.
+
+![Airflow's version handler, response fields and status code in Tessera](docs/assets/airflow-operation.png)
+
+The map runs on a free loopback port and lives in memory. Your checkout and configured database stay untouched. Press Ctrl+C to discard the session. To try a complete change review with sample data, run [`tessera demo`](#try-a-complete-review-without-a-project).
+
+### Add live traffic or check a change
 
 To watch calls arrive, open **Connect local traces** on the map. Copy the two settings into your instrumented apps on the same machine. Set each app's `OTEL_SERVICE_NAME` to match the map, restart the apps and make a request between them. The map refreshes every five seconds while this panel is open.
 
@@ -42,8 +44,6 @@ To watch calls arrive, open **Connect local traces** on the map. Copy the two se
 In a Git checkout, choose **Review changes** to compare tracked contract edits with `HEAD`. Stage new files first. To include commits on your branch, start with `tessera explore . --base origin/main`. After fixing an issue, choose **Check again**. Reviews read the working tree and leave the initial map and incoming traces untouched.
 
 For a rendered Kubernetes chart, try `helm template shop ./chart | tessera explore --k8s - -n shop`. This previews the workloads locally without contacting a cluster. If you already have kubectl access, [import a namespace from your workstation](docs/guides/docker.md#import-from-your-workstation) into a running server.
-
-[Try it with Apache Airflow](docs/getting-started/airflow.md). Follow a caller to its Python handler, break one query parameter in a copy and compare the result with a rendered Helm chart.
 
 ### Work from the terminal
 
@@ -70,7 +70,7 @@ tessera demo
 
 1. Open [ChangeSets](http://127.0.0.1:9440/changesets) and select **Drop currency field & retire legacy-export**.
 2. Open Billing’s migration plan and copy the verification steps. Billing reads `currency`. Checkout uses the same endpoint and only reads `id`, `status` and `total_cents`.
-3. Mark Billing **Migrating**, enter a plan, then **Approve** to simulate migration. Check the published version and the [audit log](http://127.0.0.1:9440/audit).
+3. Enter a migration plan, then select **Migrating** to save it. Review the saved response. Select **Approve** to simulate a completed migration. Check the published version and the [audit log](http://127.0.0.1:9440/audit).
 
 You can also follow the review in a second terminal. Run `tessera changeset list --query currency`, then paste the `show` command printed below the results. The plan explains which caller to update and what to test before approving.
 

@@ -8,7 +8,11 @@
 tessera explore .
 ```
 
-Open the local URL printed in the terminal. Pick a service to inspect its callers and contracts. The server chooses a free loopback port and stores this session in memory. It leaves your checkout and configured database untouched. Press Ctrl+C to discard the session.
+Open the printed URL. If there’s a **Follow** link, try it. The caller’s dependency list opens with one operation selected. Select **Find operation** to inspect the provider’s handler and response fields. When Tessera finds a registration without a matching contract, it shows the source location separately.
+
+If there’s no suggested call, open **View scan report** to see the source files, service names and warnings behind the map. An unknown operation means the scan found a dependency without enough evidence to name an operation. [Try the same flow with Apache Airflow](airflow.md) for a known example.
+
+The server chooses a free loopback port and stores this session in memory. It leaves your checkout and configured database untouched. Press Ctrl+C to discard the session.
 
 In a Git checkout, choose **Review changes** to compare tracked contract edits with `HEAD`. Stage new files first. To include commits on your branch, start with `tessera explore . --base origin/main`. After fixing an issue, choose **Check again**. Reviews read the working tree and leave the initial map and incoming traces untouched.
 
@@ -39,7 +43,7 @@ tessera demo
 
 1. Open [ChangeSets](http://127.0.0.1:9440/changesets) and select **Drop currency field & retire legacy-export**.
 2. Open Billing’s migration plan and copy the verification steps. Billing reads `currency`. Checkout uses the same endpoint and only reads `id`, `status` and `total_cents`.
-3. Mark Billing **Migrating**, enter a plan, then **Approve** to simulate migration. Check the published version and the [audit log](http://127.0.0.1:9440/audit).
+3. Enter a migration plan, then select **Migrating** to save it. Review the saved response. Select **Approve** to simulate a completed migration. Check the published version and the [audit log](http://127.0.0.1:9440/audit).
 
 You can also follow the review in a second terminal. Run `tessera changeset list --query currency`, then paste the `show` command printed below the results. The plan explains which caller to update and what to test before approving.
 
