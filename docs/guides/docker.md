@@ -104,7 +104,7 @@ tessera discover k8s --context dev --namespace shop --import
 ```
 
 - Grant `list` on Services, Deployments, StatefulSets and DaemonSets in the selected namespace. No Secret or ConfigMap permission is needed. Omitting the namespace queries all namespaces and filters out the standard system namespaces.
-- A Service that selects exactly one workload becomes an alias. An ambiguous selector produces a warning. A selectorless Service remains separate. Jobs and CronJobs are excluded.
+- A Service that selects exactly one workload becomes an alias. Selectorless Services and those with several targets remain separate. Jobs and CronJobs are excluded. If kubectl lacks access to DaemonSets, the partial preview is read-only.
 - A literal address in a container or init container environment variable can create a possible dependency. A shared configuration reference alone cannot prove that two applications call each other. If a chart supplies all connection strings through Secrets, the workload inventory can be complete and the link count can still be zero.
 - Repeated imports preserve the identity of namespaced workloads when the namespace filter changes. Keep separate clusters in separate Tessera stores if they reuse namespace and workload names.
 

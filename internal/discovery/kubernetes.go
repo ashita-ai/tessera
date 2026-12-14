@@ -340,8 +340,8 @@ func kubeGraph(items []kubeObject, target string) (*domain.InfraDiscoveryRespons
 				w.node.ServiceAliases = append(w.node.ServiceAliases, id.name)
 			}
 		case ambiguous:
-			res.Warnings = append(res.Warnings, fmt.Sprintf("Service %s/%s selects several workloads. Its calls remain unassigned.", id.namespace, id.name))
-			dns[id] = nil
+			res.Warnings = append(res.Warnings, fmt.Sprintf("Service %s/%s selects several workloads. Calls stay on the Service until a trace identifies a workload.", id.namespace, id.name))
+			dns[id] = add(item)
 		default:
 			// A selectorless Service may route to arbitrary endpoints.
 			// Its name alone cannot identify a backing workload.

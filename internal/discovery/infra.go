@@ -345,6 +345,9 @@ func DiscoverKubernetes(ctx context.Context, st store.Store, kubeContext, namesp
 	}
 
 	if partial {
+		if autoImport {
+			return nil, domain.InvalidInput("cannot refresh Kubernetes identities from a partial map. Grant list access to DaemonSets or use preview without import")
+		}
 		res.Warnings = append(res.Warnings, "DaemonSets were excluded because the current context lacks list permission.")
 	}
 

@@ -96,7 +96,8 @@ spec: {selector: {app: api, color: blue}}
 	load("east", strings.Replace(chart, "selector: {app: api, color: blue}", "selector: {app: api, color: green}", 1))
 	export("west", "daemonset", "monitor", client("api.east"), 0)
 	load("east", strings.Replace(chart, "selector: {app: api, color: blue}", "selector: {app: api}", 1))
-	export("west", "daemonset", "monitor", client("api.east.svc.cluster.local"), 1)
+	export("west", "daemonset", "monitor", client("api.east.svc.cluster.local"), 0)
+	export("east", "daemonset", "monitor", client("api"), 0)
 	export("west", "statefulset", "data", client("api"), 0)
 
 	deps, err := st.ListAllDependencies(ctx)
@@ -104,13 +105,14 @@ spec: {selector: {app: api, color: blue}}
 		t.Fatal(err)
 	}
 	want := map[string]int64{
-		"monitor.west orders.west GET /orders":                1,
-		"monitor.west orders GET /orders":                     3,
-		"monitor.west api.east.example.com GET /orders":       1,
-		"orders data SELECT":                                  1,
-		"monitor.west replacement GET /orders":                1,
-		"monitor.west api.east.svc.cluster.local GET /orders": 1,
-		"data.west orders.west GET /orders":                   1,
+		"monitor.west orders.west GET /orders":          1,
+		"monitor.west orders GET /orders":               3,
+		"monitor.west api.east.example.com GET /orders": 1,
+		"orders data SELECT":                            1,
+		"monitor.west replacement GET /orders":          1,
+		"monitor.west api GET /orders":                  1,
+		"monitor api GET /orders":                       1,
+		"data.west orders.west GET /orders":             1,
 	}
 	for _, dep := range deps {
 		c, err := st.GetService(ctx, dep.ConsumerServiceID)

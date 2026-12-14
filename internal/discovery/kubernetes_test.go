@@ -186,8 +186,13 @@ items:
 	if len(result.Warnings) != 1 || !strings.Contains(result.Warnings[0], "default/api") {
 		t.Errorf("missing ambiguous alias warning %v", result.Warnings)
 	}
-	if len(nodes) != 5 || len(result.Edges) != 1 || nodes[result.Edges[0].Producer].WorkloadKind != "Service" {
-		t.Fatalf("selectorless calls must stay on the Service, ambiguous calls must remain unassigned: %+v", result)
+	if len(nodes) != 6 || len(result.Edges) != 2 {
+		t.Fatalf("expected distinct Service targets: %+v", result)
+	}
+	for _, edge := range result.Edges {
+		if nodes[edge.Producer].WorkloadKind != "Service" {
+			t.Fatalf("ambiguous and selectorless calls must stay on the Service: %+v", edge)
+		}
 	}
 }
 

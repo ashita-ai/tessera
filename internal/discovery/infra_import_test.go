@@ -116,6 +116,9 @@ echo '{"items":[{"kind":"Deployment","metadata":{"name":"api","namespace":"shop"
 	if err != nil || len(got.Nodes) != 1 || len(got.Warnings) != 1 || !strings.Contains(got.Warnings[0], "DaemonSets") {
 		t.Fatalf("fallback: %+v %v", got, err)
 	}
+	if _, err := DiscoverKubernetes(t.Context(), nil, "example", "shop", true); err == nil || !strings.Contains(err.Error(), "partial map") {
+		t.Fatalf("partial scan could overwrite imported identities: %v", err)
+	}
 	fake("echo private-output; echo private-error >&2; exit 1")
 	if _, err := DiscoverKubernetes(t.Context(), nil, "test", "shop", false); err == nil || strings.Contains(err.Error(), "private-") {
 		t.Fatalf("unexpected command error: %v", err)
