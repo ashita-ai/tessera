@@ -3,7 +3,7 @@ package openapi
 import (
 	"encoding/json"
 	"fmt"
-	"math"
+
 	"strings"
 )
 
@@ -16,7 +16,7 @@ type schema struct {
 	required     map[string]bool
 	items        *schema
 	additional   *schema // additionalProperties schema for undeclared keys
-	bounds       map[string]float64
+	bounds       map[string]bound
 	enum         map[string]string // JSON identity -> display value
 	hidden       bool              // readOnly on input or writeOnly on output
 	closed       bool              // additionalProperties: false
@@ -79,21 +79,6 @@ func (types typeSet) String() string {
 	return strings.Join(names, " | ")
 }
 
-var boundKeys = []string{"maxLength", "maximum", "maxItems", "maxProperties", "minLength", "minimum", "minItems", "minProperties"}
-
-func boundType(key string) typeSet {
-	switch key {
-	case "maxLength", "minLength":
-		return stringType
-	case "maxItems", "minItems":
-		return arrayType
-	case "maxProperties", "minProperties":
-		return objectType
-	default:
-		return numberType
-	}
-}
-
 // expand follows schema locations only. Depth includes references and
 // composition, while level advances only on a property or array element.
 // A recursive model can stop at a child, but a cycle of operands applied to
@@ -133,7 +118,7 @@ func (r *resolver) expand(raw map[string]any, depth, level int, request bool) *s
 		}
 		// In 3.1 a Schema Object may constrain the referenced schema further.
 		// In 3.0 this is a Reference Object and siblings are ignored.
-		if !r.schemaSiblings || len(raw) == 1 {
+		if !r.openAPI31 || len(raw) == 1 {
 			return base
 		}
 		parts = append(parts, base)
@@ -245,17 +230,9 @@ func (r *resolver) localSchema(raw map[string]any, depth, level int, request boo
 			s.types = kinds
 		}
 	}
-	for _, k := range boundKeys {
-		if v, ok := toFloat(raw[k]); ok {
-			if math.IsNaN(v) || math.IsInf(v, 0) {
-				r.err = fmt.Errorf("%s must be a finite number", k)
-				return nil
-			}
-			if s.bounds == nil {
-				s.bounds = make(map[string]float64)
-			}
-			s.bounds[k] = v
-		}
+	s.bounds = r.parseBounds(raw)
+	if r.err != nil {
+		return nil
 	}
 	if props != nil {
 		s.properties = make(map[string]*schema, len(props))

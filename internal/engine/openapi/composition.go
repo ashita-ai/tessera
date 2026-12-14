@@ -100,8 +100,18 @@ func (r *resolver) combine(parts []*schema, alternatives bool) *schema {
 			upper := "max" + lower[3:]
 			low, hasMin := out.bounds[lower]
 			high, hasMax := out.bounds[upper]
-			if hasMin && hasMax && low > high {
-				r.err = fmt.Errorf("allOf requires %s %g above %s %g", lower, low, upper, high)
+			if !hasMin || !hasMax {
+				continue
+			}
+			if out.types == integerType {
+				low, high = low.integer(true), high.integer(false)
+			}
+			if low.Value == high.Value && (low.Exclusive || high.Exclusive) {
+				r.err = fmt.Errorf("allOf excludes the only value allowed by %s and %s", lower, upper)
+				return nil
+			}
+			if low.Value > high.Value {
+				r.err = fmt.Errorf("allOf requires %s %s above %s %s", lower, low, upper, high)
 				return nil
 			}
 		}
@@ -162,46 +172,6 @@ func (r *resolver) combine(parts []*schema, alternatives bool) *schema {
 			return nil
 		}
 		out.properties[name] = child
-	}
-	return out
-}
-
-// A missing bound is unbounded. Only operands admitting the relevant type
-// participate, e.g. a null arm cannot remove a string length guarantee.
-func combineBounds(parts []*schema, alternatives bool) map[string]float64 {
-	var out map[string]float64
-	for _, key := range boundKeys {
-		isMin := strings.HasPrefix(key, "min")
-		var bound float64
-		var present bool
-		for _, part := range parts {
-			if part.types&boundType(key) == 0 {
-				continue
-			}
-			value, ok := part.bounds[key]
-			if !ok {
-				if alternatives {
-					present = false
-					break
-				}
-				continue
-			}
-			switch {
-			case !present:
-				bound = value
-			case isMin != alternatives:
-				bound = max(bound, value)
-			default:
-				bound = min(bound, value)
-			}
-			present = true
-		}
-		if present {
-			if out == nil {
-				out = map[string]float64{}
-			}
-			out[key] = bound
-		}
 	}
 	return out
 }

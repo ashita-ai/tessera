@@ -44,6 +44,18 @@ check_project() {
     done
     diff -u "$work/scan-1.json" "$work/scan-2.json"
     if [ "$name" = airflow ]; then
+        # Raising the polling interval rejects previously valid requests.
+        spec="$dir/airflow-core/src/airflow/api_fastapi/core_api/openapi/v2-rest-api-generated.yaml"
+        sed '/- name: interval$/,/title: Interval$/s/exclusiveMinimum: 0\.0$/exclusiveMinimum: 1.0/' \
+            "$spec" > "$work/interval.yaml"
+        status=0
+        "$bin" diff "$spec" "$work/interval.yaml" --format json > "$work/interval.json" || status=$?
+        test "$status" -eq 1
+        jq -e '.is_breaking and (.changes | length) == 1 and
+            .changes[0].operation == "GET /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/wait" and
+            .changes[0].field_path == "query.interval" and
+            .changes[0].code == "REQUEST_CONSTRAINT_TIGHTENED"' "$work/interval.json" > /dev/null
+
         # The pinned chart vendors PostgreSQL. Render locally, without cluster access.
         # Generated Secret data varies between renders. Only check the map.
         KUBECONFIG=/dev/null helm template airflow "$dir/chart" --namespace airflow > "$work/airflow.yaml"

@@ -53,8 +53,10 @@ Breaking changes on requests:
 - Narrowing a type (e.g., `number` &rarr; `integer`) (`REQUEST_TYPE_CHANGED`)
 - Removing `nullable` on a request field (`REQUEST_NULLABLE_REMOVED`)
 - Removing an allowed enum value (`REQUEST_ENUM_VALUE_REMOVED`)
-- Tightening validation bounds: lowering `maxLength`/`maximum`/`maxItems` or raising `minLength`/`minimum`/`minItems` (`REQUEST_CONSTRAINT_TIGHTENED`)
+- Tightening a validation bound such as a numeric limit, string length, array size or property count (`REQUEST_CONSTRAINT_TIGHTENED`)
 - Adding authentication to a previously unauthenticated endpoint (`AUTH_REQUIREMENT_ADDED`)
+
+An endpoint accepting a polling interval of zero seconds breaks existing callers if it starts requiring a positive number. OpenAPI 3.1 expresses that limit as `exclusiveMinimum: 0`. Swagger 2.0 and OpenAPI 3.0 use `minimum: 0` with `exclusiveMinimum: true`. For integers, a positive value is equivalent to `minimum: 1`. Tessera compares the effective limits so that equivalent rewrites do not require approval.
 
 Safe changes on requests:
 
@@ -73,6 +75,7 @@ Breaking changes on responses:
 - Making a guaranteed (`required`) response field optional (`RESPONSE_FIELD_MADE_OPTIONAL`)
 - Making a non-null response field `nullable` (`RESPONSE_MADE_NULLABLE`)
 - Widening or changing a response field type (e.g., `integer` &rarr; `number` or `string` &rarr; `integer`) (`RESPONSE_TYPE_CHANGED`)
+- Relaxing a response limit so the server can return values outside the previous range (`RESPONSE_CONSTRAINT_RELAXED`)
 
 Warnings & safe changes on responses:
 

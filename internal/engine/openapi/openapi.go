@@ -508,20 +508,23 @@ func diffConstraints(op, loc, fieldPath, dir string, oldS, newS *schema, mode do
 		if isMin && key != "minimum" {
 			had, has = true, true
 		}
+		if boundType(key) == numberType && oldS.types&newS.types&numberType == integerType {
+			oldV, newV = oldV.integer(isMin), newV.integer(isMin)
+		}
 		if had == has && oldV == newV {
 			continue
 		}
-		tightened := has && (!had || (isMin && newV > oldV) || (!isMin && newV < oldV))
+		tightened := has && (!had || newV.tighterThan(oldV, isMin))
 		action := "relaxed"
 		if tightened {
 			action = "tightened"
 		}
 		from, to := "unbounded", "unbounded"
 		if had {
-			from = fmt.Sprintf("%g", oldV)
+			from = oldV.String()
 		}
 		if has {
-			to = fmt.Sprintf("%g", newV)
+			to = newV.String()
 		}
 		*changes = append(*changes, domain.DiffChange{
 			Code:      strings.ToUpper(dir + "_constraint_" + action),
@@ -564,7 +567,7 @@ func parseOpenAPI(rawSpec string) (*parsedDoc, error) {
 	}
 
 	version, _ := root["openapi"].(string)
-	r := &resolver{root: root, swagger: hasSwag, active: map[string]int{}, schemaSiblings: strings.HasPrefix(version, "3.1.")}
+	r := &resolver{root: root, swagger: hasSwag, active: map[string]int{}, openAPI31: strings.HasPrefix(version, "3.1.")}
 	paths := asMap(root["paths"])
 	if _, exists := root["paths"]; exists && paths == nil {
 		return nil, fmt.Errorf("OpenAPI paths must be an object")
@@ -701,13 +704,13 @@ func (r *resolver) extractParams(raw any) map[string]*parsedParam {
 // resolver is scoped to one document. Track only references on the current
 // path so a shared schema still expands independently under sibling fields.
 type resolver struct {
-	swagger        bool
-	root           map[string]any
-	active         map[string]int
-	schemaSiblings bool
-	work           int
-	expanded       int
-	err            error
+	swagger   bool
+	root      map[string]any
+	active    map[string]int
+	openAPI31 bool
+	work      int
+	expanded  int
+	err       error
 }
 
 // Resolve chains of reference objects. A cycle of bare aliases has no
@@ -778,18 +781,6 @@ func requiredSet(v any) map[string]bool {
 		}
 	}
 	return out
-}
-
-func toFloat(v any) (float64, bool) {
-	switch n := v.(type) {
-	case int:
-		return float64(n), true
-	case int64:
-		return float64(n), true
-	case float64:
-		return n, true
-	}
-	return 0, false
 }
 
 func sortedKeys[V any](m map[string]V) []string {
