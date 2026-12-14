@@ -34,7 +34,7 @@ Open the loopback URL printed by the command. For regular use, rename the select
 
 ### Prerequisites
 
-- **Go 1.26.5+** (matching `go.mod`)
+- **Go 1.26.12+** (matching `go.mod`)
 - **Node.js 22.6+ & npm** (only required when building the embedded web UI)
 
 ```bash

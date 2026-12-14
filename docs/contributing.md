@@ -4,7 +4,7 @@ Contributions are welcome! Tessera v2 is a Go + React/TypeScript monorepo that c
 
 ## Prerequisites
 
-- **Go 1.26+**
+- **Go 1.26.12+**
 - **Node.js 22+ & npm** (for the embedded React + D3 UI in `frontend/`)
 - **Docker** (optional, for PostgreSQL integration testing or container builds)
 

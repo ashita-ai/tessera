@@ -1,6 +1,6 @@
 module github.com/ashita-ai/tessera
 
-go 1.26.5
+go 1.26.12
 
 require (
 	github.com/bufbuild/protocompile v0.14.1
