@@ -29,7 +29,8 @@ func (r *resolver) content(raw any, isRequest bool) contentSchemas {
 			r.err = fmt.Errorf("duplicate media type %q", key)
 			return nil
 		}
-		schemas[name] = r.expand(asMap(asMap(content[key])["schema"]), 0, 0, isRequest)
+		rawSchema := r.payloadSchema(asMap(content[key]), name)
+		schemas[name] = r.expand(rawSchema, 0, 0, isRequest)
 		if r.err != nil {
 			return nil
 		}

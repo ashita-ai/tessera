@@ -116,6 +116,70 @@ paths:
 	}
 }
 
+func TestValidationAddedToExistingMedia(t *testing.T) {
+	doc := func(media string) string {
+		return strings.ReplaceAll(composedDoc("{}", "{}"), "schema: {}", media)
+	}
+	for _, empty := range []string{"{}", "{schema: true}", "{schema: {}}", "{schema: {description: contents}}"} {
+		before := doc(empty)
+		for _, pair := range [][2]string{{before, doc("{}")}, {doc("{}"), before}} {
+			if d := compareSchemas(t, pair[0], pair[1], domain.CompatFull); len(d.Changes) != 0 {
+				t.Fatalf("equivalent unrestricted media %s: %+v", empty, d.Changes)
+			}
+		}
+		for _, tc := range []struct{ rule, code string }{
+			{"{pattern: '^abc'}", "PATTERN_ADDED"},
+			{"{type: array, items: {type: string}, uniqueItems: true}", "UNIQUE_ITEMS_ADDED"},
+		} {
+			after := doc("{schema: " + tc.rule + "}")
+			for _, mode := range []domain.CompatibilityMode{domain.CompatBackward, domain.CompatForward, domain.CompatFull, domain.CompatNone} {
+				d := compareSchemas(t, before, after, mode)
+				for _, dir := range []string{"request", "response"} {
+					code := strings.ToUpper(dir) + "_" + tc.code
+					breaks := mode == domain.CompatFull || (dir == "request" && mode == domain.CompatBackward) || (dir == "response" && mode == domain.CompatForward)
+					if !slices.ContainsFunc(d.Changes, func(ch domain.DiffChange) bool {
+						return ch.Code == code && ch.Direction == dir && ch.Operation == "POST /records" &&
+							(ch.Severity == domain.SeverityBreaking) == breaks
+					}) {
+						t.Fatalf("%s %s expected %s breaking=%v: %+v", mode, empty, code, breaks, d.Changes)
+					}
+				}
+			}
+		}
+	}
+}
+
+func TestRemovingValidationPreservesMediaSupport(t *testing.T) {
+	before := composedDoc("{type: string}", "{type: string}")
+	after := strings.ReplaceAll(before, "schema: {type: string}", "{}")
+	for _, mode := range []domain.CompatibilityMode{domain.CompatBackward, domain.CompatForward, domain.CompatFull, domain.CompatNone} {
+		d := compareSchemas(t, before, after, mode)
+		if len(d.Changes) != 2 || d.Changes[0].Code != "REQUEST_SCHEMA_REMOVED" || d.Changes[1].Code != "RESPONSE_SCHEMA_REMOVED" ||
+			(d.Changes[0].Severity == domain.SeverityBreaking) != (mode == domain.CompatForward || mode == domain.CompatFull) ||
+			(d.Changes[1].Severity == domain.SeverityBreaking) != (mode == domain.CompatBackward || mode == domain.CompatFull) {
+			t.Fatalf("%s: %+v", mode, d.Changes)
+		}
+	}
+}
+
+func TestInvalidPayloadSchemaIsNotAnUnrestrictedPayload(t *testing.T) {
+	for _, invalid := range []string{"false", "null", "not-a-schema", "[string]"} {
+		doc := composedDoc(invalid, "{}")
+		if _, err := openapi.New().Parse(doc); err == nil || !strings.Contains(err.Error(), "application/json") {
+			t.Fatalf("unexpected validation for %s: %v", invalid, err)
+		}
+	}
+	const query = "openapi: 3.1.0\npaths: {/records: {get: {parameters: [{in: query, name: key, schema: true}]}}}"
+	next := strings.Replace(query, "schema: true", "schema: {pattern: '^abc'}", 1)
+	d := compareSchemas(t, query, next, domain.CompatBackward)
+	if d.BreakingCount != 1 || d.Changes[0].FieldPath != "query.key" || d.Changes[0].Code != "REQUEST_PATTERN_ADDED" {
+		t.Fatalf("missed query constraint: %+v", d.Changes)
+	}
+	if _, err := openapi.New().Parse(strings.Replace(query, "schema: true", "schema: false", 1)); err == nil || !strings.Contains(err.Error(), "query parameter key") {
+		t.Fatalf("unsupported query schema silently dropped: %v", err)
+	}
+}
+
 func TestSharedSchemaVisibilityAndHeaderCase(t *testing.T) {
 	const doc = `openapi: 3.0.3
 paths:

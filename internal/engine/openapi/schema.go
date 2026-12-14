@@ -3,7 +3,6 @@ package openapi
 import (
 	"encoding/json"
 	"fmt"
-
 	"strings"
 )
 
@@ -81,6 +80,31 @@ func (types typeSet) String() string {
 	return strings.Join(names, " | ")
 }
 
+// Other than the type itself, does this schema constrain the value?
+func (s *schema) hasConstraints() bool {
+	return s.hidden || s.closed || s.uniqueItems || s.items != nil || s.additional != nil ||
+		len(s.patterns)+len(s.properties)+len(s.required)+len(s.enum)+len(s.bounds)+len(s.choices) > 0
+}
+
+// A missing schema and OpenAPI 3.1's true schema impose no validation.
+// A false schema accepts no payloads, so treating it as absent would
+// reverse the compatibility verdict.
+func (r *resolver) payloadSchema(container map[string]any, label string) map[string]any {
+	raw, present := container["schema"]
+	if !present || (r.openAPI31 && raw == true) {
+		return nil
+	}
+	if obj := asMap(raw); obj != nil {
+		return obj
+	}
+	if r.openAPI31 && raw == false {
+		r.err = fmt.Errorf("%s uses an unsupported false schema that accepts no values", label)
+	} else {
+		r.err = fmt.Errorf("invalid schema for %s, expected a schema object", label)
+	}
+	return nil
+}
+
 // expand follows schema locations only. Depth includes references and
 // composition, while level advances only on a property or array element.
 // A recursive model can stop at a child, but a cycle of operands applied to
@@ -130,8 +154,7 @@ func (r *resolver) expand(raw map[string]any, depth, level int, request bool) *s
 	if s == nil {
 		return nil
 	}
-	hasConstraints := s.hidden || s.closed || s.uniqueItems || s.items != nil || s.additional != nil ||
-		len(s.patterns)+len(s.properties)+len(s.required)+len(s.enum)+len(s.bounds) > 0
+	hasConstraints := s.hasConstraints()
 	if s.types != anyType || hasConstraints {
 		parts = append(parts, s)
 	}

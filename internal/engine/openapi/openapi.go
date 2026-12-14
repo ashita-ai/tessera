@@ -262,21 +262,24 @@ func diffSchema(op, loc, fieldPath string, oldS, newS *schema, isRequest bool, m
 	if isRequest {
 		dir = "request"
 	}
-	if oldS == nil {
-		return
-	}
 	if newS == nil {
+		if oldS == nil || (oldS.types == anyType && !oldS.hasConstraints()) {
+			return
+		}
 		*changes = append(*changes, domain.DiffChange{
 			Code:      strings.ToUpper(dir) + "_SCHEMA_REMOVED",
 			Operation: op,
 			Path:      op + "." + loc,
 			FieldPath: fieldPath,
 			Direction: dir,
-			Severity:  engine.DirectionalSeverity(mode, true),
+			Severity:  engine.DirectionalSeverity(mode, !isRequest),
 			Message:   fmt.Sprintf("%s schema removed at %s", dir, loc),
 		})
 		return
 	}
+	// Existing representations without a schema accept any payload. Compare
+	// new validation rules just as we would against an explicit empty schema.
+	oldS = unconstrainedIfNil(oldS)
 
 	if len(oldS.choices) > 0 || len(newS.choices) > 0 {
 		if diffTagged(op, loc, fieldPath, oldS, newS, isRequest, mode, changes) {
@@ -421,8 +424,11 @@ func diffSchema(op, loc, fieldPath string, oldS, newS *schema, isRequest bool, m
 	for _, prop := range sortedKeys(oldProps) {
 		subLoc := loc + "." + prop
 		subField := joinFieldPath(fieldPath, prop)
-		newPropVal, exists := newProps[prop]
-		if !exists {
+		oldField, newField := oldS.properties[prop], newS.properties[prop]
+		// A key mentioned only by required can become optional while the
+		// dictionary still accepts it under the same value schema.
+		dictionaryKey := oldField == nil && newField == nil
+		if _, exists := newProps[prop]; !exists && (!dictionaryKey || newS.closed) {
 			if isRequest {
 				*changes = append(*changes, domain.DiffChange{
 					Code:      "REQUEST_FIELD_REMOVED",
@@ -450,7 +456,18 @@ func diffSchema(op, loc, fieldPath string, oldS, newS *schema, isRequest bool, m
 		diffRequiredness(domain.DiffChange{
 			Code: strings.ToUpper(dir) + "_FIELD", Operation: op, Path: op + "." + subLoc, FieldPath: subField, Direction: dir,
 		}, oldReq[prop], newReq[prop], mode, changes)
-		diffSchema(op, subLoc, subField, oldProps[prop], newPropVal, isRequest, mode, changes)
+		if dictionaryKey {
+			continue // Both value schemas were compared once at the wildcard path.
+		}
+		// Required names are present in fields() even without a declaration.
+		// Resolve the effective dictionary value only for a named override.
+		if oldField == nil {
+			oldField = unconstrainedIfNil(oldS.additional)
+		}
+		if newField == nil {
+			newField = unconstrainedIfNil(newS.additional)
+		}
+		diffSchema(op, subLoc, subField, oldField, newField, isRequest, mode, changes)
 	}
 
 	for _, prop := range sortedKeys(newProps) {
@@ -461,7 +478,7 @@ func diffSchema(op, loc, fieldPath string, oldS, newS *schema, isRequest bool, m
 		subField := joinFieldPath(fieldPath, prop)
 		// A newly named key can override the value type that applied
 		// to it when it was part of a dictionary.
-		if oldS.additional != nil {
+		if oldS.additional != nil && newS.properties[prop] != nil {
 			diffSchema(op, subLoc, subField, oldS.additional, newProps[prop], isRequest, mode, changes)
 		}
 		if isRequest && newReq[prop] {
@@ -475,9 +492,15 @@ func diffSchema(op, loc, fieldPath string, oldS, newS *schema, isRequest bool, m
 				Message:   fmt.Sprintf("New required request field %q added to %s", subField, op),
 			})
 		} else if !isRequest && oldS.closed {
+			// Impact filtering checks every reader of the enclosing object.
+			// Dots in a literal key must not invent a narrower parent path.
+			scope := subField
+			if strings.Contains(prop, ".") {
+				scope = joinFieldPath(fieldPath, "*")
+			}
 			*changes = append(*changes, domain.DiffChange{
 				Code:      "RESPONSE_CLOSED_FIELD_ADDED",
-				Operation: op, Path: op + "." + subLoc, FieldPath: subField, Direction: dir,
+				Operation: op, Path: op + "." + subLoc, FieldPath: scope, Direction: dir,
 				Severity: engine.DirectionalSeverity(mode, true),
 				Message:  fmt.Sprintf("Response field %q was added to an object that forbade extra fields on %s", subField, op),
 			})
@@ -689,9 +712,9 @@ func (r *resolver) extractParams(raw any) map[string]*parsedParam {
 		if in == "header" {
 			key = strings.ToLower(name)
 		}
-		rawSchema := asMap(p["schema"])
-		if r.swagger && in != "body" {
-			rawSchema = p
+		rawSchema := p
+		if !r.swagger || in == "body" {
+			rawSchema = r.payloadSchema(p, in+" parameter "+name)
 		}
 		if _, dup := out[in+":"+key]; dup && r.swagger {
 			r.err = fmt.Errorf("duplicate Swagger parameter %q in %s", name, in)
