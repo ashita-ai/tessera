@@ -75,6 +75,14 @@ export async function checkRebase(binary, cwd) {
     const response = () => page.waitForResponse(r => r.url().endsWith("/acknowledge") && r.request().method() === "POST");
     const notes = page.getByRole("textbox", { name: /^Notes for / }).first();
     await notes.fill("Client updated");
+    const consumer = await notes.getAttribute("aria-label");
+    const name = consumer.slice("Notes for ".length);
+    const link = page.getByRole("link", { name, exact: true }).first();
+    await link.click();
+    await page.getByRole("heading", { name, exact: true }).first().waitFor();
+    await page.goBack();
+    await notes.waitFor();
+    assert.equal(await notes.inputValue(), "Client updated");
     let blocked;
     await page.route("**/acknowledge", async route => {
       const post = route.request();
@@ -101,6 +109,8 @@ export async function checkRebase(binary, cwd) {
     await page.getByText("Another caller still needs this field", { exact: true }).first().waitFor();
     assert.equal((await active()).raw_spec, raw);
     await keep.click();
+    await button("Discard draft").click();
+    assert(await button("Block").first().isDisabled());
     assert.equal((await pending())[0].id, next.id);
     await notes.fill("Verified both clients");
     const acknowledged = response();

@@ -478,6 +478,7 @@ function ChangeSetReview({ id }: { id: string }) {
                       )}
 
                       <ConsumerResponse
+                        reviewId={id}
                         consumerId={svc.service_id}
                         name={svc.service_name}
                         saved={ack}

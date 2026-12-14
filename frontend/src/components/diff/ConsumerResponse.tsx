@@ -1,10 +1,12 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { ApiError, type AckResponse, type Acknowledgment } from "@/lib/api";
-import { afterResponse, responseDraft, responseInput, responseState } from "@/lib/responseDraft";
+import { afterResponse, responseDraft, responseInput, responseState, unchangedResponse, type ResponseDraft } from "@/lib/responseDraft";
 import { cn, extractErrorMessage, formatTimestamp } from "@/lib/utils";
 import { useToast } from "@/components/shared/Toast";
 
 interface Props {
+  reviewId: string;
   consumerId: string;
   name: string;
   saved?: Acknowledgment;
@@ -21,14 +23,35 @@ const actions = [
   { response: "blocked", label: "Block", active: "border-red bg-red-dim text-red" },
 ] as const;
 
-export function ConsumerResponse({ consumerId, name, saved, canRespond, busy, refreshFailed, retry, respond }: Props) {
+// Keep unsent text in this tab's in-memory cache across a service visit.
+// Each consumer card is mounted for one review and service. Preserve its
+// original revision so returning after a concurrent change requires review.
+function useResponseDraft(review: string, consumer: string, saved?: Acknowledgment) {
+  const client = useQueryClient();
+  const [draft, setDraft] = useState(() =>
+    client.getQueryData<ResponseDraft>(["response-draft", review, consumer]) ?? responseDraft(saved));
+  const latest = useRef(draft);
+  useLayoutEffect(() => { latest.current = draft; }, [draft]);
+  useLayoutEffect(() => () => {
+    const queryKey = ["response-draft", review, consumer];
+    const value = latest.current;
+    if (value.notes || value.deadline || value.copied || value.superseded === value.revision) {
+      client.setQueryData(queryKey, value);
+    } else {
+      client.removeQueries({ queryKey, exact: true });
+    }
+  }, [client, review, consumer]);
+  return [draft, setDraft] as const;
+}
+
+export function ConsumerResponse({ reviewId, consumerId, name, saved, canRespond, busy, refreshFailed, retry, respond }: Props) {
   const toast = useToast();
-  const [draft, setDraft] = useState(() => responseDraft(saved));
+  const [draft, setDraft] = useResponseDraft(reviewId, consumerId, saved);
   const [sending, setSending] = useState(false);
   const notes = useRef<HTMLTextAreaElement>(null);
   const notice = useRef<HTMLDivElement>(null);
   const rejectedButton = useRef<Element | null>(null);
-  const dirty = !!(draft.notes || draft.deadline);
+  const dirty = !!(draft.notes || draft.deadline || draft.copied);
   const state = responseState(draft, saved);
   const disabled = !canRespond || busy || sending || refreshFailed || state !== "current";
 
@@ -41,11 +64,11 @@ export function ConsumerResponse({ consumerId, name, saved, canRespond, busy, re
   }, [sending, draft.superseded]);
 
   const send = async (response: AckResponse) => {
-    if (disabled) return;
+    if (disabled || unchangedResponse(draft, response, saved)) return;
     const target = document.activeElement;
     setSending(true);
     try {
-      const revision = await respond(responseInput(consumerId, draft, response));
+      const revision = await respond(responseInput(consumerId, draft, response, saved));
       setDraft((current) => afterResponse(current, draft, response, revision));
     } catch (error) {
       if (error instanceof ApiError && error.code === "ACKNOWLEDGMENT_STALE") {
@@ -135,16 +158,24 @@ export function ConsumerResponse({ consumerId, name, saved, canRespond, busy, re
               className="mt-1 block w-full min-w-0 rounded border border-line bg-bg-raised px-2 py-1 text-xs text-t1 [color-scheme:dark]"
             />
           </label>
+          {dirty && state === "current" && !sending && (
+            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-t2">
+              <span>Unsent draft · this tab only</span>
+              <button type="button" className="py-1 text-accent hover:underline" onClick={() => reconcile("discard")}>
+                Discard draft
+              </button>
+            </div>
+          )}
           {sending && <p role="status" className="text-xs text-t2">Updating response…</p>}
           <div className="flex flex-wrap gap-1.5">
             {actions.map(({ response, label, active }) => (
-              <button key={response} type="button" aria-pressed={saved?.response === response} aria-disabled={disabled}
+              <button key={response} type="button" aria-pressed={saved?.response === response} aria-disabled={disabled || unchangedResponse(draft, response, saved)}
                 onClick={() => void send(response)}
                 className={cn(
                   "flex-1 whitespace-nowrap rounded border px-1.5 py-2 text-xs font-medium aria-disabled:cursor-not-allowed aria-disabled:opacity-50",
                   saved?.response === response ? active : "border-line bg-bg-raised text-t2 hover:border-line-strong hover:text-t1",
                 )}>
-                {label}
+                {response === "approved" && saved?.response === response ? "Approve again" : label}
               </button>
             ))}
           </div>

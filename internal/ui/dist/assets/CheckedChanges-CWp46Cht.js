@@ -1,4 +1,4 @@
-import{b as d,j as e}from"./vendor-react-CtW8rmCB.js";import{aa as p,ab as u}from"./index-_ISoz24X.js";const g={openapi:{label:"OpenAPI 3.x (Orders HTTP)",description:"Required request parameter added & response field type narrowed",oldSpec:`openapi: 3.0.3
+import{b as d,j as e}from"./vendor-react-CtW8rmCB.js";import{aa as p,ab as u}from"./index-0bS-8P1I.js";const g={openapi:{label:"OpenAPI 3.x (Orders HTTP)",description:"Required request parameter added & response field type narrowed",oldSpec:`openapi: 3.0.3
 info:
   title: Orders API
   version: 1.4.0

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { api, ApiError } from "../src/lib/api.ts";
-import { afterResponse, responseDraft, responseInput, responseState } from "../src/lib/responseDraft.ts";
+import { afterResponse, responseDraft, responseInput, responseState, unchangedResponse } from "../src/lib/responseDraft.ts";
 
 const saved = {
   id: "rev-a", response: "migrating", notes: "Previous reviewer’s plan",
@@ -75,4 +75,35 @@ test("POST sends the observed ID and surfaces a stale acknowledgment without rep
   await assert.rejects(api.acknowledgeChangeSet("review", input), (err) =>
     err instanceof ApiError && err.status === 409 && err.code === "ACKNOWLEDGMENT_STALE");
   assert.equal(fetch.mock.callCount(), 1);
+});
+
+test("repeating a response cannot silently drop a plan, deadline, or approval note", () => {
+  const plan = { ...saved, migration_deadline: "2027-03-04T12:34:56.111Z" };
+  const blank = responseDraft(plan);
+  assert.equal(unchangedResponse(blank, "migrating", plan), true);
+  assert.equal(unchangedResponse({ ...blank, notes: " " }, "migrating", plan), true);
+  const notes = { ...blank, notes: "Testing" };
+  assert.equal(unchangedResponse(notes, "migrating", plan), false);
+  assert.equal(responseInput("app", notes, "migrating", plan).migration_deadline, plan.migration_deadline);
+  const date = { ...blank, deadline: "2030-04-01T12:00" };
+  assert.equal(responseInput("app", date, "migrating", plan).notes, saved.notes);
+  assert.equal(responseInput("app", date, "approved", plan).notes, undefined);
+  assert.equal(responseInput("app", date, "approved", plan).migration_deadline, undefined);
+  assert.equal(unchangedResponse(date, "blocked", { ...plan, response: "blocked" }), true);
+  const approved = { ...plan, response: "approved" };
+  assert.equal(unchangedResponse(blank, "approved", approved), false);
+  assert.equal(responseInput("app", blank, "approved", approved).notes, approved.notes);
+  assert.equal(responseInput("app", blank, "approved", { ...approved, id: "newer" }).notes, undefined);
+});
+
+test("a copied plan retains deadline precision and can be deliberately cleared", () => {
+  const plan = { ...saved, migration_deadline: "2027-03-04T12:34:56.123Z" };
+  const copy = responseDraft(plan, true);
+  assert.equal(responseInput("app", copy, "migrating", plan).migration_deadline, plan.migration_deadline);
+  const cleared = { ...copy, notes: "", deadline: "" };
+  assert.equal(unchangedResponse(cleared, "migrating", plan), false);
+  const input = responseInput("app", cleared, "migrating", plan);
+  assert.equal(input.notes, undefined);
+  assert.equal(input.migration_deadline, undefined);
+  assert.equal(afterResponse(cleared, cleared, "migrating", "rev-b").copied, undefined);
 });

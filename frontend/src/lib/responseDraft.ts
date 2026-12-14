@@ -5,6 +5,8 @@ export interface ResponseDraft {
   revision: string;
   notes: string;
   deadline: string;
+  // When explicitly editing a copy, clearing a field is intentional.
+  copied?: boolean;
   // After a successful write or a 409, the old revision is no longer
   // trustworthy, even if the following GET failed or returned cached data.
   superseded?: string;
@@ -13,6 +15,7 @@ export interface ResponseDraft {
 export function responseDraft(saved?: Acknowledgment, copy = false): ResponseDraft {
   return {
     revision: saved?.id || "none",
+    ...(copy && { copied: true }),
     notes: copy ? saved?.notes ?? "" : "",
     deadline: copy && saved?.migration_deadline
       ? format(new Date(saved.migration_deadline), "yyyy-MM-dd'T'HH:mm")
@@ -26,15 +29,26 @@ export function responseState(draft: ResponseDraft, saved?: Acknowledgment) {
   return revision === draft.revision ? "current" : "changed";
 }
 
-export function responseInput(consumerId: string, draft: ResponseDraft, response: AckResponse) {
+// A repeated approval can release a hold after a coverage gap is resolved.
+// The other actions must not erase a saved response on a second click.
+export function unchangedResponse(draft: ResponseDraft, response: AckResponse, saved?: Acknowledgment) {
+  return saved?.response === response && response !== "approved" && !draft.copied &&
+    !draft.notes.trim() && (response !== "migrating" || !draft.deadline);
+}
+
+export function responseInput(consumerId: string, draft: ResponseDraft, response: AckResponse, saved?: Acknowledgment) {
+  const existing = saved?.response === response && saved.id === draft.revision ? saved : undefined;
+  const keep = draft.copied ? undefined : existing;
+  const previous = existing?.migration_deadline;
+  const deadline = draft.deadline
+    ? previous && responseDraft(existing, true).deadline === draft.deadline ? previous : new Date(draft.deadline).toISOString()
+    : keep?.migration_deadline;
   return {
     consumer_service_id: consumerId,
     expected_acknowledgment_id: draft.revision,
     response,
-    notes: draft.notes.trim() || undefined,
-    migration_deadline: response === "migrating" && draft.deadline
-      ? new Date(draft.deadline).toISOString()
-      : undefined,
+    notes: draft.notes.trim() || keep?.notes || undefined,
+    migration_deadline: response === "migrating" ? deadline : undefined,
   };
 }
 
