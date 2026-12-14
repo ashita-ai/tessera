@@ -415,23 +415,16 @@ func classifyImageKind(image string) (domain.NodeKind, bool) {
 
 // discoverCodeMarkerServices inspects directories for go.mod, package.json, pyproject.toml,
 // requirements.txt, and Dockerfile to detect services and languages even with zero tessera.yaml/compose/openapi.
-func discoverCodeMarkerServices(absRoot string, svcs map[string]*serviceRecord, ensureSvc func(name, rootPath, source string, kind domain.NodeKind) *serviceRecord) {
-	type dirMarker struct {
-		relDir      string
-		lang        string
-		inferredSvc string
-		isWorkspace bool
-		hasGoMod    bool
-		hasPkgJSON  bool
-		hasPy       bool
-		hasDocker   bool
-	}
-	markers := map[string]*dirMarker{}
-	getMarker := func(relDir string) *dirMarker {
+func discoverCodeMarkerServices(root *os.Root, svcs map[string]*serviceRecord, ensureSvc func(name, rootPath, source string, kind domain.NodeKind) *serviceRecord, specDirs []string) map[string]bool {
+	absRoot := root.Name()
+	entryDirs := map[string]bool{}
+	unclaimed := map[string]bool{}
+	markers := map[string]*projectMarker{}
+	getMarker := func(relDir string) *projectMarker {
 		relDir = normalizeRelPath(relDir)
 		m, ok := markers[relDir]
 		if !ok {
-			m = &dirMarker{relDir: relDir}
+			m = &projectMarker{}
 			markers[relDir] = m
 		}
 		return m
@@ -472,7 +465,7 @@ func discoverCodeMarkerServices(absRoot string, svcs map[string]*serviceRecord, 
 			if m.lang == "" {
 				m.lang = "go"
 			}
-			if data, err := os.ReadFile(path); err == nil {
+			if data, ok := readCandidate(root, rel, 1<<20); ok {
 				if match := reGoModModule.FindSubmatch(data); len(match) > 1 {
 					if name := deriveGoModuleServiceName(string(match[1])); name != "" {
 						m.inferredSvc = name
@@ -481,58 +474,49 @@ func discoverCodeMarkerServices(absRoot string, svcs map[string]*serviceRecord, 
 			}
 		case "package.json":
 			m := getMarker(relDir)
-			m.hasPkgJSON = true
-			if data, err := os.ReadFile(path); err == nil {
-				var pkg struct {
-					Name            string            `json:"name"`
-					Workspaces      any               `json:"workspaces"`
-					Dependencies    map[string]string `json:"dependencies"`
-					DevDependencies map[string]string `json:"devDependencies"`
-				}
-				if json.Unmarshal(data, &pkg) == nil {
-					if pkg.Workspaces != nil {
-						m.isWorkspace = true
-					}
-					if name := cleanPkgName(pkg.Name); name != "" && m.inferredSvc == "" {
-						m.inferredSvc = name
-					}
-					if _, hasTS := pkg.DevDependencies["typescript"]; hasTS {
-						m.lang = "typescript"
-					} else if _, hasTS2 := pkg.Dependencies["typescript"]; hasTS2 {
-						m.lang = "typescript"
-					}
-				}
-			}
+			data, _ := readCandidate(root, rel, 1<<20)
+			m.nodePackage(data)
 			if m.lang == "" {
-				if _, err := os.Stat(filepath.Join(filepath.Dir(path), "tsconfig.json")); err == nil {
+				if _, err := root.Stat(joinRel(relDir, "tsconfig.json")); err == nil {
 					m.lang = "typescript"
 				} else {
 					m.lang = "javascript"
 				}
 			}
-		case "pyproject.toml":
-			m := getMarker(relDir)
-			m.hasPy = true
-			if m.lang == "" {
-				m.lang = "python"
-			}
-			if data, err := os.ReadFile(path); err == nil {
-				if match := rePyProjName.FindSubmatch(data); len(match) > 1 && m.inferredSvc == "" {
-					m.inferredSvc = strings.TrimSpace(string(match[1]))
-				}
-			}
-		case "requirements.txt":
-			m := getMarker(relDir)
-			m.hasPy = true
-			if m.lang == "" {
-				m.lang = "python"
-			}
+		case "pyproject.toml", "requirements.txt":
+			data, _ := readCandidate(root, rel, 1<<20)
+			getMarker(relDir).pythonPackage(data, lower == "pyproject.toml")
 		case "dockerfile":
-			m := getMarker(relDir)
-			m.hasDocker = true
+			getMarker(relDir).docker = true
+		default:
+			if !entryDirs[relDir] && markerEntry(root, rel, lower) {
+				entryDirs[relDir] = true
+			}
 		}
 		return nil
 	})
+	// Retain packages with a contract, even where they are hosted by
+	// another process. Attribute each entry point or document to the
+	// closest package, never a sibling or an enclosing workspace.
+	nearest := func(dir string) *projectMarker {
+		for dir != "" {
+			if m := markers[dir]; m != nil {
+				return m
+			}
+			dir = normalizeRelPath(filepath.Dir(dir))
+		}
+		return nil
+	}
+	for _, dir := range specDirs {
+		if m := nearest(dir); m != nil {
+			m.contract = true
+		}
+	}
+	for dir := range entryDirs {
+		if m := nearest(dir); m != nil {
+			m.launch = true
+		}
+	}
 
 	// Skip image-only compose services (like ollama) when checking code-marker language enrichment
 	for _, rec := range svcs {
@@ -551,40 +535,41 @@ func discoverCodeMarkerServices(absRoot string, svcs map[string]*serviceRecord, 
 	// Build lookup of already-claimed rootPaths
 	claimedRoots := map[string]*serviceRecord{}
 	appServiceCount := 0
+	hasRoot := false
 	for _, rec := range svcs {
 		if rec.kind == domain.NodeService && !rec.imageOnly {
 			appServiceCount++
 			if rec.rootPath != "" {
 				claimedRoots[rec.rootPath] = rec
+			} else {
+				hasRoot = true
 			}
 		}
 	}
 
 	// 2. Register subdirectory code-marker services (skip root "" for now)
-	dirs := make([]string, 0, len(markers))
-	for dir := range markers {
-		dirs = append(dirs, dir)
-	}
-	sort.Strings(dirs)
-
-	for _, dir := range dirs {
+	for _, dir := range sortedKeys(markers) {
 		if dir == "" {
 			continue
 		}
 		m := markers[dir]
-		if m.isWorkspace {
-			continue
-		}
 		if existing, ok := claimedRoots[dir]; ok {
 			if existing.language == "" && m.lang != "" {
 				existing.language = m.lang
 			}
 			continue
 		}
+		if !m.runnable(dir) {
+			unclaimed[dir] = true
+			continue
+		}
 		// Skip nested subdirs inside an already claimed service root
 		insideClaimed := false
 		for cr := range claimedRoots {
 			if strings.HasPrefix(dir, cr+"/") {
+				if parent := markers[cr]; parent != nil && parent.workspace && claimedRoots[cr].source == "code-marker" {
+					continue
+				}
 				insideClaimed = true
 				break
 			}
@@ -593,26 +578,30 @@ func discoverCodeMarkerServices(absRoot string, svcs map[string]*serviceRecord, 
 			continue
 		}
 
-		// Create a service for marker directories that represent standalone packages/services
-		if m.hasGoMod || m.hasPkgJSON || m.hasPy || m.hasDocker {
-			name := filepath.Base(dir)
-			if m.inferredSvc != "" && isSimpleDirName(name) {
-				name = m.inferredSvc
+		name := filepath.Base(dir)
+		if m.inferredSvc != "" && isSimpleDirName(name) {
+			name = m.inferredSvc
+		} else if name == "src" && m.docker {
+			// A nested build context commonly lives at <service>/src.
+			// Do not create a second service literally named "src".
+			parent := filepath.Base(filepath.Dir(dir))
+			if rec := svcs[parent]; rec != nil && rec.kind == domain.NodeService {
+				name = parent
 			}
-			rec := ensureSvc(name, dir, "code-marker", domain.NodeService)
-			if rec != nil {
-				if rec.language == "" {
-					rec.language = m.lang
-				}
-				claimedRoots[dir] = rec
-				appServiceCount++
+		}
+		rec := ensureSvc(name, dir, "code-marker", domain.NodeService)
+		if rec != nil {
+			if rec.language == "" {
+				rec.language = m.lang
 			}
+			claimedRoots[dir] = rec
+			appServiceCount++
 		}
 	}
 
 	// Infer a root service only when there is application evidence. A directory
 	// alone is not a service. Standalone specs are assigned in the next pass.
-	if appServiceCount == 0 {
+	if appServiceCount == 0 || (!hasRoot && entryDirs[""] && markers[""] != nil) {
 		rootM := markers[""]
 		svcName := filepath.Base(absRoot)
 		lang := ""
@@ -623,10 +612,10 @@ func discoverCodeMarkerServices(absRoot string, svcs map[string]*serviceRecord, 
 			lang = rootM.lang
 		}
 		if lang == "" {
-			lang = detectDominantLanguage(absRoot)
+			lang = detectLanguageOutside(absRoot, unclaimed)
 		}
 		if rootM == nil && lang == "" {
-			return
+			return unclaimed
 		}
 		if svcName != "" && svcName != "." && svcName != "/" {
 			rec := ensureSvc(svcName, "", "code-marker", domain.NodeService)
@@ -642,6 +631,7 @@ func discoverCodeMarkerServices(absRoot string, svcs map[string]*serviceRecord, 
 			}
 		}
 	}
+	return unclaimed
 }
 
 // analyzeCodebase performs deep static analysis of source files, manifests, and config files
@@ -654,12 +644,13 @@ func analyzeCodebase(
 	addDep func(domain.InferredDepInfo),
 	res *AutoDetectResult,
 	synthesizeContracts bool,
+	unclaimed map[string]bool,
 ) {
 	absRoot := root.Name()
 	signalsBySvc := map[string]*codeSignals{}
 	appServices := []*serviceRecord{}
 	goServices := []*serviceRecord{}
-	var rootSvc *serviceRecord
+	byDir := map[string][]string{}
 
 	for _, rec := range svcs {
 		if rec.kind == domain.NodeService && !rec.imageOnly {
@@ -668,13 +659,30 @@ func analyzeCodebase(
 			if rec.language == "go" || strings.HasPrefix(rec.rootPath, "cmd/") {
 				goServices = append(goServices, rec)
 			}
-			if rec.rootPath == "" {
-				if rootSvc == nil || (rec.hasExplicitR && !rootSvc.hasExplicitR) ||
-					(rec.hasExplicitR == rootSvc.hasExplicitR && rec.name < rootSvc.name) {
-					rootSvc = rec
+			byDir[rec.rootPath] = append(byDir[rec.rootPath], rec.name)
+		}
+	}
+	// Resolve shared roots once. Without a unique owner, avoid assigning
+	// every source file to the alphabetically first worker.
+	ownerByDir := map[string]*serviceRecord{}
+	for dir, names := range byDir {
+		hint := filepath.Base(dir)
+		if dir == "" {
+			hint = filepath.Base(absRoot)
+		}
+		owner := projectOwner(names, svcs, hint)
+		if owner == "" {
+			var identified []string
+			for _, name := range names {
+				if len(svcs[name].ifaces) > 0 {
+					identified = append(identified, name)
 				}
 			}
+			if len(identified) == 1 {
+				owner = identified[0]
+			}
 		}
+		ownerByDir[dir] = svcs[owner]
 	}
 	// Deterministic ordering for appServices
 	sort.Slice(appServices, func(i, j int) bool { return appServices[i].name < appServices[j].name })
@@ -696,24 +704,16 @@ func analyzeCodebase(
 
 	// Assign a file path to its owning application service
 	assignFileToService := func(relPath string) *serviceRecord {
-		best := (*serviceRecord)(nil)
-		bestLen := -1
-		for _, rec := range appServices {
-			if rec.rootPath == "" {
-				continue
+		for dir := normalizeRelPath(filepath.Dir(relPath)); dir != ""; dir = normalizeRelPath(filepath.Dir(dir)) {
+			if owner, ok := ownerByDir[dir]; ok {
+				return owner
 			}
-			if relPath == rec.rootPath || strings.HasPrefix(relPath, rec.rootPath+"/") {
-				if len(rec.rootPath) > bestLen {
-					bestLen = len(rec.rootPath)
-					best = rec
-				}
+			if unclaimed[dir] {
+				return nil
 			}
 		}
-		if best != nil {
-			return best
-		}
-		if rootSvc != nil {
-			return rootSvc
+		if owner, ok := ownerByDir[""]; ok {
+			return owner
 		}
 		ext := strings.ToLower(filepath.Ext(relPath))
 		base := strings.ToLower(filepath.Base(relPath))
@@ -859,7 +859,12 @@ func analyzeCodebase(
 	for _, rec := range appServices {
 		sig := signalsBySvc[rec.name]
 
-		// Also include any docker-compose/k8s infra dependencies already wired in rec.deps
+		// Only source and configuration signals can produce code evidence.
+		// Explicit edges also populate runtime needs, but feeding them back
+		// into inference would manufacture an extra source for each edge.
+		codeDatabases := sortedKeys(sig.databases)
+		codeQueues := sortedKeys(sig.queues)
+		codeExternal := sortedKeys(sig.externalAPIs)
 		for depName := range rec.deps {
 			if target, ok := svcs[depName]; ok {
 				switch target.kind {
@@ -874,7 +879,7 @@ func analyzeCodebase(
 		}
 
 		// Wire Databases
-		for _, dbName := range sortedKeys(sig.databases) {
+		for _, dbName := range codeDatabases {
 			nodeName := dbName
 			if mapped, ok := existingInfraByType[dbName]; ok {
 				nodeName = mapped
@@ -892,7 +897,7 @@ func analyzeCodebase(
 		}
 
 		// Wire Queues
-		for _, qName := range sortedKeys(sig.queues) {
+		for _, qName := range codeQueues {
 			nodeName := qName
 			if mapped, ok := existingInfraByType[qName]; ok {
 				nodeName = mapped
@@ -910,7 +915,7 @@ func analyzeCodebase(
 		}
 
 		// Wire External APIs
-		for _, extName := range sortedKeys(sig.externalAPIs) {
+		for _, extName := range codeExternal {
 			if _, exists := svcs[extName]; !exists {
 				ensureSvc(extName, "", "code-analysis", domain.NodeExternal)
 			}
@@ -1605,12 +1610,22 @@ func isSimpleDirName(dirName string) bool {
 }
 
 func detectDominantLanguage(absRoot string) string {
+	return detectLanguageOutside(absRoot, nil)
+}
+
+func detectLanguageOutside(absRoot string, unclaimed map[string]bool) string {
 	counts := map[string]int{}
 	_ = filepath.WalkDir(absRoot, func(path string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return nil
 		}
 		if d.IsDir() {
+			if len(unclaimed) > 0 {
+				rel, _ := filepath.Rel(absRoot, path)
+				if unclaimed[normalizeRelPath(rel)] {
+					return filepath.SkipDir
+				}
+			}
 			if skipDirs[d.Name()] || (strings.HasPrefix(d.Name(), ".") && path != absRoot) {
 				return filepath.SkipDir
 			}

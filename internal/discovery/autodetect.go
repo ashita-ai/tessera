@@ -222,6 +222,7 @@ func AutoDetectWithOptions(rootDir string, opts AutoDetectOptions) (*AutoDetectR
 		producer string
 	}
 	var rawSpecs []DiscoveredSpec
+	var aspireFiles []string
 	manifestSpecPaths := map[string]bool{}
 	var explicitDeps []domain.InferredDepInfo
 
@@ -253,6 +254,9 @@ func AutoDetectWithOptions(rootDir string, opts AutoDetectOptions) (*AutoDetectR
 		}
 		base := d.Name()
 		lowerBase := strings.ToLower(base)
+		if lowerBase == "apphost.cs" || lowerBase == "program.cs" || strings.HasSuffix(lowerBase, ".csproj") {
+			aspireFiles = append(aspireFiles, rel)
+		}
 
 		// 2a. tessera.yaml / tessera.yml
 		if lowerBase == "tessera.yaml" || lowerBase == "tessera.yml" {
@@ -389,7 +393,17 @@ func AutoDetectWithOptions(rootDir string, opts AutoDetectOptions) (*AutoDetectR
 	}
 
 	// 2c. Detect services & languages from code markers (go.mod, package.json, pyproject.toml, Dockerfile)
-	discoverCodeMarkerServices(absRoot, svcs, ensureSvc)
+	explicitDeps = append(explicitDeps, discoverAspire(root, aspireFiles, svcs, ensureSvc)...)
+	eligibleSpec := func(rel string) bool {
+		return !manifestSpecPaths[rel] && (len(normSpecPaths) == 0 || matchesAnyPrefix(rel, normSpecPaths))
+	}
+	var specDirs []string
+	for _, sp := range rawSpecs {
+		if sp.Protocol != domain.ProtocolGRPC && eligibleSpec(sp.RelPath) {
+			specDirs = append(specDirs, normalizeRelPath(filepath.Dir(sp.RelPath)))
+		}
+	}
+	unclaimed := discoverCodeMarkerServices(root, svcs, ensureSvc, specDirs)
 	rawSpecs = assignGRPCSpecs(rawSpecs, svcs, res, manifestSpecPaths, normSpecPaths)
 
 	// 3. Assign discovered specs (not already claimed by tessera.yaml) to services
@@ -403,14 +417,14 @@ func AutoDetectWithOptions(rootDir string, opts AutoDetectOptions) (*AutoDetectR
 	}
 
 	for _, sp := range rawSpecs {
-		if manifestSpecPaths[sp.RelPath] {
-			continue
-		}
-		if len(normSpecPaths) > 0 && !matchesAnyPrefix(sp.RelPath, normSpecPaths) {
+		if !eligibleSpec(sp.RelPath) {
 			continue
 		}
 		svcName := matchSpecToService(sp, svcs, absRoot)
-		rec := ensureSvc(svcName, inferRootFromSpec(sp.RelPath, svcName), "repo", domain.NodeService)
+		rec := svcs[svcName]
+		if rec == nil {
+			rec = ensureSvc(svcName, inferRootFromSpec(sp.RelPath, svcName), "repo", domain.NodeService)
+		}
 		ifaceName := deriveInterfaceName(svcName, sp.Name, sp.Protocol, usedIfaceNames)
 		rec.ifaces[ifaceName] = true
 		res.Specs = append(res.Specs, AutoDetectSpec{
@@ -501,7 +515,7 @@ func AutoDetectWithOptions(rootDir string, opts AutoDetectOptions) (*AutoDetectR
 
 	// 4b. Deep source-code & config analysis (routes, env vars, DBs, queues, external APIs, git owners, draft OpenAPI)
 	// A spec allowlist also excludes inferred contracts from unrelated routes.
-	analyzeCodebase(root, svcs, ensureSvc, addDep, res, opts.SynthesizeContracts && len(normSpecPaths) == 0)
+	analyzeCodebase(root, svcs, ensureSvc, addDep, res, opts.SynthesizeContracts && len(normSpecPaths) == 0, unclaimed)
 
 	// Refresh knownNames after code analysis (which may have added database/queue/external nodes)
 	knownNames = make([]string, 0, len(svcs))
@@ -835,84 +849,115 @@ func extractReferencedServices(val string, svcs map[string]*serviceRecord) []str
 	return sortedKeys(found)
 }
 
-func matchSpecToService(sp DiscoveredSpec, svcs map[string]*serviceRecord, absRoot string) string {
-	// 1. Longest RootPath prefix match
-	bestSvc := ""
-	bestLen := -1
-	for name, rec := range svcs {
-		if rec.rootPath == "" {
-			continue
-		}
-		if sp.RelPath == rec.rootPath || strings.HasPrefix(sp.RelPath, rec.rootPath+"/") {
-			if len(rec.rootPath) > bestLen {
-				bestLen = len(rec.rootPath)
-				bestSvc = name
-			}
+// Shared build contexts are common for workers, schedulers and API servers.
+// A single declared service or an exact project name can disambiguate them.
+// In the absence of either, do not select whichever map entry appears first.
+func projectOwner(names []string, svcs map[string]*serviceRecord, project string) string {
+	if len(names) == 1 {
+		return names[0]
+	}
+	var declared []string
+	for _, name := range names {
+		if svcs[name].source == "tessera.yaml" {
+			declared = append(declared, name)
 		}
 	}
-	if bestSvc != "" {
-		return bestSvc
+	if len(declared) == 1 {
+		return declared[0]
 	}
-
-	// 2. Exact match on path segment or filename stem
-	lowerStem := strings.ToLower(sp.Name)
-	segments := strings.Split(strings.ToLower(sp.RelPath), "/")
-	for name := range svcs {
-		ln := strings.ToLower(name)
-		if lowerStem == ln {
+	for _, name := range names {
+		if name == project {
 			return name
 		}
-		for _, seg := range segments[:len(segments)-1] {
-			if seg == ln {
+	}
+	return ""
+}
+
+func matchSpecToService(sp DiscoveredSpec, svcs map[string]*serviceRecord, absRoot string) string {
+	var candidates, local, roots, owners []string
+	longest := 0
+	for _, name := range sortedKeys(svcs) {
+		rec := svcs[name]
+		if rec.kind != domain.NodeService || rec.source == "protobuf:contract-only" {
+			continue
+		}
+		candidates = append(candidates, name)
+		if !rec.imageOnly && rec.source != "repo" {
+			local = append(local, name)
+			if rec.rootPath == "" {
+				roots = append(roots, name)
+			}
+		}
+		if rec.rootPath == "" || !strings.HasPrefix(sp.RelPath, rec.rootPath+"/") {
+			continue
+		}
+		if n := len(rec.rootPath); n >= longest {
+			if n > longest {
+				owners = nil
+				longest = n
+			}
+			owners = append(owners, name)
+		}
+	}
+	if len(owners) == 1 {
+		return owners[0]
+	}
+	if len(owners) > 0 {
+		candidates = owners
+	}
+
+	// Prefer an exact filename, then the closest named directory. Keep
+	// prefix matches only when they identify exactly one service.
+	dirs := strings.Split(filepath.ToSlash(filepath.Dir(sp.RelPath)), "/")
+	for i := len(dirs); i >= 0; i-- {
+		hint := sp.Name
+		if i < len(dirs) {
+			hint = dirs[i]
+		}
+		for _, name := range candidates {
+			if strings.EqualFold(hint, name) {
 				return name
 			}
 		}
 	}
-
-	// 3. Prefix match on filename stem vs service name (e.g. "orders.proto" -> "orders-api")
-	if !genericSpecStems[lowerStem] {
-		var candidates []string
-		for name := range svcs {
-			ln := strings.ToLower(name)
-			if strings.HasPrefix(ln, lowerStem+"-") || strings.HasPrefix(ln, lowerStem+"_") || strings.HasPrefix(lowerStem, ln+"-") {
-				candidates = append(candidates, name)
+	stem := strings.ToLower(sp.Name)
+	if !genericSpecStems[stem] {
+		var matches []string
+		for _, name := range candidates {
+			lower := strings.ToLower(name)
+			if strings.HasPrefix(lower, stem+"-") || strings.HasPrefix(lower, stem+"_") || strings.HasPrefix(stem, lower+"-") {
+				matches = append(matches, name)
 			}
 		}
-		if len(candidates) == 1 {
-			return candidates[0]
+		if len(matches) == 1 {
+			return matches[0]
 		}
 	}
 
-	// 4. If a root code service (not image-only) exists, assign to it
-	for name, rec := range svcs {
-		if rec.kind == domain.NodeService && !rec.imageOnly && rec.rootPath == "" {
-			return name
+	repo := filepath.Base(absRoot)
+	if len(owners) > 0 {
+		if owner := projectOwner(owners, svcs, repo); owner != "" {
+			return owner
 		}
-	}
-	var appSvcs []string
-	for name, rec := range svcs {
-		if rec.kind == domain.NodeService && !rec.imageOnly {
-			appSvcs = append(appSvcs, name)
-		}
-	}
-	if len(appSvcs) == 1 {
-		return appSvcs[0]
+	} else if owner := projectOwner(roots, svcs, repo); owner != "" {
+		return owner
+	} else if len(local) == 1 {
+		return local[0]
 	}
 
-	// 5. Meaningful parent directory name
-	parentDir := filepath.Base(filepath.Dir(sp.RelPath))
-	if parentDir != "" && parentDir != "." && !genericSpecDirs[strings.ToLower(parentDir)] {
-		return parentDir
+	// An ambiguous document still deserves an inspectable repository
+	// owner, separate from unrelated deployments or infrastructure.
+	parent := strings.TrimSpace(dirs[len(dirs)-1])
+	if parent != "" && !genericSpecDirs[strings.ToLower(parent)] {
+		repo = parent
 	}
-
-	// 6. Repo folder name fallback (prefer matching existing service if any)
-	repoBase := filepath.Base(absRoot)
-	for name, rec := range svcs {
-		if rec.kind == domain.NodeService && strings.EqualFold(name, repoBase) {
-			return name
-		}
+	if strings.TrimSpace(repo) == "" {
+		repo = "contracts"
 	}
-	return repoBase
+	for svcs[repo] != nil && svcs[repo].kind != domain.NodeService {
+		repo += "-api"
+	}
+	return repo
 }
 
 func inferRootFromSpec(relPath, svcName string) string {
