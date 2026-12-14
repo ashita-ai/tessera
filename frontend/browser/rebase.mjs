@@ -126,11 +126,48 @@ export async function checkRebase(binary, cwd) {
     assert.equal(await button("Approve").count(), 0);
     assert.equal(await page.getByRole("link", { name: "Open previous review" }).getAttribute("href"),
       "/changesets/" + old.id);
-    assert.deepEqual(errors, []);
     console.log("Rebased the review, rejected a stale approval and preserved the mobile draft through reconciliation");
+    await checkStaleDraft(page, url, api);
+    assert.deepEqual(errors, []);
   } finally {
     child.kill();
     await browser?.close();
     await closed;
   }
+}
+
+// Two publishers change latency. The browser editor cannot see the other
+// publisher's retention setting, but must preserve it when resolving latency.
+async function checkStaleDraft(page, url, api) {
+  const service = await api("services", { name: "catalog-drafts" });
+  const path = "services/" + service.id;
+  const publish = (latency, days) => api(path + "/publish", { interfaces: [{
+    interface_name: "public", protocol: "graphql", raw_spec: "type Query { price: Int }",
+    guarantees: { latency_p99_ms: latency, custom: { retention_days: days } },
+  }] });
+  const active = async () => (await api(path)).interfaces[0].active_contract;
+  await publish(150, 30);
+  await page.goto(url + path);
+  await page.getByRole("button", { name: "Publish Contract", exact: true }).click();
+  const dialog = page.getByRole("dialog");
+  const button = name => dialog.getByRole("button", { name, exact: true });
+  await dialog.getByLabel("P99 latency (ms)").fill("100");
+  await button("Dry-Run Check").click();
+  await button("Publish Contract").waitFor();
+  await publish(125, 60);
+  const latest = await active();
+  await button("Publish Contract").click();
+  await button("Recheck latest").click();
+  const apply = button("Apply choices and recheck");
+  await apply.waitFor();
+  assert(await apply.isDisabled());
+  await dialog.getByRole("radio", { name: /Use my draft.*100/ }).check();
+  await apply.click();
+  await button("Publish Contract").waitFor();
+  assert.equal((await active()).id, latest.id);
+  assert.equal(await dialog.evaluate(el => el.scrollWidth - el.clientWidth), 0);
+  await button("Publish Contract").click();
+  await dialog.waitFor({ state: "hidden" });
+  assert.deepEqual((await active()).guarantees, { latency_p99_ms: 100, custom: { retention_days: 60 } });
+  console.log("Resolved an overlapping latency change and kept a concurrent custom guarantee");
 }

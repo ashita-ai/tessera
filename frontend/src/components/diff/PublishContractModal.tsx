@@ -4,8 +4,8 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { api, ApiError, type CompatibilityMode, type Protocol, type ServiceInterface } from "@/lib/api";
 import { invalidateContracts } from "@/lib/queryInvalidation";
 import {
-  checkedPublishInput, checkRequest, contractDraft, contractFileTypes, editedInterfaces,
-  publishDecision, toSubmission, uploadProtocol, type ContractDraft,
+  checkedPublishInput, checkRequest, conflictFields, contractDraft, contractFileTypes, currentRequest,
+  editedInterfaces, latestDraft, mergeDraft, publishDecision, uploadProtocol, type ContractDraft, type DraftChoices,
 } from "@/lib/contractDraft";
 import { PROTOCOL_SAMPLES } from "@/lib/samples";
 import { cn, extractErrorMessage, formatCompact } from "@/lib/utils";
@@ -13,6 +13,10 @@ import { Modal } from "@/components/shared/Modal";
 import { useToast } from "@/components/shared/Toast";
 import { CheckedChanges } from "./CheckedChanges";
 import { ContractSource } from "./ContractSource";
+
+function displayValue(value: string | boolean | undefined) {
+  return value === undefined || value === "" ? "Not set" : String(value);
+}
 
 export function PublishContractModal({
   onClose,
@@ -49,16 +53,19 @@ export function PublishContractModal({
     }));
   };
 
-  const submission = useMemo(() => toSubmission(draft), [draft]);
+  const metadata = useMemo(() => ({ title, sourceRef }), [title, sourceRef]);
+  const request = useMemo(() => checkRequest(draft, metadata), [draft, metadata]);
+  const submission = request.input.interfaces[0];
   const duplicateName = !selectedId && existingInterfaces.some((iface) => iface.name === submission.interface_name);
-  const payload = useMemo(() => ({
-    title: title.trim() || `Update ${submission.interface_name} (${submission.protocol})`,
-    source_ref: sourceRef.trim() || undefined,
-    actor: "web-ui",
-    actor_type: "human",
-    interfaces: [submission],
-  }), [title, sourceRef, submission]);
 
+  const [choices, setChoices] = useState<DraftChoices>({});
+  const latestMut = useMutation({
+    networkMode: "always",
+    mutationFn: async (original: ContractDraft) => {
+      const detail = await api.getService(serviceId);
+      return latestDraft(original, detail.interfaces);
+    },
+  });
   const checkMut = useMutation({
     networkMode: "always",
     mutationFn: ({ input }: ReturnType<typeof checkRequest>) => api.checkService(serviceId, input),
@@ -79,18 +86,21 @@ export function PublishContractModal({
     },
   });
 
-  const currentCheck = checkMut.variables?.draft === payload;
-  const error = currentCheck ? checkMut.error ?? publishMut.error : null;
-  const stale = error instanceof ApiError && error.code === "CHECK_STALE";
+  const currentCheck = currentRequest(request, checkMut.variables);
+  const checkError = checkMut.error ?? publishMut.error;
+  const stale = checkError instanceof ApiError && checkError.code === "CHECK_STALE" &&
+    checkMut.variables?.draft.original === draft.original;
+  const latest = latestMut.variables === draft ? latestMut.data : undefined;
+  const loadError = latestMut.variables === draft ? latestMut.error : null;
+  const plan = latest && mergeDraft(draft, latest, choices);
+  const error = loadError ?? (currentCheck || stale ? checkError : null);
   const checkResult = currentCheck && !stale ? checkMut.data : undefined;
-  const checkedInput = checkedPublishInput(payload, checkMut.variables, checkResult);
+  const checkedInput = checkedPublishInput(request, checkMut.variables, checkResult);
   const decision = checkResult && publishDecision(checkResult, draft.mode);
   const change = checkResult?.changes[0];
-  const baselineMoved = change?.current_version && change.current_version !== draft.baseVersion;
-  const busy = reading || publishMut.isPending || (currentCheck && checkMut.isPending);
+  const baselineMoved = latestMut.data?.original === draft.original && latestMut.variables?.baseId !== draft.baseId;
+  const busy = reading || latestMut.isPending || publishMut.isPending || (currentCheck && checkMut.isPending);
   const valid = Boolean(submission.interface_name && draft.spec.trim() && !duplicateName);
-  const latest = stale || (checkMut.variables?.latest &&
-    checkMut.variables.draft.interfaces[0]?.interface_name === submission.interface_name);
   const cancel = () => {
     // Once the write starts it may commit even if the dialog is dismissed.
     // Keep the draft and the server's eventual response together.
@@ -98,19 +108,34 @@ export function PublishContractModal({
       waiting.current?.focus();
       return;
     }
-    const dirty = title.trim() || sourceRef.trim() || editedInterfaces(drafts, existingInterfaces).length;
+    const dirty = title.trim() || sourceRef.trim() || editedInterfaces(drafts).length;
     if (!dirty || window.confirm("Discard unsaved edits in this dialog?")) {
       onClose();
     }
   };
   const check = () => {
     if (busy || publishing.current || !valid) return;
-    publishMut.reset();
-    checkMut.mutate(checkRequest(payload, latest));
+    const run = (next: ContractDraft) => {
+      if (next !== draft) setDrafts((prev) => ({ ...prev, [selectedId]: next }));
+      publishMut.reset();
+      checkMut.mutate(checkRequest(next, metadata));
+    };
+    if (!stale) return run(draft);
+    if (plan) {
+      if (plan.resolved) run(plan.resolved);
+      return;
+    }
+    setChoices({});
+    latestMut.mutate(draft, {
+      onSuccess: (snapshot) => {
+        const { resolved } = mergeDraft(draft, snapshot);
+        if (resolved) run(resolved);
+      },
+    });
   };
   const publish = () => {
     if (busy || publishing.current || !valid || !decision?.action || !checkedInput) return;
-    if (editedInterfaces(drafts, existingInterfaces).some((id) => id !== selectedId) &&
+    if (editedInterfaces(drafts).some((id) => id !== selectedId) &&
         !window.confirm(`Continue with ${submission.interface_name} and discard unsaved edits to other interfaces?`)) return;
     publishing.current = true;
     publishMut.mutate(checkedInput, {
@@ -121,14 +146,17 @@ export function PublishContractModal({
     });
   };
 
+  // Editing an overlap hides the old choices. Keep focus in the editor
+  // until a new response arrives, even though the stale warning remains.
+  const feedback = latest ?? loadError ?? checkResult ?? (currentCheck ? checkError : null);
   useEffect(() => {
     if (publishMut.isPending) {
       waiting.current?.focus();
-    } else if (checkResult || error) {
+    } else if (feedback) {
       verdict.current?.focus({ preventScroll: true });
       verdict.current?.scrollIntoView({ block: "start" });
     }
-  }, [checkResult, error, publishMut.isPending]);
+  }, [feedback, publishMut.isPending]);
 
   const handleFileUpload = async (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -151,7 +179,7 @@ export function PublishContractModal({
     }
   };
 
-  const canReplaceSpec = (spec: string) => draft.spec === baseline.spec || draft.spec === spec ||
+  const canReplaceSpec = (spec: string) => draft.spec === draft.original.spec || draft.spec === spec ||
     window.confirm("Replace your unsaved edits to the specification?");
   const loadSample = (protocol: "openapi" | "grpc" | "graphql") => {
     const spec = PROTOCOL_SAMPLES[protocol].newSpec;
@@ -166,18 +194,23 @@ export function PublishContractModal({
       subtitle="Check this draft first. Review the diff and affected services before you publish or open a ChangeSet."
       size="xl"
     >
-      <fieldset disabled={reading || publishMut.isPending} className="min-w-0 space-y-4">
+      <fieldset disabled={reading || latestMut.isPending || publishMut.isPending} className="min-w-0 space-y-4">
         {existingInterfaces.length > 0 && (
           <label className="block text-xs text-t2">
             Contract to update
             <select
               value={selectedId}
-              onChange={(e) => setSelectedId(e.target.value)}
+              onChange={(e) => {
+                latestMut.reset();
+                checkMut.reset();
+                publishMut.reset();
+                setSelectedId(e.target.value);
+              }}
               className="mt-1 w-full rounded-md border border-line bg-bg px-3 py-2 font-mono text-xs text-t1"
             >
               {existingInterfaces.map((iface) => (
                 <option key={iface.id} value={iface.id}>
-                  {iface.name} · {iface.protocol} · {iface.active_contract?.version ?? "unpublished"}
+                  {iface.name} · {iface.protocol} · {drafts[iface.id]?.baseVersion ?? iface.active_contract?.version ?? "unpublished"}
                 </option>
               ))}
               <option value="">Create a new interface</option>
@@ -340,8 +373,8 @@ export function PublishContractModal({
             <label className="flex items-center gap-2 rounded border border-line bg-bg-raised px-2.5 py-1.5 font-mono text-[11px] text-t2">
               <input
                 type="checkbox"
-                checked={draft.idempotent}
-                onChange={(e) => update({ idempotent: e.target.checked })}
+                checked={!!draft.idempotent}
+                onChange={(e) => update({ idempotent: e.target.checked || (draft.original.idempotent == null ? undefined : false) })}
                 className="accent-[#5eead4]"
               />
               Idempotent
@@ -353,11 +386,45 @@ export function PublishContractModal({
 
       <div ref={verdict} tabIndex={-1} role="region" aria-label="Contract check"
         className="mt-4 scroll-mt-3 space-y-3 text-xs [overflow-wrap:anywhere]">
-        {stale ? (
+        {latest && plan ? (
+          <div className="space-y-3 rounded-lg border border-amber/30 bg-amber-dim p-3 text-t2">
+            <h3 className="font-semibold text-amber">Resolve overlapping edits before checking</h3>
+            <p>Your draft and {latest.baseVersion ? `v${latest.baseVersion}` : "the active contract"} changed the same fields.
+              Choose a value for each. Untouched fields will use the latest values.</p>
+            {plan.conflicts.map((key) => (
+              <fieldset key={key} className="min-w-0 space-y-2 rounded-md border border-line bg-bg p-3">
+                <legend className="px-1 font-semibold text-t1">{conflictFields[key]}</legend>
+                {key === "spec" ? (
+                  <>
+                    <p>Keeping your draft replaces the entire latest specification. To combine edits, update the draft above and recheck.</p>
+                    {(["original", "latest", "draft"] as const).map((version) => (
+                      <details key={version}>
+                        <summary className="cursor-pointer py-1 text-accent">
+                          {version === "original" ? "Original specification" : version === "latest" ? "Latest specification" : "Draft specification"}
+                        </summary>
+                        <ContractSource protocol={draft.protocol}
+                          spec={version === "original" ? draft.original.spec : version === "latest" ? latest.spec : draft.spec} />
+                      </details>
+                    ))}
+                  </>
+                ) : <p>Original · {displayValue(draft.original[key])}</p>}
+                {(["latest", "draft"] as const).map((choice) => (
+                  <label key={choice} className="flex cursor-pointer items-start gap-2 py-1 text-t1">
+                    <input type="radio" name={`resolve-${key}`} className="accent-accent"
+                      checked={choices[key] === choice}
+                      onChange={() => setChoices((prev) => ({ ...prev, [key]: choice }))} />
+                    <span>{choice === "latest" ? "Use latest" : "Use my draft"}
+                      {key !== "spec" && ` · ${displayValue(choice === "latest" ? latest[key] : draft[key])}`}</span>
+                  </label>
+                ))}
+              </fieldset>
+            ))}
+          </div>
+        ) : stale ? (
           <div role="alert" className="space-y-1 rounded-lg border border-amber/30 bg-amber-dim p-3 text-t2">
             <p className="font-semibold text-amber">Check out of date. Nothing was published.</p>
-            <p>{error.message}</p>
-            <p>Your draft is intact. Recheck against the latest contract and review the updated impact before continuing.</p>
+            <p>{extractErrorMessage(error)}</p>
+            <p>Your draft is intact. Recheck to keep the latest values for untouched fields and resolve any overlapping edits.</p>
           </div>
         ) : error && (
           <p className="text-red" role="alert">{extractErrorMessage(error)}</p>
@@ -397,10 +464,9 @@ export function PublishContractModal({
               )}
             </div>
 
-            {baselineMoved && decision.action && (
-              <p className="text-amber">
-                This draft started {draft.baseVersion ? `on v${draft.baseVersion}` : "without a baseline"}.
-                Check the diff against v{change.current_version} for edits you want to keep.
+            {baselineMoved && (
+              <p className="text-t2">
+                Rechecked on v{draft.baseVersion}. Unedited fields and guarantees use the latest values.
               </p>
             )}
 
@@ -442,7 +508,7 @@ export function PublishContractModal({
         )}
 
         {/* Footer Actions */}
-        {!currentCheck && checkMut.variables && <p role="status" className="text-t2">Draft changed. Run a new check before publishing.</p>}
+        {!currentCheck && !stale && checkMut.variables && <p role="status" className="text-t2">Draft changed. Run a new check before publishing.</p>}
         {publishMut.isPending && (
           <p ref={waiting} role="status" tabIndex={0} className="text-t1">
             Waiting for the server. This dialog will stay open until the request finishes.
@@ -459,12 +525,13 @@ export function PublishContractModal({
           </button>
           <button
             type="button"
-            disabled={!valid || busy}
+            disabled={!valid || busy || (!!plan && !plan.resolved)}
             onClick={check}
             className={cn("rounded-md border border-accent/40 px-3.5 py-1.5 text-xs font-semibold disabled:opacity-50",
               checkedInput ? "bg-accent-dim text-accent hover:bg-accent-mid" : "bg-accent text-bg hover:opacity-90")}
           >
-            {reading ? "Reading file…" : currentCheck && checkMut.isPending ? "Checking…" : latest ? "Recheck latest" : "Dry-Run Check"}
+            {reading ? "Reading file…" : latestMut.isPending ? "Loading latest…" : currentCheck && checkMut.isPending ? "Checking…"
+              : plan ? "Apply choices and recheck" : stale ? "Recheck latest" : "Dry-Run Check"}
           </button>
           {checkResult && checkedInput && decision?.action && (
             <button

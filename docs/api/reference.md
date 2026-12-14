@@ -108,6 +108,10 @@ Specify `?environment=staging` on check or publish to resolve a service ID or na
 
 Each version belongs to a single revision of an interface. If an edit requests a version already published on that interface, check and publish return HTTP 409 `CONTRACT_VERSION_EXISTS` before opening a review. This includes deprecated versions. Choose an unused version and recheck. A checked submission whose version was taken after the check returns `CHECK_STALE`. Retrying the unchanged active contract remains a no-op.
 
+To protect a draft, include the active contract's ID as `expected_contract_id` on the interface submission. Use the returned `check_token` on the publish request with the same submission. If you receive `CHECK_STALE`, fetch the current contract and reconcile edits before checking again. Submitting `guarantees` replaces the entire object, including `custom`. Use `preserve_guarantees: true` without a `guarantees` object when changing only the specification.
+
+In the browser, **Recheck latest** keeps the newest values for fields you did not edit. If both publishers changed the same field, choose which value to keep. The specification is one field. To combine two source edits, copy the changes into your draft before rechecking. Review the updated diff and impact before publishing.
+
 Provide `source_ref` for a PR or branch and `commit_sha` for the Git revision containing the submitted contracts. The CLI accepts both with `tessera publish --ref "$PR_URL" --commit-sha "$(git rev-parse HEAD)"`. The revision follows the proposal through approval or an impact refresh. A rebase produces a merged document, so its replacement keeps the source reference and leaves the commit blank. Earlier reviews without a recorded revision also leave it blank.
 
 ### Check a Proposed Contract Change (`POST /api/v1/services/{id}/check`)
