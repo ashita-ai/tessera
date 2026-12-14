@@ -13,6 +13,32 @@ import (
 // binary downloads). Each representation has its own independent schema.
 type contentSchemas map[string]*schema
 
+// Unlike a request body, a parameter has exactly one representation. Its
+// schema constrains the named parameter, not the rest of the request.
+func (r *resolver) parameterContent(param map[string]any) *schema {
+	if _, exists := param["schema"]; exists {
+		r.err = fmt.Errorf("cannot declare both schema and content")
+		return nil
+	}
+	content := asMap(param["content"])
+	if len(content) != 1 {
+		r.err = fmt.Errorf("content must declare exactly one media type")
+		return nil
+	}
+	key := sortedKeys(content)[0]
+	name, err := mediaName(key)
+	if err != nil {
+		r.err = err
+		return nil
+	}
+	media := asMap(content[key])
+	if media == nil {
+		r.err = fmt.Errorf("expected a media type object for %s", name)
+		return nil
+	}
+	return r.expand(r.payloadSchema(media, name), 0, 0, true)
+}
+
 func (r *resolver) content(raw any, isRequest bool) contentSchemas {
 	content := asMap(raw)
 	schemas := make(contentSchemas, len(content))

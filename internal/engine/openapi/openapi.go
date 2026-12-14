@@ -41,10 +41,11 @@ type parsedEndpoint struct {
 }
 
 type parsedParam struct {
-	name     string
-	in       string
-	required bool
-	schema   *schema
+	name       string
+	in         string
+	required   bool
+	hasContent bool
+	schema     *schema
 }
 
 func (e *Engine) Parse(rawSpec string) (*engine.ParsedSpec, error) {
@@ -60,7 +61,11 @@ func (e *Engine) Parse(rawSpec string) (*engine.ParsedSpec, error) {
 		ep.request.collectFields(reqFields)
 		for _, pKey := range sortedKeys(ep.params) {
 			p := ep.params[pKey]
-			reqFields[p.in+"."+p.name] = struct{}{}
+			field := p.in + "." + p.name
+			reqFields[field] = struct{}{}
+			if p.hasContent {
+				p.schema.collectFields(field, reqFields)
+			}
 		}
 		respFieldsSet := map[string]struct{}{}
 		statusCodes := sortedKeys(ep.responses)
@@ -344,51 +349,34 @@ func diffSchema(op, loc, fieldPath string, oldS, newS *schema, isRequest bool, m
 		})
 	} else if len(oldEnum) > 0 {
 		for _, k := range sortedKeys(oldEnum) {
-			v := oldEnum[k]
-			if _, ok := newEnum[k]; !ok && len(newEnum) > 0 {
-				if isRequest {
-					// Old callers might send removed enum value -> BREAKING
-					*changes = append(*changes, domain.DiffChange{
-						Code:      "REQUEST_ENUM_VALUE_REMOVED",
-						Operation: op,
-						Path:      op + "." + loc,
-						FieldPath: fieldPath,
-						Direction: "request",
-						Severity:  engine.DirectionalSeverity(mode, true),
-						OldValue:  v,
-						Message:   fmt.Sprintf("Enum value %q removed from request %s", v, loc),
-					})
-				} else {
-					*changes = append(*changes, domain.DiffChange{
-						Code:      "RESPONSE_ENUM_VALUE_REMOVED",
-						Operation: op,
-						Path:      op + "." + loc,
-						FieldPath: fieldPath,
-						Direction: "response",
-						Severity:  domain.SeverityInfo,
-						OldValue:  v,
-						Message:   fmt.Sprintf("Enum value %q removed from response %s", v, loc),
-					})
-				}
+			if _, ok := newEnum[k]; ok {
+				continue
 			}
+			v := oldEnum[k]
+			*changes = append(*changes, domain.DiffChange{
+				Code:      strings.ToUpper(dir) + "_ENUM_VALUE_REMOVED",
+				Operation: op, Path: op + "." + loc, FieldPath: fieldPath, Direction: dir,
+				Severity: engine.DirectionalSeverity(mode, isRequest),
+				OldValue: v, Message: fmt.Sprintf("Enum value %q removed from %s %s", v, dir, loc),
+			})
 		}
 		for _, k := range sortedKeys(newEnum) {
-			v := newEnum[k]
-			if _, ok := oldEnum[k]; !ok && len(oldEnum) > 0 {
-				if !isRequest {
-					// New response enum value can break exhaustive switch statements in consumers!
-					*changes = append(*changes, domain.DiffChange{
-						Code:      "RESPONSE_ENUM_VALUE_ADDED",
-						Operation: op,
-						Path:      op + "." + loc,
-						FieldPath: fieldPath,
-						Direction: "response",
-						Severity:  domain.SeverityWarning,
-						NewValue:  v,
-						Message:   fmt.Sprintf("New enum value %q added to response %s (may affect exhaustive consumers)", v, loc),
-					})
-				}
+			if _, ok := oldEnum[k]; ok {
+				continue
 			}
+			v := newEnum[k]
+			severity := engine.DirectionalSeverity(mode, false)
+			message := fmt.Sprintf("Enum value %q added to request %s", v, loc)
+			if !isRequest {
+				// Preserve the response expansion policy for exhaustive clients.
+				severity = domain.SeverityWarning
+				message = fmt.Sprintf("New enum value %q added to response %s (may affect exhaustive consumers)", v, loc)
+			}
+			*changes = append(*changes, domain.DiffChange{
+				Code:      strings.ToUpper(dir) + "_ENUM_VALUE_ADDED",
+				Operation: op, Path: op + "." + loc, FieldPath: fieldPath, Direction: dir,
+				Severity: severity, NewValue: v, Message: message,
+			})
 		}
 	}
 
@@ -758,20 +746,27 @@ func (r *resolver) extractParams(raw any) map[string]*parsedParam {
 		if in == "header" {
 			key = strings.ToLower(name)
 		}
-		rawSchema := p
-		if !r.swagger || in == "body" {
-			rawSchema = r.payloadSchema(p, in+" parameter "+name)
-		}
 		if _, dup := out[in+":"+key]; dup && r.swagger {
 			r.err = fmt.Errorf("duplicate Swagger parameter %q in %s", name, in)
 			return nil
 		}
-		out[in+":"+key] = &parsedParam{
-			name:     name,
-			in:       in,
-			required: req,
-			schema:   r.expand(rawSchema, 0, 0, true),
+		param := &parsedParam{name: name, in: in, required: req}
+		_, hasContent := p["content"]
+		switch {
+		case !r.swagger && hasContent:
+			param.hasContent = true
+			param.schema = r.parameterContent(p)
+			if r.err != nil {
+				r.err = fmt.Errorf("%s parameter %s: %w", in, name, r.err)
+				return nil
+			}
+		case r.swagger && in != "body":
+			param.schema = r.expand(p, 0, 0, true)
+		default:
+			rawSchema := r.payloadSchema(p, in+" parameter "+name)
+			param.schema = r.expand(rawSchema, 0, 0, true)
 		}
+		out[in+":"+key] = param
 	}
 	return out
 }

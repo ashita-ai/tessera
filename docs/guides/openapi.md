@@ -45,6 +45,8 @@ tessera diff api/v1/openapi.yaml api/v2/openapi.yaml --format json
 
 ### Request Surface (Contravariant)
 
+Tessera checks both `schema` and single-media-type `content` parameters. For example, increasing the minimum score inside a JSON query parameter named `filter` can affect several operations that share a component. Each operation is checked against its own effective parameter, including any override of the path-level definition. Changes limited to serialization style or the parameter media type still need manual review.
+
 Breaking changes on requests:
 
 - Adding a new `required: true` query, header, or path parameter (`REQUEST_PARAM_ADDED_REQUIRED`)
@@ -88,6 +90,8 @@ Warnings & safe changes on responses:
 
 - Adding a new response enum value emits `warning` (`RESPONSE_ENUM_VALUE_ADDED`) to alert consumers with exhaustive `switch` statements.
 - Adding new response fields or narrowing `number` &rarr; `integer` is safe (`info`).
+
+In `forward` and `full` modes, Tessera also checks new callers reaching older servers. If a request gains an enum value, a new client might send a value the old server rejects. If a response loses a value, the old server might still return it. Both changes require review in these modes. For example, deploy support for a new order state before clients start sending it.
 
 ## 4. Check & Publish Against a Running Server
 

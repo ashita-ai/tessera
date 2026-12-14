@@ -34,6 +34,10 @@ func migrationSuggestion(ch domain.DiffChange) string {
 		return "Return this field on every server before clients assume it is always present."
 	case "REQUEST_ENUM_VALUE_REMOVED":
 		return fmt.Sprintf("Continue accepting %q until callers stop sending it.", ch.OldValue)
+	case "REQUEST_ENUM_VALUE_ADDED":
+		return fmt.Sprintf("Deploy support for %q on every server before clients start sending it.", ch.NewValue)
+	case "RESPONSE_ENUM_VALUE_REMOVED":
+		return fmt.Sprintf("Keep accepting %q in client responses until all servers stop returning it.", ch.OldValue)
 	case "REQUEST_MEDIA_TYPE_REMOVED":
 		return fmt.Sprintf("Keep accepting %s until clients update their Content-Type header and payload encoder.", ch.OldValue)
 	case "RESPONSE_MEDIA_TYPE_REMOVED":
