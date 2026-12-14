@@ -5,6 +5,7 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"path"
 	"regexp"
 	"strconv"
 	"strings"
@@ -33,8 +34,14 @@ func goCallName(c *ast.CallExpr) string {
 	return ""
 }
 
-func goMethod(x ast.Expr) string {
+func (v goHTTPValues) method(x ast.Expr) string {
 	if selector, ok := x.(*ast.SelectorExpr); ok && strings.HasPrefix(selector.Sel.Name, "Method") {
+		// Accept incomplete snippets that omit their imports, but never a
+		// shadowed identifier or a documented import of a different package.
+		id, ok := selector.X.(*ast.Ident)
+		if !ok || id.Obj != nil || !(v.imports[id.Name] == "net/http" || id.Name == "http" && len(v.aliases) == 0) {
+			return ""
+		}
 		method := strings.ToUpper(strings.TrimPrefix(selector.Sel.Name, "Method"))
 		if isHTTPMethod(method) {
 			return method
@@ -51,32 +58,65 @@ var goFormatArg = regexp.MustCompile(`%[-+0-9.#]*[sdvqxf]`)
 // Use the parser's file-local declaration identities for shadowing. This
 // requires neither package loading nor following imports from the checkout.
 type goHTTPValues struct {
-	fields  map[string]string
-	mutated map[*ast.Object]bool
-	loops   map[*ast.BinaryExpr][]string
+	index    *goRouteIndex
+	file     string
+	imports  map[string]string
+	aliases  map[string]bool
+	fields   map[string]ast.Expr
+	urlPaths map[*ast.Object]ast.Expr
+	mutated  map[*ast.Object]bool
+	loops    map[*ast.BinaryExpr][]string
 }
 
-func collectGoValues(file *ast.File) goHTTPValues {
+func collectGoValues(file *ast.File, index *goRouteIndex, filename string, imports map[string]string) goHTTPValues {
 	v := goHTTPValues{
-		fields:  map[string]string{},
-		mutated: map[*ast.Object]bool{},
-		loops:   map[*ast.BinaryExpr][]string{},
+		index: index, file: filename, imports: imports, aliases: map[string]bool{},
+		fields:   map[string]ast.Expr{},
+		urlPaths: map[*ast.Object]ast.Expr{},
+		mutated:  map[*ast.Object]bool{},
+		loops:    map[*ast.BinaryExpr][]string{},
 	}
+	for _, spec := range file.Imports {
+		name := path.Base(goLiteral(spec.Path))
+		if spec.Name != nil {
+			name = spec.Name.Name
+		}
+		if _, seen := v.aliases[name]; seen {
+			delete(imports, name)
+		}
+		v.aliases[name] = spec.Name != nil
+	}
+	direct := map[*ast.AssignStmt]bool{}
 	ast.Inspect(file, func(n ast.Node) bool {
 		switch node := n.(type) {
-		case *ast.AssignStmt:
-			for _, lhs := range node.Lhs {
-				if id, ok := lhs.(*ast.Ident); ok && id.Obj != nil && id.Obj.Decl != node {
-					v.mutated[id.Obj] = true
+		case *ast.FuncDecl:
+			if node.Body != nil {
+				for _, stmt := range node.Body.List {
+					if assignment, ok := stmt.(*ast.AssignStmt); ok {
+						direct[assignment] = true
+					}
 				}
 			}
-		case *ast.KeyValueExpr:
-			if field, ok := node.Key.(*ast.Ident); ok {
-				value := (goHTTPValues{}).path(node.Value, false, 0)
-				if old, exists := v.fields[field.Name]; exists && old != value {
-					value = ""
+		case *ast.AssignStmt:
+			v.recordWrite(node, direct[node])
+		case *ast.CompositeLit:
+			typ := localTypeName(node.Type)
+			if typ == "" {
+				return true
+			}
+			for _, entry := range node.Elts {
+				kv, ok := entry.(*ast.KeyValueExpr)
+				if !ok {
+					continue
 				}
-				v.fields[field.Name] = value
+				if field, ok := kv.Key.(*ast.Ident); ok {
+					key := typ + "." + field.Name
+					if _, seen := v.fields[key]; seen {
+						v.fields[key] = nil
+					} else {
+						v.fields[key] = kv.Value
+					}
+				}
 			}
 		case *ast.RangeStmt:
 			id, ok := node.Value.(*ast.Ident)
@@ -96,7 +136,7 @@ func collectGoValues(file *ast.File) goHTTPValues {
 			}
 			var methods []string
 			for _, item := range list.Elts {
-				method := goMethod(item)
+				method := v.method(item)
 				if method == "" {
 					return true
 				}
@@ -123,6 +163,37 @@ func collectGoValues(file *ast.File) goHTTPValues {
 		return true
 	})
 	return v
+}
+
+// A single unconditional Path write after parsing a URL can establish the
+// endpoint. Other destination rewrites invalidate it, while queries are safe.
+func (v goHTTPValues) recordWrite(node *ast.AssignStmt, direct bool) {
+	for _, lhs := range node.Lhs {
+		if id, ok := lhs.(*ast.Ident); ok && id.Obj != nil && id.Obj.Decl != node {
+			v.mutated[id.Obj] = true
+		}
+		sel, ok := lhs.(*ast.SelectorExpr)
+		if !ok {
+			continue
+		}
+		v.fields[v.fieldName(sel)] = nil
+		switch sel.Sel.Name {
+		case "Path", "RawPath", "Host", "Scheme", "Opaque", "User":
+			if field, ok := sel.X.(*ast.SelectorExpr); ok {
+				v.fields[v.fieldName(field)] = nil
+			}
+			id, ok := sel.X.(*ast.Ident)
+			if !ok || id.Obj == nil {
+				continue
+			}
+			if sel.Sel.Name == "Path" && direct && node.Tok == token.ASSIGN &&
+				len(node.Lhs) == 1 && len(node.Rhs) == 1 && v.urlPaths[id.Obj] == nil {
+				v.urlPaths[id.Obj] = node.Rhs[0]
+			} else {
+				v.mutated[id.Obj] = true
+			}
+		}
+	}
 }
 
 // Registrations require a fully static path. For requests, preserve dynamic
@@ -158,6 +229,13 @@ func (v goHTTPValues) path(x ast.Expr, static bool, depth int) string {
 			}
 		}
 	case *ast.CallExpr:
+		if !static && len(expr.Args) == 0 {
+			if sel, ok := expr.Fun.(*ast.SelectorExpr); ok && sel.Sel.Name == "String" {
+				if raw, ok := v.urlValue(sel.X, depth+1); ok {
+					return raw
+				}
+			}
+		}
 		if !static && len(expr.Args) > 0 {
 			switch goCallName(expr) {
 			case "Sprintf":
@@ -169,11 +247,21 @@ func (v goHTTPValues) path(x ast.Expr, static bool, depth int) string {
 			}
 		}
 	case *ast.SelectorExpr:
-		if method := goMethod(expr); method != "" {
+		if id, ok := expr.X.(*ast.Ident); ok && id.Obj == nil {
+			if imported := v.imports[id.Name]; imported != "" && imported != "net/http" {
+				if value := v.index.constant(v.file, imported, expr.Sel.Name, v.aliases[id.Name]); value != "" {
+					return value
+				}
+				return "{}"
+			}
+		}
+		if method := v.method(expr); method != "" {
 			return method
 		}
-		if !static && v.fields[expr.Sel.Name] != "" {
-			return v.fields[expr.Sel.Name]
+		if !static {
+			if field := v.fields[v.fieldName(expr)]; field != nil {
+				return v.path(field, false, depth+1)
+			}
 		}
 	}
 	return "{}"
@@ -297,10 +385,14 @@ func analyzeGoHTTP(sig *codeSignals, path, content string) string {
 	if !httpSource {
 		return content
 	}
-	values := collectGoValues(file)
+	values := collectGoValues(file, sig.goRoutes, path, imports)
 	var helpers map[*ast.Object]goRegistration
 	if strings.Contains(content, "Handle") {
 		helpers = values.registrations(file)
+	}
+	var requests map[string]goRequestHelper
+	if strings.Contains(content, "NewRequest") && strings.Contains(content, "JoinPath") {
+		requests = values.requestHelpers(file)
 	}
 	ast.Inspect(file, func(n ast.Node) bool {
 		c, ok := n.(*ast.CallExpr)
@@ -309,6 +401,15 @@ func analyzeGoHTTP(sig *codeSignals, path, content string) string {
 		}
 		line := fset.PositionFor(c.Pos(), false).Line
 		name := goCallName(c)
+		if sel, ok := c.Fun.(*ast.SelectorExpr); ok && len(requests) > 0 {
+			if helper := requests[values.fieldName(sel)]; helper.method != "" && helper.index < len(c.Args) {
+				if address, ok := goJoinURL(helper.base, values.constant(c.Args[helper.index])); ok {
+					raw, env := splitOrigin(address)
+					sig.addCall(helper.method, raw, env, fmt.Sprintf("%s:%d", path, line))
+				}
+				return true
+			}
+		}
 		if id, ok := c.Fun.(*ast.Ident); ok {
 			if helper, ok := helpers[id.Obj]; ok && helper.index < len(c.Args) {
 				sig.addRoute(helper.method, muxRoute(values.constant(c.Args[helper.index])), path, line)
@@ -329,13 +430,15 @@ func analyzeGoHTTP(sig *codeSignals, path, content string) string {
 		var address ast.Expr
 		switch {
 		case name == "NewRequestWithContext" && len(c.Args) >= 3:
-			method, address = goMethod(c.Args[1]), c.Args[2]
+			method, address = values.method(c.Args[1]), c.Args[2]
 		case name == "NewRequest" && len(c.Args) >= 2:
-			method, address = goMethod(c.Args[0]), c.Args[1]
-		case isHTTPMethod(strings.ToUpper(name)):
+			method, address = values.method(c.Args[0]), c.Args[1]
+		case ast.IsExported(name) && isHTTPMethod(strings.ToUpper(name)):
 			method = strings.ToUpper(name)
 			raw := values.constant(c.Args[0])
-			if strings.HasPrefix(raw, "/") && len(c.Args) >= 2 {
+			sel, ok := c.Fun.(*ast.SelectorExpr)
+			client := ok && values.fromPackage(sel, "net/http")
+			if !client && strings.HasPrefix(raw, "/") && len(c.Args) >= 2 {
 				sig.addRoute(method, raw, path, line)
 				return true
 			}
@@ -346,7 +449,7 @@ func analyzeGoHTTP(sig *codeSignals, path, content string) string {
 				if _, ok := arg.(*ast.SelectorExpr); !ok {
 					continue
 				}
-				if verb := goMethod(arg); verb != "" {
+				if verb := values.method(arg); verb != "" {
 					method = verb
 					if i+1 < len(c.Args) {
 						address = c.Args[i+1]

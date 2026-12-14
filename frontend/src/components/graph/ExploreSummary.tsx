@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
-import type { ExploreSession } from "@/lib/api";
+import type { ExploreSession, GraphNode } from "@/lib/api";
 import { emptyScanHint, exploreCounts, initialScanQuery, missingLinksHint, type exploreNavigation } from "@/lib/explore";
 import { reviewBase } from "@/lib/exploreReview";
 import { ArrowRightIcon, FolderScanIcon, KubernetesIcon } from "@/components/shared/Icons";
@@ -51,7 +51,7 @@ function InitialScanContent({ source }: Pick<ExploreSession, "source">) {
   );
 }
 
-export function InitialScan({ source }: Pick<ExploreSession, "source">) {
+export function InitialScan({ source, head }: { source: ExploreSession["source"]; head?: string }) {
   const [open, setOpen] = useState(false);
   return (
     <>
@@ -67,7 +67,8 @@ export function InitialScan({ source }: Pick<ExploreSession, "source">) {
         open={open}
         onClose={() => setOpen(false)}
         title="Initial scan report"
-        subtitle="Captured when this map opened. Restart tessera explore to scan changed files."
+        subtitle={head ? `Git snapshot · Head ${head.slice(0, 12)}` :
+          "Captured when this map opened. Restart tessera explore to scan changed files."}
         size="lg"
       >
         <InitialScanContent source={source} />
@@ -78,14 +79,16 @@ export function InitialScan({ source }: Pick<ExploreSession, "source">) {
 
 interface Props {
   session: ExploreSession;
+  nodes?: GraphNode[];
   onWatch: (watching: boolean) => void;
   navigation?: ReturnType<typeof exploreNavigation>;
 }
 
-export function ExploreSummary({ session, navigation, onWatch }: Props) {
+export function ExploreSummary({ session, navigation, onWatch, nodes }: Props) {
   const manifests = session.source === "kubernetes";
   const workspace = session.source === "workspace";
   const base = reviewBase(session);
+  const head = session.source === "repository" ? session.review_head : undefined;
   const Icon = manifests ? KubernetesIcon : FolderScanIcon;
   const target = navigation?.target;
   const warnings = session.warnings ?? [];
@@ -97,16 +100,17 @@ export function ExploreSummary({ session, navigation, onWatch }: Props) {
             <h2 className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-sm font-semibold text-t1">
               <span className="inline-flex items-center gap-1.5 text-xs font-medium text-accent">
                 <Icon className="h-4 w-4 shrink-0" />
-                {workspace ? session.name : manifests ? "Kubernetes manifests" : "Local repository"}
+                {workspace ? session.name : manifests ? "Kubernetes manifests" : head ? "Git snapshot" : "Local repository"}
               </span>
               {!workspace && <code className="min-w-0">{session.name}</code>}
+              {head && <code title={head} className="select-all text-xs font-normal">Head {head.slice(0, 12)}</code>}
             </h2>
             {workspace && <WorkspaceInputs inputs={session.inputs} />}
           </div>
           <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1">
             <p>Initial scan · {exploreCounts(session)}</p>
-            {!manifests && <InitialScan source={session.source} />}
-            {base && <ExploreReviewAction key={JSON.stringify([session.name, base])} project={session.name} base={base} />}
+            {!manifests && <InitialScan source={session.source} head={head} />}
+            {base && <ExploreReviewAction nodes={nodes} key={JSON.stringify([session.name, base, head])} project={session.name} base={base} head={head} />}
           </div>
         </div>
         {target && (
@@ -119,7 +123,10 @@ export function ExploreSummary({ session, navigation, onWatch }: Props) {
           </Link>
         )}
       </div>
-      {workspace ? (
+      {head && base ? (
+        <p>Map pinned to the head commit. Review changes from base <code title={base}>{base.slice(0, 12)}</code>.
+          {" "}Local file edits are excluded. Map edits stay in memory.</p>
+      ) : workspace ? (
         <p>One-time scan. Edits stay in memory. Rerun <code>tessera explore</code> after file changes.</p>
       ) : (
         <p>Local preview. The map and edits stay in memory until Tessera stops. Your files stay unchanged.</p>

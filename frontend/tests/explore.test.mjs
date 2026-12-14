@@ -59,6 +59,8 @@ test("preview context replaces lookup environment until a regular server is know
   assert.equal(serviceContext(undefined, "production"), undefined);
   assert.equal(serviceContext({ explore: { source: "workspace" } }, "production"), "Local workspace");
   assert.equal(serviceContext({ explore: { source: "repository" } }, "staging"), "Local preview");
+  assert.equal(serviceContext({ explore: { source: "repository", review_head: "e".repeat(40) } }, "production"),
+    "Git snapshot · eeeeeeeeeeee");
   assert.equal(serviceContext({ explore: { source: "kubernetes" } }, "production"), "Local preview");
   assert.equal(serviceContext({ status: "ok" }, "staging"), "staging");
 });

@@ -9,6 +9,10 @@ import (
 // Only the local explore command supplies the project and revision. The
 // browser can request another comparison, never a path, ref or publication.
 func localReviewHandler(dir, base string) http.Handler {
+	return localRangeHandler(dir, base, "")
+}
+
+func localRangeHandler(dir, base, head string) http.Handler {
 	var running sync.Mutex
 	var callers reviewCallerIndex
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -28,7 +32,7 @@ func localReviewHandler(dir, base string) http.Handler {
 			return
 		}
 		defer running.Unlock()
-		report, err := reviewGit(r.Context(), dir, base)
+		report, err := reviewRange(r.Context(), dir, base, head)
 		if err != nil {
 			// Git errors may contain absolute paths or local configuration.
 			fail(http.StatusUnprocessableEntity, "REVIEW_UNAVAILABLE", "Cannot compare tracked files. Check the local Git revision and run tessera review in the project directory for details.")

@@ -33,7 +33,13 @@ type reviewBlob struct {
 // implements fs.FS, so scanning a large revision needs neither a checkout
 // nor one create/unlink per file. Read Git blobs directly to avoid checkout
 // filters, replacement refs and export-ignore/export-subst attributes.
-func withReviewSnapshot(ctx context.Context, dir, commit string, visit func(fs.FS) error) (err error) {
+func withReviewSnapshot(ctx context.Context, dir, commit string, visit func(fs.FS) error) error {
+	return withSelectedSnapshot(ctx, dir, commit, nil, visit)
+}
+
+// Select paths before requesting any blob. A source-only review should work
+// when unrelated binary assets exceed the archive budget.
+func withSelectedSnapshot(ctx context.Context, dir, commit string, include func(string) bool, visit func(fs.FS) error) (err error) {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -44,7 +50,7 @@ func withReviewSnapshot(ctx context.Context, dir, commit string, visit func(fs.F
 	var blobs []reviewBlob
 	err = snapshotGit(ctx, dir, []string{"ls-tree", "-rlz", commit, "--", "."}, nil, func(r *bufio.Reader) error {
 		var err error
-		blobs, err = readReviewTree(r)
+		blobs, err = readSelectedTree(r, include)
 		return err
 	})
 	if err != nil {
@@ -103,6 +109,10 @@ func withReviewSnapshot(ctx context.Context, dir, commit string, visit func(fs.F
 // all sizes before writing blobs. Track directory spelling as well as filenames
 // so that two separate Git directories cannot merge on a case-insensitive disk.
 func readReviewTree(r *bufio.Reader) ([]reviewBlob, error) {
+	return readSelectedTree(r, nil)
+}
+
+func readSelectedTree(r *bufio.Reader, include func(string) bool) ([]reviewBlob, error) {
 	type entry struct {
 		name string
 		dir  bool
@@ -131,6 +141,9 @@ func readReviewTree(r *bufio.Reader) ([]reviewBlob, error) {
 			return nil, errors.New("invalid Git tree entry")
 		}
 		if parts[0] == "120000" || parts[0] == "160000" {
+			continue
+		}
+		if include != nil && !include(name) {
 			continue
 		}
 		size, err := strconv.ParseInt(parts[3], 10, 64)

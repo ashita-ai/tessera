@@ -20,14 +20,8 @@ if (!windows) chmodSync(binary, 0o755);
 assert.equal(execFileSync(binary, ["--version"], { encoding: "utf8", timeout: 10000 }).trim(),
   `tessera version ${version}`);
 
-const cwd = mkdtempSync(join(tmpdir(), "tessera first run "));
-try {
-  writeFileSync(join(cwd, "compose.yaml"), `services:
-  app: {image: app, depends_on: [catalog]}
-  catalog: {image: catalog}
-`);
-  const checkReview = useBrowser ? (await import("../frontend/browser/review.mjs")).prepareReview(cwd) : null;
-  const child = spawn(binary, ["explore", "."], {
+async function withExplore(cwd, flags, check) {
+  const child = spawn(binary, ["explore", ".", ...flags], {
     cwd, stdio: ["ignore", "pipe", "inherit"], timeout: 120000,
   });
   const closed = once(child, "close");
@@ -39,6 +33,22 @@ try {
     ]);
     const [, url] = first.match(/^Open (http:\/\/127\.0\.0\.1:\d+\/)(?:\s|$)/) ?? [];
     assert(url, `Missing loopback address in ${first}`);
+    await check(url);
+  } finally {
+    child.kill();
+    await closed;
+  }
+}
+
+const cwd = mkdtempSync(join(tmpdir(), "tessera first run "));
+try {
+  writeFileSync(join(cwd, "compose.yaml"), `services:
+  app: {image: app, depends_on: [catalog]}
+  catalog: {image: catalog}
+`);
+  const review = useBrowser ? await import("../frontend/browser/review.mjs") : null;
+  const checkReview = review?.prepareReview(cwd);
+  await withExplore(cwd, [], async url => {
     // Consume every response, including the JS bundle, before reusing the
     // connection. A stalled body should identify the request in the CI log.
     async function request(path, options = {}) {
@@ -112,11 +122,10 @@ try {
     assert.deepEqual(scan.services.map(node => node.name).sort(), ["app", "catalog"]);
     assert(!scan.dependencies.some(dep => dep.operation_key === "GET /items/{id}"));
     console.log(`${binary} served the UI, preserved the initial scan and mapped a split OTLP call`);
-  } finally {
-    child.kill();
-    await closed;
-  }
+  });
   if (useBrowser) {
+    const history = review.preparePinnedReview(cwd);
+    await withExplore(cwd, history.flags, history.check);
     const { checkRebase } = await import("../frontend/browser/rebase.mjs");
     await checkRebase(binary, cwd);
   }

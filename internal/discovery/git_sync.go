@@ -277,6 +277,21 @@ func (g *GitSyncer) ScanAndImport(ctx context.Context, targetPathOrURL, ownerTea
 	return resp, nil
 }
 
+// ExploreRevision imports a pinned tree without reading the checkout. In
+// particular, files removed from the current branch may still be in this map.
+func (g *GitSyncer) ExploreRevision(ctx context.Context, root, commit string, tree fs.FS) (*domain.ScanResponse, error) {
+	detected, err := AutoDetectFS(root, tree, AutoDetectOptions{SynthesizeContracts: true})
+	if err != nil {
+		return nil, err
+	}
+	origin := fmt.Sprintf("revision:%x", sha256.Sum256([]byte(root+"\x00"+commit)))
+	report, err := g.importDetected(ctx, detected, "", "", commit, "local-scan", origin)
+	if err != nil {
+		return nil, err
+	}
+	return detected.ToScanResponse(true, report), nil
+}
+
 // ExploreWorkspace populates a temporary local map without registering a
 // repository or attributing the combined evidence to any one Git revision.
 func (g *GitSyncer) ExploreWorkspace(ctx context.Context, inputs []string) (*domain.ScanResponse, error) {

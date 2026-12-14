@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -24,7 +25,32 @@ type protoEdit struct {
 // Git supplies exact baseline blobs for the changes. Unchanged tracked
 // sources can be shared between revisions. Never substitute the working
 // copy of an edited dependency into an older service.
-func (r *reviewReport) reviewProtoEdits(root *os.Root, tracked string, edits []protoEdit, reg *engine.Registry) error {
+func (r *reviewReport) reviewProtoEdits(ctx context.Context, root *os.Root, edits []protoEdit, reg *engine.Registry) error {
+	if r.HeadCommit == "" {
+		tracked, err := reviewGitCommand(ctx, root.Name(), "ls-files", "--cached", "-z", "--", "*.proto").Output()
+		if err != nil {
+			return err
+		}
+		return r.compareProto(root, root.FS(), strings.Split(string(tracked), "\x00"), edits, reg)
+	}
+	return withSelectedSnapshot(ctx, root.Name(), r.HeadCommit, func(name string) bool {
+		return strings.HasSuffix(name, ".proto")
+	}, func(tree fs.FS) error {
+		var names []string
+		err := fs.WalkDir(tree, ".", func(name string, d fs.DirEntry, err error) error {
+			if err == nil && !d.IsDir() {
+				names = append(names, name)
+			}
+			return err
+		})
+		if err != nil {
+			return err
+		}
+		return r.compareProto(root, tree, names, edits, reg)
+	})
+}
+
+func (r *reviewReport) compareProto(root *os.Root, tree fs.FS, tracked []string, edits []protoEdit, reg *engine.Registry) error {
 	changed := map[string]bool{}
 	oldFiles, newFiles := map[string]string{}, map[string]string{}
 	total := 0
@@ -39,11 +65,11 @@ func (r *reviewReport) reviewProtoEdits(root *os.Root, tracked string, edits []p
 		total += len(e.before) + len(e.after)
 	}
 	const budget = 64 << 20
-	for _, path := range strings.Split(tracked, "\x00") {
+	for _, path := range tracked {
 		if path == "" || changed[path] {
 			continue
 		}
-		info, err := root.Lstat(path)
+		info, err := fs.Lstat(tree, path)
 		if errors.Is(err, fs.ErrNotExist) {
 			continue
 		}
@@ -56,7 +82,7 @@ func (r *reviewReport) reviewProtoEdits(root *os.Root, tracked string, edits []p
 		if info.Size() > budget-int64(total) || len(oldFiles) >= 4096 {
 			return fmt.Errorf("protobuf review exceeds 4096 files or 64 MiB. Review a smaller directory")
 		}
-		f, err := root.Open(path)
+		f, err := tree.Open(path)
 		if err != nil {
 			return err
 		}

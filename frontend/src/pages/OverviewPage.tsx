@@ -222,7 +222,7 @@ export function OverviewPage() {
 
   return (
     <div className="space-y-5 animate-enter">
-      {explore && <ExploreSummary session={explore} navigation={navigation} onWatch={setWatchTraces} />}
+      {explore && <ExploreSummary nodes={topoError ? undefined : topoData?.nodes} session={explore} navigation={navigation} onWatch={setWatchTraces} />}
       {onboarding && topoData && !teamFilter && graph.nodes.length === 0 && !topoError && (
         <section className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-accent/30 bg-accent-dim p-5">
           <div>

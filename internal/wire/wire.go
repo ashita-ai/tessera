@@ -1,0 +1,149 @@
+// Package wire compares the JSON fields of matching Go structs without
+// compiling source or resolving dependencies outside the supplied package.
+package wire
+
+import (
+	"cmp"
+	"maps"
+	"slices"
+	"strings"
+	"unicode"
+)
+
+type Result struct {
+	Changes []Change `json:"changes,omitempty"`
+	Issues  []Issue  `json:"issues,omitempty"`
+}
+
+// Change describes a key previously available to encoding/json. Field is the
+// old Go field name. A candidate rename is a hypothesis, not an identity match.
+type Change struct {
+	Package          string `json:"package"`
+	Type             string `json:"type"`
+	Field            string `json:"field"`
+	Before           string `json:"before"`
+	After            string `json:"after,omitempty"`
+	Location         string `json:"location"`
+	PreviousLocation string `json:"previous_location"`
+	Kind             string `json:"kind"`
+	BeforeShape      string `json:"before_shape,omitempty"`
+	AfterShape       string `json:"after_shape,omitempty"`
+	Candidate        bool   `json:"candidate,omitempty"`
+}
+
+// Issue explains why a package or message could not be compared reliably.
+type Issue struct {
+	Location string `json:"location"`
+	Message  string `json:"message"`
+}
+
+// Compare takes two versions of one Go package, keyed by source path. Files
+// may move within the package. At least one version of a struct must have an
+// explicit JSON tag to distinguish wire models from ordinary implementation
+// details. The comparison is about Go keys and shapes, not observed traffic.
+func Compare(before, after map[string][]byte) Result {
+	var result Result
+	old := parsePackage(before, "baseline", &result)
+	next := parsePackage(after, "current", &result)
+	if old == nil || next == nil || old.name != next.name {
+		return result
+	}
+	for _, name := range slices.Sorted(maps.Keys(old.types)) {
+		if next.types[name] == nil || (!old.tagged[name] && !next.tagged[name]) {
+			continue
+		}
+		a, b := old.message(name), next.message(name)
+		if a.problem != "" || b.problem != "" {
+			if a.problem == b.problem && a.problem != duplicateType && old.declaration(name) == next.declaration(name) {
+				continue // An unrelated edit in a package with a custom codec.
+			}
+			result.Issues = append(result.Issues, Issue{
+				Location: cmp.Or(b.location, a.location),
+				Message:  "Skipped " + name + ": " + cmp.Or(b.problem, a.problem),
+			})
+			continue
+		}
+		compareFields(&result, old.name, name, a, b)
+	}
+	return result
+}
+
+type field struct {
+	name, key, shape, location string
+}
+
+type message struct {
+	location, problem string
+	fields            map[string]field  // JSON key to visible field
+	folded            map[string]string // first declaration wins on a folded match
+	ignored           map[string]string // ignored Go field to source location
+}
+
+// encoding/json prefers exact names but also accepts case-insensitive names.
+// Never infer a rename solely from a change in capitalization.
+func foldKey(key string) string {
+	return strings.Map(func(r rune) rune {
+		// SimpleFold cycles through each equivalence class in sorted order.
+		// The smallest rune represents every spelling, including ſ and K.
+		for {
+			next := unicode.SimpleFold(r)
+			if next <= r {
+				return next
+			}
+			r = next
+		}
+	}, key)
+}
+
+func (m message) lookup(key string) (field, bool) {
+	if f, ok := m.fields[key]; ok {
+		return f, true
+	}
+	f, ok := m.fields[m.folded[foldKey(key)]]
+	return f, ok
+}
+
+func compareFields(result *Result, pkg, name string, a, b message) {
+	added := map[string]field{}
+	for key, f := range b.fields {
+		if _, kept := a.lookup(key); !kept {
+			added[f.name] = f
+		}
+	}
+	var lost []int
+	for _, key := range slices.Sorted(maps.Keys(a.fields)) {
+		from := a.fields[key]
+		change := Change{
+			Package: pkg, Type: name, Field: from.name, Before: key, BeforeShape: from.shape,
+			PreviousLocation: from.location, Location: b.location,
+		}
+		if to, kept := b.lookup(key); kept {
+			if !incompatible(from.shape, to.shape) {
+				continue
+			}
+			change.Kind = "shape_changed"
+			change.After, change.AfterShape, change.Location = to.key, to.shape, to.location
+		} else if location := b.ignored[from.name]; location != "" {
+			change.Kind, change.Location = "ignored", location
+		} else if to, ok := added[from.name]; ok {
+			change.Kind = "renamed"
+			change.After, change.AfterShape, change.Location = to.key, to.shape, to.location
+			delete(added, from.name)
+		} else {
+			change.Kind = "removed"
+			lost = append(lost, len(result.Changes))
+		}
+		result.Changes = append(result.Changes, change)
+	}
+	// Preserve definite removals when multiple replacements are plausible.
+	if len(lost) != 1 || len(added) != 1 {
+		return
+	}
+	change := &result.Changes[lost[0]]
+	for _, to := range added {
+		if change.BeforeShape != "" && to.shape != "" && !incompatible(change.BeforeShape, to.shape) {
+			change.Kind, change.Candidate = "renamed", true
+			change.After, change.AfterShape, change.Location = to.key, to.shape, to.location
+		}
+	}
+}

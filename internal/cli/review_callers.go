@@ -73,7 +73,7 @@ func (idx *reviewCallerIndex) annotate(ctx context.Context, dir string, r *revie
 		r.matchCallers(idx)
 	}
 	if routes {
-		if err := r.RouteScan.compare(ctx, dir, idx.routes); err != nil {
+		if err := r.RouteScan.compare(ctx, dir, r.HeadCommit, idx.routes); err != nil {
 			r.RouteScan.Error = err.Error()
 		}
 	}

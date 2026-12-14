@@ -27,6 +27,7 @@ type AutoDetectOptions struct {
 
 // codeSignals accumulates everything detected from source code and config files for one service.
 type codeSignals struct {
+	goRoutes      *goRouteIndex
 	responses     goResponses
 	python        pythonRoutes
 	language      string
@@ -664,9 +665,11 @@ func analyzeCodebase(
 	goServices := []*serviceRecord{}
 	byDir := map[string][]string{}
 
+	goRoutes := &goRouteIndex{root: root}
 	for _, rec := range svcs {
 		if rec.kind == domain.NodeService && !rec.imageOnly {
 			signalsBySvc[rec.name] = newCodeSignals()
+			signalsBySvc[rec.name].goRoutes = goRoutes
 			appServices = append(appServices, rec)
 			if rec.language == "go" || strings.HasPrefix(rec.rootPath, "cmd/") {
 				goServices = append(goServices, rec)

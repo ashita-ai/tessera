@@ -1,0 +1,111 @@
+package wireuse
+
+import (
+	"go/ast"
+	"go/parser"
+)
+
+type function struct{ pkg, name string }
+type forwarding struct {
+	index          int
+	kind, location string
+}
+
+func declarationName(decl ast.Decl) string {
+	switch d := decl.(type) {
+	case *ast.FuncDecl:
+		if d.Recv != nil && len(d.Recv.List) == 1 {
+			recv := ast.Unparen(d.Recv.List[0].Type)
+			if ptr, ok := recv.(*ast.StarExpr); ok {
+				recv = ptr.X
+			}
+			if id, ok := recv.(*ast.Ident); ok {
+				return id.Name + "." + d.Name.Name
+			}
+		}
+		return d.Name.Name
+	case *ast.GenDecl:
+		if len(d.Specs) == 1 {
+			if spec, ok := d.Specs[0].(*ast.TypeSpec); ok {
+				return spec.Name.Name
+			}
+		}
+	}
+	return ""
+}
+
+// Recognize one local function hop only when encoding/json is called on
+// the actual parameter object. Names like "send" or "decode" prove nothing.
+func (s *source) indexHelpers(data []byte) {
+	file, err := parser.ParseFile(s.fs, s.path, data, 0)
+	if err != nil {
+		return
+	}
+	for _, decl := range file.Decls {
+		fn, ok := decl.(*ast.FuncDecl)
+		if !ok || fn.Recv != nil || fn.Body == nil {
+			continue
+		}
+		key := function{s.pkg, fn.Name.Name}
+		if _, duplicate := s.helpers[key]; duplicate {
+			s.helpers[key] = forwarding{}
+			continue
+		}
+		params := map[*ast.Object]int{}
+		i := 0
+		for _, param := range fn.Type.Params.List {
+			for _, id := range param.Names {
+				if id.Obj != nil {
+					params[id.Obj] = i
+				}
+				i++
+			}
+		}
+		var result forwarding
+		var count int
+		ast.Inspect(fn.Body, func(n ast.Node) bool {
+			switch x := n.(type) {
+			case *ast.FuncLit:
+				return false
+			case *ast.AssignStmt:
+				for _, lhs := range x.Lhs {
+					if id, ok := ast.Unparen(lhs).(*ast.Ident); ok {
+						delete(params, id.Obj)
+					}
+				}
+			case *ast.CallExpr:
+				value, kind := s.codec(x)
+				id, ok := ast.Unparen(value).(*ast.Ident)
+				if !ok {
+					break
+				}
+				if idx, ok := params[id.Obj]; ok {
+					count++
+					result = forwarding{idx, kind, s.use(x, kind).Location}
+				}
+			}
+			return true
+		})
+		if count != 1 {
+			result = forwarding{}
+		}
+		s.helpers[key] = result
+	}
+}
+
+func (s *source) forwardedCall(call *ast.CallExpr) {
+	id, ok := call.Fun.(*ast.Ident)
+	if !ok || (id.Obj != nil && id.Obj.Kind != ast.Fun) {
+		return
+	}
+	f := s.helpers[function{s.pkg, id.Name}]
+	if f.kind == "" || len(call.Args) <= f.index {
+		return
+	}
+	m := s.value(call.Args[f.index], 0)
+	for _, field := range s.targets[m] {
+		u := s.use(call, f.kind)
+		u.Helper = f.location
+		s.record(field, u)
+	}
+}

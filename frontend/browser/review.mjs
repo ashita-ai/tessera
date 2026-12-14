@@ -2,14 +2,19 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { chromium } from "playwright-core";
+
+function fixtureGit(cwd) {
+  return (...args) => execFileSync("git", [
+    "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+    "-c", "commit.gpgsign=false", "-c", "core.hooksPath=.disabled", ...args,
+  ], { cwd, timeout: 15000, encoding: "utf8" }).trim();
+}
 
 // A developer deletes the contract and its caller together. The running
 // map still gets live traffic while the review reads the base commit.
 export function prepareReview(cwd) {
-  const git = (...args) => execFileSync("git", [
-    "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
-    "-c", "commit.gpgsign=false", "-c", "core.hooksPath=.disabled", ...args,
-  ], { cwd, timeout: 15000 });
+  const git = fixtureGit(cwd);
   const handler = join(cwd, "services/catalog/routes.ts");
   const restore = () => {
     mkdirSync(join(cwd, "services/app"), { recursive: true });
@@ -64,7 +69,97 @@ paths:
     await dialog.getByText(/No missing HTTP route registrations/).waitFor();
     await page.keyboard.press("Escape");
     await open.and(page.locator(":focus")).waitFor();
-    assert.equal(git("status", "--porcelain").toString(), "");
+    assert.equal(git("status", "--porcelain"), "");
     console.log("Reviewed a deleted contract, found its original caller and checked the restored files");
+  };
+}
+
+// Extend the disposable checkout from prepareReview. The selected base isn't
+// the head's parent, and the selected head, checkout, index and disk all differ.
+export function preparePinnedReview(cwd) {
+  const git = fixtureGit(cwd);
+  const reader = join(cwd, "services/catalog/read.go");
+  function write(key, service) {
+    writeFileSync(join(cwd, "compose.yaml"), `services:
+  catalog: {image: catalog}
+  ${service}: {image: worker}
+`);
+    writeFileSync(join(cwd, "services/catalog/item.go"), `package catalog
+type Item struct {
+${key === "currency_code" ? "  // ISO code\n" : ""}  Currency string \`json:"${key}"\`
+}
+`);
+  }
+  function save(key, service) {
+    write(key, service);
+    git("add", "compose.yaml", "services");
+    git("commit", "-qm", service);
+    return git("rev-parse", "HEAD");
+  }
+  writeFileSync(reader, `package catalog
+import "encoding/json"
+func read(data []byte) {
+  var item Item
+  json.Unmarshal(data, &item)
+  print(item.Currency)
+}
+`);
+  const base = save("currency", "base-only");
+  rmSync(reader);
+  save("parent_key", "parent-only");
+  const head = save("currency_code", "release-only");
+  save("tip_key", "tip-only");
+  write("staged_key", "staged-only");
+  git("add", "compose.yaml", "services");
+  write("dirty_key", "dirty-only");
+  const checkout = () => [git("rev-parse", "HEAD"), git("diff", "--cached"), git("diff"), git("status", "--porcelain")];
+  const before = checkout();
+  return {
+    flags: ["--base", "HEAD~3", "--head", "HEAD~1"],
+    async check(url) {
+      const browser = await chromium.launch({ channel: "chrome" });
+      try {
+        const page = await browser.newPage({ viewport: { width: 320, height: 780 }, isMobile: true, hasTouch: true });
+        page.setDefaultTimeout(15000);
+        const errors = [];
+        page.on("pageerror", error => errors.push(error.message));
+        await page.goto(url);
+        const summary = page.getByRole("region", { name: "Local preview" });
+        await summary.getByText("Git snapshot", { exact: true }).waitFor();
+        assert.match(await summary.innerText(), new RegExp(head.slice(0, 12)));
+        assert.match(await summary.innerText(), new RegExp(base.slice(0, 12)));
+        const graph = page.getByLabel(/^Dependency map/);
+        await graph.getByRole("button", { name: /^release-only,/ }).waitFor();
+        assert.equal(await graph.getByRole("button", { name: /^(base|parent|tip|staged|dirty)-only,/ }).count(), 0);
+        assert.equal(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth), 0);
+
+        const open = summary.getByRole("button", { name: "Review changes" });
+        const response = page.waitForResponse(url + "api/v1/explore/review");
+        await open.click();
+        const report = await (await response).json();
+        assert.equal(report.base_commit, base);
+        assert.equal(report.head_commit, head);
+        const dialog = page.getByRole("dialog", { name: "Review changes" });
+        const wire = dialog.getByRole("region", { name: "Go JSON changes" });
+        await wire.getByText("services/catalog/read.go:5", { exact: true }).waitFor();
+        const text = await dialog.innerText();
+        assert(text.includes(`Base ${base.slice(0, 12)} → Head ${head.slice(0, 12)}`));
+        assert.doesNotMatch(text, /working tree|stage new files|no tracked contract changes|(?:parent|tip|staged|dirty)_key/i);
+        assert.match(text, /"currency" → "currency_code"/);
+        assert.match(text, /Base · services\/catalog\/item\.go:3/);
+        assert.match(text, /Head · services\/catalog\/item\.go:4/);
+        assert.match(text, /JSON decode · services\/catalog\/read\.go:5/);
+        assert.match(text, /Field access · services\/catalog\/read\.go:6/);
+        assert.equal(await dialog.evaluate(el => el.scrollWidth - el.clientWidth), 0);
+        assert.equal(await wire.evaluate(el => el.scrollWidth - el.clientWidth), 0);
+        await page.keyboard.press("Escape");
+        await open.and(page.locator(":focus")).waitFor();
+        assert.deepEqual(errors, []);
+        assert.deepEqual(checkout(), before);
+        console.log("Compared pinned Go JSON changes with base references at 320 px and preserved the dirty checkout");
+      } finally {
+        await browser.close();
+      }
+    },
   };
 }

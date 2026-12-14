@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"net"
 	"net/http"
@@ -161,6 +162,12 @@ func runServer(cmd *cobra.Command, cfg config.Config, start serverStart) error {
 		var scanResp *domain.ScanResponse
 		if len(start.workspace) > 0 {
 			scanResp, err = syncer.ExploreWorkspace(ctx, start.workspace)
+		} else if info := cfg.Explore; info != nil && info.ReviewHead != "" {
+			err = withReviewSnapshot(ctx, scanTarget, info.ReviewHead, func(tree fs.FS) error {
+				var scanErr error
+				scanResp, scanErr = syncer.ExploreRevision(ctx, scanTarget, info.ReviewHead, tree)
+				return scanErr
+			})
 		} else {
 			logger.Info("scanning repository for zero-config topology discovery", "target", scanTarget)
 			scanResp, err = syncer.ScanAndImport(ctx, localScanTarget(scanTarget), "", true, true)
@@ -261,7 +268,7 @@ func runServer(cmd *cobra.Command, cfg config.Config, start serverStart) error {
 	if cfg.Explore != nil {
 		var review http.Handler
 		if cfg.Explore.ReviewBase != "" {
-			review = localReviewHandler(scanTarget, cfg.Explore.ReviewBase)
+			review = localRangeHandler(scanTarget, cfg.Explore.ReviewBase, cfg.Explore.ReviewHead)
 		}
 		httpSrv.Handler = localExploreHandler(addr, apiSrv, initialScan, review)
 	} else if start.localDemo {

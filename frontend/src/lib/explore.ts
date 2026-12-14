@@ -10,6 +10,7 @@ export const cachedHealthQuery = { queryKey: ["health"], queryFn: api.health, en
 export function serviceContext(health: HealthResponse | undefined, environment: string) {
   if (!health) return;
   if (!health.explore) return environment;
+  if (health.explore.review_head) return `Git snapshot · ${health.explore.review_head.slice(0, 12)}`;
   return health.explore.source === "workspace" ? "Local workspace" : "Local preview";
 }
 

@@ -16,16 +16,23 @@ import (
 
 func newExploreCmd() *cobra.Command {
 	var port uint16
-	var manifest, namespace, base string
+	var manifest, namespace, base, head string
 	cmd := &cobra.Command{
 		Use:     "explore [path ...]",
 		Short:   "Map local projects and API files together or preview Kubernetes manifests",
 		Long:    "Scan one or more local directories and API files into a fresh in-memory database and print the local browser URL. Stop with Ctrl+C to discard this session. The server listens only on this computer.",
-		Example: "  tessera explore .\n  tessera explore ./storefront ./catalog ./billing.yaml\n  helm template shop ./chart | tessera explore --k8s - -n shop",
+		Example: "  tessera explore .\n  tessera explore --head HEAD\n  tessera explore ./storefront ./catalog ./billing.yaml\n  helm template shop ./chart | tessera explore --k8s - -n shop",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			var start serverStart
+			historical := cmd.Flags().Changed("head")
+			if historical && strings.TrimSpace(head) == "" {
+				return fmt.Errorf("--head requires a local Git revision")
+			}
 			info := &config.ExploreInfo{Source: "repository"}
 			if cmd.Flags().Changed("k8s") {
+				if historical {
+					return fmt.Errorf("--head requires a single Git working directory")
+				}
 				if cmd.Flags().Changed("base") {
 					return fmt.Errorf("--base requires a local Git working tree")
 				}
@@ -55,6 +62,9 @@ func newExploreCmd() *cobra.Command {
 			} else if inputs.gitURL != "" {
 				return fmt.Errorf("explore needs a local project. Clone the repository first or use tessera scan")
 			} else if len(inputs.workspace) > 0 {
+				if historical {
+					return fmt.Errorf("--head requires a single Git working directory")
+				}
 				if cmd.Flags().Changed("base") {
 					return fmt.Errorf("--base requires a single Git working directory")
 				}
@@ -67,7 +77,20 @@ func newExploreCmd() *cobra.Command {
 				dir := inputs.directory
 				start.scanTarget = dir
 				info.Name = filepath.Base(dir)
-				if _, err := resolveReviewBase(cmd.Context(), dir, base); err == nil {
+				if historical {
+					target, err := resolveReviewBase(cmd.Context(), dir, head)
+					if err != nil {
+						return fmt.Errorf("resolve --head: %w", err)
+					}
+					if !cmd.Flags().Changed("base") {
+						base = target + "^1"
+					}
+					parent, err := resolveReviewBase(cmd.Context(), dir, base)
+					if err != nil {
+						return err
+					}
+					info.ReviewHead, info.ReviewBase = target, parent
+				} else if _, err := resolveReviewBase(cmd.Context(), dir, base); err == nil {
 					info.ReviewBase = base
 				} else if cmd.Flags().Changed("base") {
 					return err
@@ -82,6 +105,7 @@ func newExploreCmd() *cobra.Command {
 	}
 	cmd.Flags().Uint16Var(&port, "port", 0, "Local HTTP port (default selects a free port)")
 	cmd.Flags().StringVar(&base, "base", "HEAD", "Local Git revision for on-demand review of tracked contract changes")
+	cmd.Flags().StringVar(&head, "head", "", "Map this local commit and compare it with its first parent or --base, ignoring working tree edits")
 	cmd.Flags().StringVar(&manifest, "k8s", "", "Rendered Kubernetes YAML or JSON file, or - for stdin")
 	cmd.Flags().StringVarP(&namespace, "namespace", "n", "", "Limit a rendered map to this Kubernetes namespace")
 	return cmd

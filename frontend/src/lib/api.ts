@@ -16,6 +16,7 @@ export type DriftFindingKind =
 
 export interface ExploreSession {
   review_base?: string;
+  review_head?: string;
   route_match_count?: number;
   source: "repository" | "kubernetes" | "workspace";
   name: string;
@@ -53,13 +54,42 @@ export interface ExploreReviewRoute {
   callers?: ExploreReviewCaller[];
 }
 
+export interface GoJSONChange {
+  package: string;
+  type: string;
+  field: string;
+  location?: string;
+  previous_location: string;
+  before_shape?: string;
+  after_shape?: string;
+  uses?: { location: string; kind: string; symbol?: string; helper?: string }[];
+}
+
+export interface GoJSONGroup {
+  kind: "renamed" | "removed" | "ignored" | "shape_changed";
+  before: string;
+  after?: string;
+  candidate?: boolean;
+  changes: GoJSONChange[];
+  example?: { payload: string; outcome: "unknown_key_ignored" | "incompatible_type" };
+}
+
+export interface GoJSONScan {
+  packages: number;
+  groups: GoJSONGroup[];
+  issues: { location: string; message: string }[];
+  error?: string;
+}
+
 export interface ExploreReview {
   base: string;
   base_commit: string;
+  head_commit?: string;
   files: ExploreReviewFile[];
   breaking_count: number;
   invalid_count: number;
   caller_scan?: { commit: string; summary: string; error?: string };
+  wire_scan?: GoJSONScan;
   route_scan?: { commit: string; summary: string; removed: ExploreReviewRoute[]; error?: string };
 }
 

@@ -1,24 +1,26 @@
-import { Fragment, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { DiffChangeList } from "@/components/diff/DiffViewer";
 import { ProtocolBadge } from "@/components/shared/Badges";
 import { GitBranchIcon, RefreshIcon } from "@/components/shared/Icons";
 import { Modal } from "@/components/shared/Modal";
-import { api, type ExploreReview, type ExploreReviewCaller, type ExploreReviewFile, type ExploreReviewRoute } from "@/lib/api";
-import { filterReviewFiles, filterReviewRoutes, reviewChanges, reviewSummary, routeResult, type ReviewRow } from "@/lib/exploreReview";
+import { api, type GraphNode, type ExploreReview, type ExploreReviewCaller, type ExploreReviewFile, type ExploreReviewRoute } from "@/lib/api";
+import { filterReviewFiles, filterReviewRoutes, reviewChanges, reviewMatchesSession, reviewSubtitle, reviewSummary, routeResult, type ReviewRow } from "@/lib/exploreReview";
 import { cn, extractErrorMessage } from "@/lib/utils";
+import { pageSize, ReviewList, ReviewPage } from "./ExploreReviewList";
+import { ReviewWire } from "./ExploreReviewWire";
 
 type ReviewState = { routes: boolean } & (
   { status: "pending" } | { status: "failed"; message: string } | { status: "done"; report: ExploreReview }
 );
 
-export function ExploreReviewAction({ project, base }: { project: string; base: string }) {
+export function ExploreReviewAction({ project, base, head, nodes }: { project: string; base: string; head?: string; nodes?: GraphNode[] }) {
   const [state, setState] = useState<ReviewState>();
   const request = useRef<AbortController | null>(null);
   const again = useRef<HTMLButtonElement>(null);
   useEffect(() => () => request.current?.abort(), []);
 
-  // A comparison reads the live working tree. Only an explicit user action
-  // starts one, and closing the dialog discards its entire result.
+  // Only an explicit user action starts a comparison. Closing the dialog
+  // discards the entire result, including the opt-in HTTP check.
   const check = async (routes: boolean) => {
     if (request.current) return;
     const controller = new AbortController();
@@ -26,6 +28,9 @@ export function ExploreReviewAction({ project, base }: { project: string; base: 
     setState({ status: "pending", routes });
     try {
       const report = await api.exploreReview(controller.signal, routes);
+      if (!reviewMatchesSession(report, base, head)) {
+        throw new Error("The review used a different Git revision. Reload the map before comparing again.");
+      }
       if (!controller.signal.aborted) setState({ status: "done", report, routes });
     } catch (error) {
       if (!controller.signal.aborted) setState({ status: "failed", message: extractErrorMessage(error), routes });
@@ -40,9 +45,11 @@ export function ExploreReviewAction({ project, base }: { project: string; base: 
   };
   const report = state?.status === "done" ? state.report : undefined;
   const summary = useMemo(() => report && reviewSummary(report), [report]);
-  const checking = state?.routes ? "Checking contracts and HTTP routes…" : "Checking local changes…";
+  const checking = state?.routes ? "Checking changes and HTTP routes…" : "Checking changes…";
   const sharedFailure = state?.routes && !!summary?.callerError && summary.callerError === report?.route_scan?.error;
   const routeOnly = state?.routes && report && !summary?.rows.length ? routeResult(report).scan?.removed.length : 0;
+  const contractRisk = !!(summary?.breaking || summary?.invalid);
+  const wireFirst = !!summary?.wire?.advisory && !contractRisk && !routeOnly;
 
   return (
     <>
@@ -51,17 +58,18 @@ export function ExploreReviewAction({ project, base }: { project: string; base: 
         <GitBranchIcon className="h-3.5 w-3.5" /> Review changes
       </button>
       <Modal open={!!state} onClose={close} size="xl" title="Review changes"
-        subtitle={`${project} · Working tree vs ${base}. Stage new files to include them.`}>
+        subtitle={reviewSubtitle(project, base, head)}>
         <div className="space-y-3 text-xs leading-relaxed text-t2">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div role="status" className="min-w-0">
-              <h3 className={cn("text-sm font-semibold", summary?.breaking || summary?.invalid ? "text-red" : routeOnly ? "text-amber" : "text-t1")}>
+              <h3 className={cn("text-sm font-semibold", contractRisk ? "text-red" : routeOnly || wireFirst ? "text-amber" : "text-t1")}>
                 {state?.status === "pending" ? checking : routeOnly ? routeAdvisory(routeOnly) : summary?.headline ?? "Review unavailable"}
               </h3>
               <p>
-                {!!summary?.rows.length && `${summary.rows.length} ${summary.rows.length === 1 ? "file" : "files"} · `}
+                {!!summary?.rows.length && `${summary.rows.length} contract ${summary.rows.length === 1 ? "file" : "files"} · `}
                 {!!routeOnly && <>No tracked contract changes · </>}
-                Git base <code className="text-t1" title={report?.base_commit}>{report?.base_commit?.slice(0, 12) || base}</code>
+                {head ? "Pinned Git comparison" :
+                  <>Git base <code className="text-t1" title={report?.base_commit}>{report?.base_commit?.slice(0, 12) || base}</code></>}
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-3">
@@ -81,6 +89,7 @@ export function ExploreReviewAction({ project, base }: { project: string; base: 
             </div>
           </div>
           {state?.status === "failed" && <p role="alert" className="rounded-md bg-amber-dim p-3 text-amber">{state.message}</p>}
+          {summary?.wire && <ReviewWire nodes={nodes} wire={summary.wire} lead={wireFirst} head={head} />}
           {report && state?.routes && <ReviewRoutes report={report} sharedFailure={sharedFailure} />}
           {summary?.callerError && !sharedFailure && (
             <p role="alert" className="rounded-md bg-amber-dim p-3 text-amber">
@@ -98,69 +107,6 @@ export function ExploreReviewAction({ project, base }: { project: string; base: 
   );
 }
 
-const pageSize = 6;
-
-// Keep large diffs and caller lists out of the DOM until requested.
-function ReviewPage<T>({ rows, label, children }: { rows: T[]; label: string; children: (visible: T[]) => ReactNode }) {
-  const [page, setPage] = useState(0);
-  const start = page * pageSize;
-  const end = Math.min(start + pageSize, rows.length);
-  return (
-    <>
-      {rows.length > pageSize && (
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <span role="status">{start + 1}–{end} of {rows.length} {label}</span>
-          <div className="flex gap-3">
-            <button type="button" className="py-1 text-accent aria-disabled:text-t3" aria-disabled={!page}
-              aria-label={`Previous ${label}`} onClick={() => page && setPage(page - 1)}>Previous</button>
-            <button type="button" className="py-1 text-accent aria-disabled:text-t3" aria-disabled={end === rows.length}
-              aria-label={`Next ${label}`} onClick={() => end < rows.length && setPage(page + 1)}>Next</button>
-          </div>
-        </div>
-      )}
-      <Fragment key={page}>{children(rows.slice(start, end))}</Fragment>
-    </>
-  );
-}
-
-interface ReviewListProps<T> {
-  rows: T[];
-  label: "files" | "routes";
-  filter: (rows: T[], query: string) => T[];
-  hasManyCallers: boolean;
-  children: (visible: T[]) => ReactNode;
-}
-
-function ReviewList<T>({ rows, label, filter, hasManyCallers, children }: ReviewListProps<T>) {
-  const [query, setQuery] = useState("");
-  const search = useRef<HTMLInputElement>(null);
-  const filtered = useMemo(() => filter(rows, query), [filter, rows, query]);
-  const placeholder = label === "routes" ? "Search routes, probes or callers" : "Search files or callers";
-  return (
-    <>
-      {(rows.length > pageSize || hasManyCallers) && (
-        <input ref={search} type="search" aria-label={placeholder} placeholder={placeholder}
-          value={query} onChange={(event) => setQuery(event.target.value)}
-          onKeyDown={(event) => {
-            if (event.key === "Escape" && query) {
-              event.preventDefault();
-              setQuery("");
-            }
-          }}
-          className="block w-full rounded-md border border-line-strong bg-bg px-3 py-2 text-t1" />
-      )}
-      {filtered.length ? (
-        <ReviewPage key={query} rows={filtered} label={label}>{children}</ReviewPage>
-      ) : (
-        <p role="status">No matching {label}.{" "}
-          <button type="button" className="text-accent hover:underline"
-            onClick={() => { setQuery(""); search.current?.focus(); }}>Clear search</button>
-        </p>
-      )}
-    </>
-  );
-}
-
 interface ReviewFilesProps {
   rows: ReviewRow[];
   report: ExploreReview;
@@ -169,8 +115,8 @@ interface ReviewFilesProps {
 
 function ReviewFiles({ rows, report, callerError }: ReviewFilesProps) {
   return (
-    <ReviewList rows={rows} label="files" filter={filterReviewFiles}
-      hasManyCallers={rows.some(({ file }) => (file.callers?.length ?? 0) > pageSize)}>
+    <ReviewList rows={rows} label="files" placeholder="Search files or callers" filter={filterReviewFiles}
+      showSearch={rows.some(({ file }) => (file.callers?.length ?? 0) > pageSize)}>
       {(visible) => <FileSelection rows={visible} report={report} callerError={callerError} />}
     </ReviewList>
   );
@@ -229,7 +175,9 @@ function FileSelection({ rows, report, callerError }: ReviewFilesProps) {
         {kind === "invalid" || !file.diff ? (
           <div className="space-y-1 rounded-md bg-red-dim p-3">
             <p className="whitespace-pre-wrap text-red">{file.error || "The file could not be compared."}</p>
-            <p>Check the contract and its imports in both versions. Save your corrections, then choose Check again.</p>
+            <p>Check the contract and its imports in both versions. {report.head_commit
+              ? "Start a new comparison to review a corrected commit."
+              : "Save your corrections, then choose Check again."}</p>
           </div>
         ) : (
           <>
@@ -312,17 +260,17 @@ function ReviewRoutes({ report, sharedFailure }: { report: ExploreReview; shared
       )}
       <div id={id} hidden={!open} className="space-y-2">
         <p>Check the base handlers and callers below for moves, renames or dynamic routes.</p>
-        <ReviewList rows={scan.removed} label="routes" filter={filterReviewRoutes}
-          hasManyCallers={scan.removed.some((route) =>
+        <ReviewList rows={scan.removed} label="routes" placeholder="Search routes, probes or callers" filter={filterReviewRoutes}
+          showSearch={scan.removed.some((route) =>
             (route.callers?.length ?? 0) > pageSize || (route.probes?.length ?? 0) > pageSize)}>
-          {(visible) => visible.map((route, index) => <RouteEvidence key={index} route={route} />)}
+          {(visible) => visible.map((route, index) => <RouteEvidence key={index} route={route} head={report.head_commit} />)}
         </ReviewList>
       </div>
     </section>
   );
 }
 
-function RouteEvidence({ route }: { route: ExploreReviewRoute }) {
+function RouteEvidence({ route, head }: { route: ExploreReviewRoute; head?: string }) {
   const callers = route.callers ?? [];
   return (
     <section aria-label={`${route.service_name} ${route.route}`} className="space-y-1 rounded-md bg-bg p-3">
@@ -333,7 +281,8 @@ function RouteEvidence({ route }: { route: ExploreReviewRoute }) {
       <p>Previous handler · <code className="select-all">{route.location}</code></p>
       {route.probes?.length ? (
         <>
-          <p className="text-amber">Check these probes in the working tree before removing the handler.</p>
+          <p className="text-amber">{head ? "Check whether these probes at the head commit still need the previous handler."
+            : "Check these probes in the working tree before removing the handler."}</p>
           <ReviewPage rows={route.probes} label="probes">
             {(visible) => visible.map((p, index) => (
               <p key={index}>

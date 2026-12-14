@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 
@@ -27,10 +28,21 @@ func newReviewRouteScan(commit string) *reviewRouteScan {
 	}
 }
 
-func (scan *reviewRouteScan) compare(ctx context.Context, dir string, base *discovery.RouteIndex) error {
+func (scan *reviewRouteScan) compare(ctx context.Context, dir, head string, base *discovery.RouteIndex) error {
 	project, err := filepath.Abs(dir)
 	if err != nil {
 		return err
+	}
+	compare := func(tree fs.FS) error {
+		removed, err := base.MissingFromFS(project, tree)
+		if err != nil {
+			return err
+		}
+		scan.Removed = append(scan.Removed, removed...)
+		return ctx.Err()
+	}
+	if head != "" {
+		return withReviewSnapshot(ctx, dir, head, compare)
 	}
 	root, err := os.OpenRoot(project)
 	if err != nil {
@@ -41,12 +53,7 @@ func (scan *reviewRouteScan) compare(ctx context.Context, dir string, base *disc
 	if err != nil {
 		return err
 	}
-	removed, err := base.MissingFromFS(project, tree)
-	if err != nil {
-		return err
-	}
-	scan.Removed = append(scan.Removed, removed...)
-	return ctx.Err()
+	return compare(tree)
 }
 
 func (scan *reviewRouteScan) print(w io.Writer) {
