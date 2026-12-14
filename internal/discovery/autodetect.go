@@ -394,6 +394,7 @@ func AutoDetectWithOptions(rootDir string, opts AutoDetectOptions) (*AutoDetectR
 
 	// 2c. Detect services & languages from code markers (go.mod, package.json, pyproject.toml, Dockerfile)
 	discoverCodeMarkerServices(absRoot, svcs, ensureSvc)
+	rawSpecs = assignGRPCSpecs(rawSpecs, svcs, res, manifestSpecPaths, normSpecPaths)
 
 	// 3. Assign discovered specs (not already claimed by tessera.yaml) to services
 	// Track existing interface names per service to ensure uniqueness

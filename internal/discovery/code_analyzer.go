@@ -725,6 +725,7 @@ func analyzeCodebase(
 		return nil
 	}
 
+	grpcCalls := newGRPCCalls(res.Specs, svcs)
 	// Walk files for deep code & config analysis
 	_ = filepath.WalkDir(absRoot, func(path string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
@@ -758,7 +759,7 @@ func analyzeCodebase(
 
 		isManifest := lowerBase == "go.mod" || lowerBase == "package.json" || lowerBase == "pyproject.toml" || lowerBase == "requirements.txt"
 		isDotEnv := lowerBase == ".env.example" || lowerBase == ".env.sample" || lowerBase == ".env.template" || lowerBase == ".env.local.example"
-		isCode := ext == ".go" || ext == ".ts" || ext == ".tsx" || ext == ".js" || ext == ".jsx" || ext == ".mjs" || ext == ".cjs" || ext == ".py"
+		isCode := ext == ".go" || ext == ".ts" || ext == ".tsx" || ext == ".js" || ext == ".jsx" || ext == ".mjs" || ext == ".cjs" || ext == ".py" || ext == ".java"
 
 		if !isManifest && !isDotEnv && !isCode {
 			return nil
@@ -779,6 +780,9 @@ func analyzeCodebase(
 			return nil
 		}
 		content := string(rawBytes)
+		if isCode {
+			grpcCalls.observe(rec.name, rel, content)
+		}
 
 		switch {
 		case lowerBase == "go.mod":
@@ -818,6 +822,8 @@ func analyzeCodebase(
 		}
 		return nil
 	})
+
+	grpcCalls.addDependencies(addDep)
 
 	// Build a lookup of existing infrastructure nodes (e.g. from docker-compose) so we don't duplicate
 	existingInfraByType := map[string]string{} // e.g. "postgres" -> "postgres" or "db"
