@@ -272,6 +272,7 @@ func TestKubernetesDestination(t *testing.T) {
 		{"GRPC_ADDR", "dns:///API.other.svc:8000", kubeID{"other", "api"}},
 		{"APP_URL", "http://app.other.svc.cluster.local.:80/path", kubeID{"other", "app"}},
 		{"APP_URL", "https://app.other.example.com", kubeID{}},
+		{"APP_URL", "https://app.other.svc.example.com", kubeID{}},
 		{"APP_URL", "https://api..svc", kubeID{}},
 		{"DB_HOST", "[::1]:4000", kubeID{}},
 		{"PASSWORD", "db:4000", kubeID{}},

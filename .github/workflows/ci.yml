@@ -9,7 +9,7 @@ on:
   workflow_dispatch:
     inputs:
       public_projects:
-        description: Check discovery against seven pinned open-source projects
+        description: Check discovery against eight pinned open-source projects
         type: boolean
         default: false
 

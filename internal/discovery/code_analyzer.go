@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -35,6 +36,8 @@ type codeSignals struct {
 	envVars       map[string]bool
 	databases     map[string]bool
 	configuredDB  map[string]string // environment lookup -> database technology
+	opaqueOrigins map[string]bool   // destinations whose base path cannot be inferred
+	explicitInfra map[string]bool   // technologies already addressed by a deployment
 	queues        map[string]bool
 	externalAPIs  map[string]bool
 	calledHosts   map[string]string // host -> evidence
@@ -44,14 +47,16 @@ type codeSignals struct {
 
 func newCodeSignals() *codeSignals {
 	return &codeSignals{
-		routes:       map[string]bool{},
-		locations:    map[string]string{},
-		envVars:      map[string]bool{},
-		databases:    map[string]bool{},
-		queues:       map[string]bool{},
-		externalAPIs: map[string]bool{},
-		calledHosts:  map[string]string{},
-		calledEnvRef: map[string]string{},
+		routes:        map[string]bool{},
+		locations:     map[string]string{},
+		envVars:       map[string]bool{},
+		databases:     map[string]bool{},
+		opaqueOrigins: map[string]bool{},
+		explicitInfra: map[string]bool{},
+		queues:        map[string]bool{},
+		externalAPIs:  map[string]bool{},
+		calledHosts:   map[string]string{},
+		calledEnvRef:  map[string]string{},
 	}
 }
 
@@ -702,15 +707,31 @@ func analyzeCodebase(
 		sig := signalsBySvc[rec.name]
 		// Deployment endpoints were resolved in their namespace. Reuse
 		// infrastructure hints without adding unscoped host or key guesses.
-		infra := &codeSignals{databases: sig.databases, queues: sig.queues, externalAPIs: sig.externalAPIs, calledHosts: map[string]string{}, calledEnvRef: map[string]string{}}
 		for _, ev := range rec.envVars {
 			key := strings.TrimSpace(ev.key)
-			if key != "" && !ignoredEnvVars[key] {
-				sig.envVars[key] = true
-				if _, explicit := rec.destinations[strings.ToUpper(key)]; explicit {
-					checkEnvKeyAndValue(infra, key, ev.value)
-				} else {
-					checkEnvKeyAndValue(sig, key, ev.value)
+			if key == "" || ignoredEnvVars[key] {
+				continue
+			}
+			sig.envVars[key] = true
+			upper := strings.ToUpper(key)
+			if _, explicit := rec.destinations[upper]; !explicit {
+				checkEnvKeyAndValue(sig, key, ev.value)
+				continue
+			}
+			infra := newCodeSignals()
+			checkEnvKeyAndValue(infra, key, ev.value)
+			maps.Copy(sig.databases, infra.databases)
+			maps.Copy(sig.queues, infra.queues)
+			maps.Copy(sig.externalAPIs, infra.externalAPIs)
+			_, host, url := strings.Cut(ev.value, "://")
+			if !url {
+				host = ev.value
+			}
+			if addressKey.MatchString(upper) || upper == "PGHOST" || url {
+				maps.Copy(sig.explicitInfra, infra.databases)
+				maps.Copy(sig.explicitInfra, infra.queues)
+				if strings.ContainsAny(strings.TrimRight(host, "/"), "/?#") {
+					sig.opaqueOrigins[upper] = true
 				}
 			}
 		}
@@ -935,6 +956,11 @@ func analyzeCodebase(
 
 		connectInfra := func(needs []string, kind domain.NodeKind) {
 			for _, technology := range needs {
+				// A driver, username or port is weaker evidence than a
+				// deployment endpoint, including an off-cluster address.
+				if sig.explicitInfra[technology] {
+					continue
+				}
 				name := technology
 				switch names := instances[technology]; len(names) {
 				case 0:
@@ -944,6 +970,9 @@ func analyzeCodebase(
 					ensureSvc(name, "", "code-analysis", kind)
 				case 1:
 					name = names[0]
+					if !svcs[name].matchesCallerNamespace(name, rec) {
+						continue
+					}
 				default:
 					continue
 				}
@@ -1227,6 +1256,7 @@ func analyzeJSSource(sig *codeSignals, relPath, content string) {
 }
 
 func analyzePythonSource(sig *codeSignals, relPath, content string) {
+	analyzePythonHTTP(sig, relPath, content)
 	sig.python.read(sig, relPath, content)
 
 	if strings.Contains(content, "os.") {

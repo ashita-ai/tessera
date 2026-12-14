@@ -17,6 +17,9 @@ type configScope struct{ dir, namespace, name string }
 type configEndpoint struct {
 	kubeID
 	database string
+	// A base path changes the operation. Keep only this flag, never
+	// the path itself, and restrict matches to service-level evidence.
+	hasPath bool
 }
 
 type configEndpoints struct {
@@ -61,7 +64,7 @@ func configDestination(key, raw, ns string) configEndpoint {
 	if !IsValidKubernetesNamespace(host) || !IsValidKubernetesNamespace(ns) {
 		return configEndpoint{}
 	}
-	endpoint := configEndpoint{kubeID: kubeID{namespace: ns, name: host}}
+	endpoint := configEndpoint{kubeID: kubeID{namespace: ns, name: host}, hasPath: strings.Trim(u.Path, "/") != ""}
 	switch u.Scheme {
 	case "postgresql", "postgres":
 		endpoint.database = "postgres"
@@ -200,6 +203,9 @@ func (rec *serviceRecord) readConfiguredTargets(sig *codeSignals, services repoB
 			// deployments may independently establish the same dependency.
 			if endpoint.name == "" {
 				continue
+			}
+			if endpoint.hasPath || endpoint.database != "" {
+				sig.opaqueOrigins[key] = true
 			}
 			name := services.service(endpoint.name, endpoint.namespace)
 			if name == "" || owner != "" && (name != owner || database != endpoint.database) {

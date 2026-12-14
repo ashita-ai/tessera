@@ -37,7 +37,7 @@ check_project() {
         }
         # Ordering and local paths are incidental. Compare identities and evidence.
         jq -S '{
-            services: [.services[] | {name, kind, service_aliases}] | sort,
+            services: [.services[] | {name, kind, service_aliases, routes: .runtime_needs.exposed_routes}] | sort,
             specs: [.specs[] | {service_name, interface_name, protocol, rel_path}] | sort,
             route_matches: ((.route_matches // []) | sort),
             dependencies: (.dependencies | sort)
@@ -119,6 +119,23 @@ check_project GoogleCloudPlatform/microservices-demo d2e4dbdd50def1eb3afd8a73e09
     'edge("checkoutservice"; "cartservice"; "hipstershop.CartService/EmptyCart") and
      any(.services[]; .name == "frontend" and .service_aliases == ["frontend-external"]) and
      (any(.services[]; .name == "frontend-external") | not)'
+check_project GoogleCloudPlatform/bank-of-anthos dd38d6c30705b8a2a3cab1f6338b9624e3ca2aaf \
+    'edge("frontend"; "contacts"; "POST /contacts/{username}") and
+     edge("frontend"; "ledgerwriter"; "POST /transactions") and
+     edge("frontend"; "userservice"; "POST /login") and
+     edge("frontend"; "userservice"; "POST /users") and
+     edge("frontend"; "balancereader"; "*") and
+     edge("frontend"; "transactionhistory"; "*") and
+     edge("ledgerwriter"; "balancereader"; "*") and
+     any(.dependencies[]; .consumer == "frontend" and .producer == "contacts" and
+         .source == "code:http" and .evidence == "src/frontend/frontend.py:374") and
+     ([.dependencies[] | select(.source == "code:database") | [.consumer, .producer]] | sort) == [
+         ["balancereader","ledger-db"], ["contacts","accounts-db"], ["ledgerwriter","ledger-db"],
+         ["transactionhistory","ledger-db"], ["userservice","accounts-db"]
+     ] and
+     ([.services[] | select(.kind == "database") | .name] | sort) == ["accounts-db","ledger-db"] and
+     any(.services[]; .name == "balancereader" and
+         (.runtime_needs.exposed_routes | index("GET /balances/{accountId}") != null))'
 check_project open-telemetry/opentelemetry-demo bc82e79f8e7224c4604e9f6bf1df2d81cd471d73 \
     'edge("checkout"; "cart"; "oteldemo.CartService/GetCart")'
 check_project dotnet/eShop f75cb1d7f56b6a65dbe0eb578a3e8317a542d6bd \

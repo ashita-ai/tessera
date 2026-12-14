@@ -209,6 +209,9 @@ func addHTTPDependencies(apps []*serviceRecord, svcs map[string]*serviceRecord, 
 		// silently break ties on later ambiguous routes.
 		var edges []domain.InferredDepInfo
 		for _, call := range signals[rec.name].calls {
+			if signals[rec.name].opaqueOrigins[call.env] {
+				continue
+			}
 			producer, op := matchHTTPCall(rec, call, targets, svcs, res.serviceBindings)
 			if call.host == "" && call.env == "" && rec.language == "go" && strings.Count(strings.TrimSuffix(call.key, "/{}"), "/") == 1 && !configured[pair{rec.name, producer}] {
 				continue

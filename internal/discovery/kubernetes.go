@@ -437,14 +437,13 @@ func kubeDestination(raw, envName, ns string) (kubeID, bool) {
 	if strings.Contains(host, ":") {
 		return kubeID{}, false
 	}
-	parts := strings.SplitN(host, ".", 4)
-	if parts[0] == "" || (len(parts) > 2 && parts[2] != "svc") || (len(parts) > 1 && parts[1] == "") {
+	if strings.Contains(host, ".") {
+		host, ns = kubeDNSParts(host)
+	}
+	if host == "" || ns == "" {
 		return kubeID{}, false
 	}
-	if len(parts) > 1 {
-		ns = parts[1]
-	}
-	return kubeID{ns, parts[0]}, true
+	return kubeID{ns, host}, true
 }
 
 func addKubeEdges(res *domain.InfraDiscoveryResponse, workloads []*kubeWorkload, dns map[kubeID]*kubeWorkload, uniqueName func(string) string) {
