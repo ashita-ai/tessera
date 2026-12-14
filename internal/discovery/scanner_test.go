@@ -143,3 +143,10 @@ dependencies:
 		t.Fatalf("discarded consumer field declaration: %+v", scan.Dependencies)
 	}
 }
+
+func TestDetectOpenAPIWithEscapedJSONTitle(t *testing.T) {
+	raw := `{"openapi":"3.1.0","info":{"title":"\ud83d\ude80"},"paths":{}}`
+	if protocol, ok := discovery.DetectSpec("api.json", raw); !ok || protocol != domain.ProtocolOpenAPI {
+		t.Fatalf("escaped JSON title prevented discovery: %s, %v", protocol, ok)
+	}
+}

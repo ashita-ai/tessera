@@ -5,8 +5,6 @@ import (
 	"net/url"
 	"strings"
 
-	"gopkg.in/yaml.v3"
-
 	"github.com/ashita-ai/tessera/internal/domain"
 	"github.com/ashita-ai/tessera/internal/engine/openapi"
 )
@@ -31,7 +29,7 @@ type implementationIndex struct {
 func serverPrefixes(raw string) []string {
 	var doc struct{ Servers []struct{ URL string } }
 	prefixes := []string{""}
-	if !strings.Contains(raw, "servers") || yaml.Unmarshal([]byte(raw), &doc) != nil {
+	if !strings.Contains(raw, "servers") || openapi.UnmarshalDocument(raw, &doc) != nil {
 		return prefixes
 	}
 	for _, s := range doc.Servers {

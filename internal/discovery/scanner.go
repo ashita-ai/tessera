@@ -12,6 +12,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/ashita-ai/tessera/internal/domain"
+	"github.com/ashita-ai/tessera/internal/engine/openapi"
 )
 
 // Manifest represents an optional declarative tessera.yaml placed in a service repo.
@@ -89,7 +90,7 @@ func DetectSpec(filename, content string) (domain.Protocol, bool) {
 			OpenAPI string `yaml:"openapi"`
 			Swagger string `yaml:"swagger"`
 		}
-		if err := yaml.Unmarshal([]byte(content), &header); err == nil && (header.OpenAPI != "" || header.Swagger != "") {
+		if err := openapi.UnmarshalDocument(content, &header); err == nil && (header.OpenAPI != "" || header.Swagger != "") {
 			return domain.ProtocolOpenAPI, true
 		}
 	}

@@ -31,7 +31,7 @@ func inventory(spec AutoDetectSpec, sig *codeSignals) specInventory {
 		Servers []struct{ URL string }
 		Paths   yaml.Node
 	}
-	if yaml.Unmarshal([]byte(spec.Content), &doc) != nil || doc.Paths.Kind != yaml.MappingNode {
+	if openapi.UnmarshalDocument(spec.Content, &doc) != nil || doc.Paths.Kind != yaml.MappingNode {
 		return info
 	}
 	info.title = strings.TrimSpace(doc.Info.Title)

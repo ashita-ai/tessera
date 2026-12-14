@@ -5,8 +5,6 @@ import (
 	"sort"
 	"strings"
 
-	"gopkg.in/yaml.v3"
-
 	"github.com/ashita-ai/tessera/internal/domain"
 	"github.com/ashita-ai/tessera/internal/engine"
 )
@@ -539,7 +537,7 @@ func diffConstraints(op, loc, fieldPath, dir string, oldS, newS *schema, mode do
 
 func parseOpenAPI(rawSpec string) (*parsedDoc, error) {
 	var root map[string]any
-	if err := yaml.Unmarshal([]byte(rawSpec), &root); err != nil {
+	if err := UnmarshalDocument(rawSpec, &root); err != nil {
 		return nil, fmt.Errorf("invalid OpenAPI YAML/JSON: %w", err)
 	}
 	if root == nil {
