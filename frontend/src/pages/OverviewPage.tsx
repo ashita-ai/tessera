@@ -7,7 +7,8 @@ import { pendingReviewsPath } from "@/lib/reviewSearch";
 import { StatCard } from "@/components/shared/StatCard";
 import { ActivityFeed, type ActivityItem } from "@/components/shared/ActivityFeed";
 import { topologySource } from "@/components/graph/topologyLayout";
-import { exploreNavigation } from "@/lib/explore";
+import { exploreNavigation, overviewCounts } from "@/lib/explore";
+import { traceRefreshIntervals } from "@/lib/traceSetup";
 import { ExploreGroupCard } from "@/components/graph/ExploreGroupCard";
 import { ExploreSummary } from "@/components/graph/ExploreSummary";
 import { ServiceTopologyGraph } from "@/components/graph/ServiceTopologyGraph";
@@ -122,13 +123,14 @@ export function OverviewPage() {
     queryFn: api.listTeams,
   });
 
+  const { traceRefresh, statsRefresh } = traceRefreshIntervals(Boolean(explore), watchTraces, teamFilter);
   const { data: statsData } = useQuery({
     queryKey: ["stats"],
     queryFn: api.stats,
     retry: false,
+    refetchInterval: statsRefresh,
   });
 
-  const traceRefresh = explore && watchTraces ? 5000 : false;
   const { data: topoData, isLoading: topoLoading, error: topoError, refetch: refetchTopology } = useQuery({
     queryKey: ["topology", teamFilter],
     refetchInterval: traceRefresh,
@@ -141,6 +143,7 @@ export function OverviewPage() {
 
   const { data: driftData, error: driftError } = useQuery({
     queryKey: ["drift"],
+    refetchInterval: traceRefresh,
     queryFn: () => api.drift(),
   });
 
@@ -168,17 +171,14 @@ export function OverviewPage() {
   const firstService = graph.nodes.find((node) => normalizeNodeKind(node.kind) === "service");
   const driftFindings = driftData?.findings ?? [];
 
-  // Prefer GET /api/v1/stats when available, smoothly fallback to derived metrics
-  const kpis = useMemo(() => {
-    const derivedCalls = graph.nodes.reduce((sum, n) => sum + (n.observed_calls || 0), 0);
-    return {
-      services: statsData?.services ?? graph.nodes.length,
-      activeContracts: statsData?.active_contracts ?? "—",
-      pendingChangeSets: statsData?.pending_changesets ?? pendingChangeSets.length,
-      driftAlerts: statsData?.drift_findings ?? driftFindings.length,
-      observedCalls: statsData?.observed_calls ?? derivedCalls,
-    };
-  }, [statsData, graph.nodes, pendingChangeSets.length, driftFindings.length]);
+  const kpis = overviewCounts({
+    stats: statsData,
+    nodes: graph.nodes,
+    traffic: navigation?.traffic,
+    teamFilter,
+    drift: driftData,
+    pendingCount: pendingChangeSets.length,
+  });
 
   const activityItems = useMemo(
     () => (auditData?.events ?? []).slice(0, 8).map(auditToActivity),
@@ -209,8 +209,8 @@ export function OverviewPage() {
         href="/drift"
       />
       <StatCard
-        label="Observed Calls"
-        value={formatCompact(kpis.observedCalls)}
+        label="Server Requests"
+        value={formatCompact(kpis.serverRequests)}
         sublabel="via OTLP"
         href="/discovery#otlp"
       />
@@ -271,7 +271,7 @@ export function OverviewPage() {
                   {graph.edges.length > 0 && (explore
                     ? "Arrows group dependencies by caller and provider. "
                     : "Arrows point from callers to dependencies. ")}
-                  {explore && "Observed calls come from traces. "}
+                  {explore && "Link counts show traced calls between nodes. "}
                   Select a node to inspect it.
                 </p>
               )}
@@ -294,6 +294,13 @@ export function OverviewPage() {
                 value={teamFilter}
                 aria-label="Filter topology by team"
                 onChange={(e) => {
+                  if (explore) {
+                    // Other team views have not been watching incoming traces.
+                    void qc.invalidateQueries({ queryKey: ["topology", e.target.value] });
+                    if (!teamFilter && (statsData?.services !== kpis.services || statsData?.observed_calls !== kpis.serverRequests)) {
+                      void qc.invalidateQueries({ queryKey: ["stats"] });
+                    }
+                  }
                   setSelectedId(undefined);
                   setSearchQuery("");
                   setTeamFilter(e.target.value);
@@ -520,7 +527,7 @@ export function OverviewPage() {
                         </p>
                       </div>
                       <div>
-                        <p className="text-[8.5px] uppercase text-t3">Calls</p>
+                        <p className="text-[8.5px] uppercase text-t3">Requests</p>
                         <p className="text-xs font-semibold text-t1">
                           {formatCompact(selectedNode.observed_calls)}
                         </p>
@@ -761,7 +768,7 @@ export function OverviewPage() {
               <Skeleton className="h-12" />
             ) : driftFindings.length === 0 ? (
               <p className="py-4 text-center text-xs text-t3">
-                {kpis.observedCalls ? "No drift detected in observed traffic." : "Send traces to compare traffic with contracts."}
+                {kpis.serverRequests ? "No drift detected in observed traffic." : "Send traces to compare traffic with contracts."}
               </p>
             ) : (
               <div className="space-y-2">

@@ -37,6 +37,8 @@ Open the local URL printed in the terminal. Pick a service to inspect its caller
 
 To watch calls arrive, open **Connect local traces** on the map. Copy the two settings into your instrumented apps on the same machine. Set each app's `OTEL_SERVICE_NAME` to match the map, restart the apps and make a request between them. The map refreshes every five seconds while this panel is open.
 
+**Server requests** counts requests received by instrumented services. **Calls between nodes** counts traced dependencies, including database calls. A single request can show up in both totals. If you see server requests without any callers, check that the client is instrumented and propagates trace context.
+
 For a rendered Kubernetes chart, try `helm template shop ./chart | tessera explore --k8s - -n shop`. This previews the workloads locally without contacting a cluster.
 
 [Try it with Apache Airflow](docs/getting-started/airflow.md). Follow a caller to its Python handler, break one query parameter in a copy and compare the result with a rendered Helm chart.

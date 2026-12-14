@@ -1,8 +1,8 @@
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
-import { api, type ExploreSession } from "@/lib/api";
-import { exploreCounts, missingLinksHint, type exploreNavigation } from "@/lib/explore";
+import type { ExploreSession } from "@/lib/api";
+import { exploreCounts, initialScanQuery, missingLinksHint, type exploreNavigation } from "@/lib/explore";
 import { ArrowRightIcon, FolderScanIcon, KubernetesIcon } from "@/components/shared/Icons";
 import { ScanResults } from "@/components/discovery/ScanResults";
 import { LoadError } from "@/components/shared/EmptyState";
@@ -10,14 +10,23 @@ import { Modal } from "@/components/shared/Modal";
 import { hasScanResults } from "@/lib/scanReport";
 import { ExploreTraces } from "./ExploreTraces";
 
+function InitialScanContent() {
+  const { data, error, refetch, isFetchedAfterMount, isFetching } = useQuery(initialScanQuery);
+  if (error && !isFetching) {
+    return <LoadError resource="scan report" error={error} retry={() => void refetch()} />;
+  }
+  if (error || !isFetchedAfterMount || !data) {
+    return <p role="status" className="text-sm text-t2">Loading scan report…</p>;
+  }
+  return hasScanResults(data) ? (
+    <ScanResults result={data} />
+  ) : (
+    <p className="text-sm text-t2">No services or contracts found. Try the project root or add a tessera.yaml file.</p>
+  );
+}
+
 function InitialScan() {
   const [open, setOpen] = useState(false);
-  const { data, error, refetch } = useQuery({
-    queryKey: ["explore", "scan"],
-    queryFn: api.exploreScan,
-    enabled: open,
-    staleTime: Infinity,
-  });
   return (
     <>
       <button
@@ -32,18 +41,10 @@ function InitialScan() {
         open={open}
         onClose={() => setOpen(false)}
         title="Initial scan report"
-        subtitle="Captured when this map opened. Later edits and incoming traces appear on the map."
+        subtitle="Captured when this map opened. Restart tessera explore to scan changed files."
         size="lg"
       >
-        {error ? (
-          <LoadError resource="scan report" error={error} retry={() => void refetch()} />
-        ) : !data ? (
-          <p role="status" className="text-sm text-t2">Loading scan report…</p>
-        ) : hasScanResults(data) ? (
-          <ScanResults result={data} />
-        ) : (
-          <p className="text-sm text-t2">No services or contracts found. Try the project root or add a tessera.yaml file.</p>
-        )}
+        <InitialScanContent />
       </Modal>
     </>
   );
@@ -99,7 +100,7 @@ export function ExploreSummary({ session, navigation, onWatch }: Props) {
           </ul>
         </details>
       )}
-      <ExploreTraces calls={navigation?.observedCalls} manifests={manifests} onWatch={onWatch} />
+      <ExploreTraces traffic={navigation?.traffic} manifests={manifests} onWatch={onWatch} />
     </section>
   );
 }

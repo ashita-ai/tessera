@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { exploreCounts, exploreNavigation, missingLinksHint } from "../src/lib/explore.ts";
-import { traceSettings } from "../src/lib/traceSetup.ts";
+import { QueryClient, QueryObserver } from "@tanstack/react-query";
+import { exploreCounts, exploreNavigation, initialScanQuery, missingLinksHint, overviewCounts } from "../src/lib/explore.ts";
+import { traceRefreshIntervals, traceSettings, traceStatus } from "../src/lib/traceSetup.ts";
 import { topologySource } from "../src/components/graph/topologyLayout.ts";
 
 const nodes = [
@@ -99,12 +100,89 @@ test("trace settings use the temporary receiver port and only configure traces",
   ].join("\n"));
 });
 
-test("local trace count uses each visible pair once, including mixed evidence", () => {
+test("only an open Explore trace panel polls for updates", () => {
+  const off = { traceRefresh: false, statsRefresh: false };
+  assert.deepEqual(traceRefreshIntervals(false, false, ""), off);
+  assert.deepEqual(traceRefreshIntervals(false, true, "team"), off);
+  assert.deepEqual(traceRefreshIntervals(true, false, "team"), off);
+  assert.deepEqual(traceRefreshIntervals(true, true, ""), { traceRefresh: 5000, statsRefresh: false });
+  assert.deepEqual(traceRefreshIntervals(true, true, "team"), { traceRefresh: 5000, statsRefresh: 5000 });
+});
+
+test("overview uses fresh Explore totals and drift rows while keeping team-filtered metrics global", () => {
+  const graph = { nodes: [{ id: "svc", name: "web", observed_calls: 12 }], edges: [] };
+  const data = {
+    stats: { services: 3, active_contracts: 2, pending_changesets: 4, observed_calls: 25, drift_findings: 5 },
+    nodes: graph.nodes, traffic: exploreNavigation(graph).traffic, teamFilter: "", drift: { findings: [{}] }, pendingCount: 1,
+  };
+  assert.deepEqual(overviewCounts(data), {
+    services: 1, activeContracts: 2, pendingChangeSets: 4, serverRequests: 12, driftAlerts: 1,
+  });
+  assert.deepEqual(overviewCounts({ ...data, teamFilter: "team", drift: { findings: [] } }), {
+    services: 3, activeContracts: 2, pendingChangeSets: 4, serverRequests: 25, driftAlerts: 0,
+  });
+  assert.deepEqual(overviewCounts({ ...data, traffic: undefined, drift: undefined }), {
+    services: 3, activeContracts: 2, pendingChangeSets: 4, serverRequests: 25, driftAlerts: 5,
+  });
+  assert.deepEqual(overviewCounts({ ...data, traffic: undefined, stats: undefined }), {
+    services: 1, activeContracts: "—", pendingChangeSets: 1, serverRequests: 12, driftAlerts: 1,
+  });
+});
+
+test("trace counts keep server requests separate from calls between visible nodes", () => {
   const traced = { ...edges[0], total_calls: 17, sources: ["static", "otlp"], operations: [{ call_count: 17 }] };
   const db = { consumer_id: "svc", producer_id: "db", total_calls: 4, sources: ["otlp"] };
-  assert.equal(exploreNavigation({ nodes, edges }).observedCalls, 0);
-  assert.equal(exploreNavigation({ nodes, edges: [traced, db] }).observedCalls, 21);
-  assert.equal(exploreNavigation({ nodes: nodes.slice(1), edges: [traced, db] }).observedCalls, 17);
+  const observed = [nodes[0], { ...nodes[1], observed_calls: 17 }, { ...nodes[2], observed_calls: 1 }];
+  assert.deepEqual(exploreNavigation({ nodes, edges }).traffic, { serverRequests: 0, edgeCalls: 0 });
+  assert.deepEqual(exploreNavigation({ nodes: observed, edges: [traced, db] }).traffic, { serverRequests: 18, edgeCalls: 21 });
+  assert.deepEqual(exploreNavigation({ nodes: observed.slice(1), edges: [traced, db] }).traffic, { serverRequests: 18, edgeCalls: 17 });
+  assert.deepEqual(exploreNavigation({ nodes: observed.slice(0, 2), edges: [traced, db] }).traffic, { serverRequests: 17, edgeCalls: 4 });
+  const serverOnly = exploreNavigation({ nodes: [observed[2]], edges: [] });
+  const clientOnly = exploreNavigation({ nodes, edges: [{ ...db, total_calls: 1 }] });
+  assert.equal(traceStatus(serverOnly.traffic), "1 server request · 0 calls between nodes on this map");
+  assert.equal(traceStatus(clientOnly.traffic), "0 server requests · 1 call between nodes on this map");
+  assert.equal(traceStatus(undefined), "Waiting for map data");
+});
+
+test("reopening a report on the same port fetches the current snapshot even inside the cache window", async (t) => {
+  const client = new QueryClient({ defaultOptions: { queries: { staleTime: 25_000 } } });
+  t.after(() => client.clear());
+  let project = "first";
+  const requests = t.mock.method(globalThis, "fetch", async () => Response.json({ services: [{ name: project }] }));
+  const first = new QueryObserver(client, initialScanQuery);
+  const close = first.subscribe(() => {});
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(first.getCurrentResult().data.services[0].name, "first");
+  close();
+  project = "second";
+  const second = new QueryObserver(client, initialScanQuery);
+  t.after(second.subscribe(() => {}));
+  assert.equal(second.getCurrentResult().isFetchedAfterMount, false);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(second.getCurrentResult().isFetchedAfterMount, true);
+  assert.equal(second.getCurrentResult().data.services[0].name, "second");
+  assert.equal(requests.mock.callCount(), 2);
+  const [path, init] = requests.mock.calls[1].arguments;
+  assert.equal(path, "/api/v1/explore/scan");
+  assert.equal(init.cache, "no-store");
+});
+
+test("closing a slow report cancels its request before a new session opens", async (t) => {
+  const client = new QueryClient();
+  t.after(() => client.clear());
+  const slow = Promise.withResolvers();
+  const requests = t.mock.method(globalThis, "fetch", () => slow.promise);
+  const first = new QueryObserver(client, initialScanQuery);
+  const close = first.subscribe(() => {});
+  const signal = requests.mock.calls[0].arguments[1].signal;
+  close();
+  assert.equal(signal.aborted, true);
+  requests.mock.mockImplementation(async () => Response.json({ services: [] }));
+  const second = new QueryObserver(client, initialScanQuery);
+  t.after(second.subscribe(() => {}));
+  slow.resolve(Response.json({ services: [{ name: "old" }] }));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(second.getCurrentResult().data, { services: [] });
 });
 
 test("preview only includes a source match count when evidence exists", () => {

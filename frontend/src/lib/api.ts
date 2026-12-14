@@ -715,7 +715,7 @@ function buildQuery(params: Record<string, string | number | boolean | undefined
 export const api = {
   // Health & Stats
   health: () => req<HealthResponse>("/healthz"),
-  exploreScan: () => req<DiscoverScanResult>("/api/v1/explore/scan"),
+  exploreScan: (signal?: AbortSignal) => req<DiscoverScanResult>("/api/v1/explore/scan", { signal, cache: "no-store" }),
   stats: () => req<StatsResponse>("/api/v1/stats"),
 
   // Teams

@@ -1,15 +1,15 @@
 import { Link } from "react-router-dom";
 import { CopyIcon, PulseIcon } from "@/components/shared/Icons";
 import { useToast } from "@/components/shared/Toast";
-import { traceSettings } from "@/lib/traceSetup";
+import { TRACE_REFRESH_SECONDS, traceSettings, traceStatus, type MapTraffic } from "@/lib/traceSetup";
 
 interface Props {
-  calls?: number;
+  traffic?: MapTraffic;
   manifests: boolean;
   onWatch: (watching: boolean) => void;
 }
 
-export function ExploreTraces({ calls, manifests, onWatch }: Props) {
+export function ExploreTraces({ traffic, manifests, onWatch }: Props) {
   const toast = useToast();
   const settings = traceSettings(window.location.origin);
   const copy = async () => {
@@ -50,12 +50,14 @@ export function ExploreTraces({ calls, manifests, onWatch }: Props) {
         )}
         <div className="flex flex-wrap items-center justify-between gap-2">
           <span role="status" className="inline-flex items-center gap-1.5">
-            <PulseIcon className="h-3.5 w-3.5 text-accent" />
-            {calls === undefined ? "Waiting for map data" :
-              `${calls.toLocaleString()} observed ${calls === 1 ? "call" : "calls"} on this map`} · Refreshes every 5 seconds
+            <PulseIcon className="h-3.5 w-3.5 shrink-0 text-accent" />
+            {traceStatus(traffic)} · Refreshes every {TRACE_REFRESH_SECONDS} seconds
           </span>
           <Link className="text-accent hover:underline" to="/discovery#otlp">Collector settings and test traces &rarr;</Link>
         </div>
+        {traffic && traffic.serverRequests > 0 && traffic.edgeCalls === 0 && (
+          <p>To identify callers, instrument the client too and propagate trace context with each request.</p>
+        )}
       </div>
     </details>
   );

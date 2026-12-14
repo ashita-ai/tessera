@@ -249,7 +249,7 @@ export function ServiceTopologyGraph({
           <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line bg-bg-raised px-3 py-2 text-[11px]">
             <span className="text-t2" role="status">
               {nodes.length} {nodes.length === 1 ? "node" : "nodes"} · {edges.length} {edges.length === 1 ? "link" : "links"}
-              {selected && ` · ${formatCompact(selected.observed_calls)} observed calls`}
+              {selected && ` · ${formatCompact(selected.observed_calls)} server ${selected.observed_calls === 1 ? "request" : "requests"}`}
               {!filtered && isolatedCount > 0 && ` · ${isolatedCount} isolated`}
             </span>
             <div className="flex flex-wrap items-center gap-3 text-t2">

@@ -1,4 +1,14 @@
-import type { ExploreSession, GraphNode, ServiceGraph } from "./api";
+import { api, type DriftReport, type ExploreSession, type GraphNode, type ServiceGraph, type StatsResponse } from "./api.ts";
+import type { MapTraffic } from "./traceSetup";
+
+// A new Explore session can reuse the same port, path and project name.
+// Load the snapshot once per dialog and drop it on close.
+export const initialScanQuery = {
+  queryKey: ["explore", "scan"],
+  queryFn: ({ signal }: { signal: AbortSignal }) => api.exploreScan(signal),
+  refetchOnMount: "always" as const,
+  gcTime: 0,
+};
 
 export function exploreCounts({ services, contracts, dependencies, route_match_count }: ExploreSession) {
   const parts = [
@@ -8,6 +18,29 @@ export function exploreCounts({ services, contracts, dependencies, route_match_c
   ];
   if (route_match_count) parts.push(`${countLabel(route_match_count, "source route")} matched to OpenAPI`);
   return parts.join(" · ");
+}
+
+interface OverviewData {
+  stats?: StatsResponse;
+  nodes: GraphNode[];
+  traffic?: MapTraffic;
+  teamFilter: string;
+  drift?: DriftReport;
+  pendingCount: number;
+}
+
+export function overviewCounts({ stats, nodes, traffic, teamFilter, drift, pendingCount }: OverviewData) {
+  // Keep totals global on team-filtered maps. A complete Explore graph
+  // updates with each trace refresh, even if the stats snapshot is older.
+  const fullMap = traffic && !teamFilter;
+  return {
+    services: fullMap ? nodes.length : stats?.services ?? nodes.length,
+    activeContracts: stats?.active_contracts ?? "—",
+    pendingChangeSets: stats?.pending_changesets ?? pendingCount,
+    driftAlerts: drift?.findings?.length ?? stats?.drift_findings ?? 0,
+    serverRequests: fullMap ? traffic.serverRequests :
+      stats?.observed_calls ?? nodes.reduce((sum, node) => sum + (node.observed_calls ?? 0), 0),
+  };
 }
 
 interface ExploreRow {
@@ -39,12 +72,12 @@ export function exploreNavigation({ nodes, edges }: ServiceGraph) {
   const index = new Map(nodes.map((node) => [node.id, {
     node, providers: new Set<string>(), callers: new Set<string>(),
   }]));
-  let observedCalls = 0;
+  let edgeCalls = 0;
   for (const edge of edges) {
     const caller = index.get(edge.consumer_id);
     const provider = index.get(edge.producer_id);
     if (!caller || !provider || caller === provider) continue;
-    observedCalls += edge.total_calls ?? 0;
+    edgeCalls += edge.total_calls ?? 0;
     caller.providers.add(provider.node.id);
     provider.callers.add(caller.node.id);
   }
@@ -99,7 +132,10 @@ export function exploreNavigation({ nodes, edges }: ServiceGraph) {
       : first.node.interface_count ? `Inspect interfaces for ${first.node.name}`
       : `Inspect ${first.node.name}`,
   } : null;
-  return { groups, target, observedCalls, hasLinks: callers.length > 0 };
+  // Server spans can lack a known caller. Client spans can map a dependency
+  // (for example, a database) without a corresponding server span.
+  const serverRequests = nodes.reduce((sum, node) => sum + (node.observed_calls ?? 0), 0);
+  return { groups, target, traffic: { serverRequests, edgeCalls }, hasLinks: callers.length > 0 };
 }
 
 export function missingLinksHint(source: ExploreSession["source"]) {
