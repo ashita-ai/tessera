@@ -27,6 +27,7 @@ type AutoDetectOptions struct {
 // codeSignals accumulates everything detected from source code and config files for one service.
 type codeSignals struct {
 	responses     goResponses
+	python        pythonRoutes
 	language      string
 	routes        map[string]bool
 	locations     map[string]string
@@ -60,10 +61,6 @@ var (
 
 	reJSRoute       = regexp.MustCompile(`\b(?:app|router|server|fastify|hono|api)\.(get|post|put|patch|delete)\(\s*['"\x60](/[^'"\x60\s]*)['"\x60]`)
 	reNextJSHandler = regexp.MustCompile(`export\s+(?:async\s+)?(?:function|const)\s+(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\b`)
-
-	rePyDecorator = regexp.MustCompile(`@(?:app|router|bp|blueprint|api)\.(get|post|put|patch|delete)\(\s*['"](/[^'"\s]*)['"]`)
-	rePyFlaskRt   = regexp.MustCompile(`@(?:app|bp|blueprint)\.route\(\s*['"](/[^'"\s]*)['"]([^)]*)\)`)
-	rePyMethods   = regexp.MustCompile(`['"](GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)['"]`)
 
 	reColonParam = regexp.MustCompile(`:([A-Za-z_][A-Za-z0-9_]*)`)
 	reFlaskParam = regexp.MustCompile(`<(?:[a-zA-Z_]+:)?([A-Za-z_][A-Za-z0-9_]*)>`)
@@ -829,6 +826,10 @@ func analyzeCodebase(
 		return nil
 	})
 
+	for _, rec := range appServices {
+		sig := signalsBySvc[rec.name]
+		sig.python.resolve(sig, rec.name, res.Specs)
+	}
 	grpcCalls.addDependencies(addDep)
 
 	// A driver or environment key identifies a technology, not an instance.
@@ -1182,27 +1183,7 @@ func analyzeJSSource(sig *codeSignals, relPath, content string) {
 }
 
 func analyzePythonSource(sig *codeSignals, relPath, content string) {
-	// Matching decorators at the start of a line avoids commented-out handlers.
-	lineNo := 0
-	for line := range strings.SplitSeq(content, "\n") {
-		lineNo++
-		line = strings.TrimSpace(line)
-		if !strings.HasPrefix(line, "@") {
-			continue
-		}
-		if m := rePyDecorator.FindStringSubmatch(line); m != nil {
-			sig.addRoute(strings.ToUpper(m[1]), m[2], relPath, lineNo)
-		}
-		if m := rePyFlaskRt.FindStringSubmatch(line); m != nil {
-			methods := rePyMethods.FindAllStringSubmatch(m[2], -1)
-			if len(methods) == 0 {
-				sig.addRoute("GET", m[1], relPath, lineNo)
-			}
-			for _, method := range methods {
-				sig.addRoute(method[1], m[1], relPath, lineNo)
-			}
-		}
-	}
+	sig.python.read(sig, relPath, content)
 
 	if strings.Contains(content, "os.") {
 		scanEnvKeys(sig, content, rePyEnv, rePyEnvIdx)
