@@ -6,6 +6,7 @@ import { useChangeSets } from "@/lib/useChangeSets";
 import { reviewsForService } from "@/lib/reviewSearch";
 import { StatCard } from "@/components/shared/StatCard";
 import { ActivityFeed, type ActivityItem } from "@/components/shared/ActivityFeed";
+import { topologySource } from "@/components/graph/topologyLayout";
 import { ServiceTopologyGraph } from "@/components/graph/ServiceTopologyGraph";
 import {
   LanguageBadge,
@@ -138,6 +139,7 @@ export function OverviewPage() {
 
   const teams = teamsData?.teams ?? [];
   const graph = topoData ?? { nodes: [], edges: [] };
+  const largeMap = graph.nodes.length > 15;
   const selectedReviews = selectedNode ? reviewsForService(pendingChangeSets, selectedNode.id) : [];
   const singleReview = pendingChangeSets.length === 1 ? pendingChangeSets[0] : undefined;
   const firstService = graph.nodes.find((node) => normalizeNodeKind(node.kind) === "service");
@@ -228,14 +230,15 @@ export function OverviewPage() {
       </div>
 
       {/* Main Split: Topology Graph + Right Intelligence Rail */}
-      <div className="grid gap-5 xl:grid-cols-[minmax(0,1fr)_350px]">
+      <div className={cn("grid gap-5", !largeMap && "xl:grid-cols-[minmax(0,1fr)_350px]")}>
         {/* Left: Service Topology Canvas */}
         <div className="flex min-w-0 flex-col gap-3">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
               <h1 className="text-sm font-semibold text-t1">Service Topology</h1>
               <p className="text-xs text-t3">
-                Live OTLP dependency graph &amp; declared service contracts. Click any service to inspect.
+                {topoData && <span className="font-medium text-t2">{topologySource(graph.nodes, graph.edges)} · </span>}
+                Arrows point from callers to dependencies. Select a node to inspect it.
               </p>
             </div>
 
@@ -243,7 +246,7 @@ export function OverviewPage() {
               <div className="relative">
                 <SearchIcon className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-t3" />
                 <input
-                  type="text"
+                  type="search"
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
                   aria-label="Highlight service on map"
@@ -254,7 +257,12 @@ export function OverviewPage() {
 
               <select
                 value={teamFilter}
-                onChange={(e) => setTeamFilter(e.target.value)}
+                aria-label="Filter topology by team"
+                onChange={(e) => {
+                  setSelectedNode(null);
+                  setSearchQuery("");
+                  setTeamFilter(e.target.value);
+                }}
                 className="rounded-md border border-line bg-bg-raised px-2.5 py-1.5 text-xs text-t2 focus:border-line-strong"
               >
                 <option value="">All Teams</option>
@@ -279,9 +287,11 @@ export function OverviewPage() {
             ) : (
               <ServiceTopologyGraph
                 graph={graph}
-                selectedNodeId={selectedNode?.id ?? null}
+                key={teamFilter}
+                selectedNodeId={selectedNode?.id}
                 highlightQuery={searchQuery}
-                onSelectNode={(node) => setSelectedNode(node)}
+                onClearSearch={() => setSearchQuery("")}
+                onSelectNode={(node) => setSelectedNode(node ?? null)}
                 height={540}
                 emptyState={
                   !teamFilter ? (
@@ -377,7 +387,7 @@ export function OverviewPage() {
               />
             )}
 
-            {/* Node Click Slide-Over Drawer */}
+            {/* Keep the inspector outside the map's drawing area. */}
             {selectedNode && (() => {
               const needs = selectedDetail?.service?.runtime_needs;
               const maintainers =
@@ -394,7 +404,8 @@ export function OverviewPage() {
               const nodeLang = selectedNode.language || selectedDetail?.service?.language;
 
               return (
-                <div className="absolute bottom-3 right-3 top-14 z-20 flex w-[21.5rem] max-w-[calc(100%-1.5rem)] flex-col overflow-hidden rounded-xl border border-line-strong bg-bg-raised/95 shadow-2xl backdrop-blur-md animate-enter">
+                <div id="node-inspector" role="region" aria-label="Node details" tabIndex={-1}
+                  className="mt-3 flex max-h-[70dvh] min-w-0 flex-col overflow-hidden rounded-xl border border-line-strong bg-bg-raised animate-enter [overflow-wrap:anywhere]">
                   <div className="flex items-start justify-between gap-2 border-b border-line px-4 py-3">
                     <div className="min-w-0">
                       <div className="flex items-center gap-2">
@@ -402,7 +413,7 @@ export function OverviewPage() {
                           className="h-2.5 w-2.5 shrink-0 rounded-full"
                           style={{ backgroundColor: getNodeColor(selectedNode) }}
                         />
-                        <h3 className="truncate font-mono text-xs font-semibold text-t1">
+                        <h3 className="font-mono text-xs font-semibold text-t1">
                           {selectedNode.name}
                         </h3>
                       </div>
@@ -623,7 +634,7 @@ export function OverviewPage() {
         </div>
 
         {/* Right Column: Pending ChangeSets, Drift Highlights, Live Activity Feed */}
-        <div className="flex flex-col gap-4">
+        <div className={cn("flex min-w-0 flex-col gap-4", largeMap && "xl:grid xl:grid-cols-3")}>
           {/* Pending ChangeSets */}
           <section className="rounded-xl border border-line bg-bg-raised p-4">
             <div className="mb-3 flex items-center justify-between">

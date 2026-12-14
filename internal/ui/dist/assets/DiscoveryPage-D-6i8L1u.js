@@ -1,4 +1,4 @@
-import{e as Me,g as Xe,b as l,c as Oe,f as _,j as e,L as y}from"./vendor-react-ByuOkW2H.js";import{u as Fe,H as U,P as Je,I as Ze,e as C,N as Ge,L as Ae,p as et,J as tt,O as st,R as nt,V as Ie,W as Le,c as $e,X as rt,S as at,v as ct,E as ot,y as it,z as lt,Y as dt,k as xt,a as v,i as Be,M as pt}from"./index-uM9EOUjC.js";import"./vendor-d3-DRIfVfmf.js";const De=`OTEL_EXPORTER_OTLP_TRACES_ENDPOINT=${window.location.origin}/v1/traces
+import{e as Me,g as Xe,b as l,c as Oe,f as _,j as e,L as y}from"./vendor-react-ByuOkW2H.js";import{u as Fe,H as U,P as Je,I as Ze,e as C,N as Ge,L as Ae,p as et,J as tt,O as st,R as nt,V as Ie,W as Le,c as $e,X as rt,S as at,v as ct,E as ot,y as it,z as lt,Y as dt,k as xt,a as v,i as Be,M as pt}from"./index-C0RmbXyf.js";import"./vendor-d3-CH08xI7t.js";const De=`OTEL_EXPORTER_OTLP_TRACES_ENDPOINT=${window.location.origin}/v1/traces
 OTEL_EXPORTER_OTLP_TRACES_PROTOCOL=http/protobuf`,Ke=`receivers:
   otlp:
     protocols:
