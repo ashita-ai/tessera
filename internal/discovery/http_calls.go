@@ -186,9 +186,9 @@ func matchHTTPCall(consumer *serviceRecord, call httpCall, targets []httpTarget,
 }
 
 func addHTTPDependencies(apps []*serviceRecord, svcs map[string]*serviceRecord, signals map[string]*codeSignals, specs []specInventory, prior []domain.InferredDepInfo, addDep func(domain.InferredDepInfo)) {
-	// A short path on a Go HTTP client with a dynamic origin could just
-	// as easily be an external service. Require a second piece of evidence
-	// from deployment configuration or a manifest for those matches.
+	// A collection or its dynamic item lookup (e.g. /books/{}) could
+	// just as easily be an external API. For Go clients without a known
+	// origin, require supporting deployment or manifest evidence.
 	type pair struct{ from, to string }
 	configured := map[pair]bool{}
 	for _, d := range prior {
@@ -204,7 +204,7 @@ func addHTTPDependencies(apps []*serviceRecord, svcs map[string]*serviceRecord, 
 		var edges []domain.InferredDepInfo
 		for _, call := range signals[rec.name].calls {
 			producer, op := matchHTTPCall(rec, call, targets, svcs)
-			if call.host == "" && call.env == "" && rec.language == "go" && strings.Count(call.key, "/") == 1 && !configured[pair{rec.name, producer}] {
+			if call.host == "" && call.env == "" && rec.language == "go" && strings.Count(strings.TrimSuffix(call.key, "/{}"), "/") == 1 && !configured[pair{rec.name, producer}] {
 				continue
 			}
 			if producer != "" && producer != rec.name {
