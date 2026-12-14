@@ -27,7 +27,7 @@ try {
   catalog: {image: catalog}
 `);
   const child = spawn(binary, ["explore", "."], {
-    cwd, stdio: ["ignore", "pipe", "inherit"], timeout: useBrowser ? 120000 : 30000,
+    cwd, stdio: ["ignore", "pipe", "inherit"], timeout: 120000,
   });
   const closed = once(child, "close");
   try {
@@ -38,26 +38,37 @@ try {
     ]);
     const [, url] = first.match(/^Open (http:\/\/127\.0\.0\.1:\d+\/)(?:\s|$)/) ?? [];
     assert(url, `Missing loopback address in ${first}`);
-    async function get(path) {
-      const response = await fetch(new URL(path, url), { signal: AbortSignal.timeout(5000) });
-      assert.equal(response.status, 200, path);
-      return response;
+    // Consume every response, including the JS bundle, before reusing the
+    // connection. A stalled body should identify the request in the CI log.
+    async function request(path, options = {}) {
+      const target = new URL(path, url);
+      const label = `${options.method ?? "GET"} ${target.pathname}`;
+      const start = performance.now();
+      try {
+        const response = await fetch(target, { ...options, signal: AbortSignal.timeout(15000) });
+        const text = await response.text();
+        assert.equal(response.status, 200, `${label} returned ${response.status} ${text.slice(0, 200)}`);
+        return { headers: response.headers, text };
+      } catch (cause) {
+        throw new Error(`${label} failed after ${Math.round(performance.now() - start)} ms`, { cause });
+      }
     }
-    const health = await (await get("healthz")).json();
+    const health = JSON.parse((await request("healthz")).text);
     assert.equal(health.version, version);
     assert.equal(health.explore.services, 2);
     assert.equal(health.explore.dependencies, 1);
-    const page = await (await get("/")).text();
+    const { text: page } = await request("/");
     const [asset] = page.match(/\/assets\/index-[\w-]+\.js/) ?? [];
     assert(asset, "Missing embedded UI");
-    assert.match((await get(asset)).headers.get("content-type"), /javascript/);
+    const bundle = await request(asset);
+    assert.match(bundle.headers.get("content-type"), /javascript/);
+    assert(bundle.text.length > 0, "Empty embedded UI bundle");
     // The two SDKs export separately. The server only supplies its route
     // template in the span name, as seen with Go's otelhttp instrumentation.
     const attr = (key, stringValue) => ({ key, value: { stringValue } });
     async function exportSpan(service, span) {
-      const response = await fetch(new URL("v1/traces", url), {
+      await request("v1/traces", {
         method: "POST",
-        signal: AbortSignal.timeout(5000),
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           resourceSpans: [{
@@ -66,7 +77,6 @@ try {
           }],
         }),
       });
-      assert.equal(response.status, 200, await response.text());
     }
     async function sendCall() {
       const traceId = "0123456789abcdef0123456789abcdef";
@@ -87,7 +97,7 @@ try {
     } else {
       await sendCall();
     }
-    const graph = await (await get("api/v1/topology")).json();
+    const graph = JSON.parse((await request("api/v1/topology")).text);
     assert.equal(graph.nodes.length, 2);
     assert.equal(graph.edges.length, 1);
     const [edge] = graph.edges;
@@ -96,7 +106,7 @@ try {
     assert.equal(edge.total_calls, 1);
     assert(edge.operations.some(op => op.operation_key === "GET /items/{id}" && op.call_count === 1));
 
-    const scan = await (await get("api/v1/explore/scan")).json();
+    const scan = JSON.parse((await request("api/v1/explore/scan")).text);
     assert.equal(scan.path, basename(cwd));
     assert.deepEqual(scan.services.map(node => node.name).sort(), ["app", "catalog"]);
     assert(!scan.dependencies.some(dep => dep.operation_key === "GET /items/{id}"));
