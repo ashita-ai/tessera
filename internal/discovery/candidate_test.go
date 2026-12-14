@@ -22,19 +22,19 @@ func TestReadCandidateLimits(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer root.Close()
-	if b, ok := readCandidate(root, "input.go", 4); !ok || string(b) != "test" {
+	if b, ok := readCandidate(root.FS(), "input.go", 4); !ok || string(b) != "test" {
 		t.Fatal("failed to read candidate at size limit")
 	}
-	if _, ok := readCandidate(root, "input.go", 3); ok {
+	if _, ok := readCandidate(root.FS(), "input.go", 3); ok {
 		t.Fatal("read candidate past size limit")
 	}
 	for _, name := range []string{".", "missing.go", "../external.go"} {
-		if _, ok := readCandidate(root, name, 100); ok {
+		if _, ok := readCandidate(root.FS(), name, 100); ok {
 			t.Errorf("unexpected read of %s", name)
 		}
 	}
 	if err := os.Symlink("../external.go", filepath.Join(dir, "linked.go")); err == nil {
-		if _, ok := readCandidate(root, "linked.go", 100); ok {
+		if _, ok := readCandidate(root.FS(), "linked.go", 100); ok {
 			t.Error("read a symlink target outside the checkout")
 		}
 	}

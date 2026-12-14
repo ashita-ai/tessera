@@ -2,7 +2,7 @@ package discovery
 
 import (
 	"encoding/json"
-	"os"
+	"io/fs"
 	"regexp"
 	"strings"
 )
@@ -123,7 +123,7 @@ func (m *projectMarker) pythonPackage(data []byte, project bool) {
 
 // Consider conventional startup files during the existing bounded marker
 // walk. They qualify a nearby project manifest but never create a node alone.
-func markerEntry(root *os.Root, rel, base string) bool {
+func markerEntry(root fs.FS, rel, base string) bool {
 	var test *regexp.Regexp
 	switch base {
 	case "main.go":

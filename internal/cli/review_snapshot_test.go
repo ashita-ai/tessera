@@ -1,21 +1,33 @@
 package cli
 
 import (
+	"archive/zip"
 	"bufio"
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
+
 	"strings"
 	"testing"
 )
 
 func TestReviewSnapshotPinnedSubtree(t *testing.T) {
 	repo := t.TempDir()
+	temp := t.TempDir()
+	for _, key := range []string{"TMPDIR", "TMP", "TEMP"} {
+		t.Setenv(key, temp)
+	}
+	checkCleanup := func() {
+		t.Helper()
+		if files, err := os.ReadDir(temp); err != nil || len(files) != 0 {
+			t.Fatalf("temporary files left: %v %v", files, err)
+		}
+	}
 	git := func(input string, args ...string) string {
 		t.Helper()
 		cmd := exec.CommandContext(t.Context(), "git", append([]string{"-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false"}, args...)...)
@@ -63,12 +75,9 @@ func TestReviewSnapshotPinnedSubtree(t *testing.T) {
 	}
 	for _, dir := range []string{repo, sub, filepath.Join(sub, "new")} {
 		t.Run(filepath.Base(dir), func(t *testing.T) {
-			seen := ""
-			err := withReviewSnapshot(t.Context(), dir, commit+"\n", func(root string) error {
-				seen = root
-				if filepath.Base(root) != filepath.Base(dir) || root == dir {
-					t.Fatalf("unexpected snapshot root %q", root)
-				}
+			seen := false
+			err := withReviewSnapshot(t.Context(), dir, commit+"\n", func(root fs.FS) error {
+				seen = true
 				want := map[string]string{}
 				if dir == repo || dir == sub {
 					prefix := ""
@@ -82,7 +91,7 @@ func TestReviewSnapshotPinnedSubtree(t *testing.T) {
 					want[prefix+"empty file"] = ""
 					want[prefix+"dir with spaces/tool"] = binary
 				}
-				err := filepath.WalkDir(root, func(name string, d fs.DirEntry, err error) error {
+				err := fs.WalkDir(root, ".", func(name string, d fs.DirEntry, err error) error {
 					if err != nil {
 						return err
 					}
@@ -90,22 +99,18 @@ func TestReviewSnapshotPinnedSubtree(t *testing.T) {
 					if err != nil {
 						return err
 					}
-					if runtime.GOOS != "windows" && (info.Mode().Perm()&0077 != 0 || !d.IsDir() && info.Mode().Perm()&0111 != 0) {
+					if !d.IsDir() && info.Mode().Perm() != 0600 {
 						t.Fatalf("unsafe permissions %s for %q", info.Mode(), name)
 					}
 					if d.IsDir() {
 						return nil
 					}
-					rel, err := filepath.Rel(root, name)
-					if err != nil {
-						return err
-					}
-					rel = filepath.ToSlash(rel)
+					rel := name
 					expected, ok := want[rel]
 					if !ok || !d.Type().IsRegular() {
 						t.Fatalf("unexpected snapshot entry %q", rel)
 					}
-					got, err := os.ReadFile(name)
+					got, err := fs.ReadFile(root, name)
 					if err != nil || string(got) != expected {
 						t.Fatalf("wrong contents in %q: %v", rel, err)
 					}
@@ -117,31 +122,26 @@ func TestReviewSnapshotPinnedSubtree(t *testing.T) {
 				}
 				return err
 			})
-			if err != nil || seen == "" {
+			if err != nil || !seen {
 				t.Fatalf("snapshot: %v", err)
 			}
-			if _, err := os.Stat(filepath.Dir(seen)); !errors.Is(err, fs.ErrNotExist) {
-				t.Fatalf("snapshot not cleaned up: %v", err)
-			}
+			checkCleanup()
 		})
 	}
 	failed := errors.New("visit failed")
-	var visited string
-	err = withReviewSnapshot(t.Context(), sub, commit, func(root string) error { visited = root; return failed })
+	err = withReviewSnapshot(t.Context(), sub, commit, func(fs.FS) error { return failed })
 	if !errors.Is(err, failed) {
 		t.Fatalf("lost visit error: %v", err)
 	}
-	if _, err := os.Stat(filepath.Dir(visited)); !errors.Is(err, fs.ErrNotExist) {
-		t.Fatalf("failed visit leaked files: %v", err)
-	}
+	checkCleanup()
 	for _, invalid := range []string{"HEAD", "--help", strings.Repeat("0", len(commit))} {
-		if err := withReviewSnapshot(t.Context(), sub, invalid, func(string) error { t.Fatal("visited an invalid base"); return nil }); err == nil {
+		if err := withReviewSnapshot(t.Context(), sub, invalid, func(fs.FS) error { t.Fatal("visited an invalid base"); return nil }); err == nil {
 			t.Fatalf("accepted %q", invalid)
 		}
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if err := withReviewSnapshot(ctx, sub, commit, func(string) error { t.Fatal("visited after cancellation"); return nil }); !errors.Is(err, context.Canceled) {
+	if err := withReviewSnapshot(ctx, sub, commit, func(fs.FS) error { t.Fatal("visited after cancellation"); return nil }); !errors.Is(err, context.Canceled) {
 		t.Fatalf("lost cancellation: %v", err)
 	}
 	if after, err := os.ReadFile(index); err != nil || string(after) != string(before) {
@@ -173,12 +173,7 @@ func TestReviewSnapshotTreeValidation(t *testing.T) {
 		{"malformed", "100644 blob nope\tbroken\x00", "invalid"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			root, err := os.OpenRoot(t.TempDir())
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer root.Close()
-			blobs, err := readReviewTree(root, bufio.NewReader(strings.NewReader(tc.input)))
+			blobs, err := readReviewTree(bufio.NewReader(strings.NewReader(tc.input)))
 			if tc.problem == "" {
 				if err != nil || len(blobs) != 1 || blobs[0].size != reviewSnapshotBytes {
 					t.Fatalf("valid listing: %+v, %v", blobs, err)
@@ -194,12 +189,7 @@ func TestReviewSnapshotInvalidBatch(t *testing.T) {
 	b := reviewBlob{"a", strings.Repeat("b", 40), 3}
 	header := b.oid + " blob 3\n"
 	for _, data := range []string{b.oid + " missing\n", b.oid + " blob 4\ntext\n", header + "a", header + "abc!", strings.Repeat("f", 40) + " blob 3\nabc\n"} {
-		root, err := os.OpenRoot(t.TempDir())
-		if err != nil {
-			t.Fatal(err)
-		}
-		err = b.write(root, bufio.NewReader(strings.NewReader(data)))
-		root.Close()
+		err := b.write(zip.NewWriter(io.Discard), bufio.NewReader(strings.NewReader(data)))
 		if err == nil {
 			t.Fatalf("accepted corrupt batch %q", data)
 		}

@@ -3,7 +3,7 @@ package discovery
 import (
 	"bytes"
 	"encoding/xml"
-	"os"
+	"io/fs"
 	"path"
 	"regexp"
 	"strings"
@@ -48,7 +48,7 @@ func aspireType(file string) string {
 
 // Restrict generated project names to the host's explicit project references
 // when available. MSBuild expressions and globs are never evaluated.
-func (p aspireProjects) hostTypes(root *os.Root, host string, budget *int) map[string][]string {
+func (p aspireProjects) hostTypes(root fs.FS, host string, budget *int) map[string][]string {
 	local := p.paths[path.Dir(host)]
 	if len(local) == 0 {
 		return p.types
@@ -102,7 +102,7 @@ func aspireCandidate(file string) bool {
 
 // Inspect only repository files already admitted by the discovery walk.
 // No solution loading, restore, launch settings, or project execution.
-func discoverAspire(root *os.Root, files []string, services map[string]*serviceRecord, ensure func(string, string, string, domain.NodeKind) *serviceRecord) []domain.InferredDepInfo {
+func discoverAspire(root fs.FS, files []string, services map[string]*serviceRecord, ensure func(string, string, string, domain.NodeKind) *serviceRecord) []domain.InferredDepInfo {
 	if len(files) == 0 || len(files) > 20_000 {
 		return nil
 	}

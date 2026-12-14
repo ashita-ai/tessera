@@ -413,8 +413,7 @@ func classifyImageKind(image string) (domain.NodeKind, bool) {
 
 // discoverCodeMarkerServices inspects directories for go.mod, package.json, pyproject.toml,
 // requirements.txt, and Dockerfile to detect services and languages even with zero tessera.yaml/compose/openapi.
-func discoverCodeMarkerServices(root *os.Root, svcs map[string]*serviceRecord, ensureSvc func(name, rootPath, source string, kind domain.NodeKind) *serviceRecord, specDirs []string) map[string]bool {
-	absRoot := root.Name()
+func discoverCodeMarkerServices(root fs.FS, absRoot string, svcs map[string]*serviceRecord, ensureSvc func(name, rootPath, source string, kind domain.NodeKind) *serviceRecord, specDirs []string) map[string]bool {
 	entryDirs := map[string]bool{}
 	unclaimed := map[string]bool{}
 	markers := map[string]*projectMarker{}
@@ -428,23 +427,21 @@ func discoverCodeMarkerServices(root *os.Root, svcs map[string]*serviceRecord, e
 		return m
 	}
 
-	_ = filepath.WalkDir(absRoot, func(path string, d fs.DirEntry, walkErr error) error {
+	_ = fs.WalkDir(root, ".", func(rel string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return nil
 		}
-		rel, _ := filepath.Rel(absRoot, path)
-		rel = filepath.ToSlash(rel)
 		if d.IsDir() {
 			name := d.Name()
-			if skipDirs[name] || (strings.HasPrefix(name, ".") && path != absRoot) {
-				return filepath.SkipDir
+			if skipDirs[name] || (strings.HasPrefix(name, ".") && rel != ".") {
+				return fs.SkipDir
 			}
-			if path != absRoot && ignoredMarkerDirs[strings.ToLower(name)] {
-				return filepath.SkipDir
+			if rel != "." && ignoredMarkerDirs[strings.ToLower(name)] {
+				return fs.SkipDir
 			}
 			// Keep marker scan shallow (depth <= 3)
-			if path != absRoot && strings.Count(rel, "/") >= 3 {
-				return filepath.SkipDir
+			if rel != "." && strings.Count(rel, "/") >= 3 {
+				return fs.SkipDir
 			}
 			return nil
 		}
@@ -475,7 +472,7 @@ func discoverCodeMarkerServices(root *os.Root, svcs map[string]*serviceRecord, e
 			data, _ := readCandidate(root, rel, 1<<20)
 			m.nodePackage(data)
 			if m.lang == "" {
-				if _, err := root.Stat(joinRel(relDir, "tsconfig.json")); err == nil {
+				if _, err := fs.Stat(root, joinRel(relDir, "tsconfig.json")); err == nil {
 					m.lang = "typescript"
 				} else {
 					m.lang = "javascript"
@@ -610,7 +607,7 @@ func discoverCodeMarkerServices(root *os.Root, svcs map[string]*serviceRecord, e
 			lang = rootM.lang
 		}
 		if lang == "" {
-			lang = detectLanguageOutside(absRoot, unclaimed)
+			lang = detectLanguageOutside(root, ".", unclaimed)
 		}
 		if rootM == nil && lang == "" {
 			return unclaimed
@@ -636,15 +633,16 @@ func discoverCodeMarkerServices(root *os.Root, svcs map[string]*serviceRecord, e
 // to extract exposed routes, required env vars, databases, queues, external APIs, outgoing
 // service calls, git contributors, and synthesized draft OpenAPI specs.
 func analyzeCodebase(
-	root *os.Root,
+	root fs.FS,
 	svcs map[string]*serviceRecord,
 	ensureSvc func(name, rootPath, source string, kind domain.NodeKind) *serviceRecord,
 	addDep func(domain.InferredDepInfo),
 	res *AutoDetectResult,
 	synthesizeContracts bool,
 	unclaimed map[string]bool,
+	readOwners func(string) ([]string, error),
 ) {
-	absRoot := root.Name()
+	absRoot := res.RootDir
 	signalsBySvc := map[string]*codeSignals{}
 	appServices := []*serviceRecord{}
 	goServices := []*serviceRecord{}
@@ -733,20 +731,18 @@ func analyzeCodebase(
 
 	grpcCalls := newGRPCCalls(res.Specs, svcs)
 	// Walk files for deep code & config analysis
-	_ = filepath.WalkDir(absRoot, func(path string, d fs.DirEntry, walkErr error) error {
+	_ = fs.WalkDir(root, ".", func(rel string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return nil
 		}
-		rel, _ := filepath.Rel(absRoot, path)
-		rel = normalizeRelPath(rel)
 
 		if d.IsDir() {
 			name := d.Name()
-			if skipDirs[name] || (strings.HasPrefix(name, ".") && path != absRoot) {
-				return filepath.SkipDir
+			if skipDirs[name] || (strings.HasPrefix(name, ".") && rel != ".") {
+				return fs.SkipDir
 			}
-			if path != absRoot && (name == "testdata" || name == "test" || name == "tests" || name == "__tests__" || name == "fixtures" || name == "examples") {
-				return filepath.SkipDir
+			if rel != "." && (name == "testdata" || name == "test" || name == "tests" || name == "__tests__" || name == "fixtures" || name == "examples") {
+				return fs.SkipDir
 			}
 			return nil
 		}
@@ -863,10 +859,8 @@ func analyzeCodebase(
 	}
 
 	var contributors map[string][]string
-	if _, err := os.Stat(filepath.Join(absRoot, ".git")); err == nil {
-		contributors = collectGitOwners(byDir, func(dir string) ([]string, error) {
-			return inferGitOwners(absRoot, dir)
-		})
+	if readOwners != nil {
+		contributors = collectGitOwners(byDir, readOwners)
 	}
 
 	// Finalize RuntimeNeeds, create infra nodes + static edges, infer owners, and synthesize draft OpenAPI
@@ -1601,25 +1595,18 @@ func isSimpleDirName(dirName string) bool {
 	return lower == "backend" || lower == "server" || lower == "api" || lower == "app" || lower == "web" || lower == "src"
 }
 
-func detectDominantLanguage(absRoot string) string {
-	return detectLanguageOutside(absRoot, nil)
-}
-
-func detectLanguageOutside(absRoot string, unclaimed map[string]bool) string {
+func detectLanguageOutside(root fs.FS, start string, unclaimed map[string]bool) string {
 	counts := map[string]int{}
-	_ = filepath.WalkDir(absRoot, func(path string, d fs.DirEntry, walkErr error) error {
+	_ = fs.WalkDir(root, start, func(rel string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return nil
 		}
 		if d.IsDir() {
-			if len(unclaimed) > 0 {
-				rel, _ := filepath.Rel(absRoot, path)
-				if unclaimed[normalizeRelPath(rel)] {
-					return filepath.SkipDir
-				}
+			if unclaimed[normalizeRelPath(rel)] {
+				return fs.SkipDir
 			}
-			if skipDirs[d.Name()] || (strings.HasPrefix(d.Name(), ".") && path != absRoot) {
-				return filepath.SkipDir
+			if skipDirs[d.Name()] || (strings.HasPrefix(d.Name(), ".") && rel != start) {
+				return fs.SkipDir
 			}
 			return nil
 		}

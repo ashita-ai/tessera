@@ -1,16 +1,18 @@
 package cli
 
 import (
+	"archive/zip"
 	"bufio"
 	"context"
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"regexp"
-	"slices"
 	"strconv"
 	"strings"
 )
@@ -27,10 +29,11 @@ type reviewBlob struct {
 	size      int64
 }
 
-// withReviewSnapshot visits the pinned Git subtree without checkout filters,
-// archive attributes, symlinks or submodules. Keep the directory basename
-// because discovery uses it as a fallback service name.
-func withReviewSnapshot(ctx context.Context, dir, commit string, visit func(root string) error) (err error) {
+// Store the base tree in one private, uncompressed archive. zip.Reader
+// implements fs.FS, so scanning a large revision needs neither a checkout
+// nor one create/unlink per file. Read Git blobs directly to avoid checkout
+// filters, replacement refs and export-ignore/export-subst attributes.
+func withReviewSnapshot(ctx context.Context, dir, commit string, visit func(fs.FS) error) (err error) {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -38,54 +41,35 @@ func withReviewSnapshot(ctx context.Context, dir, commit string, visit func(root
 	if !reviewObjectID.MatchString(commit) {
 		return errors.New("offline review requires a full Git commit hash")
 	}
-	abs, err := filepath.Abs(dir)
-	if err != nil {
-		return err
-	}
-	base := filepath.Base(abs)
-	if !filepath.IsLocal(base) || base == "." || strings.EqualFold(base, ".git") {
-		return errors.New("offline review requires a named project directory")
-	}
-	tmp, err := os.MkdirTemp("", "tessera-review-*")
-	if err != nil {
-		return err
-	}
-	defer func() {
-		if cleanup := os.RemoveAll(tmp); cleanup != nil {
-			err = errors.Join(err, fmt.Errorf("clean up review snapshot: %w", cleanup))
-		}
-	}()
-	project := filepath.Join(tmp, base)
-	if err := os.Mkdir(project, 0700); err != nil {
-		return err
-	}
-	root, err := os.OpenRoot(project)
-	if err != nil {
-		return err
-	}
-	defer root.Close()
-
 	var blobs []reviewBlob
-	err = snapshotGit(ctx, abs, []string{"ls-tree", "-rlz", commit, "--", "."}, nil, func(r *bufio.Reader) error {
+	err = snapshotGit(ctx, dir, []string{"ls-tree", "-rlz", commit, "--", "."}, nil, func(r *bufio.Reader) error {
 		var err error
-		blobs, err = readReviewTree(root, r)
+		blobs, err = readReviewTree(r)
 		return err
 	})
 	if err != nil {
 		return err
 	}
+	snapshot, err := os.CreateTemp("", "tessera-review-*.zip")
+	if err != nil {
+		return err
+	}
+	defer func() {
+		err = errors.Join(err, snapshot.Close(), os.Remove(snapshot.Name()))
+	}()
+	archive := zip.NewWriter(snapshot)
 	if len(blobs) > 0 {
 		var ids strings.Builder
 		for _, b := range blobs {
 			ids.WriteString(b.oid)
 			ids.WriteByte('\n')
 		}
-		err = snapshotGit(ctx, abs, []string{"cat-file", "--batch"}, strings.NewReader(ids.String()), func(r *bufio.Reader) error {
+		err = snapshotGit(ctx, dir, []string{"cat-file", "--batch"}, strings.NewReader(ids.String()), func(r *bufio.Reader) error {
 			for _, b := range blobs {
 				if err := ctx.Err(); err != nil {
 					return err
 				}
-				if err := b.write(root, r); err != nil {
+				if err := b.write(archive, r); err != nil {
 					return fmt.Errorf("read %q: %w", b.name, err)
 				}
 			}
@@ -98,7 +82,18 @@ func withReviewSnapshot(ctx context.Context, dir, commit string, visit func(root
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if err := visit(project); err != nil {
+	if err := archive.Close(); err != nil {
+		return err
+	}
+	info, err := snapshot.Stat()
+	if err != nil {
+		return err
+	}
+	tree, err := zip.NewReader(snapshot, info.Size())
+	if err != nil {
+		return err
+	}
+	if err := visit(tree); err != nil {
 		return err
 	}
 	return ctx.Err()
@@ -107,7 +102,7 @@ func withReviewSnapshot(ctx context.Context, dir, commit string, visit func(root
 // Read the NUL-delimited listing relative to the requested directory. Validate
 // all sizes before writing blobs. Track directory spelling as well as filenames
 // so that two separate Git directories cannot merge on a case-insensitive disk.
-func readReviewTree(root *os.Root, r *bufio.Reader) ([]reviewBlob, error) {
+func readReviewTree(r *bufio.Reader) ([]reviewBlob, error) {
 	type entry struct {
 		name string
 		dir  bool
@@ -146,51 +141,45 @@ func readReviewTree(root *os.Root, r *bufio.Reader) ([]reviewBlob, error) {
 			return nil, fmt.Errorf("review snapshot exceeds %d MiB", reviewSnapshotBytes>>20)
 		}
 		remaining -= size
-		local, err := filepath.Localize(name)
+		_, err = filepath.Localize(name)
 		if err != nil || name == "." || strings.ContainsAny(name, "\\:") {
 			return nil, fmt.Errorf("unsafe Git path %q", name)
 		}
-		var dirs []string
-		for rel := local; rel != "."; rel = filepath.Dir(rel) {
-			if strings.EqualFold(strings.TrimRight(filepath.Base(rel), " ."), ".git") {
+		for rel := name; rel != "."; rel = path.Dir(rel) {
+			if strings.EqualFold(strings.TrimRight(path.Base(rel), " ."), ".git") {
 				return nil, fmt.Errorf("unsafe Git metadata path %q", name)
 			}
 			folded := strings.ToLower(rel)
 			if prev, ok := seen[folded]; ok {
-				if prev.name != rel || !prev.dir || rel == local {
+				if prev.name != rel || !prev.dir || rel == name {
 					return nil, fmt.Errorf("colliding Git paths %q and %q", prev.name, rel)
 				}
 				break
 			}
-			if rel != local {
-				dirs = append(dirs, rel)
+			if rel != name {
 				metadata -= len(rel)
 			}
 			if metadata < 0 || len(seen) >= 2*reviewSnapshotFiles {
 				return nil, errors.New("review snapshot exceeds path metadata limit")
 			}
-			seen[folded] = entry{rel, rel != local}
+			seen[folded] = entry{rel, rel != name}
 		}
-		for _, dir := range slices.Backward(dirs) {
-			if err := root.Mkdir(dir, 0700); err != nil {
-				return nil, fmt.Errorf("create snapshot directory %q: %w", dir, err)
-			}
-		}
-		blobs = append(blobs, reviewBlob{local, parts[2], size})
+		blobs = append(blobs, reviewBlob{name, parts[2], size})
 	}
 }
 
-func (b reviewBlob) write(root *os.Root, r *bufio.Reader) error {
+func (b reviewBlob) write(archive *zip.Writer, r *bufio.Reader) error {
 	header, err := r.ReadSlice('\n')
 	if err != nil || string(header) != fmt.Sprintf("%s blob %d\n", b.oid, b.size) {
 		return errors.New("Git blob is missing or inconsistent. Check that the repository is complete locally")
 	}
-	file, err := root.OpenFile(b.name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	entry := zip.FileHeader{Name: b.name, Method: zip.Store}
+	entry.SetMode(0600)
+	file, err := archive.CreateHeader(&entry)
 	if err != nil {
 		return err
 	}
-	_, copyErr := io.CopyN(file, r, b.size)
-	if err := errors.Join(copyErr, file.Close()); err != nil {
+	if _, err := io.CopyN(file, r, b.size); err != nil {
 		return err
 	}
 	if delim, err := r.ReadByte(); err != nil || delim != '\n' {

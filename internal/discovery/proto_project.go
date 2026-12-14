@@ -110,7 +110,7 @@ func BundleProtoFile(base, filename, content string) (string, error) {
 		if path == rel || !d.Type().IsRegular() || !strings.EqualFold(filepath.Ext(path), ".proto") {
 			return nil
 		}
-		data, ok := readCandidate(root, path, 2<<20)
+		data, ok := readCandidate(root.FS(), path, 2<<20)
 		if !ok {
 			return nil
 		}
@@ -129,7 +129,7 @@ func BundleProtoFile(base, filename, content string) (string, error) {
 }
 
 // Keep missing imports visible as diagnostics, including type-only sources.
-func bundleGRPCSpecs(root *os.Root, raw []DiscoveredSpec, res *AutoDetectResult, declared map[string]bool, paths []string) []DiscoveredSpec {
+func bundleGRPCSpecs(raw []DiscoveredSpec, res *AutoDetectResult, declared map[string]bool, paths []string) []DiscoveredSpec {
 	sources := map[string]string{}
 	for _, sp := range raw {
 		if sp.Protocol == domain.ProtocolGRPC {
@@ -144,7 +144,7 @@ func bundleGRPCSpecs(root *os.Root, raw []DiscoveredSpec, res *AutoDetectResult,
 	if len(sources) == 0 {
 		return raw
 	}
-	p := NewProtoProject(root, sources)
+	p := &ProtoProject{resolver: indexProtoImports(filepath.Base(res.RootDir), sources)}
 	bundled := map[string]string{}
 	// When the project defines RPCs, type-only files travel with their
 	// services. A manifest or explicit path filter can publish them separately.

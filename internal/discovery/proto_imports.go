@@ -36,13 +36,19 @@ type protoReference struct {
 }
 
 func newProtoImports(root *os.Root, sources map[string]string) *protoImports {
-	p := &protoImports{
-		files:  make(map[string]string),
-		byBase: make(map[string][]string),
-		parsed: make(map[string]protoHeader),
-	}
+	var project string
 	if root != nil {
-		p.project = filepath.Base(root.Name())
+		project = filepath.Base(root.Name())
+	}
+	return indexProtoImports(project, sources)
+}
+
+func indexProtoImports(project string, sources map[string]string) *protoImports {
+	p := &protoImports{
+		project: project,
+		files:   make(map[string]string),
+		byBase:  make(map[string][]string),
+		parsed:  make(map[string]protoHeader),
 	}
 	for _, rel := range sortedKeys(sources) {
 		if !grpcengine.ValidBundlePath(rel) {

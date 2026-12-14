@@ -138,7 +138,6 @@ func AutoDetect(rootDir string, specPaths []string) (*AutoDetectResult, error) {
 
 // AutoDetectWithOptions runs full auto-detection with configurable behavior.
 func AutoDetectWithOptions(rootDir string, opts AutoDetectOptions) (*AutoDetectResult, error) {
-	specPaths := opts.SpecPaths
 	absRoot, err := filepath.Abs(rootDir)
 	if err != nil {
 		return nil, err
@@ -157,8 +156,38 @@ func AutoDetectWithOptions(rootDir string, opts AutoDetectOptions) (*AutoDetectR
 	}
 	defer root.Close()
 
-	normSpecPaths := make([]string, 0, len(specPaths))
-	for _, sp := range specPaths {
+	var readOwners func(string) ([]string, error)
+	if _, err := root.Stat(".git"); err == nil {
+		readOwners = func(dir string) ([]string, error) {
+			return inferGitOwners(absRoot, dir)
+		}
+	}
+	return autoDetect(absRoot, root.FS(), opts, readOwners)
+}
+
+// AutoDetectFS scans source from "." without consulting Git or the host filesystem.
+// rootDir must be absolute. It labels the project and its paths in the result and
+// need not exist on disk. Ownership comes from manifests and CODEOWNERS.
+func AutoDetectFS(rootDir string, source fs.FS, opts AutoDetectOptions) (*AutoDetectResult, error) {
+	if !filepath.IsAbs(rootDir) {
+		return nil, fmt.Errorf("project root %q must be absolute", rootDir)
+	}
+	if source == nil {
+		return nil, fmt.Errorf("project filesystem is required")
+	}
+	info, err := fs.Stat(source, ".")
+	if err != nil {
+		return nil, err
+	}
+	if !info.IsDir() {
+		return nil, fmt.Errorf("%q is not a directory", rootDir)
+	}
+	return autoDetect(filepath.Clean(rootDir), source, opts, nil)
+}
+
+func autoDetect(absRoot string, root fs.FS, opts AutoDetectOptions, readOwners func(string) ([]string, error)) (*AutoDetectResult, error) {
+	normSpecPaths := make([]string, 0, len(opts.SpecPaths))
+	for _, sp := range opts.SpecPaths {
 		if n := normalizeRelPath(sp); n != "" {
 			normSpecPaths = append(normSpecPaths, n)
 		}
@@ -175,7 +204,7 @@ func AutoDetectWithOptions(rootDir string, opts AutoDetectOptions) (*AutoDetectR
 
 	// 1. Parse CODEOWNERS if present
 	for _, candidate := range []string{"CODEOWNERS", ".github/CODEOWNERS", "docs/CODEOWNERS"} {
-		if data, err := root.ReadFile(candidate); err == nil {
+		if data, err := fs.ReadFile(root, candidate); err == nil {
 			res.CodeOwners = ParseCodeOwners(string(data))
 			break
 		}
@@ -238,17 +267,15 @@ func AutoDetectWithOptions(rootDir string, opts AutoDetectOptions) (*AutoDetectR
 	var explicitDeps []domain.InferredDepInfo
 
 	// 2. Walk directory tree
-	err = filepath.WalkDir(absRoot, func(path string, d fs.DirEntry, walkErr error) error {
+	err := fs.WalkDir(root, ".", func(rel string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
 		}
-		rel, _ := filepath.Rel(absRoot, path)
-		rel = filepath.ToSlash(rel)
 
 		if d.IsDir() {
 			name := d.Name()
-			if skipDirs[name] || (strings.HasPrefix(name, ".") && path != absRoot) {
-				return filepath.SkipDir
+			if skipDirs[name] || (strings.HasPrefix(name, ".") && rel != ".") {
+				return fs.SkipDir
 			}
 			// Detect directory convention services: services/<name>, apps/<name>, cmd/<name>
 			parts := strings.Split(rel, "/")
@@ -271,7 +298,7 @@ func AutoDetectWithOptions(rootDir string, opts AutoDetectOptions) (*AutoDetectR
 
 		// 2a. tessera.yaml / tessera.yml
 		if lowerBase == "tessera.yaml" || lowerBase == "tessera.yml" {
-			data, err := os.ReadFile(path)
+			data, err := fs.ReadFile(root, rel)
 			if err != nil {
 				return err
 			}
@@ -301,7 +328,7 @@ func AutoDetectWithOptions(rootDir string, opts AutoDetectOptions) (*AutoDetectR
 			for _, inf := range m.Interfaces {
 				specAbs := inf.Spec
 				if !filepath.IsAbs(specAbs) {
-					specAbs = filepath.Join(filepath.Dir(path), inf.Spec)
+					specAbs = filepath.Join(absRoot, filepath.Dir(rel), inf.Spec)
 				}
 				specRel, err := filepath.Rel(absRoot, specAbs)
 				if err != nil || !filepath.IsLocal(specRel) {
@@ -312,7 +339,7 @@ func AutoDetectWithOptions(rootDir string, opts AutoDetectOptions) (*AutoDetectR
 					continue
 				}
 				manifestSpecPaths[specRel] = true
-				raw, readErr := root.ReadFile(specRel)
+				raw, readErr := fs.ReadFile(root, specRel)
 				if readErr != nil {
 					return domain.InvalidInput(fmt.Sprintf("%s: read spec %q: %v", rel, inf.Spec, readErr))
 				}
@@ -363,7 +390,7 @@ func AutoDetectWithOptions(rootDir string, opts AutoDetectOptions) (*AutoDetectR
 
 		// 2b. docker-compose*.yml / compose*.yaml (all variants)
 		if composeFileNames[lowerBase] || isComposeFile(lowerBase) {
-			data, err := os.ReadFile(path)
+			data, err := fs.ReadFile(root, rel)
 			if err != nil {
 				return nil
 			}
@@ -383,7 +410,7 @@ func AutoDetectWithOptions(rootDir string, opts AutoDetectOptions) (*AutoDetectR
 			// Check for contract spec first
 			if proto, ok := DetectSpec(base, content); ok {
 				rawSpecs = append(rawSpecs, DiscoveredSpec{
-					Path:     path,
+					Path:     filepath.Join(absRoot, filepath.FromSlash(rel)),
 					RelPath:  normalizeRelPath(rel),
 					Name:     strings.TrimSuffix(base, ext),
 					Protocol: proto,
@@ -414,10 +441,10 @@ func AutoDetectWithOptions(rootDir string, opts AutoDetectOptions) (*AutoDetectR
 			specDirs = append(specDirs, normalizeRelPath(filepath.Dir(sp.RelPath)))
 		}
 	}
-	unclaimed := discoverCodeMarkerServices(root, svcs, ensureSvc, specDirs)
+	unclaimed := discoverCodeMarkerServices(root, absRoot, svcs, ensureSvc, specDirs)
 	res.serviceBindings = kube.resolve(svcs, explicitDeps, ensureSvc)
-	rawSpecs = bundleGRPCSpecs(root, rawSpecs, res, manifestSpecPaths, normSpecPaths)
-	rawSpecs = assignGRPCSpecs(rawSpecs, svcs, res, manifestSpecPaths, normSpecPaths)
+	rawSpecs = bundleGRPCSpecs(rawSpecs, res, manifestSpecPaths, normSpecPaths)
+	rawSpecs = assignGRPCSpecs(root, rawSpecs, svcs, res, manifestSpecPaths, normSpecPaths)
 
 	// 3. Assign discovered specs (not already claimed by tessera.yaml) to services
 	// Track existing interface names per service to ensure uniqueness
@@ -538,7 +565,7 @@ func AutoDetectWithOptions(rootDir string, opts AutoDetectOptions) (*AutoDetectR
 
 	// 4b. Deep source-code & config analysis (routes, env vars, DBs, queues, external APIs, git owners, draft OpenAPI)
 	// A spec allowlist also excludes inferred contracts from unrelated routes.
-	analyzeCodebase(root, svcs, ensureSvc, addDep, res, opts.SynthesizeContracts && len(normSpecPaths) == 0, unclaimed)
+	analyzeCodebase(root, svcs, ensureSvc, addDep, res, opts.SynthesizeContracts && len(normSpecPaths) == 0, unclaimed, readOwners)
 
 	// Refresh knownNames after code analysis (which may have added database/queue/external nodes)
 	knownNames = make([]string, 0, len(svcs))
@@ -1060,7 +1087,7 @@ func sortedKeys[T any](m map[string]T) []string {
 // Open first, then check the opened file. This avoids a second metadata
 // lookup and bounds allocation even if the path changes during discovery.
 // Only optional auto-detection candidates can be silently skipped here.
-func readCandidate(root *os.Root, rel string, limit int64) ([]byte, bool) {
+func readCandidate(root fs.FS, rel string, limit int64) ([]byte, bool) {
 	f, err := root.Open(rel)
 	if err != nil {
 		return nil, false

@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"io/fs"
 	"path/filepath"
 	"slices"
 
@@ -39,8 +40,12 @@ func (idx *reviewCallerIndex) annotate(ctx context.Context, dir string, r *revie
 	}
 	if idx.commit != r.BaseCommit {
 		var next reviewCallerIndex
-		err := withReviewSnapshot(ctx, dir, r.BaseCommit, func(root string) error {
-			found, err := discovery.AutoDetectWithOptions(root, discovery.AutoDetectOptions{})
+		err := withReviewSnapshot(ctx, dir, r.BaseCommit, func(tree fs.FS) error {
+			project, err := filepath.Abs(dir)
+			if err != nil {
+				return err
+			}
+			found, err := discovery.AutoDetectFS(project, tree, discovery.AutoDetectOptions{})
 			if err != nil {
 				return err
 			}

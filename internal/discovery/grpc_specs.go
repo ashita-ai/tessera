@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"io/fs"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -62,7 +61,7 @@ func grpcContractNode(pkg string) string {
 	return pkg + "-contracts"
 }
 
-func assignGRPCSpecs(raw []DiscoveredSpec, svcs map[string]*serviceRecord, res *AutoDetectResult, declared map[string]bool, paths []string) []DiscoveredSpec {
+func assignGRPCSpecs(root fs.FS, raw []DiscoveredSpec, svcs map[string]*serviceRecord, res *AutoDetectResult, declared map[string]bool, paths []string) []DiscoveredSpec {
 	var other, probes []DiscoveredSpec
 	var parts []grpcPart
 	applications := 0
@@ -104,7 +103,7 @@ func assignGRPCSpecs(raw []DiscoveredSpec, svcs map[string]*serviceRecord, res *
 		return append(other, probes...)
 	}
 
-	alignGRPCRoots(res, svcs)
+	alignGRPCRoots(root, res, svcs)
 	// Prefer the shallow shared source to copies embedded in individual
 	// builds. Only collapse structurally identical RPCs and reachable types.
 	slices.SortFunc(parts, func(a, b grpcPart) int {
@@ -149,22 +148,23 @@ func assignGRPCSpecs(raw []DiscoveredSpec, svcs map[string]*serviceRecord, res *
 // Compose build contexts and Kubernetes manifest directories often describe
 // several services. Prefer a unique matching source directory, while keeping
 // explicit manifests, distinct deployment roots and symlink boundaries intact.
-func alignGRPCRoots(res *AutoDetectResult, svcs map[string]*serviceRecord) {
-	root, err := os.OpenRoot(res.RootDir)
-	if err != nil {
-		return
-	}
-	defer root.Close()
+func alignGRPCRoots(root fs.FS, res *AutoDetectResult, svcs map[string]*serviceRecord) {
 	roots := map[string]int{}
 	for _, svc := range svcs {
 		roots[svc.rootPath]++
 	}
 	choices := map[string][]string{}
+	top, _ := fs.ReadDir(root, ".")
 	for _, parent := range []string{".", "src", "services", "apps"} {
-		if info, err := root.Lstat(parent); err != nil || !info.IsDir() {
-			continue
+		entries := top
+		if parent != "." {
+			// Only descend through real directory entries. fs.Lstat can
+			// follow symlinks when the source lacks fs.ReadLinkFS.
+			if !slices.ContainsFunc(top, func(d fs.DirEntry) bool { return d.Name() == parent && d.IsDir() }) {
+				continue
+			}
+			entries, _ = fs.ReadDir(root, parent)
 		}
-		entries, _ := fs.ReadDir(root.FS(), parent)
 		for _, entry := range entries {
 			if !entry.IsDir() || skipDirs[entry.Name()] || strings.HasPrefix(entry.Name(), ".") {
 				continue
@@ -191,10 +191,10 @@ func alignGRPCRoots(res *AutoDetectResult, svcs map[string]*serviceRecord) {
 	}
 	for name, dirs := range choices {
 		if len(dirs) == 1 {
-			lang := detectDominantLanguage(filepath.Join(res.RootDir, filepath.FromSlash(dirs[0])))
+			lang := detectLanguageOutside(root, dirs[0], nil)
 			if lang == "" {
 				for _, marker := range []string{"build.gradle", "build.gradle.kts", "pom.xml"} {
-					if _, err := fs.Stat(root.FS(), dirs[0]+"/"+marker); err == nil {
+					if _, err := fs.Stat(root, dirs[0]+"/"+marker); err == nil {
 						lang = "java"
 						break
 					}
