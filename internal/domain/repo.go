@@ -140,6 +140,8 @@ type InfraNode struct {
 
 // InfraDiscoveryResponse is returned by live Docker and Kubernetes discovery endpoints.
 type InfraDiscoveryResponse struct {
+	// Only a live all-namespaces list is authoritative for omitted namespaces.
+	AllNamespaces bool `json:"-"`
 	// Namespace identifies the scope to refresh even if no workloads remain.
 	Namespace string            `json:"-"`
 	Source    string            `json:"source"`

@@ -115,6 +115,16 @@ var schemaStatements = []string{
 	`CREATE INDEX IF NOT EXISTS idx_deps_producer ON service_dependencies(producer_service_id)`,
 	`CREATE INDEX IF NOT EXISTS idx_deps_consumer ON service_dependencies(consumer_service_id)`,
 
+	`CREATE TABLE IF NOT EXISTS static_dependency_origins (
+		dependency_id TEXT NOT NULL REFERENCES service_dependencies(id) ON DELETE CASCADE,
+		origin TEXT NOT NULL,
+		namespace TEXT NOT NULL,
+		call_site TEXT NOT NULL,
+		confidence DOUBLE PRECISION NOT NULL,
+		PRIMARY KEY (dependency_id, origin, namespace)
+	)`,
+	`CREATE INDEX IF NOT EXISTS idx_static_origins_scope ON static_dependency_origins(origin, namespace)`,
+
 	`CREATE TABLE IF NOT EXISTS observed_operations (
 		id TEXT PRIMARY KEY,
 		service_id TEXT NOT NULL REFERENCES services(id),

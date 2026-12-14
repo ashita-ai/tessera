@@ -112,3 +112,11 @@ platform-services/
 ```
 
 Pair Git repo sync with [CI/CD PR Gates](ci-cd.md) so repo sync keeps baseline contracts fresh while `tessera check` catches breaking changes **before** PRs merge.
+
+## When an inferred call disappears
+
+Each connected repository, one-off checkout, Docker discovery and Kubernetes import contributes its own evidence. On refresh, Tessera removes inferred calls that disappeared from that source. A link remains visible if another source still reports it. A namespace-scoped Kubernetes refresh updates that namespace's callers. A failed topology write rolls back the evidence refresh.
+
+For example, a Compose file and a Kubernetes deployment can both connect checkout to payments. If you update the deployment to call a new backend, Tessera keeps the old dependency until the Compose file also changes. Traffic observations and explicit declarations, including those from `tessera.yaml`, have separate lifetimes. A rescan leaves them intact.
+
+One-off local imports use the checkout's absolute path to identify repeat scans. Moving the checkout creates a new source. Static records from older versions have no recorded origin. Tessera only manages their lifetime after a scan rediscovers them.

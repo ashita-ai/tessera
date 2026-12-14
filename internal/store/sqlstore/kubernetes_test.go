@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/ashita-ai/tessera/internal/domain"
+	"github.com/ashita-ai/tessera/internal/store"
 )
 
 func TestKubernetesBindingSnapshots(t *testing.T) {
@@ -41,17 +42,24 @@ func TestKubernetesBindingSnapshots(t *testing.T) {
 					t.Fatalf("%v got %v (%v), want %q", key, got, err, want)
 				}
 			}
+			replace := func(namespace string, bindings map[domain.KubernetesResource]string) error {
+				snapshot := store.DiscoverySnapshot{Origin: store.KubernetesOrigin, Bindings: bindings}
+				if namespace != "" {
+					snapshot.Namespaces = map[string]bool{namespace: true}
+				}
+				return st.ReplaceDiscovery(ctx, snapshot)
+			}
 			all := map[domain.KubernetesResource]string{b: blue.ID, g: green.ID, workload: blue.ID}
-			if err := st.ReplaceKubernetesBindings(ctx, "", all); err != nil {
+			if err := replace("", all); err != nil {
 				t.Fatal(err)
 			}
-			if err := st.ReplaceKubernetesBindings(ctx, "blue", all); err == nil {
+			if err := replace("blue", all); err == nil {
 				t.Fatal("mixed namespaces accepted during scoped refresh")
 			}
 			check(b, blue.ID)
 			check(g, green.ID)
 			check(workload, blue.ID)
-			if err := st.ReplaceKubernetesBindings(ctx, "blue", nil); err != nil {
+			if err := replace("blue", nil); err != nil {
 				t.Fatal(err)
 			}
 			check(b, "")

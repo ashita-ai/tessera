@@ -34,6 +34,17 @@ type AuditFilter struct {
 	Offset     int
 }
 
+// DiscoverySnapshot contains only inferred evidence. Declarations and measured
+// traffic have independent lifetimes and are never retired on a rescan.
+type DiscoverySnapshot struct {
+	Origin       string          // stable scan identifier, never a raw repository URL or local path
+	Namespaces   map[string]bool // nil refreshes the entire origin
+	Bindings     map[domain.KubernetesResource]string
+	Dependencies []domain.ServiceDependency
+}
+
+const KubernetesOrigin = "kubernetes"
+
 // Store is the persistence contract implemented by both SQLite and PostgreSQL backends.
 type Store interface {
 	Close() error
@@ -54,7 +65,7 @@ type Store interface {
 	GetServiceByName(ctx context.Context, name, env string) (*domain.Service, error)
 	GetServiceByOTelName(ctx context.Context, otelName string) (*domain.Service, error)
 	GetKubernetesBinding(ctx context.Context, resource domain.KubernetesResource) (*domain.KubernetesBinding, error)
-	ReplaceKubernetesBindings(ctx context.Context, namespace string, serviceIDs map[domain.KubernetesResource]string) error
+	ReplaceDiscovery(ctx context.Context, snapshot DiscoverySnapshot) error
 	ListServices(ctx context.Context, f ServiceFilter) ([]domain.Service, error)
 	UpdateService(ctx context.Context, s *domain.Service) error
 	DeleteService(ctx context.Context, id string) error

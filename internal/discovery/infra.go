@@ -344,6 +344,7 @@ func DiscoverKubernetes(ctx context.Context, st store.Store, kubeContext, namesp
 		return nil, err
 	}
 
+	res.AllNamespaces = ns == ""
 	if partial {
 		if autoImport {
 			return nil, domain.InvalidInput("cannot refresh Kubernetes identities from a partial map. Grant list access to DaemonSets or use preview without import")
@@ -446,11 +447,25 @@ func ImportInfrastructure(ctx context.Context, st store.Store, res *domain.Infra
 	}
 	sort.Strings(report.ServicesDiscovered)
 
-	if res.Source == "kubernetes" && len(report.Errors) == 0 {
+	if len(report.Errors) != 0 {
+		// Leave the last complete snapshot intact.
+		return report, nil
+	}
+	snapshot := store.DiscoverySnapshot{Origin: res.Source}
+	if res.Source == store.KubernetesOrigin {
+		if !res.AllNamespaces {
+			snapshot.Namespaces = map[string]bool{}
+			if res.Namespace != "" {
+				snapshot.Namespaces[res.Namespace] = true
+			}
+		}
 		bindings := make(map[domain.KubernetesResource]string)
 		for _, n := range res.Nodes {
 			if kubeIdentity(n) == "" {
 				continue
+			}
+			if !res.AllNamespaces && res.Namespace == "" {
+				snapshot.Namespaces[n.Namespace] = true
 			}
 			id := svcByName[n.Name].ID
 			bindings[domain.KubernetesResource{Namespace: n.Namespace, Kind: n.WorkloadKind, Name: n.ResourceName}] = id
@@ -458,34 +473,35 @@ func ImportInfrastructure(ctx context.Context, st store.Store, res *domain.Infra
 				bindings[domain.KubernetesResource{Namespace: n.Namespace, Kind: "Service", Name: name}] = id
 			}
 		}
-		if err := st.ReplaceKubernetesBindings(ctx, res.Namespace, bindings); err != nil {
-			return nil, fmt.Errorf("refresh Kubernetes trace identities: %w", err)
-		}
+		snapshot.Bindings = bindings
 	}
 
 	for _, e := range res.Edges {
 		c := svcByName[e.Consumer]
 		p := svcByName[e.Producer]
-		if c == nil || p == nil || c.ID == p.ID {
+		if c == nil || p == nil {
+			return nil, fmt.Errorf("missing infrastructure service for %s -> %s", e.Consumer, e.Producer)
+		}
+		if c.ID == p.ID {
 			continue
 		}
 		op := e.OperationKey
 		if op == "" {
 			op = "*"
 		}
-		if err := st.UpsertDependency(ctx, &domain.ServiceDependency{
+		snapshot.Dependencies = append(snapshot.Dependencies, domain.ServiceDependency{
 			ConsumerServiceID: c.ID,
 			ProducerServiceID: p.ID,
 			OperationKey:      op,
 			Source:            domain.SourceStatic,
 			Status:            domain.DepActive,
 			Confidence:        0.90,
-		}); err != nil {
-			report.Errors = append(report.Errors, fmt.Sprintf("edge %s->%s: %v", e.Consumer, e.Producer, err))
-			continue
-		}
-		report.DependenciesInferred++
+		})
 	}
+	if err := st.ReplaceDiscovery(ctx, snapshot); err != nil {
+		return nil, fmt.Errorf("refresh infrastructure evidence: %w", err)
+	}
+	report.DependenciesInferred = len(snapshot.Dependencies)
 
 	return report, nil
 }

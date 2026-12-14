@@ -151,7 +151,7 @@ func (g *GitSyncer) SyncRepo(ctx context.Context, repoID string) (*domain.SyncRe
 		return recordErr(fmt.Errorf("auto-detect failed: %w", err))
 	}
 
-	report, err := g.importDetected(ctx, detected, repo.OwnerTeamID, repo.GitURL, commitSHA, "repo-sync")
+	report, err := g.importDetected(ctx, detected, repo.OwnerTeamID, repo.GitURL, commitSHA, "repo-sync", "repo:"+repo.ID)
 	if err != nil {
 		return recordErr(err)
 	}
@@ -240,7 +240,13 @@ func (g *GitSyncer) ScanAndImport(ctx context.Context, targetPathOrURL, ownerTea
 		return resp, nil
 	}
 
-	report, err := g.importDetected(ctx, detected, ownerTeamID, repoURL, commitSHA, "local-scan")
+	// Keep local paths and repository credentials out of the provenance table.
+	key := repoURL
+	if isLocal {
+		key = detected.RootDir
+	}
+	origin := fmt.Sprintf("scan:%x", sha256.Sum256([]byte(key)))
+	report, err := g.importDetected(ctx, detected, ownerTeamID, repoURL, commitSHA, "local-scan", origin)
 	if err != nil {
 		return nil, err
 	}
@@ -331,7 +337,7 @@ func (g *GitSyncer) importDetected(
 	defaultTeamID string,
 	repoURL string,
 	commitSHA string,
-	actor string,
+	actor, origin string,
 ) (*domain.SyncReport, error) {
 	report := &domain.SyncReport{
 		ServicesDiscovered: []string{},
@@ -457,6 +463,7 @@ func (g *GitSyncer) importDetected(
 
 	// Upsert static/declared dependencies BEFORE publishing contracts so breaking changes
 	// detected during sync immediately know about static downstream consumers!
+	snapshot := store.DiscoverySnapshot{Origin: origin}
 	for _, dep := range detected.Dependencies {
 		cSvc := svcByName[dep.Consumer]
 		pSvc := svcByName[dep.Producer]
@@ -484,7 +491,7 @@ func (g *GitSyncer) importDetected(
 		if opKey != "*" && (dep.Source == "code:http" || dep.Source == "code:grpc") && !strings.ContainsAny(dep.Evidence, "\r\n\t\x1b") {
 			callSite = dep.Evidence
 		}
-		if err := g.store.UpsertDependency(ctx, &domain.ServiceDependency{
+		edge := domain.ServiceDependency{
 			CallSite:          callSite,
 			ConsumerServiceID: cSvc.ID,
 			ProducerServiceID: pSvc.ID,
@@ -493,7 +500,10 @@ func (g *GitSyncer) importDetected(
 			Source:            src,
 			Status:            domain.DepActive,
 			Confidence:        conf,
-		}); err != nil {
+		}
+		if src == domain.SourceStatic {
+			snapshot.Dependencies = append(snapshot.Dependencies, edge)
+		} else if err := g.store.UpsertDependency(ctx, &edge); err != nil {
 			report.Errors = append(report.Errors, fmt.Sprintf("upsert dependency %s->%s: %v", dep.Consumer, dep.Producer, err))
 			continue
 		}
@@ -504,6 +514,10 @@ func (g *GitSyncer) importDetected(
 	// breaking update against a partial set of reviewers.
 	if len(report.Errors) > 0 {
 		return nil, fmt.Errorf("contract publication stopped during topology import: %s", strings.Join(report.Errors, ". "))
+	}
+
+	if err := g.store.ReplaceDiscovery(ctx, snapshot); err != nil {
+		return nil, fmt.Errorf("contract publication stopped during topology refresh: %w", err)
 	}
 
 	// Group specs by service and publish via Coordinator
