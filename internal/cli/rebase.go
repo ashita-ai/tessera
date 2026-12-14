@@ -45,7 +45,7 @@ func (opt *changeSetOptions) rebaseCmd() *cobra.Command {
 				if err := opt.request(cmd, path, body, &result); err != nil || opt.format == "json" {
 					return err
 				}
-				fmt.Fprintf(out, "Replaced %s with pending review %s. No approvals transferred.\nInspect it with tessera changeset show %s\n", id, result.ChangeSet.ID, result.ChangeSet.ID)
+				fmt.Fprintf(out, "Replaced %s with pending review %s. No approvals transferred.\nInspect it with tessera changeset show %s%s\n", id, result.ChangeSet.ID, hintID(result.ChangeSet.ID, "CHANGESET_ID"), serverHint(cmd))
 				return nil
 			}
 			var plan coordinator.RebasePreview
@@ -55,7 +55,7 @@ func (opt *changeSetOptions) rebaseCmd() *cobra.Command {
 			if plan.Status == "" {
 				return fmt.Errorf("server returned no rebase preview")
 			}
-			printRebase(out, id, plan, filename)
+			printRebase(out, id, plan, filename, serverHint(cmd))
 			return nil
 		},
 	}
@@ -83,7 +83,7 @@ func loadRebaseChoices(filename string) (coordinator.RebaseChoices, error) {
 	return choices, nil
 }
 
-func printRebase(w io.Writer, id string, plan coordinator.RebasePreview, filename string) {
+func printRebase(w io.Writer, id string, plan coordinator.RebasePreview, filename, server string) {
 	fmt.Fprintf(w, "[%s] %s\n", plan.Status, plan.Summary)
 	value := func(s *string) string {
 		if s == nil {
@@ -120,6 +120,6 @@ func printRebase(w io.Writer, id string, plan coordinator.RebasePreview, filenam
 		if filename != "" {
 			extra = " --choices '" + strings.ReplaceAll(filename, "'", "'\\''") + "'"
 		}
-		fmt.Fprintf(w, "To replace the review, run tessera changeset rebase %s%s --apply %s\n", id, extra, plan.Token)
+		fmt.Fprintf(w, "To replace the review, run tessera changeset rebase %s%s --apply %s%s\n", hintID(id, "CHANGESET_ID"), extra, hintID(plan.Token, "REBASE_TOKEN"), server)
 	}
 }

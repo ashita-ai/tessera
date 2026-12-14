@@ -165,8 +165,10 @@ func newPublishCmd() *cobra.Command {
 			}
 			fmt.Fprintf(cmd.OutOrStdout(), "Action:  %s\nSummary: %s\n", res.Action, res.Summary)
 			if res.ChangeSet != nil {
-				fmt.Fprintf(cmd.OutOrStdout(), "Review and respond at %s/changesets/%s\n", strings.TrimRight(opts.serverURL, "/"), res.ChangeSet.ID)
-				fmt.Fprintf(cmd.OutOrStdout(), "In the terminal, run tessera changeset show %s\n", res.ChangeSet.ID)
+				if base := strings.TrimRight(opts.serverURL, "/"); displayableServer.MatchString(base) {
+					fmt.Fprintf(cmd.OutOrStdout(), "Review and respond at %s/changesets/%s\n", base, res.ChangeSet.ID)
+				}
+				fmt.Fprintf(cmd.OutOrStdout(), "In the terminal, run tessera changeset show %s%s\n", hintID(res.ChangeSet.ID, "CHANGESET_ID"), serverHint(cmd))
 			}
 			return nil
 		},
@@ -190,8 +192,7 @@ type submissionOptions struct {
 }
 
 func (o *submissionOptions) bind(cmd *cobra.Command) {
-	cmd.Flags().StringVar(&o.serverURL, "server", envOr("TESSERA_URL", "http://localhost:9440"), "Tessera server URL")
-	addAPIKeyFlag(cmd, &o.apiKey)
+	addServerFlags(cmd, &o.serverURL, &o.apiKey)
 	cmd.Flags().StringVarP(&o.serviceRef, "service", "s", "", "Service name or ID (required for --spec)")
 	cmd.Flags().StringVar(&o.environment, "environment", "", "Service environment (overrides the manifest)")
 	cmd.Flags().StringVar(&o.manifestPath, "manifest", "tessera.yaml", "Manifest path (also detects tessera.yml)")

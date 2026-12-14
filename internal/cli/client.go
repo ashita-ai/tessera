@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"regexp"
 	"strings"
 	"time"
 
@@ -24,11 +25,33 @@ func inEnvironment(path, environment string) string {
 	return path + "?environment=" + url.QueryEscape(environment)
 }
 
-// Cobra includes string defaults in help. Never print the API key.
-func addAPIKeyFlag(cmd *cobra.Command, key *string) {
+// Cobra includes string defaults in help. Keep credentials and configured
+// server URLs out of the generated help text.
+func addServerFlags(cmd *cobra.Command, server, key *string) {
 	flags := cmd.PersistentFlags()
+	flags.StringVar(server, "server", envOr("TESSERA_URL", "http://localhost:9440"), "Tessera server URL (defaults to TESSERA_URL or http://localhost:9440)")
+	flags.Lookup("server").DefValue = ""
 	flags.StringVar(key, "api-key", os.Getenv("TESSERA_API_KEY"), "Tessera API key (defaults to TESSERA_API_KEY)")
 	flags.Lookup("api-key").DefValue = ""
+}
+
+var displayableServer = regexp.MustCompile(`^https?://[a-zA-Z0-9./:_\[\]-]+$`)
+
+// Keep copyable commands on the same server, including demos on a free
+// port. Never reproduce userinfo, query parameters or shell syntax.
+func serverHint(cmd *cobra.Command) string {
+	flag := cmd.Flags().Lookup("server")
+	if flag == nil || !flag.Changed {
+		return ""
+	}
+	server := strings.TrimRight(flag.Value.String(), "/")
+	if !displayableServer.MatchString(server) {
+		return " --server SERVER_URL"
+	}
+	if strings.Contains(server, "[") {
+		server = "'" + server + "'"
+	}
+	return " --server " + server
 }
 
 func serverJSON(ctx context.Context, method, baseURL, apiKey, path string, body, out any) error {

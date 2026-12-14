@@ -143,9 +143,9 @@ func newScanCmd() *cobra.Command {
 				case !doImport:
 					fmt.Fprintln(cmd.OutOrStdout(), "From the project root, run tessera explore . for a temporary browser map or tessera review to check tracked edits.\nTo keep the baseline, run tessera serve --scan . --addr 127.0.0.1:9440 --otlp-grpc off.")
 				case resp.Report != nil && resp.Report.ChangeSetsCreated > 0:
-					fmt.Fprintf(cmd.OutOrStdout(), "Opened %d ChangeSet(s). Run tessera changeset list to inspect the proposals.\n", resp.Report.ChangeSetsCreated)
+					fmt.Fprintf(cmd.OutOrStdout(), "Opened %d ChangeSet(s). Run tessera changeset list%s to inspect the proposals.\n", resp.Report.ChangeSetsCreated, serverHint(cmd))
 				case resp.Report != nil && len(resp.Report.Errors) == 0:
-					fmt.Fprintln(cmd.OutOrStdout(), "Run tessera map to inspect dependencies or tessera check --help to compare an edit with an active contract.")
+					fmt.Fprintf(cmd.OutOrStdout(), "Run tessera map%s to inspect dependencies or tessera check --help to compare an edit with an active contract.\n", serverHint(cmd))
 				}
 			}
 			if resp.Report != nil && len(resp.Report.Errors) > 0 {
@@ -156,8 +156,7 @@ func newScanCmd() *cobra.Command {
 	}
 	cmd.Flags().BoolVar(&doImport, "import", false, "Import services and dependencies and submit contracts to the running server")
 	cmd.Flags().BoolVar(&noSynthesize, "no-synthesize", false, "Disable synthesizing draft OpenAPI specs from source routes")
-	cmd.Flags().StringVar(&serverURL, "server", envOr("TESSERA_URL", "http://localhost:9440"), "Tessera server URL (used with --import)")
-	addAPIKeyFlag(cmd, &apiKey)
+	addServerFlags(cmd, &serverURL, &apiKey)
 	cmd.Flags().StringVarP(&formatFlag, "format", "f", "table", "Output format (table|json)")
 	return cmd
 }
@@ -197,8 +196,7 @@ func newDiscoverCmd() *cobra.Command {
 		},
 	}
 	dockerCmd.Flags().BoolVar(&dockerImport, "import", false, "Import discovered containers into a running Tessera server")
-	dockerCmd.Flags().StringVar(&dockerServer, "server", envOr("TESSERA_URL", "http://localhost:9440"), "Tessera server URL")
-	addAPIKeyFlag(dockerCmd, &dockerKey)
+	addServerFlags(dockerCmd, &dockerServer, &dockerKey)
 	dockerCmd.Flags().StringVarP(&dockerFmt, "format", "f", "table", "Output format (table|json)")
 
 	discoverCmd.AddCommand(dockerCmd, newDiscoverKubernetesCmd())
@@ -323,8 +321,7 @@ func newMapCmd() *cobra.Command {
 			return nil
 		},
 	}
-	cmd.Flags().StringVar(&serverURL, "server", envOr("TESSERA_URL", "http://localhost:9440"), "Tessera server URL")
-	addAPIKeyFlag(cmd, &apiKey)
+	addServerFlags(cmd, &serverURL, &apiKey)
 	cmd.Flags().StringVar(&localDir, "local", "", "Scan a local directory instead of querying server")
 	return cmd
 }

@@ -58,6 +58,19 @@ func TestChangeSetReviewLifecycle(t *testing.T) {
 		t.Fatalf("invalid pending list: %v %+v", err, page)
 	}
 	cs := page.ChangeSets[0]
+	// Follow the hint exactly as a user would from a random-port demo.
+	t.Setenv("TESSERA_URL", "http://127.0.0.1:0")
+	hint := "tessera changeset show " + cs.ID + " --server " + server.URL
+	list := run("--server", server.URL+"/", "list", "--limit", "1", "--api-key", "test-private-key")
+	contains(list, hint+"\n", "--offset 1 --limit 1 --server "+server.URL)
+	if strings.Contains(list, "test-private-key") {
+		t.Fatal("API key leaked into the follow-up command")
+	}
+	_, follow, _ := strings.Cut(list, "Inspect the first proposal with tessera changeset ")
+	follow, _, _ = strings.Cut(follow, "\n")
+	contains(run(strings.Fields(follow)...), "billing-svc", "--consumer "+cs.AffectedServices[0].ServiceID+" --response RESPONSE --if-response none --server "+server.URL)
+	contains(run("list", "--query", "no-such-consumer", "--server", server.URL), "tessera changeset list --server "+server.URL)
+	t.Setenv("TESSERA_URL", server.URL+"/")
 	contains(run("list", "--limit", "1"), cs.ID, "orders-api", "--offset 1")
 	contains(run("list", "--offset", "1"), "No pending")
 	contains(run("list", "-q", "billing-svc"), cs.ID)
@@ -211,5 +224,43 @@ func TestReviewInstructionPrioritizesUsage(t *testing.T) {
 		if !strings.Contains(s, "ui/cart.ts:5") || strings.Count(s, "Verify usage") != 1 || !strings.Contains(s, "Migrate book details.") {
 			t.Fatalf("lost review evidence: %s", s)
 		}
+	}
+}
+
+func TestServerHintsAndHelp(t *testing.T) {
+	t.Setenv("TESSERA_URL", "https://example.invalid/private?key=test-only")
+	t.Setenv("TESSERA_API_KEY", "private-key")
+	for _, args := range [][]string{{"changeset", "list"}, {"scan"}, {"check"}, {"publish"}, {"map"}, {"discover", "k8s"}, {"discover", "docker"}} {
+		help, err := runCLI(t, append(args, "--help")...)
+		if err != nil || !strings.Contains(help, "--server") || strings.Contains(help, "private") || strings.Contains(help, "test-only") {
+			t.Errorf("%v: unexpected server help, err=%v", args, err)
+		}
+	}
+	for server, want := range map[string]string{
+		"http://127.0.0.1:5555/":                 " --server http://127.0.0.1:5555",
+		"https://example.invalid/api/":           " --server https://example.invalid/api",
+		"http://[::1]:9440":                      " --server 'http://[::1]:9440'",
+		"https://user:test-only@example.invalid": " --server SERVER_URL",
+		"https://example.invalid/?key=test-only": " --server SERVER_URL",
+		"https://example.invalid/#private":       " --server SERVER_URL",
+		"https://example.invalid/a b":            " --server SERVER_URL",
+	} {
+		out, err := runChangeSet(t, "withdraw", "pending", "--server", server)
+		if out != "" || err == nil || !strings.HasSuffix(err.Error(), "tessera changeset show pending"+want) {
+			t.Errorf("expected reminder ending in %q, got %q / %v", want, out, err)
+		}
+	}
+}
+
+func TestReviewHintsKeepFreeFormIDsOutOfCommands(t *testing.T) {
+	var out strings.Builder
+	printChangeSet(&out, coordinator.Review{
+		ChangeSet:              &domain.ChangeSet{ID: "legacy review", Status: domain.ChangeSetPending, AffectedServices: []domain.AffectedService{{ServiceID: "legacy service", ServiceName: "billing"}}},
+		ReplacementChangeSetID: "review | invalid",
+		Acknowledgments:        []domain.Acknowledgment{{ConsumerServiceID: "legacy service", ID: "response | invalid"}},
+	}, "")
+	text := out.String()
+	if !strings.Contains(text, "tessera changeset ack CHANGESET_ID --consumer SERVICE_ID --response RESPONSE --if-response RESPONSE_ID") || !strings.Contains(text, "tessera changeset show CHANGESET_ID") {
+		t.Fatal(text)
 	}
 }

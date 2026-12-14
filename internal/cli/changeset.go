@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"regexp"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -40,8 +41,7 @@ func newChangeSetCmd() *cobra.Command {
 			return validateFormat(opt.format)
 		},
 	}
-	cmd.PersistentFlags().StringVar(&opt.server, "server", envOr("TESSERA_URL", "http://localhost:9440"), "Tessera server URL")
-	addAPIKeyFlag(cmd, &opt.apiKey)
+	addServerFlags(cmd, &opt.server, &opt.apiKey)
 	cmd.PersistentFlags().StringVarP(&opt.format, "format", "f", "table", "Output format (table|json)")
 
 	var limit, offset int
@@ -68,7 +68,7 @@ func newChangeSetCmd() *cobra.Command {
 			out := cmd.OutOrStdout()
 			if len(page.ChangeSets) == 0 {
 				if query != "" {
-					fmt.Fprintf(out, "No pending ChangeSets matched %q on this page. Run tessera changeset list to see all pending proposals.\n", query)
+					fmt.Fprintf(out, "No pending ChangeSets matched %q on this page. Run tessera changeset list%s to see all pending proposals.\n", query, serverHint(cmd))
 				} else if offset == 0 {
 					fmt.Fprintln(out, "No pending ChangeSets.")
 				} else {
@@ -84,13 +84,13 @@ func newChangeSetCmd() *cobra.Command {
 			if err := tw.Flush(); err != nil {
 				return err
 			}
-			fmt.Fprintf(out, "\nInspect the first proposal with tessera changeset show %s\n", page.ChangeSets[0].ID)
+			fmt.Fprintf(out, "\nInspect the first proposal with tessera changeset show %s%s\n", hintID(page.ChangeSets[0].ID, "CHANGESET_ID"), serverHint(cmd))
 			if len(page.ChangeSets) == limit {
 				fmt.Fprintf(out, "Check for more with tessera changeset list --offset %d --limit %d", offset+limit, limit)
 				if query != "" {
 					fmt.Fprintf(out, " --query '%s'", strings.ReplaceAll(query, "'", "'\\''"))
 				}
-				fmt.Fprintln(out)
+				fmt.Fprintln(out, serverHint(cmd))
 			}
 			return nil
 		},
@@ -108,7 +108,7 @@ func newChangeSetCmd() *cobra.Command {
 			if err := opt.request(cmd, "/"+url.PathEscape(args[0]), nil, &result); err != nil || opt.format == "json" {
 				return err
 			}
-			printChangeSet(cmd.OutOrStdout(), result)
+			printChangeSet(cmd.OutOrStdout(), result, serverHint(cmd))
 			return nil
 		},
 	}
@@ -126,7 +126,7 @@ func newChangeSetCmd() *cobra.Command {
 			}
 			cs := result.ChangeSet
 			fmt.Fprintf(cmd.OutOrStdout(), "Started a new review for %s. Previous approvals do not transfer.\n", cmp.Or(cs.ServiceName, cs.ServiceID))
-			fmt.Fprintf(cmd.OutOrStdout(), "Review the new proposal with tessera changeset show %s\n", cs.ID)
+			fmt.Fprintf(cmd.OutOrStdout(), "Review the new proposal with tessera changeset show %s%s\n", hintID(cs.ID, "CHANGESET_ID"), serverHint(cmd))
 			return nil
 		},
 	}
@@ -146,14 +146,14 @@ func (opt *changeSetOptions) withdrawCmd() *cobra.Command {
 		RunE: func(cmd *cobra.Command, args []string) error {
 			id := args[0]
 			if !confirm {
-				return fmt.Errorf("withdrawal requires --confirm. Inspect the proposal first with tessera changeset show %s", id)
+				return fmt.Errorf("withdrawal requires --confirm. Inspect the proposal first with tessera changeset show %s%s", hintID(id, "CHANGESET_ID"), serverHint(cmd))
 			}
 			var cs domain.ChangeSet
 			if err := opt.request(cmd, "/"+url.PathEscape(id)+"/withdraw", map[string]string{"actor": actor}, &cs); err != nil || opt.format == "json" {
 				return err
 			}
 			if cs.ID != id || cs.Status != domain.ChangeSetWithdrawn {
-				return fmt.Errorf("server did not confirm withdrawal. Check the status with tessera changeset show %s", id)
+				return fmt.Errorf("server did not confirm withdrawal. Check the status with tessera changeset show %s%s", hintID(id, "CHANGESET_ID"), serverHint(cmd))
 			}
 			fmt.Fprintf(cmd.OutOrStdout(), "Withdrew ChangeSet %s for %s. Active contracts are unchanged.\n", cs.ID, cmp.Or(cs.ServiceName, cs.ServiceID))
 			return nil
@@ -166,7 +166,7 @@ func (opt *changeSetOptions) withdrawCmd() *cobra.Command {
 
 func changeSetIDArg(cmd *cobra.Command, args []string) error {
 	if len(args) != 1 || strings.TrimSpace(args[0]) == "" || args[0] == "." || args[0] == ".." {
-		return fmt.Errorf("provide a ChangeSet ID with %s <id>. Find pending IDs with tessera changeset list", cmd.CommandPath())
+		return fmt.Errorf("provide a ChangeSet ID with %s <id>. Find pending IDs with tessera changeset list%s", cmd.CommandPath(), serverHint(cmd))
 	}
 	return nil
 }
@@ -207,7 +207,7 @@ func (opt *changeSetOptions) ackCmd() *cobra.Command {
 			}
 			fmt.Fprintf(cmd.OutOrStdout(), "Recorded %s for %s. ChangeSet %s is %s.\n", response, consumer, result.ChangeSet.ID, result.ChangeSet.Status)
 			if result.ChangeSet.Status == domain.ChangeSetPending && response == string(domain.AckApproved) {
-				fmt.Fprintf(cmd.OutOrStdout(), "Inspect outstanding reviews and unidentified callers with tessera changeset show %s\n", result.ChangeSet.ID)
+				fmt.Fprintf(cmd.OutOrStdout(), "Inspect outstanding reviews and unidentified callers with tessera changeset show %s%s\n", hintID(result.ChangeSet.ID, "CHANGESET_ID"), serverHint(cmd))
 			}
 			return nil
 		},
@@ -244,14 +244,25 @@ func (opt *changeSetOptions) request(cmd *cobra.Command, path string, body, resu
 	return writeJSON(cmd.OutOrStdout(), raw)
 }
 
-func printChangeSet(out io.Writer, result coordinator.Review) {
+// IDs normally come from the server's UUID generator. Older imports can
+// supply free-form IDs, which should not be pasted into shell commands.
+var commandID = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._:-]*$`)
+
+func hintID(id, placeholder string) string {
+	if commandID.MatchString(id) {
+		return id
+	}
+	return placeholder
+}
+
+func printChangeSet(out io.Writer, result coordinator.Review, server string) {
 	cs := result.ChangeSet
 	fmt.Fprintf(out, "[%s] %s · %s\n%s\n", cs.Status, cmp.Or(cs.ServiceName, cs.ServiceID), cs.ID, cs.Title)
 	if result.ReplacementChangeSetID != "" {
-		fmt.Fprintf(out, "Replacement review  tessera changeset show %s\n", result.ReplacementChangeSetID)
+		fmt.Fprintf(out, "Replacement review  tessera changeset show %s%s\n", hintID(result.ReplacementChangeSetID, "CHANGESET_ID"), server)
 	}
 	if result.ReplacesChangeSetID != "" {
-		fmt.Fprintf(out, "Previous review     tessera changeset show %s\n", result.ReplacesChangeSetID)
+		fmt.Fprintf(out, "Previous review     tessera changeset show %s%s\n", hintID(result.ReplacesChangeSetID, "CHANGESET_ID"), server)
 	}
 	if cs.SourceRef != "" {
 		fmt.Fprintf(out, "Source  %s\n", cs.SourceRef)
@@ -276,10 +287,10 @@ func printChangeSet(out io.Writer, result coordinator.Review) {
 		}
 		switch conflict.Code {
 		case "CHANGESET_IMPACT_CHANGED":
-			fmt.Fprintf(out, "The producer can start a new review with tessera changeset refresh %s\nPrevious approvals will not transfer.\n", cs.ID)
+			fmt.Fprintf(out, "The producer can start a new review with tessera changeset refresh %s%s\nPrevious approvals will not transfer.\n", hintID(cs.ID, "CHANGESET_ID"), server)
 		case "CHANGESET_STALE":
-			fmt.Fprintf(out, "Preview the merge with tessera changeset rebase %s\n", cs.ID)
-			fmt.Fprintf(out, "The producer can close this draft with tessera changeset withdraw %s --confirm\n", cs.ID)
+			fmt.Fprintf(out, "Preview the merge with tessera changeset rebase %s%s\n", hintID(cs.ID, "CHANGESET_ID"), server)
+			fmt.Fprintf(out, "The producer can close this draft with tessera changeset withdraw %s --confirm%s\n", hintID(cs.ID, "CHANGESET_ID"), server)
 		}
 		fmt.Fprintln(out, "\nOriginal review")
 	}
@@ -306,9 +317,6 @@ func printChangeSet(out io.Writer, result coordinator.Review) {
 			requirement = "required"
 		}
 		fmt.Fprintf(out, "\n%s (%s) · %s · %s\n", cmp.Or(svc.ServiceName, svc.ServiceID), cmp.Or(svc.OwnerTeamName, svc.OwnerTeamID, "unassigned"), requirement, state)
-		if cs.Status == domain.ChangeSetPending && result.Conflict == nil {
-			fmt.Fprintf(out, "  Guard     --if-response %s\n", cmp.Or(ack.ID, "none"))
-		}
 		if ack.MigrationDeadline != nil {
 			fmt.Fprintf(out, "  Deadline  %s\n", ack.MigrationDeadline.Format(time.RFC3339))
 		}
@@ -326,12 +334,15 @@ func printChangeSet(out io.Writer, result coordinator.Review) {
 			fmt.Fprintf(out, "  [%s] %s · %s\n", step.Code, step.InterfaceName, location)
 			fmt.Fprintf(out, "    %s\n    %s\n", step.Message, migrationInstruction(step))
 		}
+		if cs.Status == domain.ChangeSetPending && result.Conflict == nil {
+			fmt.Fprintf(out, "  tessera changeset ack %s --consumer %s --response RESPONSE --if-response %s%s\n",
+				hintID(cs.ID, "CHANGESET_ID"), hintID(svc.ServiceID, "SERVICE_ID"), hintID(cmp.Or(ack.ID, "none"), "RESPONSE_ID"), server)
+		}
 	}
 	if cs.Status == domain.ChangeSetPending && result.Conflict == nil {
-		fmt.Fprintln(out, "\nChoose approved, migrating or blocked.")
+		fmt.Fprintln(out, "\nReplace RESPONSE with approved, migrating or blocked for your service.")
 		if len(result.CoverageGaps) == 0 {
 			fmt.Fprintln(out, "The last required approval publishes the contracts.")
 		}
-		fmt.Fprintf(out, "  tessera changeset ack %s --consumer <service> --response <response> --if-response <ID-or-none>\n", cs.ID)
 	}
 }
