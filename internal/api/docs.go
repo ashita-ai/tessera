@@ -297,6 +297,11 @@ const apiDocsHTML = `<!doctype html>
   -d '{"path": "/path/to/repo", "auto_import": true}'</pre>
       </div>
       <div class="endpoint">
+        <div class="ep-head"><span class="method POST">POST</span><code class="path">/api/v1/discover/k8s/snapshot</code></div>
+        <p class="desc">Replace the Kubernetes bindings and inferred links for one namespace. Use the CLI on a workstation with kubectl access. This sends a derived map and keeps raw manifests local. An authenticated server requires an admin key.</p>
+        <pre>tessera discover k8s --context dev -n shop --import-local</pre>
+      </div>
+      <div class="endpoint">
         <div class="ep-head"><span class="method POST">POST</span><code class="path">/api/v1/discover/promote-edge</code></div>
         <p class="desc">Promote an OTLP-observed or statically inferred edge into an officially declared <code>ServiceDependency</code> (audit-logged as <code>dependency.promoted</code>).</p>
       </div>
@@ -739,6 +744,47 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/ScanResponse' }
+  /api/v1/discover/k8s/snapshot:
+    post:
+      summary: Replace Kubernetes bindings and inferred dependencies for one namespace
+      description: Used by tessera discover k8s --import-local. An empty map clears the namespace's Kubernetes evidence. Authenticated servers require an admin key.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [namespace, nodes, edges]
+              properties:
+                namespace: { type: string, minLength: 1, maxLength: 63 }
+                nodes:
+                  type: array
+                  items:
+                    type: object
+                    additionalProperties: false
+                    required: [name, kind, service_names]
+                    properties:
+                      name: { type: string }
+                      resource_name: { type: string }
+                      workload_kind: { type: string, enum: [Deployment, StatefulSet, DaemonSet, Service, ''] }
+                      kind: { type: string, enum: [service, database, queue, external] }
+                      service_names: { type: array, items: { type: string } }
+                      secret_refs: { type: integer, minimum: 0 }
+                      config_map_refs: { type: integer, minimum: 0 }
+                edges:
+                  type: array
+                  items:
+                    type: object
+                    additionalProperties: false
+                    required: [consumer, producer]
+                    properties:
+                      consumer: { type: string }
+                      producer: { type: string }
+      responses:
+        "200": { description: Resolved namespace map and import report }
+        "400": { description: Invalid or incomplete snapshot }
+        "403": { description: Admin scope required }
   /api/v1/discover/promote-edge:
     post:
       summary: Promote an observed or static edge into a declared dependency

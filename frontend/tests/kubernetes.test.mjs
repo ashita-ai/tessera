@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { helmPreview, kubernetesResults, kubernetesScope, serviceAliases } from "../src/lib/kubernetes.ts";
+import { helmPreview, kubernetesResults, kubernetesScope, localKubernetesImport, serviceAliases } from "../src/lib/kubernetes.ts";
 
 const result = {
   nodes: [
@@ -51,4 +51,12 @@ test("a legacy or empty preview never invents a reference count", () => {
   assert.equal(unscoped.nodes.length, 1);
   assert.equal(unscoped.hasAliases, false);
   assert.equal(unscoped.hasReferences, false);
+});
+
+test("workstation imports target only the displayed server origin", () => {
+  assert.equal(localKubernetesImport("https://example.org:9440/discovery?x=private"),
+    "tessera discover k8s --context dev -n shop --import-local --server https://example.org:9440");
+  assert.match(localKubernetesImport("http://[::1]:9440"), /--server http:\/\/\[::1\]:9440$/);
+  assert.equal(localKubernetesImport("https://example.org;cmd"), undefined);
+  assert.equal(localKubernetesImport("null"), undefined);
 });

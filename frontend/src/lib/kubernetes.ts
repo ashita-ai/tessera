@@ -2,6 +2,15 @@ import type { InfraDiscoveryNode, InfraDiscoveryResponse } from "./api";
 
 export const helmPreview = "helm template my-app ./chart | tessera discover k8s --file -";
 
+// Use example names. The server's context can refer to a different
+// cluster on the user's workstation, and free-form inputs are not shell code.
+export function localKubernetesImport(origin: string) {
+  if (!URL.canParse(origin)) return undefined;
+  const server = new URL(origin).origin;
+  if (!/^https?:\/\/(?:[a-z0-9._-]+|\[[a-f0-9:]+\])(?::\d+)?$/i.test(server)) return undefined;
+  return `tessera discover k8s --context dev -n shop --import-local --server ${server}`;
+}
+
 export function kubernetesScope(context: string, namespace: string) {
   return {
     context: context.trim() || undefined,

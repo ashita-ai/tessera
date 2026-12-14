@@ -94,14 +94,20 @@ helm template my-app ./chart --namespace shop | tessera discover k8s --file - -n
 tessera discover k8s --file manifests.yaml -n shop --format json
 ```
 
-A namespace flag filters the preview and supplies the namespace for documents that omit it. Without a flag, those documents belong to `default`. File preview cannot be combined with `--context` or `--import`.
+A namespace flag filters the preview and supplies the namespace for documents that omit it. Without a flag, those documents belong to `default`. File preview cannot be combined with `--context`, `--import` or `--import-local`.
 
-For a live preview, use an explicit context and namespace. The CLI needs kubectl on its PATH. The browser and `--import` use **the server's** kubectl, kubeconfig and network access. The minimal container image does not bundle kubectl. To try an import locally, start `tessera serve --addr 127.0.0.1:9440 --otlp-grpc off` in another terminal on a machine with kubectl configured.
+### Import from your workstation
+
+A containerized Tessera server can receive a map without a kubeconfig or cluster access. With `kubectl` configured on your workstation, preview one namespace and then send its map to a trusted Tessera server.
 
 ```bash
 tessera discover k8s --context dev --namespace shop
-tessera discover k8s --context dev --namespace shop --import
+tessera discover k8s --context dev --namespace shop --import-local --server http://127.0.0.1:9440
 ```
+
+`--import-local` sends workload identities, Service bindings, node types, reference counts and inferred links. The CLI keeps raw manifests, environment variables, container images, labels and kubeconfig on the workstation. The server replaces Kubernetes bindings and inferred dependencies for that namespace, including when a complete query returns no workloads. An authenticated server requires an admin key. Use the `TESSERA_API_KEY` environment variable and HTTPS for a remote server.
+
+The browser and the existing `--import` flag run kubectl on the **server**. Choose that option when the server has kubectl, a configured context and network access to the cluster. The minimal Tessera image leaves kubectl out.
 
 - Grant `list` on Services, Deployments, StatefulSets and DaemonSets in the selected namespace. No Secret or ConfigMap permission is needed. Omitting the namespace queries all namespaces and filters out the standard system namespaces.
 - A Service that selects exactly one workload becomes an alias. Selectorless Services and those with several targets remain separate. Jobs and CronJobs are excluded. If kubectl lacks access to DaemonSets, the partial preview is read-only.

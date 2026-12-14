@@ -201,57 +201,7 @@ func newDiscoverCmd() *cobra.Command {
 	addAPIKeyFlag(dockerCmd, &dockerKey)
 	dockerCmd.Flags().StringVarP(&dockerFmt, "format", "f", "table", "Output format (table|json)")
 
-	// tessera discover k8s
-	var k8sServer, k8sKey, k8sFmt, k8sNS, k8sCtx, k8sFile string
-	var k8sImport bool
-	k8sCmd := &cobra.Command{
-		Use:     "k8s",
-		Args:    cobra.NoArgs,
-		Short:   "Map Kubernetes workloads and Services from rendered manifests or kubectl",
-		Example: "  helm template my-app ./chart | tessera discover k8s --file -\n  tessera discover k8s --file deployment.yaml -n shop\n  tessera discover k8s --context dev -n shop",
-		RunE: func(cmd *cobra.Command, args []string) error {
-			var resp *domain.InfraDiscoveryResponse
-			if err := validateFormat(k8sFmt); err != nil {
-				return err
-			}
-			if cmd.Flags().Changed("file") {
-				out, err := previewKubernetes(cmd.InOrStdin(), k8sFile, k8sNS)
-				if err != nil {
-					return err
-				}
-				resp = out
-			} else if k8sImport {
-				var out domain.InfraDiscoveryResponse
-				payload := map[string]any{
-					"namespace":   k8sNS,
-					"context":     k8sCtx,
-					"auto_import": true,
-				}
-				if err := serverJSON(cmd.Context(), http.MethodPost, k8sServer, k8sKey, "/api/v1/discover/k8s", payload, &out); err != nil {
-					return err
-				}
-				resp = &out
-			} else {
-				out, err := discovery.DiscoverKubernetes(cmd.Context(), nil, k8sCtx, k8sNS, false)
-				if err != nil {
-					return err
-				}
-				resp = out
-			}
-			return writeInfraReport(cmd.OutOrStdout(), resp, k8sFmt)
-		},
-	}
-	k8sCmd.Flags().StringVarP(&k8sNS, "namespace", "n", "", "Kubernetes namespace (defaults to all non-system namespaces)")
-	k8sCmd.Flags().StringVar(&k8sCtx, "context", "", "kubectl context override")
-	k8sCmd.Flags().BoolVar(&k8sImport, "import", false, "Import discovered workloads into a running Tessera server")
-	k8sCmd.Flags().StringVar(&k8sServer, "server", envOr("TESSERA_URL", "http://localhost:9440"), "Tessera server URL")
-	addAPIKeyFlag(k8sCmd, &k8sKey)
-	k8sCmd.Flags().StringVarP(&k8sFmt, "format", "f", "table", "Output format (table|json)")
-
-	k8sCmd.Flags().StringVar(&k8sFile, "file", "", "Preview rendered YAML or JSON locally, using - for stdin")
-	k8sCmd.MarkFlagsMutuallyExclusive("file", "context")
-	k8sCmd.MarkFlagsMutuallyExclusive("file", "import")
-	discoverCmd.AddCommand(dockerCmd, k8sCmd)
+	discoverCmd.AddCommand(dockerCmd, newDiscoverKubernetesCmd())
 	return discoverCmd
 }
 

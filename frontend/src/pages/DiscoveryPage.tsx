@@ -27,13 +27,14 @@ import {
   TrashIcon,
 } from "@/components/shared/Icons";
 import { KubernetesResults } from "@/components/discovery/KubernetesResults";
-import { helmPreview, kubernetesScope } from "@/lib/kubernetes";
+import { helmPreview, kubernetesScope, localKubernetesImport } from "@/lib/kubernetes";
 import { ScanResults } from "@/components/discovery/ScanResults";
 import { hasScanResults, skipsPublication } from "@/lib/scanReport";
 import { traceSettings } from "@/lib/traceSetup";
 import { invalidateContracts } from "@/lib/queryInvalidation";
 import { cn, extractErrorMessage, formatDate } from "@/lib/utils";
 
+const LOCAL_IMPORT = localKubernetesImport(window.location.origin);
 const SDK_SETUP = traceSettings(window.location.origin);
 
 const OTEL_COLLECTOR_SNIPPET = `receivers:
@@ -457,7 +458,7 @@ export function DiscoveryPage() {
               <div role="alert" className="rounded-lg border border-amber/30 bg-amber-dim p-3 text-amber [overflow-wrap:anywhere]">
                 <p className="font-semibold">{k8sMut.variables ? "Kubernetes import failed" : "Kubernetes preview failed"}</p>
                 <p className="mt-1 text-t1">{extractErrorMessage(k8sMut.error)}</p>
-                <p className="mt-1 text-t2">Check the context and read permissions on the Tessera server, or try the offline preview below.</p>
+                <p className="mt-1 text-t2">Check the server’s context and read permissions, or use kubectl on your machine below.</p>
               </div>
             )}
 
@@ -466,6 +467,22 @@ export function DiscoveryPage() {
                 <ImportErrors report={k8sResult.report} />
                 <KubernetesResults result={k8sResult} />
               </>
+            )}
+
+            {LOCAL_IMPORT && (
+              <details className="space-y-2 border-t border-line pt-3">
+                <summary className="cursor-pointer font-medium text-accent">Use kubectl on your machine</summary>
+                <p>
+                  Replace <code>dev</code> and <code>shop</code> with your context and namespace.
+                  This replaces that namespace’s map on this server. Your kubeconfig and environment
+                  values stay local. Authenticated servers require an admin key.
+                </p>
+                <code className="block rounded-md border border-line bg-bg p-2 text-[11px] text-t1 [overflow-wrap:anywhere]">{LOCAL_IMPORT}</code>
+                <button type="button" className="font-medium text-accent hover:underline"
+                  onClick={() => copyText("local-import", LOCAL_IMPORT)}>
+                  {copiedKey === "local-import" ? "Copied" : "Copy example command"}
+                </button>
+              </details>
             )}
 
             <div className="space-y-1.5 border-t border-line pt-3">

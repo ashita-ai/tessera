@@ -2,6 +2,7 @@ package api
 
 import (
 	"crypto/rand"
+	"encoding/json"
 	"io"
 	"net/http"
 	"strings"
@@ -300,6 +301,35 @@ func (s *Server) handleDiscoverK8s(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+// A client-supplied list replaces the namespace's previous bindings and
+// inferred dependencies. Only an administrator can attest to its completeness.
+func (s *Server) handleKubernetesSnapshot(w http.ResponseWriter, r *http.Request) {
+	if !s.isAdmin(r) {
+		writeErr(w, &domain.AppError{Err: domain.ErrForbidden, Message: "An admin key is required to replace Kubernetes namespace evidence."})
+		return
+	}
+	// Reject raw manifests and unknown fields without echoing their contents.
+	var in discovery.KubernetesSnapshot
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8<<20))
+	dec.DisallowUnknownFields()
+	if dec.Decode(&in) != nil || dec.Decode(new(any)) != io.EOF {
+		writeErr(w, domain.InvalidInput("expected one Kubernetes namespace snapshot from tessera discover k8s --import-local (8 MiB maximum)"))
+		return
+	}
+	res, err := in.Map()
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	report, err := discovery.ImportInfrastructure(r.Context(), s.store, res)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	res.Report, res.Imported = report, true
 	writeJSON(w, http.StatusOK, res)
 }
 

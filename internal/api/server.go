@@ -103,6 +103,7 @@ func (s *Server) buildRouter() http.Handler {
 	mux.HandleFunc("POST /api/v1/discover/scan", s.handleDiscoverScan)
 	mux.HandleFunc("POST /api/v1/discover/docker", s.handleDiscoverDocker)
 	mux.HandleFunc("POST /api/v1/discover/k8s", s.handleDiscoverK8s)
+	mux.HandleFunc("POST /api/v1/discover/k8s/snapshot", s.handleKubernetesSnapshot)
 	mux.HandleFunc("POST /api/v1/discover/promote-edge", s.handlePromoteEdge)
 	mux.HandleFunc("POST /api/v1/discover/simulate-trace", s.handleSimulateTrace)
 
