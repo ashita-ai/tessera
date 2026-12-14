@@ -816,6 +816,8 @@ function ServiceDetails({ id }: { id: string }) {
       {activeTab === "dependencies" && (
         <div className="space-y-6">
           <Relationships
+            key={params.get("operation")}
+            initialQuery={params.get("operation") ?? ""}
             detail={detail}
             onRegister={(dep) => setDependencyEditor(dep ? {
               producerId: dep.producer_service_id,

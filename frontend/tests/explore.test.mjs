@@ -191,3 +191,30 @@ test("preview only includes a source match count when evidence exists", () => {
   assert.match(exploreCounts({ ...base, route_match_count: 1 }), /1 source route matched to OpenAPI/);
   assert.equal(exploreCounts({ ...base, route_match_count: 0 }), exploreCounts(base));
 });
+
+test("the first inspection opens a named source operation ahead of broader deployment hints", () => {
+  const graph = {
+    nodes: [...nodes, { id: "many", name: "scheduler" }],
+    edges: [
+      { consumer_id: "many", producer_id: "db", operations: [{ source: "static", operation_key: "*" }] },
+      { consumer_id: "many", producer_id: "svc", operations: [
+        { source: "otlp", operation_key: "GET /42" }, { source: "static", operation_key: "GET /ready" },
+      ] },
+      { ...edges[0], operations: [
+        { source: "static", operation_key: "POST /adjust-stock" },
+        { source: "static", operation_key: "GET /sku/{id}" },
+      ] },
+    ],
+  };
+  const result = exploreNavigation(graph);
+  assert.equal(result.groups[0].rows[0].node.id, "many");
+  assert.deepEqual(result.target, {
+    path: "/services/cart%20web?tab=dependencies&operation=GET%20%2Fsku%2F%7Bid%7D",
+    label: "Follow cart → stock",
+    operation: "GET /sku/{id}",
+  });
+  graph.edges[2].operations.reverse();
+  assert.deepEqual(exploreNavigation({ ...graph, edges: graph.edges.toReversed() }).target, result.target);
+  assert.equal(exploreNavigation({ ...graph, edges: graph.edges.slice(0, 2) }).target.path,
+    "/services/many?tab=dependencies");
+});

@@ -66,12 +66,24 @@ function nodeRow(node: GraphNode): ExploreRow {
   return { node, path: `/services/${encodeURIComponent(node.id)}`, detail };
 }
 
+interface ExampleCall {
+  provider: string;
+  operation: string;
+}
+
+function preferExample(previous: ExampleCall | undefined, operation: string, provider: string) {
+  if (!previous) return true;
+  if (operation.length !== previous.operation.length) return operation.length < previous.operation.length;
+  return operation === previous.operation ? provider < previous.provider : operation < previous.operation;
+}
+
 // Rank direct relationships on the current map. Multiple operations or
 // observations of a single caller/provider pair count as one connection.
 export function exploreNavigation({ nodes, edges }: ServiceGraph) {
   const index = new Map(nodes.map((node) => [node.id, {
     node, providers: new Set<string>(), callers: new Set<string>(),
   }]));
+  const examples = new Map<string, ExampleCall>();
   let edgeCalls = 0;
   for (const edge of edges) {
     const caller = index.get(edge.consumer_id);
@@ -80,6 +92,16 @@ export function exploreNavigation({ nodes, edges }: ServiceGraph) {
     edgeCalls += edge.total_calls ?? 0;
     caller.providers.add(provider.node.id);
     provider.callers.add(caller.node.id);
+    // Prefer a specific source call for the first inspection. Keep probes,
+    // wildcard hints and observed request paths out of the navigation URL.
+    for (const op of edge.operations ?? []) {
+      const key = op.operation_key;
+      if (op.source !== "static" || !key || key === "*" || key.length > 200 ||
+        /^GET \/(healthz?|readyz?|livez?|metrics)$/.test(key)) continue;
+      if (preferExample(examples.get(edge.consumer_id), key, provider.node.name)) {
+        examples.set(edge.consumer_id, { provider: provider.node.name, operation: key });
+      }
+    }
   }
   const entries = [...index.values()];
   const ranked = (by: "providers" | "callers") => entries
@@ -125,8 +147,13 @@ export function exploreNavigation({ nodes, edges }: ServiceGraph) {
     }
   }
 
-  const first = groups[0]?.rows[0];
-  const target = first ? {
+  const first = callers.find(({ node }) => examples.has(node.id)) ?? groups[0]?.rows[0];
+  const example = first && examples.get(first.node.id);
+  const target = example ? {
+    path: first.path + "&operation=" + encodeURIComponent(example.operation),
+    label: `Follow ${first.node.name} → ${example.provider}`,
+    operation: example.operation,
+  } : first ? {
     path: first.path,
     label: callers.length ? `Inspect dependencies for ${first.node.name}`
       : first.node.interface_count ? `Inspect interfaces for ${first.node.name}`

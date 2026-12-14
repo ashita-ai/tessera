@@ -57,7 +57,7 @@ try {
     const health = JSON.parse((await request("healthz")).text);
     assert.equal(health.version, version);
     assert.equal(health.explore.services, 2);
-    assert.equal(health.explore.dependencies, 1);
+    assert.equal(health.explore.dependencies, useBrowser ? 2 : 1);
     const { text: page } = await request("/");
     const [asset] = page.match(/\/assets\/index-[\w-]+\.js/) ?? [];
     assert(asset, "Missing embedded UI");

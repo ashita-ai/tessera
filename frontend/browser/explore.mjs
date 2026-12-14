@@ -41,6 +41,16 @@ export async function checkExplore(url, sendCall, checkReview) {
     for (const page of pages) {
       await page.getByText("1 server request · 1 call between nodes").waitFor();
       await page.getByRole("link", { name: /Server Requests\s+1/i }).waitFor();
+      if (checkReview) {
+        await page.getByRole("link", { name: /Follow app → catalog/ }).click();
+        const filter = page.getByRole("searchbox", { name: /Search dependencies and consumers/ });
+        await filter.waitFor();
+        assert.equal(await filter.inputValue(), "GET /books/{id}");
+        await page.getByText("Call site · services/app/client.ts:1").waitFor();
+        await page.getByRole("button", { name: "Clear search" }).click();
+        assert.equal(await filter.inputValue(), "");
+        await filter.and(page.locator(":focus")).waitFor();
+      }
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth), 0);
       console.log("Explore report, search and live traffic passed at", page.viewportSize().width, "px");
     }

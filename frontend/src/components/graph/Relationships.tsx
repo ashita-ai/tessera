@@ -10,12 +10,13 @@ import { SearchIcon, TrashIcon } from "@/components/shared/Icons";
 import { Modal } from "@/components/shared/Modal";
 import { useToast } from "@/components/shared/Toast";
 
-export function Relationships({ detail, onRegister, onPromote }: {
+export function Relationships({ detail, onRegister, onPromote, initialQuery = "" }: {
   detail: ServiceDetailResponse;
+  initialQuery?: string;
   onRegister: (dep?: ServiceDependency) => void;
   onPromote?: (dep: ServiceDependency) => void;
 }) {
-  const [query, setQuery] = useState("");
+  const [query, setQuery] = useState(initialQuery);
   const search = useRef<HTMLInputElement>(null);
   const [removal, setRemoval] = useState<{ id: string; label: string } | null>(null);
   const { data: catalog } = useQuery({ queryKey: ["services"], queryFn: loadServiceCatalog });

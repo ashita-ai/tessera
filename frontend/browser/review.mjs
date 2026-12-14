@@ -38,8 +38,8 @@ paths:
   restore();
   git("add", "compose.yaml", "services");
   git("commit", "-qm", "baseline");
-  rmSync(join(cwd, "services"), { recursive: true });
   return async page => {
+    rmSync(join(cwd, "services"), { recursive: true });
     const open = page.getByRole("button", { name: "Review changes", exact: true });
     await open.click();
     const dialog = page.getByRole("dialog", { name: "Review changes" });

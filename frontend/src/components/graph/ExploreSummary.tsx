@@ -83,7 +83,10 @@ export function ExploreSummary({ session, navigation, onWatch }: Props) {
         </div>
         {target && (
           <Link to={target.path} className="inline-flex max-w-full items-center gap-1.5 rounded-md border border-accent/30 bg-accent-dim px-3 py-1.5 font-medium text-accent hover:border-accent">
-            <span className="min-w-0">{target.label}</span>
+            <span className="min-w-0">
+              {target.label}
+              {target.operation && <code className="mt-0.5 block max-w-xs text-[11px] text-t2">{target.operation}</code>}
+            </span>
             <ArrowRightIcon className="h-3 w-3 shrink-0" />
           </Link>
         )}

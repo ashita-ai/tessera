@@ -5,10 +5,12 @@ import (
 	"context"
 	"crypto/sha256"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"sync"
@@ -18,6 +20,21 @@ import (
 	"github.com/ashita-ai/tessera/internal/domain"
 	"github.com/ashita-ai/tessera/internal/store"
 )
+
+var sourceSite = regexp.MustCompile(`(?i)^[\p{L}\p{N}_.+ ()\[\]/-]+\.(?:go|tsx?|jsx?|[mc]js|py|java):[1-9][0-9]*$`)
+
+// A service-level lookup can identify a source line without proving a
+// specific operation. Never copy URLs, environment values or arbitrary
+// infrastructure evidence into a dependency's persistent call site.
+func dependencySite(dep domain.InferredDepInfo) string {
+	switch dep.Source {
+	case "code:http", "code:grpc", "code:env", "code:database", "code:queue":
+		if len(dep.Evidence) <= 4096 && fs.ValidPath(dep.Evidence) && sourceSite.MatchString(dep.Evidence) {
+			return dep.Evidence
+		}
+	}
+	return ""
+}
 
 // GitSyncer clones/pulls Git repositories or scans local directories, runs full
 // auto-detection, and imports services, contracts, and static dependencies into Tessera.
@@ -492,14 +509,8 @@ func (g *GitSyncer) importDetected(
 		if opKey == "" {
 			opKey = "*"
 		}
-		// Only source call evidence carries a repository-relative file and line.
-		// Other evidence can contain infrastructure and environment details.
-		var callSite string
-		if opKey != "*" && (dep.Source == "code:http" || dep.Source == "code:grpc") && !strings.ContainsAny(dep.Evidence, "\r\n\t\x1b") {
-			callSite = dep.Evidence
-		}
 		edge := domain.ServiceDependency{
-			CallSite:          callSite,
+			CallSite:          dependencySite(dep),
 			ConsumerServiceID: cSvc.ID,
 			ProducerServiceID: pSvc.ID,
 			OperationKey:      opKey,
