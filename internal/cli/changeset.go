@@ -247,6 +247,12 @@ func (opt *changeSetOptions) request(cmd *cobra.Command, path string, body, resu
 func printChangeSet(out io.Writer, result coordinator.Review) {
 	cs := result.ChangeSet
 	fmt.Fprintf(out, "[%s] %s · %s\n%s\n", cs.Status, cmp.Or(cs.ServiceName, cs.ServiceID), cs.ID, cs.Title)
+	if result.ReplacementChangeSetID != "" {
+		fmt.Fprintf(out, "Replacement review  tessera changeset show %s\n", result.ReplacementChangeSetID)
+	}
+	if result.ReplacesChangeSetID != "" {
+		fmt.Fprintf(out, "Previous review     tessera changeset show %s\n", result.ReplacesChangeSetID)
+	}
 	if cs.SourceRef != "" {
 		fmt.Fprintf(out, "Source  %s\n", cs.SourceRef)
 	}

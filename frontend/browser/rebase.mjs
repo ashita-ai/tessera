@@ -63,6 +63,13 @@ export async function checkRebase(binary, cwd) {
     assert.match(next.changes[0].raw_spec, /x-release: stable/);
     assert.match(next.changes[0].raw_spec, /2\.0\.0/);
     assert.equal((await active()).raw_spec, raw);
+    await page.getByRole("link", { name: "Open previous review" }).click();
+    await page.waitForURL(url + "changesets/" + old.id);
+    const replacement = page.getByRole("link", { name: "Open replacement review" });
+    await replacement.waitFor();
+    assert.equal(await button("Approve").count(), 0);
+    await replacement.click();
+    await page.waitForURL(url + "changesets/" + next.id);
     // Let a second reviewer block the migration after the mobile approval
     // leaves the browser but before it reaches the actual server.
     const response = () => page.waitForResponse(r => r.url().endsWith("/acknowledge") && r.request().method() === "POST");
@@ -105,6 +112,10 @@ export async function checkRebase(binary, cwd) {
     assert.notEqual((await saved.json()).acknowledgment_id, blocked.acknowledgment_id);
     assert.equal((await pending()).length, 0);
     assert.equal((await active()).raw_spec, next.changes[0].raw_spec);
+    await page.getByText("Saved response · approved", { exact: true }).waitFor();
+    assert.equal(await button("Approve").count(), 0);
+    assert.equal(await page.getByRole("link", { name: "Open previous review" }).getAttribute("href"),
+      "/changesets/" + old.id);
     assert.deepEqual(errors, []);
     console.log("Rebased the review, rejected a stale approval and preserved the mobile draft through reconciliation");
   } finally {

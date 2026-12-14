@@ -401,6 +401,8 @@ export interface ReviewDifference {
 export interface ChangeSetDetailResponse {
   changeset: ChangeSet;
   acknowledgments: Acknowledgment[];
+  replaces_changeset_id?: string;
+  replacement_changeset_id?: string;
   coverage_gaps?: string[];
   conflict?: { code: string; message: string; details?: ReviewDifference[] };
 }

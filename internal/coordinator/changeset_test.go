@@ -361,6 +361,15 @@ func TestRefreshFieldImpact(t *testing.T) {
 	}
 	empty, err := c.RefreshChangeSet(ctx, next.ID, "owner")
 	requireOK(t, err)
+	for _, link := range []struct{ id, previous, replacement string }{
+		{old.ID, "", next.ID}, {next.ID, old.ID, empty.ID}, {empty.ID, next.ID, ""},
+	} {
+		review, err := c.GetReview(ctx, link.id)
+		requireOK(t, err)
+		if review.ReplacesChangeSetID != link.previous || review.ReplacementChangeSetID != link.replacement {
+			t.Fatalf("incorrect review links for %+v: %+v", link, review)
+		}
+	}
 	active, err := st.GetActiveContract(ctx, first.Contracts[0].InterfaceID)
 	requireOK(t, err)
 	if len(empty.AffectedServices) != 0 || empty.Status != domain.ChangeSetPending || active.ID != first.Contracts[0].ID {

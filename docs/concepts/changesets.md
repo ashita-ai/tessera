@@ -38,6 +38,8 @@ stateDiagram-v2
 
 A refresh keeps the draft and source reference, withdraws the old ChangeSet and creates a pending replacement in one transaction. Its audit entries link both IDs. Prior approvals, deadlines and notes stay on the old review. The replacement starts with no responses, even if the consumer list is empty. Refresh never publishes a contract.
 
+Follow **Open replacement review** from a withdrawn review to find its successor. Use **Open previous review** to read the original responses. These links also appear in `tessera changeset show ID`. The review API and MCP tool expose the adjacent IDs as `replacement_changeset_id` and `replaces_changeset_id` when available, including after a rebase.
+
 ## Resolve overlapping edits
 
 Suppose a draft removes a field while a teammate publishes a description change. Both of you also edited `info.version`. Open the pending review and choose **Preview rebase**.

@@ -3,6 +3,7 @@ import { Link, useNavigate, useParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, type Acknowledgment, type ReviewDifference } from "@/lib/api";
 import { invalidateContracts } from "@/lib/queryInvalidation";
+import { reviewLinks } from "@/lib/reviewLinks";
 import { StatusBadge } from "@/components/shared/Badges";
 import { ConsumerResponse } from "@/components/diff/ConsumerResponse";
 import { ConsumerMigrationPlan } from "@/components/diff/ConsumerMigrationPlan";
@@ -62,6 +63,7 @@ function ChangeSetReview({ id }: { id: string }) {
   const { data, isLoading, error, refetch } = useQuery({
     queryKey: ["changeset", id],
     queryFn: () => api.getChangeSet(id),
+    refetchOnMount: "always",
     refetchOnWindowFocus: "always",
     refetchInterval: (query) => query.state.data?.changeset.status === "pending" ? 15_000 : false,
   });
@@ -163,7 +165,7 @@ function ChangeSetReview({ id }: { id: string }) {
   const approvedCount = blockingAffected.filter(
     (a) => ackByConsumer.get(a.service_id)?.response === "approved",
   ).length;
-  const isPending = cs.status === "pending";
+  const { previous, replacement, isPending } = reviewLinks(data);
   const coverageGaps = isPending ? data.coverage_gaps ?? [] : [];
 
   const canReview = isPending && !conflict;
@@ -181,6 +183,18 @@ function ChangeSetReview({ id }: { id: string }) {
           Showing the previous review. Refresh failed. {extractErrorMessage(error)}{" "}
           <button type="button" className="text-accent hover:underline" onClick={() => void refetch()}>Retry</button>
         </div>
+      )}
+      {replacement && (
+        <section aria-label="Replacement review"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-line-strong bg-accent-dim p-4 text-xs">
+          <div role="status" className="space-y-1">
+            <p className="text-sm font-semibold text-t1">This review was replaced</p>
+            <p className="text-t2">Responses below belong to the earlier proposal. Approvals did not carry over.</p>
+          </div>
+          <Link to={replacement} className="rounded-md bg-accent px-3 py-2 font-semibold text-bg hover:opacity-90">
+            Open replacement review
+          </Link>
+        </section>
       )}
       {/* Header Card */}
       <div className="rounded-xl border border-line bg-bg-raised p-5">
@@ -218,7 +232,7 @@ function ChangeSetReview({ id }: { id: string }) {
             <div className="flex flex-wrap items-center gap-4 pt-1 font-mono text-[11px] text-t3">
               <span>Proposed by {cs.proposed_by_actor || "ci"}</span>
               <span>Created {formatTimestamp(cs.created_at)}</span>
-              {blockingAffected.length > 0 && (
+              {(isPending ? blockingAffected.length : affected.length) > 0 && (
                 <button
                   type="button"
                   className="text-left text-accent hover:underline xl:hidden"
@@ -228,8 +242,11 @@ function ChangeSetReview({ id }: { id: string }) {
                     review?.scrollIntoView({ block: "start" });
                   }}
                 >
-                  Migration plans · {approvedCount}/{blockingAffected.length} approved ↓
+                  {isPending ? `Migration plans · ${approvedCount}/${blockingAffected.length} approved ↓` : "Consumer history ↓"}
                 </button>
+              )}
+              {previous && (
+                <Link className="text-accent hover:underline" to={previous}>Open previous review</Link>
               )}
               <Link className="text-accent hover:underline" to={`/audit?entity_id=${encodeURIComponent(cs.id)}`}>
                 Review history
@@ -340,20 +357,26 @@ function ChangeSetReview({ id }: { id: string }) {
         </div>
 
         {/* Downstream Consumer Acknowledgments */}
-        <div id="consumer-review" tabIndex={-1} aria-label="Consumer review" role="region" className="space-y-3 rounded-xl focus-visible:outline-accent">
+        <div id="consumer-review" tabIndex={-1} aria-label={isPending ? "Consumer review" : "Consumer history"}
+          role="region" className="space-y-3 rounded-xl focus-visible:outline-accent">
           <div className="rounded-xl border border-line bg-bg-raised p-4">
             <div className="flex items-center justify-between gap-2">
               <h2 className="text-xs font-semibold uppercase tracking-wider text-t1">
-                Consumer Acknowledgments
+                {isPending ? "Consumer Acknowledgments" : "Consumer history"}
               </h2>
-              {blockingAffected.length > 0 && (
+              {isPending && blockingAffected.length > 0 && (
                 <span className="font-mono text-[11px] text-t2">
                   {approvedCount} / {blockingAffected.length} approved
                 </span>
               )}
             </div>
 
-            {blockingAffected.length > 0 ? (
+            {!isPending ? (
+              <p className="mt-2 text-xs leading-relaxed text-t2">
+                {affected.length ? "These records show the impact and responses when this review closed."
+                  : "No affected consumers were listed for this review."}
+              </p>
+            ) : blockingAffected.length > 0 ? (
               <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-bg-surface">
                 <div
                   className="h-full rounded-full bg-accent transition-all duration-300"
@@ -400,13 +423,14 @@ function ChangeSetReview({ id }: { id: string }) {
                 {affected.map((svc) => {
                   const ack = ackByConsumer.get(svc.service_id);
                   const currentResp = ack?.response;
+                  const hasImpact = !!(svc.reason || svc.affected_operations?.length || svc.migration_steps?.length);
 
                   return (
                     <div
                       key={svc.service_id}
                       className="rounded-lg border border-line bg-bg p-3.5"
                     >
-                      <div className="flex items-start justify-between gap-2">
+                      <div className="flex flex-wrap items-start justify-between gap-2">
                         <div className="min-w-0">
                           <div className="flex items-center gap-2">
                             <span
@@ -417,7 +441,7 @@ function ChangeSetReview({ id }: { id: string }) {
                             />
                             <Link
                               to={`/services/${svc.service_id}`}
-                              className="truncate font-mono text-xs font-semibold text-t1 hover:text-accent"
+                              className="font-mono text-xs font-semibold text-t1 hover:text-accent"
                             >
                               {svc.service_name}
                             </Link>
@@ -432,6 +456,8 @@ function ChangeSetReview({ id }: { id: string }) {
 
                         {currentResp ? (
                           <StatusBadge status={currentResp} />
+                        ) : !isPending ? (
+                          <span className="text-[11px] text-t3">No response recorded</span>
                         ) : (
                           <span className="rounded border border-amber/30 bg-amber-dim px-2 py-0.5 font-mono text-[10px] uppercase text-amber">
                             awaiting
@@ -439,7 +465,14 @@ function ChangeSetReview({ id }: { id: string }) {
                         )}
                       </div>
 
-                      <ConsumerMigrationPlan change={cs} consumer={svc} canShare={canReview} />
+                      {isPending ? (
+                        <ConsumerMigrationPlan change={cs} consumer={svc} canShare={canReview} />
+                      ) : hasImpact && (
+                        <details className="mt-2 text-xs">
+                          <summary className="cursor-pointer py-1 text-accent">Original consumer impact</summary>
+                          <ConsumerMigrationPlan change={cs} consumer={svc} canShare={false} />
+                        </details>
+                      )}
 
                       <ConsumerResponse
                         consumerId={svc.service_id}

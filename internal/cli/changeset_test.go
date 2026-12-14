@@ -99,7 +99,8 @@ func TestChangeSetReviewLifecycle(t *testing.T) {
 		t.Fatalf("bad replacement: %+v", replacement)
 	}
 	detail := run("show", id)
-	contains(detail, "billing-svc", "checkout-svc", "GET /orders/legacy-export")
+	contains(detail, "billing-svc", "checkout-svc", "GET /orders/legacy-export", "Previous review", "tessera changeset show "+cs.ID)
+	contains(run("show", cs.ID), "Replacement review", "tessera changeset show "+id, "migrating by Ann")
 	if strings.Count(detail, "no response") != 2 || strings.Contains(detail, "by Ann") {
 		t.Fatal("previous response incorrectly carried forward")
 	}

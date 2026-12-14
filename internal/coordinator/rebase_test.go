@@ -112,6 +112,11 @@ func TestRebaseChangeSet(t *testing.T) {
 				t.Fatal("missing replacement")
 			}
 			next := reviews[0].ID
+			replacement, err := c.GetReview(ctx, next)
+			requireOK(t, err)
+			if old.ReplacementChangeSetID != next || replacement.ReplacesChangeSetID != id {
+				t.Fatalf("missing rebase links from %q to %q", id, next)
+			}
 			before, err := st.GetActiveContract(ctx, ifaceID)
 			requireOK(t, err)
 			if before.ID != active.ID {
