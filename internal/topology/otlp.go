@@ -604,15 +604,18 @@ func extractOperation(spanName string, attrs []*commonpb.KeyValue) (domain.Proto
 	// HTTP semantic conventions (new & legacy OTel attributes)
 	method := firstNonEmpty(attrString(attrs, "http.request.method"), attrString(attrs, "http.method"))
 	route := attrString(attrs, "http.route")
-	if method != "" && route == "" {
-		route, _, _ = strings.Cut(firstNonEmpty(attrString(attrs, "url.path"), attrString(attrs, "http.target")), "?")
-		// Go's otelhttp can set the span name after ServeMux chooses a
-		// pattern, leaving only a concrete url.path in the attributes.
-		// Trust that template only when it matches both method and path.
+	if method != "" && (route == "" || route == "/") {
+		path, _, _ := strings.Cut(firstNonEmpty(attrString(attrs, "url.path"), attrString(attrs, "http.target")), "?")
+		if route == "" {
+			route = path
+		}
+		// With nested Go ServeMux handlers, otelhttp can capture the outer
+		// catch-all "/" but name the span after the inner pattern. Prefer
+		// the template only when the verb and concrete path both confirm it.
 		verb, pattern, _ := strings.Cut(strings.TrimSpace(spanName), " ")
 		if strings.EqualFold(verb, method) && strings.HasPrefix(pattern, "/") &&
 			strings.Contains(pattern, "{") && !strings.ContainsAny(pattern, " ?#") {
-			segments := strings.Split(strings.Trim(route, "/"), "/")
+			segments := strings.Split(strings.Trim(path, "/"), "/")
 			if literals, ok := routeSpecificity(segments, pattern); ok && literals < len(segments) {
 				route = pattern
 			}

@@ -258,6 +258,10 @@ func TestRouteInHTTPSpanName(t *testing.T) {
 	for _, tc := range []struct{ span, route, want string }{
 		{"GET /orders/{id}", "", "GET /orders/{id}"},
 		{"GET /orders/{id}", "/orders/{order}", "GET /orders/{order}"},
+		{"GET /orders/{id}", "/", "GET /orders/{id}"},
+		{"POST /orders/{id}", "/", "GET /"},
+		{"GET /items/{id}", "/", "GET /"},
+		{"GET /orders/24", "/", "GET /"},
 		{"GET /orders/{id}?token=test", "", "GET /orders/24"},
 		{"GET /items/{id}", "", "GET /orders/24"},
 		{"POST /orders/{id}", "", "GET /orders/24"},
