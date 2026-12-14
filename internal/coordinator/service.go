@@ -200,6 +200,17 @@ func (c *Coordinator) check(ctx context.Context, svc *domain.Service, in Publish
 			}})
 			diffRes.ChangeType = domain.ChangePatch
 		}
+		if existingIface != nil && existingIface.CompatibilityMode != mode {
+			// Keep an explicit policy transition in the review. It applies with
+			// the contract and must also invalidate checks on an unchanged spec.
+			impact := diffRes.ChangeType
+			diffRes = engine.FinalizeDiff(sub.Protocol, mode, append(diffRes.Changes, domain.DiffChange{
+				Code: "COMPATIBILITY_MODE_CHANGED", Path: sub.InterfaceName, Severity: domain.SeverityInfo,
+				OldValue: string(existingIface.CompatibilityMode), NewValue: string(mode),
+				Message: fmt.Sprintf("Compatibility mode changes from %s to %s for this and future revisions", existingIface.CompatibilityMode, mode),
+			}))
+			diffRes.ChangeType = impact
+		}
 		proposedVer := sub.Version
 		if activeContract != nil && len(diffRes.Changes) == 0 {
 			proposedVer = currentVersion
@@ -443,11 +454,12 @@ func (c *Coordinator) publish(ctx context.Context, svc *domain.Service, in Publi
 		Actor:      actor,
 		ActorType:  actorType,
 		Payload: map[string]any{
-			"service":      svc.Name,
-			"contracts":    len(contracts),
-			"force":        in.Force,
-			"force_reason": in.ForceReason,
-			"commit_sha":   in.CommitSHA,
+			"service":             svc.Name,
+			"contracts":           len(contracts),
+			"force":               in.Force,
+			"force_reason":        in.ForceReason,
+			"commit_sha":          in.CommitSHA,
+			"compatibility_modes": publishedModes(changes),
 		},
 	}); err != nil {
 		return nil, err
@@ -459,6 +471,16 @@ func (c *Coordinator) publish(ctx context.Context, svc *domain.Service, in Publi
 		AffectedServices: check.AffectedServices,
 		Summary:          fmt.Sprintf("Published %d contract(s) for %s", len(contracts), svc.Name),
 	}, nil
+}
+
+func publishedModes(changes []domain.InterfaceChange) map[string]domain.CompatibilityMode {
+	modes := make(map[string]domain.CompatibilityMode)
+	for _, ch := range changes {
+		if ch.CompatibilityMode.Valid() {
+			modes[ch.InterfaceName] = ch.CompatibilityMode
+		}
+	}
+	return modes
 }
 
 func (c *Coordinator) publishChanges(ctx context.Context, svc *domain.Service, changes []domain.InterfaceChange, actor, commitSHA string) ([]domain.Contract, error) {
@@ -509,6 +531,11 @@ func (c *Coordinator) publishChanges(ctx context.Context, svc *domain.Service, c
 			return nil, err
 		}
 		iface.ActiveContractID = contract.ID
+		// Legacy pending reviews can omit the mode. Preserve the stored
+		// policy for those reviews instead of writing an empty default.
+		if ch.CompatibilityMode.Valid() {
+			iface.CompatibilityMode = ch.CompatibilityMode
+		}
 		if err := c.store.UpdateInterface(ctx, iface); err != nil {
 			return nil, err
 		}

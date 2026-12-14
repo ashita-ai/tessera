@@ -13,7 +13,7 @@ Tessera runs four dedicated, native diff engines.
 
 ## Compatibility Modes
 
-Every `ServiceInterface` declares a `compatibility_mode` (default `backward`):
+Every `ServiceInterface` starts with `backward` compatibility unless you choose a different mode. A submitted mode governs the check and becomes the default for future revisions when the contract is published. Dry runs and pending reviews leave the current policy intact. Changing only the mode creates a patch revision. Omitting the mode inherits the stored policy.
 
 | Mode | Meaning | Typical Use |
 |---|---|---|

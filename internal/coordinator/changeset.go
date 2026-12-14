@@ -137,7 +137,7 @@ func (c *Coordinator) resolve(ctx context.Context, id, actor, reason string, ack
 		cs.Status = domain.ChangeSetPublished
 		event := &domain.AuditEvent{
 			EntityType: "changeset", EntityID: id, Action: "changeset.published", Actor: actor, ActorType: "system",
-			Payload: map[string]any{"contracts": len(contracts)},
+			Payload: map[string]any{"contracts": len(contracts), "compatibility_modes": publishedModes(a.changes)},
 		}
 		if reason != "" {
 			cs.ForcePublished = true

@@ -185,10 +185,12 @@ export function PublishContractModal({
           </div>
 
           <div>
-            <label className="mb-1 block text-[11px] font-medium uppercase tracking-wider text-t3">
+            <label htmlFor="contract-compatibility" className="mb-1 block text-[11px] font-medium uppercase tracking-wider text-t3">
               Compatibility Mode
             </label>
             <select
+              id="contract-compatibility"
+              aria-describedby="contract-mode-help"
               value={draft.mode}
               onChange={(e) => update({ mode: e.target.value as CompatibilityMode })}
               className="w-full rounded-md border border-line bg-bg px-3 py-1.5 font-mono text-xs text-t1"
@@ -198,6 +200,9 @@ export function PublishContractModal({
               <option value="full">full</option>
               <option value="none">none</option>
             </select>
+            <p id="contract-mode-help" className={cn("mt-1 text-xs", draft.mode === "none" ? "text-amber" : "text-t3")}>
+              {draft.mode === "none" ? "Disables checks for this and future versions until you change the mode." : "Becomes the default for future versions when published."}
+            </p>
           </div>
         </div>
 
