@@ -1,9 +1,18 @@
 import { useMemo, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { api, type AuditEvent, type GraphNode } from "@/lib/api";
+import { api, type AuditEvent, type ChangeSet } from "@/lib/api";
+import { ReviewPrompt } from "@/components/diff/ReviewPrompt";
+import { usePendingReviews } from "@/lib/useChangeSets";
+import { pendingReviewsPath } from "@/lib/reviewSearch";
 import { StatCard } from "@/components/shared/StatCard";
 import { ActivityFeed, type ActivityItem } from "@/components/shared/ActivityFeed";
+import { operationPreview, topologySource } from "@/components/graph/topologyLayout";
+import { useTopologyView } from "@/components/graph/useTopologyView";
+import { cachedHealthQuery, emptyScanHint, exploreNavigation, overviewCounts, serviceContext } from "@/lib/explore";
+import { traceRefreshIntervals } from "@/lib/traceSetup";
+import { ExploreGroupCard } from "@/components/graph/ExploreGroupCard";
+import { ExploreSummary } from "@/components/graph/ExploreSummary";
 import { ServiceTopologyGraph } from "@/components/graph/ServiceTopologyGraph";
 import {
   LanguageBadge,
@@ -23,7 +32,7 @@ import {
   PulseIcon,
   SearchIcon,
 } from "@/components/shared/Icons";
-import { Skeleton } from "@/components/shared/EmptyState";
+import { EmptyState, Skeleton } from "@/components/shared/EmptyState";
 import { useToast } from "@/components/shared/Toast";
 import {
   cn,
@@ -35,6 +44,25 @@ import {
   getNodeColor,
   normalizeNodeKind,
 } from "@/lib/utils";
+
+function PendingReview({ review }: { review: ChangeSet }) {
+  // A queue entry carries the originally assessed impact. Reload the decision
+  // before naming a reviewer, since a response or new baseline can change it.
+  const { data, error } = useQuery({
+    queryKey: ["changeset", review.id],
+    queryFn: () => api.getChangeSet(review.id),
+    refetchOnMount: "always",
+    refetchOnWindowFocus: "always",
+    refetchInterval: (q) => q.state.data?.changeset.status === "pending" ? 15_000 : false,
+  });
+  const href = `/changesets/${encodeURIComponent(review.id)}`;
+  if (error || (data && !data.next_action)) {
+    return <Link to={href} className="block rounded-xl border border-line bg-bg-raised p-4 text-sm text-accent">
+      {error ? "Could not verify the latest decision. " : ""}Open review · {review.title} &rarr;
+    </Link>;
+  }
+  return data?.next_action ? <ReviewPrompt action={data.next_action} href={href} /> : <Skeleton className="h-24" />;
+}
 
 function auditToActivity(ev: AuditEvent): ActivityItem {
   const actionLower = ev.action.toLowerCase();
@@ -50,6 +78,8 @@ function auditToActivity(ev: AuditEvent): ActivityItem {
 
   const entityLabel =
     (typeof ev.payload?.service_name === "string" && ev.payload.service_name) ||
+    (typeof ev.payload?.service === "string" && ev.payload.service) ||
+    (typeof ev.payload?.repo_name === "string" && ev.payload.repo_name) ||
     (typeof ev.payload?.title === "string" && ev.payload.title) ||
     (typeof ev.payload?.name === "string" && ev.payload.name) ||
     `${ev.entity_type}:${ev.entity_id.slice(0, 8)}`;
@@ -70,9 +100,10 @@ export function OverviewPage() {
   const navigate = useNavigate();
   const qc = useQueryClient();
   const toast = useToast();
+  const [watchTraces, setWatchTraces] = useState(false);
   const [teamFilter, setTeamFilter] = useState("");
   const [searchQuery, setSearchQuery] = useState("");
-  const [selectedNode, setSelectedNode] = useState<GraphNode | null>(null);
+  const [selectedId, setSelectedId] = useState<string>();
 
   const quickDockerMut = useMutation({
     mutationFn: () => api.discoverDocker(true),
@@ -98,127 +129,200 @@ export function OverviewPage() {
     },
   });
 
+  const { data: health, isPending: healthPending } = useQuery(cachedHealthQuery);
+  const explore = health?.explore;
+  const scanLabel = explore?.source === "kubernetes" ? "Manifest scan"
+    : explore?.source === "workspace" ? "Workspace scan" : "Code scan";
+  const linkHint = explore?.source === "workspace" ? "Caller → provider · Links may come from bundled specs."
+    : explore ? "Caller → provider · Counts show traced calls." : "";
+  const onboarding = !healthPending && !explore;
+
   const { data: teamsData } = useQuery({
     queryKey: ["teams"],
     queryFn: api.listTeams,
   });
 
+  const { traceRefresh, statsRefresh } = traceRefreshIntervals(Boolean(explore), watchTraces, teamFilter);
   const { data: statsData } = useQuery({
     queryKey: ["stats"],
     queryFn: api.stats,
     retry: false,
+    refetchInterval: statsRefresh,
   });
 
-  const { data: topoData, isLoading: topoLoading } = useQuery({
+  const { data: topoData, isLoading: topoLoading, error: topoError, refetch: refetchTopology } = useQuery({
     queryKey: ["topology", teamFilter],
+    refetchInterval: traceRefresh,
     queryFn: () => api.topology(teamFilter ? { team_id: teamFilter } : undefined),
   });
 
-  const { data: csData } = useQuery({
-    queryKey: ["changesets"],
-    queryFn: () => api.listChangeSets({ limit: 50 }),
-  });
+  const graph = topoData ?? { nodes: [], edges: [] };
+  const view = useTopologyView(graph, selectedId);
+  const selectedNode = view.nodes.find((node) => node.id === selectedId);
+  const preview = selectedNode && operationPreview(view.edges, selectedNode.id, searchQuery);
+  const { queue, reviews: selectedReviews, partial, error: reviewError } = usePendingReviews(selectedNode?.id);
+  const { changesets: pendingChangeSets, data: csData, error: csError } = queue;
 
-  const { data: driftData } = useQuery({
+  const { data: driftData, error: driftError } = useQuery({
     queryKey: ["drift"],
+    refetchInterval: traceRefresh,
     queryFn: () => api.drift(),
   });
 
-  const { data: auditData } = useQuery({
+  const { data: auditData, error: auditError } = useQuery({
     queryKey: ["audit", "overview"],
     queryFn: () => api.listAudit({ limit: 15 }),
   });
 
-  const { data: selectedDetail } = useQuery({
+  const { data: selectedDetail, error: detailError, isPending: detailPending } = useQuery({
     queryKey: ["service", selectedNode?.id],
+    refetchInterval: traceRefresh,
     queryFn: () => api.getService(selectedNode!.id),
     enabled: Boolean(selectedNode?.id),
   });
 
   const teams = teamsData?.teams ?? [];
-  const graph = topoData ?? { nodes: [], edges: [] };
-  const allChangeSets = csData?.changesets ?? [];
-  const pendingChangeSets = allChangeSets.filter((c) => c.status === "pending");
+  const navigation = useMemo(
+    () => explore && topoData && !topoError ? exploreNavigation(topoData, explore.source) : undefined,
+    [explore, topoData, topoError],
+  );
+  const largeMap = graph.nodes.length > 15;
+  const emptyPreview = explore && topoData && !teamFilter && !topoError && !graph.nodes.length;
+  const singleReview = !partial && pendingChangeSets.length === 1 ? pendingChangeSets[0] : undefined;
+  const firstService = graph.nodes.find((node) => normalizeNodeKind(node.kind) === "service");
   const driftFindings = driftData?.findings ?? [];
 
-  // Prefer GET /api/v1/stats when available, smoothly fallback to derived metrics
-  const kpis = useMemo(() => {
-    const derivedCalls = graph.nodes.reduce((sum, n) => sum + (n.observed_calls || 0), 0);
-    const derivedInterfaces = graph.nodes.reduce((sum, n) => sum + (n.interface_count || 0), 0);
-    return {
-      services: statsData?.services ?? graph.nodes.length,
-      activeContracts: statsData?.contracts ?? derivedInterfaces,
-      pendingChangeSets: statsData?.pending_changesets ?? pendingChangeSets.length,
-      driftAlerts: statsData?.drift_findings ?? driftFindings.length,
-      observedCalls: statsData?.observed_calls ?? derivedCalls,
-    };
-  }, [statsData, graph.nodes, pendingChangeSets.length, driftFindings.length]);
+  const kpis = overviewCounts({
+    stats: statsData,
+    nodes: graph.nodes,
+    traffic: navigation?.traffic,
+    teamFilter,
+    drift: driftData,
+    pendingCount: pendingChangeSets.length,
+  });
 
   const activityItems = useMemo(
     () => (auditData?.events ?? []).slice(0, 8).map(auditToActivity),
     [auditData],
   );
 
+  const metrics = (
+    <div className="stagger grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
+      <StatCard label={explore ? "Nodes" : "Services"} value={kpis.services} href="/services" />
+      <StatCard
+        label="Active Contracts"
+        value={kpis.activeContracts}
+        href="/services"
+      />
+      <StatCard
+        label="Pending ChangeSets"
+        value={kpis.pendingChangeSets}
+        alert={kpis.pendingChangeSets > 0}
+        sublabel={singleReview ? `Review ${singleReview.service_name} →` : kpis.pendingChangeSets > 0 ? "Review queue →" : undefined}
+        href={singleReview ? `/changesets/${singleReview.id}` : "/changesets?status=pending"}
+      />
+      <StatCard
+        label="Drift Alerts"
+        value={kpis.driftAlerts}
+        warn={kpis.driftAlerts > 0}
+        sublabel={kpis.driftAlerts > 0 ? "contract vs live" : undefined}
+        href="/drift"
+      />
+      <StatCard
+        label="Server Requests"
+        value={formatCompact(kpis.serverRequests)}
+        sublabel="via OTLP"
+        href="/discovery#otlp"
+      />
+    </div>
+  );
+
   return (
     <div className="space-y-5 animate-enter">
-      {/* KPI Row */}
-      <div className="stagger grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
-        <StatCard label="Services" value={kpis.services} href="/services" />
-        <StatCard
-          label="Active Contracts"
-          value={kpis.activeContracts}
-          sublabel="governed"
-          href="/services"
-        />
-        <StatCard
-          label="Pending ChangeSets"
-          value={kpis.pendingChangeSets}
-          alert={kpis.pendingChangeSets > 0}
-          sublabel={kpis.pendingChangeSets > 0 ? "awaiting ack" : "all clear"}
-          href="/changesets"
-        />
-        <StatCard
-          label="Drift Alerts"
-          value={kpis.driftAlerts}
-          warn={kpis.driftAlerts > 0}
-          sublabel={kpis.driftAlerts > 0 ? "contract vs live" : "in sync"}
-          href="/drift"
-        />
-        <StatCard
-          label="Observed Calls"
-          value={formatCompact(kpis.observedCalls)}
-          sublabel="via OTLP"
-          href="/discovery"
-        />
-      </div>
+      {explore && <ExploreSummary graph={topoError ? undefined : topoData} session={explore} navigation={navigation} onWatch={setWatchTraces} />}
+      {onboarding && topoData && !teamFilter && graph.nodes.length === 0 && !topoError && (
+        <section className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-accent/30 bg-accent-dim p-5">
+          <div>
+            <h1 className="text-base font-semibold text-t1">Find your first breaking change</h1>
+            <p className="mt-1 max-w-xl text-xs leading-relaxed text-t2">
+              Compare two sample contracts without saving anything. To see which services would break,
+              run <code className="text-accent">tessera demo --addr 127.0.0.1:9441</code> in a terminal and open{" "}
+              <a className="text-accent underline" href="http://127.0.0.1:9441" target="_blank" rel="noreferrer">the temporary demo</a>.
+            </p>
+          </div>
+          <Link to="/diff" className="rounded-md bg-accent px-4 py-2 text-xs font-semibold text-bg hover:opacity-90">
+            Try a sample diff &rarr;
+          </Link>
+        </section>
+      )}
+
+      {onboarding && firstService && !teamFilter && !topoError && kpis.activeContracts === 0 && !kpis.pendingChangeSets && (
+        <section className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-accent/30 bg-accent-dim p-4">
+          <div>
+            <h2 className="text-sm font-semibold text-t1">Give your map a contract to check</h2>
+            <p className="mt-1 max-w-xl text-xs leading-relaxed text-t2">
+              Open a service and publish its OpenAPI, gRPC or GraphQL definition. Tessera uses that first
+              version to detect breaking changes in later revisions.
+            </p>
+          </div>
+          <Link
+            to={graph.nodes.length === 1 ? `/services/${firstService.id}` : "/services"}
+            className="rounded-md bg-accent px-3 py-2 text-xs font-semibold text-bg hover:opacity-90"
+          >
+            {graph.nodes.length === 1 ? `Open ${firstService.name}` : "Choose a service"} &rarr;
+          </Link>
+        </section>
+      )}
+
+      {singleReview && <PendingReview review={singleReview} />}
+      {!explore && !singleReview && metrics}
 
       {/* Main Split: Topology Graph + Right Intelligence Rail */}
-      <div className="grid gap-5 xl:grid-cols-[minmax(0,1fr)_350px]">
+      <div className={cn("grid gap-5", !largeMap && "xl:grid-cols-[minmax(0,1fr)_350px]")}>
         {/* Left: Service Topology Canvas */}
         <div className="flex min-w-0 flex-col gap-3">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <h1 className="text-sm font-semibold text-t1">Service Topology</h1>
-              <p className="text-xs text-t3">
-                Live OTLP dependency graph &amp; declared service contracts. Click any service to inspect.
-              </p>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="min-w-48 flex-1">
+              <h1 className="text-base font-semibold text-t1">Service Topology</h1>
+              {!emptyPreview && (
+                <p className="text-xs text-t3">
+                  {topoData && (!explore || graph.edges.length > 0) && (
+                    <span className="font-medium text-t2">{topologySource(graph.nodes, graph.edges, scanLabel)}{(!graph.edges.length || linkHint) && " · "}</span>
+                  )}
+                  {graph.edges.length > 0 ? linkHint : "Select a node to inspect it."}
+                </p>
+              )}
             </div>
 
-            <div className="flex flex-wrap items-center gap-2">
+            <div className={cn("flex flex-wrap items-center gap-2", emptyPreview && "hidden")}>
               <div className="relative">
                 <SearchIcon className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-t3" />
                 <input
-                  type="text"
+                  type="search"
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="Highlight service..."
-                  className="w-44 rounded-md border border-line bg-bg-raised py-1.5 pl-8 pr-2.5 text-xs text-t1 placeholder:text-t3 focus:border-line-strong"
+                  aria-label="Highlight service on map"
+                  placeholder="Service or operation…"
+                  className="w-48 rounded-md border border-line bg-bg-raised py-1.5 pl-8 pr-2.5 text-xs text-t1 placeholder:text-t3 focus:border-line-strong"
                 />
               </div>
 
               <select
                 value={teamFilter}
-                onChange={(e) => setTeamFilter(e.target.value)}
+                aria-label="Filter topology by team"
+                onChange={(e) => {
+                  if (explore) {
+                    // Other team views have not been watching incoming traces.
+                    void qc.invalidateQueries({ queryKey: ["topology", e.target.value] });
+                    if (!teamFilter && (statsData?.services !== kpis.services || statsData?.observed_calls !== kpis.serverRequests)) {
+                      void qc.invalidateQueries({ queryKey: ["stats"] });
+                    }
+                  }
+                  setSelectedId(undefined);
+                  setSearchQuery("");
+                  view.reset();
+                  setTeamFilter(e.target.value);
+                }}
                 className="rounded-md border border-line bg-bg-raised px-2.5 py-1.5 text-xs text-t2 focus:border-line-strong"
               >
                 <option value="">All Teams</option>
@@ -234,15 +338,31 @@ export function OverviewPage() {
           <div className="relative">
             {topoLoading ? (
               <Skeleton className="h-[540px] w-full rounded-xl border border-line" />
+            ) : topoError ? (
+              <EmptyState
+                title="Topology unavailable"
+                description={extractErrorMessage(topoError)}
+                action={<button type="button" className="text-xs text-accent" onClick={() => refetchTopology()}>Retry</button>}
+              />
+            ) : emptyPreview ? (
+              <EmptyState
+                title="No nodes on this map"
+                description={emptyScanHint(explore.source)}
+              />
             ) : (
               <ServiceTopologyGraph
                 graph={graph}
-                selectedNodeId={selectedNode?.id ?? null}
+                view={view}
+                scanLabel={scanLabel}
+                includeEnvironment={!!health && !explore}
+                key={teamFilter}
+                selectedNodeId={selectedNode?.id}
                 highlightQuery={searchQuery}
-                onSelectNode={(node) => setSelectedNode(node)}
-                height={540}
+                onClearSearch={() => setSearchQuery("")}
+                onSelectNode={(node) => setSelectedId(node?.id)}
+                height={explore && graph.nodes.length <= 5 ? 340 : 540}
                 emptyState={
-                  !teamFilter ? (
+                  onboarding && !teamFilter ? (
                     <div className="w-full max-w-xl rounded-2xl border border-line-strong bg-bg-raised/95 p-6 shadow-2xl backdrop-blur-md">
                       <div className="flex items-center gap-2.5">
                         <span className="flex h-8 w-8 items-center justify-center rounded-lg border border-accent/30 bg-accent-dim text-accent">
@@ -250,10 +370,10 @@ export function OverviewPage() {
                         </span>
                         <div>
                           <h2 className="text-sm font-semibold text-t1">
-                            Plug Tessera Into Your Stack
+                            Map your own services
                           </h2>
                           <p className="text-xs text-t3">
-                            No teams or YAML required — point at a repo, running containers, K8s, or OTLP to see who talks to what and what they need.
+                            Start with a repository or add live traffic. You can set up teams later.
                           </p>
                         </div>
                       </div>
@@ -324,7 +444,7 @@ export function OverviewPage() {
                               Send OTLP Trace
                             </p>
                             <p className="mt-0.5 text-[11px] text-t3">
-                              Point OTEL_EXPORTER_OTLP_ENDPOINT or simulate live calls
+                              Connect an OpenTelemetry SDK or simulate live calls
                             </p>
                           </div>
                         </Link>
@@ -335,7 +455,7 @@ export function OverviewPage() {
               />
             )}
 
-            {/* Node Click Slide-Over Drawer */}
+            {/* Keep the inspector outside the map's drawing area. */}
             {selectedNode && (() => {
               const needs = selectedDetail?.service?.runtime_needs;
               const maintainers =
@@ -352,7 +472,8 @@ export function OverviewPage() {
               const nodeLang = selectedNode.language || selectedDetail?.service?.language;
 
               return (
-                <div className="absolute bottom-3 right-3 top-14 z-20 flex w-[21.5rem] max-w-[calc(100%-1.5rem)] flex-col overflow-hidden rounded-xl border border-line-strong bg-bg-raised/95 shadow-2xl backdrop-blur-md animate-enter">
+                <div id="node-inspector" role="region" aria-label="Node details" tabIndex={-1}
+                  className="mt-3 flex max-h-[70dvh] min-w-0 flex-col overflow-hidden rounded-xl border border-line-strong bg-bg-raised animate-enter [overflow-wrap:anywhere]">
                   <div className="flex items-start justify-between gap-2 border-b border-line px-4 py-3">
                     <div className="min-w-0">
                       <div className="flex items-center gap-2">
@@ -360,21 +481,23 @@ export function OverviewPage() {
                           className="h-2.5 w-2.5 shrink-0 rounded-full"
                           style={{ backgroundColor: getNodeColor(selectedNode) }}
                         />
-                        <h3 className="truncate font-mono text-xs font-semibold text-t1">
+                        <h3 className="font-mono text-xs font-semibold text-t1">
                           {selectedNode.name}
                         </h3>
                       </div>
+                      {!!selectedNode.service_aliases?.length && (
+                        <p className="mt-1 text-[11px] text-t2">
+                          Kubernetes Services <span className="font-mono">{selectedNode.service_aliases.join(", ")}</span>
+                        </p>
+                      )}
                       <p className="mt-0.5 truncate text-[11px] text-t3">
-                        {selectedNode.team_name
-                          ? `${selectedNode.team_name} · ${selectedNode.environment}`
-                          : maintainers.length > 0
-                            ? `${maintainers.slice(0, 2).join(", ")} · ${selectedNode.environment}`
-                            : selectedNode.environment}
+                        {[selectedNode.team_name || maintainers.slice(0, 2).join(", "),
+                          serviceContext(health, selectedNode.environment)].filter(Boolean).join(" · ")}
                       </p>
                     </div>
                     <button
                       type="button"
-                      onClick={() => setSelectedNode(null)}
+                      onClick={() => setSelectedId(undefined)}
                       className="rounded p-1 text-t3 hover:bg-bg-hover hover:text-t1"
                       aria-label="Close service drawer"
                     >
@@ -383,6 +506,23 @@ export function OverviewPage() {
                   </div>
 
                   <div className="flex-1 space-y-3.5 overflow-y-auto p-4">
+                    {preview && (
+                      <Link to={preview.to} state={preview.state}
+                        className="block space-y-1 rounded-lg border border-accent/25 bg-accent-dim p-3 text-xs hover:border-accent">
+                        <span className="flex items-center justify-between gap-2 font-semibold text-accent">
+                          View matching dependencies
+                          <ArrowRightIcon className="h-3.5 w-3.5 shrink-0" />
+                        </span>
+                        {preview.links.slice(0, 3).map(({ caller, provider, operation }, index) => (
+                          <span key={index} className="block text-[11px] text-t2">
+                            {caller} → {provider} · <code className="text-t1">{operation}</code>
+                          </span>
+                        ))}
+                        {preview.links.length > 3 && (
+                          <span className="block text-[11px] text-t2">+{preview.links.length - 3} more on this map</span>
+                        )}
+                      </Link>
+                    )}
                     <div className="flex flex-wrap items-center gap-1.5">
                       <NodeKindBadge kind={nodeKind} />
                       {nodeLang && <LanguageBadge language={nodeLang} />}
@@ -392,19 +532,22 @@ export function OverviewPage() {
                       ))}
                     </div>
 
-                    {selectedNode.has_pending_breaking && (
+                    {(selectedNode.has_pending_breaking || selectedReviews.length > 0 || reviewError) && (
                       <Link
-                        to="/changesets"
+                        to={!partial && selectedReviews.length === 1
+                          ? `/changesets/${selectedReviews[0].id}`
+                          : pendingReviewsPath(selectedNode.id)}
                         className="flex items-center justify-between rounded-lg border border-red/30 bg-red-dim px-3 py-2 text-xs text-red transition-colors hover:border-red/50"
                       >
-                        <span className="font-medium">Pending breaking ChangeSet</span>
+                        <span className="font-medium">{reviewError ? "Review lookup failed · View all pending reviews"
+                          : partial || selectedReviews.length > 1 ? "View all pending reviews" : "Review pending changes"}</span>
                         <ArrowRightIcon className="h-3.5 w-3.5" />
                       </Link>
                     )}
 
                     <div className="grid grid-cols-4 gap-1.5 rounded-lg border border-line bg-bg p-2.5 font-mono">
                       <div>
-                        <p className="text-[8.5px] uppercase text-t3">Exposes</p>
+                        <p className="text-[8.5px] uppercase text-t3">{explore ? "Operations" : "Exposes"}</p>
                         <p className="text-xs font-semibold text-t1">
                           {selectedNode.operation_count || needs?.exposed_routes?.length || 0}
                         </p>
@@ -416,7 +559,7 @@ export function OverviewPage() {
                         </p>
                       </div>
                       <div>
-                        <p className="text-[8.5px] uppercase text-t3">Calls</p>
+                        <p className="text-[8.5px] uppercase text-t3">Requests</p>
                         <p className="text-xs font-semibold text-t1">
                           {formatCompact(selectedNode.observed_calls)}
                         </p>
@@ -426,10 +569,12 @@ export function OverviewPage() {
                         <p
                           className={cn(
                             "text-xs font-semibold",
-                            selectedNode.observed_errors > 0 ? "text-amber" : "text-green",
+                            !selectedNode.observed_calls ? "text-t3" : selectedNode.observed_errors > 0 ? "text-amber" : "text-green",
                           )}
                         >
-                          {formatErrorRate(selectedNode.observed_errors, selectedNode.observed_calls)}
+                          {selectedNode.observed_calls
+                            ? formatErrorRate(selectedNode.observed_errors, selectedNode.observed_calls)
+                            : <span aria-label="No requests observed">—</span>}
                         </p>
                       </div>
                     </div>
@@ -508,7 +653,11 @@ export function OverviewPage() {
                       <p className="mb-1.5 font-mono text-[10px] uppercase tracking-wider text-t3">
                         Exposes ({selectedDetail?.interfaces?.length ?? selectedNode.interface_count})
                       </p>
-                      {selectedDetail?.interfaces?.length ? (
+                      {detailError ? (
+                        <p role="alert" className="text-xs text-amber">Service details unavailable. {extractErrorMessage(detailError)}</p>
+                      ) : detailPending ? (
+                        <Skeleton className="h-8" />
+                      ) : selectedDetail?.interfaces?.length ? (
                         <div className="space-y-1.5">
                           {selectedDetail.interfaces.map((iface) => (
                             <div
@@ -578,27 +727,32 @@ export function OverviewPage() {
           </div>
         </div>
 
-        {/* Right Column: Pending ChangeSets, Drift Highlights, Live Activity Feed */}
-        <div className="flex flex-col gap-4">
+        {/* In a local preview, use the space from empty panels for map navigation. */}
+        <div className={cn("flex min-w-0 flex-col gap-4", largeMap && "xl:grid xl:grid-cols-3")}>
           {/* Pending ChangeSets */}
-          <section className="rounded-xl border border-line bg-bg-raised p-4">
+          <section hidden={Boolean(singleReview || explore && !csError && csData && !pendingChangeSets.length)}
+            className="rounded-xl border border-line bg-bg-raised p-4">
             <div className="mb-3 flex items-center justify-between">
               <h2 className="text-xs font-semibold uppercase tracking-wider text-t2">
                 Pending ChangeSets
               </h2>
-              <Link to="/changesets" className="font-mono text-[11px] text-accent hover:underline">
+              <Link to="/changesets?status=pending" className="font-mono text-[11px] text-accent hover:underline">
                 View all
               </Link>
             </div>
 
-            {pendingChangeSets.length === 0 ? (
+            {csError ? (
+              <p role="alert" className="text-xs text-amber">{extractErrorMessage(csError)}</p>
+            ) : !csData ? (
+              <Skeleton className="h-12" />
+            ) : pendingChangeSets.length === 0 ? (
               <p className="py-4 text-center text-xs text-t3">
                 No breaking ChangeSets awaiting approval.
               </p>
             ) : (
               <div className="space-y-2.5">
                 {pendingChangeSets.slice(0, 4).map((cs) => {
-                  const totalAffected = cs.affected_services?.length ?? 0;
+                  const consumers = (cs.affected_services ?? []).map((service) => service.service_name);
                   const breakingCount = (cs.changes ?? []).reduce(
                     (acc, c) => acc + (c.diff?.breaking_count ?? 0),
                     0,
@@ -610,21 +764,18 @@ export function OverviewPage() {
                       className="block rounded-lg border border-line bg-bg p-3 transition-colors hover:border-line-strong"
                     >
                       <div className="flex items-start justify-between gap-2">
-                        <p className="line-clamp-1 text-xs font-medium text-t1">{cs.title}</p>
+                        <p className="line-clamp-2 text-xs font-medium text-t1">{cs.title}</p>
                         <StatusBadge status={cs.status} className="shrink-0" />
                       </div>
                       <div className="mt-1.5 flex items-center justify-between font-mono text-[10.5px] text-t3">
                         <span className="truncate text-accent">{cs.service_name}</span>
                         <span className="text-red">{breakingCount} breaking</span>
                       </div>
-                      <div className="mt-2">
-                        <div className="flex items-center justify-between font-mono text-[10px] text-t3">
-                          <span>{totalAffected} affected consumer(s)</span>
-                          <span>Review &rarr;</span>
-                        </div>
-                        <div className="mt-1 h-1 w-full overflow-hidden rounded-full bg-bg-surface">
-                          <div className="h-full w-1/3 rounded-full bg-amber" />
-                        </div>
+                      <div className="mt-2 flex items-center justify-between gap-2 text-[11px]">
+                        <span className="truncate text-t2" title={consumers.join(", ")}>
+                          {consumers.length ? `Affects ${consumers.join(", ")}` : "Caller coverage unknown"}
+                        </span>
+                        <span className="shrink-0 font-medium text-accent">Review &rarr;</span>
                       </div>
                     </Link>
                   );
@@ -634,7 +785,8 @@ export function OverviewPage() {
           </section>
 
           {/* Drift Highlights */}
-          <section className="rounded-xl border border-line bg-bg-raised p-4">
+          <section hidden={Boolean(explore && !driftError && driftData && !driftFindings.length)}
+            className="rounded-xl border border-line bg-bg-raised p-4">
             <div className="mb-3 flex items-center justify-between">
               <h2 className="text-xs font-semibold uppercase tracking-wider text-t2">
                 Drift Highlights
@@ -644,16 +796,20 @@ export function OverviewPage() {
               </Link>
             </div>
 
-            {driftFindings.length === 0 ? (
+            {driftError ? (
+              <p role="alert" className="text-xs text-amber">{extractErrorMessage(driftError)}</p>
+            ) : !driftData ? (
+              <Skeleton className="h-12" />
+            ) : driftFindings.length === 0 ? (
               <p className="py-4 text-center text-xs text-t3">
-                All observed traffic matches published contracts.
+                {kpis.serverRequests ? "No drift detected in observed traffic." : "Send traces to compare traffic with contracts."}
               </p>
             ) : (
               <div className="space-y-2">
                 {driftFindings.slice(0, 4).map((f, i) => (
                   <Link
                     key={`${f.kind}-${f.service_id}-${f.operation_key}-${i}`}
-                    to={`/services/${f.service_id}`}
+                    to={`/services/${f.service_id}?tab=drift`}
                     className="block rounded-lg border border-line bg-bg p-2.5 transition-colors hover:border-line-strong"
                   >
                     <div className="flex items-center justify-between gap-2">
@@ -674,7 +830,8 @@ export function OverviewPage() {
           </section>
 
           {/* Live Activity Feed */}
-          <section className="rounded-xl border border-line bg-bg-raised p-4">
+          <section hidden={Boolean(explore && !auditError && auditData && !activityItems.length)}
+            className="rounded-xl border border-line bg-bg-raised p-4">
             <div className="mb-3 flex items-center justify-between">
               <h2 className="text-xs font-semibold uppercase tracking-wider text-t2">
                 Live Activity
@@ -683,10 +840,18 @@ export function OverviewPage() {
                 Audit log
               </Link>
             </div>
-            <ActivityFeed items={activityItems} />
+            {auditError ? (
+              <p role="alert" className="text-xs text-amber">{extractErrorMessage(auditError)}</p>
+            ) : auditData ? (
+              <ActivityFeed items={activityItems} />
+            ) : <Skeleton className="h-12" />}
           </section>
+          {navigation?.groups.map((group) => (
+            <ExploreGroupCard key={group.title} group={group} />
+          ))}
         </div>
       </div>
+      {(explore || singleReview) && metrics}
     </div>
   );
 }

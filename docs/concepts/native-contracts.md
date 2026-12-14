@@ -13,7 +13,7 @@ Tessera runs four dedicated, native diff engines.
 
 ## Compatibility Modes
 
-Every `ServiceInterface` declares a `compatibility_mode` (default `backward`):
+Every `ServiceInterface` starts with `backward` compatibility unless you choose a different mode. A submitted mode governs the check and becomes the default for future revisions when the contract is published. Dry runs and pending reviews leave the current policy intact. Changing only the mode creates a patch revision. Omitting the mode inherits the stored policy.
 
 | Mode | Meaning | Typical Use |
 |---|---|---|
@@ -24,9 +24,25 @@ Every `ServiceInterface` declares a `compatibility_mode` (default `backward`):
 
 ---
 
+Shared GraphQL and Protobuf type changes include `affected_operations` when the original schema identifies the operations that use the type. Tessera follows nested and recursive types, and falls back to broader review when it cannot safely narrow the impact.
+
+### Replacing a contract after a parser upgrade
+
+An earlier parser may have accepted a document that the current parser cannot read, such as an OpenAPI file with unresolved external references. Bundle the references, then run `tessera check` against the active interface. A malformed candidate still fails validation.
+
+If the replacement is valid but the stored version cannot be parsed, the check reports `BASELINE_UNREADABLE`. Tessera treats the replacement as an interface-wide breaking change and recommends a major version. Publishing opens a review even with checks disabled or no observed traffic. Each known caller should test the full replacement before approving. When no caller is known, identify and register the consumers and refresh the review. An administrator can use the existing force action with a recorded reason after independent verification.
+
+The original contract remains in version history. The publication audit event records its ID under `replaced_baselines`.
+
 ## 1. OpenAPI 3.0 / 3.1 Engine (Contravariant Requests vs. Covariant Responses)
 
-Tessera parses OpenAPI YAML/JSON natively, expands internal `$ref` pointers (up to 12 levels deep), handles both OpenAPI 3.0 `nullable: true` and OpenAPI 3.1 `type: ["string", "null"]`, and applies **directional type variance**:
+The engine compares each declared request and response media type, including wildcard coverage. It respects `readOnly` and `writeOnly` properties and compares security alternatives and required scopes.
+
+Tessera follows local security scheme references in OpenAPI and Swagger 2.0. Moving an API key from a header to a query parameter, renaming the key or changing HTTP authentication from Basic to Bearer can break existing clients even when the scheme name stays the same. `AUTH_REQUIREMENTS_CHANGED` identifies the affected operations and shows the old and new requirements. Header names and HTTP authentication schemes are case-insensitive. Query and cookie names are case-sensitive.
+
+If either version omits a scheme definition, the comparison for that scheme uses only its name and required scopes. Review OAuth flows, issuer URLs and token formats manually.
+
+Tessera parses OpenAPI YAML/JSON natively, expands internal `$ref` pointers (up to 128 levels and 100,000 nodes, with recursive references bounded and unresolved or external references reported as errors), handles both OpenAPI 3.0 `nullable: true` and OpenAPI 3.1 `type: ["string", "null"]`, and applies **directional type variance**:
 
 | Change | Request (Contravariant) | Response (Covariant) | Why |
 |---|---|---|---|
@@ -44,6 +60,30 @@ Tessera parses OpenAPI YAML/JSON natively, expands internal `$ref` pointers (up 
 | **Tighten `minLength`/`maximum`/etc.** | **BREAKING** (`REQUEST_CONSTRAINT_TIGHTENED`) | Safe | Callers sending values in the newly disallowed range fail validation. |
 | **Add `security` requirement** | **BREAKING** (`AUTH_REQUIREMENT_ADDED`) | — | Unauthenticated callers immediately receive `401`/`403`. |
 | **Remove `2xx` / `default` status** | — | **BREAKING** (`RESPONSE_STATUS_REMOVED`) | Callers handling `200`/`201` break if the status code disappears. |
+
+An explicit response code can replace an existing range or default. For example, when a new `200` schema overrides `2XX`, Tessera compares it with the previous `2XX` schema. This follows [OpenAPI response precedence](https://spec.openapis.org/oas/v3.1.0.html#responses-object).
+
+### Dictionaries and closed objects
+
+Tessera compares [`additionalProperties`](https://json-schema.org/understanding-json-schema/reference/object#additionalproperties) for JSON objects. For example, changing the value type of `scores` from string to integer affects `scores.*`. A caller reading `scores.eu` will see the change. A caller reading only `profile.id` will not. If both versions declare `scores.currency` in `properties`, that key gets its own comparison. A caller reading only that key can skip the dictionary value change. Use `*` at the dictionary key position to describe a field read across entries, such as `prices.*.currency`.
+
+Setting `additionalProperties: false` on a previously open request can reject payloads that used to work. On a response, adding a field to a previously closed object can break clients whose decoders reject unknown keys.
+
+### Swagger 2.0 payloads
+
+Tessera also reads the [Swagger 2.0 wire format](https://spec.openapis.org/oas/v2.0.html). A body parameter describes the payload itself, so its display name does not become a field. Form fields keep their `formData.` prefix. The engine follows local references in parameters, responses and definitions, and compares inline parameter constraints and response schemas. Operation-level `consumes` and `produces` lists override the document defaults. With no media type declared, the schema applies to any representation.
+
+For example, removing a field from a shared response can affect a second operation that nests the same response in an array. Use `tessera diff old.json new.json --format json` to see each operation and field path. Compatibility checks cover the payload and parameter rules described here. They do not validate every Swagger extension or encoding option.
+
+### Composed schemas
+
+For `allOf`, Tessera combines the constraints from every branch. For `anyOf` and `oneOf`, it distinguishes what every alternative guarantees from what only some alternatives allow. A field required in one branch alone does not become mandatory for every caller. When literal tags distinguish object variants, Tessera can compare corresponding branches.
+
+Review `REQUEST_COMPOSITION_CHANGED` and `RESPONSE_COMPOSITION_CHANGED` warnings when overlap or correlations between fields remain ambiguous. Test an example from each changed branch, including a value that could match more than one branch. A `oneOf` value must match exactly one branch. Tessera does not attempt general JSON Schema satisfiability. Cyclic expansions at the same instance and schemas exceeding the parser limits return an error.
+
+### Shared enum warnings
+
+When several responses add the same enum value at the same field path, Tessera reports one warning. For example, adding `busy` to `error.code` in 50 responses produces one finding. Run `tessera diff before.yaml after.yaml --format json` to inspect every operation and response path in `changes[].locations`. A finding spanning multiple operations also includes `affected_operations`. The warning total counts findings. Each breaking change keeps its individual scope for consumer review.
 
 ### Concrete Example: Contravariance vs. Covariance
 
@@ -65,8 +105,8 @@ Tessera compiles `.proto` files in pure Go using `bufbuild/protocompile` (with s
 
 | Protobuf Change | Wire-Compatible? | Tessera Diff Code | Notes |
 |---|---|---|---|
-| `int32` &rarr; `int64` | **Yes** | *(compatible)* | Varint widening; wire type 0 preserved. |
-| `uint32` &rarr; `uint64` | **Yes** | *(compatible)* | Unsigned varint widening; wire type 0 preserved. |
+| `int32` &rarr; `int64` | Same encoding | `GRPC_FIELD_INTEGER_WIDENED` | Old readers can truncate signed values. Check responses in backward mode and requests in forward mode. |
+| `uint32` &rarr; `uint64` | Same encoding | `GRPC_FIELD_INTEGER_WIDENED` | Old readers can truncate unsigned values. Full compatibility protects both directions. |
 | `int64` &rarr; `sint64` | **NO — BREAKING** | `GRPC_FIELD_WIRE_TYPE_CHANGED` | `sint64` uses **ZigZag encoding**; negative values decode to garbage! |
 | `int32` &rarr; `sint32` | **NO — BREAKING** | `GRPC_FIELD_WIRE_TYPE_CHANGED` | Standard varint vs. ZigZag encoding mismatch. |
 | `int64` &rarr; `fixed64` | **NO — BREAKING** | `GRPC_FIELD_WIRE_TYPE_CHANGED` | Wire type 0 (varint) vs. wire type 1 (64-bit fixed). |
@@ -86,6 +126,8 @@ Tessera compiles `.proto` files in pure Go using `bufbuild/protocompile` (with s
 ## 3. GraphQL SDL Engine (`vektah/gqlparser/v2`)
 
 Tessera parses full GraphQL SDL into a validated AST via `vektah/gqlparser/v2` and enforces directional nullability rules on objects, interfaces, input objects, arguments, and enums:
+
+Changing the type attached to a query, mutation or subscription root can invalidate type-conditioned fragments even when the old type remains in the schema. Removing an object’s interface implementation can also invalidate fragments. Tessera identifies the operations that can reach those types. Reviewers should test their saved queries because operation-level evidence cannot prove which fragments a client uses.
 
 | GraphQL SDL Change | Direction | Result | Diff Code |
 |---|---|---|---|

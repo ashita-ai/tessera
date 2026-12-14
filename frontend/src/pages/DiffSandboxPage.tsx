@@ -1,44 +1,38 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useMutation } from "@tanstack/react-query";
-import { api, type CompatibilityMode, type DiffResult } from "@/lib/api";
+import { Link } from "react-router-dom";
+import { api, type CompatibilityMode } from "@/lib/api";
 import { PROTOCOL_SAMPLES } from "@/lib/samples";
-import { DiffChangeList } from "@/components/diff/DiffViewer";
+import { CheckedChanges } from "@/components/diff/CheckedChanges";
 import { ProtocolBadge } from "@/components/shared/Badges";
-import { useToast } from "@/components/shared/Toast";
 import { cn, extractErrorMessage } from "@/lib/utils";
 
 type SandboxProtocol = "openapi" | "grpc" | "graphql";
 
 export function DiffSandboxPage() {
-  const toast = useToast();
   const [protocol, setProtocol] = useState<SandboxProtocol>("grpc");
   const [compatMode, setCompatMode] = useState<CompatibilityMode>("backward");
-  const [oldSpec, setOldSpec] = useState(PROTOCOL_SAMPLES.grpc.oldSpec);
-  const [newSpec, setNewSpec] = useState(PROTOCOL_SAMPLES.grpc.newSpec);
-  const [result, setResult] = useState<DiffResult | null>(null);
-
-  const diffMut = useMutation({
-    mutationFn: () =>
-      api.diffSpecs({
-        protocol,
-        old_spec: oldSpec,
-        new_spec: newSpec,
-        compatibility_mode: compatMode,
-      }),
-    onSuccess: (res) => {
-      setResult(res);
-    },
-    onError: (err) => {
-      toast.error("Diff failed", extractErrorMessage(err));
-    },
-  });
-
-  const loadProtocolExample = (p: SandboxProtocol) => {
-    setProtocol(p);
-    setOldSpec(PROTOCOL_SAMPLES[p].oldSpec);
-    setNewSpec(PROTOCOL_SAMPLES[p].newSpec);
-    setResult(null);
+  const [drafts, setDrafts] = useState(PROTOCOL_SAMPLES);
+  const { oldSpec, newSpec } = drafts[protocol];
+  const edit = (field: "oldSpec" | "newSpec", value: string) => {
+    setDrafts((prev) => ({ ...prev, [protocol]: { ...prev[protocol], [field]: value } }));
   };
+  const input = { protocol, old_spec: oldSpec, new_spec: newSpec, compatibility_mode: compatMode };
+  const diffMut = useMutation({ mutationFn: api.diffSpecs, networkMode: "always" });
+  const verdict = useRef<HTMLDivElement>(null);
+  const proposed = useRef<HTMLTextAreaElement>(null);
+  const current = diffMut.variables;
+  const matches = current?.protocol === protocol && current.old_spec === oldSpec
+    && current.new_spec === newSpec && current.compatibility_mode === compatMode;
+  const result = matches ? diffMut.data : undefined;
+
+  // On phones both editors precede the result. Only move focus when a new
+  // response arrives and its inputs are still on screen.
+  useEffect(() => {
+    if (!diffMut.data && !diffMut.error) return;
+    verdict.current?.focus({ preventScroll: true });
+    verdict.current?.scrollIntoView({ block: "start" });
+  }, [diffMut.data, diffMut.error]);
 
   return (
     <div className="space-y-5 animate-enter">
@@ -47,14 +41,15 @@ export function DiffSandboxPage() {
         <div>
           <h1 className="text-lg font-semibold text-t1">Interactive Diff Sandbox</h1>
           <p className="text-xs text-t3">
-            Run Tessera&apos;s native Go protocol engines (OpenAPI 3.x, Protobuf wire-level AST, GraphQL SDL) side by side.
+            Compare two contracts without saving them. To check the impact on callers, open a{" "}
+            <Link to="/services" className="text-accent hover:underline">service</Link> and choose Check changes.
           </p>
         </div>
 
         <button
           type="button"
           disabled={!oldSpec.trim() || !newSpec.trim() || diffMut.isPending}
-          onClick={() => diffMut.mutate()}
+          onClick={() => diffMut.mutate(input)}
           className="rounded-md bg-accent px-4 py-2 text-xs font-semibold text-bg transition-opacity hover:opacity-90 disabled:opacity-50"
         >
           {diffMut.isPending ? "Analyzing Diff..." : "Run Protocol Diff"}
@@ -75,10 +70,7 @@ export function DiffSandboxPage() {
               <button
                 key={p.id}
                 type="button"
-                onClick={() => {
-                  setProtocol(p.id);
-                  setResult(null);
-                }}
+                onClick={() => setProtocol(p.id)}
                 className={cn(
                   "rounded-md px-3 py-1.5 font-mono text-[11px] font-medium transition-colors",
                   protocol === p.id
@@ -91,9 +83,9 @@ export function DiffSandboxPage() {
             ))}
           </div>
 
-          <div className="flex items-center gap-2">
+          <label className="flex items-center gap-2">
             <span className="font-mono text-[10.5px] uppercase tracking-wider text-t3">
-              Compat
+              Compatibility
             </span>
             <select
               value={compatMode}
@@ -105,24 +97,16 @@ export function DiffSandboxPage() {
               <option value="full">full</option>
               <option value="none">none</option>
             </select>
-          </div>
+          </label>
         </div>
 
-        <div className="flex flex-wrap items-center gap-1.5">
-          <span className="mr-1 font-mono text-[10px] uppercase tracking-wider text-t3">
-            Load Example:
-          </span>
-          {(["openapi", "grpc", "graphql"] as const).map((p) => (
-            <button
-              key={p}
-              type="button"
-              onClick={() => loadProtocolExample(p)}
-              className="rounded-md border border-line bg-bg px-2.5 py-1 font-mono text-[10.5px] text-t2 transition-colors hover:border-accent/40 hover:text-accent"
-            >
-              {p === "grpc" ? "gRPC (wire-tag + int64→sint64)" : p === "openapi" ? "OpenAPI 3.x" : "GraphQL SDL"}
-            </button>
-          ))}
-        </div>
+        <button
+          type="button"
+          onClick={() => setDrafts((prev) => ({ ...prev, [protocol]: PROTOCOL_SAMPLES[protocol] }))}
+          className="rounded-md border border-line bg-bg px-2 py-1 font-mono text-[10.5px] text-t2 hover:text-accent"
+        >
+          Restore {PROTOCOL_SAMPLES[protocol].label} example
+        </button>
       </div>
 
       {/* Side-by-side Spec Editors */}
@@ -137,7 +121,8 @@ export function DiffSandboxPage() {
           <textarea
             rows={16}
             value={oldSpec}
-            onChange={(e) => setOldSpec(e.target.value)}
+            aria-label="Current specification"
+            onChange={(e) => edit("oldSpec", e.target.value)}
             spellCheck={false}
             className="w-full resize-y bg-bg p-4 font-mono text-[11.5px] leading-relaxed text-t2 focus:outline-none"
           />
@@ -152,17 +137,26 @@ export function DiffSandboxPage() {
           </div>
           <textarea
             rows={16}
+            ref={proposed}
             value={newSpec}
-            onChange={(e) => setNewSpec(e.target.value)}
+            aria-label="Proposed specification"
+            onChange={(e) => edit("newSpec", e.target.value)}
             spellCheck={false}
             className="w-full resize-y bg-bg p-4 font-mono text-[11.5px] leading-relaxed text-t1 focus:outline-none"
           />
         </div>
       </div>
 
+      {matches && diffMut.error && (
+        <div ref={verdict} tabIndex={-1} role="alert"
+          className="scroll-mt-4 rounded-lg bg-red-dim p-3 text-xs text-red [overflow-wrap:anywhere]">
+          {extractErrorMessage(diffMut.error)}
+        </div>
+      )}
       {/* Live Diff Output */}
       {result && (
-        <div className="space-y-3 rounded-xl border border-line bg-bg-raised p-4 animate-enter">
+        <div ref={verdict} role="region" aria-label="Diff result" tabIndex={-1}
+          className="scroll-mt-4 space-y-3 rounded-xl border border-line bg-bg-raised p-4 animate-enter [overflow-wrap:anywhere]">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex flex-wrap items-center gap-2.5">
               <span
@@ -173,7 +167,7 @@ export function DiffSandboxPage() {
                     : "border-green/35 bg-green/10 text-green",
                 )}
               >
-                {result.is_breaking ? "Breaking Change" : "Compatible Change"}
+                {compatMode === "none" ? "Checks disabled" : result.is_breaking ? "Breaking Change" : "Compatible Change"}
               </span>
               <span className="rounded border border-line bg-bg px-2 py-1 font-mono text-[11px] uppercase text-t2">
                 semver: {result.change_type}
@@ -190,7 +184,10 @@ export function DiffSandboxPage() {
             </div>
           </div>
 
-          <DiffChangeList changes={result.changes ?? []} />
+          <CheckedChanges key={diffMut.submittedAt} changes={result.changes ?? []} />
+          <button type="button" className="py-1 text-xs text-accent hover:underline" onClick={() => proposed.current?.focus()}>
+            Edit proposed specification
+          </button>
         </div>
       )}
     </div>

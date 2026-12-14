@@ -333,3 +333,36 @@ func TestOptionalTeamServicesAndRepos(t *testing.T) {
 		t.Fatalf("expected 0 teams in DB, got %d", len(teams))
 	}
 }
+
+func TestOutOfOrderObservations(t *testing.T) {
+	ctx := t.Context()
+	st, err := Open(ctx, "sqlite://:memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	for _, id := range []string{"p", "c"} {
+		if err := st.CreateService(ctx, &domain.Service{ID: id, Name: id}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	start := time.Unix(1700000000, 0)
+	end := start.Add(100 * time.Millisecond)
+	for i, at := range []time.Time{end, start} {
+		latency := float64(10 + i)
+		if err := st.UpsertDependency(ctx, &domain.ServiceDependency{ConsumerServiceID: "c", ProducerServiceID: "p", Source: domain.SourceOTLP, LastSeenAt: at, LatencyP99Ms: latency, CallCount: 1}); err != nil {
+			t.Fatal(err)
+		}
+		if err := st.RecordObservedOperation(ctx, &domain.ObservedOperation{ServiceID: "p", Protocol: domain.ProtocolOpenAPI, OperationKey: "GET /", LastSeenAt: at, LatencyP99Ms: latency, CallCount: 1}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	deps, err := st.ListAllDependencies(ctx)
+	if err != nil || len(deps) != 1 || !deps[0].FirstSeenAt.Equal(start) || !deps[0].LastSeenAt.Equal(end) || deps[0].LatencyP99Ms != 10 || deps[0].CallCount != 2 {
+		t.Fatalf("unexpected dependencies %+v %v", deps, err)
+	}
+	ops, err := st.ListAllObservedOperations(ctx)
+	if err != nil || len(ops) != 1 || !ops[0].FirstSeenAt.Equal(start) || !ops[0].LastSeenAt.Equal(end) || ops[0].LatencyP99Ms != 10 || ops[0].CallCount != 2 {
+		t.Fatalf("unexpected observations %+v %v", ops, err)
+	}
+}

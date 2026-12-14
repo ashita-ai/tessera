@@ -1,6 +1,6 @@
 # Binaries & build outputs
 bin/
-tessera
+/tessera
 *.exe
 *.out
 *.test
@@ -23,3 +23,9 @@ frontend/.vite/
 .DS_Store
 .idea/
 .vscode/
+
+# Local agent sessions and runtime state
+/.claude/session-context.md
+/.claude/settings.local.json
+/.claude-flow/daemon-state.json
+/.claude-flow/daemon.log

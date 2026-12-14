@@ -1,0 +1,134 @@
+package cli
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"regexp"
+	"strings"
+	"time"
+
+	"github.com/spf13/cobra"
+)
+
+func inEnvironment(path, environment string) string {
+	if environment == "" {
+		return path
+	}
+	return path + "?environment=" + url.QueryEscape(environment)
+}
+
+// Cobra includes string defaults in help. Keep credentials and configured
+// server URLs out of the generated help text.
+func addServerFlags(cmd *cobra.Command, server, key *string) {
+	flags := cmd.PersistentFlags()
+	flags.StringVar(server, "server", envOr("TESSERA_URL", "http://localhost:9440"), "Tessera server URL (defaults to TESSERA_URL or http://localhost:9440)")
+	flags.Lookup("server").DefValue = ""
+	flags.StringVar(key, "api-key", os.Getenv("TESSERA_API_KEY"), "Tessera API key (defaults to TESSERA_API_KEY)")
+	flags.Lookup("api-key").DefValue = ""
+}
+
+var displayableServer = regexp.MustCompile(`^https?://[a-zA-Z0-9./:_\[\]-]+$`)
+
+// Keep copyable commands on the same server, including demos on a free
+// port. Never reproduce userinfo, query parameters or shell syntax.
+func serverHint(cmd *cobra.Command) string {
+	flag := cmd.Flags().Lookup("server")
+	if flag == nil || !flag.Changed {
+		return ""
+	}
+	server := strings.TrimRight(flag.Value.String(), "/")
+	if !displayableServer.MatchString(server) {
+		return " --server SERVER_URL"
+	}
+	if strings.Contains(server, "[") {
+		server = "'" + server + "'"
+	}
+	return " --server " + server
+}
+
+func serverJSON(ctx context.Context, method, baseURL, apiKey, path string, body, out any) error {
+	var reader io.Reader
+	if body != nil {
+		b, err := json.Marshal(body)
+		if err != nil {
+			return err
+		}
+		reader = bytes.NewReader(b)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, strings.TrimRight(baseURL, "/")+path, reader)
+	if err != nil {
+		return err
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	if apiKey != "" {
+		req.Header.Set("X-API-Key", apiKey)
+	}
+	// Never forward the API key or proposal data to another origin.
+	client := http.Client{Timeout: 30 * time.Second, CheckRedirect: func(next *http.Request, via []*http.Request) error {
+		if len(via) >= 10 || next.URL.Host != req.URL.Host || next.URL.Scheme != req.URL.Scheme || next.Method != req.Method {
+			return http.ErrUseLastResponse
+		}
+		return nil
+	}}
+	resp, err := client.Do(req)
+	if err != nil {
+		var op *net.OpError
+		if errors.As(err, &op) && op.Op == "dial" {
+			return fmt.Errorf("cannot reach Tessera at %s. Start tessera serve or set --server or TESSERA_URL: %w", req.URL.Host, err)
+		}
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		raw, err := io.ReadAll(io.LimitReader(resp.Body, 8192))
+		if err != nil {
+			return err
+		}
+		var problem struct{ Code, Error string }
+		if json.Unmarshal(raw, &problem) == nil && problem.Error != "" {
+			if resp.StatusCode == http.StatusUnauthorized {
+				problem.Error += ". Set TESSERA_API_KEY or pass --api-key"
+			}
+			return &commandError{Code: problem.Code, Message: problem.Error, Status: resp.StatusCode}
+		}
+		return fmt.Errorf("server returned HTTP %s: %s", resp.Status, strings.TrimSpace(string(raw)))
+	}
+	raw, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return err
+	}
+	if err := json.Unmarshal(raw, out); err != nil {
+		return fmt.Errorf("invalid response from %s: %w", path, err)
+	}
+	return nil
+}
+
+func validateFormat(format string) error {
+	if format != "table" && format != "json" {
+		return fmt.Errorf("--format must be table or json")
+	}
+	return nil
+}
+
+func writeJSON(out io.Writer, value any) error {
+	enc := json.NewEncoder(out)
+	enc.SetIndent("", "  ")
+	return enc.Encode(value)
+}
+
+func envOr(k, fallback string) string {
+	if v := strings.TrimSpace(os.Getenv(k)); v != "" {
+		return v
+	}
+	return fallback
+}

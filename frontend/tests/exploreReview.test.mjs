@@ -1,0 +1,303 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { api, ApiError } from "../src/lib/api.ts";
+import {
+  filterReviewFiles, filterReviewRoutes, filterWireGroups, filterWireIssues, reviewBase, projectRoots, relatedProjects, mappedCall,
+  reviewChanges, reviewMatchesSession, reviewSubtitle, reviewSummary, routeResult, wireGuidance,
+} from "../src/lib/exploreReview.ts";
+
+const empty = { base: "HEAD", base_commit: "abc", files: [], invalid_count: 0, breaking_count: 0 };
+const invalid = { path: "billing.proto", error: "unknown type Money" };
+const warning = { path: "events.yaml", diff: { protocol: "openapi", warning_count: 2 } };
+const info = { path: "stock.graphql", diff: { protocol: "graphql" } };
+const breaking = {
+  path: "orders.json",
+  diff: { protocol: "openapi", breaking_count: 3, is_breaking: true },
+  callers: [
+    { consumer: "app", producer: "orders", operation_key: "GET /orders" },
+    { consumer: "web", producer: "orders", operation_key: "GET /orders/{id}", evidence: "web/list.ts:23" },
+  ],
+};
+const mixed = { ...empty, files: [info, warning, breaking, invalid], invalid_count: 1, breaking_count: 3 };
+const route = {
+  service_name: "orders", route: "GET /orders/:id", location: "api/server.go:67",
+  operation: "GET /orders/{id}", spec_path: "openapi/orders.yaml", callers: breaking.callers,
+};
+const undocumented = { service_name: "catalog", route: "GET /books", location: "catalog/routes.go:24" };
+const routeScan = { commit: empty.base_commit, summary: "Verify moved handlers.", removed: [route, undocumented] };
+const field = {
+  package: "orders", type: "Order", field: "Price", previous_location: "model.go:10",
+  location: "types.go:20", before_shape: "number", after_shape: "string",
+};
+const rename = {
+  kind: "renamed", before: "item_id", after: "sku", candidate: true,
+  changes: ["sender", "reader"].map((pkg) => ({
+    package: pkg, type: "Item", field: "ID", previous_location: pkg + ".go:4", location: pkg + ".go:8",
+  })),
+};
+const wireScan = {
+  packages: 3, issues: [], groups: [rename, { kind: "shape_changed", before: "price", changes: [field] }],
+};
+
+test("review requires a repository with an advertised Git base", () => {
+  assert.equal(reviewBase({ source: "repository", review_base: "main~1" }), "main~1");
+  assert.equal(reviewBase({ source: "repository", review_base: "  " }), undefined);
+  assert.equal(reviewBase({ source: "repository" }), undefined);
+  assert.equal(reviewBase({ source: "kubernetes", review_base: "HEAD" }), undefined);
+  assert.equal(reviewBase({ source: "workspace", inputs: ["api.yaml"], review_base: "HEAD" }), undefined);
+});
+
+test("pinned reviews identify both revisions and reject a switched session", () => {
+  const base = "b".repeat(40);
+  const head = "a".repeat(40);
+  const pinned = { ...empty, base, base_commit: base, head_commit: head };
+  assert.equal(reviewSubtitle("shop", base, head), "shop · Pinned commits · Base bbbbbbbbbbbb → Head aaaaaaaaaaaa");
+  assert.match(reviewSubtitle("shop", "main"), /Working tree vs main.*Stage new files/);
+  assert.equal(reviewMatchesSession(pinned, base, head), true);
+  assert.equal(reviewMatchesSession(pinned, base, head.slice(0, 12)), false);
+  assert.equal(reviewMatchesSession(pinned, head, head), false);
+  assert.equal(reviewMatchesSession(pinned, base), false);
+  assert.equal(reviewMatchesSession({ ...pinned, head_commit: undefined }, base, head), false);
+  assert.equal(reviewMatchesSession(empty, "HEAD"), true);
+});
+
+test("review separates change and file counts and puts invalid and breaking files first", () => {
+  const result = reviewSummary(mixed);
+  assert.deepEqual(result.rows.map(({ file }) => file), [invalid, breaking, warning, info]);
+  assert.deepEqual(mixed.files, [info, warning, breaking, invalid]);
+  assert.equal(result.headline, "3 breaking changes · 1 invalid file");
+  assert.equal(reviewSummary(empty).headline, "No tracked contract changes");
+  assert.equal(reviewSummary({ ...empty, files: [warning] }).headline, "No breaking changes detected");
+  assert.equal(reviewSummary({ ...empty, files: [invalid, { path: "missing.yaml" }] }).headline, "2 invalid files");
+});
+
+test("Go JSON field risks lead an otherwise clean review and stay independent of contracts and routes", () => {
+  for (const files of [[], [warning]]) {
+    const report = { ...empty, files, wire_scan: wireScan, route_scan: routeScan };
+    const summary = reviewSummary(report);
+    assert.equal(summary.headline, "Advisory · 3 Go JSON fields to review");
+    assert.equal(summary.wire.fields, 3);
+    assert.equal(summary.wire.incomplete, false);
+    assert.equal(summary.breaking, 0);
+    assert.equal(summary.invalid, 0);
+    assert.deepEqual(routeResult(report).scan, routeScan);
+  }
+  const result = reviewSummary({ ...mixed, wire_scan: wireScan });
+  assert.equal(result.headline, reviewSummary(mixed).headline);
+  assert.equal(result.wire.advisory, "Advisory · 3 Go JSON fields to review");
+  assert.equal(reviewSummary(empty).wire, undefined);
+});
+
+test("partial Go reviews explain missing coverage without suppressing the available evidence", () => {
+  const issue = { location: "legacy/order.go:4", message: "Skipped Order due to custom marshaling." };
+  const clean = { ...wireScan, groups: [] };
+  assert.equal(reviewSummary({ ...empty, wire_scan: clean }).wire.advisory, undefined);
+  for (const details of [{ error: "Missing Git objects." }, { issues: [issue] }]) {
+    const missed = reviewSummary({ ...empty, wire_scan: { ...clean, ...details } });
+    assert.equal(missed.headline, "Go JSON check incomplete");
+    assert.equal(missed.wire.incomplete, true);
+    const partial = reviewSummary({ ...empty, wire_scan: { ...wireScan, ...details } });
+    assert.equal(partial.wire.incomplete, true);
+    assert.deepEqual(partial.wire.scan.groups, wireScan.groups);
+  }
+  const issues = [issue, { location: "cart.go:9", message: "Cannot parse." }];
+  assert.equal(filterWireIssues(issues, " "), issues);
+  assert.deepEqual(filterWireIssues(issues, "order.go:4"), [issue]);
+  assert.deepEqual(filterWireIssues(issues, " CUSTOM "), [issue]);
+});
+
+test("Go JSON guidance preserves uncertain renames and explains distinct migration risks", () => {
+  assert.equal(wireGuidance(rename).label, "Possible rename");
+  assert.match(wireGuidance(rename).advice, /Confirm/);
+  assert.equal(wireGuidance({ ...rename, candidate: false }).label, "Key renamed");
+  assert.match(wireGuidance({ kind: "removed" }).advice, /optional/);
+  assert.match(wireGuidance({ kind: "ignored" }).advice, /skip/);
+  assert.match(wireGuidance({ kind: "shape_changed", changes: [{ after_shape: "array[2]" }] }).advice, /silently drops/);
+  assert.match(wireGuidance({ kind: "shape_changed" }).advice, /both shapes/);
+});
+
+test("Go JSON search keeps server order, field context and deep base references intact", () => {
+  const changes = Array.from({ length: 80 }, (_, i) => ({
+    ...field, type: "Item" + i, uses: Array.from({ length: 50 }, (_, j) => ({
+      kind: i === 79 && j === 49 ? "JSON decode" : "Field access", location: "read" + i + ".go:" + j,
+    })),
+  }));
+  const groups = [rename, { ...wireScan.groups[1], changes }];
+  assert.equal(filterWireGroups(groups, "  "), groups);
+  for (const term of ["item_id", "SKU", "possible rename", "reader.go:8"]) {
+    assert.equal(filterWireGroups(groups, term)[0].before, "item_id");
+  }
+  for (const term of ["number", "string", "model.go:10", "types.go:20", "shape changed", "price"]) {
+    assert.equal(filterWireGroups(groups, term)[0].before, "price");
+  }
+  assert.equal(filterWireGroups(groups, "orders.Item79.PRICE")[0].changes[0].type, "Item79");
+  for (const term of ["read79.go:49", " JSON DECODE "]) {
+    const [match] = filterWireGroups(groups, term);
+    assert.equal(match.changes.length, 80);
+    assert.equal(match.changes[0].uses.length, 50);
+    assert.equal(match.changes[0].uses[0].location, "read79.go:49");
+    assert.equal(match.changes[1], changes[0]);
+  }
+  assert.equal(changes[0].type, "Item0");
+  assert.equal(changes[79].uses[0].location, "read79.go:0");
+  assert.deepEqual(filterWireGroups(groups, "unrelated"), []);
+});
+
+test("caller evidence cannot downgrade a breaking result or leak across base revisions", () => {
+  const report = { ...empty, files: [{ ...breaking, callers: [], diff: { is_breaking: true } }] };
+  assert.equal(reviewSummary(report).headline, "1 breaking change");
+  for (const scan of [{ commit: "abc", error: "index failed" }, { commit: "def" }]) {
+    const result = reviewSummary({ ...mixed, caller_scan: scan });
+    assert.ok(result.callerError);
+    assert.equal(result.breaking, 3);
+    assert.equal(filterReviewFiles(result.rows, "web").length, 0);
+  }
+  assert.equal(reviewSummary({ ...mixed, caller_scan: { commit: "abc" } }).callerError, undefined);
+});
+
+test("review search surfaces matching caller locations without hiding other potential callers", () => {
+  const { rows } = reviewSummary(mixed);
+  assert.equal(filterReviewFiles(rows, "  "), rows);
+  for (const term of [" LIST.ts:23 ", "Web", "GET /orders/{id}"]) {
+    const matches = filterReviewFiles(rows, term);
+    assert.equal(matches.length, 1);
+    assert.deepEqual(matches[0].file.callers.map((c) => c.consumer), ["web", "app"]);
+  }
+  assert.equal(breaking.callers[0].consumer, "app");
+  assert.equal(filterReviewFiles(rows, "Money")[0].file, invalid);
+  assert.equal(filterReviewFiles(rows, "stock")[0].file, info);
+  assert.equal(filterReviewFiles(rows, "OpenAPI").length, 2);
+  assert.equal(filterReviewFiles(rows, "missing").length, 0);
+});
+
+test("review preserves engine order within severity and keeps migration guidance", () => {
+  const changes = [
+    { severity: "info" }, { severity: "breaking", suggestion: "Keep currency" },
+    { severity: "warning" }, { severity: "breaking", suggestion: "Keep total" },
+  ];
+  assert.deepEqual(reviewChanges(changes), [changes[1], changes[3], changes[2], changes[0]]);
+  assert.equal(changes[0].severity, "info");
+});
+
+test("route findings survive a clean contract comparison without changing compatibility verdicts", () => {
+  for (const report of [empty, mixed]) {
+    const withRoutes = { ...report, route_scan: routeScan };
+    assert.deepEqual(reviewSummary(withRoutes), reviewSummary(report));
+    assert.deepEqual(routeResult(withRoutes).scan.removed, [route, undocumented]);
+  }
+  assert.deepEqual(routeResult({ ...empty, route_scan: { ...routeScan, removed: [] } }).scan.removed, []);
+});
+
+test("route scans with errors, inconsistent revisions or missing data cannot present partial findings or a clean result", () => {
+  for (const scan of [undefined, { ...routeScan, removed: null }, { ...routeScan, commit: "" }, { ...routeScan, commit: "def" },
+    { ...routeScan, error: "Failed to read tracked sources." }]) {
+    const result = routeResult({ ...mixed, route_scan: scan });
+    assert.ok(result.error);
+    assert.equal(result.scan, undefined);
+    if (scan?.error) assert.equal(result.error, scan.error);
+  }
+});
+
+test("route search matches handlers, specifications and possible callers from the base", () => {
+  const routes = routeScan.removed;
+  assert.equal(filterReviewRoutes(routes, "  "), routes);
+  for (const term of ["Catalog", "/BOOKS", " routes.go:24 "]) {
+    assert.deepEqual(filterReviewRoutes(routes, term), [undocumented]);
+  }
+  for (const term of ["/orders/:id", "server.go:67", "OpenAPI", "orders.yaml", "web/list.ts:23", "web"]) {
+    const matches = filterReviewRoutes(routes, term);
+    assert.deepEqual(matches.map((row) => row.route), [route.route]);
+  }
+  assert.equal(filterReviewRoutes(routes, "{id}")[0].callers[0].consumer, "web");
+  assert.equal(route.callers[0].consumer, "app");
+  assert.deepEqual(filterReviewRoutes(routes, "missing"), []);
+});
+
+test("route search brings matching probe references into view without changing the original report", () => {
+  const probes = [
+    { kind: "startupProbe", chart: "books", location: "templates/app.yaml:45" },
+    { kind: "readinessProbe", namespace: "shop", workload: "Deployment/reader", location: "deploy/api.yaml:32" },
+  ];
+  const rows = [{ ...route, probes }];
+  for (const name of ["readiness", "shop", "reader", "api.yaml:32"]) {
+    assert.equal(filterReviewRoutes(rows, name)[0].probes[0], probes[1]);
+  }
+  assert.equal(filterReviewRoutes(rows, "books")[0].probes[0], probes[0]);
+  assert.equal(rows[0].probes[0].kind, "startupProbe");
+});
+
+test("local review posts no arguments, treats findings as data and reads a fresh report on request", async (t) => {
+  const signal = new AbortController().signal;
+  const withGo = { ...mixed, wire_scan: wireScan };
+  const results = [withGo, empty];
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    assert.equal(url, "/api/v1/explore/review");
+    assert.equal(options.signal, signal);
+    assert.equal(options.method, "POST");
+    assert.equal(options.body, undefined);
+    assert.equal(options.cache, "no-store");
+    return Response.json(results.shift());
+  });
+  assert.deepEqual(await api.exploreReview(signal), withGo);
+  assert.deepEqual(await api.exploreReview(signal), empty);
+});
+
+test("local review propagates server errors and cancellation without retrying", async (t) => {
+  const controller = new AbortController();
+  const fetch = t.mock.method(globalThis, "fetch", async (_url, { signal }) => {
+    if (signal.aborted) throw signal.reason;
+    return Response.json({ code: "REVIEW_RUNNING", error: "Try again later." }, { status: 409 });
+  });
+  await assert.rejects(api.exploreReview(controller.signal), (error) =>
+    error instanceof ApiError && error.status === 409 && error.code === "REVIEW_RUNNING" && error.message === "Try again later.");
+  controller.abort();
+  await assert.rejects(api.exploreReview(controller.signal), { name: "AbortError" });
+  assert.equal(fetch.mock.callCount(), 2);
+});
+
+test("route review posts only the explicit opt-in and forwards request cancellation", async (t) => {
+  const controller = new AbortController();
+  const requests = [];
+  t.mock.method(globalThis, "fetch", async (url, { method, body, signal, cache }) => {
+    requests.push(url);
+    assert.equal(method, "POST");
+    assert.equal(body, undefined);
+    assert.equal(cache, "no-store");
+    assert.equal(signal, controller.signal);
+    if (requests.length === 2) {
+      return new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason), { once: true }));
+    }
+    return Response.json({ ...empty, route_scan: routeScan });
+  });
+  const signal = controller.signal;
+  assert.deepEqual((await api.exploreReview(signal, true)).route_scan, routeScan);
+  const pending = api.exploreReview(signal, true);
+  controller.abort();
+  await assert.rejects(pending, { name: "AbortError" });
+  assert.deepEqual(requests, ["/api/v1/explore/review?routes=true", "/api/v1/explore/review?routes=true"]);
+});
+
+test("base references link to unambiguous code roots on the map", () => {
+  const nodes = ["backend", "nested", "duplicate", "duplicate"].map((name, id) => ({ name, id: String(id) }));
+  const roots = projectRoots([
+    { name: "backend", root_path: "api" }, { name: "nested", root_path: "api/nested" },
+    { name: "unknown", root_path: "api/missing" }, { name: "duplicate", root_path: "api/ambiguous" },
+    { name: "backend", root_path: "other" }, { name: "nested", root_path: "other" },
+  ].map((entry) => ({ ...entry, source: "code-marker" })), nodes);
+  const group = (...paths) => ({ changes: [{ uses: paths.map((location) => ({ location })) }] });
+  assert.deepEqual(relatedProjects(group("api/nested/job.go:4", "api/sub/main.go:4", "api/main.go:8"), roots), nodes.slice(0, 2));
+  assert.deepEqual(relatedProjects(group("api/nested/job.go:4"), roots), [nodes[1]]);
+  assert.deepEqual(relatedProjects(group("api/missing/go.go:1", "api/ambiguous/file.go:4", "other/ambiguous.go:6", "api2/file.go:10"), roots), []);
+});
+
+test("base decoder links need an exact static match in the visible map", () => {
+  const call = { role: "response", operation: "GET /jobs", consumer: "reader", producer: "jobs", call: "reader.go:18", decode: "reader.go:35" };
+  const edge = { consumer_id: "reader id", consumer_name: "reader", producer_name: "jobs", operations: [{ source: "static", operation_key: call.operation }] };
+  assert.equal(mappedCall(call, { edges: [edge] }), "/services/reader%20id?tab=dependencies&operation=GET%20%2Fjobs");
+  for (const graph of [undefined, { edges: [] }, { edges: [edge, edge] }, { edges: [{ ...edge, producer_name: "tasks" }] },
+    { edges: [{ ...edge, operations: [{ source: "traffic", operation_key: call.operation }] }] }]) {
+    assert.equal(mappedCall(call, graph), undefined);
+  }
+  const changes = [{ package: "api", type: "Result", field: "Values", calls: [{ ...call, operation: "GET /other" }, call] }];
+  assert.equal(filterWireGroups([{ kind: "removed", before: "items", changes }], "/jobs")[0].changes[0].calls[0], call);
+});

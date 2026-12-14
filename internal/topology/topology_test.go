@@ -52,6 +52,7 @@ func TestOTLPTopologyBlastRadiusAndDrift(t *testing.T) {
 			{Key: "DELETE /orders/legacy", Method: "DELETE", Path: "/orders/legacy"}, // zombie!
 		},
 		Guarantees:      &domain.ServiceGuarantees{LatencyP99Ms: &p99Budget},
+		PublishedAt:     time.Now().Add(-35 * 24 * time.Hour),
 		PublishedByTeam: team.ID,
 	}
 	if err := st.CreateContract(ctx, contract); err != nil {
@@ -62,6 +63,14 @@ func TestOTLPTopologyBlastRadiusAndDrift(t *testing.T) {
 		t.Fatalf("update iface: %v", err)
 	}
 
+	// The service has emitted HTTP telemetry since before the 30-day window.
+	old := time.Now().Add(-31 * 24 * time.Hour)
+	if err := st.RecordObservedOperation(ctx, &domain.ObservedOperation{
+		ServiceID: orders.ID, Protocol: domain.ProtocolOpenAPI, OperationKey: "GET /orders/old",
+		CallCount: 1, FirstSeenAt: old, LastSeenAt: old,
+	}); err != nil {
+		t.Fatal(err)
+	}
 	// Build a real OTLP trace batch:
 	//   web-bff (CLIENT) -> checkout-svc (SERVER+CLIENT) -> orders-api (SERVER: GET /orders/123 taking 120ms -> SLO breach!)
 	//   checkout-svc also calls undocumented POST /orders/debug on orders-api -> shadow endpoint!
@@ -158,6 +167,10 @@ func TestOTLPTopologyBlastRadiusAndDrift(t *testing.T) {
 		t.Fatalf("expected 3 nodes & 2 edges, got %d nodes, %d edges", len(graph.Nodes), len(graph.Edges))
 	}
 
+	filtered, err := gb.BlastRadius(ctx, orders.ID, "GET /orders/{id}", 1)
+	if err != nil || filtered.TotalServices != 1 || filtered.TotalObservedCalls != 1 {
+		t.Fatalf("expected concrete orders path to match its contract: %+v, %v", filtered, err)
+	}
 	br, err := gb.BlastRadius(ctx, orders.ID, "", 5)
 	if err != nil {
 		t.Fatalf("blast radius: %v", err)
@@ -273,10 +286,10 @@ func TestOTLPInfraAutoDiscoveryWithoutTeams(t *testing.T) {
 		nodeKinds[n.Name] = n.Kind
 	}
 	for name, want := range map[string]domain.NodeKind{
-		"orders-api":        domain.NodeService,
-		"postgresql:orders": domain.NodeDatabase,
+		"orders-api":         domain.NodeService,
+		"postgresql:orders":  domain.NodeDatabase,
 		"kafka:order-events": domain.NodeQueue,
-		"api.stripe.com":    domain.NodeExternal,
+		"api.stripe.com":     domain.NodeExternal,
 	} {
 		if nodeKinds[name] != want {
 			t.Errorf("expected node %q kind=%s, got %q (all=%+v)", name, want, nodeKinds[name], nodeKinds)
@@ -298,5 +311,243 @@ func TestOTLPInfraAutoDiscoveryWithoutTeams(t *testing.T) {
 	}
 	if edgeOps["orders-api->api.stripe.com"] != "POST /v1/charges" {
 		t.Errorf("expected external op 'POST /v1/charges', got %q", edgeOps["orders-api->api.stripe.com"])
+	}
+}
+
+func TestRouteSpecificity(t *testing.T) {
+	contracted := map[string]domain.Operation{
+		"GET /orders/{id}": {}, "GET /orders/export": {}, "GET /{resource}/{id}": {},
+	}
+	for raw, want := range map[string]string{
+		"GET /orders/42":       "GET /orders/{id}",
+		"GET /orders/export":   "GET /orders/export",
+		"POST /orders/42":      "",
+		"GET /orders/42/debug": "",
+	} {
+		if got := topology.MatchContractOp(raw, contracted); got != want {
+			t.Errorf("%s: got %q, want %q", raw, got, want)
+		}
+	}
+}
+
+func TestOTLPCorrelationUsesTraceAndSpan(t *testing.T) {
+	ctx := t.Context()
+	st, err := sqlstore.Open(ctx, "sqlite://:memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	resource := func(name string, span *tracepb.Span) *tracepb.ResourceSpans {
+		return &tracepb.ResourceSpans{
+			Resource:   &resourcepb.Resource{Attributes: []*commonpb.KeyValue{strAttr("service.name", name)}},
+			ScopeSpans: []*tracepb.ScopeSpans{{Spans: []*tracepb.Span{span}}},
+		}
+	}
+	req := &coltracepb.ExportTraceServiceRequest{ResourceSpans: []*tracepb.ResourceSpans{
+		resource("billing", &tracepb.Span{TraceId: []byte{1}, SpanId: []byte{2}, Kind: tracepb.Span_SPAN_KIND_CLIENT}),
+		resource("unrelated", &tracepb.Span{TraceId: []byte{3}, SpanId: []byte{2}, Kind: tracepb.Span_SPAN_KIND_CLIENT}),
+		resource("orders", &tracepb.Span{TraceId: []byte{1}, ParentSpanId: []byte{2}, Kind: tracepb.Span_SPAN_KIND_SERVER,
+			Name: "GET /orders?token=secret", StartTimeUnixNano: 3, EndTimeUnixNano: 1}),
+	}}
+	if _, err := topology.NewOTLPReceiver(st).IngestRequest(ctx, req); err != nil {
+		t.Fatal(err)
+	}
+	graph, err := topology.NewGraphBuilder(st).BuildServiceGraph(ctx, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(graph.Edges) != 1 || graph.Edges[0].ConsumerName != "billing" || graph.Edges[0].MaxLatencyP99 != 0 || graph.Edges[0].Operations[0].OperationKey != "GET /orders" {
+		t.Fatalf("bad OTLP edges: %+v", graph.Edges)
+	}
+}
+
+func TestTeamGraphOnlyIncludesActiveDirectNeighbors(t *testing.T) {
+	ctx := t.Context()
+	st, err := sqlstore.Open(ctx, "sqlite://:memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	owned := &domain.Service{Name: "owned", OwnerTeamID: "blue"}
+	neighbor := &domain.Service{Name: "neighbor"}
+	other := &domain.Service{Name: "other"}
+	rejected := &domain.Service{Name: "rejected"}
+	for _, svc := range []*domain.Service{owned, neighbor, other, rejected} {
+		if err := st.CreateService(ctx, svc); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, dep := range []*domain.ServiceDependency{
+		{ConsumerServiceID: owned.ID, ProducerServiceID: neighbor.ID, CallCount: 5},
+		{ConsumerServiceID: neighbor.ID, ProducerServiceID: other.ID, CallCount: 1},
+		{ConsumerServiceID: rejected.ID, ProducerServiceID: owned.ID, Status: domain.DepRejected},
+	} {
+		if err := st.UpsertDependency(ctx, dep); err != nil {
+			t.Fatal(err)
+		}
+	}
+	g, err := topology.NewGraphBuilder(st).BuildServiceGraph(ctx, "blue", "")
+	if err != nil || len(g.Nodes) != 2 || len(g.Edges) != 1 || g.Edges[0].ProducerName != "neighbor" {
+		t.Fatalf("unexpected team graph: %+v, %v", g, err)
+	}
+}
+
+func TestOperationScopedDeclarations(t *testing.T) {
+	ctx := t.Context()
+	st, err := sqlstore.Open(ctx, "sqlite://:memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	orders := &domain.Service{Name: "orders"}
+	billing := &domain.Service{Name: "billing"}
+	for _, svc := range []*domain.Service{orders, billing} {
+		if err := st.CreateService(ctx, svc); err != nil {
+			t.Fatal(err)
+		}
+	}
+	upsert := func(op string, source domain.DependencySource, calls int64) {
+		t.Helper()
+		if err := st.UpsertDependency(ctx, &domain.ServiceDependency{
+			ConsumerServiceID: billing.ID, ProducerServiceID: orders.ID, OperationKey: op, Source: source, CallCount: calls, FirstSeenAt: time.Now().Add(-2 * time.Hour),
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	upsert("GET /orders", domain.SourceDeclared, 0)
+	upsert("POST /orders", domain.SourceOTLP, 10)
+	upsert("DELETE /orders", domain.SourceDeclared, 0)
+	upsert("GET /orders", domain.SourceOTLP, 4)
+	drift := topology.NewDriftAnalyzer(st, time.Hour)
+	report, err := drift.Analyze(ctx, orders.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(report.Findings) != 2 {
+		t.Fatalf("unexpected drift findings: %+v", report.Findings)
+	}
+	for _, f := range report.Findings {
+		switch f.Kind {
+		case domain.DriftUndeclaredConsumer:
+			if f.OperationKey != "POST /orders" || f.ObservedCalls != 10 {
+				t.Fatalf("wrong operation: %+v", f)
+			}
+		case domain.DriftStaleDependency:
+			if f.OperationKey != "DELETE /orders" {
+				t.Fatalf("wrong stale dependency: %+v", f)
+			}
+		default:
+			t.Fatalf("unexpected drift: %+v", f)
+		}
+	}
+	graph, err := topology.NewGraphBuilder(st).BuildServiceGraph(ctx, "", "")
+	if err != nil || len(graph.Edges) != 1 || !graph.Edges[0].Undeclared {
+		t.Fatalf("graph missed undeclared operation: %+v %v", graph, err)
+	}
+	upsert("*", domain.SourceDeclared, 0)
+	report, err = drift.Analyze(ctx, orders.ID)
+	if err != nil || report.Counts[string(domain.DriftUndeclaredConsumer)] != 0 {
+		t.Fatalf("wildcard should cover traffic: %+v %v", report, err)
+	}
+}
+
+func TestZombieRequiresEstablishedContractAndProtocolTelemetry(t *testing.T) {
+	now := time.Now().UTC()
+	old := now.Add(-48 * time.Hour)
+	for _, tc := range []struct {
+		name                   string
+		published, first, last time.Time
+		protocol               domain.Protocol
+		zombies                int
+	}{
+		{"new contract", now, old, now, domain.ProtocolOpenAPI, 0},
+		{"first trace", old, now, now, domain.ProtocolOpenAPI, 0},
+		{"no recent traces", old, old, old, domain.ProtocolOpenAPI, 0},
+		{"different protocol", old, old, now, domain.ProtocolGRPC, 0},
+		{"full window", old, old, now, domain.ProtocolOpenAPI, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			st, err := sqlstore.Open(ctx, "sqlite://:memory:")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer st.Close()
+			svc := &domain.Service{Name: "orders"}
+			if err := st.CreateService(ctx, svc); err != nil {
+				t.Fatal(err)
+			}
+			iface := &domain.ServiceInterface{ServiceID: svc.ID, Name: "public", Protocol: domain.ProtocolOpenAPI}
+			if err := st.CreateInterface(ctx, iface); err != nil {
+				t.Fatal(err)
+			}
+			c := &domain.Contract{
+				ServiceID: svc.ID, InterfaceID: iface.ID, Protocol: iface.Protocol, Version: "1.0.0", PublishedAt: tc.published,
+				Operations: []domain.Operation{{Key: "GET /orders"}, {Key: "DELETE /orders"}},
+			}
+			if err := st.CreateContract(ctx, c); err != nil {
+				t.Fatal(err)
+			}
+			iface.ActiveContractID = c.ID
+			if err := st.UpdateInterface(ctx, iface); err != nil {
+				t.Fatal(err)
+			}
+			op := "GET /orders"
+			if tc.protocol == domain.ProtocolGRPC {
+				op = "orders.Orders/Get"
+			}
+			if err := st.RecordObservedOperation(ctx, &domain.ObservedOperation{
+				ServiceID: svc.ID, Protocol: tc.protocol, OperationKey: op, CallCount: 2, FirstSeenAt: tc.first, LastSeenAt: tc.last,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			report, err := topology.NewDriftAnalyzer(st, 24*time.Hour).Analyze(ctx, svc.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := report.Counts[string(domain.DriftZombieOperation)]; got != tc.zombies {
+				t.Fatalf("got %d zombies, wanted %d (%+v)", got, tc.zombies, report.Findings)
+			}
+		})
+	}
+}
+
+func TestBlastRadiusIncludesPreContractTraffic(t *testing.T) {
+	ctx := t.Context()
+	st, err := sqlstore.Open(ctx, "sqlite://:memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	orders := &domain.Service{Name: "orders"}
+	billing := &domain.Service{Name: "billing"}
+	for _, svc := range []*domain.Service{orders, billing} {
+		if err := st.CreateService(ctx, svc); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for op, calls := range map[string]int64{"GET /orders/123": 5, "GET /orders/export": 1} {
+		if err := st.UpsertDependency(ctx, &domain.ServiceDependency{ConsumerServiceID: billing.ID, ProducerServiceID: orders.ID, OperationKey: op, CallCount: calls, Source: domain.SourceOTLP}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	iface := &domain.ServiceInterface{ServiceID: orders.ID, Name: "public", Protocol: domain.ProtocolOpenAPI}
+	if err := st.CreateInterface(ctx, iface); err != nil {
+		t.Fatal(err)
+	}
+	contract := &domain.Contract{
+		ServiceID: orders.ID, InterfaceID: iface.ID, Protocol: iface.Protocol, Version: "1.0.0",
+		Operations: []domain.Operation{{Key: "GET /orders/{id}"}, {Key: "GET /orders/export"}},
+	}
+	if err := st.CreateContract(ctx, contract); err != nil {
+		t.Fatal(err)
+	}
+	iface.ActiveContractID = contract.ID
+	if err := st.UpdateInterface(ctx, iface); err != nil {
+		t.Fatal(err)
+	}
+	result, err := topology.NewGraphBuilder(st).BlastRadius(ctx, orders.ID, "GET /orders/{id}", 1)
+	if err != nil || result.TotalObservedCalls != 5 || result.TotalServices != 1 {
+		t.Fatalf("incorrect template matching: %+v %v", result, err)
 	}
 }

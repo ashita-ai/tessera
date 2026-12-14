@@ -1,0 +1,509 @@
+package cli
+
+import (
+	"cmp"
+	"crypto/sha256"
+	"fmt"
+	"regexp"
+	"slices"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/ashita-ai/tessera/internal/domain"
+	"github.com/ashita-ai/tessera/internal/wire"
+)
+
+// Gate failures and review priorities answer different questions. Always
+// compute both over the full report before limiting the agent's context.
+type briefPage struct {
+	limit, offset int
+	id            string
+}
+
+type reviewBrief struct {
+	page       briefPage
+	Version    int            `json:"version"`
+	Status     string         `json:"status"`
+	Gate       string         `json:"gate"`
+	GateReason string         `json:"gate_reason,omitempty"`
+	Base       string         `json:"base_commit"`
+	Head       string         `json:"head_commit,omitempty"`
+	Scope      string         `json:"scope"`
+	Coverage   briefCoverage  `json:"coverage"`
+	Unknowns   []string       `json:"unknowns"`
+	Findings   []briefFinding `json:"findings"`
+	Total      int            `json:"total_findings"`
+	Omitted    int            `json:"omitted"`
+	Next       int            `json:"next_offset,omitempty"`
+	NextAction string         `json:"next_action"`
+}
+
+type briefCoverage struct {
+	TrackedEdits bool   `json:"tracked_edits"`
+	Contracts    int    `json:"contracts"`
+	Breaking     int    `json:"breaking_changes"`
+	Invalid      int    `json:"invalid_contracts"`
+	GoPackages   int    `json:"go_packages"`
+	Groups       int    `json:"go_json_groups"`
+	WireGaps     int    `json:"go_json_gaps"`
+	Routes       string `json:"route_check"`
+	Missing      int    `json:"missing_registrations"`
+	Callers      string `json:"caller_check"`
+}
+
+// Coverage is always reported separately, even if the agent reads only
+// one item. A skipped check should not bury a more specific test it can run.
+const (
+	declaredFieldBreak = iota
+	knownCallerBreak
+	unlinkedBreak
+	invalidCandidate
+	linkedOperation
+	handlerMatch
+	invalidBaseline
+	codecMatch
+	advisory
+	unlinkedField
+	skippedPackage
+)
+
+type briefFinding struct {
+	FieldTest *wire.Witness `json:"field_test,omitempty"`
+	priority  int
+	ID        string          `json:"id"`
+	Kind      string          `json:"kind"`
+	Rule      string          `json:"rule"`
+	Summary   string          `json:"summary"`
+	Action    string          `json:"action"`
+	Path      string          `json:"path,omitempty"`
+	Operation string          `json:"operation,omitempty"`
+	Direction string          `json:"direction,omitempty"`
+	Field     string          `json:"field_path,omitempty"`
+	Evidence  []briefEvidence `json:"evidence,omitempty"`
+	More      int             `json:"other_evidence,omitempty"`
+}
+
+// Target refers to the candidate (including its deployment probes).
+// Registration, call and decode locations refer to the base revision.
+type briefEvidence struct {
+	FieldUsage   string `json:"field_usage,omitempty"`
+	Declaration  string `json:"declaration,omitempty"`
+	Kind         string `json:"kind"`
+	Base         string `json:"base,omitempty"`
+	Target       string `json:"target,omitempty"`
+	Symbol       string `json:"symbol,omitempty"`
+	Operation    string `json:"operation,omitempty"`
+	Producer     string `json:"producer,omitempty"`
+	Consumer     string `json:"consumer,omitempty"`
+	Call         string `json:"call,omitempty"`
+	Registration string `json:"registration,omitempty"`
+	Decode       string `json:"decode,omitempty"`
+	Encode       string `json:"encode,omitempty"`
+}
+
+func briefText(s string) string {
+	const limit = 220
+	if len(s) <= limit {
+		return s
+	}
+	end := limit
+	for end > 0 && !utf8.RuneStart(s[end]) {
+		end--
+	}
+	return s[:end] + "…"
+}
+
+func (b *reviewBrief) evidence(f *briefFinding, e briefEvidence) {
+	limit, offset := 3, 0
+	if b.page.id != "" {
+		limit, offset = b.page.limit, b.page.offset
+	}
+	if f.More < offset || len(f.Evidence) >= limit {
+		f.More++
+		return
+	}
+	e.Base, e.Target, e.Symbol = briefText(e.Base), briefText(e.Target), briefText(e.Symbol)
+	e.Operation, e.Producer, e.Consumer = briefText(e.Operation), briefText(e.Producer), briefText(e.Consumer)
+	e.Call, e.Registration, e.Decode = briefText(e.Call), briefText(e.Registration), briefText(e.Decode)
+	e.Encode = briefText(e.Encode)
+	f.Evidence = append(f.Evidence, e)
+}
+
+func (b *reviewBrief) caller(f *briefFinding, d domain.InferredDepInfo) {
+	b.evidence(f, briefEvidence{Kind: "caller", Operation: d.OperationKey, Consumer: d.Consumer, Producer: d.Producer, Call: d.Evidence})
+}
+
+func (b *reviewBrief) add(f briefFinding, key ...string) {
+	// Keep IDs stable across pages, independent of ranking and caller count.
+	hash := sha256.New()
+	for _, part := range append([]string{f.Kind, f.Rule, f.Path, f.Operation}, key...) {
+		fmt.Fprintf(hash, "%d:%s", len(part), part)
+	}
+	f.ID = fmt.Sprintf("%x", hash.Sum(nil)[:10])
+	f.Summary, f.Action = briefText(f.Summary), briefText(f.Action)
+	f.Path, f.Operation = briefText(f.Path), briefText(f.Operation)
+	b.Findings = append(b.Findings, f)
+}
+
+// Never copy parser diagnostics into a brief. They can contain document
+// contents, local paths and URLs. Retain only recognized phases and line numbers.
+var duplicateLines = regexp.MustCompile(`(?m)^  line ([1-9][0-9]{0,8}): mapping key .* already defined at line ([1-9][0-9]{0,8})$`)
+
+func invalidContract(file reviewFile) briefFinding {
+	f := briefFinding{priority: invalidCandidate, Kind: "incomplete", Rule: "INVALID_CONTRACT", Path: file.Path,
+		Action: "Validate the contract and its imports in both revisions. Re-run the comparison."}
+	phase := "contract"
+	msg := file.Error
+	switch {
+	case strings.HasPrefix(msg, "parse old "), strings.HasPrefix(msg, "compile old proto:"), strings.HasPrefix(msg, "baseline:"):
+		phase = "baseline"
+		f.priority = invalidBaseline
+		f.Path = cmp.Or(file.beforeName, file.Path)
+		f.Action = "Inspect the base commit and its imports. Use a valid baseline before judging the candidate."
+	case strings.HasPrefix(msg, "parse new "), strings.HasPrefix(msg, "compile new proto:"):
+		phase = "candidate"
+		f.Action = "Validate the candidate and its imports, then repeat this comparison."
+	}
+	problem := "could not parse"
+	switch {
+	case strings.Contains(msg, "yaml: unmarshal errors:"):
+		if lines := duplicateLines.FindStringSubmatch(msg); lines != nil {
+			problem = fmt.Sprintf("duplicate key on lines %s and %s", lines[2], lines[1])
+		}
+	case strings.Contains(msg, "cannot resolve ") && strings.Contains(msg, "Bundle references into a single OpenAPI document"):
+		problem = "unresolved OpenAPI reference"
+	}
+	f.Summary = fmt.Sprintf("Cannot compare %s · %s · %s", phase, problem, f.Path)
+	return f
+}
+
+// A call proves neither that the client reads a response property nor
+// that it can tolerate its absence. Join positive, exact declarations only.
+// Wildcards, projections of parent objects and stale field lists must never
+// suppress a finding. The shared coordinator handles full projection checks.
+func (b *reviewBrief) contractEvidence(file reviewFile, ch domain.DiffChange, f *briefFinding, linked map[string]bool) {
+	type key struct{ consumer, producer, operation string }
+	rows := map[key]briefEvidence{}
+	add := func(d domain.InferredDepInfo, declared bool) {
+		if ch.Code != "CONTRACT_REMOVED" && ch.Operation != d.OperationKey && !slices.Contains(ch.AffectedOperations, d.OperationKey) {
+			return
+		}
+		k := key{d.Consumer, d.Producer, d.OperationKey}
+		row := rows[k]
+		row.Operation, row.Consumer, row.Producer = d.OperationKey, d.Consumer, d.Producer
+		if declared {
+			row.Kind, row.Declaration = "declaration", briefText(d.Evidence)
+		} else {
+			row.Kind, row.Call = "caller", d.Evidence
+		}
+		if ch.Direction == "response" && ch.FieldPath != "" && ch.Path != ch.Operation {
+			if row.FieldUsage == "" {
+				row.FieldUsage = "unverified"
+			}
+			if declared && slices.Contains(d.UsedFields, ch.FieldPath) {
+				row.FieldUsage = "declared"
+			}
+		}
+		rows[k] = row
+		linked[d.OperationKey] = true
+	}
+	for _, d := range file.declarations {
+		add(d, true)
+	}
+	for _, d := range file.Callers {
+		add(d, false)
+	}
+	ordered := make([]briefEvidence, 0, len(rows))
+	for _, row := range rows {
+		ordered = append(ordered, row)
+	}
+	slices.SortFunc(ordered, func(a, d briefEvidence) int {
+		return cmp.Or(cmp.Compare(a.FieldUsage, d.FieldUsage), cmp.Compare(a.Operation, d.Operation), cmp.Compare(a.Consumer, d.Consumer), cmp.Compare(a.Producer, d.Producer))
+	})
+	f.priority = unlinkedBreak
+	for _, row := range ordered {
+		if row.FieldUsage == "declared" {
+			f.priority = declaredFieldBreak
+		} else if f.priority == unlinkedBreak {
+			f.priority = knownCallerBreak
+		}
+		b.evidence(f, row)
+	}
+	if len(ordered) > 0 && ch.Code == "RESPONSE_FIELD_REMOVED" && ch.FieldPath != "" {
+		f.Action = fmt.Sprintf("Check whether %s reads %q. Test the consumer with a complete response missing that field and verify the result.", ordered[0].Consumer, ch.FieldPath)
+	}
+}
+
+func (b *reviewBrief) contracts(files []reviewFile) {
+	for _, file := range files {
+		if file.Error != "" {
+			b.add(invalidContract(file))
+			continue
+		}
+		if file.Diff == nil {
+			continue
+		}
+		for _, ch := range file.Diff.Changes {
+			linked := map[string]bool{}
+			f := briefFinding{Rule: ch.Code, Direction: ch.Direction, Field: briefText(ch.FieldPath), Path: file.Path, Operation: ch.Operation, Summary: ch.Message, Action: ch.Suggestion}
+			switch ch.Severity {
+			case domain.SeverityBreaking:
+				f.Kind = "breaking"
+				b.contractEvidence(file, ch, &f, linked)
+				if f.Action == "" {
+					f.Action = "Keep the previous contract available until affected consumers have migrated."
+				}
+			case domain.SeverityWarning:
+				f.Kind = "warning"
+				f.priority = advisory
+				if f.Action == "" {
+					f.Action = "Check whether existing clients rely on this behavior."
+				}
+			default:
+				continue
+			}
+			for _, op := range ch.AffectedOperations {
+				if op != ch.Operation && !linked[op] {
+					b.evidence(&f, briefEvidence{Kind: "operation", Operation: op})
+					linked[op] = true
+				}
+			}
+			b.add(f, ch.Direction, ch.Path, ch.Message)
+		}
+	}
+}
+
+func wirePriority(s wireSite) int {
+	for _, c := range s.Calls {
+		if c.Role == "response" {
+			return linkedOperation
+		}
+	}
+	if len(s.Calls) > 0 {
+		return handlerMatch
+	}
+	for _, u := range s.Uses {
+		if u.Kind == "JSON encode" || u.Kind == "JSON decode" {
+			return codecMatch
+		}
+	}
+	return unlinkedField
+}
+
+func (b *reviewBrief) wire(g wireGroup) {
+	if len(g.Changes) == 0 {
+		return
+	}
+	sites := slices.Clone(g.Changes)
+	slices.SortStableFunc(sites, func(a, b wireSite) int { return cmp.Compare(wirePriority(a), wirePriority(b)) })
+	first := sites[0]
+	f := briefFinding{priority: wirePriority(first), Kind: "go_json", Rule: "JSON_" + strings.ToUpper(g.Kind),
+		Summary: fmt.Sprintf("JSON key %q is no longer exposed", g.Before),
+		Action:  "Test a complete old payload with the new reader and the reverse. Assert the decoded value in both directions."}
+	switch g.Kind {
+	case "renamed":
+		label := "JSON key renamed"
+		if g.Candidate {
+			label = "Possible JSON key rename"
+		}
+		f.Summary = fmt.Sprintf("%s %q → %q", label, g.Before, g.After)
+	case "shape_changed":
+		f.Summary = fmt.Sprintf("JSON type for %q changed from %s to %s", g.Before, first.BeforeShape, first.AfterShape)
+	}
+	if g.Example != nil && len(g.Example.Payload) <= 220 {
+		f.FieldTest = g.Example
+		if g.Example.Direction == "new_to_old" {
+			f.Action = "Test a complete message from the new writer against an old reader before switching writers."
+		}
+	}
+	if strings.HasPrefix(first.AfterShape, "array[") {
+		f.Action = "Send more elements than the new array holds. Check the final length and values even when decoding succeeds."
+	}
+	if f.priority == handlerMatch {
+		f.Action = "Verify the handler decodes the request body. " + f.Action
+	}
+	// Prefer complete cross-service paths. Every other codec location
+	// remains reachable by paging the same finding.
+	field := func(s wireSite) briefEvidence {
+		return briefEvidence{Kind: "field", Symbol: s.Package + "." + s.Type + "." + s.Field, Base: s.PreviousLocation, Target: s.Location}
+	}
+	for _, s := range sites {
+		for _, c := range s.Calls {
+			e := field(s)
+			e.Kind, e.Operation, e.Consumer, e.Producer = c.Role, c.Operation, c.Consumer, c.Producer
+			e.Call, e.Registration, e.Decode = c.Call, c.Registration, c.Decode
+			b.evidence(&f, e)
+		}
+	}
+	for _, s := range sites {
+		seen := map[[2]string]bool{}
+		for _, c := range s.Calls {
+			seen[[2]string{"JSON decode", c.Decode}] = true
+		}
+		for _, u := range s.Uses {
+			k := [2]string{u.Kind, u.Location}
+			if seen[k] {
+				continue
+			}
+			e := field(s)
+			switch u.Kind {
+			case "JSON decode":
+				e.Kind, e.Decode = "decode", u.Location
+			case "JSON encode":
+				e.Kind, e.Encode = "encode", u.Location
+			default:
+				continue
+			}
+			seen[k] = true
+			b.evidence(&f, e)
+		}
+		if len(seen) == 0 {
+			b.evidence(&f, field(s))
+		}
+	}
+	b.add(f, g.Before, g.After, first.BeforeShape, first.AfterShape)
+}
+
+func (b *reviewBrief) wireScan(r *reviewReport) {
+	c := &b.Coverage
+	if w := r.WireScan; w != nil {
+		c.GoPackages, c.Groups, c.WireGaps = w.Packages, len(w.Groups), len(w.Issues)
+		if w.Error != "" {
+			c.WireGaps++
+		}
+		for _, issue := range w.Issues {
+			b.add(briefFinding{priority: skippedPackage, Kind: "incomplete", Rule: "GO_JSON_GAP", Path: issue.Location, Summary: issue.Message, Action: "Inspect this Go package manually before relying on its JSON compatibility."}, issue.Message)
+		}
+		for _, g := range w.Groups {
+			b.wire(g)
+		}
+	}
+	if c.WireGaps > 0 {
+		b.Unknowns = append(b.Unknowns, "Go JSON review has gaps. Inspect affected packages manually.")
+	}
+}
+
+func (b *reviewBrief) callerCoverage(r *reviewReport) {
+	c := &b.Coverage
+	c.Callers = "not_applicable"
+	if r.Breaking > 0 || r.WireScan.hasDecoders() {
+		c.Callers = "not_requested"
+	}
+	if s := r.CallerScan; s != nil {
+		c.Callers = "base_revision"
+		for _, file := range r.Files {
+			if file.callerIncomplete {
+				c.Callers = "partial"
+				b.Unknowns = append(b.Unknowns, "Could not map every affected contract to a unique set of base operations.")
+				break
+			}
+		}
+		if s.Error != "" {
+			c.Callers = "failed"
+			b.Unknowns = append(b.Unknowns, "Caller lookup failed. Inspect consumers manually.")
+		}
+	}
+}
+
+func (b *reviewBrief) routes(r *reviewReport) {
+	c := &b.Coverage
+	c.Routes = "not_requested"
+	if s := r.RouteScan; s != nil {
+		c.Routes = "compared"
+		if !r.hasEdits {
+			c.Routes = "no_edits"
+		}
+		if s.Error != "" {
+			c.Routes = "failed"
+			if strings.HasPrefix(s.Error, "review snapshot exceeds") {
+				b.Unknowns = append(b.Unknowns, "Git snapshot exceeds the review size limit. Retry on a smaller directory and check dependencies outside it separately.")
+			} else {
+				b.Unknowns = append(b.Unknowns, "HTTP route comparison failed. Check the registrations manually.")
+			}
+		}
+		c.Missing = len(s.Removed)
+		for _, route := range s.Removed {
+			f := briefFinding{priority: advisory, Kind: "http_route", Rule: "REGISTRATION_MISSING", Path: route.Location, Operation: route.Route, Summary: "Registration missing from tracked source for " + route.ServiceName + " · " + route.Route,
+				Action: "Verify the route moved or is registered dynamically. Restore an alias before removing a route still in use."}
+			if len(route.Probes)+len(route.Callers) > 0 {
+				f.priority = linkedOperation
+			}
+			for _, p := range route.Probes {
+				b.evidence(&f, briefEvidence{Kind: p.Kind, Target: p.Location, Symbol: cmp.Or(p.Workload, p.Chart)})
+			}
+			for _, d := range route.Callers {
+				b.caller(&f, d)
+			}
+			if route.Guidance != "" {
+				f.Action = route.Guidance
+			}
+			b.add(f, route.ServiceName)
+		}
+	}
+}
+
+func (r *reviewReport) brief(page briefPage, failWire bool) (reviewBrief, error) {
+	b := reviewBrief{page: page, Version: 1, Base: r.BaseCommit, Head: r.HeadCommit, Scope: "tracked working tree (excludes untracked files)", Gate: "pass", Findings: []briefFinding{},
+		Unknowns: []string{"Static evidence only. External callers, deployed versions and live usage are unknown."}}
+	if r.HeadCommit != "" {
+		b.Scope = "committed files only"
+	}
+	if err := r.gateError(failWire); err != nil {
+		b.Gate = "fail"
+		b.GateReason = err.Error()
+	}
+	c := &b.Coverage
+	c.TrackedEdits, c.Contracts, c.Breaking, c.Invalid = r.hasEdits, len(r.Files), r.Breaking, r.Invalid
+	b.contracts(r.Files)
+	if c.Invalid > 0 {
+		for _, f := range b.Findings {
+			if f.Rule == "INVALID_CONTRACT" {
+				b.Unknowns = append(b.Unknowns, f.Summary)
+				break
+			}
+		}
+	}
+	b.wireScan(r)
+	b.callerCoverage(r)
+	b.routes(r)
+	incomplete := c.Invalid+c.WireGaps > 0 || c.Callers == "failed" || c.Callers == "partial" || c.Routes == "failed"
+	slices.SortStableFunc(b.Findings, func(a, d briefFinding) int { return cmp.Compare(a.priority, d.priority) })
+	b.Total = len(b.Findings)
+	switch {
+	case r.Breaking > 0:
+		b.Status = "breaking"
+	case incomplete:
+		b.Status = "incomplete"
+	case b.Total > 0:
+		b.Status = "needs_review"
+	default:
+		b.Status = "no_findings"
+	}
+	if page.id != "" {
+		i := slices.IndexFunc(b.Findings, func(f briefFinding) bool { return f.ID == page.id })
+		if i < 0 {
+			return reviewBrief{}, fmt.Errorf("finding missing from this comparison. Refresh the review and use a current finding ID")
+		}
+		f := b.Findings[i]
+		b.Findings = []briefFinding{f}
+		if f.More > page.offset {
+			b.Next = page.offset + len(f.Evidence)
+		}
+	} else {
+		b.Findings, b.Next = reviewPage(b.Findings, page.limit, page.offset)
+	}
+	switch {
+	case len(b.Findings) > 0:
+		b.NextAction = b.Findings[0].Action
+	case b.Total > 0:
+		b.NextAction = "The requested page has no findings. Retry from offset zero."
+	case incomplete:
+		b.NextAction = "Resolve the coverage gaps before relying on this review."
+	case !r.hasEdits && r.HeadCommit == "":
+		b.NextAction = "Stage new files for review, or inspect recent Git history for a committed change."
+	default:
+		b.NextAction = "Run the affected integration tests. Dynamic behavior and unobserved consumers can still break."
+	}
+	b.Omitted = b.Total - len(b.Findings)
+	return b, nil
+}

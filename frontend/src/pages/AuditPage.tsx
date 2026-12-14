@@ -1,28 +1,42 @@
 import { Fragment, useMemo, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { Link, useSearchParams } from "react-router-dom";
+import { useSearchTerm } from "@/lib/useSearchTerm";
+import { useInfiniteQuery } from "@tanstack/react-query";
 import { api } from "@/lib/api";
-import { EmptyState, Skeleton } from "@/components/shared/EmptyState";
+import { EmptyState, LoadError, Skeleton } from "@/components/shared/EmptyState";
 import { ChevronDownIcon, SearchIcon } from "@/components/shared/Icons";
 import { cn, formatTimestamp } from "@/lib/utils";
 
-const ENTITY_TYPES = ["", "service", "contract", "changeset", "dependency", "team", "repository", "api_key"];
+const ENTITY_TYPES = ["", "service", "contract", "changeset", "dependency", "team", "repo", "api_key"];
 
 export function AuditPage() {
   const [entityType, setEntityType] = useState("");
   const [actionFilter, setActionFilter] = useState("");
   const [expandedId, setExpandedId] = useState<string | null>(null);
 
-  const { data, isLoading } = useQuery({
-    queryKey: ["audit", entityType, actionFilter],
-    queryFn: () =>
+  const [params, setParams] = useSearchParams();
+  const entityId = params.get("entity_id") || undefined;
+  const action = useSearchTerm(actionFilter);
+  const pageSize = 100;
+  const { data, isLoading, error, refetch, fetchNextPage, hasNextPage, isFetchingNextPage } = useInfiniteQuery({
+    queryKey: ["audit", "history", entityId, entityType, action],
+    initialPageParam: 0,
+    queryFn: ({ pageParam }) =>
       api.listAudit({
+        entity_id: entityId,
         entity_type: entityType || undefined,
-        action: actionFilter.trim() || undefined,
-        limit: 150,
+        action: action || undefined,
+        offset: pageParam,
+        limit: pageSize + 1,
       }),
+    getNextPageParam: (page, _pages, offset) =>
+      page.events.length > pageSize ? offset + pageSize : undefined,
   });
 
-  const events = data?.events ?? [];
+  const events = useMemo(() => {
+    const rows = data?.pages.flatMap((page) => page.events.slice(0, pageSize)) ?? [];
+    return [...new Map(rows.map((event) => [event.id, event])).values()];
+  }, [data]);
 
   const uniqueActions = useMemo(() => {
     const s = new Set<string>();
@@ -42,9 +56,19 @@ export function AuditPage() {
         <span className="font-mono text-[11px] text-t3">{events.length} events shown</span>
       </div>
 
+      {entityId && (
+        <div className="flex flex-wrap items-center gap-2 font-mono text-xs text-t2">
+          <span className="break-all">History for {entityId}</span>
+          <button type="button" className="text-accent hover:underline" onClick={() => setParams({})}>
+            Show all entities
+          </button>
+        </div>
+      )}
+
       {/* Filters */}
       <div className="flex flex-wrap items-center gap-2.5 rounded-xl border border-line bg-bg-raised p-3">
         <select
+          aria-label="Entity type"
           value={entityType}
           onChange={(e) => setEntityType(e.target.value)}
           className="rounded-md border border-line bg-bg px-3 py-1.5 font-mono text-xs text-t1"
@@ -61,6 +85,7 @@ export function AuditPage() {
           <SearchIcon className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-t3" />
           <input
             type="text"
+            aria-label="Exact action"
             list="audit-actions"
             value={actionFilter}
             onChange={(e) => setActionFilter(e.target.value)}
@@ -91,6 +116,8 @@ export function AuditPage() {
       {/* Audit Table */}
       {isLoading ? (
         <Skeleton className="h-64 w-full rounded-xl" />
+      ) : error ? (
+        <LoadError resource="audit events" error={error} retry={refetch} />
       ) : events.length === 0 ? (
         <EmptyState
           title="No audit events match this filter"
@@ -113,6 +140,9 @@ export function AuditPage() {
                 {events.map((ev) => {
                   const expanded = expandedId === ev.id;
                   const hasPayload = ev.payload && Object.keys(ev.payload).length > 0;
+                  const replacement = ev.payload?.replacement_changeset_id;
+                  const previous = ev.payload?.replaces_changeset_id;
+                  const linked = replacement ?? previous;
                   const isDanger =
                     ev.action.includes("force") ||
                     ev.action.includes("delete") ||
@@ -129,12 +159,19 @@ export function AuditPage() {
                       >
                         <td className="px-3 py-2.5 text-t3">
                           {hasPayload && (
-                            <ChevronDownIcon
-                              className={cn(
-                                "h-3.5 w-3.5 transition-transform",
-                                !expanded && "-rotate-90",
-                              )}
-                            />
+                            <button
+                              type="button"
+                              aria-expanded={expanded}
+                              aria-label={`Show details for ${ev.action}`}
+                              className="rounded p-1 hover:text-accent"
+                            >
+                              <ChevronDownIcon
+                                className={cn(
+                                  "h-3.5 w-3.5 transition-transform",
+                                  !expanded && "-rotate-90",
+                                )}
+                              />
+                            </button>
                           )}
                         </td>
                         <td className="whitespace-nowrap px-4 py-2.5 text-[11px] text-t3">
@@ -154,7 +191,15 @@ export function AuditPage() {
                         </td>
                         <td className="px-4 py-2.5 text-[11px] text-t2">
                           <span className="text-t3">{ev.entity_type}:</span>
-                          {ev.entity_id.slice(0, 12)}
+                          {ev.entity_type === "changeset" ? (
+                            <Link
+                              className="text-accent hover:underline"
+                              to={`/changesets/${encodeURIComponent(ev.entity_id)}`}
+                              onClick={(e) => e.stopPropagation()}
+                            >
+                              {ev.entity_id.slice(0, 12)}
+                            </Link>
+                          ) : ev.entity_id.slice(0, 12)}
                         </td>
                         <td className="px-4 py-2.5 text-[11px] text-t2">
                           <span>{ev.actor || "system"}</span>
@@ -168,6 +213,14 @@ export function AuditPage() {
                       {expanded && hasPayload && (
                         <tr className="bg-bg">
                           <td colSpan={5} className="px-6 py-3">
+                            {typeof linked === "string" && (
+                              <Link
+                                className="mb-2 inline-block text-accent hover:underline"
+                                to={`/changesets/${encodeURIComponent(linked)}`}
+                              >
+                                {replacement ? "Open replacement review" : "Open previous review"} &rarr;
+                              </Link>
+                            )}
                             <pre className="max-h-64 overflow-auto rounded-lg border border-line bg-bg-raised p-3 text-[11px] leading-relaxed text-t2">
                               {JSON.stringify(ev.payload, null, 2)}
                             </pre>
@@ -180,6 +233,16 @@ export function AuditPage() {
               </tbody>
             </table>
           </div>
+          {hasNextPage && (
+            <button
+              type="button"
+              className="w-full border-t border-line py-3 text-xs text-accent hover:bg-bg-hover disabled:opacity-50"
+              onClick={() => fetchNextPage()}
+              disabled={isFetchingNextPage}
+            >
+              {isFetchingNextPage ? "Loading…" : "Load older events"}
+            </button>
+          )}
         </div>
       )}
     </div>

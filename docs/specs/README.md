@@ -1,6 +1,6 @@
 # Tessera Specs
 
-Technical specifications for planned features. These implement the strategy outlined in [`docs/strategy/`](../strategy/).
+Technical specifications for planned features. These implement the strategy outlined in [`docs/strategy/`](../strategy/README.md).
 
 Distinct from the implementation specs under `docs/adrs/specs/` which are tied to ADR-001 (AI enablement) and several of which are already implemented.
 

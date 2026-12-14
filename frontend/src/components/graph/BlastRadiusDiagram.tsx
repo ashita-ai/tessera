@@ -3,6 +3,12 @@ import { Link } from "react-router-dom";
 import type { BlastRadiusHop, BlastRadiusResult } from "@/lib/api";
 import { formatCompact, getTeamColor } from "@/lib/utils";
 
+// The linked list below retains full labels at every screen size.
+function svgLabel(value: string, capacity: number) {
+  const chars = Array.from(value);
+  return chars.length <= capacity ? value : chars.slice(0, capacity - 1).join("") + "…";
+}
+
 interface Props {
   blast: BlastRadiusResult;
 }
@@ -30,7 +36,7 @@ export function BlastRadiusDiagram({ blast }: Props) {
   const svgGeom = useMemo(() => {
     const colWidth = 230;
     const cols = 1 + hopsByDepth.length;
-    const width = Math.max(580, cols * colWidth + 40);
+    const width = cols * colWidth - 20;
     const maxNodesInCol = Math.max(1, ...hopsByDepth.map(([, list]) => list.length));
     const rowH = 74;
     const height = Math.max(170, maxNodesInCol * rowH + 64);
@@ -53,9 +59,9 @@ export function BlastRadiusDiagram({ blast }: Props) {
   if (!blast.impacted_services || blast.impacted_services.length === 0) {
     return (
       <div className="rounded-lg border border-line bg-bg-raised px-5 py-8 text-center">
-        <p className="text-xs font-medium text-t2">Zero downstream consumers impacted</p>
-        <p className="mt-1 text-[11px] text-t3">
-          No declared or OTLP-observed downstream services depend on{" "}
+        <p className="text-sm font-medium text-t1">No downstream consumers found</p>
+        <p className="mt-1 text-xs text-t3">
+          No mapped dependencies point to{" "}
           <span className="font-mono text-t2">{blast.source_service_name}</span>.
         </p>
       </div>
@@ -63,46 +69,46 @@ export function BlastRadiusDiagram({ blast }: Props) {
   }
 
   return (
-    <div className="space-y-4">
+    <div className="min-w-0 space-y-4 [overflow-wrap:anywhere]">
       {/* KPI Strip */}
-      <div className="grid grid-cols-3 gap-3">
-        <div className="rounded-lg border border-line bg-bg-raised px-3.5 py-2.5">
-          <p className="text-[10px] font-medium uppercase tracking-widest text-t3">Impacted Services</p>
-          <p className="mt-0.5 font-mono text-lg font-semibold text-red">{blast.total_services}</p>
+      <div className="grid gap-2 sm:grid-cols-3">
+        <div className="flex items-center justify-between gap-2 rounded-lg border border-line bg-bg-surface px-3.5 py-2.5 sm:block">
+          <p className="text-xs font-medium text-t2">Impacted Services</p>
+          <p className="text-lg font-semibold tabular-nums sm:mt-1 text-red">{blast.total_services}</p>
         </div>
-        <div className="rounded-lg border border-line bg-bg-raised px-3.5 py-2.5">
-          <p className="text-[10px] font-medium uppercase tracking-widest text-t3">Affected Teams</p>
-          <p className="mt-0.5 font-mono text-lg font-semibold text-amber">{blast.total_teams}</p>
+        <div className="flex items-center justify-between gap-2 rounded-lg border border-line bg-bg-surface px-3.5 py-2.5 sm:block">
+          <p className="text-xs font-medium text-t2">Affected Teams</p>
+          <p className="text-lg font-semibold tabular-nums sm:mt-1 text-amber">{blast.total_teams}</p>
         </div>
-        <div className="rounded-lg border border-line bg-bg-raised px-3.5 py-2.5">
-          <p className="text-[10px] font-medium uppercase tracking-widest text-t3">Observed Calls at Risk</p>
-          <p className="mt-0.5 font-mono text-lg font-semibold text-t1">
+        <div className="flex items-center justify-between gap-2 rounded-lg border border-line bg-bg-surface px-3.5 py-2.5 sm:block">
+          <p className="text-xs font-medium text-t2">Observed Calls at Risk</p>
+          <p className="text-lg font-semibold tabular-nums sm:mt-1 text-t1">
             {formatCompact(blast.total_observed_calls)}
           </p>
         </div>
       </div>
 
-      {/* Layered SVG Hop Diagram */}
-      <div className="overflow-x-auto rounded-lg border border-line bg-bg p-3">
+      <p className="text-xs text-t3 sm:hidden">Scroll across the diagram to follow the impact downstream.</p>
+      <div role="region" aria-label="Downstream impact diagram" tabIndex={0}
+        className="topology-canvas max-h-[60dvh] overflow-auto rounded-lg border border-line p-3">
         <svg
+          aria-label={`Impact of changing ${blast.source_service_name} on ${blast.total_services} services. Full details below.`}
+          role="img"
           width={svgGeom.width}
           height={svgGeom.height}
           className="block min-w-full"
           viewBox={`0 0 ${svgGeom.width} ${svgGeom.height}`}
         >
           <defs>
-            <pattern id="blast-grid" width="32" height="32" patternUnits="userSpaceOnUse">
-              <path d="M 32 0 L 0 0 0 32" fill="none" stroke="#18181b" strokeWidth="1" />
-            </pattern>
-            <marker id="blast-arrow" viewBox="0 0 10 8" refX="8" refY="4" markerWidth="6" markerHeight="5" orient="auto">
-              <path d="M 0 1 L 8 4 L 0 7 Z" fill="#f87171" fillOpacity="0.7" />
-            </marker>
+            {["red", "amber"].map((color) => (
+              <marker key={color} id={`blast-arrow-${color}`} viewBox="0 0 10 8" refX="8" refY="4" markerWidth="6" markerHeight="5" orient="auto">
+                <path d="M 0 1 L 8 4 L 0 7 Z" fill={`var(--${color})`} />
+              </marker>
+            ))}
           </defs>
 
-          <rect width={svgGeom.width} height={svgGeom.height} fill="url(#blast-grid)" rx="6" />
-
           {/* Column headers */}
-          <text x={105} y={20} textAnchor="middle" fill="#71717a" fontSize="9.5" fontFamily="'IBM Plex Mono', monospace">
+          <text x={105} y={20} textAnchor="middle" fill="var(--text-3)" fontSize="11" className="font-mono">
             SOURCE
           </text>
           {hopsByDepth.map(([depth], idx) => (
@@ -111,9 +117,9 @@ export function BlastRadiusDiagram({ blast }: Props) {
               x={105 + (idx + 1) * svgGeom.colWidth}
               y={20}
               textAnchor="middle"
-              fill={depth === 1 ? "#f87171" : "#fbbf24"}
-              fontSize="9.5"
-              fontFamily="'IBM Plex Mono', monospace"
+              fill={depth === 1 ? "var(--red)" : "var(--amber)"}
+              fontSize="11"
+              className="font-mono"
             >
               {depth === 1 ? "HOP 1 · DIRECT" : `HOP ${depth} · TRANSITIVE`}
             </text>
@@ -135,11 +141,11 @@ export function BlastRadiusDiagram({ blast }: Props) {
                 key={`${hop.via_service_id}-${hop.service_id}`}
                 d={`M ${x1} ${y1} C ${cx} ${y1}, ${cx} ${y2}, ${x2} ${y2}`}
                 fill="none"
-                stroke={isDirect ? "#f87171" : "#fbbf24"}
+                stroke={isDirect ? "var(--red)" : "var(--amber)"}
                 strokeOpacity={isDirect ? 0.65 : 0.45}
                 strokeWidth={Math.min(3, Math.max(1.3, 1 + Math.log10((hop.observed_calls || 1) + 1) * 0.35))}
                 strokeDasharray={isDirect ? undefined : "4 4"}
-                markerEnd="url(#blast-arrow)"
+                markerEnd={isDirect ? "url(#blast-arrow-red)" : "url(#blast-arrow-amber)"}
               />
             );
           })}
@@ -149,20 +155,21 @@ export function BlastRadiusDiagram({ blast }: Props) {
             const pos = svgGeom.positions.get(blast.source_service_id)!;
             return (
               <g transform={`translate(${pos.x - 80}, ${pos.y - 24})`}>
+                <title>{blast.source_service_name} · {blast.operation_filter || "all operations"}</title>
                 <rect
                   width={160}
                   height={48}
                   rx={8}
-                  fill="#111113"
-                  stroke="#5eead4"
+                  fill="var(--bg-surface)"
+                  stroke="var(--accent)"
                   strokeWidth={1.5}
                 />
-                <circle cx={14} cy={24} r={4} fill="#5eead4" />
-                <text x={26} y={21} fill="#fafafa" fontSize="11" fontWeight="600" fontFamily="'IBM Plex Mono', monospace">
-                  {blast.source_service_name.slice(0, 17)}
+                <circle cx={14} cy={24} r={4} fill="var(--accent)" />
+                <text x={26} y={21} fill="var(--text-1)" fontSize="12" fontWeight="600" className="font-mono">
+                  {svgLabel(blast.source_service_name, 17)}
                 </text>
-                <text x={26} y={35} fill="#5eead4" fontSize="9.5" fontFamily="'IBM Plex Mono', monospace">
-                  {blast.operation_filter ? blast.operation_filter.slice(0, 20) : "all operations"}
+                <text x={26} y={35} fill="var(--accent)" fontSize="11" className="font-mono">
+                  {blast.operation_filter ? svgLabel(blast.operation_filter, 19) : "all operations"}
                 </text>
               </g>
             );
@@ -173,36 +180,38 @@ export function BlastRadiusDiagram({ blast }: Props) {
             const pos = svgGeom.positions.get(hop.service_id);
             if (!pos) return null;
             const teamCol = getTeamColor(hop.owner_team_id || hop.owner_team_name);
-            const barW = Math.max(8, Math.round((hop.observed_calls / maxCalls) * 124));
+            const barW = ((hop.observed_calls || 0) / maxCalls) * 136;
             return (
               <g key={hop.service_id} transform={`translate(${pos.x - 80}, ${pos.y - 26})`}>
+                <title>{hop.service_name} · {hop.owner_team_name || "Unassigned"}</title>
                 <rect
                   width={164}
                   height={52}
                   rx={8}
-                  fill="#111113"
-                  stroke={hop.depth === 1 ? "rgba(248,113,113,0.45)" : "rgba(251,191,36,0.35)"}
+                  fill="var(--bg-surface)"
+                  stroke={hop.depth === 1 ? "var(--red)" : "var(--amber)"}
+                  strokeOpacity={0.6}
                   strokeWidth={1.2}
                 />
                 <circle cx={14} cy={17} r={3.5} fill={teamCol} />
-                <text x={24} y={20} fill="#fafafa" fontSize="11" fontWeight="500" fontFamily="'IBM Plex Mono', monospace">
-                  {hop.service_name.slice(0, 17)}
+                <text x={24} y={20} fill="var(--text-1)" fontSize="12" fontWeight="500" className="font-mono">
+                  {svgLabel(hop.service_name, 18)}
                 </text>
-                <text x={14} y={34} fill="#a1a1aa" fontSize="9" fontFamily="'DM Sans', sans-serif">
-                  {hop.owner_team_name || "Unassigned"}
+                <text x={14} y={34} fill="var(--text-2)" fontSize="11" className="font-mono">
+                  {svgLabel(hop.owner_team_name || "Unassigned", 13)}
                 </text>
-                <text x={152} y={34} textAnchor="end" fill="#fafafa" fontSize="9.5" fontFamily="'IBM Plex Mono', monospace">
+                <text x={152} y={34} textAnchor="end" fill="var(--text-1)" fontSize="11" className="font-mono">
                   {formatCompact(hop.observed_calls)}
                 </text>
                 {/* Call volume bar */}
-                <rect x={14} y={41} width={136} height={3.5} rx={2} fill="#18181b" />
+                <rect x={14} y={41} width={136} height={3.5} rx={2} fill="var(--line-strong)" />
                 <rect
                   x={14}
                   y={41}
                   width={barW}
                   height={3.5}
                   rx={2}
-                  fill={hop.depth === 1 ? "#f87171" : "#fbbf24"}
+                  fill={hop.depth === 1 ? "var(--red)" : "var(--amber)"}
                 />
               </g>
             );
@@ -214,11 +223,11 @@ export function BlastRadiusDiagram({ blast }: Props) {
       <div className="space-y-3">
         {hopsByDepth.map(([depth, hops]) => (
           <div key={depth} className="rounded-lg border border-line bg-bg-raised p-3.5">
-            <div className="mb-2.5 flex items-center justify-between">
-              <span className="font-mono text-[11px] font-medium uppercase tracking-wider text-t2">
+            <div className="mb-2.5 flex flex-wrap items-center justify-between gap-1">
+              <span className="text-xs font-semibold text-t2">
                 Hop {depth} — {depth === 1 ? "Direct Consumers" : "Transitive Downstream"}
               </span>
-              <span className="font-mono text-[11px] text-t3">{hops.length} service(s)</span>
+              <span className="font-mono text-2xs text-t3">{hops.length} {hops.length === 1 ? "service" : "services"}</span>
             </div>
             <div className="grid gap-2 sm:grid-cols-2">
               {hops.map((hop) => (
@@ -233,27 +242,27 @@ export function BlastRadiusDiagram({ blast }: Props) {
                         className="h-2 w-2 shrink-0 rounded-full"
                         style={{ backgroundColor: getTeamColor(hop.owner_team_id || hop.owner_team_name) }}
                       />
-                      <span className="truncate font-mono text-xs font-medium text-t1 group-hover:text-accent">
+                      <span className="font-mono text-xs font-medium text-t1 group-hover:text-accent">
                         {hop.service_name}
                       </span>
                     </div>
-                    <span className="shrink-0 font-mono text-[11px] text-t2">
+                    <span className="shrink-0 font-mono text-2xs text-t2">
                       {formatCompact(hop.observed_calls)} calls
                     </span>
                   </div>
-                  <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 text-[11px] text-t3">
+                  <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 text-2xs text-t3">
                     <span>{hop.owner_team_name || "Unassigned"}</span>
                     <div className="flex flex-wrap gap-1">
                       {(hop.operations ?? []).slice(0, 2).map((op) => (
                         <span
                           key={op}
-                          className="rounded bg-bg-surface px-1.5 py-0.5 font-mono text-[10px] text-t2"
+                          className="rounded bg-bg-surface px-1.5 py-0.5 font-mono text-2xs text-t2"
                         >
                           {op}
                         </span>
                       ))}
                       {(hop.operations?.length ?? 0) > 2 && (
-                        <span className="font-mono text-[10px] text-t3">
+                        <span className="font-mono text-2xs text-t3">
                           +{hop.operations.length - 2}
                         </span>
                       )}

@@ -1,10 +1,18 @@
 # Tessera v2
 
-**Service topology mapping & native service contract coordination — built in Go.**
+**See who calls an operation and who needs to act when it changes.**
 
-In ancient Rome, a *tessera hospitalis* was a tablet broken in half between two parties as a contract of mutual obligation. Each side kept one piece; fitting them together proved the relationship.
+## Start with an agent
 
-Tessera v2 is a single static Go binary (`CGO_ENABLED=0`, ~24 MB) with zero runtime dependencies. It discovers your live microservice graph directly from OpenTelemetry traces and Git repositories, diffs **native OpenAPI 3.x, gRPC (Protobuf), and GraphQL** contracts alongside **operational SLO guarantees**, and coordinates breaking changes with downstream service owners before bad deploys ever reach production.
+[Connect a checkout](guides/mcp-agents.md) using `tessera mcp --local /path/to/project`. Ask which service reads a changed field and how to test it. Without an MCP client, try `tessera review --head HEAD --format brief` in a repository with at least two commits.
+
+## Start with a map
+
+[Install the CLI](getting-started/installation.md) and run `tessera explore .` in your project. Open the printed URL to inspect dependencies and contracts. To try a breaking change with sample data, run `tessera demo` and follow the [review walkthrough](getting-started/quickstart.md#try-a-complete-review-without-a-project).
+
+Try the [Apache Airflow walkthrough](getting-started/airflow.md). The local map identifies a call from `edge3` to `airflow-core`. Follow it to the TypeScript caller, inspect the Python handler and test a change in a copy of the API contract.
+
+![Local Airflow map with a suggested GET /api/v2/version call](assets/airflow-map.png)
 
 ---
 
@@ -15,7 +23,7 @@ Tessera v2 is a single static Go binary (`CGO_ENABLED=0`, ~24 MB) with zero runt
 | **Zero-Touch Auto-Discovery** | Embedded **OTLP gRPC (`:4317`) & HTTP (`/v1/traces`)** trace receiver correlates `CLIENT → SERVER` spans in real time, while **Git Repo Sync** and local scans parse `tessera.yaml`, `docker-compose.yml`, Kubernetes manifests, API specs, and `CODEOWNERS`. |
 | **Protocol-Native Diff Engines** | No lossy JSON Schema flattening. **OpenAPI** enforces request contravariance + response covariance; **gRPC** compiles `.proto` via `protocompile` (wire tags, `int64` vs `sint64`, streaming flips); **GraphQL** diffs real SDL ASTs via `gqlparser`. |
 | **Operational SLO Guarantees** | Version and diff `latency_p99_ms`, `latency_p95_ms`, `availability_pct`, `rate_limit_rps`, `auth_scheme`, `idempotent`, `deprecation_days`, and `max_error_rate_pct` — and detect live SLO breaches from OTLP telemetry. |
-| **Consumer-Aware Atomic ChangeSets** | One atomic proposal per PR across all modified interfaces of a service. Consumers declare `used_fields` so unused-field removals never trigger false-positive blocks. Auto-publishes the moment all blocking consumers approve. |
+| **Consumer-Aware Atomic ChangeSets** | One atomic proposal per PR across all modified interfaces of a service. Consumers can declare `used_fields` to narrow the impact of a response change. Publication waits for required approvals, an up-to-date review and identified callers for affected traffic. |
 | **Drift & Shadow API Reconciliation** | Continuously compares published contracts against live OTLP traffic to surface **shadow operations**, **zombie operations**, **undeclared consumers**, **stale dependencies**, and **live SLO breaches**. |
 | **Single Binary + Dual Storage** | Runs locally on embedded pure-Go **SQLite** (`sqlite://./tessera.db`) and scales on **PostgreSQL** (`postgres://...`), serving the REST v1 API, embedded React + D3 UI, OTLP/HTTP, `/docs`, and MCP on port **`:9440`**. |
 | **AI-Agent & MCP Native** | Built-in **MCP server** over stdio (`tessera mcp`) and HTTP (`POST /mcp`) lets Claude Code, Cursor, and Antigravity check blast radius and contract safety before changing code. |

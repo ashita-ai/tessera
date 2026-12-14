@@ -1,0 +1,422 @@
+import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
+import { DiffChangeList } from "@/components/diff/DiffViewer";
+import { ProtocolBadge } from "@/components/shared/Badges";
+import { GitBranchIcon, RefreshIcon } from "@/components/shared/Icons";
+import { Modal } from "@/components/shared/Modal";
+import { api, type ExploreHistory, type HistoryEntry, type ServiceGraph, type ExploreReview, type ExploreReviewCaller, type ExploreReviewFile, type ExploreReviewRoute } from "@/lib/api";
+import { filterReviewFiles, filterReviewRoutes, reviewChanges, reviewMatchesSession, reviewSubtitle, reviewSummary, routeResult, type ReviewRow } from "@/lib/exploreReview";
+import { historyMapContext, historyMatchesSession } from "@/lib/exploreHistory";
+import { cn, extractErrorMessage } from "@/lib/utils";
+import { pageSize, ReviewList, ReviewPage } from "./ExploreReviewList";
+import { ReviewHistory } from "./ExploreReviewHistory";
+import { ReviewFocus } from "./ReviewFocus";
+import { ReviewWire } from "./ExploreReviewWire";
+
+type Result<T> = { status: "pending" } | { status: "failed"; message: string } | { status: "done"; data: T };
+type ReviewState = Result<ExploreReview> & { routes: boolean };
+
+export function ExploreReviewAction({ project, base, head, graph }: { project: string; base: string; head?: string; graph?: ServiceGraph }) {
+  const [original, setOriginal] = useState<ReviewState>();
+  const [history, setHistory] = useState<Result<ExploreHistory>>();
+  const [selected, setSelected] = useState<{ entry: HistoryEntry; review: ReviewState }>();
+  const request = useRef<AbortController | null>(null);
+  const recent = useRef<HTMLButtonElement>(null);
+  const backToOriginal = useRef<HTMLButtonElement>(null);
+  const backToHistory = useRef<HTMLButtonElement>(null);
+  const entryButton = useRef<HTMLButtonElement | null>(null);
+  useEffect(() => () => request.current?.abort(), []);
+
+  // All three views share a single explicit, cancellable request. A slow
+  // response must never replace a view the reviewer has returned to.
+  const run = async <T,>(load: (signal: AbortSignal) => Promise<T>, save: (result: Result<T>) => void) => {
+    if (request.current) return;
+    const controller = new AbortController();
+    request.current = controller;
+    save({ status: "pending" });
+    try {
+      const data = await load(controller.signal);
+      if (!controller.signal.aborted) save({ status: "done", data });
+    } catch (error) {
+      if (!controller.signal.aborted) save({ status: "failed", message: extractErrorMessage(error) });
+    } finally {
+      if (request.current === controller) request.current = null;
+    }
+  };
+  const cancel = () => {
+    request.current?.abort();
+    request.current = null;
+  };
+  const close = () => {
+    cancel();
+    setOriginal(undefined);
+    setSelected(undefined);
+    setHistory(undefined);
+    entryButton.current = null;
+  };
+  const check = (routes: boolean, entry?: HistoryEntry) => run(async (signal) => {
+    const report = await api.exploreReview(signal, routes, entry?.head_commit);
+    if (!reviewMatchesSession(report, entry?.base_commit ?? base, entry?.head_commit ?? head)) {
+      throw new Error("The review used a different Git revision. Reload the map before comparing again.");
+    }
+    return report;
+  }, (result) => {
+    const review = { ...result, routes };
+    if (entry) setSelected({ entry, review });
+    else setOriginal(review);
+  });
+  const showHistory = () => {
+    entryButton.current = null;
+    void run(async (signal) => {
+      const data = await api.exploreHistory(signal);
+      if (!historyMatchesSession(data, head)) {
+        throw new Error("History did not match this Git snapshot. Reload the map and try again.");
+      }
+      return data;
+    }, setHistory);
+    requestAnimationFrame(() => backToOriginal.current?.focus());
+  };
+  const showEntry = (entry: HistoryEntry, trigger: HTMLButtonElement) => {
+    entryButton.current = trigger;
+    void check(false, entry);
+    requestAnimationFrame(() => backToHistory.current?.focus());
+  };
+  const showList = !!history && !selected;
+  const state = selected?.review ?? original;
+  const comparisonBase = selected?.entry.base_commit ?? base;
+  const context = selected && historyMapContext(selected.entry, head);
+  const reviewHead = selected?.entry.head_commit ?? head;
+
+  return (
+    <>
+      <button type="button" aria-haspopup="dialog" onClick={() => check(false)}
+        className="inline-flex items-center gap-1.5 rounded-md bg-accent px-3 py-2 font-semibold text-bg hover:opacity-90">
+        <GitBranchIcon className="h-3.5 w-3.5" /> Review changes
+      </button>
+      <button type="button" aria-haspopup="dialog" onClick={showHistory}
+        className="min-h-6 font-medium text-accent hover:underline">
+        Recent changes
+      </button>
+      <Modal open={!!original || !!history} onClose={close} size="xl" title="Review changes"
+        subtitle={showList ? `${project} · Recent changes` : reviewSubtitle(project, comparisonBase, reviewHead)}>
+        <div className="space-y-3 text-xs leading-relaxed text-t2">
+          {history && (
+            <div hidden={!showList} className="space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-x-3">
+                <button type="button" ref={backToOriginal} className="py-1 font-medium text-accent hover:underline"
+                  onClick={() => {
+                    cancel();
+                    setHistory(undefined);
+                    entryButton.current = null;
+                    if (!original) void check(false);
+                    requestAnimationFrame(() => recent.current?.focus());
+                  }}>
+                  {original ? "Back to original review" : head ? "Review selected range" : "Review working tree"}
+                </button>
+                {history.status === "done" && (
+                  <button type="button" className="py-1 font-medium text-accent hover:underline" onClick={showHistory}>
+                    Refresh history
+                  </button>
+                )}
+              </div>
+              {/* Keep the search, page and trigger intact while inspecting a commit. */}
+              <ReviewHistory history={history.status === "done" ? history.data : undefined}
+                error={history.status === "failed" ? history.message : undefined} retry={showHistory} select={showEntry} />
+            </div>
+          )}
+          {context && (
+            <div className="flex flex-wrap items-center gap-x-3">
+              <button type="button" ref={backToHistory} className="py-1 font-medium text-accent hover:underline"
+                onClick={() => {
+                  cancel();
+                  setSelected(undefined);
+                  requestAnimationFrame(() => entryButton.current?.focus());
+                }}>
+                Back to history
+              </button>
+              <p>{context.note}</p>
+            </div>
+          )}
+          {!showList && state && (
+            <Comparison state={state} base={comparisonBase} head={reviewHead}
+              graph={context && !context.matchesMap ? undefined : graph}
+              check={(routes) => check(routes, selected?.entry)}
+              historyAction={!selected && (
+                <button ref={recent} type="button" className="py-2 font-medium text-accent hover:underline" onClick={showHistory}>
+                  Recent changes
+                </button>
+              )} />
+          )}
+        </div>
+      </Modal>
+    </>
+  );
+}
+
+interface ComparisonProps {
+  state: ReviewState;
+  base: string;
+  head?: string;
+  graph?: ServiceGraph;
+  check: (routes: boolean) => Promise<void>;
+  historyAction: ReactNode;
+}
+
+function Comparison({ state, base, head, graph, check, historyAction }: ComparisonProps) {
+  const again = useRef<HTMLButtonElement>(null);
+  const report = state.status === "done" ? state.data : undefined;
+  const summary = useMemo(() => report && reviewSummary(report), [report]);
+  const checking = state.routes ? "Checking changes and HTTP routes…" : "Checking changes…";
+  const sharedFailure = state.routes && !!summary?.callerError && summary.callerError === report?.route_scan?.error;
+  const routeOnly = state.routes && report && !summary?.rows.length ? routeResult(report).scan?.removed.length : 0;
+  const contractRisk = !!(summary?.breaking || summary?.invalid);
+  const wireFirst = !!summary?.wire?.advisory && !contractRisk && !routeOnly;
+
+  return (
+    <>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div role="status" className="min-w-0">
+          <h3 className={cn("text-sm font-semibold", contractRisk ? "text-red" : routeOnly || wireFirst ? "text-amber" : "text-t1")}>
+            {state.status === "pending" ? checking : routeOnly ? routeAdvisory(routeOnly) : summary?.headline ?? "Review unavailable"}
+          </h3>
+          <p>
+            {!!summary?.rows.length && `${summary.rows.length} contract ${summary.rows.length === 1 ? "file" : "files"} · `}
+            {!!routeOnly && <>No tracked contract changes · </>}
+            {head ? "Pinned Git comparison" :
+              <>Git base <code className="text-t1" title={report?.base_commit}>{report?.base_commit?.slice(0, 12) || base}</code></>}
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-3">
+          {state.status !== "pending" && historyAction}
+          {report && !state.routes && (
+            <button type="button" className="py-2 font-medium text-accent hover:underline"
+              onClick={() => {
+                again.current?.focus();
+                void check(true);
+              }}>
+              Check HTTP routes
+            </button>
+          )}
+          <button ref={again} type="button" onClick={() => check(state.routes)} aria-disabled={state.status === "pending"}
+            className="inline-flex items-center gap-1.5 rounded-md border border-line-strong bg-bg px-3 py-2 font-medium text-accent hover:bg-bg-hover aria-disabled:opacity-50">
+            <RefreshIcon className="h-3.5 w-3.5" /> Check again
+          </button>
+        </div>
+      </div>
+      {state.status === "failed" && <p role="alert" className="rounded-md bg-amber-dim p-3 text-amber">{state.message}</p>}
+      {report?.brief && <ReviewFocus brief={report.brief} />}
+      {summary?.wire && <ReviewWire graph={graph} wire={summary.wire} lead={wireFirst} head={head} />}
+      {report && state.routes && <ReviewRoutes report={report} sharedFailure={sharedFailure} />}
+      {summary?.callerError && !sharedFailure && (
+        <p role="alert" className="rounded-md bg-amber-dim p-3 text-amber">
+          Caller scan unavailable. {summary.callerError} Verify affected callers before shipping.
+        </p>
+      )}
+      {summary && report && (summary.rows.length ? (
+        <ReviewFiles rows={summary.rows} report={report} callerError={!!summary.callerError} />
+      ) : !state.routes && (
+        <p>Changed a handler without editing its contract? Choose <strong>Check HTTP routes</strong> to find missing registrations.</p>
+      ))}
+    </>
+  );
+}
+
+interface ReviewFilesProps {
+  rows: ReviewRow[];
+  report: ExploreReview;
+  callerError: boolean;
+}
+
+function ReviewFiles({ rows, report, callerError }: ReviewFilesProps) {
+  return (
+    <ReviewList rows={rows} label="files" placeholder="Search files or callers" filter={filterReviewFiles}
+      showSearch={rows.some(({ file }) => (file.callers?.length ?? 0) > pageSize)}>
+      {(visible) => <FileSelection rows={visible} report={report} callerError={callerError} />}
+    </ReviewList>
+  );
+}
+
+function FileSelection({ rows, report, callerError }: ReviewFilesProps) {
+  const [index, setIndex] = useState(0);
+  const selected = rows[index] ?? rows[0];
+  const details = useRef<HTMLHeadingElement>(null);
+  const id = useId();
+  const { file, kind } = selected;
+  const changes = reviewChanges(file.diff?.changes ?? []);
+  const callers = kind === "breaking" && !callerError && <SourceCallers file={file} report={report} />;
+  return (
+    <>
+      {report.files.length > 1 && (
+        <div className="rounded-lg border border-line bg-bg">
+          <table aria-label="Contract files" className="w-full table-fixed text-left">
+            <thead className="text-[11px]">
+              <tr>
+                <th className="px-3 py-1.5 font-medium">Contract file</th>
+                <th className="w-24 px-2 py-1.5 font-medium sm:w-32">Result</th>
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((row, i) => (
+                <tr key={row.file.path} className={cn("border-t border-line", row === selected && "bg-accent-dim")}>
+                  <th scope="row" className="font-normal">
+                    <button type="button" aria-pressed={row === selected} aria-controls={id}
+                      onClick={() => {
+                        setIndex(i);
+                        requestAnimationFrame(() => details.current?.focus());
+                      }}
+                      className={cn("block w-full px-3 py-2 text-left font-mono text-[11px] hover:underline",
+                        row === selected ? "border-l-2 border-accent text-accent" : "text-t1")}>
+                      {row.file.path}
+                    </button>
+                  </th>
+                  <td className="px-2 py-1 text-[11px]">
+                    {row.kind === "invalid" ? <span className="text-red">Invalid</span>
+                      : row.kind === "breaking" ? <span className="text-red">{row.file.diff?.breaking_count || 1} breaking</span>
+                      : row.kind === "warning" ? <span className="text-amber">{row.file.diff?.warning_count} {row.file.diff?.warning_count === 1 ? "warning" : "warnings"}</span>
+                      : "No breaks"}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+      <section key={file.path} id={id} className="space-y-2">
+        <h3 ref={details} tabIndex={report.files.length > 1 ? 0 : undefined} className="flex flex-wrap items-center gap-2 text-t1">
+          {file.diff?.protocol && <ProtocolBadge protocol={file.diff.protocol} />}
+          <code className="min-w-0 font-semibold">{file.path}</code>
+        </h3>
+        {kind === "invalid" || !file.diff ? (
+          <div className="space-y-1 rounded-md bg-red-dim p-3">
+            <p className="whitespace-pre-wrap text-red">{file.error || "The file could not be compared."}</p>
+            <p>Check the contract and its imports in both versions. {report.head_commit
+              ? "Start a new comparison to review a corrected commit."
+              : "Save your corrections, then choose Check again."}</p>
+          </div>
+        ) : (
+          <>
+            {changes.length !== 1 && file.diff.summary && <p>{file.diff.summary}</p>}
+            {changes.length > 1 && callers}
+            <ReviewPage rows={changes} label="changes">
+              {(visible) => <DiffChangeList changes={visible} />}
+            </ReviewPage>
+            {changes.length <= 1 && callers}
+          </>
+        )}
+      </section>
+    </>
+  );
+}
+
+function SourceCallers({ file, report }: { file: ExploreReviewFile; report: ExploreReview }) {
+  const callers = file.callers ?? [];
+  return (
+    <section className="space-y-1 rounded-lg border border-line bg-bg p-3">
+      <h4 className="font-semibold text-t1">
+        Possible callers ({callers.length}) · base <code>{report.base_commit?.slice(0, 12) || report.base}</code>
+      </h4>
+      <p>{report.caller_scan?.summary || "These matches use source at the base commit. Other callers may exist."}</p>
+      {file.caller_note && <p className="text-amber">{file.caller_note}</p>}
+      {!callers.length && !file.caller_note && (
+        <p className="text-amber">This change can still break clients. Check live traffic and callers in other repositories.</p>
+      )}
+      {!!callers.length && <CallerList callers={callers} />}
+    </section>
+  );
+}
+
+function CallerList({ callers }: { callers: ExploreReviewCaller[] }) {
+  return (
+    <ReviewPage rows={callers} label="callers">
+      {(visible) => (
+        <ul className="divide-y divide-line">
+          {visible.map((caller, index) => (
+            <li key={index} className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5 py-1.5 font-mono text-[11px]">
+              <span className="text-t1">{caller.consumer} &rarr; {caller.producer}</span>
+              <span className="text-accent">{caller.operation_key}</span>
+              <span className="select-all">{caller.evidence || caller.source}</span>
+            </li>
+          ))}
+        </ul>
+      )}
+    </ReviewPage>
+  );
+}
+
+function routeAdvisory(count: number) {
+  return `Advisory · ${count} possible route ${count === 1 ? "removal" : "removals"}`;
+}
+
+function ReviewRoutes({ report, sharedFailure }: { report: ExploreReview; sharedFailure?: boolean }) {
+  const { scan, error } = routeResult(report);
+  const [open, setOpen] = useState(!report.files?.length);
+  const id = useId();
+  if (!scan) {
+    return (
+      <div role="alert" className="space-y-1 rounded-md bg-amber-dim p-3 text-amber">
+        <p>{sharedFailure ? "HTTP route check and caller scan unavailable." : "HTTP route check unavailable."} {error}</p>
+        <p className="text-t2">Verify the tracked files and local Git revision, then choose Check again.</p>
+      </div>
+    );
+  }
+  const count = scan.removed.length;
+  if (!count) return <p role="status">No missing HTTP route registrations detected in tracked source.</p>;
+  return (
+    <section aria-label="HTTP route check" className="rounded-lg border border-line-strong bg-amber-dim p-3">
+      {!!report.files?.length && (
+        <div className="flex flex-wrap items-center justify-between gap-x-2">
+          <h3 aria-live="polite" className="font-semibold text-amber">{routeAdvisory(count)}</h3>
+          <button type="button" className="py-1 font-medium text-accent hover:underline" aria-expanded={open}
+            aria-controls={id} onClick={() => setOpen(!open)}>
+            {open ? "Hide routes" : "Show routes"}
+          </button>
+        </div>
+      )}
+      <div id={id} hidden={!open} className="space-y-2">
+        <p>Check the base handlers and callers below for moves, renames or dynamic routes.</p>
+        <ReviewList rows={scan.removed} label="routes" placeholder="Search routes, probes or callers" filter={filterReviewRoutes}
+          showSearch={scan.removed.some((route) =>
+            (route.callers?.length ?? 0) > pageSize || (route.probes?.length ?? 0) > pageSize)}>
+          {(visible) => visible.map((route, index) => <RouteEvidence key={index} route={route} head={report.head_commit} />)}
+        </ReviewList>
+      </div>
+    </section>
+  );
+}
+
+function RouteEvidence({ route, head }: { route: ExploreReviewRoute; head?: string }) {
+  const callers = route.callers ?? [];
+  return (
+    <section aria-label={`${route.service_name} ${route.route}`} className="space-y-1 rounded-md bg-bg p-3">
+      <h4 className="flex flex-wrap gap-x-2 font-medium text-t1">
+        <code>{route.route}</code>
+        <span>{route.service_name}</span>
+      </h4>
+      <p>Previous handler · <code className="select-all">{route.location}</code></p>
+      {route.probes?.length ? (
+        <>
+          <p className="text-amber">{head ? "Check whether these probes at the head commit still need the previous handler."
+            : "Check these probes in the working tree before removing the handler."}</p>
+          <ReviewPage rows={route.probes} label="probes">
+            {(visible) => visible.map((p, index) => (
+              <p key={index}>
+                {p.kind} · {p.chart ? `Helm chart ${p.chart} (render to verify)` :
+                  [p.namespace, p.workload].filter(Boolean).join("/")} · <code className="select-all">{p.location}</code>
+              </p>
+            ))}
+          </ReviewPage>
+        </>
+      ) : route.guidance && <p className="text-amber">{route.guidance}</p>}
+      {(route.spec_path || route.operation) && (
+        <p>OpenAPI · <code>{[route.spec_path, route.operation !== route.route && route.operation].filter(Boolean).join(" · ")}</code></p>
+      )}
+      {callers.length ? (
+        <>
+          <p className="font-medium text-t1">Possible callers ({callers.length})</p>
+          <CallerList callers={callers} />
+        </>
+      ) : (
+        <p>No matching callers found. Check live traffic and other repositories.</p>
+      )}
+    </section>
+  );
+}

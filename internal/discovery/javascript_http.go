@@ -1,0 +1,679 @@
+package discovery
+
+import (
+	"fmt"
+	"regexp"
+	"strings"
+)
+
+// This small lexer handles call argument boundaries and template strings. It
+// never runs a package manager, a compiler plugin, or a repository script.
+type jsToken struct {
+	value   string
+	line    int
+	literal bool
+}
+
+// Preserve only simple leading expressions for lexical resolution. Path
+// parameter expressions remain anonymous and never enter scan evidence.
+var jsName = regexp.MustCompile(`^[a-zA-Z_$][a-zA-Z_$0-9]*$`)
+var jsSegment = regexp.MustCompile(`^([a-zA-Z_$][a-zA-Z_$0-9]*)\[([a-zA-Z_$][a-zA-Z_$0-9]*)(?:\.[a-zA-Z_$][a-zA-Z_$0-9]*)*\]$`)
+
+func jsString(src string, start, depth int) (string, int) {
+	quote := src[start]
+	var value strings.Builder
+	if depth > 12 {
+		return "", len(src)
+	}
+	for i := start + 1; i < len(src); i++ {
+		switch {
+		case src[i] == quote:
+			return value.String(), i + 1
+		case src[i] == '\\' && i+1 < len(src):
+			i++
+			value.WriteByte(src[i])
+		case quote == '`' && strings.HasPrefix(src[i:], "${"):
+			begin := i + 2
+			level := 1
+			i = begin
+			for i < len(src) && level > 0 {
+				switch src[i] {
+				case '"', '\'', '`':
+					_, i = jsString(src, i, depth+1)
+					continue
+				case '{':
+					level++
+				case '}':
+					level--
+				}
+				i++
+			}
+			if level != 0 {
+				return "", len(src)
+			}
+			expr := strings.TrimSpace(src[begin : i-1])
+			if value.Len() == 0 && reJSEnvDot.MatchString(expr) {
+				value.WriteString("{" + reJSEnvDot.FindStringSubmatch(expr)[1] + "}")
+			} else if value.Len() == 0 && jsName.MatchString(expr) {
+				value.WriteString("{=" + expr + "}")
+			} else if value.String() == "/" && jsSegment.MatchString(expr) {
+				match := jsSegment.FindStringSubmatch(expr)
+				value.WriteString("{@" + match[1] + ":" + match[2] + "}")
+			} else if strings.Contains(expr, "?${") {
+				value.WriteByte('?')
+			} else {
+				value.WriteString("{}")
+			}
+			i--
+		default:
+			value.WriteByte(src[i])
+		}
+	}
+	return "", len(src)
+}
+
+func jsIdentifier(b byte) bool {
+	return b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9' || b == '_' || b == '$'
+}
+
+// Recognize a quoted JSX placeholder or a literal arm of a simple conditional.
+// Never mask a whole expression: it may contain calls with real destinations.
+func jsxPlaceholder(before []jsToken, tail string) bool {
+	before = before[max(0, len(before)-96):]
+	i := len(before) - 1
+	if i < 3 || before[i].literal {
+		return false
+	}
+	switch before[i].value {
+	case "=": // placeholder="..."
+	case "{", "?", ":":
+		next := strings.TrimLeft(tail, " \t\r\n")
+		if len(next) == 0 || (next[0] != '}' && next[0] != ':') {
+			return false
+		}
+		i = jsxOpener(before, "{") - 1
+	default:
+		return false
+	}
+	if i < 3 || before[i].value != "=" || before[i-1].value != "placeholder" ||
+		(!before[i-2].literal && (before[i-2].value == "-" || before[i-2].value == ".")) {
+		return false
+	}
+	tag := jsxOpener(before[:i-1], "<")
+	return tag >= 0 && jsName.MatchString(before[tag+1].value)
+}
+
+// Skip balanced expressions in earlier props and conditional tests. Stop
+// at the boundary of an enclosing call, block, or already closed tag.
+func jsxOpener(tokens []jsToken, want string) int {
+	depth := 0
+	for i := len(tokens) - 1; i >= 0; i-- {
+		if tokens[i].literal {
+			continue
+		}
+		v := tokens[i].value
+		if depth == 0 && v == want {
+			return i
+		}
+		switch v {
+		case "}", "]", ")":
+			depth++
+		case "{", "[", "(":
+			if depth == 0 {
+				return -1
+			}
+			depth--
+		case ">", ";", "const", "let", "var":
+			if depth == 0 && want == "<" {
+				return -1
+			}
+		}
+	}
+	return -1
+}
+
+func jsTokens(src string) ([]jsToken, string) {
+	// Most source files average several bytes per token. Cap the hint
+	// for bundles containing very long string literals.
+	tokens := make([]jsToken, 0, min(len(src)/6, 16384))
+	var masked []byte
+	line := 1
+	for i := 0; i < len(src); {
+		start := i
+		t := jsToken{line: line}
+		switch {
+		case src[i] <= ' ':
+			i++
+		case strings.HasPrefix(src[i:], "//"):
+			if n := strings.IndexByte(src[i:], '\n'); n >= 0 {
+				i += n
+			} else {
+				i = len(src)
+			}
+			masked = maskComment(src, masked, start, i)
+		case strings.HasPrefix(src[i:], "/*"):
+			if n := strings.Index(src[i+2:], "*/"); n >= 0 {
+				i += n + 4
+			} else {
+				i = len(src)
+			}
+			masked = maskComment(src, masked, start, i)
+		case src[i] == '"' || src[i] == '\'' || src[i] == '`':
+			t.literal = true
+			t.value, i = jsString(src, i, 0)
+			if strings.Contains(t.value, "://") && jsxPlaceholder(tokens, src[i:]) && !strings.Contains(src[start:i], "${") {
+				masked = maskComment(src, masked, start, i)
+			}
+		case jsIdentifier(src[i]):
+			for i < len(src) && jsIdentifier(src[i]) {
+				i++
+			}
+			t.value = src[start:i]
+		default:
+			i++
+			t.value = src[start:i]
+		}
+		if t.literal || t.value != "" {
+			tokens = append(tokens, t)
+		}
+		line += strings.Count(src[start:i], "\n")
+	}
+	if masked != nil {
+		src = string(masked)
+	}
+	return tokens, src
+}
+
+// Recognize request<T>(...), including object and nested generic response types.
+func jsArguments(tokens []jsToken) (args, rest []jsToken) {
+	if len(tokens) > 512 {
+		tokens = tokens[:512]
+	}
+	if len(tokens) > 0 && tokens[0].value == "<" {
+		depth := 1
+		tokens = tokens[1:]
+		for len(tokens) > 0 && depth > 0 {
+			if !tokens[0].literal {
+				switch tokens[0].value {
+				case "<":
+					depth++
+				case ">":
+					depth--
+				}
+			}
+			tokens = tokens[1:]
+		}
+		if depth != 0 {
+			return nil, nil
+		}
+	}
+	if len(tokens) == 0 || tokens[0].value != "(" {
+		return nil, nil
+	}
+	depth := 0
+	for i, t := range tokens {
+		if t.literal {
+			continue
+		}
+		switch t.value {
+		case "(":
+			depth++
+		case ")":
+			depth--
+			if depth == 0 {
+				return tokens[1:i], tokens[i+1:]
+			}
+		}
+	}
+	return nil, nil
+}
+
+// Append one placeholder per nonliteral operand. Stop at the end of
+// the URL argument, even when an operand is itself a function call.
+func jsConcat(prefix string, args []jsToken) string {
+	var b strings.Builder
+	b.WriteString(prefix)
+	start, depth := 0, 0
+	for i, t := range args {
+		if depth == 0 && i == start {
+			if t.literal {
+				b.WriteString(t.value)
+			} else {
+				b.WriteString("{}")
+			}
+		}
+		if t.literal {
+			continue
+		}
+		switch t.value {
+		case "(":
+			depth++
+		case ")":
+			depth--
+		case ",":
+			if depth == 0 {
+				return b.String()
+			}
+		case "+":
+			if depth == 0 {
+				start = i + 1
+			}
+		}
+	}
+	return b.String()
+}
+
+// Bindings live only in the declaring block and its children. Unknown
+// declarations still shadow outer values. Only immutable simple constants,
+// single-return path builders and direct request forwarders are evaluated.
+type jsBinding struct {
+	urls      []string
+	builder   bool
+	parameter bool
+	segments  []string
+	forward   string
+}
+
+type jsScope struct {
+	parent *jsScope
+	names  map[string]jsBinding
+}
+
+func (s *jsScope) bind(name string, b jsBinding) {
+	if s.names == nil {
+		s.names = map[string]jsBinding{}
+	}
+	s.names[name] = b
+}
+
+func (s *jsScope) lookup(name string) jsBinding {
+	for depth := 0; s != nil && depth < 64; depth++ {
+		if b, ok := s.names[name]; ok {
+			return b
+		}
+		s = s.parent
+	}
+	return jsBinding{}
+}
+
+// Avoid using an enclosing path constant when a function parameter hides it.
+func (s *jsScope) shadowParams(before []jsToken) {
+	n := len(before)
+	if n >= 2 && before[n-1].value == ">" && before[n-2].value == "=" {
+		n -= 2
+		if n > 0 && jsName.MatchString(before[n-1].value) {
+			s.bind(before[n-1].value, jsBinding{parameter: true})
+			return
+		}
+	}
+	for n > 0 && n > len(before)-128 && before[n-1].value != ")" {
+		switch before[n-1].value {
+		case ";", "{", "}", "=":
+			return
+		}
+		n--
+	}
+	for i := n - 2; i >= 0 && i > n-128; i-- {
+		if before[i].value == "(" {
+			if i > 0 {
+				switch before[i-1].value {
+				case "if", "while", "switch", "for":
+					return
+				}
+			}
+			for j := i + 1; j < n-1; j++ {
+				if j == i+1 || before[j-1].value == "," {
+					s.bind(before[j].value, jsBinding{parameter: true})
+				}
+			}
+			return
+		}
+	}
+}
+
+// An immutable string table can select between a small number of route
+// prefixes. Resolve only simple object literals asserted "as const".
+func jsSegments(tokens []jsToken) []string {
+	var values []string
+	for len(tokens) >= 3 && len(values) <= 8 {
+		if tokens[0].value == "}" && tokens[1].value == "as" && tokens[2].value == "const" {
+			return values
+		}
+		if !jsName.MatchString(tokens[0].value) || tokens[1].value != ":" || !tokens[2].literal || !jsName.MatchString(tokens[2].value) {
+			return nil
+		}
+		values = append(values, tokens[2].value)
+		tokens = tokens[3:]
+		if len(tokens) > 0 && tokens[0].value == "," {
+			tokens = tokens[1:]
+		}
+	}
+	return nil
+}
+
+func (s *jsScope) expand(value, parameter string) []string {
+	if strings.HasPrefix(value, "/{@") {
+		index, suffix, _ := strings.Cut(value[3:], "}")
+		name, selector, ok := strings.Cut(index, ":")
+		if !ok || parameter == "" || selector != parameter {
+			return nil
+		}
+		var urls []string
+		for _, segment := range s.lookup(name).segments {
+			urls = append(urls, "/"+segment+suffix)
+		}
+		return urls
+	}
+	if strings.HasPrefix(value, "{=") {
+		name, suffix, _ := strings.Cut(value[2:], "}")
+		b := s.lookup(name)
+		if len(b.urls) == 1 && !b.builder && len(b.urls[0])+len(suffix) <= 4096 {
+			return []string{b.urls[0] + suffix}
+		}
+		// Preserve the prior dynamic-origin behavior for a relative
+		// path, but never infer a path from a query string alone.
+		value = "{}" + suffix
+	}
+	return []string{value}
+}
+
+func jsRequestName(name string) bool {
+	return strings.HasPrefix(name, "request") || strings.HasSuffix(name, "Request") || strings.HasPrefix(name, "fetch")
+}
+
+func jsEnd(tokens []jsToken) bool {
+	return len(tokens) == 1 || tokens[1].value == ";" || tokens[1].value == "}" || tokens[1].line > tokens[0].line && tokens[1].value != "+"
+}
+
+// Keep an explicit environment origin even if no local service matches it.
+func jsEnvOrigin(tokens []jsToken) string {
+	switch {
+	case len(tokens) >= 5 && tokens[0].value == "process":
+		tokens = tokens[1:]
+	case len(tokens) >= 7 && tokens[0].value == "import" && tokens[1].value == "." && tokens[2].value == "meta":
+		tokens = tokens[3:]
+	default:
+		return ""
+	}
+	if tokens[0].value == "." && tokens[1].value == "env" && tokens[2].value == "." && jsName.MatchString(tokens[3].value) {
+		return tokens[3].value
+	}
+	return ""
+}
+
+func (s *jsScope) declaration(tokens []jsToken) {
+	if len(tokens) < 4 || !jsName.MatchString(tokens[1].value) {
+		return
+	}
+	name := tokens[1].value
+	s.bind(name, jsBinding{})
+	switch tokens[0].value {
+	case "function":
+		params, body := jsArguments(tokens[2:])
+		if len(body) >= 2 && body[0].value == ":" && body[1].value == "string" {
+			body = body[2:]
+		}
+		if len(params) > 0 && len(body) >= 4 && body[0].value == "{" && body[1].value == "return" && body[2].literal &&
+			(body[3].value == "}" || body[3].value == ";" && len(body) >= 5 && body[4].value == "}") {
+			s.bind(name, jsBinding{urls: s.expand(body[2].value, params[0].value), builder: true})
+		}
+	case "const":
+		init := tokens[2:]
+		if len(init) >= 4 && init[0].value == ":" && init[1].value == "string" {
+			init = init[2:]
+		}
+		if init[0].value != "=" {
+			return
+		}
+		init = init[1:]
+		switch env := jsEnvOrigin(init); {
+		case init[0].literal && jsEnd(init):
+			s.bind(name, jsBinding{urls: s.expand(init[0].value, "")})
+		case env != "":
+			s.bind(name, jsBinding{urls: []string{"{" + env + "}"}})
+		case init[0].value == "{":
+			s.bind(name, jsBinding{segments: jsSegments(init[1:])})
+		default:
+			// const read = <T>(path: string) => request<T>(session, path)
+			params, body := jsArguments(init)
+			if len(params) == 0 || len(body) < 4 || body[0].value != "=" || body[1].value != ">" || !jsRequestName(body[2].value) {
+				return
+			}
+			args, _ := jsArguments(body[3:])
+			parts := jsCallParts(args)
+			if len(parts) == 0 || (body[2].value == "fetch" && !jsKnownFetchOptions(parts)) {
+				return
+			}
+			// Some wrappers accept a client or token before the URL.
+			addr := parts[0]
+			if len(parts) > 1 && body[2].value != "fetch" && len(addr) == 1 && !addr[0].literal && addr[0].value != params[0].value && len(s.lookup(addr[0].value).urls) == 0 {
+				addr = parts[1]
+			}
+			if len(addr) == 1 && !addr[0].literal && addr[0].value == params[0].value {
+				s.bind(name, jsBinding{forward: jsRequestMethod(args, "")})
+			}
+		}
+	}
+}
+
+// A wrapper may take a request callback and a path argument. Honor options in
+// that callback while excluding nested headers or bodies. A method on Axios
+// comes from the function name, not the payload.
+func jsRequestMethod(args []jsToken, method string) string {
+	if method != "" {
+		return method
+	}
+	objects := 0
+	for i, t := range args {
+		if objects == 1 && t.value == "method" && i+1 < len(args) {
+			switch args[i+1].value {
+			case ":":
+				if i+2 >= len(args) || !args[i+2].literal || !isHTTPMethod(strings.ToUpper(args[i+2].value)) {
+					return ""
+				}
+				method = strings.ToUpper(args[i+2].value)
+			case ",", "}":
+				if i > 0 && (args[i-1].value == "{" || args[i-1].value == ",") {
+					return ""
+				}
+			}
+		}
+		if !t.literal {
+			switch t.value {
+			case "{":
+				objects++
+			case "}":
+				objects--
+			}
+		}
+	}
+	if method == "" {
+		return "GET"
+	}
+	return method
+}
+
+func jsCallParts(args []jsToken) [][]jsToken {
+	var parts [][]jsToken
+	start, depth := 0, 0
+	for i, t := range args {
+		if t.literal {
+			continue
+		}
+		switch t.value {
+		case "{", "(", "[":
+			depth++
+		case "}", ")", "]":
+			depth--
+		case ",":
+			if depth == 0 {
+				parts = append(parts, args[start:i])
+				start = i + 1
+			}
+		}
+	}
+	if start < len(args) {
+		parts = append(parts, args[start:])
+	}
+	return parts
+}
+
+// A variable initializer or a spread can replace fetch's default method.
+// A subsequent explicit method overrides a prior spread.
+func jsKnownFetchOptions(parts [][]jsToken) bool {
+	if len(parts) < 2 {
+		return true
+	}
+	options := parts[1]
+	if len(options) < 2 || options[0].value != "{" {
+		return false
+	}
+	known := true
+	for _, field := range jsCallParts(options[1 : len(options)-1]) {
+		if len(field) >= 3 {
+			switch field[0].value {
+			case ".":
+				known = false
+			case "method":
+				known = true
+			}
+		}
+	}
+	return known
+}
+
+// Resolve a complete argument only. A fallback literal in a conditional
+// expression is not enough evidence for an operation.
+func (s *jsScope) argumentURLs(arg []jsToken) []string {
+	if len(arg) == 0 {
+		return nil
+	}
+	t := arg[0]
+	b := s.lookup(t.value)
+	if !t.literal && b.builder {
+		params, rest := jsArguments(arg[1:])
+		if len(rest) != 0 || len(params) == 0 {
+			return nil
+		}
+		// A fixed selector must not expand to every entry of a string
+		// table. Accept multiple values only for a forwarded parameter.
+		if len(b.urls) > 1 && (len(params) != 1 || params[0].literal || !s.lookup(params[0].value).parameter) {
+			return nil
+		}
+		return b.urls
+	}
+	if env := jsEnvOrigin(arg); env != "" {
+		for i, part := range arg {
+			if part.value == "+" && i+1 < len(arg) {
+				return []string{jsConcat("{"+env+"}", arg[i+1:])}
+			}
+		}
+		return nil
+	}
+	urls := b.urls
+	if t.literal {
+		urls = s.expand(t.value, "")
+	}
+	if len(arg) == 1 {
+		return urls
+	}
+	if len(arg) < 3 || arg[1].value != "+" {
+		return nil
+	}
+	if len(urls) == 1 {
+		return []string{jsConcat(urls[0], arg[2:])}
+	}
+	if len(urls) == 0 && !t.literal && !b.parameter && jsName.MatchString(t.value) {
+		return []string{jsConcat("{}", arg[2:])}
+	}
+	return nil
+}
+
+func (s *jsScope) requestURLs(args []jsToken, firstOnly, fetch bool) []string {
+	parts := jsCallParts(args)
+	if fetch && !jsKnownFetchOptions(parts) {
+		return nil
+	}
+	for i, arg := range parts {
+		if firstOnly && i > 0 {
+			break
+		}
+		urls := s.argumentURLs(arg)
+		if len(urls) == 0 {
+			continue
+		}
+		raw, _ := splitOrigin(urls[0])
+		if strings.HasPrefix(raw, "/") || strings.HasPrefix(raw, "http://") || strings.HasPrefix(raw, "https://") {
+			return urls
+		}
+	}
+	return nil
+}
+
+func analyzeJSHTTP(sig *codeSignals, path, content string) string {
+	if !strings.Contains(content, "etch") && !strings.Contains(content, "equest") && !strings.Contains(content, "axios") && !strings.Contains(content, "://") && !strings.Contains(content, ".env") && !reJSRoute.MatchString(content) {
+		return content
+	}
+	tokens, content := jsTokens(content)
+	scope := &jsScope{}
+	for i, t := range tokens {
+		if t.literal {
+			continue
+		}
+		switch t.value {
+		case "{":
+			scope = &jsScope{parent: scope}
+			scope.shadowParams(tokens[:i])
+			continue
+		case "}":
+			if scope.parent != nil {
+				scope = scope.parent
+			}
+			continue
+		case "const", "let", "var", "function":
+			scope.declaration(tokens[i:])
+			continue
+		}
+		if i >= 2 && tokens[i-1].value == "." && isHTTPMethod(strings.ToUpper(t.value)) {
+			switch tokens[i-2].value {
+			case "app", "router", "server", "fastify", "hono", "api":
+				// A handler body can be long. Only the opening argument
+				// is necessary to recognize a literal route registration.
+				args := tokens[i+1:]
+				if len(args) > 3 && args[0].value == "(" && args[1].literal && args[2].value == "," && !strings.Contains(args[1].value, "{}") && !strings.Contains(args[1].value, "{@") {
+					sig.addRoute(strings.ToUpper(t.value), args[1].value, path, t.line)
+				}
+				continue
+			}
+		}
+		if i+1 >= len(tokens) || (tokens[i+1].value != "(" && tokens[i+1].value != "<") {
+			continue
+		}
+		var method string
+		if i == 0 || tokens[i-1].value != "." {
+			method = scope.lookup(t.value).forward
+		} else if i >= 2 && tokens[i-2].value == "axios" && isHTTPMethod(strings.ToUpper(t.value)) {
+			method = strings.ToUpper(t.value)
+		}
+		if method == "" && !jsRequestName(t.value) {
+			continue
+		}
+		firstOnly := method != "" || t.value == "fetch"
+		args, _ := jsArguments(tokens[i+1:])
+		method = jsRequestMethod(args, method)
+		if method == "" {
+			continue
+		}
+		callScope := scope
+		if i >= 2 && tokens[i-2].value == "=" && tokens[i-1].value == ">" {
+			// An expression-bodied arrow function has no opening brace.
+			callScope = &jsScope{parent: scope}
+			callScope.shadowParams(tokens[:i])
+		}
+		for _, u := range callScope.requestURLs(args, firstOnly, t.value == "fetch") {
+			raw, env := splitOrigin(u)
+			sig.addCall(method, raw, env, fmt.Sprintf("%s:%d", path, t.line))
+		}
+	}
+	return content
+}

@@ -1,15 +1,28 @@
 package api
 
 import (
+	"errors"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
 	"github.com/ashita-ai/tessera/internal/coordinator"
 	"github.com/ashita-ai/tessera/internal/domain"
+	"github.com/ashita-ai/tessera/internal/engine"
 	"github.com/ashita-ai/tessera/internal/engine/slo"
 	"github.com/ashita-ai/tessera/internal/store"
+	"github.com/ashita-ai/tessera/internal/topology"
 )
+
+type teamView struct {
+	domain.Team
+	HasSlackWebhook bool `json:"has_slack_webhook"`
+}
+
+func viewTeam(t domain.Team) teamView {
+	return teamView{Team: t, HasSlackWebhook: t.SlackWebhookURL != ""}
+}
 
 func (s *Server) handleListTeams(w http.ResponseWriter, r *http.Request) {
 	teams, err := s.store.ListTeams(r.Context())
@@ -17,7 +30,11 @@ func (s *Server) handleListTeams(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"teams": teams})
+	views := make([]teamView, len(teams))
+	for i, t := range teams {
+		views[i] = viewTeam(t)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"teams": views})
 }
 
 func (s *Server) handleCreateTeam(w http.ResponseWriter, r *http.Request) {
@@ -47,7 +64,7 @@ func (s *Server) handleCreateTeam(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	writeJSON(w, http.StatusCreated, t)
+	writeJSON(w, http.StatusCreated, viewTeam(*t))
 }
 
 func (s *Server) handleGetTeam(w http.ResponseWriter, r *http.Request) {
@@ -56,7 +73,7 @@ func (s *Server) handleGetTeam(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, t)
+	writeJSON(w, http.StatusOK, viewTeam(*t))
 }
 
 func (s *Server) handleUpdateTeam(w http.ResponseWriter, r *http.Request) {
@@ -91,7 +108,7 @@ func (s *Server) handleUpdateTeam(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, t)
+	writeJSON(w, http.StatusOK, viewTeam(*t))
 }
 
 func (s *Server) handleListServices(w http.ResponseWriter, r *http.Request) {
@@ -184,10 +201,30 @@ func (s *Server) handleGetService(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	ifaces, _ := s.store.ListInterfacesByService(r.Context(), svc.ID)
-	upstream, _ := s.store.ListDependencies(r.Context(), svc.ID, "")
-	downstream, _ := s.store.ListDependencies(r.Context(), "", svc.ID)
-	observed, _ := s.store.ListObservedOperations(r.Context(), svc.ID)
+	ifaces, err := s.store.ListInterfacesByService(r.Context(), svc.ID)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	upstream, err := s.store.ListDependencies(r.Context(), svc.ID, "")
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	downstream, err := s.store.ListDependencies(r.Context(), "", svc.ID)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	if err := topology.AnnotateDeclarations(r.Context(), s.store, upstream, downstream); err != nil {
+		writeErr(w, err)
+		return
+	}
+	observed, err := s.store.ListObservedOperations(r.Context(), svc.ID)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
 
 	type ifaceDetail struct {
 		domain.ServiceInterface
@@ -197,9 +234,12 @@ func (s *Server) handleGetService(w http.ResponseWriter, r *http.Request) {
 	for _, iface := range ifaces {
 		d := ifaceDetail{ServiceInterface: iface}
 		if iface.ActiveContractID != "" {
-			if c, err := s.store.GetContract(r.Context(), iface.ActiveContractID); err == nil {
-				d.ActiveContract = c
+			c, err := s.store.GetContract(r.Context(), iface.ActiveContractID)
+			if err != nil {
+				writeErr(w, err)
+				return
 			}
+			d.ActiveContract = c
 		}
 		detailed = append(detailed, d)
 	}
@@ -236,55 +276,66 @@ func (s *Server) handleUpdateService(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	if in.DisplayName != nil {
-		svc.DisplayName = *in.DisplayName
-	}
-	if in.Description != nil {
-		svc.Description = *in.Description
-	}
-	if in.OwnerTeamID != nil {
-		tid := strings.TrimSpace(*in.OwnerTeamID)
-		if tid != "" {
-			if t, err := s.store.GetTeam(r.Context(), tid); err == nil {
-				tid = t.ID
-			} else if t, slugErr := s.store.GetTeamBySlug(r.Context(), tid); slugErr == nil {
-				tid = t.ID
-			} else {
-				writeErr(w, err)
-				return
+	// Resolution above only pinned the identity. Another editor may have
+	// transferred this service while the request body was still arriving.
+	// Apply just the requested fields to the latest row under its lock.
+	ctx := r.Context()
+	err = s.store.WithServiceTx(ctx, svc.ID, func(st store.Store) error {
+		current, err := st.GetService(ctx, svc.ID)
+		if err != nil {
+			return err
+		}
+		if in.DisplayName != nil {
+			current.DisplayName = *in.DisplayName
+		}
+		if in.Description != nil {
+			current.Description = *in.Description
+		}
+		if in.OwnerTeamID != nil {
+			tid := strings.TrimSpace(*in.OwnerTeamID)
+			current.OwnerTeamID, current.OwnerTeamName = "", ""
+			if tid != "" {
+				team, err := st.GetTeam(ctx, tid)
+				if errors.Is(err, domain.ErrNotFound) {
+					team, err = st.GetTeamBySlug(ctx, tid)
+				}
+				if err != nil {
+					return err
+				}
+				current.OwnerTeamID, current.OwnerTeamName = team.ID, team.Name
 			}
 		}
-		svc.OwnerTeamID = tid
-	}
-	if in.Kind != nil {
-		if *in.Kind != "" && !in.Kind.Valid() {
-			writeErr(w, domain.InvalidInput("kind must be one of: service, database, queue, external"))
-			return
+		if in.Kind != nil {
+			if *in.Kind != "" && !in.Kind.Valid() {
+				return domain.InvalidInput("kind must be one of: service, database, queue, external")
+			}
+			current.Kind = *in.Kind
 		}
-		svc.Kind = *in.Kind
-	}
-	if in.Language != nil {
-		svc.Language = strings.TrimSpace(*in.Language)
-	}
-	if in.RuntimeNeeds != nil {
-		svc.RuntimeNeeds = in.RuntimeNeeds
-	}
-	if in.RepoURL != nil {
-		svc.RepoURL = *in.RepoURL
-	}
-	if in.RepoPath != nil {
-		svc.RepoPath = *in.RepoPath
-	}
-	if in.OTelServiceName != nil {
-		svc.OTelServiceName = *in.OTelServiceName
-	}
-	if in.Tier != nil {
-		svc.Tier = *in.Tier
-	}
-	if in.Tags != nil {
-		svc.Tags = in.Tags
-	}
-	if err := s.store.UpdateService(r.Context(), svc); err != nil {
+		if in.Language != nil {
+			current.Language = strings.TrimSpace(*in.Language)
+		}
+		if in.RuntimeNeeds != nil {
+			current.RuntimeNeeds = in.RuntimeNeeds
+		}
+		if in.RepoURL != nil {
+			current.RepoURL = *in.RepoURL
+		}
+		if in.RepoPath != nil {
+			current.RepoPath = *in.RepoPath
+		}
+		if in.OTelServiceName != nil {
+			current.OTelServiceName = *in.OTelServiceName
+		}
+		if in.Tier != nil {
+			current.Tier = *in.Tier
+		}
+		if in.Tags != nil {
+			current.Tags = in.Tags
+		}
+		svc = current
+		return st.UpdateService(ctx, current)
+	})
+	if err != nil {
 		writeErr(w, err)
 		return
 	}
@@ -340,6 +391,14 @@ func (s *Server) handleCreateInterface(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, domain.InvalidInput("valid name and protocol (openapi, grpc, graphql, asyncapi, json_schema) are required"))
 		return
 	}
+	if in.CompatibilityMode != "" && !in.CompatibilityMode.Valid() {
+		writeErr(w, domain.InvalidInput("unsupported compatibility mode"))
+		return
+	}
+	if in.SemverMode != "" && in.SemverMode != domain.SemverAuto && in.SemverMode != domain.SemverEnforce && in.SemverMode != domain.SemverSuggest {
+		writeErr(w, domain.InvalidInput("unsupported semver mode"))
+		return
+	}
 	iface := &domain.ServiceInterface{
 		ServiceID:         svc.ID,
 		Name:              strings.TrimSpace(in.Name),
@@ -385,6 +444,10 @@ func (s *Server) handlePublishService(w http.ResponseWriter, r *http.Request) {
 	var in coordinator.PublishInput
 	if err := decodeJSON(r, &in); err != nil {
 		writeErr(w, err)
+		return
+	}
+	if in.Force && !s.isAdmin(r) {
+		writeErr(w, domain.ErrForbidden)
 		return
 	}
 	in.ServiceID = svc.ID
@@ -436,6 +499,10 @@ func (s *Server) handleStatelessDiff(w http.ResponseWriter, r *http.Request) {
 	if in.CompatibilityMode == "" {
 		in.CompatibilityMode = domain.CompatBackward
 	}
+	if !in.CompatibilityMode.Valid() {
+		writeErr(w, domain.InvalidInput("unsupported compatibility mode"))
+		return
+	}
 	eng, err := s.engines.Get(in.Protocol)
 	if err != nil {
 		writeErr(w, err)
@@ -447,14 +514,7 @@ func (s *Server) handleStatelessDiff(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if sloChanges := slo.Diff(in.OldGuarantees, in.NewGuarantees, in.CompatibilityMode); len(sloChanges) > 0 {
-		res.Changes = append(res.Changes, sloChanges...)
-		for _, ch := range sloChanges {
-			if ch.Severity == domain.SeverityBreaking {
-				res.BreakingCount++
-				res.IsBreaking = true
-				res.ChangeType = domain.ChangeMajor
-			}
-		}
+		res = engine.FinalizeDiff(in.Protocol, in.CompatibilityMode, append(res.Changes, sloChanges...))
 	}
 	writeJSON(w, http.StatusOK, res)
 }
@@ -500,76 +560,15 @@ func (s *Server) handleDrift(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, report)
 }
 
-func (s *Server) handleListDependencies(w http.ResponseWriter, r *http.Request) {
-	q := r.URL.Query()
-	deps, err := s.store.ListDependencies(r.Context(), q.Get("consumer_service_id"), q.Get("producer_service_id"))
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"dependencies": deps})
-}
-
-func (s *Server) handleUpsertDependency(w http.ResponseWriter, r *http.Request) {
-	var in struct {
-		ConsumerServiceID string                  `json:"consumer_service_id"`
-		ProducerServiceID string                  `json:"producer_service_id"`
-		InterfaceID       string                  `json:"interface_id"`
-		OperationKey      string                  `json:"operation_key"`
-		UsedFields        []string                `json:"used_fields"`
-		Source            domain.DependencySource `json:"source"`
-		PinnedVersion     string                  `json:"pinned_version"`
-	}
-	if err := decodeJSON(r, &in); err != nil {
-		writeErr(w, err)
-		return
-	}
-	if in.ConsumerServiceID == "" || in.ProducerServiceID == "" {
-		writeErr(w, domain.InvalidInput("consumer_service_id and producer_service_id are required"))
-		return
-	}
-	cSvc, err := s.resolveService(r, in.ConsumerServiceID)
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	pSvc, err := s.resolveService(r, in.ProducerServiceID)
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	dep := &domain.ServiceDependency{
-		ConsumerServiceID: cSvc.ID,
-		ProducerServiceID: pSvc.ID,
-		InterfaceID:       in.InterfaceID,
-		OperationKey:      in.OperationKey,
-		UsedFields:        in.UsedFields,
-		Source:            in.Source,
-		PinnedVersion:     in.PinnedVersion,
-		Confidence:        1.0,
-	}
-	if err := s.store.UpsertDependency(r.Context(), dep); err != nil {
-		writeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusCreated, dep)
-}
-
-func (s *Server) handleDeleteDependency(w http.ResponseWriter, r *http.Request) {
-	if err := s.store.DeleteDependency(r.Context(), r.PathValue("id")); err != nil {
-		writeErr(w, err)
-		return
-	}
-	w.WriteHeader(http.StatusNoContent)
-}
-
 func (s *Server) handleListChangeSets(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	list, err := s.store.ListChangeSets(r.Context(), store.ChangeSetFilter{
-		ServiceID: q.Get("service_id"),
-		Status:    domain.ChangeSetStatus(q.Get("status")),
-		Limit:     queryInt(r, "limit", 100),
-		Offset:    queryInt(r, "offset", 0),
+		Query:         q.Get("q"),
+		ServiceID:     q.Get("service_id"),
+		ParticipantID: q.Get("participant_id"),
+		Status:        domain.ChangeSetStatus(q.Get("status")),
+		Limit:         queryInt(r, "limit", 100),
+		Offset:        queryInt(r, "offset", 0),
 	})
 	if err != nil {
 		writeErr(w, err)
@@ -579,26 +578,16 @@ func (s *Server) handleListChangeSets(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleGetChangeSet(w http.ResponseWriter, r *http.Request) {
-	cs, err := s.store.GetChangeSet(r.Context(), r.PathValue("id"))
+	result, err := s.coordinator.GetReview(r.Context(), r.PathValue("id"))
 	if err != nil {
 		writeErr(w, err)
 		return
 	}
-	acks, _ := s.store.ListAcknowledgments(r.Context(), cs.ID)
-	writeJSON(w, http.StatusOK, map[string]any{
-		"changeset":       cs,
-		"acknowledgments": acks,
-	})
+	writeJSON(w, http.StatusOK, result)
 }
 
 func (s *Server) handleAcknowledgeChangeSet(w http.ResponseWriter, r *http.Request) {
-	var in struct {
-		ConsumerServiceID string             `json:"consumer_service_id"`
-		Response          domain.AckResponse `json:"response"`
-		Actor             string             `json:"actor"`
-		Notes             string             `json:"notes"`
-		MigrationDeadline *time.Time         `json:"migration_deadline"`
-	}
+	var in coordinator.ConsumerResponse
 	if err := decodeJSON(r, &in); err != nil {
 		writeErr(w, err)
 		return
@@ -612,18 +601,27 @@ func (s *Server) handleAcknowledgeChangeSet(w http.ResponseWriter, r *http.Reque
 		writeErr(w, err)
 		return
 	}
-	cs, published, err := s.coordinator.Acknowledge(r.Context(), r.PathValue("id"), cSvc.ID, in.Response, in.Actor, in.Notes, in.MigrationDeadline)
+	if !s.isAdmin(r) {
+		key, ok := r.Context().Value(authCtxKey{}).(*domain.APIKey)
+		if !ok || key.TeamID == "" || key.TeamID != cSvc.OwnerTeamID {
+			writeErr(w, domain.ErrForbidden)
+			return
+		}
+	}
+	in.ConsumerServiceID = cSvc.ID
+	result, err := s.coordinator.Respond(r.Context(), r.PathValue("id"), in)
 	if err != nil {
 		writeErr(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"changeset":           cs,
-		"published_contracts": published,
-	})
+	writeJSON(w, http.StatusOK, result)
 }
 
 func (s *Server) handleForcePublishChangeSet(w http.ResponseWriter, r *http.Request) {
+	if !s.isAdmin(r) {
+		writeErr(w, domain.ErrForbidden)
+		return
+	}
 	var in struct {
 		Actor  string `json:"actor"`
 		Reason string `json:"reason"`
@@ -647,12 +645,109 @@ func (s *Server) handleForcePublishChangeSet(w http.ResponseWriter, r *http.Requ
 	})
 }
 
-func (s *Server) handleWithdrawChangeSet(w http.ResponseWriter, r *http.Request) {
+// Only the current producer team or an administrator may replace or
+// withdraw a review. The same check protects the three-way merge preview.
+func (s *Server) authorizeReviewChange(r *http.Request) error {
+	if !s.isAdmin(r) {
+		key, ok := r.Context().Value(authCtxKey{}).(*domain.APIKey)
+		if !ok || key.TeamID == "" {
+			return domain.ErrForbidden
+		}
+		cs, err := s.store.GetChangeSet(r.Context(), r.PathValue("id"))
+		if err != nil {
+			return err
+		}
+		svc, err := s.store.GetService(r.Context(), cs.ServiceID)
+		if err != nil {
+			return err
+		}
+		if svc.OwnerTeamID != key.TeamID {
+			return domain.ErrForbidden
+		}
+	}
+	return nil
+}
+
+func (s *Server) reviewActor(r *http.Request) (string, error) {
+	if err := s.authorizeReviewChange(r); err != nil {
+		return "", err
+	}
 	var in struct {
 		Actor string `json:"actor"`
 	}
-	_ = decodeJSON(r, &in)
-	cs, err := s.coordinator.WithdrawChangeSet(r.Context(), r.PathValue("id"), in.Actor)
+	if r.ContentLength != 0 {
+		if err := decodeJSON(r, &in); err != nil {
+			return "", err
+		}
+	}
+	return in.Actor, nil
+}
+
+func (s *Server) handleRebasePreview(w http.ResponseWriter, r *http.Request) {
+	if err := s.authorizeReviewChange(r); err != nil {
+		writeErr(w, err)
+		return
+	}
+	var in struct {
+		Choices coordinator.RebaseChoices `json:"choices,omitempty"`
+	}
+	if r.ContentLength != 0 {
+		if err := decodeJSON(r, &in); err != nil {
+			writeErr(w, err)
+			return
+		}
+	}
+	result, err := s.coordinator.PreviewRebase(r.Context(), r.PathValue("id"), in.Choices)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, result)
+}
+
+func (s *Server) handleRebaseChangeSet(w http.ResponseWriter, r *http.Request) {
+	if err := s.authorizeReviewChange(r); err != nil {
+		writeErr(w, err)
+		return
+	}
+	var in struct {
+		Choices coordinator.RebaseChoices `json:"choices,omitempty"`
+		Token   string                    `json:"rebase_token"`
+		Actor   string                    `json:"actor"`
+	}
+	if err := decodeJSON(r, &in); err != nil {
+		writeErr(w, err)
+		return
+	}
+	result, err := s.coordinator.RebaseChangeSet(r.Context(), r.PathValue("id"), in.Token, in.Actor, in.Choices)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{"changeset": result})
+}
+
+func (s *Server) handleRefreshChangeSet(w http.ResponseWriter, r *http.Request) {
+	actor, err := s.reviewActor(r)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	cs, err := s.coordinator.RefreshChangeSet(r.Context(), r.PathValue("id"), actor)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{"changeset": cs})
+}
+
+func (s *Server) handleWithdrawChangeSet(w http.ResponseWriter, r *http.Request) {
+	actor, err := s.reviewActor(r)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	cs, err := s.coordinator.WithdrawChangeSet(r.Context(), r.PathValue("id"), actor)
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -686,6 +781,10 @@ func (s *Server) handleListAPIKeys(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleCreateAPIKey(w http.ResponseWriter, r *http.Request) {
+	if !s.isAdmin(r) {
+		writeErr(w, domain.ErrForbidden)
+		return
+	}
 	var in struct {
 		Name           string     `json:"name"`
 		TeamID         string     `json:"team_id"`
@@ -731,11 +830,23 @@ func (s *Server) handleRevokeAPIKey(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// Webhook paths, userinfo and query parameters often contain credentials.
+func webhookOrigin(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" {
+		return ""
+	}
+	return u.Scheme + "://" + u.Host
+}
+
 func (s *Server) handleListWebhooks(w http.ResponseWriter, r *http.Request) {
 	list, err := s.store.ListWebhooks(r.Context(), r.URL.Query().Get("team_id"))
 	if err != nil {
 		writeErr(w, err)
 		return
+	}
+	for i := range list {
+		list[i].URL = webhookOrigin(list[i].URL)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"webhooks": list})
 }
@@ -773,6 +884,7 @@ func (s *Server) handleCreateWebhook(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
+	wh.URL = webhookOrigin(wh.URL)
 	writeJSON(w, http.StatusCreated, wh)
 }
 
@@ -786,15 +898,23 @@ func (s *Server) handleDeleteWebhook(w http.ResponseWriter, r *http.Request) {
 
 // resolveService resolves a path parameter by UUID, service name, or OTel service name.
 func (s *Server) resolveService(r *http.Request, ref string) (*domain.Service, error) {
-	if svc, err := s.store.GetService(r.Context(), ref); err == nil {
+	ctx := r.Context()
+	env := strings.TrimSpace(r.URL.Query().Get("environment"))
+	svc, err := s.store.GetService(ctx, ref)
+	if err == nil && (env == "" || svc.Environment == env) {
 		return svc, nil
 	}
-	env := r.URL.Query().Get("environment")
-	if env == "" {
-		env = "production"
+	if err != nil && !errors.Is(err, domain.ErrNotFound) {
+		return nil, err
 	}
-	if svc, err := s.store.GetServiceByName(r.Context(), ref, env); err == nil {
-		return svc, nil
+	// Explicit environments are a hard boundary. An unscoped OTLP lookup
+	// could otherwise send a staging publication to production.
+	if env != "" {
+		return s.store.GetServiceByName(ctx, ref, env)
 	}
-	return s.store.GetServiceByOTelName(r.Context(), ref)
+	svc, err = s.store.GetServiceByName(ctx, ref, "production")
+	if errors.Is(err, domain.ErrNotFound) {
+		return s.store.GetServiceByOTelName(ctx, ref)
+	}
+	return svc, err
 }

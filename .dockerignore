@@ -1,0 +1,12 @@
+.git
+**/node_modules
+internal/ui/dist
+bin/*
+!bin/release/
+bin/release/*
+!bin/release/tessera-linux-*
+**/*.db*
+**/.env*
+**/*.tsbuildinfo
+.claude
+.claude-flow

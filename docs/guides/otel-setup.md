@@ -68,6 +68,11 @@ Any standard OpenTelemetry SDK can export directly to Tessera over HTTP or gRPC 
 
 ## How Tessera Correlates Spans
 
+Use a shared collector or send both sides of a call to the same Tessera process. OTLP/HTTP accepts gzip, JSON and binary Protobuf. The maximum batch size is 16 MiB both on the wire and after decompression. For JSON, send a 32-digit hexadecimal trace ID and 16-digit hexadecimal span IDs. The JSON endpoint returns ingestion counts. A successful binary Protobuf export has an empty Protobuf response.
+
+When services export separately, Tessera pairs a server span with its client parent by trace ID and parent span ID. Either can arrive first. Up to 8,192 unmatched records can wait for two minutes in memory. The receiver records an explicit peer immediately if the client arrives first, so a later server span contributes operation metrics without counting that network call twice. Restarting Tessera clears unmatched records. Previously persisted dependencies remain available.
+
+
 Tessera extracts topology and latency metrics using standard OpenTelemetry semantic conventions:
 
 1. **Service Identity**: Resource attribute `service.name` maps to `Service.otel_service_name`. Unknown services are auto-created under `Unassigned (Discovered)` and tagged `auto-discovered`.
@@ -80,8 +85,10 @@ Tessera extracts topology and latency metrics using standard OpenTelemetry seman
    - **Fallback**: For uncorrelated `CLIENT` spans (e.g., when calling an uninstrumented downstream), reads `peer.service`, `net.peer.name`, or `server.address`.
 4. **Error & Latency Aggregation**: Marks errors from `STATUS_CODE_ERROR` or HTTP status `>= 500`, and computes `p50`, `p95`, and `p99` latency buckets in milliseconds.
 
-!!! tip "Set `http.route` for Clean Operation Matching"
-    Use OpenTelemetry router middleware (e.g., `otelhttp`, `otelgin`, Express/Fastify OTel instrumentation) so `http.route` carries the parameterized template (`/orders/{id}`) rather than concrete IDs (`/orders/ord_123`). Even when concrete URLs arrive, Tessera's drift analyzer matches them against OpenAPI path templates automatically.
+!!! tip "Send the route template in `http.route`"
+    Use router instrumentation such as `otelhttp` or `otelgin` to send `/orders/{id}`. An exact match takes precedence. For a concrete path, Tessera prefers the template with the most literal segments.
+
+    If two active interfaces expose `GET /orders/{id}` and `GET /orders/{orderId}`, a call to `GET /orders/42` could use either. Tessera groups the call under `GET /orders/{}`. A breaking change to either route checks this caller. A change to both counts the call once. Choose the intended interface and operation when declaring the dependency. Tessera cannot recover ambiguity from older calls already stored under a specific template.
 
 ## Testing Trace Ingestion with `curl`
 

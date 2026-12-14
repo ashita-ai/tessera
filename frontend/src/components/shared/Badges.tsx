@@ -6,7 +6,7 @@ export function NodeKindBadge({ kind, className }: { kind?: string; className?: 
   return (
     <span
       className={cn(
-        "inline-flex items-center gap-1.5 rounded border px-1.5 py-0.5 font-mono text-[10px] font-medium uppercase tracking-wider",
+        "inline-flex items-center gap-1.5 rounded border px-1.5 py-0.5 text-2xs font-semibold uppercase tracking-wide",
         className,
       )}
       style={{
@@ -43,7 +43,7 @@ export function LanguageBadge({ language, className }: { language?: string; clas
   return (
     <span
       className={cn(
-        "inline-flex items-center rounded border border-line-strong bg-bg-surface px-1.5 py-0.5 font-mono text-[10px] text-t2",
+        "inline-flex items-center rounded border border-line-strong bg-bg-surface px-1.5 py-0.5 font-mono text-2xs text-t2",
         className,
       )}
     >
@@ -57,7 +57,7 @@ export function ProtocolBadge({ protocol, className }: { protocol: string; class
   return (
     <span
       className={cn(
-        "inline-flex items-center gap-1.5 rounded border px-1.5 py-0.5 font-mono text-[10px] font-medium uppercase tracking-wider",
+        "inline-flex items-center gap-1.5 rounded border px-1.5 py-0.5 text-2xs font-semibold uppercase tracking-wide",
         className,
       )}
       style={{
@@ -83,7 +83,7 @@ export function TierBadge({ tier, className }: { tier?: string; className?: stri
   return (
     <span
       className={cn(
-        "inline-flex items-center rounded border px-1.5 py-0.5 font-mono text-[10px] uppercase tracking-wider",
+        "inline-flex items-center rounded border px-1.5 py-0.5 text-2xs font-medium uppercase tracking-wide",
         styles,
         className,
       )}
@@ -106,7 +106,7 @@ export function StatusBadge({ status, className }: { status: string; className?:
   return (
     <span
       className={cn(
-        "inline-flex items-center gap-1.5 rounded border px-2 py-0.5 font-mono text-[10px] font-medium uppercase tracking-wider",
+        "inline-flex items-center gap-1.5 rounded border px-2 py-0.5 text-2xs font-semibold uppercase tracking-wide",
         styles,
         className,
       )}
@@ -139,7 +139,7 @@ export function SeverityBadge({ severity, className }: { severity: string; class
   return (
     <span
       className={cn(
-        "inline-flex items-center rounded border px-1.5 py-0.5 font-mono text-[10px] font-medium uppercase tracking-wider",
+        "inline-flex items-center rounded border px-1.5 py-0.5 text-2xs font-semibold uppercase tracking-wide",
         styles,
         className,
       )}
@@ -160,7 +160,7 @@ export function SourceBadge({ source, className }: { source: string; className?:
   return (
     <span
       className={cn(
-        "inline-flex items-center rounded border px-1.5 py-0.5 font-mono text-[10px] uppercase tracking-wider",
+        "inline-flex items-center rounded border px-1.5 py-0.5 text-2xs font-medium uppercase tracking-wide",
         styles,
         className,
       )}
@@ -183,12 +183,12 @@ export function DirectionBadge({ direction, className }: { direction?: string; c
           : d === "request"
             ? "border-sky-400/30 bg-sky-400/10 text-sky-300"
             : d === "response"
-              ? "border-emerald-400/30 bg-emerald-400/10 text-emerald-300"
+              ? "border-orange-400/30 bg-orange-400/10 text-orange-300"
               : "border-line bg-bg-surface text-t2";
   return (
     <span
       className={cn(
-        "inline-flex items-center rounded border px-1.5 py-0.5 font-mono text-[10px] uppercase tracking-wider",
+        "inline-flex items-center rounded border px-1.5 py-0.5 text-2xs font-medium uppercase tracking-wide",
         color,
         className,
       )}
@@ -204,7 +204,7 @@ export function MethodBadge({ method, className }: { method: string; className?:
     m === "GET" || m === "QUERY"
       ? "bg-accent-dim text-accent border-accent/25"
       : m === "POST" || m === "MUTATION"
-        ? "bg-indigo-400/10 text-indigo-300 border-indigo-400/25"
+        ? "bg-sky-400/10 text-sky-300 border-sky-400/25"
         : m === "PUT" || m === "PATCH"
           ? "bg-amber-dim text-amber border-amber/25"
           : m === "DELETE"
@@ -215,7 +215,7 @@ export function MethodBadge({ method, className }: { method: string; className?:
   return (
     <span
       className={cn(
-        "inline-flex min-w-[48px] justify-center rounded border px-1.5 py-0.5 font-mono text-[10px] font-semibold uppercase tracking-wider",
+        "inline-flex min-w-[48px] justify-center rounded border px-1.5 py-0.5 font-mono text-2xs font-semibold uppercase tracking-wide",
         styles,
         className,
       )}

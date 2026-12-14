@@ -51,8 +51,9 @@ export function ToastProvider({ children }: { children: ReactNode }) {
         {items.map((item) => (
           <div
             key={item.id}
+            role={item.tone === "error" ? "alert" : "status"}
             className={cn(
-              "pointer-events-auto flex items-start gap-2.5 rounded-lg border px-3.5 py-3 shadow-2xl animate-enter",
+              "pointer-events-auto flex items-start gap-2.5 rounded-xl border px-3.5 py-3 shadow-2xl animate-enter [overflow-wrap:anywhere]",
               item.tone === "success"
                 ? "border-green/30 bg-bg-raised text-t1"
                 : item.tone === "error"
@@ -77,15 +78,15 @@ export function ToastProvider({ children }: { children: ReactNode }) {
               )}
             </div>
             <div className="min-w-0 flex-1">
-              <p className="text-xs font-medium text-t1">{item.title}</p>
+              <p className="text-sm font-medium text-t1">{item.title}</p>
               {item.description && (
-                <p className="mt-0.5 break-words text-[11px] text-t2">{item.description}</p>
+                <p className="mt-0.5 break-words text-xs text-t2">{item.description}</p>
               )}
             </div>
             <button
               type="button"
               onClick={() => dismiss(item.id)}
-              className="text-t3 hover:text-t1"
+              className="-m-1.5 rounded-md p-1.5 text-t3 hover:bg-bg-hover hover:text-t1"
               aria-label="Dismiss"
             >
               <CloseIcon className="h-3.5 w-3.5" />

@@ -473,3 +473,23 @@ func TestParseDockerAndKubernetesLiveInfra(t *testing.T) {
 		}
 	}
 }
+
+func TestComposeEvidenceIsStableAcrossEquivalentMappings(t *testing.T) {
+	root := t.TempDir()
+	for _, vars := range []string{"ZETA_URL: http://catalog:8080\n      ALPHA_URL: http://catalog:9090", "ALPHA_URL: http://catalog:9090\n      ZETA_URL: http://catalog:8080"} {
+		mustWriteFile(t, filepath.Join(root, "compose.yaml"), "services:\n  catalog:\n    image: example/catalog\n  ordering:\n    image: example/ordering\n    environment:\n      "+vars+"\n")
+		result, err := discovery.AutoDetect(root, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var evidence []string
+		for _, dep := range result.Dependencies {
+			if dep.Consumer == "ordering" && dep.Producer == "catalog" && dep.Source == "docker-compose:env" {
+				evidence = append(evidence, dep.Evidence)
+			}
+		}
+		if !slices.Equal(evidence, []string{"env:ALPHA_URL"}) {
+			t.Fatalf("unstable environment evidence: %v", evidence)
+		}
+	}
+}

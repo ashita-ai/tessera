@@ -1,0 +1,93 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { api, ApiError } from "../src/lib/api.ts";
+import {
+  filterHistory, historyCounts, historyFindings, historyMapContext, historyMatchesSession,
+} from "../src/lib/exploreHistory.ts";
+import { reviewMatchesSession } from "../src/lib/exploreReview.ts";
+
+const latest = "a".repeat(40);
+const entry = {
+  head_commit: "b".repeat(40), base_commit: "c".repeat(40), committed_at: "2026-03-01T12:00:00Z",
+  contract_count: 0, breaking_count: 0, invalid_count: 0, wire_count: 2, wire_issue_count: 1,
+  summary: 'Possible JSON key rename "cost" → "price"',
+};
+const contract = {
+  ...entry, head_commit: latest, base_commit: entry.head_commit,
+  contract_count: 2, breaking_count: 3, invalid_count: 1, wire_count: 0, wire_issue_count: 0,
+  summary: "Breaking contract change in api/catalog.yaml",
+};
+const history = {
+  head_commit: latest, compared_count: 100, incomplete_count: 2,
+  truncated: true, entries: [contract, entry],
+};
+
+test("recent changes preserve first-parent order and distinguish comparison, file and group counts", () => {
+  assert.equal(historyCounts(history), "100 commits compared · 2 shown · 2 incomplete");
+  assert.equal(historyCounts({ ...history, entries: [], compared_count: 1, incomplete_count: 0 }), "1 commit compared · 0 shown");
+  assert.equal(historyFindings(entry), "2 Go JSON groups · 1 Go scan issue");
+  assert.equal(historyFindings(contract), "3 breaking changes · 1 invalid file · 2 contract files");
+  assert.equal(filterHistory(history.entries, "  "), history.entries);
+  assert.deepEqual(filterHistory(history.entries, "2026-03"), history.entries);
+  for (const term of [" PRICE ", "possible", "Go scan", entry.base_commit.slice(0, 12)]) {
+    assert.deepEqual(filterHistory(history.entries, term), [entry]);
+  }
+  assert.deepEqual(filterHistory(history.entries, "catalog"), [contract]);
+  assert.deepEqual(filterHistory(history.entries, "unrelated"), []);
+  const failed = { ...entry, error: "Missing Git object" };
+  assert.deepEqual(filterHistory([failed], "missing"), [failed]);
+});
+
+test("history accepts complete Git identities and refuses shifted pinned ranges or abbreviated entries", () => {
+  assert.ok(historyMatchesSession(history));
+  assert.ok(historyMatchesSession(history, latest));
+  assert.ok(historyMatchesSession({ head_commit: "d".repeat(64), entries: [] }));
+  assert.equal(historyMatchesSession(history, entry.head_commit), false);
+  for (const key of ["head_commit", "base_commit"]) {
+    assert.equal(historyMatchesSession({ ...history, entries: [{ ...entry, [key]: entry[key].slice(0, 12) }] }), false);
+    assert.equal(reviewMatchesSession({ ...entry, [key]: latest }, entry.base_commit, entry.head_commit), false);
+  }
+});
+
+test("historical reviews can link projects only for the exact pinned map head", () => {
+  assert.equal(historyMapContext(entry).matchesMap, false);
+  assert.match(historyMapContext(entry).note, /working tree/);
+  assert.equal(historyMapContext(entry, latest).matchesMap, false);
+  assert.match(historyMapContext(entry, latest).note, new RegExp(latest.slice(0, 12)));
+  assert.equal(historyMapContext(entry, entry.head_commit).matchesMap, true);
+});
+
+test("history sends no arguments and a selected review keeps the full SHA when checking routes again", async (t) => {
+  const { signal } = new AbortController();
+  const requests = [];
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    requests.push(url);
+    assert.equal(options.method, "POST");
+    assert.equal(options.cache, "no-store");
+    assert.equal(options.signal, signal);
+    assert.equal(options.body, undefined);
+    return Response.json(requests.length === 1 ? history : { head_commit: entry.head_commit, base_commit: entry.base_commit });
+  });
+  assert.deepEqual(await api.exploreHistory(signal), history);
+  for (const routes of [false, true, true]) {
+    const report = await api.exploreReview(signal, routes, entry.head_commit);
+    assert.ok(reviewMatchesSession(report, entry.base_commit, entry.head_commit));
+  }
+  const selected = "/api/v1/explore/review?history=" + entry.head_commit;
+  assert.deepEqual(requests, ["/api/v1/explore/history", selected, selected + "&routes=true", selected + "&routes=true"]);
+});
+
+test("history exposes cancellation and server failures without retries", async (t) => {
+  const controller = new AbortController();
+  const fetch = t.mock.method(globalThis, "fetch", async (_url, { signal }) => {
+    if (signal === controller.signal) {
+      return new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason), { once: true }));
+    }
+    return Response.json({ code: "HISTORY_UNAVAILABLE", error: "No local history." }, { status: 422 });
+  });
+  await assert.rejects(api.exploreHistory(new AbortController().signal), (error) => error instanceof ApiError && error.status === 422);
+  const pending = api.exploreHistory(controller.signal);
+  controller.abort();
+  await assert.rejects(pending, { name: "AbortError" });
+  assert.equal(fetch.mock.callCount(), 2);
+});

@@ -7,8 +7,24 @@ import (
 	"time"
 )
 
+// ExploreInfo describes a local snapshot. It contains no configuration values,
+// absolute paths or repository URLs.
+type ExploreInfo struct {
+	Inputs          []string `json:"inputs,omitempty"`
+	ReviewBase      string   `json:"review_base,omitempty"`
+	ReviewHead      string   `json:"review_head,omitempty"`
+	RouteMatchCount int      `json:"route_match_count,omitempty"`
+	Source          string   `json:"source"`
+	Name            string   `json:"name"`
+	Services        int      `json:"services"`
+	Contracts       int      `json:"contracts"`
+	Dependencies    int      `json:"dependencies"`
+	Warnings        []string `json:"warnings,omitempty"`
+}
+
 // Config holds runtime configuration for the Tessera server.
 type Config struct {
+	Explore *ExploreInfo
 	// HTTPAddr is the listen address for the REST API, embedded UI, OTLP HTTP receiver, and MCP HTTP endpoint.
 	HTTPAddr string
 	// OTLPGRPCAddr is the listen address for the embedded OTLP gRPC trace receiver (empty to disable).

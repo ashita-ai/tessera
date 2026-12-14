@@ -334,9 +334,16 @@ paths:
 	poller := discovery.NewRepoPoller(st, syncer, time.Minute, nil)
 	poller.PollOnce(ctx)
 
-	afterPoll, _ := st.GetRepo(ctx, repo.ID)
-	if afterPoll.LastSyncedAt == nil || !afterPoll.LastSyncedAt.After(past) {
-		t.Fatalf("expected RepoPoller to sync overdue repo")
+	afterPoll, err := st.GetRepo(ctx, repo.ID)
+	if err != nil || afterPoll.LastSyncedAt == nil || !afterPoll.LastSyncedAt.After(past) {
+		t.Fatalf("expected RepoPoller to sync overdue repo: %v", err)
+	}
+	if afterPoll.LastSyncError != "" || afterPoll.LastSyncSummary == nil || afterPoll.LastSyncSummary.ChangeSetsCreated != 0 {
+		t.Fatalf("retry should reuse the pending review: %+v", afterPoll)
+	}
+	pending, err := st.ListChangeSets(ctx, store.ChangeSetFilter{Status: domain.ChangeSetPending})
+	if err != nil || len(pending) != 1 {
+		t.Fatalf("expected one proposal after repeated poll: %+v %v", pending, err)
 	}
 }
 
@@ -423,5 +430,87 @@ func runCmd(t *testing.T, dir string, name string, args ...string) {
 	cmd.Dir = dir
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("%s %v failed: %v\n%s", name, args, err, string(out))
+	}
+}
+
+func TestSyncHonorsManifestSpecPathsAndGuarantees(t *testing.T) {
+	ctx := t.Context()
+	st, _, syncer, _ := setupDiscoveryTest(t)
+	root := t.TempDir()
+	mustWriteFile(t, filepath.Join(root, "tessera.yaml"), `service: orders
+interfaces:
+  - name: public
+    spec: public/api.yaml
+    guarantees:
+      latency_p99_ms: 110
+      max_error_rate_pct: 0.1
+  - name: private
+    spec: private/api.yaml
+`)
+	mustWriteFile(t, filepath.Join(root, "public", "api.yaml"), "openapi: 3.0.3\npaths: {}\n")
+	mustWriteFile(t, filepath.Join(root, "private", "api.yaml"), "openapi: 3.0.3\npaths: {}\n")
+	mustWriteFile(t, filepath.Join(root, "services", "worker", "index.js"), `app.get("/health", health)`)
+	repo := &domain.Repo{Name: "acme/orders", GitURL: root, SpecPaths: []string{"public/"}}
+	if err := st.CreateRepo(ctx, repo); err != nil {
+		t.Fatal(err)
+	}
+	rep, err := syncer.SyncRepo(ctx, repo.ID)
+	if err != nil || rep.ContractsPublished != 1 || rep.SpecsFound != 1 {
+		t.Fatalf("sync: %+v, %v", rep, err)
+	}
+	svc, err := st.GetServiceByName(ctx, "orders", "production")
+	if err != nil {
+		t.Fatal(err)
+	}
+	iface, err := st.GetInterfaceByName(ctx, svc.ID, "public")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := st.GetActiveContract(ctx, iface.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := c.Guarantees
+	if g == nil || g.LatencyP99Ms == nil || *g.LatencyP99Ms != 110 || g.MaxErrorRatePct == nil || *g.MaxErrorRatePct != 0.1 {
+		t.Fatalf("lost manifest guarantees: %+v", g)
+	}
+}
+
+func TestScanDifferentRemotesWithSameBasename(t *testing.T) {
+	_, _, syncer, _ := setupDiscoveryTest(t)
+	for _, name := range []string{"orders", "billing"} {
+		dir := filepath.Join(t.TempDir(), "service")
+		mustWriteFile(t, filepath.Join(dir, "tessera.yaml"), "service: "+name+"\n")
+		runCmd(t, dir, "git", "init", "-b", "main")
+		runCmd(t, dir, "git", "add", "tessera.yaml")
+		runCmd(t, dir, "git", "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-m", "init")
+		res, err := syncer.ScanAndImport(t.Context(), "file://"+dir, "", false, false)
+		if err != nil || len(res.Services) != 1 || res.Services[0].Name != name {
+			t.Fatalf("expected %s from %s, got %+v %v", name, dir, res, err)
+		}
+	}
+}
+
+func TestRescanRestoresAllFieldCoverage(t *testing.T) {
+	ctx := t.Context()
+	st, _, syncer, _ := setupDiscoveryTest(t)
+	root := t.TempDir()
+	const manifest = `service: billing
+dependencies:
+  - service: orders
+    operations: ["GET /orders"]
+`
+	for i, extra := range []string{"    used_fields: [id]\n", "", "    used_fields: [id]\n  - service: orders\n    operations: [\"GET /orders\"]\n"} {
+		mustWriteFile(t, filepath.Join(root, "tessera.yaml"), manifest+extra)
+		if _, err := syncer.ScanAndImport(ctx, root, "", true, false); err != nil {
+			t.Fatal(err)
+		}
+		deps, err := st.ListDependencies(ctx, "", "")
+		if err != nil || len(deps) != 1 {
+			t.Fatalf("scan %d: %+v %v", i, deps, err)
+		}
+		if i == 0 && len(deps[0].UsedFields) != 1 || i > 0 && len(deps[0].UsedFields) != 0 {
+			t.Fatalf("scan %d: wrong field scope %+v", i, deps[0])
+		}
 	}
 }

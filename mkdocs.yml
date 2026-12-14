@@ -70,6 +70,7 @@ nav:
   - Getting Started:
     - Quickstart: getting-started/quickstart.md
     - Installation: getting-started/installation.md
+    - Try Apache Airflow: getting-started/airflow.md
     - Configuration: getting-started/configuration.md
     - Auto-Discovery: getting-started/auto-discovery.md
   - Concepts:

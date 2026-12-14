@@ -10,6 +10,9 @@ import (
 
 	_ "github.com/jackc/pgx/v5/stdlib"
 	_ "modernc.org/sqlite"
+
+	"github.com/ashita-ai/tessera/internal/domain"
+	"github.com/ashita-ai/tessera/internal/store"
 )
 
 const (
@@ -17,10 +20,19 @@ const (
 	DialectPostgres = "postgres"
 )
 
+// Both *sql.DB and *sql.Tx run the same store queries.
+type executor interface {
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}
+
 // SQLStore implements store.Store on top of database/sql for both SQLite and PostgreSQL.
 type SQLStore struct {
-	db      *sql.DB
-	dialect string
+	db       executor
+	pool     *sql.DB
+	dialect  string
+	snapshot bool
 }
 
 // Open connects to SQLite or PostgreSQL based on databaseURL and applies schema migrations.
@@ -73,7 +85,7 @@ func Open(ctx context.Context, databaseURL string) (*SQLStore, error) {
 		return nil, fmt.Errorf("ping %s database: %w", dialect, err)
 	}
 
-	s := &SQLStore{db: db, dialect: dialect}
+	s := &SQLStore{db: db, pool: db, dialect: dialect}
 	if err := s.migrate(ctx); err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("migrate %s database: %w", dialect, err)
@@ -81,14 +93,70 @@ func Open(ctx context.Context, databaseURL string) (*SQLStore, error) {
 	return s, nil
 }
 
+// WithSnapshot avoids combining an old pending status with a newer approval
+// or active version. SQLite pins the WAL snapshot at the first read. Postgres
+// needs repeatable read because its default snapshots each query separately.
+func (s *SQLStore) WithSnapshot(ctx context.Context, fn func(store.Store) error) error {
+	if s.db != s.pool {
+		// A rebase runs its final check inside the producer transaction.
+		return fn(s)
+	}
+	opts := &sql.TxOptions{ReadOnly: true}
+	if s.dialect == DialectPostgres {
+		opts.Isolation = sql.LevelRepeatableRead
+	}
+	tx, err := s.pool.BeginTx(ctx, opts)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	scoped := *s
+	scoped.db, scoped.snapshot = tx, true
+	return fn(&scoped)
+}
+
+// WithServiceTx locks the producer before reading any mutable state, including
+// pending approvals. Different proposals can target the same active contract.
+func (s *SQLStore) WithServiceTx(ctx context.Context, serviceID string, fn func(store.Store) error) error {
+	if s.db != s.pool {
+		return fmt.Errorf("cannot nest service transactions")
+	}
+	tx, err := s.pool.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	if s.dialect == DialectPostgres {
+		var id string
+		err = tx.QueryRowContext(ctx, s.rebind("SELECT id FROM services WHERE id = ? FOR UPDATE"), serviceID).Scan(&id)
+		if err == sql.ErrNoRows {
+			return domain.NotFound("service", serviceID)
+		}
+	} else {
+		// Acquire the SQLite writer lock before taking a read snapshot, even
+		// when multiple Tessera processes share a WAL database.
+		_, err = tx.ExecContext(ctx, "UPDATE services SET updated_at = updated_at WHERE id = ?", serviceID)
+	}
+	if err != nil {
+		return err
+	}
+	scoped := *s
+	scoped.db = tx
+	if err := fn(&scoped); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 // Close closes the underlying database connection pool.
 func (s *SQLStore) Close() error {
-	return s.db.Close()
+	return s.pool.Close()
 }
 
 // Ping verifies database connectivity.
 func (s *SQLStore) Ping(ctx context.Context) error {
-	return s.db.PingContext(ctx)
+	return s.pool.PingContext(ctx)
 }
 
 // Dialect returns "sqlite" or "postgres".
@@ -123,7 +191,8 @@ func (s *SQLStore) rebind(query string) string {
 }
 
 func formatTime(t time.Time) string {
-	return t.UTC().Format(time.RFC3339Nano)
+	// Fixed fractional precision keeps new timestamps lexically sortable in both databases.
+	return t.UTC().Format("2006-01-02T15:04:05.000000000Z")
 }
 
 func formatTimePtr(t *time.Time) any {

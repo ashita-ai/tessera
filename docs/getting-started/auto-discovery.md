@@ -1,8 +1,6 @@
 # Auto-Discovery
 
-The #1 reason contract registries fail in practice is manual toil: nobody wants to register 80 microservices and keep a YAML dependency list updated by hand.
-
-Tessera v2 solves the cold-start problem with **three complementary auto-discovery layers** that build and verify your service graph continuously.
+Start with a repository or [combine local checkouts and API files](quickstart.md#map-separate-projects-and-api-files) to see where services appear to interact. Add traces to find calls that static analysis missed and compare observed operations with published contracts.
 
 ```mermaid
 flowchart TB
@@ -20,7 +18,7 @@ Tessera embeds a native OpenTelemetry trace receiver on **`:4317` (OTLP/gRPC)** 
 
 When spans arrive, Tessera automatically:
 
-1. **Extracts `service.name`** from each `ResourceSpans` block and **auto-discovers unknown services** zero-touch under the `Unassigned (Discovered)` team (tagged `auto-discovered`) until claimed by a team or repository sync.
+1. **Identifies the service** from a [matched Kubernetes workload](../guides/docker.md#connect-traces-to-the-map) or `service.name`. New services receive the `auto-discovered` tag and have no owner until a team or repository sync claims them.
 2. **Normalizes operations across protocols** using OTel semantic conventions:
    - **OpenAPI / HTTP**: `http.request.method` + `http.route` (falling back to `url.path` / `http.target`) &rarr; `GET /orders/{id}`
    - **gRPC**: `rpc.service` + `rpc.method` &rarr; `orders.v1.OrderService/GetOrder`
@@ -28,7 +26,15 @@ When spans arrive, Tessera automatically:
 3. **Correlates `CLIENT` &rarr; `SERVER` spans** by `parent_span_id` (and falls back to `peer.service` / `server.address` for uncorrelated client spans) to build directed `consumer -> producer -> operation` dependency edges.
 4. **Computes live metrics** per operation and per edge: call count, error count (status error or HTTP `5xx`), and **p50 / p95 / p99 latencies**.
 
-Want to test OTLP discovery without configuring a collector yet? Use the built-in trace simulator endpoint:
+### When traces arrive separately
+
+Tessera matches the trace ID and parent span ID across exports. A client span that already identifies the peer and operation can create a link immediately. If an internal HTTP client reports only a method such as `GET` and a peer, Tessera waits about 15 seconds for a server route. A late or missing server leaves a service-wide dependency (`*`). A full buffer or missing trace ID also triggers this conservative fallback. Graceful shutdown flushes pending peer hints.
+
+Each receiver can hold up to 8,192 pending matches, including at most 4,096 peer hints. A span without a peer can wait up to two minutes for its counterpart. Correlation state lives in memory. A process crash can lose pending spans. If multiple replicas receive traces, route both sides of a trace to the same replica.
+
+### Simulate a call
+
+Use the built-in trace simulator to try discovery before configuring a collector.
 
 ```bash
 curl -s -X POST http://localhost:9440/api/v1/discover/simulate-trace \
@@ -56,11 +62,22 @@ Tessera discovers all of the following automatically from connected Git reposito
 |---|---|
 | `tessera.yaml` / `tessera.yml` | Service name, owning team, tier, `otel_service_name`, interface list, SLO guarantees, and explicit `dependencies` (with `used_fields`). |
 | `docker-compose.yml` | Service definitions (`services:`), explicit `depends_on:` edges, and cross-service environment URLs (e.g., `ORDERS_API_URL=http://orders-api:8080`). |
-| Kubernetes manifests (`Deployment`, `Service`, `Ingress`) | Service names, labels, container env service URLs, and ports. |
-| OpenAPI 3.x (`.yaml`, `.yml`, `.json`) | Endpoints, parameters, request/response schemas, status codes, and security requirements. |
+| Kubernetes YAML (`Deployment`, `StatefulSet`, `DaemonSet`, `Service`, `ConfigMap`) | Workload names, Service selectors, pod labels, literal destinations and service addresses referenced by source code. |
+| OpenAPI 3.x or Swagger 2 (`.yaml`, `.yml`, `.json`) | Endpoints, parameters, request and response schemas, status codes, and security requirements. |
+| Application code | HTTP registrations in Go, JavaScript, TypeScript, FastAPI, Flask and Spring MVC. A supported client call can identify a specific operation, including a Python `requests` or `httpx` call with a known destination. |
 | Protobuf (`.proto`) | Services, RPC methods, streaming modes, messages, wire tags, and enums. |
-| GraphQL SDL (`.graphql`, `.gql`) | `Query`, `Mutation`, `Subscription` operations, arguments, input types, and object types. |
+| GraphQL SDL (`.graphql`, `.graphqls`, `.gql`) | `Query`, `Mutation`, `Subscription` operations, arguments, input types, and object types. |
 | `CODEOWNERS` (`.github/CODEOWNERS`, `CODEOWNERS`, `docs/CODEOWNERS`) | Path-to-team ownership mappings so auto-discovered services automatically attach to the right owning team. |
+
+Start with a specific operation on the map. Open the service and search its dependencies by method, path or source filename. A source location shows where the scanner found the relationship. **Operation unknown** means the evidence identifies only the service. A startup dependency in Compose, for example, does not establish an HTTP call.
+
+When a directory contains a standard Compose file defining services, scans skip variants marked `test`, `tests`, `ci` or `e2e` there and in its subdirectories. This keeps test runners and substitute databases out of the default map. A checkout with only a test stack still works.
+
+Repository scans group a Kubernetes Service with its workload when the selector matches exactly one workload in the same directory and namespace. Repeated definitions must agree. An independently declared service keeps its own identity. Look for `service_aliases` in `tessera scan . --format json` or search the scan preview by DNS name.
+
+For checked-in ConfigMaps, Tessera looks for both an imported address and code reading its key. Importing a shared ConfigMap alone creates no calls. The scanner keeps service destinations and source locations, discarding credentials and URL paths. It does not fetch ConfigMaps or Secrets from a cluster.
+
+For a chart or multiple deployment variants, [map the rendered application](../guides/docker.md#map-a-kubernetes-application) to resolve selectors across the complete set of resources. Use OpenTelemetry to confirm actual traffic.
 
 ### Connect a Git Repository via API
 
@@ -102,7 +119,7 @@ See the [Git Repository Sync Guide](../guides/git-repo-sync.md) for authenticati
 Once both contracts (Layer 2) and live OTLP traffic (Layer 1) flow into Tessera, `GET /api/v1/topology/drift` reconciles declared reality against runtime reality:
 
 - **`shadow_operation`** — Live traffic hitting an endpoint not present in any active contract.
-- **`zombie_operation`** — Contracted endpoint with zero traffic for `TESSERA_ZOMBIE_DAYS` (safe to deprecate/delete).
+- **`zombie_operation`** — Contracted endpoint with zero traffic for `TESSERA_ZOMBIE_DAYS` (verify telemetry coverage and callers before deprecation).
 - **`undeclared_consumer`** — Service observed calling a producer in OTLP traces without a declared dependency.
 - **`stale_dependency`** — Declared dependency with zero observed traffic.
 - **`slo_breach`** — Observed p99 latency or error rate exceeding contracted SLO guarantees.

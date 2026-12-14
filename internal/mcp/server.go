@@ -2,14 +2,18 @@ package mcp
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
+	"github.com/ashita-ai/tessera/internal/config"
 	"github.com/ashita-ai/tessera/internal/coordinator"
 	"github.com/ashita-ai/tessera/internal/domain"
 	"github.com/ashita-ai/tessera/internal/store"
@@ -19,6 +23,7 @@ import (
 // Server exposes Tessera's service map, blast-radius, contract checking, and drift
 // analysis via the Model Context Protocol (JSON-RPC 2.0 over stdio or HTTP).
 type Server struct {
+	local       LocalProject
 	store       store.Store
 	coordinator *coordinator.Coordinator
 	graph       *topology.GraphBuilder
@@ -44,7 +49,7 @@ type rpcRequest struct {
 
 type rpcResponse struct {
 	JSONRPC string    `json:"jsonrpc"`
-	ID      any       `json:"id,omitempty"`
+	ID      any       `json:"id"`
 	Result  any       `json:"result,omitempty"`
 	Error   *rpcError `json:"error,omitempty"`
 }
@@ -54,71 +59,25 @@ type rpcError struct {
 	Message string `json:"message"`
 }
 
+func (e *rpcError) Error() string { return e.Message }
+
 type toolSpec struct {
-	Name        string         `json:"name"`
-	Description string         `json:"description"`
-	InputSchema map[string]any `json:"inputSchema"`
+	Name        string          `json:"name"`
+	Description string          `json:"description"`
+	InputSchema map[string]any  `json:"inputSchema"`
+	Annotations map[string]bool `json:"annotations,omitempty"`
 }
 
-var tools = []toolSpec{
-	{
-		Name:        "tessera_service_map",
-		Description: "Return the live service topology graph (services, protocols, teams, and dependency edges with OTLP call counts and latency).",
-		InputSchema: map[string]any{
-			"type": "object",
-			"properties": map[string]any{
-				"team_id":     map[string]any{"type": "string", "description": "Optional team ID filter"},
-				"environment": map[string]any{"type": "string", "description": "Optional environment filter (e.g. production)"},
-			},
-		},
-	},
-	{
-		Name:        "tessera_blast_radius",
-		Description: "Calculate direct and transitive downstream services impacted by changing a service or specific operation (e.g. 'GET /orders/{id}' or 'orders.v1.OrderService/GetOrder').",
-		InputSchema: map[string]any{
-			"type":     "object",
-			"required": []string{"service"},
-			"properties": map[string]any{
-				"service":   map[string]any{"type": "string", "description": "Service ID or name"},
-				"operation": map[string]any{"type": "string", "description": "Optional exact operation key"},
-				"max_depth": map[string]any{"type": "integer", "description": "Max traversal depth (default 5)"},
-			},
-		},
-	},
-	{
-		Name:        "tessera_check_contract",
-		Description: "Dry-run a proposed OpenAPI, gRPC (.proto), or GraphQL spec against a service's active contract and live consumer topology to check breaking changes and blast radius.",
-		InputSchema: map[string]any{
-			"type":     "object",
-			"required": []string{"service", "interface_name", "protocol", "raw_spec"},
-			"properties": map[string]any{
-				"service":        map[string]any{"type": "string", "description": "Service ID or name"},
-				"interface_name": map[string]any{"type": "string", "description": "Interface name (e.g. http, grpc)"},
-				"protocol":       map[string]any{"type": "string", "enum": []string{"openapi", "grpc", "graphql"}},
-				"raw_spec":       map[string]any{"type": "string", "description": "Full OpenAPI YAML/JSON, .proto, or GraphQL SDL spec"},
-			},
-		},
-	},
-	{
-		Name:        "tessera_drift_report",
-		Description: "Reconcile published service contracts against live OTLP traffic to surface shadow endpoints, zombie operations, undeclared consumers, stale dependencies, and SLO breaches.",
-		InputSchema: map[string]any{
-			"type": "object",
-			"properties": map[string]any{
-				"service": map[string]any{"type": "string", "description": "Optional service ID or name"},
-			},
-		},
-	},
-	{
-		Name:        "tessera_pending_changesets",
-		Description: "List pending atomic breaking-change proposals awaiting downstream service acknowledgments.",
-		InputSchema: map[string]any{
-			"type": "object",
-			"properties": map[string]any{
-				"service": map[string]any{"type": "string", "description": "Optional service ID or name"},
-			},
-		},
-	},
+const protocolVersion = "2025-11-25"
+
+func supportedVersion(v string) bool {
+	return v == protocolVersion || v == "2025-06-18" || v == "2024-11-05"
+}
+
+func decodeRequest(r io.Reader, req *rpcRequest) bool {
+	d := json.NewDecoder(r)
+	d.UseNumber() // Echo numeric request IDs exactly, even above 2^53.
+	return d.Decode(req) == nil && d.Decode(new(any)) == io.EOF
 }
 
 // ServeStdio runs the MCP JSON-RPC server over stdin/stdout (newline-delimited JSON).
@@ -132,13 +91,17 @@ func (s *Server) ServeStdio(ctx context.Context, r io.Reader, w io.Writer) error
 			continue
 		}
 		var req rpcRequest
-		if err := json.Unmarshal([]byte(line), &req); err != nil {
-			_ = enc.Encode(rpcResponse{JSONRPC: "2.0", Error: &rpcError{Code: -32700, Message: "parse error"}})
+		if !decodeRequest(strings.NewReader(line), &req) {
+			if err := enc.Encode(rpcResponse{JSONRPC: "2.0", Error: &rpcError{Code: -32700, Message: "parse error"}}); err != nil {
+				return err
+			}
 			continue
 		}
 		resp := s.Handle(ctx, req)
 		if resp != nil {
-			_ = enc.Encode(resp)
+			if err := enc.Encode(resp); err != nil {
+				return err
+			}
 		}
 	}
 	return scanner.Err()
@@ -146,12 +109,33 @@ func (s *Server) ServeStdio(ctx context.Context, r io.Reader, w io.Writer) error
 
 // ServeHTTP exposes MCP over HTTP JSON-RPC (POST /mcp).
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if s.local != nil {
+		http.NotFound(w, r)
+		return
+	}
 	if r.Method != http.MethodPost {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
+	// Never let a wildcard CORS policy grant browser origins access to
+	// service and contract data. Explicitly configured origins are valid.
+	if origins := r.Header.Values("Origin"); len(origins) > 0 {
+		scheme := "http://"
+		if r.TLS != nil {
+			scheme = "https://"
+		}
+		configured := w.Header().Get("Access-Control-Allow-Origin")
+		if len(origins) != 1 || origins[0] != scheme+r.Host && (configured == "" || configured == "*" || origins[0] != configured) {
+			http.Error(w, "origin not allowed", http.StatusForbidden)
+			return
+		}
+	}
+	if v := r.Header.Get("MCP-Protocol-Version"); v != "" && !supportedVersion(v) {
+		http.Error(w, "unsupported MCP protocol version", http.StatusBadRequest)
+		return
+	}
 	var req rpcRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if !decodeRequest(http.MaxBytesReader(w, r.Body, 8*1024*1024), &req) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusBadRequest)
 		_ = json.NewEncoder(w).Encode(rpcResponse{JSONRPC: "2.0", Error: &rpcError{Code: -32700, Message: "invalid json"}})
@@ -160,7 +144,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	resp := s.Handle(r.Context(), req)
 	w.Header().Set("Content-Type", "application/json")
 	if resp == nil {
-		w.WriteHeader(http.StatusNoContent)
+		w.WriteHeader(http.StatusAccepted)
 		return
 	}
 	_ = json.NewEncoder(w).Encode(resp)
@@ -168,120 +152,196 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 // Handle dispatches a single MCP JSON-RPC request.
 func (s *Server) Handle(ctx context.Context, req rpcRequest) *rpcResponse {
+	if req.JSONRPC != "2.0" || req.Method == "" {
+		return &rpcResponse{JSONRPC: "2.0", ID: req.ID, Error: &rpcError{Code: -32600, Message: "invalid JSON-RPC request"}}
+	}
+	if req.ID == nil {
+		return nil // Notifications never get replies or invoke tools.
+	}
 	switch req.Method {
 	case "initialize":
+		var init struct {
+			ProtocolVersion string `json:"protocolVersion"`
+		}
+		if len(req.Params) != 0 && json.Unmarshal(req.Params, &init) != nil {
+			return &rpcResponse{JSONRPC: "2.0", ID: req.ID, Error: &rpcError{Code: -32602, Message: "invalid initialize params"}}
+		}
+		if !supportedVersion(init.ProtocolVersion) {
+			init.ProtocolVersion = protocolVersion
+		}
+		instructions := "Read-only. Start with tessera_service_map or tessera_inspect_service. Use exact IDs and operation keys. Check active baselines, coverage gaps and evidence before judging compatibility."
+		if s.local != nil {
+			instructions = "Read-only local project. Start with tessera_context, then tessera_review for tracked changes or tessera_history for recent comparisons. Static evidence cannot establish live traffic."
+		}
 		return &rpcResponse{
 			JSONRPC: "2.0",
 			ID:      req.ID,
 			Result: map[string]any{
-				"protocolVersion": "2024-11-05",
+				"protocolVersion": init.ProtocolVersion,
+				"instructions":    instructions,
 				"capabilities":    map[string]any{"tools": map[string]any{}},
-				"serverInfo":      map[string]any{"name": "tessera", "version": "2.0.0"},
+				"serverInfo":      map[string]any{"name": "tessera", "version": config.Version},
 			},
 		}
-	case "notifications/initialized":
-		return nil
+	case "ping":
+		return &rpcResponse{JSONRPC: "2.0", ID: req.ID, Result: struct{}{}}
 	case "tools/list":
+		list := slices.Clone(s.availableTools())
+		for i := range list {
+			list[i].Annotations = map[string]bool{"readOnlyHint": true, "openWorldHint": false}
+		}
 		return &rpcResponse{
 			JSONRPC: "2.0",
 			ID:      req.ID,
-			Result:  map[string]any{"tools": tools},
+			Result:  map[string]any{"tools": list},
 		}
 	case "tools/call":
-		var params struct {
-			Name      string         `json:"name"`
-			Arguments map[string]any `json:"arguments"`
-		}
-		if err := json.Unmarshal(req.Params, &params); err != nil {
-			return &rpcResponse{JSONRPC: "2.0", ID: req.ID, Error: &rpcError{Code: -32602, Message: "invalid params"}}
-		}
-		out, err := s.callTool(ctx, params.Name, params.Arguments)
-		if err != nil {
-			return &rpcResponse{
-				JSONRPC: "2.0",
-				ID:      req.ID,
-				Result: map[string]any{
-					"isError": true,
-					"content": []map[string]any{{"type": "text", "text": err.Error()}},
-				},
-			}
-		}
-		pretty, _ := json.MarshalIndent(out, "", "  ")
-		return &rpcResponse{
-			JSONRPC: "2.0",
-			ID:      req.ID,
-			Result: map[string]any{
-				"content": []map[string]any{{"type": "text", "text": string(pretty)}},
-			},
-		}
+		return s.handleToolCall(ctx, req)
 	default:
 		return &rpcResponse{JSONRPC: "2.0", ID: req.ID, Error: &rpcError{Code: -32601, Message: fmt.Sprintf("method %q not found", req.Method)}}
 	}
 }
 
+func (s *Server) handleToolCall(ctx context.Context, req rpcRequest) *rpcResponse {
+	// Reject misplaced filters instead of silently running a query without
+	// a service. MCP request metadata is private to the protocol layer.
+	var params struct {
+		Name      string          `json:"name"`
+		Arguments json.RawMessage `json:"arguments"`
+		Meta      json.RawMessage `json:"_meta"`
+	}
+	var args map[string]any
+	decoder := json.NewDecoder(bytes.NewReader(req.Params))
+	decoder.DisallowUnknownFields()
+	if decoder.Decode(&params) != nil || params.Name == "" ||
+		(len(params.Arguments) > 0 && (json.Unmarshal(params.Arguments, &args) != nil || args == nil)) {
+		return &rpcResponse{JSONRPC: "2.0", ID: req.ID, Error: &rpcError{Code: -32602, Message: "Expected a tool name and optional arguments object. Put filters inside arguments."}}
+	}
+	out, err := s.callTool(ctx, params.Name, args)
+	if rpc, ok := err.(*rpcError); ok {
+		return &rpcResponse{JSONRPC: "2.0", ID: req.ID, Error: rpc}
+	}
+	if err != nil {
+		var app *domain.AppError
+		message := "Could not read Tessera data. Verify the database connection and retry."
+		if errors.As(err, &app) {
+			message = app.Code + ": " + app.Message
+		} else if s.local != nil {
+			message = err.Error()
+		}
+		return &rpcResponse{
+			JSONRPC: "2.0",
+			ID:      req.ID,
+			Result: map[string]any{
+				"isError": true,
+				"content": []map[string]any{{"type": "text", "text": message}},
+			},
+		}
+	}
+	data, err := json.Marshal(out)
+	if err != nil {
+		return &rpcResponse{JSONRPC: "2.0", ID: req.ID, Error: &rpcError{Code: -32603, Message: "cannot encode tool result"}}
+	}
+	result := map[string]any{"content": []map[string]any{{"type": "text", "text": string(data)}}}
+	if len(data) > 0 && data[0] == '{' {
+		result["structuredContent"] = json.RawMessage(data)
+	}
+	return &rpcResponse{JSONRPC: "2.0", ID: req.ID, Result: result}
+}
+
 func (s *Server) callTool(ctx context.Context, name string, args map[string]any) (any, error) {
-	str := func(k string) string {
-		v, _ := args[k].(string)
+	if err := validateArguments(s.availableTools(), name, args); err != nil {
+		return nil, err
+	}
+	if s.local != nil {
+		return s.callLocal(ctx, name, args)
+	}
+	str := func(key string) string {
+		v, _ := args[key].(string)
 		return strings.TrimSpace(v)
 	}
-	resolveServiceID := func(ref string) (string, error) {
-		if ref == "" {
-			return "", nil
-		}
-		if svc, err := s.store.GetService(ctx, ref); err == nil {
-			return svc.ID, nil
-		}
-		if svc, err := s.store.GetServiceByName(ctx, ref, "production"); err == nil {
-			return svc.ID, nil
-		}
-		if svc, err := s.store.GetServiceByOTelName(ctx, ref); err == nil {
-			return svc.ID, nil
-		}
-		return "", domain.NotFound("service", ref)
-	}
-
-	switch name {
-	case "tessera_service_map":
+	if name == "tessera_service_map" {
 		return s.graph.BuildServiceGraph(ctx, str("team_id"), str("environment"))
+	}
+	compact := args["compact"] == true
+	if name == "tessera_get_changeset" {
+		review, err := s.coordinator.GetReview(ctx, str("changeset_id"))
+		if err == nil && args["action_only"] == true {
+			return map[string]any{"changeset_id": review.ChangeSet.ID, "status": review.ChangeSet.Status,
+				"producer": review.ChangeSet.ServiceName, "next_action": review.NextAction}, nil
+		}
+		if err == nil && compact {
+			clearSpecs(review.ChangeSet.Changes)
+		}
+		return review, err
+	}
+	var serviceID string
+	if ref := str("service"); ref != "" {
+		svc, err := resolveService(ctx, s.store, ref, str("environment"))
+		if err != nil {
+			return nil, err
+		}
+		serviceID = svc.ID
+	} else if str("environment") != "" || args["include_consumer"] == true {
+		return nil, domain.InvalidInput("Specify service with environment or include_consumer")
+	}
+	integer := func(key string, fallback int) int {
+		if n, ok := args[key].(float64); ok {
+			return int(n)
+		}
+		return fallback
+	}
+	switch name {
+	case "tessera_inspect_service":
+		return inspectService(ctx, s.store, serviceID, integer("limit", 50), integer("offset", 0))
 	case "tessera_blast_radius":
-		svcID, err := resolveServiceID(str("service"))
-		if err != nil {
-			return nil, err
-		}
-		depth := 5
-		if d, ok := args["max_depth"].(float64); ok && int(d) > 0 {
-			depth = int(d)
-		}
-		return s.graph.BlastRadius(ctx, svcID, str("operation"), depth)
+		return blastRadius(ctx, s.store, serviceID, str("operation"), integer("max_depth", 5))
 	case "tessera_check_contract":
-		svcID, err := resolveServiceID(str("service"))
+		raw, _ := args["raw_spec"].(string)
+		sub := coordinator.InterfaceSubmission{
+			InterfaceName:      str("interface_name"),
+			Protocol:           domain.Protocol(str("protocol")),
+			RawSpec:            raw,
+			PreserveGuarantees: true,
+		}
+		if id, ok := args["expected_contract_id"].(string); ok {
+			sub.ExpectedContractID = &id
+		}
+		result, err := s.coordinator.Check(ctx, coordinator.PublishInput{
+			ServiceID: serviceID, Interfaces: []coordinator.InterfaceSubmission{sub},
+		})
 		if err != nil {
 			return nil, err
 		}
-		return s.coordinator.Check(ctx, coordinator.PublishInput{
-			ServiceID: svcID,
-			Interfaces: []coordinator.InterfaceSubmission{{
-				InterfaceName: str("interface_name"),
-				Protocol:      domain.Protocol(str("protocol")),
-				RawSpec:       str("raw_spec"),
-			}},
-		})
+		if args["require_baseline"] == true && len(result.MissingBaselines) > 0 {
+			result.SafeToShip = false
+			result.Summary = "Active baseline required. Verify the service, environment and interface with tessera_inspect_service before comparing this edit."
+		}
+		if compact {
+			clearSpecs(result.Changes)
+		}
+		return result, nil
 	case "tessera_drift_report":
-		svcID, err := resolveServiceID(str("service"))
-		if err != nil {
-			return nil, err
-		}
-		return s.drift.Analyze(ctx, svcID)
+		return s.drift.Analyze(ctx, serviceID)
 	case "tessera_pending_changesets":
-		svcID, err := resolveServiceID(str("service"))
-		if err != nil {
-			return nil, err
+		filter := store.ChangeSetFilter{ServiceID: serviceID, Status: domain.ChangeSetPending, Limit: integer("limit", 100), Offset: integer("offset", 0)}
+		if args["include_consumer"] == true {
+			filter.ServiceID, filter.ParticipantID = "", serviceID
 		}
-		return s.store.ListChangeSets(ctx, store.ChangeSetFilter{
-			ServiceID: svcID,
-			Status:    domain.ChangeSetPending,
-		})
+		sets, err := s.store.ListChangeSets(ctx, filter)
+		if err == nil && compact {
+			for i := range sets {
+				clearSpecs(sets[i].Changes)
+			}
+		}
+		return sets, err
 	default:
 		return nil, fmt.Errorf("unknown tool %q", name)
+	}
+}
+
+func clearSpecs(changes []domain.InterfaceChange) {
+	for i := range changes {
+		changes[i].RawSpec = ""
 	}
 }

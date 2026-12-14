@@ -14,10 +14,137 @@ export type DriftFindingKind =
   | "stale_dependency"
   | "slo_breach";
 
+export interface ExploreSession {
+  review_base?: string;
+  review_head?: string;
+  route_match_count?: number;
+  source: "repository" | "kubernetes" | "workspace";
+  name: string;
+  inputs?: string[];
+  services: number;
+  contracts: number;
+  dependencies: number;
+  warnings?: string[];
+}
+
+export interface ExploreReviewCaller {
+  consumer: string;
+  producer: string;
+  operation_key: string;
+  source: string;
+  evidence?: string;
+}
+
+export interface ExploreReviewFile {
+  path: string;
+  diff?: DiffResult;
+  error?: string;
+  callers?: ExploreReviewCaller[];
+  caller_note?: string;
+}
+
+export interface ExploreReviewRoute {
+  probes?: { kind: string; location: string; workload?: string; namespace?: string; chart?: string }[];
+  guidance?: string;
+  service_name: string;
+  route: string;
+  location: string;
+  operation?: string;
+  spec_path?: string;
+  callers?: ExploreReviewCaller[];
+}
+
+export interface GoJSONCall {
+  role: "handler" | "response";
+  operation: string;
+  producer: string;
+  consumer?: string;
+  call?: string;
+  registration?: string;
+  decode: string;
+}
+
+export interface GoJSONChange {
+  calls?: GoJSONCall[];
+  package: string;
+  type: string;
+  field: string;
+  location?: string;
+  previous_location: string;
+  before_shape?: string;
+  after_shape?: string;
+  uses?: { location: string; kind: string; symbol?: string; helper?: string; request?: string }[];
+}
+
+export interface GoJSONGroup {
+  kind: "renamed" | "removed" | "ignored" | "shape_changed";
+  before: string;
+  after?: string;
+  candidate?: boolean;
+  changes: GoJSONChange[];
+  example?: { direction?: "new_to_old" | "old_to_new"; payload: string; outcome: "unknown_key_ignored" | "incompatible_type" };
+}
+
+export interface GoJSONScan {
+  packages: number;
+  groups: GoJSONGroup[];
+  issues: { location: string; message: string }[];
+  error?: string;
+}
+
+export interface ReviewBrief {
+  status: "breaking" | "incomplete" | "needs_review" | "no_findings";
+  coverage: { route_check: string };
+  next_action: string;
+  findings: Array<{
+    id: string;
+    kind: string;
+    summary: string;
+    operation?: string;
+    path?: string;
+    evidence?: Array<{ operation?: string; consumer?: string; producer?: string; decode?: string; call?: string }>;
+  }>;
+}
+
+export interface ExploreReview {
+  brief?: ReviewBrief;
+  base: string;
+  base_commit: string;
+  head_commit?: string;
+  files: ExploreReviewFile[];
+  breaking_count: number;
+  invalid_count: number;
+  caller_scan?: { commit: string; summary: string; error?: string };
+  wire_scan?: GoJSONScan;
+  route_scan?: { commit: string; summary: string; removed: ExploreReviewRoute[]; error?: string };
+}
+
+export interface HistoryEntry {
+  head_commit: string;
+  base_commit: string;
+  committed_at: string;
+  breaking_count: number;
+  invalid_count: number;
+  contract_count: number;
+  wire_count: number;
+  wire_issue_count: number;
+  summary: string;
+  error?: string;
+}
+
+export interface ExploreHistory {
+  head_commit: string;
+  compared_count: number;
+  incomplete_count: number;
+  truncated: boolean;
+  entries: HistoryEntry[];
+}
+
 export interface HealthResponse {
   status: string;
   version: string;
   dialect: string;
+  explore?: ExploreSession;
 }
 
 export interface StatsResponse {
@@ -25,6 +152,7 @@ export interface StatsResponse {
   services: number;
   interfaces: number;
   contracts: number;
+  active_contracts?: number;
   repos: number;
   pending_changesets: number;
   drift_findings: number;
@@ -37,7 +165,7 @@ export interface Team {
   name: string;
   slug: string;
   slack_channel?: string;
-  slack_webhook_url?: string;
+  has_slack_webhook?: boolean;
   metadata?: Record<string, unknown>;
   created_at?: string;
   updated_at?: string;
@@ -50,6 +178,7 @@ export interface RuntimeNeeds {
   external_apis?: string[];
   inferred_owners?: string[];
   exposed_routes?: string[];
+  route_locations?: Record<string, string>;
 }
 
 export interface Service {
@@ -136,6 +265,11 @@ export interface ServiceDependency {
   consumer_service_name?: string;
   producer_service_name?: string;
   interface_id?: string;
+  interface_name?: string;
+  call_site?: string;
+  declaration_id?: string;
+  contract_operation_key?: string;
+  promotion_issue?: string;
   operation_key: string;
   used_fields?: string[];
   source: DependencySource;
@@ -176,6 +310,7 @@ export interface ServiceDetailResponse {
 }
 
 export interface GraphNode {
+  service_aliases?: string[];
   id: string;
   name: string;
   display_name?: string;
@@ -200,6 +335,8 @@ export interface GraphNode {
 export interface OperationEdgeStat {
   operation_key: string;
   source: string;
+  interface_id?: string;
+  undeclared?: boolean;
   call_count: number;
   error_count: number;
   latency_p99_ms: number;
@@ -245,6 +382,8 @@ export interface BlastRadiusResult {
 }
 
 export interface DiffChange {
+  affected_operations?: string[];
+  locations?: { operation: string; path: string }[];
   code: string;
   operation?: string;
   path: string;
@@ -253,7 +392,9 @@ export interface DiffChange {
   message: string;
   old_value?: string;
   new_value?: string;
+  excluded_keys?: Record<number, string[]>;
   field_path?: string;
+  suggestion?: string;
 }
 
 export interface DiffResult {
@@ -268,6 +409,7 @@ export interface DiffResult {
 }
 
 export interface InterfaceChange {
+  compatibility_mode?: CompatibilityMode;
   interface_id?: string;
   interface_name: string;
   protocol: Protocol;
@@ -276,6 +418,18 @@ export interface InterfaceChange {
   raw_spec?: string;
   guarantees?: ServiceGuarantees;
   diff: DiffResult;
+}
+
+export interface MigrationStep {
+  needs_usage_check?: boolean;
+  call_site?: string;
+  interface_name: string;
+  operation: string;
+  code: string;
+  path: string;
+  field_path?: string;
+  message: string;
+  action: string;
 }
 
 export interface AffectedService {
@@ -288,6 +442,7 @@ export interface AffectedService {
   dependency_sources?: string[];
   blocking: boolean;
   reason?: string;
+  migration_steps?: MigrationStep[];
 }
 
 export interface ChangeSet {
@@ -297,6 +452,7 @@ export interface ChangeSet {
   title: string;
   description?: string;
   source_ref?: string;
+  commit_sha?: string;
   status: ChangeSetStatus;
   change_type: string;
   proposed_by_team_id?: string;
@@ -323,12 +479,36 @@ export interface Acknowledgment {
   responded_at: string;
 }
 
+export interface ReviewDifference {
+  kind: "added" | "removed" | "changed" | "baseline";
+  name: string;
+  summary: string;
+}
+
+export interface ReviewAction {
+  kind: string;
+  attention: "mechanical" | "owner_judgment" | "none";
+  service_name?: string;
+  owner_team_name?: string;
+  question?: string;
+  verification?: string;
+  step?: MigrationStep;
+  other_outstanding_consumers: number;
+  path: string;
+}
+
 export interface ChangeSetDetailResponse {
+  next_action?: ReviewAction;
   changeset: ChangeSet;
   acknowledgments: Acknowledgment[];
+  replaces_changeset_id?: string;
+  replacement_changeset_id?: string;
+  coverage_gaps?: string[];
+  conflict?: { code: string; message: string; details?: ReviewDifference[] };
 }
 
 export interface InterfaceSubmission {
+  expected_contract_id?: string;
   interface_name: string;
   protocol: Protocol;
   raw_spec: string;
@@ -338,6 +518,7 @@ export interface InterfaceSubmission {
 }
 
 export interface PublishInput {
+  check_token?: string;
   title?: string;
   description?: string;
   source_ref?: string;
@@ -350,6 +531,9 @@ export interface PublishInput {
 }
 
 export interface CheckResult {
+  check_token?: string;
+  missing_baselines?: string[];
+  coverage_gaps?: string[];
   service_id: string;
   service_name: string;
   safe_to_ship: boolean;
@@ -360,8 +544,43 @@ export interface CheckResult {
   summary: string;
 }
 
+export interface RebaseOverlap {
+  path: string;
+  // YAML fragments are strings, including explicit YAML null. A missing
+  // property is represented by a JSON null in the preview.
+  base: string | null;
+  active: string | null;
+  proposed: string | null;
+}
+
+export interface RebaseConflict {
+  interface_name: string;
+  message: string;
+  active_contract_id?: string;
+  overlaps?: RebaseOverlap[];
+}
+
+export type RebaseValue = "active" | "proposed";
+export type RebaseChoices = Record<string, {
+  active_contract_id: string;
+  paths: Record<string, RebaseValue>;
+}>;
+
+export interface RebasePreview {
+  status: "conflict" | "ready" | "already_applied" | "resubmit";
+  summary: string;
+  conflicts?: RebaseConflict[];
+  check?: CheckResult;
+  rebase_token?: string;
+}
+
+export interface RebaseInput {
+  choices: RebaseChoices;
+  rebase_token: string;
+}
+
 export interface PublishResult {
-  action: "published" | "proposal_created" | "no_change" | "force_published";
+  action: "published" | "proposal_created" | "proposal_existing" | "no_change" | "force_published";
   contracts?: Contract[];
   changeset?: ChangeSet;
   affected_services?: AffectedService[];
@@ -375,6 +594,9 @@ export interface DriftFinding {
   service_name: string;
   consumer_service_id?: string;
   consumer_name?: string;
+  interface_id?: string;
+  interface_name?: string;
+  promotion_issue?: string;
   operation_key?: string;
   observed_calls?: number;
   observed_p99_ms?: number;
@@ -422,6 +644,7 @@ export interface Repository {
 }
 
 export interface DiscoveredService {
+  service_aliases?: string[];
   name: string;
   root_path?: string;
   source: string;
@@ -445,6 +668,10 @@ export interface InfraDiscoveryNode {
   runtime?: string;
   image?: string;
   namespace?: string;
+  workload_kind?: string;
+  service_aliases?: string[];
+  secret_refs?: number;
+  config_map_refs?: number;
   env_vars?: string[];
   runtime_needs?: RuntimeNeeds;
   inferred_owners?: string[];
@@ -453,6 +680,7 @@ export interface InfraDiscoveryNode {
 export interface InfraDiscoveryEdge {
   consumer: string;
   producer: string;
+  source?: string;
   operation?: string;
   operation_key?: string;
   reason?: string;
@@ -465,6 +693,7 @@ export interface InfraDiscoveryResponse {
   nodes: InfraDiscoveryNode[];
   edges: InfraDiscoveryEdge[];
   warnings?: string[];
+  report?: SyncReport;
 }
 
 export interface DiscoveredSpecInfo {
@@ -483,7 +712,38 @@ export interface InferredDepInfo {
   evidence?: string;
 }
 
+export interface ClientSnapshot {
+  consumer: string;
+  producer: string;
+  rel_path: string;
+  producer_path: string;
+  matched_operations?: number;
+  used_missing_operations?: string[];
+  missing_operations?: string[];
+  extra_operations?: string[];
+}
+
+export interface RouteMatch {
+  service_name: string;
+  route: string;
+  operation: string;
+  location: string;
+  spec_path: string;
+}
+
+export interface ImplementationFinding {
+  code: string;
+  service_name: string;
+  operation?: string;
+  spec_path?: string;
+  location?: string;
+  message: string;
+}
+
 export interface DiscoverScanResult {
+  client_snapshots?: ClientSnapshot[];
+  route_matches?: RouteMatch[];
+  implementation_findings?: ImplementationFinding[];
   path: string;
   imported: boolean;
   services: DiscoveredService[];
@@ -537,23 +797,84 @@ export interface WebhookConfig {
   updated_at?: string;
 }
 
+// The embedded UI keeps credentials in memory only. A late response from
+// an earlier session must never sign out a newly authenticated user.
+type Access = "anonymous" | "required" | "connected";
+let access: Access = "anonymous";
+let apiKey = "";
+let generation = 0;
+const subscribers = new Set<() => void>();
+
+function updateAccess(state: Access, key = "") {
+  access = state;
+  apiKey = key;
+  generation++;
+  subscribers.forEach((listener) => listener());
+}
+
+export const session = {
+  status: () => access,
+  subscribe(listener: () => void) {
+    subscribers.add(listener);
+    return () => { subscribers.delete(listener); };
+  },
+  disconnect: () => updateAccess("required"),
+  async connect(input: string) {
+    const key = input.trim();
+    if (!key) throw new Error("Enter your API key.");
+    // Confirm access without exposing the candidate key to other requests.
+    const res = await fetch("/api/v1/stats", {
+      headers: { "X-API-Key": key }, redirect: "error", mode: "same-origin", cache: "no-store",
+    });
+    if (res.status === 401) throw new Error("This key is invalid, revoked or expired.");
+    if (res.status === 403) throw new Error("This key needs read access.");
+    if (!res.ok) throw new Error("Tessera could not verify your key. Try again.");
+    const stats = await res.json();
+    if (typeof stats?.services !== "number") throw new Error("Unexpected server response.");
+    updateAccess("connected", key);
+  },
+};
+
+export class ApiError extends Error {
+  readonly status: number;
+  readonly code?: string;
+
+  constructor(message: string, status: number, code?: string) {
+    super(message);
+    this.status = status;
+    this.code = code;
+  }
+}
+
 async function req<T>(path: string, init?: RequestInit): Promise<T> {
+  const started = generation;
+  const protectedPath = path.startsWith("/api/");
+  const authenticated = protectedPath && apiKey !== "";
   const res = await fetch(path, {
-    headers: { "Content-Type": "application/json", ...(init?.headers ?? {}) },
     ...init,
+    headers: {
+      "Content-Type": "application/json", ...init?.headers,
+      ...(authenticated ? { "X-API-Key": apiKey } : {}),
+    },
+    ...(authenticated ? { redirect: "error", mode: "same-origin", cache: "no-store" } : {}),
   });
+  if (res.status === 401 && protectedPath && started === generation && access !== "required") {
+    session.disconnect();
+  }
   if (!res.ok) {
     const text = await res.text();
     let msg = text || `HTTP ${res.status}`;
+    let code: string | undefined;
     try {
       const parsed = JSON.parse(text);
+      if (typeof parsed?.code === "string") code = parsed.code;
       if (parsed && typeof parsed.error === "string") {
         msg = parsed.error;
       }
     } catch {
       // keep raw text
     }
-    throw new Error(msg);
+    throw new ApiError(msg, res.status, code);
   }
   if (res.status === 204) {
     return undefined as T;
@@ -575,6 +896,13 @@ function buildQuery(params: Record<string, string | number | boolean | undefined
 export const api = {
   // Health & Stats
   health: () => req<HealthResponse>("/healthz"),
+  exploreScan: (signal?: AbortSignal) => req<DiscoverScanResult>("/api/v1/explore/scan", { signal, cache: "no-store" }),
+  exploreHistory: (signal: AbortSignal) =>
+    req<ExploreHistory>("/api/v1/explore/history", { method: "POST", signal, cache: "no-store" }),
+  exploreReview: (signal: AbortSignal, routes = false, history?: string) =>
+    req<ExploreReview>(`/api/v1/explore/review${buildQuery({ history, routes: routes || undefined })}`, {
+      method: "POST", signal, cache: "no-store",
+    }),
   stats: () => req<StatsResponse>("/api/v1/stats"),
 
   // Teams
@@ -585,8 +913,8 @@ export const api = {
     req<Team>(`/api/v1/teams/${encodeURIComponent(id)}`, { method: "PATCH", body: JSON.stringify(body) }),
 
   // Services
-  listServices: (params?: { team_id?: string; environment?: string; kind?: NodeKind; q?: string; limit?: number }) =>
-    req<{ services: Service[] }>(`/api/v1/services${buildQuery(params ?? {})}`),
+  listServices: (params?: { team_id?: string; environment?: string; kind?: NodeKind; q?: string; limit?: number; offset?: number }, signal?: AbortSignal) =>
+    req<{ services: Service[] }>(`/api/v1/services${buildQuery(params ?? {})}`, { signal }),
   createService: (body: {
     name: string;
     display_name?: string;
@@ -671,6 +999,7 @@ export const api = {
   listDependencies: (params?: { consumer_service_id?: string; producer_service_id?: string }) =>
     req<{ dependencies: ServiceDependency[] }>(`/api/v1/dependencies${buildQuery(params ?? {})}`),
   upsertDependency: (body: {
+    expected_updated_at?: string;
     consumer_service_id: string;
     producer_service_id: string;
     interface_id?: string;
@@ -679,8 +1008,8 @@ export const api = {
     source?: DependencySource;
     pinned_version?: string;
   }) => req<ServiceDependency>("/api/v1/dependencies", { method: "POST", body: JSON.stringify(body) }),
-  deleteDependency: (id: string) =>
-    req<void>(`/api/v1/dependencies/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  deleteDependency: ({ id, updated_at }: Pick<ServiceDependency, "id" | "updated_at">) =>
+    req<void>(`/api/v1/dependencies/${encodeURIComponent(id)}${buildQuery({ expected_updated_at: updated_at })}`, { method: "DELETE" }),
 
   // Auto-Discovery & Repositories
   listRepos: () => req<{ repos: Repository[] }>("/api/v1/repos"),
@@ -727,10 +1056,12 @@ export const api = {
   promoteEdge: (body: {
     consumer_service_id: string;
     producer_service_id: string;
+    interface_id?: string;
     operation_key?: string;
     used_fields?: string[];
   }) => req<ServiceDependency>("/api/v1/discover/promote-edge", { method: "POST", body: JSON.stringify(body) }),
   simulateTrace: (body: {
+    kind: NodeKind;
     consumer_service: string;
     producer_service: string;
     operation: string;
@@ -740,20 +1071,21 @@ export const api = {
   }) => req<SimulateTraceResult>("/api/v1/discover/simulate-trace", { method: "POST", body: JSON.stringify(body) }),
 
   // ChangeSets
-  listChangeSets: (params?: { service_id?: string; status?: string; limit?: number }) =>
+  listChangeSets: (params?: { service_id?: string; participant_id?: string; status?: string; q?: string; limit?: number; offset?: number }) =>
     req<{ changesets: ChangeSet[] }>(`/api/v1/changesets${buildQuery(params ?? {})}`),
   getChangeSet: (id: string) => req<ChangeSetDetailResponse>(`/api/v1/changesets/${encodeURIComponent(id)}`),
   acknowledgeChangeSet: (
     id: string,
     body: {
       consumer_service_id: string;
+      expected_acknowledgment_id: string;
       response: AckResponse;
       actor?: string;
       notes?: string;
       migration_deadline?: string;
     },
   ) =>
-    req<{ changeset: ChangeSet; published_contracts?: Contract[] }>(
+    req<{ changeset: ChangeSet; published_contracts?: Contract[]; acknowledgment_id: string }>(
       `/api/v1/changesets/${encodeURIComponent(id)}/acknowledge`,
       { method: "POST", body: JSON.stringify({ actor: "web-ui", ...body }) },
     ),
@@ -767,9 +1099,24 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ actor }),
     }),
+  refreshChangeSet: (id: string) =>
+    req<{ changeset: ChangeSet }>(`/api/v1/changesets/${encodeURIComponent(id)}/refresh`, {
+      method: "POST",
+      body: JSON.stringify({ actor: "web-ui" }),
+    }),
+  previewRebase: (id: string, choices?: RebaseChoices) =>
+    req<RebasePreview>(`/api/v1/changesets/${encodeURIComponent(id)}/rebase/preview`, {
+      method: "POST",
+      body: JSON.stringify({ choices }),
+    }),
+  rebaseChangeSet: (id: string, { choices, rebase_token }: RebaseInput) =>
+    req<{ changeset: ChangeSet }>(`/api/v1/changesets/${encodeURIComponent(id)}/rebase`, {
+      method: "POST",
+      body: JSON.stringify({ actor: "web-ui", choices, rebase_token }),
+    }),
 
   // Audit, API Keys, Webhooks
-  listAudit: (params?: { entity_type?: string; entity_id?: string; action?: string; limit?: number }) =>
+  listAudit: (params?: { entity_type?: string; entity_id?: string; action?: string; limit?: number; offset?: number }) =>
     req<{ events: AuditEvent[] }>(`/api/v1/audit${buildQuery({ limit: 100, ...params })}`),
   listAPIKeys: (teamId?: string) =>
     req<{ api_keys: APIKey[] }>(`/api/v1/api-keys${buildQuery({ team_id: teamId })}`),
@@ -795,3 +1142,18 @@ export const api = {
   deleteWebhook: (id: string) =>
     req<void>(`/api/v1/webhooks/${encodeURIComponent(id)}`, { method: "DELETE" }),
 };
+
+// The service catalog filters tags, maintainers and runtime metadata locally.
+// Page through the server so those filters also see services past the first page.
+export async function loadServiceCatalog({ signal }: { signal: AbortSignal }) {
+  const services = new Map<string, Service>();
+  const limit = 300;
+  for (let offset = 0; ; offset += limit) {
+    signal.throwIfAborted();
+    const page = await api.listServices({ limit, offset }, signal);
+    const size = services.size;
+    for (const service of page.services) services.set(service.id, service);
+    if (page.services.length < limit) return { services: Array.from(services.values()) };
+    if (services.size === size) throw new Error("The server repeated a service page. Reload the catalog.");
+  }
+}

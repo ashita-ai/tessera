@@ -1,16 +1,18 @@
+import { lazy } from "react";
 import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
 import { Shell } from "@/components/layout/Shell";
 import { ToastProvider } from "@/components/shared/Toast";
 import { OverviewPage } from "@/pages/OverviewPage";
 import { ServicesPage } from "@/pages/ServicesPage";
-import { ServiceDetailPage } from "@/pages/ServiceDetailPage";
-import { DiscoveryPage } from "@/pages/DiscoveryPage";
 import { ChangeSetsPage } from "@/pages/ChangeSetsPage";
-import { ChangeSetDetailPage } from "@/pages/ChangeSetDetailPage";
 import { DriftPage } from "@/pages/DriftPage";
-import { DiffSandboxPage } from "@/pages/DiffSandboxPage";
-import { TeamsPage } from "@/pages/TeamsPage";
-import { AuditPage } from "@/pages/AuditPage";
+
+const ServiceDetailPage = lazy(() => import("@/pages/ServiceDetailPage").then((m) => ({ default: m.ServiceDetailPage })));
+const DiscoveryPage = lazy(() => import("@/pages/DiscoveryPage").then((m) => ({ default: m.DiscoveryPage })));
+const TeamsPage = lazy(() => import("@/pages/TeamsPage").then((m) => ({ default: m.TeamsPage })));
+const DiffSandboxPage = lazy(() => import("@/pages/DiffSandboxPage").then((m) => ({ default: m.DiffSandboxPage })));
+const ChangeSetDetailPage = lazy(() => import("@/pages/ChangeSetDetailPage").then((m) => ({ default: m.ChangeSetDetailPage })));
+const AuditPage = lazy(() => import("@/pages/AuditPage").then((m) => ({ default: m.AuditPage })));
 
 export default function App() {
   return (

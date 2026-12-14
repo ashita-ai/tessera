@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/ashita-ai/tessera/internal/domain"
@@ -57,21 +58,52 @@ func HashSpec(rawSpec string) string {
 	return hex.EncodeToString(sum[:])
 }
 
+// DirectionalSeverity classifies a change incompatible with exactly one
+// deployment order. Backward compatibility protects existing callers.
+// Forward compatibility protects new callers reaching older servers.
+func DirectionalSeverity(mode domain.CompatibilityMode, breaksBackward bool) domain.ChangeSeverity {
+	switch mode {
+	case domain.CompatNone:
+		return domain.SeverityInfo
+	case domain.CompatFull:
+		return domain.SeverityBreaking
+	case domain.CompatForward:
+		if !breaksBackward {
+			return domain.SeverityBreaking
+		}
+	default:
+		if breaksBackward {
+			return domain.SeverityBreaking
+		}
+	}
+	return domain.SeverityInfo
+}
+
 // FinalizeDiff computes counts, IsBreaking, ChangeType, and a concise summary.
 func FinalizeDiff(proto domain.Protocol, mode domain.CompatibilityMode, changes []domain.DiffChange) *domain.DiffResult {
+	if mode == "" {
+		mode = domain.CompatBackward
+	}
 	res := &domain.DiffResult{
 		Protocol: proto,
-		Changes:  changes,
+		Changes:  slices.Clone(changes),
+	}
+	if proto == domain.ProtocolOpenAPI {
+		res.Changes = groupResponseWarnings(res.Changes)
 	}
 	if res.Changes == nil {
 		res.Changes = []domain.DiffChange{}
 	}
 	for i := range res.Changes {
-		if mode == domain.CompatNone && res.Changes[i].Severity == domain.SeverityBreaking {
+		if mode == domain.CompatNone {
 			res.Changes[i].Severity = domain.SeverityInfo
+			res.Changes[i].Suggestion = ""
 		}
 		switch res.Changes[i].Severity {
 		case domain.SeverityBreaking:
+			if res.Changes[i].Suggestion == "" {
+				res.Changes[i].Suggestion = migrationSuggestion(res.Changes[i])
+			}
 			res.BreakingCount++
 		case domain.SeverityWarning:
 			res.WarningCount++
@@ -91,10 +123,12 @@ func FinalizeDiff(proto domain.Protocol, mode domain.CompatibilityMode, changes 
 	switch {
 	case len(res.Changes) == 0:
 		res.Summary = "No contract changes detected"
+	case mode == domain.CompatNone:
+		res.Summary = fmt.Sprintf("Compatibility checks disabled. %d informational change(s)", res.InfoCount)
 	case res.IsBreaking:
 		res.Summary = fmt.Sprintf("%d breaking change(s), %d warning(s), %d compatible change(s)", res.BreakingCount, res.WarningCount, res.InfoCount)
 	default:
-		res.Summary = fmt.Sprintf("Backward-compatible: %d change(s), %d warning(s)", res.InfoCount, res.WarningCount)
+		res.Summary = fmt.Sprintf("No breaking changes in %s mode. %d change(s), %d warning(s)", mode, res.InfoCount, res.WarningCount)
 	}
 	return res
 }
@@ -105,7 +139,7 @@ func DetectProtocol(filename, content string) (domain.Protocol, bool) {
 	switch ext {
 	case ".proto":
 		return domain.ProtocolGRPC, true
-	case ".graphql", ".gql":
+	case ".graphql", ".graphqls", ".gql":
 		return domain.ProtocolGraphQL, true
 	case ".yaml", ".yml", ".json":
 		trimmed := strings.TrimSpace(content)

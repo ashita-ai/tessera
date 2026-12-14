@@ -1,15 +1,16 @@
 package discovery
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -21,45 +22,53 @@ import (
 type AutoDetectOptions struct {
 	SpecPaths           []string
 	SynthesizeContracts bool
+	reviewProbes        probeIndex
 }
 
 // codeSignals accumulates everything detected from source code and config files for one service.
 type codeSignals struct {
-	language     string
-	routes       map[string]bool
-	envVars      map[string]bool
-	databases    map[string]bool
-	queues       map[string]bool
-	externalAPIs map[string]bool
-	calledHosts  map[string]string // host -> evidence
-	calledEnvRef map[string]string // envKey -> evidence
+	goRoutes      *goRouteIndex
+	responses     goResponses
+	python        pythonRoutes
+	language      string
+	routes        map[string]bool
+	locations     map[string]string
+	calls         []httpCall
+	sdkOperations map[string]bool // generated SDK surface, never evidence of a call
+	envVars       map[string]bool
+	databases     map[string]bool
+	configuredDB  map[string]string // environment lookup -> database technology
+	opaqueOrigins map[string]bool   // destinations whose base path cannot be inferred
+	explicitInfra map[string]bool   // technologies already addressed by a deployment
+	queues        map[string]bool
+	externalAPIs  map[string]bool
+	calledHosts   map[string]string // host -> evidence
+	calledEnvRef  map[string]string // envKey -> evidence
 	callsLocalAPI bool
 }
 
 func newCodeSignals() *codeSignals {
 	return &codeSignals{
-		routes:       map[string]bool{},
-		envVars:      map[string]bool{},
-		databases:    map[string]bool{},
-		queues:       map[string]bool{},
-		externalAPIs: map[string]bool{},
-		calledHosts:  map[string]string{},
-		calledEnvRef: map[string]string{},
+		routes:        map[string]bool{},
+		locations:     map[string]string{},
+		envVars:       map[string]bool{},
+		databases:     map[string]bool{},
+		opaqueOrigins: map[string]bool{},
+		explicitInfra: map[string]bool{},
+		queues:        map[string]bool{},
+		externalAPIs:  map[string]bool{},
+		calledHosts:   map[string]string{},
+		calledEnvRef:  map[string]string{},
 	}
 }
 
 // Route extraction patterns
 var (
-	reGoHandleFunc = regexp.MustCompile(`(?:HandleFunc|Handle)\(\s*"(?:(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+)?(/[^"\s]*)"`)
-	reGoFramework  = regexp.MustCompile(`\.(GET|POST|PUT|PATCH|DELETE|Get|Post|Put|Patch|Delete)\(\s*"(/[^"\s]*)"`)
-	reGoGRPCReg    = regexp.MustCompile(`Register([A-Z][A-Za-z0-9_]+)Server\(`)
+	reGoFramework = regexp.MustCompile(`\.(GET|POST|PUT|PATCH|DELETE|Get|Post|Put|Patch|Delete)\(\s*"(/[^"\s]*)"`)
+	reGoGRPCReg   = regexp.MustCompile(`Register([A-Z][A-Za-z0-9_]+)Server\(`)
 
 	reJSRoute       = regexp.MustCompile(`\b(?:app|router|server|fastify|hono|api)\.(get|post|put|patch|delete)\(\s*['"\x60](/[^'"\x60\s]*)['"\x60]`)
 	reNextJSHandler = regexp.MustCompile(`export\s+(?:async\s+)?(?:function|const)\s+(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\b`)
-
-	rePyDecorator = regexp.MustCompile(`@(?:app|router|bp|blueprint|api)\.(get|post|put|patch|delete)\(\s*['"](/[^'"\s]*)['"]`)
-	rePyFlaskRt   = regexp.MustCompile(`@(?:app|bp|blueprint)\.route\(\s*['"](/[^'"\s]*)['"]([^)]*)\)`)
-	rePyMethods   = regexp.MustCompile(`['"](GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)['"]`)
 
 	reColonParam = regexp.MustCompile(`:([A-Za-z_][A-Za-z0-9_]*)`)
 	reFlaskParam = regexp.MustCompile(`<(?:[a-zA-Z_]+:)?([A-Za-z_][A-Za-z0-9_]*)>`)
@@ -76,16 +85,16 @@ var (
 	rePyEnvIdx  = regexp.MustCompile(`os\.environ\[\s*['"]([A-Z][A-Z0-9_]{1,})['"]\s*\]`)
 	reDotEnvKey = regexp.MustCompile(`(?m)^(?:export\s+)?([A-Z][A-Z0-9_]{1,})\s*=`)
 
-	reGoImportLine = regexp.MustCompile(`(?m)^\s*(?:import\s+)?(?:[a-zA-Z0-9_.]+\s+)?"([^"]+)"`)
 	reJSImportLine = regexp.MustCompile(`(?m)(?:from\s+|require\(\s*)['"]([^'"]+)['"]`)
 	rePyImportLine = regexp.MustCompile(`(?m)^\s*(?:from\s+([a-zA-Z0-9_.]+)\s+import|import\s+([a-zA-Z0-9_.,\s]+))`)
 
 	reGoModModule = regexp.MustCompile(`(?m)^module\s+(\S+)`)
 	rePyProjName  = regexp.MustCompile(`(?m)^name\s*=\s*["']([^"']+)["']`)
 
-	reCodeHTTPURL = regexp.MustCompile(`(?i)\b(?:https?|grpcs?)://([a-z0-9][a-z0-9._-]*)`)
-	reConnURI     = regexp.MustCompile(`(?i)\b(postgres|postgresql|sqlite|redis|rediss|mysql|mongodb\+srv|mongodb|clickhouse|amqp|amqps|nats)://[^\s"'\x60,;)]+`)
-	reFrontendAPI = regexp.MustCompile(`(?:fetch\(\s*['"\x60]/(api|v1)/|proxy\s*:\s*\{)`)
+	reSourceScheme     = regexp.MustCompile(`(?i)\b(?:https?|grpcs?|postgres|postgresql|sqlite|redis|rediss|mysql|mongodb\+srv|mongodb|clickhouse|amqp|amqps|nats)$`)
+	reSourceHost       = regexp.MustCompile(`(?i)^[a-z0-9][a-z0-9._-]*`)
+	reConnectionTarget = regexp.MustCompile(`^[^\s"'\x60,;)]+`)
+	reFrontendAPI      = regexp.MustCompile(`(?:fetch\(\s*['"\x60]/(api|v1)/|proxy\s*:\s*\{)`)
 )
 
 var ignoredEnvVars = map[string]bool{
@@ -368,6 +377,7 @@ func isComposeFile(lowerBase string) bool {
 		strings.HasPrefix(lowerBase, "compose.") ||
 		strings.HasPrefix(lowerBase, "compose-")
 }
+
 // classifyImageKind determines whether a container image represents a database, queue, or application service.
 // Returns (kind, skip): skip=true only for local observability/dev sidecars (jaeger, prometheus, grafana, mailhog).
 func classifyImageKind(image string) (domain.NodeKind, bool) {
@@ -411,49 +421,42 @@ func classifyImageKind(image string) (domain.NodeKind, bool) {
 
 // discoverCodeMarkerServices inspects directories for go.mod, package.json, pyproject.toml,
 // requirements.txt, and Dockerfile to detect services and languages even with zero tessera.yaml/compose/openapi.
-func discoverCodeMarkerServices(absRoot string, svcs map[string]*serviceRecord, ensureSvc func(name, rootPath, source string, kind domain.NodeKind) *serviceRecord) {
-	type dirMarker struct {
-		relDir      string
-		lang        string
-		inferredSvc string
-		isWorkspace bool
-		hasGoMod    bool
-		hasPkgJSON  bool
-		hasPy       bool
-		hasDocker   bool
-	}
-	markers := map[string]*dirMarker{}
-	getMarker := func(relDir string) *dirMarker {
+func discoverCodeMarkerServices(root fs.FS, absRoot string, svcs map[string]*serviceRecord, ensureSvc func(name, rootPath, source string, kind domain.NodeKind) *serviceRecord, specDirs []string) map[string]bool {
+	entryDirs := map[string]bool{}
+	unclaimed := map[string]bool{}
+	markers := map[string]*projectMarker{}
+	getMarker := func(relDir string) *projectMarker {
 		relDir = normalizeRelPath(relDir)
 		m, ok := markers[relDir]
 		if !ok {
-			m = &dirMarker{relDir: relDir}
+			m = &projectMarker{}
 			markers[relDir] = m
 		}
 		return m
 	}
 
-	_ = filepath.WalkDir(absRoot, func(path string, d fs.DirEntry, walkErr error) error {
+	_ = fs.WalkDir(root, ".", func(rel string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return nil
 		}
-		rel, _ := filepath.Rel(absRoot, path)
-		rel = filepath.ToSlash(rel)
 		if d.IsDir() {
 			name := d.Name()
-			if skipDirs[name] || (strings.HasPrefix(name, ".") && path != absRoot) {
-				return filepath.SkipDir
+			if skipDirs[name] || (strings.HasPrefix(name, ".") && rel != ".") {
+				return fs.SkipDir
 			}
-			if path != absRoot && ignoredMarkerDirs[strings.ToLower(name)] {
-				return filepath.SkipDir
+			if rel != "." && ignoredMarkerDirs[strings.ToLower(name)] {
+				return fs.SkipDir
 			}
 			// Keep marker scan shallow (depth <= 3)
-			if path != absRoot && strings.Count(rel, "/") >= 3 {
-				return filepath.SkipDir
+			if rel != "." && strings.Count(rel, "/") >= 3 {
+				return fs.SkipDir
 			}
 			return nil
 		}
 
+		if !d.Type().IsRegular() {
+			return nil
+		}
 		base := d.Name()
 		lower := strings.ToLower(base)
 		relDir := normalizeRelPath(filepath.Dir(rel))
@@ -465,7 +468,7 @@ func discoverCodeMarkerServices(absRoot string, svcs map[string]*serviceRecord, 
 			if m.lang == "" {
 				m.lang = "go"
 			}
-			if data, err := os.ReadFile(path); err == nil {
+			if data, ok := readCandidate(root, rel, 1<<20); ok {
 				if match := reGoModModule.FindSubmatch(data); len(match) > 1 {
 					if name := deriveGoModuleServiceName(string(match[1])); name != "" {
 						m.inferredSvc = name
@@ -474,58 +477,58 @@ func discoverCodeMarkerServices(absRoot string, svcs map[string]*serviceRecord, 
 			}
 		case "package.json":
 			m := getMarker(relDir)
-			m.hasPkgJSON = true
-			if data, err := os.ReadFile(path); err == nil {
-				var pkg struct {
-					Name            string            `json:"name"`
-					Workspaces      any               `json:"workspaces"`
-					Dependencies    map[string]string `json:"dependencies"`
-					DevDependencies map[string]string `json:"devDependencies"`
-				}
-				if json.Unmarshal(data, &pkg) == nil {
-					if pkg.Workspaces != nil {
-						m.isWorkspace = true
-					}
-					if name := cleanPkgName(pkg.Name); name != "" && m.inferredSvc == "" {
-						m.inferredSvc = name
-					}
-					if _, hasTS := pkg.DevDependencies["typescript"]; hasTS {
-						m.lang = "typescript"
-					} else if _, hasTS2 := pkg.Dependencies["typescript"]; hasTS2 {
-						m.lang = "typescript"
-					}
-				}
-			}
+			data, _ := readCandidate(root, rel, 1<<20)
+			m.nodePackage(data)
 			if m.lang == "" {
-				if _, err := os.Stat(filepath.Join(filepath.Dir(path), "tsconfig.json")); err == nil {
+				if _, err := fs.Stat(root, joinRel(relDir, "tsconfig.json")); err == nil {
 					m.lang = "typescript"
 				} else {
 					m.lang = "javascript"
 				}
 			}
-		case "pyproject.toml":
-			m := getMarker(relDir)
-			m.hasPy = true
-			if m.lang == "" {
-				m.lang = "python"
-			}
-			if data, err := os.ReadFile(path); err == nil {
-				if match := rePyProjName.FindSubmatch(data); len(match) > 1 && m.inferredSvc == "" {
-					m.inferredSvc = strings.TrimSpace(string(match[1]))
+		case "pyproject.toml", "requirements.txt":
+			data, _ := readCandidate(root, rel, 1<<20)
+			getMarker(relDir).pythonPackage(data, lower == "pyproject.toml")
+		case "pom.xml", "build.gradle", "build.gradle.kts":
+			// A build file can locate an existing workload. A JVM library
+			// alone does not imply a separately deployed service.
+			if workloadProject(svcs, relDir) != nil {
+				if m := getMarker(relDir); m.lang == "" {
+					m.lang = "java"
 				}
 			}
-		case "requirements.txt":
-			m := getMarker(relDir)
-			m.hasPy = true
-			if m.lang == "" {
-				m.lang = "python"
-			}
 		case "dockerfile":
-			m := getMarker(relDir)
-			m.hasDocker = true
+			getMarker(relDir).docker = true
+		default:
+			if !entryDirs[relDir] && markerEntry(root, rel, lower) {
+				entryDirs[relDir] = true
+			}
 		}
 		return nil
 	})
+	// Retain packages with a contract, even where they are hosted by
+	// another process. Attribute each entry point or document to the
+	// closest package, never a sibling or an enclosing workspace.
+	nearest := func(dir string) *projectMarker {
+		for dir != "" {
+			if m := markers[dir]; m != nil {
+				return m
+			}
+			dir = normalizeRelPath(filepath.Dir(dir))
+		}
+		return nil
+	}
+	for _, dir := range specDirs {
+		if m := nearest(dir); m != nil {
+			m.contract = true
+		}
+	}
+	for dir := range entryDirs {
+		if m := nearest(dir); m != nil {
+			m.launch = true
+		}
+	}
+	alignWorkloadProjects(svcs, markers, unclaimed)
 
 	// Skip image-only compose services (like ollama) when checking code-marker language enrichment
 	for _, rec := range svcs {
@@ -544,40 +547,41 @@ func discoverCodeMarkerServices(absRoot string, svcs map[string]*serviceRecord, 
 	// Build lookup of already-claimed rootPaths
 	claimedRoots := map[string]*serviceRecord{}
 	appServiceCount := 0
+	hasRoot := false
 	for _, rec := range svcs {
 		if rec.kind == domain.NodeService && !rec.imageOnly {
 			appServiceCount++
 			if rec.rootPath != "" {
 				claimedRoots[rec.rootPath] = rec
+			} else {
+				hasRoot = true
 			}
 		}
 	}
 
 	// 2. Register subdirectory code-marker services (skip root "" for now)
-	dirs := make([]string, 0, len(markers))
-	for dir := range markers {
-		dirs = append(dirs, dir)
-	}
-	sort.Strings(dirs)
-
-	for _, dir := range dirs {
+	for _, dir := range sortedKeys(markers) {
 		if dir == "" {
 			continue
 		}
 		m := markers[dir]
-		if m.isWorkspace {
-			continue
-		}
 		if existing, ok := claimedRoots[dir]; ok {
 			if existing.language == "" && m.lang != "" {
 				existing.language = m.lang
 			}
 			continue
 		}
+		if unclaimed[dir] || !m.runnable(dir) {
+			unclaimed[dir] = true
+			continue
+		}
 		// Skip nested subdirs inside an already claimed service root
 		insideClaimed := false
 		for cr := range claimedRoots {
 			if strings.HasPrefix(dir, cr+"/") {
+				if parent := markers[cr]; parent != nil && parent.workspace && claimedRoots[cr].source == "code-marker" {
+					continue
+				}
 				insideClaimed = true
 				break
 			}
@@ -586,25 +590,30 @@ func discoverCodeMarkerServices(absRoot string, svcs map[string]*serviceRecord, 
 			continue
 		}
 
-		// Create a service for marker directories that represent standalone packages/services
-		if m.hasGoMod || m.hasPkgJSON || m.hasPy || m.hasDocker {
-			name := filepath.Base(dir)
-			if m.inferredSvc != "" && isSimpleDirName(name) {
-				name = m.inferredSvc
+		name := filepath.Base(dir)
+		if m.inferredSvc != "" && isSimpleDirName(name) {
+			name = m.inferredSvc
+		} else if name == "src" && m.docker {
+			// A nested build context commonly lives at <service>/src.
+			// Do not create a second service literally named "src".
+			parent := filepath.Base(filepath.Dir(dir))
+			if rec := svcs[parent]; rec != nil && rec.kind == domain.NodeService {
+				name = parent
 			}
-			rec := ensureSvc(name, dir, "code-marker", domain.NodeService)
-			if rec != nil {
-				if rec.language == "" {
-					rec.language = m.lang
-				}
-				claimedRoots[dir] = rec
-				appServiceCount++
+		}
+		rec := ensureSvc(name, dir, "code-marker", domain.NodeService)
+		if rec != nil {
+			if rec.language == "" {
+				rec.language = m.lang
 			}
+			claimedRoots[dir] = rec
+			appServiceCount++
 		}
 	}
 
-	// 3. If NO application services exist yet, treat the repo root itself as a single service!
-	if appServiceCount == 0 {
+	// Infer a root service only when there is application evidence. A directory
+	// alone is not a service. Standalone specs are assigned in the next pass.
+	if appServiceCount == 0 || (!hasRoot && entryDirs[""] && markers[""] != nil) {
 		rootM := markers[""]
 		svcName := filepath.Base(absRoot)
 		lang := ""
@@ -615,7 +624,10 @@ func discoverCodeMarkerServices(absRoot string, svcs map[string]*serviceRecord, 
 			lang = rootM.lang
 		}
 		if lang == "" {
-			lang = detectDominantLanguage(absRoot)
+			lang = detectLanguageOutside(root, ".", unclaimed)
+		}
+		if rootM == nil && lang == "" {
+			return unclaimed
 		}
 		if svcName != "" && svcName != "." && svcName != "/" {
 			rec := ensureSvc(svcName, "", "code-marker", domain.NodeService)
@@ -631,37 +643,61 @@ func discoverCodeMarkerServices(absRoot string, svcs map[string]*serviceRecord, 
 			}
 		}
 	}
+	return unclaimed
 }
 
 // analyzeCodebase performs deep static analysis of source files, manifests, and config files
 // to extract exposed routes, required env vars, databases, queues, external APIs, outgoing
 // service calls, git contributors, and synthesized draft OpenAPI specs.
 func analyzeCodebase(
-	absRoot string,
+	root fs.FS,
 	svcs map[string]*serviceRecord,
 	ensureSvc func(name, rootPath, source string, kind domain.NodeKind) *serviceRecord,
 	addDep func(domain.InferredDepInfo),
 	res *AutoDetectResult,
 	synthesizeContracts bool,
+	unclaimed map[string]bool,
+	readOwners func(string) ([]string, error),
 ) {
+	absRoot := res.RootDir
 	signalsBySvc := map[string]*codeSignals{}
 	appServices := []*serviceRecord{}
 	goServices := []*serviceRecord{}
-	var rootSvc *serviceRecord
+	byDir := map[string][]string{}
 
+	goRoutes := &goRouteIndex{root: root}
 	for _, rec := range svcs {
 		if rec.kind == domain.NodeService && !rec.imageOnly {
 			signalsBySvc[rec.name] = newCodeSignals()
+			signalsBySvc[rec.name].goRoutes = goRoutes
 			appServices = append(appServices, rec)
 			if rec.language == "go" || strings.HasPrefix(rec.rootPath, "cmd/") {
 				goServices = append(goServices, rec)
 			}
-			if rec.rootPath == "" {
-				if rootSvc == nil || rec.hasExplicitR {
-					rootSvc = rec
+			byDir[rec.rootPath] = append(byDir[rec.rootPath], rec.name)
+		}
+	}
+	// Resolve shared roots once. Without a unique owner, avoid assigning
+	// every source file to the alphabetically first worker.
+	ownerByDir := map[string]*serviceRecord{}
+	for dir, names := range byDir {
+		hint := filepath.Base(dir)
+		if dir == "" {
+			hint = filepath.Base(absRoot)
+		}
+		owner := projectOwner(names, svcs, hint)
+		if owner == "" {
+			var identified []string
+			for _, name := range names {
+				if len(svcs[name].ifaces) > 0 {
+					identified = append(identified, name)
 				}
 			}
+			if len(identified) == 1 {
+				owner = identified[0]
+			}
 		}
+		ownerByDir[dir] = svcs[owner]
 	}
 	// Deterministic ordering for appServices
 	sort.Slice(appServices, func(i, j int) bool { return appServices[i].name < appServices[j].name })
@@ -672,35 +708,53 @@ func analyzeCodebase(
 	// Seed env vars already parsed from docker-compose & k8s into each service's signals
 	for _, rec := range appServices {
 		sig := signalsBySvc[rec.name]
+		// Deployment endpoints were resolved in their namespace. Reuse
+		// infrastructure hints without adding unscoped host or key guesses.
 		for _, ev := range rec.envVars {
 			key := strings.TrimSpace(ev.key)
-			if key != "" && !ignoredEnvVars[key] {
-				sig.envVars[key] = true
+			if key == "" || ignoredEnvVars[key] {
+				continue
+			}
+			sig.envVars[key] = true
+			upper := strings.ToUpper(key)
+			if _, explicit := rec.destinations[upper]; !explicit {
 				checkEnvKeyAndValue(sig, key, ev.value)
+				continue
+			}
+			infra := newCodeSignals()
+			checkEnvKeyAndValue(infra, key, ev.value)
+			maps.Copy(sig.databases, infra.databases)
+			maps.Copy(sig.queues, infra.queues)
+			maps.Copy(sig.externalAPIs, infra.externalAPIs)
+			_, host, url := strings.Cut(ev.value, "://")
+			if !url {
+				host = ev.value
+			}
+			if addressKey.MatchString(upper) || upper == "PGHOST" || url {
+				maps.Copy(sig.explicitInfra, infra.databases)
+				maps.Copy(sig.explicitInfra, infra.queues)
+				if strings.ContainsAny(strings.TrimRight(host, "/"), "/?#") {
+					sig.opaqueOrigins[upper] = true
+				}
 			}
 		}
 	}
 
 	// Assign a file path to its owning application service
 	assignFileToService := func(relPath string) *serviceRecord {
-		best := (*serviceRecord)(nil)
-		bestLen := -1
-		for _, rec := range appServices {
-			if rec.rootPath == "" {
-				continue
+		for dir := normalizeRelPath(filepath.Dir(relPath)); dir != ""; dir = normalizeRelPath(filepath.Dir(dir)) {
+			if owner, ok := ownerByDir[dir]; ok {
+				return owner
 			}
-			if relPath == rec.rootPath || strings.HasPrefix(relPath, rec.rootPath+"/") {
-				if len(rec.rootPath) > bestLen {
-					bestLen = len(rec.rootPath)
-					best = rec
-				}
+			if unclaimed[dir] {
+				return nil
 			}
 		}
-		if best != nil {
-			return best
+		if owner, ok := ownerByDir[""]; ok {
+			return owner
 		}
-		if rootSvc != nil {
-			return rootSvc
+		if workspace, ok := root.(workspaceFS); ok {
+			return workspace.fallbackOwner(relPath)
 		}
 		ext := strings.ToLower(filepath.Ext(relPath))
 		base := strings.ToLower(filepath.Base(relPath))
@@ -713,25 +767,27 @@ func analyzeCodebase(
 		return nil
 	}
 
+	grpcCalls := newGRPCCalls(res.Specs, svcs)
 	// Walk files for deep code & config analysis
-	_ = filepath.WalkDir(absRoot, func(path string, d fs.DirEntry, walkErr error) error {
+	_ = fs.WalkDir(root, ".", func(rel string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return nil
 		}
-		rel, _ := filepath.Rel(absRoot, path)
-		rel = normalizeRelPath(rel)
 
 		if d.IsDir() {
 			name := d.Name()
-			if skipDirs[name] || (strings.HasPrefix(name, ".") && path != absRoot) {
-				return filepath.SkipDir
+			if skipDirs[name] || (strings.HasPrefix(name, ".") && rel != ".") {
+				return fs.SkipDir
 			}
-			if name == "testdata" {
-				return filepath.SkipDir
+			if rel != "." && (name == "testdata" || name == "test" || name == "tests" || name == "__tests__" || name == "fixtures" || name == "examples") {
+				return fs.SkipDir
 			}
 			return nil
 		}
 
+		if !d.Type().IsRegular() {
+			return nil
+		}
 		base := d.Name()
 		lowerBase := strings.ToLower(base)
 		ext := strings.ToLower(filepath.Ext(base))
@@ -743,7 +799,7 @@ func analyzeCodebase(
 
 		isManifest := lowerBase == "go.mod" || lowerBase == "package.json" || lowerBase == "pyproject.toml" || lowerBase == "requirements.txt"
 		isDotEnv := lowerBase == ".env.example" || lowerBase == ".env.sample" || lowerBase == ".env.template" || lowerBase == ".env.local.example"
-		isCode := ext == ".go" || ext == ".ts" || ext == ".tsx" || ext == ".js" || ext == ".jsx" || ext == ".mjs" || ext == ".cjs" || ext == ".py"
+		isCode := ext == ".go" || ext == ".ts" || ext == ".tsx" || ext == ".js" || ext == ".jsx" || ext == ".mjs" || ext == ".cjs" || ext == ".py" || ext == ".java"
 
 		if !isManifest && !isDotEnv && !isCode {
 			return nil
@@ -755,15 +811,14 @@ func analyzeCodebase(
 		}
 		sig := signalsBySvc[rec.name]
 
-		fi, err := d.Info()
-		if err != nil || fi.Size() > 1024*1024 {
-			return nil
-		}
-		rawBytes, err := os.ReadFile(path)
-		if err != nil {
+		rawBytes, ok := readCandidate(root, rel, 1<<20)
+		if !ok {
 			return nil
 		}
 		content := string(rawBytes)
+		if isCode {
+			grpcCalls.observe(rec.name, rel, content)
+		}
 
 		switch {
 		case lowerBase == "go.mod":
@@ -771,6 +826,7 @@ func analyzeCodebase(
 				rec.language = "go"
 			}
 			analyzeGoMod(sig, content)
+			sig.responses.module(rel, content)
 		case lowerBase == "package.json":
 			analyzePackageJSON(sig, rec, rawBytes)
 		case lowerBase == "pyproject.toml" || lowerBase == "requirements.txt":
@@ -784,7 +840,7 @@ func analyzeCodebase(
 			if rec.language == "" {
 				rec.language = "go"
 			}
-			analyzeGoSource(sig, content)
+			analyzeGoSource(sig, rel, content)
 		case ext == ".ts" || ext == ".tsx" || ext == ".js" || ext == ".jsx" || ext == ".mjs" || ext == ".cjs":
 			if rec.language == "" {
 				if ext == ".ts" || ext == ".tsx" {
@@ -798,26 +854,76 @@ func analyzeCodebase(
 			if rec.language == "" {
 				rec.language = "python"
 			}
-			analyzePythonSource(sig, content)
+			observePythonSDK(sig, rel, content)
+			analyzePythonSource(sig, rel, content)
+		case ext == ".java":
+			if rec.language == "" {
+				rec.language = "java"
+			}
+			analyzeJavaRoutes(sig, rel, content)
+		}
+		if isCode && len(rec.configs) > 0 {
+			rec.readConfiguredTargets(sig, res.serviceBindings, rel, content)
 		}
 		return nil
 	})
 
-	// Build a lookup of existing infrastructure nodes (e.g. from docker-compose) so we don't duplicate
-	existingInfraByType := map[string]string{} // e.g. "postgres" -> "postgres" or "db"
+	for _, rec := range appServices {
+		sig := signalsBySvc[rec.name]
+		sig.python.resolve(sig, rec.name, res.Specs)
+	}
+	grpcCalls.addDependencies(addDep)
+	// Use the configured database instance before generic driver signals.
+	// Resolving one app's connection never identifies another app's host.
+	for _, rec := range appServices {
+		sig := signalsBySvc[rec.name]
+		for _, key := range sortedKeys(sig.configuredDB) {
+			hosts := rec.destinations[key]
+			if len(hosts) != 1 {
+				continue
+			}
+			db := svcs[hosts[0]]
+			if db == nil {
+				continue
+			}
+			if db.kind == domain.NodeService && db.source == "kubernetes" && !db.hasExplicitR &&
+				len(db.ifaces) == 0 && (signalsBySvc[db.name] == nil || len(signalsBySvc[db.name].routes) == 0) {
+				db.kind = domain.NodeDatabase
+			}
+			if db.kind != domain.NodeDatabase {
+				continue
+			}
+			addDep(domain.InferredDepInfo{
+				Consumer: rec.name, Producer: db.name, OperationKey: "*",
+				Source: "code:database", Evidence: sig.calledEnvRef[key],
+			})
+			delete(sig.calledEnvRef, key)
+			delete(sig.databases, sig.configuredDB[key])
+		}
+	}
+
+	// A driver or environment key identifies a technology, not an instance.
+	// Keep ambiguous requirements on the consumer without choosing a peer.
+	// Explicit Compose, manifest and URL references remain independent.
+	instances := map[string][]string{}
+	patterns := slices.Concat(dbPatterns, queuePatterns)
 	for name, rec := range svcs {
-		if rec.kind == domain.NodeDatabase || rec.kind == domain.NodeQueue || rec.kind == domain.NodeExternal {
-			ln := strings.ToLower(name)
-			li := strings.ToLower(rec.image)
-			existingInfraByType[ln] = name
-			for _, p := range append(append([]infraPattern{}, dbPatterns...), queuePatterns...) {
-				if strings.Contains(ln, p.name) || (li != "" && strings.Contains(li, p.name)) {
-					if _, exists := existingInfraByType[p.name]; !exists {
-						existingInfraByType[p.name] = name
-					}
-				}
+		if rec.kind != domain.NodeDatabase && rec.kind != domain.NodeQueue {
+			continue
+		}
+		lower, image := strings.ToLower(name), strings.ToLower(rec.image)
+		for _, p := range patterns {
+			if rec.kind == p.kind && (strings.Contains(lower, p.name) || strings.Contains(image, p.name)) {
+				instances[p.name] = append(instances[p.name], name)
 			}
 		}
+	}
+
+	appServices = alignRootDocument(res, signalsBySvc, svcs, appServices)
+	hosts := indexServiceHosts(svcs)
+	specs := classifyOpenAPI(res, signalsBySvc, svcs)
+	for _, snapshot := range res.ClientSnapshots {
+		addDep(domain.InferredDepInfo{Consumer: snapshot.Consumer, Producer: snapshot.Producer, OperationKey: "*", Source: "code:client-snapshot", Evidence: snapshot.RelPath + " → " + snapshot.ProducerPath})
 	}
 
 	// Track which services already have an explicit OpenAPI spec
@@ -828,14 +934,21 @@ func analyzeCodebase(
 		}
 	}
 
-	// Check if git history is available at absRoot
-	hasGit := hasGitRepo(absRoot)
+	var contributors map[string][]string
+	if readOwners != nil {
+		contributors = collectGitOwners(byDir, readOwners)
+	}
 
 	// Finalize RuntimeNeeds, create infra nodes + static edges, infer owners, and synthesize draft OpenAPI
 	for _, rec := range appServices {
 		sig := signalsBySvc[rec.name]
 
-		// Also include any docker-compose/k8s infra dependencies already wired in rec.deps
+		// Only source and configuration signals can produce code evidence.
+		// Explicit edges also populate runtime needs, but feeding them back
+		// into inference would manufacture an extra source for each edge.
+		codeDatabases := sortedKeys(sig.databases)
+		codeQueues := sortedKeys(sig.queues)
+		codeExternal := sortedKeys(sig.externalAPIs)
 		for depName := range rec.deps {
 			if target, ok := svcs[depName]; ok {
 				switch target.kind {
@@ -849,44 +962,39 @@ func analyzeCodebase(
 			}
 		}
 
-		// Wire Databases
-		for _, dbName := range sortedKeys(sig.databases) {
-			nodeName := dbName
-			if mapped, ok := existingInfraByType[dbName]; ok {
-				nodeName = mapped
+		connectInfra := func(needs []string, kind domain.NodeKind) {
+			for _, technology := range needs {
+				// A driver, username or port is weaker evidence than a
+				// deployment endpoint, including an off-cluster address.
+				if sig.explicitInfra[technology] {
+					continue
+				}
+				name := technology
+				switch names := instances[technology]; len(names) {
+				case 0:
+					if target := svcs[name]; target != nil && target.kind != kind {
+						continue
+					}
+					ensureSvc(name, "", "code-analysis", kind)
+				case 1:
+					name = names[0]
+					if !svcs[name].matchesCallerNamespace(name, rec) {
+						continue
+					}
+				default:
+					continue
+				}
+				addDep(domain.InferredDepInfo{
+					Consumer: rec.name, Producer: name, OperationKey: "*",
+					Source: "code:" + string(kind), Evidence: string(kind) + " dependency: " + technology,
+				})
 			}
-			if _, exists := svcs[nodeName]; !exists {
-				ensureSvc(nodeName, "", "code-analysis", domain.NodeDatabase)
-			}
-			addDep(domain.InferredDepInfo{
-				Consumer:     rec.name,
-				Producer:     nodeName,
-				OperationKey: "*",
-				Source:       "code:database",
-				Evidence:     "database dependency: " + dbName,
-			})
 		}
-
-		// Wire Queues
-		for _, qName := range sortedKeys(sig.queues) {
-			nodeName := qName
-			if mapped, ok := existingInfraByType[qName]; ok {
-				nodeName = mapped
-			}
-			if _, exists := svcs[nodeName]; !exists {
-				ensureSvc(nodeName, "", "code-analysis", domain.NodeQueue)
-			}
-			addDep(domain.InferredDepInfo{
-				Consumer:     rec.name,
-				Producer:     nodeName,
-				OperationKey: "*",
-				Source:       "code:queue",
-				Evidence:     "queue dependency: " + qName,
-			})
-		}
+		connectInfra(codeDatabases, domain.NodeDatabase)
+		connectInfra(codeQueues, domain.NodeQueue)
 
 		// Wire External APIs
-		for _, extName := range sortedKeys(sig.externalAPIs) {
+		for _, extName := range codeExternal {
 			if _, exists := svcs[extName]; !exists {
 				ensureSvc(extName, "", "code-analysis", domain.NodeExternal)
 			}
@@ -900,11 +1008,15 @@ func analyzeCodebase(
 		}
 
 		// Wire outgoing service-to-service calls inferred from source code URLs & *_SERVICE_URL env vars
-		for host, ev := range sig.calledHosts {
-			for _, target := range matchHostToKnownServices(host, svcs) {
-				if target == rec.name {
-					continue
+		for _, host := range sortedKeys(sig.calledHosts) {
+			ev := sig.calledHosts[host]
+			target, resolved := res.serviceBindings.forCaller(host, rec)
+			if !resolved {
+				if dest := serviceHost(host, "", hosts); dest != nil && dest.matchesCallerNamespace(host, rec) {
+					target = dest.name
 				}
+			}
+			if target != "" && target != rec.name {
 				addDep(domain.InferredDepInfo{
 					Consumer:     rec.name,
 					Producer:     target,
@@ -914,9 +1026,12 @@ func analyzeCodebase(
 				})
 			}
 		}
-		for envKey, ev := range sig.calledEnvRef {
-			for _, target := range matchEnvKeyToKnownServices(envKey, svcs) {
-				if target == rec.name {
+		for _, envKey := range sortedKeys(sig.calledEnvRef) {
+			ev := sig.calledEnvRef[envKey]
+			for _, target := range rec.envServices(envKey, svcs) {
+				// A frontend origin is frequently only a redirect or CORS
+				// target. Keep actual HTTP calls, not a name-only guess.
+				if target == rec.name || (isFrontendService(svcs[target]) && strings.HasSuffix(envKey, "FRONTEND_URL")) || (rec.source == "kubernetes" && rec.name == target+"-api") {
 					continue
 				}
 				addDep(domain.InferredDepInfo{
@@ -958,12 +1073,20 @@ func analyzeCodebase(
 				addOwner(co)
 			}
 		}
-		if hasGit {
-			for _, contrib := range inferGitOwners(absRoot, rec.rootPath, 3) {
-				addOwner(contrib)
-			}
+		for _, contrib := range contributors[rec.rootPath] {
+			addOwner(contrib)
 		}
 
+		res.RouteLocations[rec.name] = sig.locations
+		for key, location := range sig.locations {
+			env := sig.responses.envelope(location)
+			if len(env.fields) > 0 {
+				if res.envelopes[rec.name] == nil {
+					res.envelopes[rec.name] = map[string]responseEnvelope{}
+				}
+				res.envelopes[rec.name][key] = env
+			}
+		}
 		routes := sortedKeys(sig.routes)
 		envVars := sortedKeys(sig.envVars)
 		dbs := sortedKeys(sig.databases)
@@ -978,6 +1101,7 @@ func analyzeCodebase(
 				ExternalAPIs:   exts,
 				InferredOwners: owners,
 				ExposedRoutes:  routes,
+				RouteLocations: sig.locations,
 			}
 		}
 
@@ -996,6 +1120,7 @@ func analyzeCodebase(
 			}
 		}
 	}
+	addHTTPDependencies(appServices, svcs, signalsBySvc, specs, res, addDep)
 }
 
 func analyzeGoMod(sig *codeSignals, content string) {
@@ -1076,45 +1201,27 @@ func analyzeDotEnv(sig *codeSignals, content string) {
 	}
 }
 
-func analyzeGoSource(sig *codeSignals, content string) {
-	// Routes
-	for _, m := range reGoHandleFunc.FindAllStringSubmatch(content, -1) {
-		method := strings.ToUpper(strings.TrimSpace(m[1]))
-		path := normalizeRoutePath(m[2])
-		if path == "" || path == "/" {
-			continue
+func scanEnvKeys(sig *codeSignals, content string, patterns ...*regexp.Regexp) {
+	for _, pattern := range patterns {
+		for _, match := range pattern.FindAllStringSubmatch(content, -1) {
+			if key := match[1]; !ignoredEnvVars[key] {
+				sig.envVars[key] = true
+				checkEnvKeyAndValue(sig, key, "")
+			}
 		}
-		if method == "" {
-			method = "GET"
-		}
-		sig.routes[method+" "+path] = true
 	}
-	for _, m := range reGoFramework.FindAllStringSubmatch(content, -1) {
-		method := strings.ToUpper(strings.TrimSpace(m[1]))
-		path := normalizeRoutePath(m[2])
-		if path == "" || path == "/" {
-			continue
-		}
-		sig.routes[method+" "+path] = true
-	}
+}
+
+func analyzeGoSource(sig *codeSignals, relPath, content string) {
+	content = analyzeGoHTTP(sig, relPath, content)
 	for _, m := range reGoGRPCReg.FindAllStringSubmatch(content, -1) {
 		if len(m) > 1 && m[1] != "" {
 			sig.routes["GRPC "+m[1]] = true
 		}
 	}
 
-	// Env vars
-	for _, m := range reGoEnv.FindAllStringSubmatch(content, -1) {
-		k := m[1]
-		if !ignoredEnvVars[k] {
-			sig.envVars[k] = true
-			checkEnvKeyAndValue(sig, k, "")
-		}
-	}
-
-	// Imports -> DB / Queue / External SDKs
-	for _, m := range reGoImportLine.FindAllStringSubmatch(content, -1) {
-		matchPackageToInfra(sig, m[1])
+	if strings.Contains(content, "os.Getenv") || strings.Contains(content, "os.LookupEnv") || strings.Contains(content, "envOr(") {
+		scanEnvKeys(sig, content, reGoEnv)
 	}
 
 	// Connection URIs & External/Internal URLs
@@ -1122,16 +1229,7 @@ func analyzeGoSource(sig *codeSignals, content string) {
 }
 
 func analyzeJSSource(sig *codeSignals, relPath, content string) {
-	// Express / Fastify / Hono routes
-	for _, m := range reJSRoute.FindAllStringSubmatch(content, -1) {
-		method := strings.ToUpper(strings.TrimSpace(m[1]))
-		path := normalizeRoutePath(m[2])
-		if path == "" || path == "/" {
-			continue
-		}
-		sig.routes[method+" "+path] = true
-	}
-
+	content = analyzeJSHTTP(sig, relPath, content)
 	// Next.js App Router: app/api/.../route.{ts,tsx,js,mjs}
 	lowerRel := strings.ToLower(relPath)
 	base := filepath.Base(lowerRel)
@@ -1140,25 +1238,13 @@ func analyzeJSSource(sig *codeSignals, relPath, content string) {
 		idx := strings.Index(lowerRel, "app/api/")
 		apiPath := "/" + strings.TrimPrefix(filepath.ToSlash(filepath.Dir(relPath[idx:])), "app/")
 		apiPath = normalizeRoutePath(apiPath)
-		for _, m := range reNextJSHandler.FindAllStringSubmatch(content, -1) {
-			sig.routes[strings.ToUpper(m[1])+" "+apiPath] = true
+		for _, m := range reNextJSHandler.FindAllStringSubmatchIndex(content, -1) {
+			sig.addRoute(content[m[2]:m[3]], apiPath, relPath, strings.Count(content[:m[0]], "\n")+1)
 		}
 	}
 
-	// Env vars
-	for _, m := range reJSEnvDot.FindAllStringSubmatch(content, -1) {
-		k := m[1]
-		if !ignoredEnvVars[k] {
-			sig.envVars[k] = true
-			checkEnvKeyAndValue(sig, k, "")
-		}
-	}
-	for _, m := range reJSEnvIdx.FindAllStringSubmatch(content, -1) {
-		k := m[1]
-		if !ignoredEnvVars[k] {
-			sig.envVars[k] = true
-			checkEnvKeyAndValue(sig, k, "")
-		}
+	if strings.Contains(content, ".env") {
+		scanEnvKeys(sig, content, reJSEnvDot, reJSEnvIdx)
 	}
 
 	// Imports -> DB / Queue / External SDKs
@@ -1173,45 +1259,12 @@ func analyzeJSSource(sig *codeSignals, relPath, content string) {
 	scanURIsAndURLs(sig, content)
 }
 
-func analyzePythonSource(sig *codeSignals, content string) {
-	// FastAPI / Starlette / Flask decorators
-	for _, m := range rePyDecorator.FindAllStringSubmatch(content, -1) {
-		method := strings.ToUpper(strings.TrimSpace(m[1]))
-		path := normalizeRoutePath(m[2])
-		if path == "" || path == "/" {
-			continue
-		}
-		sig.routes[method+" "+path] = true
-	}
-	for _, m := range rePyFlaskRt.FindAllStringSubmatch(content, -1) {
-		path := normalizeRoutePath(m[1])
-		if path == "" || path == "/" {
-			continue
-		}
-		methods := rePyMethods.FindAllStringSubmatch(m[2], -1)
-		if len(methods) == 0 {
-			sig.routes["GET "+path] = true
-		} else {
-			for _, mm := range methods {
-				sig.routes[strings.ToUpper(mm[1])+" "+path] = true
-			}
-		}
-	}
+func analyzePythonSource(sig *codeSignals, relPath, content string) {
+	analyzePythonHTTP(sig, relPath, content)
+	sig.python.read(sig, relPath, content)
 
-	// Env vars
-	for _, m := range rePyEnv.FindAllStringSubmatch(content, -1) {
-		k := m[1]
-		if !ignoredEnvVars[k] {
-			sig.envVars[k] = true
-			checkEnvKeyAndValue(sig, k, "")
-		}
-	}
-	for _, m := range rePyEnvIdx.FindAllStringSubmatch(content, -1) {
-		k := m[1]
-		if !ignoredEnvVars[k] {
-			sig.envVars[k] = true
-			checkEnvKeyAndValue(sig, k, "")
-		}
+	if strings.Contains(content, "os.") {
+		scanEnvKeys(sig, content, rePyEnv, rePyEnvIdx)
 	}
 
 	// Imports
@@ -1241,7 +1294,7 @@ func matchPackageToInfra(sig *codeSignals, pkg string) {
 		for _, pat := range patterns {
 			for _, candidate := range pat.packages {
 				c := strings.ToLower(candidate)
-				if p == c || strings.HasPrefix(p, c+"/") || strings.HasPrefix(p, c+".") || strings.HasPrefix(p, c+"-") {
+				if tail, ok := strings.CutPrefix(p, c); ok && (tail == "" || tail[0] == '/' || tail[0] == '.' || tail[0] == '-') {
 					dest[pat.name] = true
 					return
 				}
@@ -1272,7 +1325,7 @@ func checkEnvKeyAndValue(sig *codeSignals, key, value string) {
 		scanURIsAndURLs(sig, value)
 	}
 
-	// Recognize prefixed database config keys (e.g. ARDENT_DATABASE_POOL_MAX_CONNS, APP_DB_DSN)
+	// Recognize prefixed database config keys (e.g. APP_DATABASE_POOL_MAX_CONNS, APP_DB_DSN)
 	if (strings.Contains(strippedKey, "_DATABASE_") || strings.HasSuffix(strippedKey, "_DB_DSN") || strings.HasSuffix(strippedKey, "_DATABASE_URL")) &&
 		!strings.HasPrefix(lowerVal, "sqlite:") && !strings.HasPrefix(lowerVal, "mysql:") && !strings.HasPrefix(lowerVal, "mongodb") {
 		sig.databases["postgres"] = true
@@ -1306,70 +1359,89 @@ func checkEnvKeyAndValue(sig *codeSignals, key, value string) {
 	// Record *_SERVICE_URL / *_API_URL / *_ENDPOINT / *_GRPC_ADDR env vars for service-to-service matching
 	for _, suf := range []string{"_SERVICE_URL", "_API_URL", "_BASE_URL", "_ENDPOINT", "_GRPC_ADDR", "_SVC_URL", "_URL", "_ADDR", "_HOST"} {
 		if strings.HasSuffix(upperKey, suf) {
-			sig.calledEnvRef[upperKey] = "env:" + upperKey
+			if sig.calledEnvRef[upperKey] == "" {
+				sig.calledEnvRef[upperKey] = "env:" + upperKey
+			}
 			break
 		}
 	}
 }
 
 func scanURIsAndURLs(sig *codeSignals, content string) {
-	for _, m := range reConnURI.FindAllStringSubmatch(content, -1) {
-		if len(m) > 1 {
-			scheme := strings.ToLower(m[1]) + "://"
+	// Search for the literal delimiter first. Inspect only a short suffix
+	// before it (including the word boundary) and the host after it. A URL
+	// in one line should not require regex matching the entire source file.
+	search, connectionEnd, hostEnd := 0, 0, 0
+	for {
+		delta := strings.Index(content[search:], "://")
+		if delta < 0 {
+			return
+		}
+		sep := search + delta
+		search = sep + 3
+		rawScheme := reSourceScheme.FindString(content[max(0, sep-40):sep])
+		scheme := strings.ToLower(rawScheme)
+		if scheme == "" {
+			continue
+		}
+		switch scheme {
+		case "http", "https", "grpc", "grpcs":
+			if sep-len(rawScheme) < hostEnd {
+				continue
+			}
+			rawHost := reSourceHost.FindString(content[search:])
+			hostEnd = search + len(rawHost)
+			host := strings.ToLower(rawHost)
+			if host != "" {
+				recordSourceHost(sig, host)
+			}
+		default:
+			// A second database URI inside an existing connection string
+			// is part of its payload, not an independent endpoint.
+			if sep-len(rawScheme) < connectionEnd {
+				continue
+			}
+			target := reConnectionTarget.FindString(content[search:])
+			if target == "" {
+				continue
+			}
+			connectionEnd = search + len(target)
+			uri := scheme + "://"
 			for _, pat := range dbPatterns {
-				for _, uri := range pat.uris {
-					if scheme == uri {
-						sig.databases[pat.name] = true
-					}
+				if slices.Contains(pat.uris, uri) {
+					sig.databases[pat.name] = true
 				}
 			}
 			for _, pat := range queuePatterns {
-				for _, uri := range pat.uris {
-					if scheme == uri {
-						sig.queues[pat.name] = true
-					}
+				if slices.Contains(pat.uris, uri) {
+					sig.queues[pat.name] = true
 				}
-			}
-		}
-	}
-	for _, m := range reCodeHTTPURL.FindAllStringSubmatch(content, -1) {
-		if len(m) > 1 {
-			host := strings.ToLower(m[1])
-			matchedExt := false
-			for _, pat := range externalPatterns {
-				for _, sub := range pat.urlSubstrings {
-					if host == sub || strings.HasSuffix(host, "."+sub) {
-						sig.externalAPIs[pat.name] = true
-						matchedExt = true
-					}
-				}
-			}
-			if !matchedExt && host != "" && host != "localhost" && host != "127.0.0.1" && host != "0.0.0.0" {
-				sig.calledHosts[host] = "url://" + host
 			}
 		}
 	}
 }
 
-func matchHostToKnownServices(host string, svcs map[string]*serviceRecord) []string {
-	h := strings.ToLower(strings.TrimSpace(host))
-	if h == "" {
-		return nil
-	}
-	found := map[string]bool{}
-	if _, ok := svcs[h]; ok {
-		found[h] = true
-	}
-	if idx := strings.IndexByte(h, '.'); idx > 0 {
-		prefix := h[:idx]
-		if _, ok := svcs[prefix]; ok {
-			found[prefix] = true
+func recordSourceHost(sig *codeSignals, host string) {
+	matched := false
+	for _, pat := range externalPatterns {
+		for _, sub := range pat.urlSubstrings {
+			if host == sub || strings.HasSuffix(host, "."+sub) {
+				sig.externalAPIs[pat.name] = true
+				matched = true
+			}
 		}
 	}
-	return sortedKeys(found)
+	if !matched && host != "localhost" && host != "127.0.0.1" && host != "0.0.0.0" {
+		sig.calledHosts[host] = "url://" + host
+	}
 }
 
-func matchEnvKeyToKnownServices(envKey string, svcs map[string]*serviceRecord) []string {
+func (rec *serviceRecord) envServices(envKey string, svcs map[string]*serviceRecord) []string {
+	if rec != nil {
+		if targets, ok := rec.destinations[strings.ToUpper(envKey)]; ok {
+			return targets
+		}
+	}
 	upper := stripFrontendEnvPrefix(strings.ToUpper(strings.TrimSpace(envKey)))
 	stem := ""
 	for _, suf := range []string{"_SERVICE_URL", "_API_URL", "_BASE_URL", "_SVC_URL", "_ENDPOINT", "_GRPC_ADDR", "_URL", "_ADDR", "_HOST"} {
@@ -1382,6 +1454,14 @@ func matchEnvKeyToKnownServices(envKey string, svcs map[string]*serviceRecord) [
 		return nil
 	}
 	normStem := strings.ToLower(strings.ReplaceAll(stem, "_", "-"))
+	// A project may contain a service plus several deployment targets.
+	// Prefer an exact service identity over all fuzzy aliases.
+	full := strings.ToLower(strings.ReplaceAll(strings.TrimSuffix(upper, "_URL"), "_", "-"))
+	for _, name := range []string{full, normStem} {
+		if rec := svcs[name]; rec != nil && rec.kind == domain.NodeService {
+			return []string{name}
+		}
+	}
 	found := map[string]bool{}
 	for name, rec := range svcs {
 		if rec.kind != domain.NodeService {
@@ -1497,41 +1577,50 @@ func normalizeRoutePath(p string) string {
 	return p
 }
 
-func hasGitRepo(absRoot string) bool {
-	if _, err := os.Stat(filepath.Join(absRoot, ".git")); err == nil {
-		return true
+// Services built from the same directory share its history. Retry one failed
+// lookup per scan so a transient Git failure need not drop a contributor.
+// A persistently unavailable repository costs at most one extra invocation.
+func collectGitOwners(byDir map[string][]string, read func(string) ([]string, error)) map[string][]string {
+	owners := make(map[string][]string, len(byDir))
+	retried := false
+	for _, dir := range sortedKeys(byDir) {
+		names, err := read(dir)
+		if err != nil && !retried {
+			retried = true
+			names, err = read(dir)
+		}
+		if err == nil {
+			owners[dir] = names
+		}
 	}
-	return false
+	return owners
 }
 
-func inferGitOwners(absRoot, rootPath string, maxOwners int) []string {
-	if maxOwners <= 0 {
-		maxOwners = 3
-	}
+func inferGitOwners(absRoot, rootPath string) ([]string, error) {
+	const maxOwners = 3
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 
-	args := []string{"log", "-n", "50", "--format=%an"}
+	args := []string{"--literal-pathspecs", "log", "-n", "50", "--format=%an"}
 	if rootPath != "" {
 		args = append(args, "--", rootPath)
 	}
 	cmd := exec.CommandContext(ctx, "git", args...)
 	cmd.Dir = absRoot
 	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
-	var out bytes.Buffer
-	cmd.Stdout = &out
-	if err := cmd.Run(); err != nil {
-		return nil
+	out, err := cmd.Output()
+	if err != nil {
+		return nil, err
 	}
 	counts := map[string]int{}
-	for _, line := range strings.Split(out.String(), "\n") {
+	for _, line := range strings.Split(string(out), "\n") {
 		author := strings.TrimSpace(line)
 		if author != "" {
 			counts[author]++
 		}
 	}
 	if len(counts) == 0 {
-		return nil
+		return nil, nil
 	}
 	type authorCount struct {
 		name  string
@@ -1554,7 +1643,7 @@ func inferGitOwners(absRoot, rootPath string, maxOwners int) []string {
 	for _, item := range list {
 		res = append(res, item.name)
 	}
-	return res
+	return res, nil
 }
 
 func deriveGoModuleServiceName(mod string) string {
@@ -1589,16 +1678,22 @@ func isSimpleDirName(dirName string) bool {
 	return lower == "backend" || lower == "server" || lower == "api" || lower == "app" || lower == "web" || lower == "src"
 }
 
-func detectDominantLanguage(absRoot string) string {
+func detectLanguageOutside(root fs.FS, start string, unclaimed map[string]bool) string {
 	counts := map[string]int{}
-	_ = filepath.WalkDir(absRoot, func(path string, d fs.DirEntry, walkErr error) error {
+	_ = fs.WalkDir(root, start, func(rel string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return nil
 		}
 		if d.IsDir() {
-			if skipDirs[d.Name()] || (strings.HasPrefix(d.Name(), ".") && path != absRoot) {
-				return filepath.SkipDir
+			if unclaimed[normalizeRelPath(rel)] {
+				return fs.SkipDir
 			}
+			if skipDirs[d.Name()] || (strings.HasPrefix(d.Name(), ".") && rel != start) {
+				return fs.SkipDir
+			}
+			return nil
+		}
+		if !d.Type().IsRegular() || isTestFile(strings.ToLower(d.Name())) {
 			return nil
 		}
 		switch strings.ToLower(filepath.Ext(d.Name())) {
@@ -1655,16 +1750,20 @@ func findPrimaryBackendService(absRoot, selfName string, appServices []*serviceR
 			return s.name
 		}
 	}
-	// 2. Prefer a Go/Python/API service from docker-compose or cmd/
+	// 2. With several possible backends, a relative path is not enough.
+	var candidate string
 	for _, s := range appServices {
 		if s.name == selfName || isFrontendService(s) {
 			continue
 		}
 		if s.source == "docker-compose" || s.language == "go" || strings.HasSuffix(strings.ToLower(s.name), "-api") {
-			return s.name
+			if candidate != "" {
+				return ""
+			}
+			candidate = s.name
 		}
 	}
-	return ""
+	return candidate
 }
 
 func uniqueSorted(in []string) []string {

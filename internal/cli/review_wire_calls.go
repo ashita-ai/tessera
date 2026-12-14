@@ -1,0 +1,117 @@
+package cli
+
+import (
+	"cmp"
+	"io/fs"
+	"maps"
+	"path"
+	"slices"
+	"strings"
+
+	"github.com/ashita-ai/tessera/internal/discovery"
+)
+
+// A response traces a decoder back to its request. A handler match says
+// only that a registered function contains the decoder. It may decode
+// something besides the request body, e.g. a cached value.
+type wireCall struct {
+	Role         string `json:"role"`
+	Operation    string `json:"operation"`
+	Producer     string `json:"producer"`
+	Consumer     string `json:"consumer,omitempty"`
+	Call         string `json:"call,omitempty"`
+	Registration string `json:"registration,omitempty"`
+	Decode       string `json:"decode"`
+}
+
+func (scan *reviewWireScan) hasDecoders() bool {
+	if scan == nil {
+		return false
+	}
+	for _, group := range scan.Groups {
+		for _, change := range group.Changes {
+			for _, use := range change.Uses {
+				if use.Kind == "JSON decode" {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+type handlerKey struct{ dir, symbol string }
+type wireCallIndex struct {
+	requests map[string]wireCall
+	handlers map[handlerKey][]wireCall
+}
+
+func indexWireCalls(tree fs.FS, found *discovery.AutoDetectResult) *wireCallIndex {
+	idx := &wireCallIndex{requests: map[string]wireCall{}, handlers: map[handlerKey][]wireCall{}}
+	callers := map[reviewOperation][]wireCall{}
+	for _, d := range found.Dependencies {
+		if d.Source != "code:http" || d.Evidence == "" || d.OperationKey == "" || d.OperationKey == "*" {
+			continue
+		}
+		op := reviewOperation{d.Producer, d.OperationKey}
+		call := wireCall{Role: "response", Operation: d.OperationKey, Producer: d.Producer, Consumer: d.Consumer, Call: d.Evidence, Registration: found.RouteLocations[d.Producer][d.OperationKey]}
+		callers[op] = append(callers[op], call)
+		if prev, seen := idx.requests[d.Evidence]; seen && prev != call {
+			// Multiple URL candidates from a loop or from two calls on one line.
+			idx.requests[d.Evidence] = wireCall{}
+		} else {
+			idx.requests[d.Evidence] = call
+		}
+	}
+	registrations := map[string][]wireCall{}
+	for service, routes := range found.RouteLocations {
+		for op, loc := range routes {
+			if !strings.Contains(loc, ".go:") {
+				continue
+			}
+			item := wireCall{Role: "handler", Operation: op, Producer: service, Registration: loc}
+			if deps := callers[reviewOperation{service, op}]; len(deps) == 1 {
+				item.Consumer, item.Call = deps[0].Consumer, deps[0].Call
+			}
+			registrations[loc] = append(registrations[loc], item)
+		}
+	}
+	for loc, symbol := range discovery.GoRouteHandlers(tree, slices.Sorted(maps.Keys(registrations))) {
+		if symbol == "" || len(registrations[loc]) != 1 {
+			continue
+		}
+		k := handlerKey{path.Dir(loc), symbol}
+		idx.handlers[k] = append(idx.handlers[k], registrations[loc][0])
+	}
+	return idx
+}
+
+func (idx *wireCallIndex) match(scan *reviewWireScan) {
+	for i := range scan.Groups {
+		for j := range scan.Groups[i].Changes {
+			site := &scan.Groups[i].Changes[j]
+			var calls []wireCall
+			for _, u := range site.Uses {
+				if u.Kind != "JSON decode" {
+					continue
+				}
+				if u.Request != "" {
+					if c := idx.requests[u.Request]; c.Operation != "" {
+						c.Decode = u.Location
+						calls = append(calls, c)
+					}
+					continue
+				}
+				for _, c := range idx.handlers[handlerKey{path.Dir(u.Location), u.Symbol}] {
+					c.Decode = u.Location
+					calls = append(calls, c)
+				}
+			}
+			slices.SortFunc(calls, func(a, b wireCall) int {
+				return cmp.Or(strings.Compare(a.Decode, b.Decode), strings.Compare(a.Operation, b.Operation), strings.Compare(a.Producer, b.Producer), strings.Compare(a.Registration, b.Registration))
+			})
+			calls = slices.Compact(calls)
+			site.Calls = calls[:min(len(calls), 12)]
+		}
+	}
+}

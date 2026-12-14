@@ -9,13 +9,13 @@ Tessera's `DriftAnalyzer` (`GET /api/v1/topology/drift`) continuously reconciles
 | Kind | Severity | What It Means | Recommended Action |
 |---|---|---|---|
 | `shadow_operation` | `warning` | Live OTLP `SERVER` spans hit an operation not declared in any active contract for that service. | Add the endpoint to the OpenAPI/proto/GraphQL spec and publish, or investigate an undocumented/unintended route. |
-| `zombie_operation` | `info` | A contracted operation has **zero observed traffic** for longer than `TESSERA_ZOMBIE_DAYS` (default `30` days) on an instrumented service. | Candidate for safe deprecation and deletion — shrinks your maintenance surface with zero blast radius! |
+| `zombie_operation` | `info` | A contracted operation has **zero observed traffic** for longer than `TESSERA_ZOMBIE_DAYS` (default `30` days) on an instrumented service. | Check telemetry coverage and occasional callers before deprecation. |
 | `undeclared_consumer` | `warning` | A downstream service is actively calling a producer in live OTLP traffic, but no `declared` dependency exists. | Review and promote with one click (`POST /api/v1/discover/promote-edge`) so future breaking changes coordinate with this consumer. |
 | `stale_dependency` | `info` | A `declared` dependency exists between two services, but OTLP shows zero observed calls. | Verify if the consumer already migrated off the producer and clean up the stale dependency. |
 | `slo_breach` | `breaking` | Live observed `latency_p99_ms` exceeds contracted `guarantees.latency_p99_ms`, or observed error rate exceeds `guarantees.max_error_rate_pct`. | Page/alert the owning team — runtime behavior violates the service's published SLO contract. |
 
 !!! tip "Smart Noise Prevention"
-    Tessera only emits `zombie_operation` findings for services that are actively emitting OTLP telemetry (`observed_operations > 0`), and only emits `shadow_operation` findings for services with at least one published contract — so uninstrumented or newly discovered services never drown you in false alerts.
+    A zombie finding requires an active contract old enough to cover the window, plus both earlier and recent observations on that protocol. Shadow findings require a published contract.
 
 ## Example Drift Report
 
@@ -58,8 +58,9 @@ curl -s http://localhost:9440/api/v1/topology/drift | jq
       "service_name": "orders-api",
       "consumer_service_id": "svc-fulfillment",
       "consumer_name": "fulfillment-worker",
+      "operation_key": "GET /orders/{id}",
       "observed_calls": 1890,
-      "message": "Undeclared consumer \"fulfillment-worker\" called \"orders-api\" 1890 time(s) in live traffic"
+      "message": "fulfillment-worker called GET /orders/{id} on orders-api 1890 times without a declaration"
     },
     {
       "kind": "slo_breach",

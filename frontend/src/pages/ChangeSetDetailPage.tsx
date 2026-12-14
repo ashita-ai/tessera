@@ -1,64 +1,93 @@
-import { useMemo, useState, type FormEvent } from "react";
-import { Link, useParams } from "react-router-dom";
+import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { Link, useNavigate, useParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { api, type AckResponse, type Acknowledgment } from "@/lib/api";
+import { api, type Acknowledgment, type ReviewDifference } from "@/lib/api";
+import { invalidateContracts } from "@/lib/queryInvalidation";
+import { reviewLinks } from "@/lib/reviewLinks";
 import { StatusBadge } from "@/components/shared/Badges";
+import { ConsumerResponse } from "@/components/diff/ConsumerResponse";
+import { ConsumerMigrationPlan } from "@/components/diff/ConsumerMigrationPlan";
 import { InterfaceChangeCard } from "@/components/diff/DiffViewer";
+import { ReviewPrompt } from "@/components/diff/ReviewPrompt";
+import { ReviewRebase } from "@/components/diff/ReviewRebase";
 import { EmptyState, Skeleton } from "@/components/shared/EmptyState";
 import { Modal } from "@/components/shared/Modal";
 import { useToast } from "@/components/shared/Toast";
 import {
-  cn,
   extractErrorMessage,
   formatCompact,
-  formatDate,
   formatTimestamp,
   getTeamColor,
 } from "@/lib/utils";
 
 export function ChangeSetDetailPage() {
   const { id } = useParams<{ id: string }>();
+  return id ? <ChangeSetReview key={id} id={id} /> : null;
+}
+
+function ConflictPreview({ details }: { details: ReviewDifference[] }) {
+  const rows = details.map(({ kind, name, summary }, index) => (
+    <li key={index} className="grid items-start gap-1 py-2 sm:grid-cols-[8rem_minmax(0,1fr)] sm:gap-3">
+      <span className="font-medium text-amber">
+        {kind === "baseline" ? "Contract updated" : `Consumer ${kind}`}
+      </span>
+      <div className="space-y-0.5 [overflow-wrap:anywhere]">
+        <p className="font-mono text-t1">{name}</p>
+        <p className="whitespace-pre-line leading-relaxed text-t2">{summary}</p>
+      </div>
+    </li>
+  ));
+  return (
+    <div className="mt-3 rounded-md border border-amber/20 bg-bg px-3">
+      <ul className="divide-y divide-line">{rows.slice(0, 3)}</ul>
+      {rows.length > 3 && (
+        <details className="border-t border-line">
+          <summary className="cursor-pointer py-2 text-accent">
+            {rows.length - 3} more {rows.length === 4 ? "difference" : "differences"}
+          </summary>
+          <ul className="divide-y divide-line">{rows.slice(3)}</ul>
+        </details>
+      )}
+    </div>
+  );
+}
+
+function ChangeSetReview({ id }: { id: string }) {
   const qc = useQueryClient();
+  const navigate = useNavigate();
   const toast = useToast();
 
+  const [confirmWithdrawal, setConfirmWithdrawal] = useState(false);
   const [forceModalOpen, setForceModalOpen] = useState(false);
   const [forceReason, setForceReason] = useState("");
-  const [ackNotes, setAckNotes] = useState<Record<string, string>>({});
 
-  const { data, isLoading, error } = useQuery({
+  const { data, isLoading, error, refetch } = useQuery({
     queryKey: ["changeset", id],
-    queryFn: () => api.getChangeSet(id!),
-    enabled: Boolean(id),
+    queryFn: () => api.getChangeSet(id),
+    refetchOnMount: "always",
+    refetchOnWindowFocus: "always",
+    refetchInterval: (query) => query.state.data?.changeset.status === "pending" ? 15_000 : false,
   });
 
+  // A rejected write may mean another reviewer resolved the proposal first.
+  const invalidateReview = () => invalidateContracts(qc);
+
   const ackMut = useMutation({
-    mutationFn: (vars: { consumerServiceId: string; response: AckResponse; notes?: string }) =>
-      api.acknowledgeChangeSet(id!, {
-        consumer_service_id: vars.consumerServiceId,
-        response: vars.response,
-        notes: vars.notes,
-      }),
+    onSettled: invalidateReview,
+    mutationFn: (input: Parameters<typeof api.acknowledgeChangeSet>[1]) => api.acknowledgeChangeSet(id, input),
     onSuccess: (res, vars) => {
-      qc.invalidateQueries({ queryKey: ["changeset", id] });
-      qc.invalidateQueries({ queryKey: ["changesets"] });
-      qc.invalidateQueries({ queryKey: ["topology"] });
-      qc.invalidateQueries({ queryKey: ["stats"] });
       if (res.changeset.status === "published") {
         toast.success("All consumers approved — ChangeSet auto-published!");
       } else {
         toast.success(`Acknowledgment recorded (${vars.response})`);
       }
     },
-    onError: (err) => toast.error("Failed to record acknowledgment", extractErrorMessage(err)),
   });
 
   const forceMut = useMutation({
-    mutationFn: (reason: string) => api.forcePublishChangeSet(id!, { reason }),
+    onSettled: invalidateReview,
+    mutationFn: (reason: string) => api.forcePublishChangeSet(id, { reason }),
     onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ["changeset", id] });
-      qc.invalidateQueries({ queryKey: ["changesets"] });
-      qc.invalidateQueries({ queryKey: ["topology"] });
-      qc.invalidateQueries({ queryKey: ["stats"] });
       toast.info("ChangeSet force-published", "Audit event recorded with override reason.");
       setForceReason("");
       setForceModalOpen(false);
@@ -67,15 +96,23 @@ export function ChangeSetDetailPage() {
   });
 
   const withdrawMut = useMutation({
-    mutationFn: () => api.withdrawChangeSet(id!),
+    onSettled: invalidateReview,
+    mutationFn: () => api.withdrawChangeSet(id),
     onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ["changeset", id] });
-      qc.invalidateQueries({ queryKey: ["changesets"] });
-      qc.invalidateQueries({ queryKey: ["topology"] });
-      qc.invalidateQueries({ queryKey: ["stats"] });
+      setConfirmWithdrawal(false);
       toast.info("ChangeSet withdrawn");
     },
     onError: (err) => toast.error("Withdraw failed", extractErrorMessage(err)),
+  });
+
+  const refreshMut = useMutation({
+    onSettled: invalidateReview,
+    mutationFn: () => api.refreshChangeSet(id),
+    onSuccess: ({ changeset }) => {
+      toast.success("Review refreshed", "The new proposal is pending. All approvals have been reset.");
+      navigate(`/changesets/${encodeURIComponent(changeset.id)}`);
+    },
+    onError: (err) => toast.error("Failed to refresh review", extractErrorMessage(err)),
   });
 
   const ackByConsumer = useMemo(() => {
@@ -86,6 +123,18 @@ export function ChangeSetDetailPage() {
     return map;
   }, [data]);
 
+  const busy = !!error || ackMut.isPending || forceMut.isPending || withdrawMut.isPending || refreshMut.isPending;
+  const status = data?.changeset.status;
+  const previousStatus = useRef(status);
+  useEffect(() => {
+    // A CLI or teammate can resolve the review while this tab watches it.
+    // Local actions already refresh these views through onSettled.
+    if (!busy && previousStatus.current === "pending" && status && status !== "pending") {
+      invalidateContracts(qc, id);
+    }
+    previousStatus.current = status;
+  }, [busy, status, qc, id]);
+
   if (isLoading) {
     return (
       <div className="space-y-4">
@@ -95,10 +144,10 @@ export function ChangeSetDetailPage() {
     );
   }
 
-  if (error || !data) {
+  if (!data) {
     return (
       <EmptyState
-        title="ChangeSet not found"
+        title="Unable to load ChangeSet"
         description={error ? extractErrorMessage(error) : "Could not load this ChangeSet."}
         action={
           <Link to="/changesets" className="rounded-md bg-accent px-3.5 py-1.5 text-xs font-semibold text-bg">
@@ -109,22 +158,43 @@ export function ChangeSetDetailPage() {
     );
   }
 
-  const { changeset: cs } = data;
+  const { changeset: cs, conflict } = data;
   const affected = cs.affected_services ?? [];
   const blockingAffected = affected.filter((a) => a.blocking);
   const approvedCount = blockingAffected.filter(
     (a) => ackByConsumer.get(a.service_id)?.response === "approved",
   ).length;
-  const isPending = cs.status === "pending";
+  const { previous, replacement, isPending } = reviewLinks(data);
+  const coverageGaps = isPending ? data.coverage_gaps ?? [] : [];
+
+  const canReview = isPending && !conflict;
 
   const handleForceSubmit = (e: FormEvent) => {
     e.preventDefault();
-    if (!forceReason.trim()) return;
+    if (!canReview || busy || !forceReason.trim()) return;
     forceMut.mutate(forceReason.trim());
   };
 
   return (
-    <div className="space-y-5 animate-enter">
+    <div className="space-y-5 animate-enter [overflow-wrap:anywhere]">
+      {error && (
+        <div role="alert" className="rounded-lg bg-amber-dim p-3 text-xs text-amber">
+          Showing the previous review. Refresh failed. {extractErrorMessage(error)}{" "}
+          <button type="button" className="text-accent hover:underline" onClick={() => void refetch()}>Retry</button>
+        </div>
+      )}
+      {replacement && (
+        <section aria-label="Replacement review"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-line-strong bg-accent-dim p-4 text-xs">
+          <div role="status" className="space-y-1">
+            <p className="text-sm font-semibold text-t1">This review was replaced</p>
+            <p className="text-t2">Responses below belong to the earlier proposal. Approvals did not carry over.</p>
+          </div>
+          <Link to={replacement} className="rounded-md bg-accent px-3 py-2 font-semibold text-bg hover:opacity-90">
+            Open replacement review
+          </Link>
+        </section>
+      )}
       {/* Header Card */}
       <div className="rounded-xl border border-line bg-bg-raised p-5">
         <div className="flex flex-wrap items-center gap-2 font-mono text-[11px] text-t3">
@@ -146,8 +216,13 @@ export function ChangeSetDetailPage() {
                 {cs.service_name}
               </Link>
               {cs.source_ref && (
-                <span className="rounded border border-line bg-bg px-2 py-0.5 font-mono text-[10.5px] text-t2">
+                <span className="break-all rounded border border-line bg-bg px-2 py-0.5 font-mono text-[10.5px] text-t2">
                   {cs.source_ref}
+                </span>
+              )}
+              {cs.commit_sha && cs.commit_sha !== cs.source_ref && (
+                <span className="break-all font-mono text-[11px] text-t2" title={cs.commit_sha}>
+                  Commit {cs.commit_sha.slice(0, 12)}
                 </span>
               )}
               <span className="rounded border border-line bg-bg px-2 py-0.5 font-mono text-[10px] uppercase text-t3">
@@ -161,6 +236,25 @@ export function ChangeSetDetailPage() {
             <div className="flex flex-wrap items-center gap-4 pt-1 font-mono text-[11px] text-t3">
               <span>Proposed by {cs.proposed_by_actor || "ci"}</span>
               <span>Created {formatTimestamp(cs.created_at)}</span>
+              {(isPending ? blockingAffected.length : affected.length) > 0 && (
+                <button
+                  type="button"
+                  className="text-left text-accent hover:underline xl:hidden"
+                  onClick={() => {
+                    const review = document.getElementById("consumer-review");
+                    review?.focus({ preventScroll: true });
+                    review?.scrollIntoView({ block: "start" });
+                  }}
+                >
+                  {isPending ? `Migration plans · ${approvedCount}/${blockingAffected.length} approved ↓` : "Consumer history ↓"}
+                </button>
+              )}
+              {previous && (
+                <Link className="text-accent hover:underline" to={previous}>Open previous review</Link>
+              )}
+              <Link className="text-accent hover:underline" to={`/audit?entity_id=${encodeURIComponent(cs.id)}`}>
+                Review history
+              </Link>
               {cs.resolved_at && <span>Resolved {formatTimestamp(cs.resolved_at)}</span>}
             </div>
 
@@ -176,16 +270,17 @@ export function ChangeSetDetailPage() {
             <div className="flex shrink-0 items-center gap-2">
               <button
                 type="button"
-                onClick={() => withdrawMut.mutate()}
-                disabled={withdrawMut.isPending}
+                onClick={() => setConfirmWithdrawal(true)}
+                disabled={busy}
                 className="rounded-md border border-line-strong bg-bg px-3 py-1.5 text-xs font-medium text-t2 transition-colors hover:bg-bg-hover hover:text-t1"
               >
                 Withdraw
               </button>
               <button
                 type="button"
+                disabled={busy || !canReview}
                 onClick={() => setForceModalOpen(true)}
-                className="rounded-md border border-red/40 bg-red-dim px-3 py-1.5 text-xs font-semibold text-red transition-colors hover:bg-red/20"
+                className="rounded-md border border-red/40 bg-red-dim px-3 py-1.5 text-xs font-semibold text-red transition-colors hover:bg-red/20 disabled:cursor-not-allowed disabled:opacity-40"
               >
                 Force Publish
               </button>
@@ -193,6 +288,65 @@ export function ChangeSetDetailPage() {
           )}
         </div>
       </div>
+
+      {canReview && !coverageGaps.length && data.next_action && <ReviewPrompt action={data.next_action} />}
+
+      {isPending && conflict && (
+        <section className="rounded-lg border border-amber/40 bg-amber-dim p-4 text-xs">
+          <div role="alert">
+            <h2 className="font-semibold text-amber">Review paused</h2>
+            <p className="mt-1 text-t1">{conflict.message}</p>
+          </div>
+          {!!conflict.details?.length && <ConflictPreview details={conflict.details} />}
+          {conflict.code === "CHANGESET_STALE" && (
+            <div>
+              <ReviewRebase review={cs} baseline={JSON.stringify(conflict)} disabled={busy} />
+            </div>
+          )}
+          {conflict.code === "CHANGESET_IMPACT_CHANGED" && (
+            <div className="mt-2 space-y-2">
+              <p className="max-w-3xl leading-relaxed text-t2">
+                Refreshing rechecks which consumers need to review this change. It withdraws this proposal
+                and opens a new pending review. Approvals reset and nothing is published.
+              </p>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => refreshMut.mutate()}
+                className="rounded-md bg-accent px-3 py-1.5 font-semibold text-bg hover:opacity-90 disabled:opacity-40"
+              >
+                {refreshMut.isPending ? "Refreshing…" : "Refresh review"}
+              </button>
+            </div>
+          )}
+          <Link className="mt-2 inline-block text-accent hover:underline" to={`/services/${cs.service_id}`}>
+            Inspect current contracts &rarr;
+          </Link>
+        </section>
+      )}
+
+      {coverageGaps.length > 0 && (
+        <section role="alert" className="space-y-2 rounded-lg border border-amber/40 bg-amber-dim p-4 text-xs leading-relaxed">
+          <h2 className="font-semibold text-amber">Traffic from unidentified callers</h2>
+          <p className="text-t1">
+            Tessera observed calls to these operations. Publication waits for caller identification,
+            even after every known consumer approves.
+          </p>
+          <ul className="flex flex-wrap gap-1.5">
+            {coverageGaps.map((op) => (
+              <li key={op} className="rounded border border-amber/20 bg-bg px-2 py-1 font-mono text-[11px] text-t1">{op}</li>
+            ))}
+          </ul>
+          {canReview && (
+            <p className="max-w-3xl text-t2">
+              Register the dependency from the{" "}
+              <Link to="/services" className="text-accent hover:underline">calling service</Link>, then return here.
+              Refresh the review if the impact changes. Otherwise, approve again once the caller is identified.
+              An administrator can force publish after verifying the risk and recording a reason.
+            </p>
+          )}
+        </section>
+      )}
 
       {/* Main Layout: Diff Viewer + Downstream Acknowledgments */}
       <div className="grid gap-5 xl:grid-cols-[minmax(0,1fr)_390px]">
@@ -209,44 +363,80 @@ export function ChangeSetDetailPage() {
         </div>
 
         {/* Downstream Consumer Acknowledgments */}
-        <div className="space-y-3">
+        <div id="consumer-review" tabIndex={-1} aria-label={isPending ? "Consumer review" : "Consumer history"}
+          role="region" className="space-y-3 rounded-xl focus-visible:outline-accent">
           <div className="rounded-xl border border-line bg-bg-raised p-4">
             <div className="flex items-center justify-between gap-2">
               <h2 className="text-xs font-semibold uppercase tracking-wider text-t1">
-                Consumer Acknowledgments
+                {isPending ? "Consumer Acknowledgments" : "Consumer history"}
               </h2>
-              <span className="font-mono text-[11px] text-t2">
-                {approvedCount} / {blockingAffected.length} approved
-              </span>
+              {isPending && blockingAffected.length > 0 && (
+                <span className="font-mono text-[11px] text-t2">
+                  {approvedCount} / {blockingAffected.length} approved
+                </span>
+              )}
             </div>
 
-            <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-bg-surface">
-              <div
-                className="h-full rounded-full bg-accent transition-all duration-300"
-                style={{
-                  width: `${
-                    blockingAffected.length > 0
-                      ? Math.round((approvedCount / blockingAffected.length) * 100)
-                      : 100
-                  }%`,
-                }}
-              />
-            </div>
-
-            {affected.length === 0 ? (
-              <p className="py-6 text-center text-xs text-t3">No downstream services impacted.</p>
+            {!isPending ? (
+              <p className="mt-2 text-xs leading-relaxed text-t2">
+                {affected.length ? "These records show the impact and responses when this review closed."
+                  : "No affected consumers were listed for this review."}
+              </p>
+            ) : blockingAffected.length > 0 ? (
+              <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-bg-surface">
+                <div
+                  className="h-full rounded-full bg-accent transition-all duration-300"
+                  style={{ width: `${Math.round((approvedCount / blockingAffected.length) * 100)}%` }}
+                />
+              </div>
+            ) : coverageGaps.length > 0 ? (
+              <p className="mt-3 text-xs text-t2">No consumers identified for this review yet.</p>
             ) : (
+              <div className="mt-3 space-y-2 rounded-lg border border-amber/30 bg-amber-dim p-3 text-xs leading-relaxed text-t2">
+                <p className="font-semibold text-amber">Caller coverage unknown</p>
+                <p>Tessera had no blocking consumer to ask when this review opened.</p>
+                {canReview && (
+                  <>
+                    <p>
+                      To identify callers,{" "}
+                      <Link to="/discovery#otlp" className="text-accent hover:underline">connect traces</Link>{" "}
+                      or register a dependency from the{" "}
+                      <Link to="/services" className="text-accent hover:underline">calling service</Link>.
+                      Return here and refresh the review when Tessera finds affected callers.
+                    </p>
+                    <p>
+                      If you have verified the impact independently, an administrator can use Force Publish
+                      and record a reason in the audit log.
+                    </p>
+                  </>
+                )}
+              </div>
+            )}
+
+            {canReview && blockingAffected.length > 0 && (
+              <p className="mt-3 text-xs leading-relaxed text-t2">
+                {coverageGaps.length > 0
+                  ? "Approvals are recorded while publication waits."
+                  : approvedCount === blockingAffected.length
+                    ? "All required approvals are recorded. Confirm release readiness with the producer. A renewed approval publishes the change."
+                    : "The last approval publishes all changes immediately."}{" "}
+                Enter a plan and optional deadline before choosing Migrating. Choose Block to explain what needs to change.
+              </p>
+            )}
+
+            {affected.length > 0 && (
               <div className="mt-4 space-y-3">
                 {affected.map((svc) => {
                   const ack = ackByConsumer.get(svc.service_id);
                   const currentResp = ack?.response;
+                  const hasImpact = !!(svc.reason || svc.affected_operations?.length || svc.migration_steps?.length);
 
                   return (
                     <div
                       key={svc.service_id}
                       className="rounded-lg border border-line bg-bg p-3.5"
                     >
-                      <div className="flex items-start justify-between gap-2">
+                      <div className="flex flex-wrap items-start justify-between gap-2">
                         <div className="min-w-0">
                           <div className="flex items-center gap-2">
                             <span
@@ -257,7 +447,7 @@ export function ChangeSetDetailPage() {
                             />
                             <Link
                               to={`/services/${svc.service_id}`}
-                              className="truncate font-mono text-xs font-semibold text-t1 hover:text-accent"
+                              className="font-mono text-xs font-semibold text-t1 hover:text-accent"
                             >
                               {svc.service_name}
                             </Link>
@@ -272,6 +462,8 @@ export function ChangeSetDetailPage() {
 
                         {currentResp ? (
                           <StatusBadge status={currentResp} />
+                        ) : !isPending ? (
+                          <span className="text-[11px] text-t3">No response recorded</span>
                         ) : (
                           <span className="rounded border border-amber/30 bg-amber-dim px-2 py-0.5 font-mono text-[10px] uppercase text-amber">
                             awaiting
@@ -279,71 +471,26 @@ export function ChangeSetDetailPage() {
                         )}
                       </div>
 
-                      {(svc.affected_operations?.length ?? 0) > 0 && (
-                        <div className="mt-2 flex flex-wrap gap-1">
-                          {svc.affected_operations.map((op) => (
-                            <span
-                              key={op}
-                              className="rounded bg-bg-surface px-1.5 py-0.5 font-mono text-[10px] text-t2"
-                            >
-                              {op}
-                            </span>
-                          ))}
-                        </div>
+                      {isPending ? (
+                        <ConsumerMigrationPlan change={cs} consumer={svc} canShare={canReview} />
+                      ) : hasImpact && (
+                        <details className="mt-2 text-xs">
+                          <summary className="cursor-pointer py-1 text-accent">Original consumer impact</summary>
+                          <ConsumerMigrationPlan change={cs} consumer={svc} canShare={false} />
+                        </details>
                       )}
 
-                      {ack && (
-                        <div className="mt-2 rounded bg-bg-raised px-2.5 py-1.5 text-[11px] text-t2">
-                          <span className="font-mono text-[10px] text-t3">
-                            {ack.actor || "reviewer"} &middot; {formatDate(ack.responded_at)}
-                          </span>
-                          {ack.notes && <p className="mt-0.5 text-t2">{ack.notes}</p>}
-                        </div>
-                      )}
-
-                      {isPending && (
-                        <div className="mt-3 space-y-2 border-t border-line/70 pt-2.5">
-                          <input
-                            type="text"
-                            value={ackNotes[svc.service_id] ?? ""}
-                            onChange={(e) =>
-                              setAckNotes((prev) => ({ ...prev, [svc.service_id]: e.target.value }))
-                            }
-                            placeholder="Optional notes or migration plan..."
-                            className="w-full rounded border border-line bg-bg-raised px-2.5 py-1 text-[11px] text-t1 placeholder:text-t3"
-                          />
-                          <div className="grid grid-cols-3 gap-1.5">
-                            {(
-                              [
-                                { resp: "approved", label: "Approve", activeClass: "border-green/40 bg-green/15 text-green" },
-                                { resp: "migrating", label: "Migrating", activeClass: "border-amber/40 bg-amber-dim text-amber" },
-                                { resp: "blocked", label: "Block", activeClass: "border-red/40 bg-red-dim text-red" },
-                              ] as const
-                            ).map((btn) => (
-                              <button
-                                key={btn.resp}
-                                type="button"
-                                disabled={ackMut.isPending}
-                                onClick={() =>
-                                  ackMut.mutate({
-                                    consumerServiceId: svc.service_id,
-                                    response: btn.resp,
-                                    notes: ackNotes[svc.service_id]?.trim() || undefined,
-                                  })
-                                }
-                                className={cn(
-                                  "rounded border px-2 py-1 font-mono text-[10.5px] font-medium transition-colors",
-                                  currentResp === btn.resp
-                                    ? btn.activeClass
-                                    : "border-line bg-bg-raised text-t2 hover:border-line-strong hover:text-t1",
-                                )}
-                              >
-                                {btn.label}
-                              </button>
-                            ))}
-                          </div>
-                        </div>
-                      )}
+                      <ConsumerResponse
+                        reviewId={id}
+                        consumerId={svc.service_id}
+                        name={svc.service_name}
+                        saved={ack}
+                        canRespond={canReview}
+                        busy={busy}
+                        refreshFailed={!!error}
+                        retry={() => void refetch()}
+                        respond={async (input) => (await ackMut.mutateAsync(input)).acknowledgment_id}
+                      />
                     </div>
                   );
                 })}
@@ -353,9 +500,35 @@ export function ChangeSetDetailPage() {
         </div>
       </div>
 
+      <Modal
+        open={isPending && confirmWithdrawal}
+        pendingWrite={withdrawMut.isPending}
+        onClose={() => setConfirmWithdrawal(false)}
+        title="Withdraw this ChangeSet?"
+        subtitle="This closes the review without publishing. Responses stay in the audit history. A new submission needs fresh approvals."
+        size="sm"
+      >
+        <p className="break-words text-sm font-medium text-t1">{cs.title}</p>
+        <div className="mt-4 flex justify-end gap-2 text-xs">
+          <button type="button" disabled={withdrawMut.isPending}
+            className="rounded-md border border-line px-3 py-1.5 text-t2 disabled:opacity-40" onClick={() => setConfirmWithdrawal(false)}>
+            Cancel
+          </button>
+          <button
+            type="button"
+            disabled={busy}
+            className="rounded-md bg-red px-3 py-1.5 font-semibold text-bg disabled:opacity-50"
+            onClick={() => withdrawMut.mutate()}
+          >
+            {withdrawMut.isPending ? "Withdrawing…" : "Confirm withdrawal"}
+          </button>
+        </div>
+      </Modal>
+
       {/* Force Publish Modal */}
       <Modal
-        open={forceModalOpen}
+        open={canReview && forceModalOpen}
+        pendingWrite={forceMut.isPending}
         onClose={() => setForceModalOpen(false)}
         title="Force Publish Breaking ChangeSet"
         subtitle="Bypass remaining downstream acknowledgments. Reason is permanently recorded in the audit log."
@@ -363,11 +536,13 @@ export function ChangeSetDetailPage() {
       >
         <form onSubmit={handleForceSubmit} className="space-y-3">
           <div>
-            <label className="mb-1 block text-[11px] font-medium uppercase tracking-wider text-t3">
+            <label htmlFor="override-reason" className="mb-1 block text-[11px] font-medium uppercase tracking-wider text-t3">
               Override Reason *
             </label>
             <textarea
+              id="override-reason"
               rows={3}
+              disabled={forceMut.isPending}
               value={forceReason}
               onChange={(e) => setForceReason(e.target.value)}
               placeholder="Emergency security patch — downstream teams notified in #incidents"
@@ -379,13 +554,14 @@ export function ChangeSetDetailPage() {
             <button
               type="button"
               onClick={() => setForceModalOpen(false)}
-              className="rounded-md border border-line px-3 py-1.5 text-xs text-t2 hover:bg-bg-hover"
+              disabled={forceMut.isPending}
+              className="rounded-md border border-line px-3 py-1.5 text-xs text-t2 hover:bg-bg-hover disabled:opacity-40"
             >
               Cancel
             </button>
             <button
               type="submit"
-              disabled={!forceReason.trim() || forceMut.isPending}
+              disabled={!forceReason.trim() || busy}
               className="rounded-md bg-red px-4 py-1.5 text-xs font-semibold text-bg disabled:opacity-50"
             >
               {forceMut.isPending ? "Publishing..." : "Confirm Force Publish"}

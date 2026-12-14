@@ -18,10 +18,12 @@ type ServiceFilter struct {
 
 // ChangeSetFilter controls changeset listing queries.
 type ChangeSetFilter struct {
-	ServiceID string
-	Status    domain.ChangeSetStatus
-	Limit     int
-	Offset    int
+	Query         string
+	ServiceID     string
+	ParticipantID string // producer or affected consumer
+	Status        domain.ChangeSetStatus
+	Limit         int
+	Offset        int
 }
 
 // AuditFilter controls audit log listing queries.
@@ -33,11 +35,42 @@ type AuditFilter struct {
 	Offset     int
 }
 
+// DiscoverySnapshot contains only inferred evidence. Declarations and measured
+// traffic have independent lifetimes and are never retired on a rescan.
+type DiscoverySnapshot struct {
+	Origin       string          // stable scan identifier, never a raw repository URL or local path
+	Namespaces   map[string]bool // nil refreshes the entire origin
+	Bindings     map[domain.KubernetesResource]string
+	Dependencies []domain.ServiceDependency
+}
+
+// GraphSummary describes a service without loading contract or review bodies.
+type GraphSummary struct {
+	Protocols              []domain.Protocol
+	ServiceAliases         []string
+	Interfaces, Operations int
+	Calls, Errors          int64
+	Pending                bool
+}
+
+// ActiveContractSummary is the routing and drift data for one published interface.
+type ActiveContractSummary struct {
+	ServiceID, InterfaceID string
+	Protocol               domain.Protocol
+	PublishedAt            time.Time
+	Guarantees             *domain.ServiceGuarantees
+	OperationKeys          []string
+}
+
+const KubernetesOrigin = "kubernetes"
+
 // Store is the persistence contract implemented by both SQLite and PostgreSQL backends.
 type Store interface {
 	Close() error
 	Ping(ctx context.Context) error
 	Dialect() string
+	Stats(ctx context.Context) (Stats, error)
+	GraphSummaries(ctx context.Context, environment string) (map[string]GraphSummary, error)
 
 	// Teams
 	CreateTeam(ctx context.Context, t *domain.Team) error
@@ -51,6 +84,8 @@ type Store interface {
 	GetService(ctx context.Context, id string) (*domain.Service, error)
 	GetServiceByName(ctx context.Context, name, env string) (*domain.Service, error)
 	GetServiceByOTelName(ctx context.Context, otelName string) (*domain.Service, error)
+	GetKubernetesBinding(ctx context.Context, resource domain.KubernetesResource) (*domain.KubernetesBinding, error)
+	ReplaceDiscovery(ctx context.Context, snapshot DiscoverySnapshot) error
 	ListServices(ctx context.Context, f ServiceFilter) ([]domain.Service, error)
 	UpdateService(ctx context.Context, s *domain.Service) error
 	DeleteService(ctx context.Context, id string) error
@@ -65,12 +100,16 @@ type Store interface {
 	// Contracts
 	CreateContract(ctx context.Context, c *domain.Contract) error
 	GetContract(ctx context.Context, id string) (*domain.Contract, error)
+	GetContractByVersion(ctx context.Context, interfaceID, version string) (*domain.Contract, error)
 	GetActiveContract(ctx context.Context, interfaceID string) (*domain.Contract, error)
+	ActiveContractSummaries(ctx context.Context, serviceIDs []string) (map[string][]ActiveContractSummary, error)
 	ListContractsByInterface(ctx context.Context, interfaceID string) ([]domain.Contract, error)
 	DeprecateActiveContracts(ctx context.Context, interfaceID string) error
 
 	// Service Dependencies (Topology Edges)
 	UpsertDependency(ctx context.Context, dep *domain.ServiceDependency) error
+	SaveDeclaration(ctx context.Context, dep *domain.ServiceDependency, expected time.Time) error
+	GetDependency(ctx context.Context, id string) (*domain.ServiceDependency, error)
 	ListDependencies(ctx context.Context, consumerID, producerID string) ([]domain.ServiceDependency, error)
 	ListAllDependencies(ctx context.Context) ([]domain.ServiceDependency, error)
 	DeleteDependency(ctx context.Context, id string) error
@@ -79,6 +118,14 @@ type Store interface {
 	RecordObservedOperation(ctx context.Context, op *domain.ObservedOperation) error
 	ListObservedOperations(ctx context.Context, serviceID string) ([]domain.ObservedOperation, error)
 	ListAllObservedOperations(ctx context.Context) ([]domain.ObservedOperation, error)
+
+	// WithSnapshot keeps related reads on the same database revision.
+	// The callback must only read and use the supplied store.
+	WithSnapshot(ctx context.Context, fn func(Store) error) error
+
+	// WithServiceTx serializes contract transitions for one producer. Use only
+	// the supplied store inside fn. Returning an error rolls back all writes.
+	WithServiceTx(ctx context.Context, serviceID string, fn func(Store) error) error
 
 	// Atomic ChangeSets & Acknowledgments
 	CreateChangeSet(ctx context.Context, cs *domain.ChangeSet) error
@@ -110,4 +157,17 @@ type Store interface {
 	ListRepos(ctx context.Context) ([]domain.Repo, error)
 	UpdateRepo(ctx context.Context, r *domain.Repo) error
 	DeleteRepo(ctx context.Context, id string) error
+}
+
+// Stats contains counts for the topology overview.
+type Stats struct {
+	Teams             int   `json:"teams"`
+	Services          int   `json:"services"`
+	Interfaces        int   `json:"interfaces"`
+	Contracts         int   `json:"contracts"`
+	ActiveContracts   int   `json:"active_contracts"`
+	Repos             int   `json:"repos"`
+	PendingChangeSets int   `json:"pending_changesets"`
+	ObservedCalls     int64 `json:"observed_calls"`
+	Dependencies      int   `json:"dependencies"`
 }

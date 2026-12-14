@@ -1,0 +1,191 @@
+package cli
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+)
+
+type localReply struct {
+	ID     int `json:"id"`
+	Result struct {
+		Tools []struct {
+			Name        string          `json:"name"`
+			Annotations map[string]bool `json:"annotations"`
+		} `json:"tools"`
+		Content []struct {
+			Text string `json:"text"`
+		} `json:"content"`
+		Structured json.RawMessage `json:"structuredContent"`
+		Failed     bool            `json:"isError"`
+	} `json:"result"`
+}
+
+func localSession(t *testing.T, dir string, calls []string, flags ...string) []localReply {
+	t.Helper()
+	cmd := NewRootCmd()
+	var in, out bytes.Buffer
+	fmt.Fprintln(&in, `{"jsonrpc":"2.0","id":0,"method":"tools/list"}`)
+	for i, call := range calls {
+		fmt.Fprintf(&in, `{"jsonrpc":"2.0","id":%d,"method":"tools/call","params":%s}`+"\n", i+1, call)
+	}
+	cmd.SetArgs(append([]string{"mcp", "--local", dir}, flags...))
+	cmd.SetIn(&in)
+	cmd.SetOut(&out)
+	if err := cmd.ExecuteContext(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	replies := make([]localReply, len(calls)+1)
+	decoder := json.NewDecoder(&out)
+	for i := range replies {
+		r := &replies[i]
+		if err := decoder.Decode(r); err != nil || r.ID != i {
+			t.Fatalf("response %d: %+v %v", i, r, err)
+		}
+		if i > 0 && !r.Result.Failed && (len(r.Result.Content) != 1 || string(r.Result.Structured) != r.Result.Content[0].Text) {
+			t.Fatalf("missing or inconsistent structured output %+v", r)
+		}
+	}
+	if decoder.More() {
+		t.Fatal("unexpected output on stdio")
+	}
+	tools := replies[0].Result.Tools
+	if len(tools) != 3 {
+		t.Fatalf("unexpected tool count %v", tools)
+	}
+	for i, name := range []string{"tessera_context", "tessera_review", "tessera_history"} {
+		if name != tools[i].Name || !tools[i].Annotations["readOnlyHint"] {
+			t.Fatalf("wrong tool %+v", tools[i])
+		}
+	}
+	return replies[1:]
+}
+
+func TestLocalAgentFlow(t *testing.T) {
+	p := newRangeFixture(t)
+	t.Chdir(t.TempDir())
+	t.Setenv("DATABASE_URL", "broken://unused")
+	p.write("services/catalog/openapi.yaml", callerSpec)
+	p.write("services/reader/calls.ts", "fetch('/books/42')\n")
+	p.write("services/editor/calls.ts", "fetch('/books/42',{method:'DELETE'})\n")
+	base := p.save()
+	p.write("services/catalog/openapi.yaml", strings.Replace(callerSpec, "    get: {}\n", "", 1))
+	head := p.save()
+	p.write("services/catalog/openapi.yaml", callerSpec)
+	before := p.git("status", "--porcelain")
+	selectHead := fmt.Sprintf(`{"name":"tessera_review","arguments":{"commit":%q}}`, head)
+	calls := []string{
+		`{"name":"tessera_context","arguments":{"query":"GET /books","limit":1}}`,
+		`{"name":"tessera_review"}`, selectHead, `{"name":"tessera_history","arguments":{"limit":1}}`, selectHead,
+		`{"name":"tessera_review","arguments":{"commit":"HEAD"}}`,
+		`{"name":"tessera_context","arguments":{"path":".."}}`,
+		`{"name":"tessera_history","arguments":{"limit":0}}`,
+		`{"name":"tessera_review","arguments":{"offset":-1}}`,
+	}
+	got := localSession(t, p.dir, calls)
+	for i, r := range got {
+		if r.Result.Failed != (i == 2 || i >= 5) {
+			t.Fatalf("call %d %+v", i, r)
+		}
+	}
+	if !strings.Contains(string(got[0].Result.Structured), "services/reader/calls.ts:1") {
+		t.Fatalf("missing context: %s", got[0].Result.Structured)
+	}
+	if !strings.Contains(string(got[3].Result.Structured), head) {
+		t.Fatal("history omitted breaking pair")
+	}
+	var working, review reviewBrief
+	if err := json.Unmarshal(got[1].Result.Structured, &working); err != nil || working.Base != head || working.Status != "no_findings" {
+		t.Fatalf("working: %+v %v", working, err)
+	}
+	if err := json.Unmarshal(got[4].Result.Structured, &review); err != nil || review.Base != base || review.Head != head || review.Status != "breaking" || review.Gate != "fail" || len(review.Findings) != 1 {
+		t.Fatalf("history: %+v %v", review, err)
+	}
+	evidence := review.Findings[0].Evidence
+	if len(evidence) != 1 || evidence[0].Consumer != "reader" {
+		t.Fatalf("misattributed callers %+v", evidence)
+	}
+	pinned := localSession(t, p.dir, calls[1:2], "--head", head)
+	out, err := runCLI(t, "review", p.dir, "--head", head, "-f", "brief")
+	if !errors.Is(err, ErrBreaking) || string(pinned[0].Result.Structured) != strings.TrimSpace(out) || !bytes.Equal(got[4].Result.Structured, pinned[0].Result.Structured) {
+		t.Fatalf("CLI and MCP disagree: %s %s %v", out, pinned[0].Result.Structured, err)
+	}
+	if p.git("status", "--porcelain") != before {
+		t.Fatal("checkout changed")
+	}
+	if _, err := os.Stat("tessera.db"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("created a database")
+	}
+}
+
+func TestLocalMCPDirectoryOnly(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "shop.graphql")
+	if err := os.WriteFile(file, []byte("type Query { product: ID }"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	got := localSession(t, dir, []string{`{"name":"tessera_context"}`, `{"name":"tessera_review"}`, `{"name":"tessera_history"}`})
+	if got[0].Result.Failed || !got[1].Result.Failed || !got[2].Result.Failed {
+		t.Fatalf("no git %+v", got)
+	}
+	for _, args := range [][]string{{"--local", ""}, {"--local", file}, {"--local", dir, "--db", "sqlite://ignored"}, {"--head", "HEAD"}, {"--base", "HEAD"}, {"--local", dir, "--head", ""}, {"--local", dir, "--base", ""}} {
+		if _, err := runCLI(t, append([]string{"mcp"}, args...)...); err == nil {
+			t.Errorf("accepted %v", args)
+		}
+	}
+}
+
+func TestBriefPages(t *testing.T) {
+	p := newRangeFixture(t)
+	p.write("catalog/openapi.yaml", callerSpec)
+	for i := 0; i < 5; i++ {
+		p.write(fmt.Sprintf("services/app%d/call.ts", i), "fetch('/books/42')\n")
+	}
+	p.save()
+	p.write("catalog/openapi.yaml", strings.ReplaceAll(callerSpec, "    get: {}\n", ""))
+	read := func(args ...string) reviewBrief {
+		t.Helper()
+		out, err := runCLI(t, append([]string{"review", p.dir, "-f", "brief", "--limit", "1"}, args...)...)
+		var b reviewBrief
+		if !errors.Is(err, ErrBreaking) || json.Unmarshal([]byte(out), &b) != nil || len(b.Findings) != 1 || b.Gate != "fail" {
+			t.Fatalf("brief: %s %v", out, err)
+		}
+		return b
+	}
+	a := read()
+	first := a.Findings[0]
+	if a.Total != 2 || a.Next != 1 || a.Omitted != 1 || len(first.Evidence) != 3 || first.More != 2 {
+		t.Fatalf("first page %+v", a)
+	}
+	b := read("--offset", "1")
+	if b.Next != 0 || b.Findings[0].ID == first.ID || len(b.Findings[0].Evidence) != 0 || !reflect.DeepEqual(a.Coverage, b.Coverage) {
+		t.Fatalf("page two %+v", b)
+	}
+	c := read("--finding", first.ID, "--offset", "3")
+	if c.Next != 4 || len(c.Findings[0].Evidence) != 1 || c.Findings[0].Evidence[0].Consumer != "app3" {
+		t.Fatalf("detail %+v", c)
+	}
+	for _, args := range [][]string{{"--limit", "0"}, {"--limit", "21"}, {"--offset", "-1"}, {"--finding", "unlisted"}} {
+		if _, err := runCLI(t, append([]string{"review", p.dir, "-f", "brief"}, args...)...); err == nil || errors.Is(err, ErrBreaking) {
+			t.Errorf("accepted %v", args)
+		}
+	}
+}
+
+func TestBriefCanOmitSourceScans(t *testing.T) {
+	p := newRangeFixture(t)
+	p.write("api/spec.graphql", "type Query { title: String, id: ID }")
+	p.save()
+	p.write("api/spec.graphql", "type Query { id: ID }")
+	out, err := runCLI(t, "review", p.dir, "-f", "brief", "--routes=false", "--callers=false")
+	var b reviewBrief
+	if !errors.Is(err, ErrBreaking) || json.Unmarshal([]byte(out), &b) != nil || b.Coverage.Routes != "not_requested" || b.Coverage.Callers != "not_requested" {
+		t.Fatalf("unexpected scan %s %v", out, err)
+	}
+}

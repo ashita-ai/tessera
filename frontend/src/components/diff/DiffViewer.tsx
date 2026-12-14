@@ -2,6 +2,8 @@ import { useState } from "react";
 import type { DiffChange, InterfaceChange } from "@/lib/api";
 import { DirectionBadge, ProtocolBadge, SeverityBadge } from "@/components/shared/Badges";
 import { cn } from "@/lib/utils";
+import { AffectedOperations } from "./AffectedOperations";
+import { ContractSource } from "./ContractSource";
 
 export function DiffChangeList({ changes }: { changes: DiffChange[] }) {
   if (!changes || changes.length === 0) {
@@ -13,7 +15,7 @@ export function DiffChangeList({ changes }: { changes: DiffChange[] }) {
   }
 
   return (
-    <div className="divide-y divide-line overflow-hidden rounded-lg border border-line bg-bg">
+    <div className="min-w-0 divide-y divide-line overflow-hidden rounded-lg border border-line bg-bg [overflow-wrap:anywhere]">
       {changes.map((ch, idx) => (
         <div
           key={`${ch.code}-${ch.path}-${idx}`}
@@ -37,6 +39,17 @@ export function DiffChangeList({ changes }: { changes: DiffChange[] }) {
           </div>
 
           <p className="mt-1.5 text-[13px] text-t2">{ch.message}</p>
+
+          {ch.suggestion && (
+            <p className="mt-2 rounded-md border border-accent/20 bg-accent-dim px-3 py-2 text-xs leading-relaxed text-t1">
+              <span className="mr-2 font-semibold text-accent">Suggested fix</span>
+              {ch.suggestion}
+            </p>
+          )}
+
+          {(!!ch.locations?.length || !!ch.affected_operations?.length) && (
+            <AffectedOperations change={ch} />
+          )}
 
           {(ch.old_value || ch.new_value) && (
             <div className="mt-2 flex flex-wrap items-center gap-2 font-mono text-[11px]">
@@ -63,7 +76,7 @@ export function InterfaceChangeCard({ change }: { change: InterfaceChange }) {
   const [showRaw, setShowRaw] = useState(false);
 
   return (
-    <div className="rounded-xl border border-line bg-bg-raised p-4">
+    <div className="min-w-0 rounded-xl border border-line bg-bg-raised p-4 [overflow-wrap:anywhere]">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-2.5">
           <ProtocolBadge protocol={change.protocol} />
@@ -74,7 +87,7 @@ export function InterfaceChangeCard({ change }: { change: InterfaceChange }) {
           </span>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           {change.diff.breaking_count > 0 && (
             <span className="rounded border border-red/30 bg-red-dim px-2 py-0.5 font-mono text-[10px] text-red">
               {change.diff.breaking_count} breaking
@@ -88,6 +101,7 @@ export function InterfaceChangeCard({ change }: { change: InterfaceChange }) {
           {change.raw_spec && (
             <button
               type="button"
+              aria-expanded={showRaw}
               onClick={() => setShowRaw((v) => !v)}
               className="rounded-md border border-line bg-bg px-2.5 py-1 font-mono text-[10.5px] text-t2 transition-colors hover:border-line-strong hover:text-t1"
             >
@@ -106,15 +120,11 @@ export function InterfaceChangeCard({ change }: { change: InterfaceChange }) {
       </div>
 
       {showRaw && change.raw_spec && (
-        <div className="mt-3 overflow-hidden rounded-lg border border-line bg-bg">
-          <div className="flex items-center justify-between border-b border-line px-3 py-1.5">
-            <span className="font-mono text-[10px] uppercase tracking-wider text-t3">
-              Proposed {change.protocol} specification
-            </span>
-          </div>
-          <pre className="max-h-80 overflow-auto p-3.5 font-mono text-[11.5px] leading-relaxed text-t2">
-            {change.raw_spec}
-          </pre>
+        <div className="mt-3 space-y-2">
+          <p className="font-mono text-[10px] uppercase tracking-wider text-t3">
+            Proposed {change.protocol} specification
+          </p>
+          <ContractSource protocol={change.protocol} spec={change.raw_spec} />
         </div>
       )}
     </div>

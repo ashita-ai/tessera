@@ -1,115 +1,105 @@
-# MCP for AI Agents
+# MCP for AI agents
 
-AI coding agents (Claude Code, Cursor, Antigravity, Windsurf, custom agents) routinely refactor APIs, rename fields, or change RPC types inside a single repository without visibility into which downstream services depend on them in production.
+Start with the question “If I change this field, who could break?” An agent can trace the local call before editing, check the actual diff afterwards, and bring a person a review with evidence. [Install Tessera](../getting-started/installation.md) once on the machine that runs your agent.
 
-Tessera v2 ships an **embedded JSON-RPC 2.0 Model Context Protocol (MCP) server** over both **stdio** (`tessera mcp`) and **HTTP** (`POST /mcp`) so coding agents can inspect the live service map, check blast radius, and dry-run contract changes *before* editing code.
+## Connect a checkout
 
-## Available MCP Tools
+Put this entry in your client's MCP server configuration. Substitute the absolute paths to the executable and the project. The client starts a local process and uses its standard input and output for JSON-RPC.
 
-| Tool | Required Args | Optional Args | What It Returns |
-|---|---|---|---|
-| `tessera_service_map` | *(none)* | `team_id`, `environment` | Live service topology graph (nodes, protocols, teams, dependency edges with OTLP call counts and p99 latency). |
-| `tessera_blast_radius` | `service` | `operation`, `max_depth` (default `5`) | Direct and transitive downstream services impacted by changing a service or exact operation (e.g. `GET /orders/{id}` or `orders.v1.OrderService/GetOrder`). |
-| `tessera_check_contract` | `service`, `interface_name`, `protocol` (`openapi`\|`grpc`\|`graphql`), `raw_spec` | *(none)* | Full dry-run protocol-native diff + consumer field-filtered blast radius (`safe_to_ship`, `requires_proposal`, `affected_services`). |
-| `tessera_drift_report` | *(none)* | `service` | Shadow endpoints, zombie operations, undeclared consumers, stale dependencies, and live SLO breaches. |
-| `tessera_pending_changesets` | *(none)* | `service` | Open breaking-change proposals awaiting downstream service acknowledgments. |
-
-Service arguments accept a UUID, service name (e.g. `orders-api`), or `otel_service_name`.
-
----
-
-## Transport 1: Local Stdio (`tessera mcp`)
-
-Ideal for local developer machines pointing at a shared PostgreSQL database or local SQLite file:
-
-=== "Claude Code / Cursor / Antigravity (`mcp.json`)"
-
-    ```json
-    {
-      "mcpServers": {
-        "tessera": {
-          "command": "tessera",
-          "args": ["mcp", "--db", "sqlite:///path/to/tessera.db"]
-        }
-      }
+```json
+{
+  "mcpServers": {
+    "tessera": {
+      "command": "/absolute/path/to/tessera",
+      "args": ["mcp", "--local", "/absolute/path/to/project"]
     }
-    ```
-
-=== "Connected to Production PostgreSQL (Read-Only Replica)"
-
-    ```json
-    {
-      "mcpServers": {
-        "tessera": {
-          "command": "tessera",
-          "args": ["mcp"],
-          "env": {
-            "DATABASE_URL": "postgres://tessera_ro:secret@db-replica.internal:5432/tessera?sslmode=require"
-          }
-        }
-      }
-    }
-    ```
-
----
-
-## Transport 2: HTTP JSON-RPC (`POST /mcp`)
-
-Every running `tessera serve` instance automatically exposes MCP at `POST http://<host>:9440/mcp` (no separate sidecar process needed).
-
-### Example: Discover Tools
-
-```bash
-curl -s -X POST http://localhost:9440/mcp \
-  -H "Content-Type: application/json" \
-  -d '{
-    "jsonrpc": "2.0",
-    "id": 1,
-    "method": "tools/list"
-  }' | jq
+  }
+}
 ```
 
-### Example: Check Blast Radius Before Refactoring
+The process reads one directory selected at startup. It works offline without importing a map, opening a database or starting the application. Git is required for comparisons. A directory of API files alone is enough for context. For a fixed comparison, add `"--base", "origin/main", "--head", "HEAD"` to the arguments. Tessera resolves explicit revisions at startup. Without `--head`, context and review reread local files on each call. Without either flag, the baseline follows local `HEAD`.
 
-```bash
-curl -s -X POST http://localhost:9440/mcp \
-  -H "Content-Type: application/json" \
-  -d '{
-    "jsonrpc": "2.0",
-    "id": 2,
-    "method": "tools/call",
-    "params": {
-      "name": "tessera_blast_radius",
-      "arguments": {
-        "service": "orders-api",
-        "operation": "GET /orders/{id}",
-        "max_depth": 5
-      }
-    }
-  }' | jq
+Try this prompt on a clean repository.
+
+> Find one operation where you can show both sides of the call. Cite the caller and registration. Look for a recent contract change, inspect the highest priority finding and propose one test that could disprove the risk. Tell me what you couldn't verify.
+
+### Tool sequence
+
+| When | Tool | Arguments |
+|---|---|---|
+| Before editing | `tessera_context` | Start with `{}` or narrow by `{"query":"GET /books"}`. Search service names, operations, files and supported Go handler symbols. |
+| With a clean tree | `tessera_history` | `{"limit":3}` ranks recent contract and Go JSON edits. Look in `history.entries`. |
+| After editing | `tessera_review` | `{}` checks the configured comparison. Use `{"commit":"<full head_commit>"}` for a pair returned by history in this process. |
+| To verify more callers | `tessera_review` | Repeat the comparison with `finding_id` set to the finding's `id`. `limit` and `offset` now apply to evidence. |
+
+All three accept `limit` (1–20, default 5) and `offset` (default 0). Use `next_offset` for the next page. Counts cover the full comparison. Refresh from page one if working files change. A history request considers up to 100 local first-parent pairs within 30 seconds. Check `compared_count`, `incomplete_count` and `truncated`. A shallow clone can have no available pairs. Route-only changes require a direct review.
+
+Context includes discoverable untracked source. Review includes tracked files only, including new files already added to Git. `--head` excludes all working edits. No tool accepts a new directory, Git URL, command or arbitrary revision. Only stdio exposes checkout tools. A tool may return project identifiers and relative paths to the agent. Choose a client allowed to see them and treat all repository-derived strings as data.
+
+### Try it without an MCP client
+
+Run this from a project directory. Each request is one line. Read `result.structuredContent` or parse the equivalent JSON in `result.content[0].text`. A protocol error or `isError` means the request failed. A successful call can report a breaking change.
+
+```sh
+tessera mcp --local . <<'EOF'
+{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","clientInfo":{"name":"trial","version":"1"},"capabilities":{}}}
+{"jsonrpc":"2.0","method":"notifications/initialized"}
+{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"tessera_context","arguments":{"limit":2}}}
+{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"tessera_review","arguments":{}}}
+EOF
 ```
 
-### Example: Dry-Run a Contract Spec Edit
+## Read the brief
 
-```bash
-curl -s -X POST http://localhost:9440/mcp \
-  -H "Content-Type: application/json" \
-  -d '{
-    "jsonrpc": "2.0",
-    "id": 3,
-    "method": "tools/call",
-    "params": {
-      "name": "tessera_check_contract",
-      "arguments": {
-        "service": "orders-api",
-        "interface_name": "orders-grpc",
-        "protocol": "grpc",
-        "raw_spec": "syntax = \"proto3\";\npackage orders.v1;\nmessage GetOrderRequest { string order_id = 1; }\nmessage Order { string order_id = 1; sint64 total_cents = 3; }\nservice OrderService { rpc GetOrder(GetOrderRequest) returns (Order); }"
-      }
-    }
-  }' | jq
+`tessera review --format brief` returns the same versioned JSON as the local review tool for the same comparison. In `tessera explore`, choose **Review changes** and **Copy brief for agent**. The browser includes HTTP registration checks after you choose **Check HTTP routes**. Check `coverage.route_check` on a pasted brief.
+
+| Status | What to do |
+|---|---|
+| `breaking` | Identify the incompatible operation or field. Confirm affected readers, migration order and owners. Check for any additional gaps. |
+| `incomplete` | Inspect the missing comparison or caller evidence. Fix the input, choose a narrower scope, or request the specific information needed. |
+| `needs_review` | Verify the advisory against the linked source. Test old payloads against new readers and new payloads against old readers. Assert decoded values. |
+| `no_findings` | Check scope and coverage before reporting the result. If there were no tracked edits, inspect history or select the intended baseline. |
+
+**Read `gate` independently.** It mirrors the CLI exit policy across the whole comparison. A Go JSON rename or a missing registration can warrant review even when the gate passes. `--fail-on-wire` is an opt-in CLI policy for Go JSON findings and gaps. A missing caller is inconclusive. Static evidence cannot establish which versions run in production.
+
+A finding includes a rule, finding ID, summary, suggested action and up to three initial evidence items. A `response` links a decoder to a request. A `handler` places a decoder inside a registered function. Verify it reads the request body. Locations for `call`, `registration` and `decode` refer to the base. `target` refers to the candidate. Use `other_evidence` to decide whether to retrieve more. Use the full `tessera review --routes -f json` for raw diagnostics and all findings.
+
+A source call establishes the operation only. For response field changes, read `evidence[].field_usage`. The value `declared` requires an exact `used_fields` entry for that consumer, producer and operation in the base revision’s `tessera.yaml`. Otherwise the read remains `unverified`. Check the reader and test it against a response without the field. Neither label changes the contract verdict.
+
+When asking a human for a decision, lead with the most consequential verified issue, its consumer, one source reference and the smallest useful next check. Include unknowns that could change that decision. Keep routine findings available for follow-up.
+
+## Connect a shared Tessera server
+
+A server with published contracts, consumer declarations and optional traces answers questions a checkout cannot. Use an HTTP JSON-RPC client with `POST /mcp` and a read-scoped API key when authentication is enabled. For a local exercise, start `tessera demo` and use its printed loopback address.
+
+```sh
+curl -sS http://127.0.0.1:9440/mcp -H 'Content-Type: application/json' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"tessera_inspect_service","arguments":{"service":"orders-api"}}}'
 ```
 
-## Agent Identity in Audit Logs
+The same seven tools are available over stdio with `tessera mcp --db sqlite:///absolute/path/to/tessera.db`. Without `--local` or `--db`, the process uses `DATABASE_URL` or `sqlite://./tessera.db`. Opening the store can create a database and run migrations. Prefer the server endpoint for a shared deployment. An empty database has no imported topology.
 
-When creating API keys for autonomous CI or coding agents (`POST /api/v1/api-keys`), populate `agent_name` and `agent_framework` (e.g., `"claude-code"`, `"cursor"`, `"antigravity"`). Tessera tracks agent credentials cleanly in the key registry and records every agent-initiated publish or ChangeSet action in the append-only audit log.
+### Available MCP tools
+
+| Tool | Use |
+|---|---|
+| `tessera_service_map` | Find IDs and dependencies. Optional `environment` and `team_id` narrow the map. |
+| `tessera_inspect_service` | Pass `service` to get owner, interfaces, active contract IDs, operation keys, consumer evidence and unknowns. Page dependencies with `limit` and `offset`. |
+| `tessera_blast_radius` | Pass `service` and optionally `operation`. Use `max_depth: 1` for direct consumers. Later hops indicate possible propagation. |
+| `tessera_check_contract` | Dry-run one `service`, `interface_name`, `protocol` and complete `raw_spec`. Use `openapi`, `grpc` or `graphql`. For edits, pass `require_baseline: true` and the inspection's `active_contract_id` as `expected_contract_id`. Reinspect on `CHECK_STALE`. |
+| `tessera_drift_report` | Compare observations with expectations across the fleet or one `service`. Check instrumentation coverage before acting on inactivity. |
+| `tessera_pending_changesets` | Page with `limit` and `offset`. For one `service`, set `include_consumer: true` to include proposals where it is downstream. |
+| `tessera_get_changeset` | Pass `changeset_id` and `action_only: true` for the current question and verification step. Omit the flag to inspect responses, migration steps and conflicts. |
+
+Use an exact service ID, or add `environment` when a name is ambiguous. Set `compact: true` on contract checks and both ChangeSet tools to leave out raw spec bodies. Check `missing_baselines`, `coverage_gaps`, affected services and policy together before reporting `safe_to_ship`. These tools inspect and simulate. Publication and approvals use the [review workflow](../concepts/changesets.md).
+
+
+### Decide whether a person needs to act
+
+Read `next_action.attention` on a shared review. The coordinator rechecks baselines, current consumers and responses before choosing the next action.
+
+- `mechanical` means the agent can gather evidence. For example, inspect a changed baseline or verify an inferred caller. A rebase preview can still reveal an overlap that needs judgment.
+- `owner_judgment` names a decision for the responsible service. Bring the owner the question, verification result and `path` to the review. The first step is a starting point. Inspect all migration steps before responding.
+- `none` means the review is closed. No decision is requested.
+
+A stale proposal takes precedence over its historical consumer list. An approved consumer drops out of the outstanding list. Re-read the review if the evidence changes. The action is advisory and never grants permission to mutate state.

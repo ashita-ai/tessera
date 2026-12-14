@@ -7,7 +7,7 @@ Tessera v2 serves its REST v1 API, interactive API documentation (`/docs`), Open
 - **Base URL**: `http://localhost:9440`
 - **Content Type**: `application/json`
 - **Service Lookup**: Endpoints accepting `{id}` for a service (e.g., `/api/v1/services/{id}`, `/api/v1/topology/blast-radius/{id}`) resolve by **UUID**, **service name** (e.g., `orders-api`), or **`otel_service_name`**.
-- **Authentication**: Disabled by default (`AUTH_DISABLED=true`) for local development. When `AUTH_DISABLED=false`, send an API key on all `/api/*` routes via either:
+- **Authentication**: Disabled by default (`AUTH_DISABLED=true`) for local development. When `AUTH_DISABLED=false`, send an API key on `/mcp` and all `/api/*` routes via either:
   - `X-API-Key: tsr_<token>`
   - `Authorization: Bearer tsr_<token>`
 - **Error Format**: Errors return JSON `{"code": "NOT_FOUND", "error": "..."}` with standard HTTP status codes (`400`, `401`, `403`, `404`, `409`, `500`).
@@ -19,7 +19,7 @@ Tessera v2 serves its REST v1 API, interactive API documentation (`/docs`), Open
 | Method | Path | Description |
 |---|---|---|
 | `GET` | `/healthz` | Health check returning `status`, `version`, and `dialect` (`sqlite` or `postgres`). |
-| `GET` | `/api/v1/stats` | High-level counts across teams, services, interfaces, active contracts, dependencies, pending ChangeSets, and drift findings. |
+| `GET` | `/api/v1/stats` | High-level counts across teams, services, interfaces, `active_contracts`, historical and current versions combined (`contracts`), dependencies, pending ChangeSets, and drift findings. |
 | `GET` | `/docs` | Interactive API documentation UI. |
 | `GET` | `/openapi.yaml` | Machine-readable OpenAPI 3.x specification for the Tessera REST v1 API. |
 | `POST` | `/v1/traces` | OTLP/HTTP trace ingestion (protobuf `application/x-protobuf` or JSON `application/json`). |
@@ -99,10 +99,20 @@ curl -s -X POST http://localhost:9440/api/v1/services/orders-api/interfaces \
 | Method | Path | Description |
 |---|---|---|
 | `POST` | `/api/v1/services/{id}/check` | Dry-run compatibility diff + live consumer blast-radius check across one or more interfaces (does not mutate state). |
-| `POST` | `/api/v1/services/{id}/publish` | Publish interfaces atomically. Returns `201` (`published` / `force_published`), `202` (`proposal_created` with `changeset`), or `200` (`no_change`). |
+| `POST` | `/api/v1/services/{id}/publish` | Publish interfaces atomically. Returns `201` (`published` / `force_published`), `202` (`proposal_created` with `changeset`), or `200` (`no_change` or `proposal_existing` on an identical retry). |
 | `GET` | `/api/v1/interfaces/{id}/contracts` | List immutable contract version history for an interface. |
 | `GET` | `/api/v1/contracts/{id}` | Fetch a specific contract version including `raw_spec`, `operations`, and `guarantees`. |
 | `POST` | `/api/v1/diff` | Stateless protocol-native + SLO diff between `old_spec`/`new_spec` and optional `old_guarantees`/`new_guarantees`. |
+
+Specify `?environment=staging` on check or publish to resolve a service ID or name within staging. A missing match returns 404. The CLI sends the manifest environment when supplied. Use `--environment` to select it explicitly for `check`, `publish` or `changeset ack`.
+
+Each version belongs to a single revision of an interface. If an edit requests a version already published on that interface, check and publish return HTTP 409 `CONTRACT_VERSION_EXISTS` before opening a review. This includes deprecated versions. Choose an unused version and recheck. A checked submission whose version was taken after the check returns `CHECK_STALE`. Retrying the unchanged active contract remains a no-op.
+
+To protect a draft, include the active contract's ID as `expected_contract_id` on the interface submission. Use the returned `check_token` on the publish request with the same submission. If you receive `CHECK_STALE`, fetch the current contract and reconcile edits before checking again. Submitting `guarantees` replaces the entire object, including `custom`. Use `preserve_guarantees: true` without a `guarantees` object when changing only the specification.
+
+In the browser, **Recheck latest** keeps the newest values for fields you did not edit. If both publishers changed the same field, choose which value to keep. The specification is one field. To combine two source edits, copy the changes into your draft before rechecking. Review the updated diff and impact before publishing.
+
+Provide `source_ref` for a PR or branch and `commit_sha` for the Git revision containing the submitted contracts. The CLI accepts both with `tessera publish --ref "$PR_URL" --commit-sha "$(git rev-parse HEAD)"`. The revision follows the proposal through approval or an impact refresh. A rebase produces a merged document, so its replacement keeps the source reference and leaves the commit blank. Earlier reviews without a recorded revision also leave it blank.
 
 ### Check a Proposed Contract Change (`POST /api/v1/services/{id}/check`)
 
@@ -190,8 +200,22 @@ curl -s -X POST http://localhost:9440/api/v1/services/orders-api/publish \
 | `GET` | `/api/v1/topology/blast-radius/{id}` | Direct & transitive downstream BFS blast radius. Query params: `operation`, `depth` (default `5`). |
 | `GET` | `/api/v1/topology/drift` | Reconcile contracts vs. live OTLP traffic (`shadow_operation`, `zombie_operation`, `undeclared_consumer`, `stale_dependency`, `slo_breach`). Query param: `service_id`. |
 | `GET` | `/api/v1/dependencies` | List dependency edges. Query params: `consumer_service_id`, `producer_service_id`. |
-| `POST` | `/api/v1/dependencies` | Upsert a declared dependency edge (supports operation-scoped `operation_key` and field-aware `used_fields`). |
-| `DELETE` | `/api/v1/dependencies/{id}` | Delete a dependency edge (`admin` scope). |
+| `POST` | `/api/v1/dependencies` | Upsert a dependency by consumer, producer, interface, operation and source. Omitting `used_fields` keeps the previous projection. Send `[]` to include all fields. Returns the stored edge with its stable ID. |
+| `DELETE` | `/api/v1/dependencies/{id}` | Delete a dependency edge (`admin` scope). Pass the row's URL-encoded `updated_at` as the `expected_updated_at` query parameter to reject a stale deletion. |
+
+Scanned services can include `runtime_needs.route_locations`, a map from registered HTTP operations to repository-relative source locations such as `src/orders/routes.py:42`. A source registration can exist without an active contract. The service page shows these separately.
+
+Use the producer's `interface_id` when two interfaces expose the same operation. For instance, a caller can depend on `price` in the public API and only `id` in the internal API. Omitting the ID creates or updates a separate declaration covering every matching interface. Keep the same interface ID when editing. List responses include `consumer_service_name`, `producer_service_name` and the `interface_name` for a known interface. When an observed path matches an active contract, `contract_operation_key` identifies the operation. For example, the observed `GET /items/42` can link to `GET /items/{id}` without putting the item ID in a dashboard URL.
+
+Observed dependencies include `declaration_id` when an active declaration covers the call. An interface-specific declaration covers traffic attributed to that interface, including an operation with only one possible owner. If the operation is shared and the trace supplies no interface, Tessera leaves the call unscoped. A service-wide declaration can cover it. Review the caller before widening the scope.
+
+The graph reports `undeclared` on each operation and on any connection containing an undeclared call. Drift findings retain the observed interface when available. When Tessera cannot safely promote a call, the optional `promotion_issue` explains what to check. For example, a request matching two equally specific templates needs an explicit route selection.
+
+For declarations, send `expected_updated_at` with the timestamp from the current row to guard an edit, or an empty string to create only. A conflicting edit returns HTTP 409 with `DECLARATION_STALE`. Reload the declaration and reconcile your changes before saving.
+
+The REST API records successful declaration writes, promotions and removals as `dependency.declared`, `dependency.promoted` and `dependency.deleted`. Each event and its change commit together. Use `GET /api/v1/audit?entity_type=dependency&entity_id=<id>` to see the history, including the fields at deletion.
+
+When upgrading a database with the older four-column dependency key, back it up and stop older writers before starting the new binary. The upgrade preserves existing IDs and discovery origins. Earlier writes may already have replaced a declaration for another interface. Check those operations and restore any missing declarations.
 
 ```bash
 # Register a field-aware consumer dependency
@@ -223,7 +247,7 @@ curl -s "http://localhost:9440/api/v1/topology/drift?service_id=orders-api" | jq
 | `DELETE` | `/api/v1/repos/{id}` | Disconnect a repository (`admin` scope). |
 | `POST` | `/api/v1/repos/{id}/sync` | Trigger an immediate Git clone/pull and discovery sync. |
 | `POST` | `/api/v1/discover/scan` | Scan a local directory path for `tessera.yaml`, Docker Compose, K8s manifests, API specs, and `CODEOWNERS`. |
-| `POST` | `/api/v1/discover/promote-edge` | Promote an OTLP-observed `undeclared_consumer` edge to a `declared` dependency. |
+| `POST` | `/api/v1/discover/promote-edge` | Create a declaration from an observed or inferred call. Include `interface_id` to limit the scope. A duplicate returns HTTP 409 and preserves existing fields. |
 | `POST` | `/api/v1/discover/simulate-trace` | Emit synthetic OTLP spans into Tessera to test live topology & drift workflows. |
 
 ```bash
@@ -249,24 +273,36 @@ curl -s -X POST http://localhost:9440/api/v1/discover/promote-edge \
   }' | jq
 ```
 
+Promotion uses the producer's active operations. A request such as `GET /orders/42` is stored under `GET /orders/{id}` when that is the unique best match. If routes tie, select an interface or supply its template explicitly. If no active operation matches, check the producer's contract for a missing route. Before a producer publishes any operations you can declare a key directly. To revise a declaration, use `POST /api/v1/dependencies` with its current timestamp.
+
 ---
 
 ## Atomic ChangeSets & Consumer Acknowledgments
 
 | Method | Path | Description |
 |---|---|---|
-| `GET` | `/api/v1/changesets` | List ChangeSets. Query params: `service_id`, `status` (`pending`\|`published`\|`withdrawn`), `limit`, `offset`. |
-| `GET` | `/api/v1/changesets/{id}` | Get a ChangeSet and all recorded consumer `acknowledgments`. |
-| `POST` | `/api/v1/changesets/{id}/acknowledge` | Submit a consumer service acknowledgment (`approved`\|`migrating`\|`blocked`). Auto-publishes when all blocking consumers approve. |
+| `GET` | `/api/v1/changesets` | Filter by `participant_id` for an exact producer or affected consumer ID, or `service_id` for the producer alone. Combine with `q` to search metadata, interfaces, consumers and migration steps, and `status` (`pending`\|`published`\|`withdrawn`). Filters apply before `limit` and `offset`. |
+| `GET` | `/api/v1/changesets/{id}` | Get a ChangeSet, recorded `acknowledgments` and an optional `conflict` with `code` and `message`. A stale proposal returns 409 on approval or force publication. |
+| `POST` | `/api/v1/changesets/{id}/acknowledge` | Submit a consumer service acknowledgment (`approved`\|`migrating`\|`blocked`). Auto-publishes once all blocking consumers approve and there are no traffic coverage gaps. |
 | `POST` | `/api/v1/changesets/{id}/force-publish` | Bypass remaining pending acknowledgments (`reason` required, audit-logged). |
-| `POST` | `/api/v1/changesets/{id}/withdraw` | Cancel a pending ChangeSet. |
+| `POST` | `/api/v1/changesets/{id}/withdraw` | Cancel a pending ChangeSet as the producer team or an administrator. |
+| `POST` | `/api/v1/changesets/{id}/refresh` | Replace a review after a change in consumer impact. The producer team or an administrator may send an optional `{"actor":"alice"}` body. Returns `201` with `{"changeset": ...}` and a new ID. |
+
+Checks and pending review details list any observed operations with missing consumer identities in `coverage_gaps`. Each affected service can include `migration_steps` with `interface_name`, `operation`, `code`, `path`, optional `field_path`, `message` and `action`. Review detail can include `conflict.details` with `kind` (`added`, `removed`, `changed` or `baseline`), `name` and `summary`.
+
+Only `CHANGESET_IMPACT_CHANGED` can be refreshed. Refresh returns `409` for unchanged scope (`CHANGESET_CURRENT`), a newer contract (`CHANGESET_STALE`), a closed review (`CHANGESET_NOT_PENDING`) or an existing replacement (`CHANGESET_ALREADY_PENDING`). A successful refresh withdraws the old review and keeps its approvals on the old ID. [Review lifecycle](../concepts/changesets.md#when-a-review-stalls)
+
+Before responding, read the review and find the acknowledgment for your consumer. Send its `id` as `expected_acknowledgment_id`, or `"none"` if the consumer has yet to respond. Every accepted response gets a new ID, returned as `acknowledgment_id`. A concurrent response from that consumer causes HTTP 409 `ACKNOWLEDGMENT_STALE`. Read the new notes and decision before trying again. Other consumers can respond independently. Older clients that omit this field can still overwrite a response.
+
+The CLI shows the current value in `tessera changeset show <id>`. Pass it to `tessera changeset ack <id> --consumer checkout-svc --response approved --if-response <ID-or-none>`.
 
 ```bash
-# Acknowledge a pending ChangeSet
+# Record a first response to a pending ChangeSet
 curl -s -X POST http://localhost:9440/api/v1/changesets/<changeset-id>/acknowledge \
   -H "Content-Type: application/json" \
   -d '{
     "consumer_service_id": "checkout-svc",
+    "expected_acknowledgment_id": "none",
     "response": "approved",
     "actor": "bob",
     "notes": "Updated client parser in PR#889"
@@ -285,11 +321,13 @@ curl -s -X POST http://localhost:9440/api/v1/changesets/<changeset-id>/force-pub
 
 ## Audit Log, API Keys & Webhooks
 
+Team responses expose `has_slack_webhook`. Webhook responses return only the URL origin and omit signing secrets. Use the full URL when creating a webhook.
+
 | Method | Path | Description |
 |---|---|---|
 | `GET` | `/api/v1/audit` | Query append-only audit events. Query params: `entity_type`, `entity_id`, `action`, `limit`, `offset`. |
 | `GET` | `/api/v1/api-keys` | List API keys (prefix & metadata only; hashes are never exposed). Query param: `team_id`. |
-| `POST` | `/api/v1/api-keys` | Create an API key (`name` and `team_id` required; optional `scopes`, `agent_name`, `agent_framework`, `expires_at`). Returns plaintext `token` (`tsr_...`) **once**. |
+| `POST` | `/api/v1/api-keys` | Create an API key (admin only, `name` and `team_id` required; optional `scopes`, `agent_name`, `agent_framework`, `expires_at`). Returns plaintext `token` (`tsr_...`) **once**. |
 | `DELETE` | `/api/v1/api-keys/{id}` | Revoke an API key (`admin` scope). |
 | `GET` | `/api/v1/webhooks` | List configured webhooks and Slack targets. Query param: `team_id`. |
 | `POST` | `/api/v1/webhooks` | Register an HMAC-signed webhook (`kind: "webhook"`) or Slack Block Kit endpoint (`kind: "slack"`). |

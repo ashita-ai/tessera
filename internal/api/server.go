@@ -14,10 +14,6 @@ import (
 	"strings"
 	"time"
 
-	coltracepb "go.opentelemetry.io/proto/otlp/collector/trace/v1"
-	"google.golang.org/protobuf/encoding/protojson"
-	"google.golang.org/protobuf/proto"
-
 	"github.com/ashita-ai/tessera/internal/config"
 	"github.com/ashita-ai/tessera/internal/coordinator"
 	"github.com/ashita-ai/tessera/internal/discovery"
@@ -107,6 +103,7 @@ func (s *Server) buildRouter() http.Handler {
 	mux.HandleFunc("POST /api/v1/discover/scan", s.handleDiscoverScan)
 	mux.HandleFunc("POST /api/v1/discover/docker", s.handleDiscoverDocker)
 	mux.HandleFunc("POST /api/v1/discover/k8s", s.handleDiscoverK8s)
+	mux.HandleFunc("POST /api/v1/discover/k8s/snapshot", s.handleKubernetesSnapshot)
 	mux.HandleFunc("POST /api/v1/discover/promote-edge", s.handlePromoteEdge)
 	mux.HandleFunc("POST /api/v1/discover/simulate-trace", s.handleSimulateTrace)
 
@@ -145,6 +142,9 @@ func (s *Server) buildRouter() http.Handler {
 	mux.HandleFunc("GET /api/v1/changesets/{id}", s.handleGetChangeSet)
 	mux.HandleFunc("POST /api/v1/changesets/{id}/acknowledge", s.handleAcknowledgeChangeSet)
 	mux.HandleFunc("POST /api/v1/changesets/{id}/force-publish", s.handleForcePublishChangeSet)
+	mux.HandleFunc("POST /api/v1/changesets/{id}/rebase/preview", s.handleRebasePreview)
+	mux.HandleFunc("POST /api/v1/changesets/{id}/rebase", s.handleRebaseChangeSet)
+	mux.HandleFunc("POST /api/v1/changesets/{id}/refresh", s.handleRefreshChangeSet)
 	mux.HandleFunc("POST /api/v1/changesets/{id}/withdraw", s.handleWithdrawChangeSet)
 
 	// Audit Log, API Keys, Webhooks
@@ -184,7 +184,7 @@ func (s *Server) withCORS(next http.Handler) http.Handler {
 		}
 		w.Header().Set("Access-Control-Allow-Origin", origin)
 		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PATCH, PUT, DELETE, OPTIONS")
-		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-API-Key")
+		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-API-Key, MCP-Protocol-Version")
 		if r.Method == http.MethodOptions {
 			w.WriteHeader(http.StatusNoContent)
 			return
@@ -193,9 +193,14 @@ func (s *Server) withCORS(next http.Handler) http.Handler {
 	})
 }
 
+func (s *Server) isAdmin(r *http.Request) bool {
+	key, ok := r.Context().Value(authCtxKey{}).(*domain.APIKey)
+	return s.cfg.AuthDisabled || (ok && hasScope(key.Scopes, "admin"))
+}
+
 func (s *Server) withAuth(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if s.cfg.AuthDisabled || !strings.HasPrefix(r.URL.Path, "/api/") {
+		if s.cfg.AuthDisabled || (!strings.HasPrefix(r.URL.Path, "/api/") && r.URL.Path != "/mcp") {
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -221,6 +226,9 @@ func (s *Server) withAuth(next http.Handler) http.Handler {
 		case http.MethodDelete:
 			required = "admin"
 		}
+		if r.URL.Path == "/mcp" {
+			required = "read"
+		}
 		if !hasScope(key.Scopes, required) {
 			writeJSON(w, http.StatusForbidden, map[string]any{"error": "insufficient scope"})
 			return
@@ -236,39 +244,11 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"status": "unhealthy", "error": err.Error()})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"status":  "ok",
-		"version": "2.0.0",
-		"dialect": s.store.Dialect(),
-	})
-}
-
-// handleOTLPTraces ingests OTLP/HTTP traces in either protobuf or JSON encoding.
-func (s *Server) handleOTLPTraces(w http.ResponseWriter, r *http.Request) {
-	body, err := io.ReadAll(io.LimitReader(r.Body, 16*1024*1024))
-	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "read body failed"})
-		return
+	health := map[string]any{"status": "ok", "version": config.Version, "dialect": s.store.Dialect()}
+	if s.cfg.Explore != nil {
+		health["explore"] = s.cfg.Explore
 	}
-	var req coltracepb.ExportTraceServiceRequest
-	ct := strings.ToLower(r.Header.Get("Content-Type"))
-	if strings.Contains(ct, "application/json") || (len(body) > 0 && body[0] == '{') {
-		if err := (protojson.UnmarshalOptions{DiscardUnknown: true}).Unmarshal(body, &req); err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid OTLP JSON: " + err.Error()})
-			return
-		}
-	} else {
-		if err := proto.Unmarshal(body, &req); err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid OTLP protobuf: " + err.Error()})
-			return
-		}
-	}
-	summary, err := s.otlp.IngestRequest(r.Context(), &req)
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, summary)
+	writeJSON(w, http.StatusOK, health)
 }
 
 func extractAPIKey(r *http.Request) string {
@@ -303,9 +283,12 @@ func randomToken(prefix string) string {
 }
 
 func decodeJSON(r *http.Request, dst any) error {
-	dec := json.NewDecoder(io.LimitReader(r.Body, 8*1024*1024))
+	dec := json.NewDecoder(http.MaxBytesReader(nil, r.Body, 8*1024*1024))
 	if err := dec.Decode(dst); err != nil {
 		return domain.InvalidInput("invalid JSON payload: " + err.Error())
+	}
+	if err := dec.Decode(new(any)); err != io.EOF {
+		return domain.InvalidInput("expected a single JSON payload within 8 MiB")
 	}
 	return nil
 }

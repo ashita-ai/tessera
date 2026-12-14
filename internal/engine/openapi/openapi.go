@@ -5,13 +5,11 @@ import (
 	"sort"
 	"strings"
 
-	"gopkg.in/yaml.v3"
-
 	"github.com/ashita-ai/tessera/internal/domain"
 	"github.com/ashita-ai/tessera/internal/engine"
 )
 
-// Engine implements native OpenAPI 3.0 / 3.1 parsing and directional compatibility diffing:
+// Engine implements native Swagger 2.0 and OpenAPI 3.0 / 3.1 parsing and directional compatibility diffing:
 //   - Requests (parameters & bodies) are diffed contravariantly.
 //   - Responses (status codes & bodies) are diffed covariantly.
 type Engine struct{}
@@ -21,34 +19,33 @@ func New() *Engine { return &Engine{} }
 
 func (e *Engine) Protocol() domain.Protocol { return domain.ProtocolOpenAPI }
 
-var httpMethods = []string{"get", "post", "put", "patch", "delete", "head", "options"}
+var httpMethods = []string{"get", "post", "put", "patch", "delete", "head", "options", "trace"}
 
 type parsedDoc struct {
-	raw        map[string]any
-	title      string
-	version    string
-	globalAuth bool
-	endpoints  map[string]*parsedEndpoint // key: "GET /users/{id}"
+	title     string
+	version   string
+	endpoints map[string]*parsedEndpoint // key: "GET /users/{id}"
 }
 
 type parsedEndpoint struct {
-	key          string
-	method       string
-	path         string
-	summary      string
-	deprecated   bool
-	authRequired bool
-	params       map[string]*parsedParam // key: "in:name"
-	reqRequired  bool
-	reqSchema    map[string]any
-	responses    map[string]map[string]any // statusCode -> expanded schema
+	key         string
+	method      string
+	path        string
+	summary     string
+	deprecated  bool
+	security    securityPolicy
+	params      map[string]*parsedParam // key: "in:name"
+	reqRequired bool
+	request     contentSchemas
+	responses   map[string]contentSchemas
 }
 
 type parsedParam struct {
-	name     string
-	in       string
-	required bool
-	schema   map[string]any
+	name       string
+	in         string
+	required   bool
+	hasContent bool
+	schema     *schema
 }
 
 func (e *Engine) Parse(rawSpec string) (*engine.ParsedSpec, error) {
@@ -60,32 +57,34 @@ func (e *Engine) Parse(rawSpec string) (*engine.ParsedSpec, error) {
 	ops := make([]domain.Operation, 0, len(keys))
 	for _, k := range keys {
 		ep := doc.endpoints[k]
-		reqFields := collectFieldPaths(ep.reqSchema, "")
+		reqFields := map[string]struct{}{}
+		ep.request.collectFields(reqFields)
 		for _, pKey := range sortedKeys(ep.params) {
 			p := ep.params[pKey]
-			reqFields = append(reqFields, fmt.Sprintf("%s.%s", p.in, p.name))
+			field := p.in + "." + p.name
+			reqFields[field] = struct{}{}
+			if p.hasContent {
+				p.schema.collectFields(field, reqFields)
+			}
 		}
 		respFieldsSet := map[string]struct{}{}
 		statusCodes := sortedKeys(ep.responses)
 		for _, code := range statusCodes {
 			if strings.HasPrefix(code, "2") || code == "default" {
-				for _, f := range collectFieldPaths(ep.responses[code], "") {
-					respFieldsSet[f] = struct{}{}
-				}
+				ep.responses[code].collectFields(respFieldsSet)
 			}
 		}
 		respFields := sortedKeys(respFieldsSet)
-		sort.Strings(reqFields)
 		ops = append(ops, domain.Operation{
 			Key:            ep.key,
 			Method:         ep.method,
 			Path:           ep.path,
 			Summary:        ep.summary,
 			Deprecated:     ep.deprecated,
-			RequestFields:  reqFields,
+			RequestFields:  sortedKeys(reqFields),
 			ResponseFields: respFields,
 			StatusCodes:    statusCodes,
-			AuthRequired:   ep.authRequired,
+			AuthRequired:   len(ep.security) > 0,
 		})
 	}
 	return &engine.ParsedSpec{
@@ -119,7 +118,7 @@ func (e *Engine) Diff(oldSpec, newSpec string, mode domain.CompatibilityMode) (*
 				Operation: key,
 				Path:      key,
 				Direction: "operation",
-				Severity:  breakingUnlessForward(mode),
+				Severity:  engine.DirectionalSeverity(mode, true),
 				Message:   fmt.Sprintf("Endpoint %s was removed", key),
 			})
 			continue
@@ -130,16 +129,12 @@ func (e *Engine) Diff(oldSpec, newSpec string, mode domain.CompatibilityMode) (*
 	// Added endpoints
 	for _, key := range sortedKeys(newDoc.endpoints) {
 		if _, exists := oldDoc.endpoints[key]; !exists {
-			sev := domain.SeverityInfo
-			if mode == domain.CompatForward || mode == domain.CompatFull {
-				sev = domain.SeverityBreaking
-			}
 			changes = append(changes, domain.DiffChange{
 				Code:      "ENDPOINT_ADDED",
 				Operation: key,
 				Path:      key,
 				Direction: "operation",
-				Severity:  sev,
+				Severity:  engine.DirectionalSeverity(mode, false),
 				Message:   fmt.Sprintf("Endpoint %s was added", key),
 			})
 		}
@@ -151,19 +146,7 @@ func (e *Engine) Diff(oldSpec, newSpec string, mode domain.CompatibilityMode) (*
 func diffEndpoint(oldEP, newEP *parsedEndpoint, mode domain.CompatibilityMode, changes *[]domain.DiffChange) {
 	op := oldEP.key
 
-	// Auth tightening (no auth -> auth required) breaks unauthenticated callers.
-	if !oldEP.authRequired && newEP.authRequired {
-		*changes = append(*changes, domain.DiffChange{
-			Code:      "AUTH_REQUIREMENT_ADDED",
-			Operation: op,
-			Path:      op + " security",
-			Direction: "auth",
-			Severity:  breakingUnlessForward(mode),
-			OldValue:  "none",
-			NewValue:  "required",
-			Message:   fmt.Sprintf("Authentication is now required on %s", op),
-		})
-	}
+	diffSecurity(op, oldEP.security, newEP.security, mode, changes)
 
 	// Parameters (contravariant: adding required or tightening breaks existing callers)
 	for _, pKey := range sortedKeys(newEP.params) {
@@ -177,7 +160,7 @@ func diffEndpoint(oldEP, newEP *parsedEndpoint, mode domain.CompatibilityMode, c
 					Path:      fmt.Sprintf("%s.request.%s.%s", op, newP.in, newP.name),
 					FieldPath: fmt.Sprintf("%s.%s", newP.in, newP.name),
 					Direction: "request",
-					Severity:  breakingUnlessForward(mode),
+					Severity:  engine.DirectionalSeverity(mode, true),
 					Message:   fmt.Sprintf("Required %s parameter %q was added to %s", newP.in, newP.name, op),
 				})
 			} else {
@@ -193,21 +176,11 @@ func diffEndpoint(oldEP, newEP *parsedEndpoint, mode domain.CompatibilityMode, c
 			}
 			continue
 		}
-		if !oldP.required && newP.required {
-			*changes = append(*changes, domain.DiffChange{
-				Code:      "REQUEST_PARAM_MADE_REQUIRED",
-				Operation: op,
-				Path:      fmt.Sprintf("%s.request.%s.%s", op, newP.in, newP.name),
-				FieldPath: fmt.Sprintf("%s.%s", newP.in, newP.name),
-				Direction: "request",
-				Severity:  breakingUnlessForward(mode),
-				OldValue:  "optional",
-				NewValue:  "required",
-				Message:   fmt.Sprintf("%s parameter %q became required on %s", newP.in, newP.name, op),
-			})
-		}
-		diffSchema(op, fmt.Sprintf("request.%s.%s", newP.in, newP.name), fmt.Sprintf("%s.%s", newP.in, newP.name),
-			oldP.schema, newP.schema, true, mode, changes)
+		field := newP.in + "." + newP.name
+		diffRequiredness(domain.DiffChange{
+			Code: "REQUEST_PARAM", Operation: op, Path: op + ".request." + field, FieldPath: field, Direction: "request",
+		}, oldP.required, newP.required, mode, changes)
+		diffSchema(op, "request."+field, field, oldP.schema, newP.schema, true, mode, changes)
 	}
 	for _, pKey := range sortedKeys(oldEP.params) {
 		if _, exists := newEP.params[pKey]; !exists {
@@ -225,19 +198,10 @@ func diffEndpoint(oldEP, newEP *parsedEndpoint, mode domain.CompatibilityMode, c
 	}
 
 	// Request Body (contravariant)
-	if !oldEP.reqRequired && newEP.reqRequired {
-		*changes = append(*changes, domain.DiffChange{
-			Code:      "REQUEST_BODY_MADE_REQUIRED",
-			Operation: op,
-			Path:      op + ".request.body",
-			Direction: "request",
-			Severity:  breakingUnlessForward(mode),
-			Message:   fmt.Sprintf("Request body became required on %s", op),
-		})
-	}
-	if oldEP.reqSchema != nil || newEP.reqSchema != nil {
-		diffSchema(op, "request.body", "", oldEP.reqSchema, newEP.reqSchema, true, mode, changes)
-	}
+	diffRequiredness(domain.DiffChange{
+		Code: "REQUEST_BODY", Operation: op, Path: op + ".request.body", Direction: "request",
+	}, oldEP.reqRequired, newEP.reqRequired, mode, changes)
+	diffContent(op, "request.body", "request", oldEP.request, newEP.request, mode, changes)
 
 	// Responses (covariant)
 	for _, code := range sortedKeys(oldEP.responses) {
@@ -246,7 +210,7 @@ func diffEndpoint(oldEP, newEP *parsedEndpoint, mode domain.CompatibilityMode, c
 		if !exists {
 			sev := domain.SeverityWarning
 			if strings.HasPrefix(code, "2") || code == "default" {
-				sev = breakingUnlessForward(mode)
+				sev = engine.DirectionalSeverity(mode, true)
 			}
 			*changes = append(*changes, domain.DiffChange{
 				Code:      "RESPONSE_STATUS_REMOVED",
@@ -257,14 +221,18 @@ func diffEndpoint(oldEP, newEP *parsedEndpoint, mode domain.CompatibilityMode, c
 				OldValue:  code,
 				Message:   fmt.Sprintf("Response status %s was removed from %s", code, op),
 			})
-			continue
+			newResp, exists = fallbackResponse(newEP.responses, code)
+			if !exists {
+				continue
+			}
 		}
-		if oldResp != nil || newResp != nil {
-			diffSchema(op, fmt.Sprintf("response.%s.body", code), "", oldResp, newResp, false, mode, changes)
-		}
+		diffContent(op, fmt.Sprintf("response.%s.body", code), "response", oldResp, newResp, mode, changes)
 	}
 	for _, code := range sortedKeys(newEP.responses) {
 		if _, exists := oldEP.responses[code]; !exists {
+			if previous, covered := fallbackResponse(oldEP.responses, code); covered {
+				diffContent(op, "response."+code+".body", "response", previous, newEP.responses[code], mode, changes)
+			}
 			*changes = append(*changes, domain.DiffChange{
 				Code:      "RESPONSE_STATUS_ADDED",
 				Operation: op,
@@ -278,172 +246,186 @@ func diffEndpoint(oldEP, newEP *parsedEndpoint, mode domain.CompatibilityMode, c
 	}
 }
 
+// Requiring more input or guaranteeing less output breaks existing clients.
+// The opposite transitions matter when new clients reach older servers.
+func diffRequiredness(change domain.DiffChange, oldRequired, newRequired bool, mode domain.CompatibilityMode, changes *[]domain.DiffChange) {
+	if oldRequired == newRequired {
+		return
+	}
+	change.OldValue, change.NewValue = "optional", "required"
+	if !newRequired {
+		change.OldValue, change.NewValue = "required", "optional"
+	}
+	change.Code += "_MADE_" + strings.ToUpper(change.NewValue)
+	change.Severity = engine.DirectionalSeverity(mode, (change.Direction == "request") == newRequired)
+	location := strings.TrimPrefix(change.Path, change.Operation+".")
+	change.Message = fmt.Sprintf("%s became %s on %s", location, change.NewValue, change.Operation)
+	*changes = append(*changes, change)
+}
+
 // diffSchema compares two JSON Schema objects with explicit request (contravariant)
 // vs response (covariant) variance rules.
-func diffSchema(op, loc, fieldPath string, oldS, newS map[string]any, isRequest bool, mode domain.CompatibilityMode, changes *[]domain.DiffChange) {
+func diffSchema(op, loc, fieldPath string, oldS, newS *schema, isRequest bool, mode domain.CompatibilityMode, changes *[]domain.DiffChange) {
 	dir := "response"
 	if isRequest {
 		dir = "request"
 	}
-	if oldS == nil && newS == nil {
-		return
-	}
-	if oldS == nil && newS != nil {
-		return
-	}
-	if oldS != nil && newS == nil {
+	if newS == nil {
+		if oldS == nil || (oldS.types == anyType && !oldS.hasConstraints()) {
+			return
+		}
 		*changes = append(*changes, domain.DiffChange{
 			Code:      strings.ToUpper(dir) + "_SCHEMA_REMOVED",
 			Operation: op,
 			Path:      op + "." + loc,
 			FieldPath: fieldPath,
 			Direction: dir,
-			Severity:  breakingUnlessForward(mode),
+			Severity:  engine.DirectionalSeverity(mode, !isRequest),
 			Message:   fmt.Sprintf("%s schema removed at %s", dir, loc),
 		})
 		return
 	}
+	// Existing representations without a schema accept any payload. Compare
+	// new validation rules just as we would against an explicit empty schema.
+	oldS = unconstrainedIfNil(oldS)
 
-	// Type compatibility
-	oldType, oldNullable := extractTypeAndNullable(oldS)
-	newType, newNullable := extractTypeAndNullable(newS)
-
-	if oldType != "" && newType != "" && oldType != newType {
-		compatible := false
-		if isRequest {
-			// Contravariant: accepting a wider input type (integer -> number) is safe for old callers.
-			compatible = oldType == "integer" && newType == "number"
-		} else {
-			// Covariant: returning a narrower output type (number -> integer) is safe for old consumers.
-			compatible = oldType == "number" && newType == "integer"
+	if len(oldS.choices) > 0 || len(newS.choices) > 0 {
+		if diffTagged(op, loc, fieldPath, oldS, newS, isRequest, mode, changes) {
+			return
 		}
-		sev := breakingUnlessForward(mode)
-		code := strings.ToUpper(dir) + "_TYPE_CHANGED"
-		if compatible {
-			sev = domain.SeverityInfo
-			if mode == domain.CompatForward || mode == domain.CompatFull {
-				sev = domain.SeverityBreaking
-			}
-		}
-		*changes = append(*changes, domain.DiffChange{
-			Code:      code,
-			Operation: op,
-			Path:      op + "." + loc,
-			FieldPath: fieldPath,
-			Direction: dir,
-			Severity:  sev,
-			OldValue:  oldType,
-			NewValue:  newType,
-			Message:   fmt.Sprintf("%s type at %s changed from %s to %s", dir, loc, oldType, newType),
-		})
-		return
+		diffChoices(op, loc, fieldPath, dir, oldS, newS, mode, changes)
 	}
 
-	// Nullability
-	if oldNullable != newNullable {
-		if isRequest && oldNullable && !newNullable {
-			// Old callers might send null; server no longer accepts null -> BREAKING
-			*changes = append(*changes, domain.DiffChange{
-				Code:      "REQUEST_NULLABLE_REMOVED",
-				Operation: op,
-				Path:      op + "." + loc,
-				FieldPath: fieldPath,
-				Direction: "request",
-				Severity:  breakingUnlessForward(mode),
-				OldValue:  "nullable",
-				NewValue:  "non-nullable",
-				Message:   fmt.Sprintf("Request field %s no longer accepts null", loc),
-			})
-		} else if !isRequest && !oldNullable && newNullable {
-			// Server may now return null where callers expect non-null -> BREAKING
-			*changes = append(*changes, domain.DiffChange{
-				Code:      "RESPONSE_MADE_NULLABLE",
-				Operation: op,
-				Path:      op + "." + loc,
-				FieldPath: fieldPath,
-				Direction: "response",
-				Severity:  breakingUnlessForward(mode),
-				OldValue:  "non-nullable",
-				NewValue:  "nullable",
-				Message:   fmt.Sprintf("Response field %s became nullable", loc),
-			})
+	// Compare the non-null type sets independently of nullability.
+	oldType, newType := oldS.types&^nullType, newS.types&^nullType
+	if oldType != newType {
+		severity := domain.SeverityBreaking
+		if oldType&newType == oldType || oldType&newType == newType {
+			narrowed := oldType&newType == newType
+			severity = engine.DirectionalSeverity(mode, isRequest == narrowed)
 		}
+		*changes = append(*changes, domain.DiffChange{
+			Code:      strings.ToUpper(dir) + "_TYPE_CHANGED",
+			Operation: op, Path: op + "." + loc, FieldPath: fieldPath, Direction: dir,
+			Severity: severity, OldValue: oldS.types.String(), NewValue: newS.types.String(),
+			Message: fmt.Sprintf("%s type at %s changed from %s to %s", dir, loc, oldS.types, newS.types),
+		})
+		// When the sets still overlap, common object fields or array
+		// elements can carry additional, independently actionable breaks.
+		if severity == domain.SeverityBreaking && oldType&newType == 0 {
+			return
+		}
+	}
+	oldNullable, newNullable := oldS.types&nullType != 0, newS.types&nullType != 0
+	if oldNullable != newNullable && oldS.types != anyType && newS.types != anyType {
+		code, from, to := strings.ToUpper(dir)+"_NULLABLE_REMOVED", "nullable", "non-nullable"
+		if newNullable {
+			code, from, to = strings.ToUpper(dir)+"_MADE_NULLABLE", "non-nullable", "nullable"
+		}
+		*changes = append(*changes, domain.DiffChange{
+			Code: code, Operation: op, Path: op + "." + loc, FieldPath: fieldPath, Direction: dir,
+			Severity: engine.DirectionalSeverity(mode, isRequest != newNullable),
+			OldValue: from, NewValue: to,
+			Message: fmt.Sprintf("%s value at %s became %s", dir, loc, to),
+		})
 	}
 
 	// Enum values
-	oldEnum := stringSet(oldS["enum"])
-	newEnum := stringSet(newS["enum"])
-	if len(oldEnum) > 0 || len(newEnum) > 0 {
-		for v := range oldEnum {
-			if _, ok := newEnum[v]; !ok && len(newEnum) > 0 {
-				if isRequest {
-					// Old callers might send removed enum value -> BREAKING
-					*changes = append(*changes, domain.DiffChange{
-						Code:      "REQUEST_ENUM_VALUE_REMOVED",
-						Operation: op,
-						Path:      op + "." + loc,
-						FieldPath: fieldPath,
-						Direction: "request",
-						Severity:  breakingUnlessForward(mode),
-						OldValue:  v,
-						Message:   fmt.Sprintf("Enum value %q removed from request %s", v, loc),
-					})
-				} else {
-					*changes = append(*changes, domain.DiffChange{
-						Code:      "RESPONSE_ENUM_VALUE_REMOVED",
-						Operation: op,
-						Path:      op + "." + loc,
-						FieldPath: fieldPath,
-						Direction: "response",
-						Severity:  domain.SeverityInfo,
-						OldValue:  v,
-						Message:   fmt.Sprintf("Enum value %q removed from response %s", v, loc),
-					})
-				}
-			}
+	oldEnum := oldS.enum
+	newEnum := newS.enum
+	if (len(oldEnum) == 0) != (len(newEnum) == 0) {
+		added := len(newEnum) > 0
+		action := "removed"
+		if added {
+			action = "added"
 		}
-		for v := range newEnum {
-			if _, ok := oldEnum[v]; !ok && len(oldEnum) > 0 {
-				if !isRequest {
-					// New response enum value can break exhaustive switch statements in consumers!
-					*changes = append(*changes, domain.DiffChange{
-						Code:      "RESPONSE_ENUM_VALUE_ADDED",
-						Operation: op,
-						Path:      op + "." + loc,
-						FieldPath: fieldPath,
-						Direction: "response",
-						Severity:  domain.SeverityWarning,
-						NewValue:  v,
-						Message:   fmt.Sprintf("New enum value %q added to response %s (may affect exhaustive consumers)", v, loc),
-					})
-				}
+		*changes = append(*changes, domain.DiffChange{
+			Code:      strings.ToUpper(dir + "_enum_" + action),
+			Operation: op, Path: op + "." + loc, FieldPath: fieldPath, Direction: dir,
+			Severity: engine.DirectionalSeverity(mode, isRequest == added),
+			OldValue: enumList(oldEnum),
+			NewValue: enumList(newEnum),
+			Message:  fmt.Sprintf("Enum restriction %s at %s", action, loc),
+		})
+	} else if len(oldEnum) > 0 {
+		for _, k := range sortedKeys(oldEnum) {
+			if _, ok := newEnum[k]; ok {
+				continue
 			}
+			v := oldEnum[k]
+			*changes = append(*changes, domain.DiffChange{
+				Code:      strings.ToUpper(dir) + "_ENUM_VALUE_REMOVED",
+				Operation: op, Path: op + "." + loc, FieldPath: fieldPath, Direction: dir,
+				Severity: engine.DirectionalSeverity(mode, isRequest),
+				OldValue: v, Message: fmt.Sprintf("Enum value %q removed from %s %s", v, dir, loc),
+			})
+		}
+		for _, k := range sortedKeys(newEnum) {
+			if _, ok := oldEnum[k]; ok {
+				continue
+			}
+			v := newEnum[k]
+			severity := engine.DirectionalSeverity(mode, false)
+			message := fmt.Sprintf("Enum value %q added to request %s", v, loc)
+			if !isRequest {
+				// Preserve the response expansion policy for exhaustive clients.
+				severity = domain.SeverityWarning
+				message = fmt.Sprintf("New enum value %q added to response %s (may affect exhaustive consumers)", v, loc)
+			}
+			*changes = append(*changes, domain.DiffChange{
+				Code:      strings.ToUpper(dir) + "_ENUM_VALUE_ADDED",
+				Operation: op, Path: op + "." + loc, FieldPath: fieldPath, Direction: dir,
+				Severity: severity, NewValue: v, Message: message,
+			})
 		}
 	}
 
-	// Numeric/string constraint tightening on requests
-	if isRequest {
-		diffRequestConstraints(op, loc, fieldPath, oldS, newS, mode, changes)
+	diffConstraints(op, loc, fieldPath, dir, oldS, newS, mode, changes)
+	diffMultipleOf(op, loc, fieldPath, dir, oldS, newS, mode, changes)
+	diffPatterns(op, loc, fieldPath, dir, oldS, newS, mode, changes)
+	diffUniqueItems(op, loc, fieldPath, dir, oldS, newS, mode, changes)
+
+	if oldS.types&newS.types&objectType != 0 {
+		if oldS.closed != newS.closed {
+			code, action := "_ADDITIONAL_PROPERTIES_ALLOWED", "allows"
+			if newS.closed {
+				code, action = "_ADDITIONAL_PROPERTIES_FORBIDDEN", "forbids"
+			}
+			*changes = append(*changes, domain.DiffChange{
+				Code: strings.ToUpper(dir) + code, Operation: op, Path: op + "." + loc + ".additionalProperties",
+				FieldPath: joinFieldPath(fieldPath, "*"), Direction: dir,
+				Severity: engine.DirectionalSeverity(mode, isRequest == newS.closed),
+				Message:  fmt.Sprintf("%s now %s additional properties at %s", op, action, loc),
+			})
+		} else if !oldS.closed && (oldS.additional != nil || newS.additional != nil) {
+			start := len(*changes)
+			wildcard := joinFieldPath(fieldPath, "*")
+			diffSchema(op, loc+".*", wildcard, unconstrainedIfNil(oldS.additional), unconstrainedIfNil(newS.additional), isRequest, mode, changes)
+			if !isRequest {
+				excludeNamedFields((*changes)[start:], wildcard, oldS, newS)
+			}
+		}
 	}
 
 	// Array items recursion
-	if oldItems := asMap(oldS["items"]); oldItems != nil {
-		if newItems := asMap(newS["items"]); newItems != nil {
-			diffSchema(op, loc+"[]", joinFieldPath(fieldPath, "[]"), oldItems, newItems, isRequest, mode, changes)
-		}
+	if oldS.items != nil || newS.items != nil {
+		diffSchema(op, loc+"[]", joinFieldPath(fieldPath, "[]"), unconstrainedIfNil(oldS.items), unconstrainedIfNil(newS.items), isRequest, mode, changes)
 	}
 
 	// Object properties recursion
-	oldProps := asMap(oldS["properties"])
-	newProps := asMap(newS["properties"])
-	oldReq := requiredSet(oldS["required"])
-	newReq := requiredSet(newS["required"])
+	oldProps := oldS.fields()
+	newProps := newS.fields()
+	oldReq := oldS.required
+	newReq := newS.required
 
 	for _, prop := range sortedKeys(oldProps) {
 		subLoc := loc + "." + prop
 		subField := joinFieldPath(fieldPath, prop)
-		newPropVal, exists := newProps[prop]
-		if !exists {
+		oldField, newField := oldS.properties[prop], newS.properties[prop]
+		// A key mentioned only by required can become optional while the
+		// dictionary still accepts it under the same value schema.
+		dictionaryKey := oldField == nil && newField == nil
+		if _, exists := newProps[prop]; !exists && (!dictionaryKey || newS.closed) {
 			if isRequest {
 				*changes = append(*changes, domain.DiffChange{
 					Code:      "REQUEST_FIELD_REMOVED",
@@ -451,7 +433,7 @@ func diffSchema(op, loc, fieldPath string, oldS, newS map[string]any, isRequest 
 					Path:      op + "." + subLoc,
 					FieldPath: subField,
 					Direction: "request",
-					Severity:  breakingUnlessForward(mode),
+					Severity:  engine.DirectionalSeverity(mode, true),
 					Message:   fmt.Sprintf("Request field %q was removed from %s", subField, op),
 				})
 			} else {
@@ -461,43 +443,28 @@ func diffSchema(op, loc, fieldPath string, oldS, newS map[string]any, isRequest 
 					Path:      op + "." + subLoc,
 					FieldPath: subField,
 					Direction: "response",
-					Severity:  breakingUnlessForward(mode),
+					Severity:  engine.DirectionalSeverity(mode, true),
 					Message:   fmt.Sprintf("Response field %q was removed from %s", subField, op),
 				})
 			}
 			continue
 		}
 
-		// Requiredness transition
-		wasReq := oldReq[prop]
-		nowReq := newReq[prop]
-		if isRequest && !wasReq && nowReq {
-			*changes = append(*changes, domain.DiffChange{
-				Code:      "REQUEST_FIELD_MADE_REQUIRED",
-				Operation: op,
-				Path:      op + "." + subLoc,
-				FieldPath: subField,
-				Direction: "request",
-				Severity:  breakingUnlessForward(mode),
-				OldValue:  "optional",
-				NewValue:  "required",
-				Message:   fmt.Sprintf("Request field %q became required on %s", subField, op),
-			})
-		} else if !isRequest && wasReq && !nowReq {
-			*changes = append(*changes, domain.DiffChange{
-				Code:      "RESPONSE_FIELD_MADE_OPTIONAL",
-				Operation: op,
-				Path:      op + "." + subLoc,
-				FieldPath: subField,
-				Direction: "response",
-				Severity:  breakingUnlessForward(mode),
-				OldValue:  "required",
-				NewValue:  "optional",
-				Message:   fmt.Sprintf("Response field %q is no longer guaranteed (became optional) on %s", subField, op),
-			})
+		diffRequiredness(domain.DiffChange{
+			Code: strings.ToUpper(dir) + "_FIELD", Operation: op, Path: op + "." + subLoc, FieldPath: subField, Direction: dir,
+		}, oldReq[prop], newReq[prop], mode, changes)
+		if dictionaryKey {
+			continue // Both value schemas were compared once at the wildcard path.
 		}
-
-		diffSchema(op, subLoc, subField, asMap(oldProps[prop]), asMap(newPropVal), isRequest, mode, changes)
+		// Required names are present in fields() even without a declaration.
+		// Resolve the effective dictionary value only for a named override.
+		if oldField == nil {
+			oldField = unconstrainedIfNil(oldS.additional)
+		}
+		if newField == nil {
+			newField = unconstrainedIfNil(newS.additional)
+		}
+		diffSchema(op, subLoc, subField, oldField, newField, isRequest, mode, changes)
 	}
 
 	for _, prop := range sortedKeys(newProps) {
@@ -506,6 +473,11 @@ func diffSchema(op, loc, fieldPath string, oldS, newS map[string]any, isRequest 
 		}
 		subLoc := loc + "." + prop
 		subField := joinFieldPath(fieldPath, prop)
+		// A newly named key can override the value type that applied
+		// to it when it was part of a dictionary.
+		if oldS.additional != nil && newS.properties[prop] != nil {
+			diffSchema(op, subLoc, subField, oldS.additional, newProps[prop], isRequest, mode, changes)
+		}
 		if isRequest && newReq[prop] {
 			*changes = append(*changes, domain.DiffChange{
 				Code:      "REQUEST_FIELD_ADDED_REQUIRED",
@@ -513,108 +485,166 @@ func diffSchema(op, loc, fieldPath string, oldS, newS map[string]any, isRequest 
 				Path:      op + "." + subLoc,
 				FieldPath: subField,
 				Direction: "request",
-				Severity:  breakingUnlessForward(mode),
+				Severity:  engine.DirectionalSeverity(mode, true),
 				Message:   fmt.Sprintf("New required request field %q added to %s", subField, op),
 			})
-		} else {
-			sev := domain.SeverityInfo
-			if mode == domain.CompatForward || mode == domain.CompatFull {
-				sev = domain.SeverityBreaking
+		} else if !isRequest && oldS.closed {
+			// Impact filtering checks every reader of the enclosing object.
+			// Dots in a literal key must not invent a narrower parent path.
+			scope := subField
+			if strings.Contains(prop, ".") {
+				scope = joinFieldPath(fieldPath, "*")
 			}
+			*changes = append(*changes, domain.DiffChange{
+				Code:      "RESPONSE_CLOSED_FIELD_ADDED",
+				Operation: op, Path: op + "." + subLoc, FieldPath: scope, Direction: dir,
+				Severity: engine.DirectionalSeverity(mode, true),
+				Message:  fmt.Sprintf("Response field %q was added to an object that forbade extra fields on %s", subField, op),
+			})
+		} else {
 			*changes = append(*changes, domain.DiffChange{
 				Code:      strings.ToUpper(dir) + "_FIELD_ADDED",
 				Operation: op,
 				Path:      op + "." + subLoc,
 				FieldPath: subField,
 				Direction: dir,
-				Severity:  sev,
-				Message:   fmt.Sprintf("Optional %s field %q added to %s", dir, subField, op),
+				Severity:  engine.DirectionalSeverity(mode, false),
+				Message:   fmt.Sprintf("New %s field %q added to %s", dir, subField, op),
 			})
 		}
 	}
 }
 
-func diffRequestConstraints(op, loc, fieldPath string, oldS, newS map[string]any, mode domain.CompatibilityMode, changes *[]domain.DiffChange) {
-	// Tightening maximums (new < old) breaks callers sending values in (new, old]
-	for _, key := range []string{"maxLength", "maximum", "maxItems"} {
-		oldV, okOld := toFloat(oldS[key])
-		newV, okNew := toFloat(newS[key])
-		if okOld && okNew && newV < oldV {
-			*changes = append(*changes, domain.DiffChange{
-				Code:      "REQUEST_CONSTRAINT_TIGHTENED",
-				Operation: op,
-				Path:      op + "." + loc + "." + key,
-				FieldPath: fieldPath,
-				Direction: "request",
-				Severity:  breakingUnlessForward(mode),
-				OldValue:  fmt.Sprintf("%g", oldV),
-				NewValue:  fmt.Sprintf("%g", newV),
-				Message:   fmt.Sprintf("Request constraint %s on %s tightened from %g to %g", key, loc, oldV, newV),
-			})
-		}
+// A wildcard represents only additionalProperties. Shared named properties
+// are compared separately, even if their own schemas also changed.
+func excludeNamedFields(changes []domain.DiffChange, wildcard string, oldS, newS *schema) {
+	if len(changes) == 0 || len(oldS.properties) == 0 || len(newS.properties) == 0 {
+		return
 	}
-	// Tightening minimums (new > old) breaks callers sending values in [old, new)
-	for _, key := range []string{"minLength", "minimum", "minItems"} {
-		oldV, okOld := toFloat(oldS[key])
-		newV, okNew := toFloat(newS[key])
-		if okOld && okNew && newV > oldV {
-			*changes = append(*changes, domain.DiffChange{
-				Code:      "REQUEST_CONSTRAINT_TIGHTENED",
-				Operation: op,
-				Path:      op + "." + loc + "." + key,
-				FieldPath: fieldPath,
-				Direction: "request",
-				Severity:  breakingUnlessForward(mode),
-				OldValue:  fmt.Sprintf("%g", oldV),
-				NewValue:  fmt.Sprintf("%g", newV),
-				Message:   fmt.Sprintf("Request constraint %s on %s tightened from %g to %g", key, loc, oldV, newV),
-			})
+	var keys []string
+	// Avoid quadratic growth when a large set of explicit keys accompanies
+	// many nested changes. Retain broader review coverage in that case.
+	budget := (64 << 10) / len(changes)
+	for key := range oldS.properties {
+		if newS.properties[key] == nil || key == "*" || strings.ContainsAny(key, ".[]") {
+			continue
 		}
+		budget -= len(key) + 3
+		if budget < 0 {
+			return
+		}
+		keys = append(keys, key)
+	}
+	if len(keys) == 0 {
+		return
+	}
+	sort.Strings(keys)
+	path := strings.TrimPrefix(strings.ReplaceAll(wildcard, "[]", ""), ".")
+	depth := strings.Count(path, ".")
+	for i := range changes {
+		ch := &changes[i]
+		if ch.Severity != domain.SeverityBreaking {
+			continue
+		}
+		if ch.ExcludedKeys == nil {
+			ch.ExcludedKeys = make(map[int][]string)
+		}
+		ch.ExcludedKeys[depth] = keys
 	}
 }
 
-func breakingUnlessForward(mode domain.CompatibilityMode) domain.ChangeSeverity {
-	switch mode {
-	case domain.CompatNone, domain.CompatForward:
-		return domain.SeverityInfo
-	default:
-		return domain.SeverityBreaking
+// A new bound narrows accepted requests. Relaxing or removing a bound widens
+// possible responses. Length and count minima default to zero.
+func diffConstraints(op, loc, fieldPath, dir string, oldS, newS *schema, mode domain.CompatibilityMode, changes *[]domain.DiffChange) {
+	for _, key := range boundKeys {
+		if oldS.types&newS.types&boundType(key) == 0 {
+			continue
+		}
+		oldV, had := oldS.bounds[key]
+		newV, has := newS.bounds[key]
+		isMin := strings.HasPrefix(key, "min")
+		if isMin && key != "minimum" {
+			if !had {
+				oldV.Value = "0"
+			}
+			if !has {
+				newV.Value = "0"
+			}
+			had, has = true, true
+		}
+		if boundType(key) == numberType && oldS.types&newS.types&numberType == integerType {
+			oldV, newV = oldV.integer(isMin), newV.integer(isMin)
+		}
+		if had == has && oldV == newV {
+			continue
+		}
+		tightened := has && (!had || newV.tighterThan(oldV, isMin))
+		action := "relaxed"
+		if tightened {
+			action = "tightened"
+		}
+		from, to := "unbounded", "unbounded"
+		if had {
+			from = oldV.String()
+		}
+		if has {
+			to = newV.String()
+		}
+		*changes = append(*changes, domain.DiffChange{
+			Code:      strings.ToUpper(dir + "_constraint_" + action),
+			Operation: op,
+			Path:      op + "." + loc + "." + key, FieldPath: fieldPath,
+			Direction: dir, Severity: engine.DirectionalSeverity(mode, (dir == "request") == tightened),
+			OldValue: from, NewValue: to,
+			Message: fmt.Sprintf("Constraint %s on %s %s from %s to %s", key, loc, action, from, to),
+		})
 	}
 }
 
 func parseOpenAPI(rawSpec string) (*parsedDoc, error) {
 	var root map[string]any
-	if err := yaml.Unmarshal([]byte(rawSpec), &root); err != nil {
+	if err := UnmarshalDocument(rawSpec, &root); err != nil {
 		return nil, fmt.Errorf("invalid OpenAPI YAML/JSON: %w", err)
 	}
 	if root == nil {
 		return nil, fmt.Errorf("empty OpenAPI specification")
 	}
-	if _, hasOAI := root["openapi"]; !hasOAI {
-		if _, hasSwag := root["swagger"]; !hasSwag {
-			return nil, fmt.Errorf("missing 'openapi' or 'swagger' version field")
-		}
+	_, hasOAI := root["openapi"]
+	swagger, hasSwag := root["swagger"]
+	if !hasOAI && !hasSwag {
+		return nil, fmt.Errorf("missing 'openapi' or 'swagger' version field")
+	}
+	if hasSwag && (hasOAI || swagger != "2.0" && swagger != float64(2)) {
+		return nil, fmt.Errorf("expected Swagger 2.0 or a single OpenAPI version")
 	}
 
 	doc := &parsedDoc{
-		raw:       root,
 		endpoints: map[string]*parsedEndpoint{},
 	}
 	if info := asMap(root["info"]); info != nil {
 		doc.title, _ = info["title"].(string)
 		doc.version, _ = info["version"].(string)
 	}
-	if sec, ok := root["security"].([]any); ok && len(sec) > 0 {
-		doc.globalAuth = true
+	version, _ := root["openapi"].(string)
+	r := &resolver{root: root, swagger: hasSwag, active: map[string]int{}, openAPI31: strings.HasPrefix(version, "3.1.")}
+	globalAuth, err := r.parseSecurity(root["security"])
+	if err != nil {
+		return nil, err
 	}
 
 	paths := asMap(root["paths"])
-	for path, pathItemRaw := range paths {
-		pathItem := asMap(pathItemRaw)
+	if _, exists := root["paths"]; exists && paths == nil {
+		return nil, fmt.Errorf("OpenAPI paths must be an object")
+	}
+	for _, path := range sortedKeys(paths) {
+		pathItem := r.resolve(asMap(paths[path]))
+		if r.err != nil {
+			return nil, fmt.Errorf("path %s: %w", path, r.err)
+		}
 		if pathItem == nil {
 			continue
 		}
-		pathParams := extractParams(root, pathItem["parameters"])
+		pathParams := r.extractParams(pathItem["parameters"])
 		for _, m := range httpMethods {
 			opObj := asMap(pathItem[m])
 			if opObj == nil {
@@ -623,49 +653,84 @@ func parseOpenAPI(rawSpec string) (*parsedDoc, error) {
 			methodUpper := strings.ToUpper(m)
 			key := methodUpper + " " + path
 			ep := &parsedEndpoint{
-				key:          key,
-				method:       methodUpper,
-				path:         path,
-				authRequired: doc.globalAuth,
-				params:       map[string]*parsedParam{},
-				responses:    map[string]map[string]any{},
+				key:       key,
+				method:    methodUpper,
+				path:      path,
+				security:  globalAuth,
+				params:    map[string]*parsedParam{},
+				responses: map[string]contentSchemas{},
 			}
 			ep.summary, _ = opObj["summary"].(string)
 			ep.deprecated, _ = opObj["deprecated"].(bool)
 			if secRaw, hasSec := opObj["security"]; hasSec {
-				secList, _ := secRaw.([]any)
-				ep.authRequired = len(secList) > 0
+				ep.security, err = r.parseSecurity(secRaw)
+				if err != nil {
+					return nil, fmt.Errorf("%s: %w", key, err)
+				}
 			}
 			for k, p := range pathParams {
 				ep.params[k] = p
 			}
-			for k, p := range extractParams(root, opObj["parameters"]) {
+			for k, p := range r.extractParams(opObj["parameters"]) {
 				ep.params[k] = p
 			}
-			if rb := resolveMap(root, asMap(opObj["requestBody"]), 0); rb != nil {
-				ep.reqRequired, _ = rb["required"].(bool)
-				ep.reqSchema = extractContentSchema(root, asMap(rb["content"]))
+			if r.err != nil {
+				return nil, fmt.Errorf("%s: %w", key, r.err)
 			}
-			if resps := asMap(opObj["responses"]); resps != nil {
-				for code, respRaw := range resps {
-					resp := resolveMap(root, asMap(respRaw), 0)
+			if r.swagger {
+				if err := r.swaggerRequest(ep, opObj); err != nil {
+					return nil, fmt.Errorf("%s: %w", key, err)
+				}
+			} else if rb := r.resolve(asMap(opObj["requestBody"])); rb != nil {
+				ep.reqRequired, _ = rb["required"].(bool)
+				ep.request = r.content(rb["content"], true)
+			}
+			if resps := responseMap(opObj["responses"]); resps != nil {
+				for _, code := range sortedKeys(resps) {
+					resp := r.resolve(asMap(resps[code]))
 					if resp == nil {
 						continue
 					}
-					ep.responses[code] = extractContentSchema(root, asMap(resp["content"]))
+					if r.swagger {
+						ep.responses[code] = nil
+						if raw, exists := resp["schema"]; exists {
+							if asMap(raw) == nil {
+								return nil, fmt.Errorf("%s: invalid Swagger response schema for %s", key, code)
+							}
+							ep.responses[code] = r.swaggerContent(opObj, "produces", r.expand(asMap(raw), 0, 0, false))
+						}
+					} else {
+						ep.responses[code] = r.content(resp["content"], false)
+					}
 				}
 			}
 			doc.endpoints[key] = ep
+		}
+		if r.err != nil {
+			return nil, fmt.Errorf("path %s: %w", path, r.err)
 		}
 	}
 	return doc, nil
 }
 
-func extractParams(root map[string]any, raw any) map[string]*parsedParam {
+// YAML decodes an unquoted HTTP status as an integer, causing all response
+// keys (including quoted ones) to land in a map[any]any.
+func responseMap(raw any) map[string]any {
+	if mixed, ok := raw.(map[any]any); ok {
+		out := make(map[string]any, len(mixed))
+		for k, v := range mixed {
+			out[fmt.Sprint(k)] = v
+		}
+		return out
+	}
+	return asMap(raw)
+}
+
+func (r *resolver) extractParams(raw any) map[string]*parsedParam {
 	out := map[string]*parsedParam{}
 	list, _ := raw.([]any)
 	for _, item := range list {
-		p := resolveMap(root, asMap(item), 0)
+		p := r.resolve(asMap(item))
 		if p == nil {
 			continue
 		}
@@ -678,83 +743,69 @@ func extractParams(root map[string]any, raw any) map[string]*parsedParam {
 		if in == "path" {
 			req = true
 		}
-		out[in+":"+name] = &parsedParam{
-			name:     name,
-			in:       in,
-			required: req,
-			schema:   expandRefs(root, asMap(p["schema"]), 0),
+		key := name
+		if in == "header" {
+			key = strings.ToLower(name)
 		}
+		if _, dup := out[in+":"+key]; dup && r.swagger {
+			r.err = fmt.Errorf("duplicate Swagger parameter %q in %s", name, in)
+			return nil
+		}
+		param := &parsedParam{name: name, in: in, required: req}
+		_, hasContent := p["content"]
+		switch {
+		case !r.swagger && hasContent:
+			param.hasContent = true
+			param.schema = r.parameterContent(p)
+			if r.err != nil {
+				r.err = fmt.Errorf("%s parameter %s: %w", in, name, r.err)
+				return nil
+			}
+		case r.swagger && in != "body":
+			param.schema = r.expand(p, 0, 0, true)
+		default:
+			rawSchema := r.payloadSchema(p, in+" parameter "+name)
+			param.schema = r.expand(rawSchema, 0, 0, true)
+		}
+		out[in+":"+key] = param
 	}
 	return out
 }
 
-func extractContentSchema(root map[string]any, content map[string]any) map[string]any {
-	if content == nil {
-		return nil
-	}
-	for _, ct := range []string{"application/json", "application/problem+json", "application/xml", "text/plain"} {
-		if media := asMap(content[ct]); media != nil {
-			if s := asMap(media["schema"]); s != nil {
-				return expandRefs(root, s, 0)
-			}
+// resolver is scoped to one document. Track only references on the current
+// path so a shared schema still expands independently under sibling fields.
+type resolver struct {
+	swagger   bool
+	root      map[string]any
+	active    map[string]int
+	schemes   map[string]securityScheme
+	openAPI31 bool
+	work      int
+	expanded  int
+	err       error
+}
+
+// Resolve chains of reference objects. A cycle of bare aliases has no
+// concrete definition, unlike a tree node with a recursive child property.
+func (r *resolver) resolve(m map[string]any) map[string]any {
+	for depth := 0; m != nil && r.err == nil; depth++ {
+		ref, ok := m["$ref"].(string)
+		if !ok {
+			return m
 		}
-	}
-	for _, k := range sortedKeys(content) {
-		if media := asMap(content[k]); media != nil {
-			if s := asMap(media["schema"]); s != nil {
-				return expandRefs(root, s, 0)
-			}
+		if depth >= 64 {
+			r.err = fmt.Errorf("cyclic or excessively deep reference chain at %q", ref)
+			break
+		}
+		m = asMap(lookupRef(r.root, ref))
+		if m == nil {
+			r.err = fmt.Errorf("cannot resolve %q. Bundle references into a single OpenAPI document", ref)
 		}
 	}
 	return nil
 }
 
-func resolveMap(root, m map[string]any, depth int) map[string]any {
-	if m == nil || depth > 12 {
-		return m
-	}
-	if ref, ok := m["$ref"].(string); ok {
-		target := lookupRef(root, ref)
-		if target != nil {
-			return resolveMap(root, target, depth+1)
-		}
-	}
-	return m
-}
-
-func expandRefs(root, schema map[string]any, depth int) map[string]any {
-	if schema == nil || depth > 12 {
-		return schema
-	}
-	if ref, ok := schema["$ref"].(string); ok {
-		if target := lookupRef(root, ref); target != nil {
-			return expandRefs(root, target, depth+1)
-		}
-		return map[string]any{}
-	}
-	out := make(map[string]any, len(schema))
-	for k, v := range schema {
-		switch tv := v.(type) {
-		case map[string]any:
-			out[k] = expandRefs(root, tv, depth+1)
-		case []any:
-			list := make([]any, len(tv))
-			for i, item := range tv {
-				if im := asMap(item); im != nil {
-					list[i] = expandRefs(root, im, depth+1)
-				} else {
-					list[i] = item
-				}
-			}
-			out[k] = list
-		default:
-			out[k] = v
-		}
-	}
-	return out
-}
-
-func lookupRef(root map[string]any, ref string) map[string]any {
+func lookupRef(root map[string]any, ref string) any {
 	if !strings.HasPrefix(ref, "#/") {
 		return nil
 	}
@@ -768,46 +819,14 @@ func lookupRef(root map[string]any, ref string) map[string]any {
 		}
 		cur = m[p]
 	}
-	return asMap(cur)
+	return cur
 }
 
-func extractTypeAndNullable(s map[string]any) (string, bool) {
-	nullable, _ := s["nullable"].(bool)
-	switch t := s["type"].(type) {
-	case string:
-		return t, nullable
-	case []any:
-		// OpenAPI 3.1 type: ["string", "null"]
-		var primary string
-		for _, item := range t {
-			str, _ := item.(string)
-			if str == "null" {
-				nullable = true
-			} else if primary == "" {
-				primary = str
-			}
-		}
-		return primary, nullable
+func unconstrainedIfNil(value *schema) *schema {
+	if value == nil {
+		return &schema{types: anyType}
 	}
-	return "", nullable
-}
-
-func collectFieldPaths(schema map[string]any, prefix string) []string {
-	if schema == nil {
-		return nil
-	}
-	var out []string
-	if props := asMap(schema["properties"]); props != nil {
-		for _, k := range sortedKeys(props) {
-			p := joinFieldPath(prefix, k)
-			out = append(out, p)
-			out = append(out, collectFieldPaths(asMap(props[k]), p)...)
-		}
-	}
-	if items := asMap(schema["items"]); items != nil {
-		out = append(out, collectFieldPaths(items, joinFieldPath(prefix, "[]"))...)
-	}
-	return out
+	return value
 }
 
 func joinFieldPath(prefix, part string) string {
@@ -834,27 +853,6 @@ func requiredSet(v any) map[string]bool {
 		}
 	}
 	return out
-}
-
-func stringSet(v any) map[string]struct{} {
-	out := map[string]struct{}{}
-	list, _ := v.([]any)
-	for _, item := range list {
-		out[fmt.Sprintf("%v", item)] = struct{}{}
-	}
-	return out
-}
-
-func toFloat(v any) (float64, bool) {
-	switch n := v.(type) {
-	case int:
-		return float64(n), true
-	case int64:
-		return float64(n), true
-	case float64:
-		return n, true
-	}
-	return 0, false
 }
 
 func sortedKeys[V any](m map[string]V) []string {

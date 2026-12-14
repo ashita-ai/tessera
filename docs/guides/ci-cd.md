@@ -1,15 +1,161 @@
 # CI/CD & PR Gates
 
-The highest-leverage place to catch a breaking service change is **on the pull request**, before merge.
+## Start without a server
 
-Tessera v2 provides two CI-first commands:
+Run `tessera review --base origin/main --format json` in a checkout with the base revision available. The comparison includes all tracked changes in the working tree, including staged files. It checks schemas including tracked Protobuf imports, flags deletions and includes migration suggestions. Stage new files first. The command exits nonzero if checks fail or it finds a breaking change. Inspect `invalid_count` and `breaking_count` in the JSON report. This comparison uses the exact revision you provide.
+
+### Give an agent a bounded review
+
+```sh
+tessera review --base origin/main --head HEAD -f brief --limit 3
+```
+
+The [brief](mcp-agents.md#read-the-brief) includes caller and route checks by default. Pass `--routes=false` to omit route checks or also set `--callers=false` to skip both scans. Use `--offset` with the returned `next_offset`. For a single finding, pass `--finding ID` to page through its evidence. Gate status and coverage always apply to the full comparison. Keep the JSON on stdout when the command exits nonzero. Diagnostics use stderr.
+
+### Reproduce a change from Git
+
+```sh
+# Review the last commit against its first parent.
+tessera review --head HEAD --routes
+
+# Compare two local commits, ignoring the checkout and index.
+tessera review --base origin/main --head HEAD --format json
+
+# Open the same range in a temporary browser session.
+tessera explore . --base origin/main --head HEAD
+```
+
+Both commits must be available locally. Fetch enough history in your CI checkout. For a PR, pass the exact base and candidate SHAs for a reproducible result. Tessera records them as `base_commit` and `head_commit`. Without `--head`, the candidate is the tracked working tree.
+
+Open **Recent changes** on the map in a single repository. The list starts at the pinned head or the local `HEAD` at request time. It compares each commit to its first parent and shows contract edits, Go JSON findings and incomplete checks. A merge appears once. Each request stops at 100 comparisons or the time limit. A shallow checkout can end sooner. Select a row to inspect its source references and optionally check HTTP routes. The map stays on the original snapshot. Use `--head` to move the map too.
+
+### Check JSON compatibility in Go
+
+Some messages only exist in source. A field rename can silently discard a nonzero value even when the decoder returns no error. To make these advisories block a job, run the following command.
+
+```sh
+tessera review --base origin/main --head HEAD --fail-on-wire --format json
+```
+
+The optional `wire_scan` lists compared packages, groups of similar edits and coverage issues. Each change includes both declaration locations. When available, `uses` points to examples in the base commit, including field accesses, initializers, type references and JSON calls. References through a local helper include its decoder or encoder location. A repeated key alone cannot establish that two services communicate. A possible rename means a key disappeared and another appeared with the same inferred shape.
+
+In the browser, or with `--callers`, look for `calls` on individual field changes. A response match traces a local decoder back to the HTTP request and pairs that line with a static dependency in the base commit. A handler match identifies a decoder in a registered handler. Verify what it reads. A handler can also decode a cached value or a response from another service. Choose **Follow call** when the map also contains that consumer, provider and static operation. The link opens the matching dependency in a new tab.
+
+A group can include a synthetic example. This tests a representative field with Go’s default JSON behavior in isolation. An old key such as `{"currency":"demo"}` can be accepted and ignored by a reader expecting `currency_code`. Verify the result with real callers and strict readers. Test both rollout orders and assert the decoded values. For a rename, deploy readers that accept both names first, migrate writers, then retire the older spelling after checking stored messages and older clients.
+
+The field check also covers narrower integer ranges, quoted numeric values, fractional values read into integers, fixed arrays that truncate trailing elements, base64 byte slices and selected primitive slice and string-keyed map values. A `field_test` in a brief is a single-field example. Its `direction` identifies the tested writer and reader. For example, a byte slice accepts a JSON array of bytes, but its base64 output can fail with an older fixed-array reader. Nested container constraints, architecture-dependent widths and custom serialization can escape these checks.
+
+Tessera compares matching package directories, package names and direct struct declarations with at least one explicit JSON tag on either side. It examines tracked production Go files without building the application. It excludes tests, vendored sources, generated `.pb.go` files and hidden directories. Type removals, package moves, untagged structs, dynamic messages and external consumers can escape detection. Embedded fields, custom codecs, parse failures and ambiguous declarations can limit comparison. Limits are 2 MiB per file, 32 MiB and 2,048 files per package.
+
+These findings stay separate from `breaking_count`. Without `--fail-on-wire`, Go advisories alone leave the exit status unchanged. With the flag, a finding, reported comparison issue or Go scan error fails the command. No findings means no detected losses in the supported subset.
+
+### Find callers of a removed operation
+
+Run `tessera review --base origin/main --callers` from the repository root. When a change breaks compatibility, Tessera scans the tracked source at the same Git commit it used for the comparison. For example, removing `DELETE /books/{id}` might point you to `reader -> catalog` at `services/reader/api.ts:21`. Read that line in the base revision. It may have moved or disappeared in the proposed change.
+
+With `--format json`, `caller_scan.commit` pins the source locations. Each affected file can include `callers` with the consumer, producer, operation key and source evidence. Check `caller_scan.error` for an incomplete scan and `files[].caller_note` for gaps such as an ambiguous interface or invalid baseline. Compatible reviews skip this extra scan.
+
+Only operation-specific HTTP and gRPC source matches count. A match identifies code to inspect. It cannot prove that the caller uses a particular field or still runs in production. A missing match never changes the breaking verdict. Use traces and declared dependencies for cross-repository coverage.
+
+The scan uses a private temporary archive of regular files in the selected subtree and removes it on completion. It skips symlinks and submodules. The snapshot is limited to 100,000 entries and 512 MiB of file data. If necessary, select a smaller directory that contains both the clients and the services they call.
+
+### Review changes in HTTP handlers
+
+A source edit can unregister a handler while the contract still promises the endpoint. Run `tessera review --base origin/main --routes` to include a source comparison. In the local map, choose **Review changes** and then **Check HTTP routes**. **Check again** repeats both checks until you close the dialog.
+
+The route check compares registrations by service, HTTP method and path shape. It ignores changes to parameter names, line numbers and source locations. A removed health or metrics handler prompts a check of deployment and monitoring settings. A shared probe path alone cannot identify a caller. Both sides use tracked files. Stage moved and new files first. Use a complete checkout of the selected subtree.
+
+If a removed GET path still appears in a Kubernetes HTTP probe, inspect `route_scan.removed[].probes`. These file and line references come from the **current working tree**. Tessera checks literal paths in YAML for Deployments, StatefulSets and DaemonSets whose name matches the service. In a Helm chart named for the service, a literal probe block in a template is a potential match. Render the chart to confirm which workload and port it targets. Tessera does not execute templates or contact a cluster during review.
+
+Each finding shows the original registration, its location in the base revision and, when available, the previous OpenAPI operation and possible call sites. Test the old URL, check for a renamed service or dynamic routing, and restore the handler or coordinate the removal with the clients. The same check works without an OpenAPI file.
+
+The JSON report separates `route_scan.removed` from `breaking_count`. A missing registration is advisory because static analysis cannot establish what is running. It leaves the contract verdict unchanged. A failed source comparison sets `route_scan.error` and the CLI exits nonzero. The `--routes` option also enables `--callers`.
+
+## Check consumers on a running server
+
+For `check` and `publish`, use `--interface` to target a specific interface. With a single `--spec`, Tessera tries the filename stem and then a unique interface of that protocol. If several match, it asks you to specify one. Use an explicit name when creating a second interface. A spec-only submission preserves operational guarantees. A manifest submits the full policy.
+
+On established services, run `tessera check --require-baseline`. If any interface lacks an active contract, the CLI returns exit code 1 and lists the interfaces in `missing_baselines`. This protects a PR gate against a failed initial import, a misspelled interface or a check against the wrong environment. Import the current released contract before checking the candidate. For a deliberately new interface, the default check permits first publication and identifies the missing baseline.
+
+The two commands have different roles in CI.
 
 - **`tessera check`** — Dry-run diff against active contracts and live consumer topology. Outputs `table`, `markdown` (ready for PR comments!), or `json`. Exits `0` if `safe_to_ship: true`, or `1` if a breaking change impacts active consumers.
 - **`tessera publish`** — Runs on merge to `main`: auto-publishes compatible changes immediately, or opens **one atomic ChangeSet** and alerts affected teams if breaking changes require sign-off.
 
-## GitHub Actions: PR Contract Gate + Auto-Comment
+### Publish the exact reviewed change
 
-Add `.github/workflows/tessera-contracts.yml` to any service repository containing a `tessera.yaml`:
+Save the JSON verdict with your build artifacts. After reviewing it, use its `check_token` with the same manifest, files, service and environment. Keep the full report private because it can include contract source and consumer details.
+
+```bash
+tessera check --require-baseline --format json > verdict.json
+```
+
+If the check exits nonzero, inspect the report and the error before continuing. A breaking change can still have a valid token for opening a ChangeSet. After review, submit the checked draft with the following command.
+
+```bash
+tessera publish --check-token "$(jq -er '.check_token' verdict.json)"
+```
+
+The server rechecks the submission while holding the publication lock. A different baseline, payload, outcome or affected consumer set stops publication. Run a new check and review the new result. Changing only traffic counts does not invalidate a check. The token does not grant permissions. The CLI refuses an empty token, an older server with no token support and attempts to combine this option with `--force`.
+
+### Handle a stale review in automation
+
+With `--format json`, command results go to stdout. Operational errors go to stderr as a JSON object with an `error` message, a `code` when available and a numeric `status` for structured HTTP errors. Both the local publication check and the final server check report `CHECK_STALE`. A failed policy verdict such as a breaking change stays on stdout and exits nonzero.
+
+```bash
+token=$(jq -er '.check_token' verdict.json) || exit 1
+if ! tessera publish --format json --check-token "$token" > publish.json 2> error.json; then
+  if jq -e '.code == "CHECK_STALE"' error.json >/dev/null; then
+    echo "Review the changed impact before submitting again." >&2
+  else
+    cat error.json >&2
+  fi
+  exit 1
+fi
+```
+
+### Merge a stale proposal
+
+Run `tessera changeset show ID` on a pending review. For `CHANGESET_IMPACT_CHANGED`, use `tessera changeset refresh ID` to recalculate who needs to approve. For `CHANGESET_STALE`, a newer version of a contract has shipped. The producer team or an administrator can preview a replacement.
+
+```sh
+tessera changeset rebase ID --format json > preview.json
+jq '{status, summary, conflicts, changes: .check.changes, consumers: .check.affected_services}' preview.json
+```
+
+Tessera compares the reviewed baseline, the active contract and the proposed contract. It merges independent OpenAPI mapping edits and treats arrays as whole values. For example, a new published endpoint can coexist with a proposed response field removal. Verify the full merged specification, including references, descriptions and formatting, before replacing the review. Formatting and comments can change.
+
+If `status` is `conflict`, inspect each interface. Each overlap lists its JSON pointer, the old value, the active value and the proposed value as YAML fragments. A JSON null means that the key is absent. To keep the proposed version string and the active tags, create a file named `choices.json` with the interface name, the active contract ID from the preview and the relevant paths.
+
+```json
+{
+  "orders-http": {
+    "active_contract_id": "ID-FROM-PREVIEW",
+    "paths": {"/info/version": "proposed", "/tags": "active"}
+  }
+}
+```
+
+```sh
+tessera changeset rebase ID --choices choices.json --format json > preview.json
+```
+
+After reviewing the result, use the token from this preview. Omit `--choices choices.json` on both commands when the preview required no choices.
+
+```sh
+token=$(jq -er 'select(.status == "ready") | .rebase_token' preview.json) || exit 1
+tessera changeset rebase ID --choices choices.json --apply "$token"
+```
+
+The server repeats the check inside the transaction. A stale token stops the replacement. The new review starts with fresh versions for changed baselines and no approvals. The old review and its responses remain available for audit. Rebasing never publishes a contract or edits the repository. Keep the merged document in sync with your source files.
+
+If the proposed values are already live, `already_applied` lets you know the old review can be withdrawn. For `resubmit`, the merged document no longer needs a proposal. Verify the merged specs and follow the normal publication flow. Simultaneous edits to Protobuf or GraphQL sources, conflicting guarantees, ambiguous YAML and policy changes can require manual reconciliation.
+
+## GitHub Actions for a service repository
+
+Set the repository variable `TESSERA_URL` and the secret `TESSERA_API_KEY`. Use a credential with only the permissions required for each job. For untrusted contributions, run the offline review with no secrets. The server gate below assumes trusted same-repository branches. The publish job runs only after a push to `main`.
+
+Set `TESSERA_REVISION` to a full tested **Go v2 commit SHA** from [Tessera](https://github.com/ashita-ai/tessera). This builds the CLI with its embedded UI and works before the first binary release. Older Python releases do not include the Go CLI. In the example, update the path filters to include every specification referenced by the manifest.
 
 ```yaml
 name: Tessera Contract Gate
@@ -18,6 +164,7 @@ on:
   pull_request:
     paths:
       - "tessera.yaml"
+      - "tessera.yml"
       - "api/**"
       - "proto/**"
       - "schema/**"
@@ -25,37 +172,50 @@ on:
     branches: [main]
     paths:
       - "tessera.yaml"
+      - "tessera.yml"
       - "api/**"
       - "proto/**"
       - "schema/**"
 
 permissions:
   contents: read
-  pull-requests: write
 
 jobs:
   contract-check:
-    if: github.event_name == 'pull_request'
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    permissions:
+      contents: read
+      pull-requests: write
     runs-on: ubuntu-latest
-    env:
-      TESSERA_URL: ${{ vars.TESSERA_URL }} # e.g. https://tessera.internal:9440
-      TESSERA_API_KEY: ${{ secrets.TESSERA_API_KEY }}
     steps:
-      - uses: actions/checkout@v4
-
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version: '1.26.x'
+          cache: false
       - name: Install Tessera CLI
+        env:
+          REV: ${{ vars.TESSERA_REVISION }}
         run: |
-          curl -fsSL "https://github.com/ashita-ai/tessera/releases/latest/download/tessera-linux-amd64" \
-            -o /usr/local/bin/tessera
-          chmod +x /usr/local/bin/tessera
+          [[ "$REV" =~ ^[0-9a-f]{40}$ ]] || exit 1
+          src=$(mktemp -d)
+          git -C "$src" init --quiet
+          git -C "$src" fetch --depth 1 https://github.com/ashita-ai/tessera.git "$REV"
+          git -C "$src" checkout --quiet --detach "$REV"
+          cd "$src"
+          CGO_ENABLED=0 go build -trimpath -o "$RUNNER_TEMP/tessera" ./cmd/tessera
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
 
       - name: Run Tessera contract & blast-radius check
         id: check
-        continue-on-error: true
+        env:
+          TESSERA_URL: ${{ vars.TESSERA_URL }}
+          TESSERA_API_KEY: ${{ secrets.TESSERA_API_KEY }}
         run: |
           set +e
-          tessera check \
-            --manifest tessera.yaml \
+          tessera check --require-baseline \
             --format markdown > tessera-report.md
           EXIT_CODE=$?
           echo "exit_code=$EXIT_CODE" >> "$GITHUB_OUTPUT"
@@ -63,7 +223,7 @@ jobs:
           exit 0
 
       - name: Post or update PR comment
-        uses: actions/github-script@v7
+        uses: actions/github-script@v9
         with:
           script: |
             const fs = require('fs');
@@ -76,7 +236,7 @@ jobs:
               repo: context.repo.repo,
               issue_number: context.issue.number,
             });
-            const existing = comments.find(c => c.body && c.body.includes(marker));
+            const existing = comments.find(c => c.user.login === 'github-actions[bot]' && c.body?.startsWith(marker));
             if (existing) {
               await github.rest.issues.updateComment({
                 owner: context.repo.owner,
@@ -93,33 +253,44 @@ jobs:
               });
             }
 
-      - name: Fail PR if breaking change blocks consumers
+      - name: Fail PR if the contract check failed
         if: steps.check.outputs.exit_code != '0'
         run: |
-          echo "Breaking change detected with active downstream consumers. Open or approve a ChangeSet before merging."
+          echo "Check the baseline, server response and consumer impact in the job log."
           exit 1
 
   contract-publish:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    env:
-      TESSERA_URL: ${{ vars.TESSERA_URL }}
-      TESSERA_API_KEY: ${{ secrets.TESSERA_API_KEY }}
     steps:
-      - uses: actions/checkout@v4
-
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version: '1.26.x'
+          cache: false
       - name: Install Tessera CLI
+        env:
+          REV: ${{ vars.TESSERA_REVISION }}
         run: |
-          curl -fsSL "https://github.com/ashita-ai/tessera/releases/latest/download/tessera-linux-amd64" \
-            -o /usr/local/bin/tessera
-          chmod +x /usr/local/bin/tessera
+          [[ "$REV" =~ ^[0-9a-f]{40}$ ]] || exit 1
+          src=$(mktemp -d)
+          git -C "$src" init --quiet
+          git -C "$src" fetch --depth 1 https://github.com/ashita-ai/tessera.git "$REV"
+          git -C "$src" checkout --quiet --detach "$REV"
+          cd "$src"
+          CGO_ENABLED=0 go build -trimpath -o "$RUNNER_TEMP/tessera" ./cmd/tessera
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
 
       - name: Publish contracts to Tessera
+        env:
+          TESSERA_URL: ${{ vars.TESSERA_URL }}
+          TESSERA_API_KEY: ${{ secrets.TESSERA_API_KEY }}
         run: |
           tessera publish \
-            --manifest tessera.yaml \
-            --ref "${{ github.sha }}" \
-            --actor "${{ github.actor }}"
+            --ref "$GITHUB_SHA" \
+            --actor "$GITHUB_ACTOR"
 ```
 
 ### What the PR Comment Looks Like
@@ -143,7 +314,7 @@ Breaking change on orders-api impacts 2 downstream service(s) — requires atomi
 
 ## Offline Diff Gate (No Tessera Server Required)
 
-Even before deploying a central Tessera server, you can run `tessera diff` directly against `origin/main` in any CI pipeline:
+For multi-file contracts, run `tessera review --base origin/main` to include changes to tracked message imports. For a single self-contained file, compare the two versions directly.
 
 ```bash
 git show origin/main:proto/orders.proto > /tmp/old.proto
@@ -163,4 +334,38 @@ tessera check \
   --interface orders-http \
   --spec api/openapi.yaml \
   --format json
+```
+
+## How Tessera itself ships
+
+To verify application discovery locally, run `make test-projects` with Git, Go, jq and Helm installed. The command downloads nine pinned revisions into a temporary directory, scans each twice and checks selected relationships and repeatability. It never starts the applications or contacts a cluster. For offline use, set `TESSERA_SAMPLES_DIR` to a directory containing clean checkouts at the revisions listed in `scripts/check-public-projects.sh`. Name each checkout after the repository.
+
+The tests check the version call in Airflow, Superset's theme endpoint, 255 Flask-AppBuilder route matches and ambiguous database instances, the cart calls in Online Boutique and the OpenTelemetry Demo, the voting app's emoji client, eShop's event bus reference and etcd's gRPC interfaces. The Airflow check also matches 139 public routes and 38 separately documented UI routes to source registrations. The [Python SDK check](../getting-started/airflow.md#add-a-separately-released-sdk) compares a second checkout against both the full server and a standalone API file. It verifies that the 134 shared operations produce one general link and zero inferred calls from generated methods. The suite tightens the polling interval in a copy of Airflow's API and checks the exact query parameter. It removes the pattern on eShop catalog IDs and checks that all seven affected responses are flagged while both requests remain compatible. It also deletes a shared response field from a copy of etcd's Swagger file and checks both affected operations.
+
+In Bank of Anthos, the tests check four Python HTTP calls against Flask and Spring routes. They also check that five clients resolve to the right database using source references and checked-in Kubernetes configuration. A dependency can identify a service without identifying an operation. Calls through custom wrappers need stronger evidence, such as matching traces.
+
+For Kubernetes, the suite verifies Online Boutique's workload count, Service alias and checkout connection. It renders the pinned Airflow chart locally with the bundled PostgreSQL dependency. Expect eight workloads and 51 Secret references. The headless PostgreSQL Service belongs to the database workload. Secret references alone establish no calls, so this map has zero edges. Send traces to see which workloads actually communicate.
+
+To run the same checks on GitHub, open the CI workflow, select **Run workflow** and enable **Check discovery against nine pinned open-source projects**. Ordinary pushes and pull requests skip the external downloads.
+
+The [CI workflow](https://github.com/ashita-ai/tessera/actions/workflows/ci.yml) exercises the Go race suite against SQLite and PostgreSQL, verifies frontend tests and builds the Dockerfile from source. Native Linux runners for AMD64 and Arm64 build and start the release containers, check the embedded UI and inspect a seeded pending review. Linux, macOS and Windows runners each launch the matching AMD64 and Arm64 binaries on native hardware. The test opens a map from a fresh project and verifies the embedded UI. It exports a client span and server span separately, then checks that the graph records one call to the correct route, the initial scan stays unchanged and the project contains no unexpected files.
+
+The Linux AMD64 job also opens the packaged app in Chrome at desktop and phone widths. It searches the scan report, verifies that Escape restores focus, and waits for the live map and request counter to update without a page reload. To reproduce this with Google Chrome installed, extract the downloads into `bin/release` and run these commands from the repository root. Replace `2.0.0-dev` with the packaged version when testing a release.
+
+```bash
+npm ci --prefix frontend --ignore-scripts
+node scripts/smoke-download.mjs bin/release 2.0.0-dev --browser
+```
+
+The `tessera-downloads` artifact contains all six executables and `SHA256SUMS`. On Unix, restore the executable bit after extracting an artifact.
+
+Pull requests and manual runs build previews only. Changes to documentation on `main` deploy through the Pages workflow. A push of a stable tag such as `v2.1.0` on a commit already in `main` runs all package checks before publishing the GitHub Release and the multi-platform image at `ghcr.io/ashita-ai/tessera`. Use a protected tag rule to limit release permission to maintainers. The release job uses the repository token with package and contents write access. Ensure the repository can write to the package and set package visibility appropriately for your users.
+
+To check a Linux release, download the binary and checksum file from the same release. Run these commands in the download directory.
+
+```bash
+grep '  tessera-linux-amd64$' SHA256SUMS | sha256sum --check
+chmod +x tessera-linux-amd64
+./tessera-linux-amd64 --version
+./tessera-linux-amd64 demo
 ```

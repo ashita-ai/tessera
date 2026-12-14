@@ -2,6 +2,7 @@ package api
 
 import (
 	"crypto/rand"
+	"encoding/json"
 	"io"
 	"net/http"
 	"strings"
@@ -18,80 +19,20 @@ import (
 )
 
 func (s *Server) handleStats(w http.ResponseWriter, r *http.Request) {
-	ctx := r.Context()
-
-	teams, err := s.store.ListTeams(ctx)
+	stats, err := s.store.Stats(r.Context())
 	if err != nil {
 		writeErr(w, err)
 		return
 	}
-	services, err := s.store.ListServices(ctx, store.ServiceFilter{Limit: 10000})
+	drift, err := s.drift.Analyze(r.Context(), "")
 	if err != nil {
 		writeErr(w, err)
 		return
 	}
-	repos, err := s.store.ListRepos(ctx)
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	pendingCS, err := s.store.ListChangeSets(ctx, store.ChangeSetFilter{
-		Status: domain.ChangeSetPending,
-		Limit:  1000,
-	})
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	deps, err := s.store.ListAllDependencies(ctx)
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	obsOps, err := s.store.ListAllObservedOperations(ctx)
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-
-	ifaceCount := 0
-	contractCount := 0
-	for _, svc := range services {
-		ifaces, err := s.store.ListInterfacesByService(ctx, svc.ID)
-		if err != nil {
-			continue
-		}
-		ifaceCount += len(ifaces)
-		for _, iface := range ifaces {
-			contracts, err := s.store.ListContractsByInterface(ctx, iface.ID)
-			if err != nil {
-				continue
-			}
-			contractCount += len(contracts)
-		}
-	}
-
-	var observedCalls int64
-	for _, op := range obsOps {
-		observedCalls += op.CallCount
-	}
-
-	driftCount := 0
-	if report, err := s.drift.Analyze(ctx, ""); err == nil && report != nil {
-		driftCount = len(report.Findings)
-	}
-
-	writeJSON(w, http.StatusOK, map[string]any{
-		"teams":              len(teams),
-		"services":           len(services),
-		"interfaces":         ifaceCount,
-		"contracts":          contractCount,
-		"repos":              len(repos),
-		"pending_changesets": len(pendingCS),
-		"drift_findings":     driftCount,
-		"observed_calls":     observedCalls,
-		"dependencies":       len(deps),
-	})
+	writeJSON(w, http.StatusOK, struct {
+		store.Stats
+		DriftFindings int `json:"drift_findings"`
+	}{stats, len(drift.Findings)})
 }
 
 func (s *Server) handleListRepos(w http.ResponseWriter, r *http.Request) {
@@ -363,67 +304,33 @@ func (s *Server) handleDiscoverK8s(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, res)
 }
 
-func (s *Server) handlePromoteEdge(w http.ResponseWriter, r *http.Request) {
-	var in struct {
-		ConsumerServiceID string   `json:"consumer_service_id"`
-		ProducerServiceID string   `json:"producer_service_id"`
-		OperationKey      string   `json:"operation_key"`
-		UsedFields        []string `json:"used_fields"`
-	}
-	if err := decodeJSON(r, &in); err != nil {
-		writeErr(w, err)
+// A client-supplied list replaces the namespace's previous bindings and
+// inferred dependencies. Only an administrator can attest to its completeness.
+func (s *Server) handleKubernetesSnapshot(w http.ResponseWriter, r *http.Request) {
+	if !s.isAdmin(r) {
+		writeErr(w, &domain.AppError{Err: domain.ErrForbidden, Message: "An admin key is required to replace Kubernetes namespace evidence."})
 		return
 	}
-	if strings.TrimSpace(in.ConsumerServiceID) == "" || strings.TrimSpace(in.ProducerServiceID) == "" {
-		writeErr(w, domain.InvalidInput("consumer_service_id and producer_service_id are required"))
+	// Reject raw manifests and unknown fields without echoing their contents.
+	var in discovery.KubernetesSnapshot
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8<<20))
+	dec.DisallowUnknownFields()
+	if dec.Decode(&in) != nil || dec.Decode(new(any)) != io.EOF {
+		writeErr(w, domain.InvalidInput("expected one Kubernetes namespace snapshot from tessera discover k8s --import-local (8 MiB maximum)"))
 		return
 	}
-	cSvc, err := s.resolveService(r, in.ConsumerServiceID)
+	res, err := in.Map()
 	if err != nil {
 		writeErr(w, err)
 		return
 	}
-	pSvc, err := s.resolveService(r, in.ProducerServiceID)
+	report, err := discovery.ImportInfrastructure(r.Context(), s.store, res)
 	if err != nil {
 		writeErr(w, err)
 		return
 	}
-	opKey := strings.TrimSpace(in.OperationKey)
-	if opKey == "" {
-		opKey = "*"
-	}
-
-	dep := &domain.ServiceDependency{
-		ConsumerServiceID: cSvc.ID,
-		ProducerServiceID: pSvc.ID,
-		OperationKey:      opKey,
-		UsedFields:        in.UsedFields,
-		Source:            domain.SourceDeclared,
-		Status:            domain.DepActive,
-		Confidence:        1.0,
-	}
-	if err := s.store.UpsertDependency(r.Context(), dep); err != nil {
-		writeErr(w, err)
-		return
-	}
-
-	_ = s.store.AppendAuditEvent(r.Context(), &domain.AuditEvent{
-		EntityType: "dependency",
-		EntityID:   dep.ID,
-		Action:     "dependency.promoted",
-		Actor:      "api",
-		ActorType:  "human",
-		Payload: map[string]any{
-			"consumer_service_id": cSvc.ID,
-			"consumer_service":    cSvc.Name,
-			"producer_service_id": pSvc.ID,
-			"producer_service":    pSvc.Name,
-			"operation_key":       opKey,
-			"used_fields":         in.UsedFields,
-		},
-	})
-
-	writeJSON(w, http.StatusCreated, dep)
+	res.Report, res.Imported = report, true
+	writeJSON(w, http.StatusOK, res)
 }
 
 func (s *Server) handleSimulateTrace(w http.ResponseWriter, r *http.Request) {

@@ -40,14 +40,15 @@ type SyncReport struct {
 
 // DiscoveredService describes a service or infrastructure node automatically detected in a repository or directory.
 type DiscoveredService struct {
-	Name         string        `json:"name"`
-	Kind         NodeKind      `json:"kind,omitempty"`
-	Language     string        `json:"language,omitempty"`
-	RootPath     string        `json:"root_path,omitempty"`
-	Source       string        `json:"source"`
-	Interfaces   []string      `json:"interfaces,omitempty"`
-	Dependencies []string      `json:"dependencies,omitempty"`
-	RuntimeNeeds *RuntimeNeeds `json:"runtime_needs,omitempty"`
+	ServiceAliases []string      `json:"service_aliases,omitempty"`
+	Name           string        `json:"name"`
+	Kind           NodeKind      `json:"kind,omitempty"`
+	Language       string        `json:"language,omitempty"`
+	RootPath       string        `json:"root_path,omitempty"`
+	Source         string        `json:"source"`
+	Interfaces     []string      `json:"interfaces,omitempty"`
+	Dependencies   []string      `json:"dependencies,omitempty"`
+	RuntimeNeeds   *RuntimeNeeds `json:"runtime_needs,omitempty"`
 }
 
 // DiscoveredSpecInfo describes an API specification file assigned to a discovered service.
@@ -68,19 +69,78 @@ type InferredDepInfo struct {
 	Evidence     string   `json:"evidence,omitempty"`
 }
 
+// ClientSnapshot links a bundled client spec to the service that owns it.
+// The operation lists describe the differences from the producer's document.
+type ClientSnapshot struct {
+	MatchedOperations     int      `json:"matched_operations,omitempty"`
+	Consumer              string   `json:"consumer"`
+	Producer              string   `json:"producer"`
+	RelPath               string   `json:"rel_path"`
+	ProducerPath          string   `json:"producer_path"`
+	UsedMissingOperations []string `json:"used_missing_operations,omitempty"`
+	MissingOperations     []string `json:"missing_operations,omitempty"`
+	ExtraOperations       []string `json:"extra_operations,omitempty"`
+}
+
+// RouteMatch links one source registration to an unambiguous OpenAPI
+// operation. It describes the method and path only, not the handler's behavior.
+type RouteMatch struct {
+	ServiceName string `json:"service_name"`
+	Route       string `json:"route"`
+	Location    string `json:"location"`
+	Operation   string `json:"operation"`
+	SpecPath    string `json:"spec_path"`
+}
+
+// ImplementationFinding describes a static comparison of source and contract.
+// A scan is advisory and never changes the results of an observed traffic check.
+type ImplementationFinding struct {
+	Code        string `json:"code"`
+	ServiceName string `json:"service_name"`
+	Operation   string `json:"operation,omitempty"`
+	SpecPath    string `json:"spec_path,omitempty"`
+	Location    string `json:"location,omitempty"`
+	Message     string `json:"message"`
+}
+
 // ScanResponse is returned by local directory auto-discovery scans.
 type ScanResponse struct {
-	Path         string               `json:"path"`
-	Imported     bool                 `json:"imported"`
-	Services     []DiscoveredService  `json:"services"`
-	Specs        []DiscoveredSpecInfo `json:"specs"`
-	Dependencies []InferredDepInfo    `json:"dependencies"`
-	CodeOwners   map[string]string    `json:"codeowners,omitempty"`
-	Report       *SyncReport          `json:"report,omitempty"`
+	RouteMatches           []RouteMatch            `json:"route_matches,omitempty"`
+	ClientSnapshots        []ClientSnapshot        `json:"client_snapshots,omitempty"`
+	ImplementationFindings []ImplementationFinding `json:"implementation_findings,omitempty"`
+	Path                   string                  `json:"path"`
+	Imported               bool                    `json:"imported"`
+	Services               []DiscoveredService     `json:"services"`
+	Specs                  []DiscoveredSpecInfo    `json:"specs"`
+	Dependencies           []InferredDepInfo       `json:"dependencies"`
+	CodeOwners             map[string]string       `json:"codeowners,omitempty"`
+	Report                 *SyncReport             `json:"report,omitempty"`
+}
+
+// KubernetesResourceKey stores the namespaced workload identity on an imported service.
+const KubernetesResourceKey = "tessera.kubernetes.resource"
+
+// KubernetesResource identifies a workload or Service in a single cluster.
+type KubernetesResource struct {
+	Namespace, Kind, Name string
+}
+
+// KubernetesBinding is the resolved target needed by a trace receiver.
+type KubernetesBinding struct {
+	ID   string
+	Kind NodeKind
 }
 
 // InfraNode describes a live workload, database, queue, or external dependency discovered from Docker or Kubernetes.
 type InfraNode struct {
+	ResourceName   string   `json:"resource_name,omitempty"` // Original workload name, before namespace disambiguation.
+	WorkloadKind   string   `json:"workload_kind,omitempty"`
+	ServiceAliases []string `json:"service_aliases,omitempty"`
+	// ServiceNames includes the matching Service even if it has the same
+	// name as its workload. A workload name alone does not imply a DNS entry.
+	ServiceNames   []string      `json:"-"`
+	SecretRefs     int           `json:"secret_refs,omitempty"`
+	ConfigMapRefs  int           `json:"config_map_refs,omitempty"`
 	Name           string        `json:"name"`
 	Kind           NodeKind      `json:"kind"`
 	Image          string        `json:"image,omitempty"`
@@ -93,10 +153,14 @@ type InfraNode struct {
 
 // InfraDiscoveryResponse is returned by live Docker and Kubernetes discovery endpoints.
 type InfraDiscoveryResponse struct {
-	Source   string            `json:"source"`
-	Imported bool              `json:"imported"`
-	Nodes    []InfraNode       `json:"nodes"`
-	Edges    []InferredDepInfo `json:"edges"`
-	Warnings []string          `json:"warnings,omitempty"`
-	Report   *SyncReport       `json:"report,omitempty"`
+	// Only a live all-namespaces list is authoritative for omitted namespaces.
+	AllNamespaces bool `json:"-"`
+	// Namespace identifies the scope to refresh even if no workloads remain.
+	Namespace string            `json:"-"`
+	Source    string            `json:"source"`
+	Imported  bool              `json:"imported"`
+	Nodes     []InfraNode       `json:"nodes"`
+	Edges     []InferredDepInfo `json:"edges"`
+	Warnings  []string          `json:"warnings,omitempty"`
+	Report    *SyncReport       `json:"report,omitempty"`
 }

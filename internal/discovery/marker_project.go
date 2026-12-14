@@ -1,0 +1,144 @@
+package discovery
+
+import (
+	"encoding/json"
+	"io/fs"
+	"regexp"
+	"strings"
+)
+
+// A package boundary tells us which files belong together. Launch evidence
+// distinguishes nested applications from importable modules and plugins.
+type projectMarker struct {
+	lang, inferredSvc             string
+	hasGoMod, docker, launch      bool
+	workspace, template, contract bool
+}
+
+// Development commands and SDK build utilities can have valid entry points
+// of their own without belonging on the deployment graph. A manifest or an
+// actual container build still supplies stronger evidence.
+func (m *projectMarker) runnable(dir string) bool {
+	if m.docker || m.contract {
+		return true
+	}
+	if m.template || !m.launch {
+		return false
+	}
+	for segment := range strings.SplitSeq(strings.ToLower(dir), "/") {
+		segment = strings.ReplaceAll(segment, "_", "-")
+		if segment == "dev" || segment == "tools" || strings.HasSuffix(segment, "-tests") || strings.HasSuffix(segment, "-sdk") {
+			return false
+		}
+	}
+	return true
+}
+
+func (m *projectMarker) nodePackage(data []byte) {
+	var pkg struct {
+		Name                                   string
+		Workspaces, Bin, Exports               any
+		Scripts, Dependencies, DevDependencies map[string]string
+	}
+	if json.Unmarshal(data, &pkg) != nil {
+		return
+	}
+	m.template = strings.Contains(pkg.Name, "{{") || strings.Contains(pkg.Name, "${")
+	m.workspace = pkg.Workspaces != nil
+	if m.inferredSvc == "" {
+		m.inferredSvc = cleanPkgName(pkg.Name)
+	}
+	if pkg.DevDependencies["typescript"] != "" || pkg.Dependencies["typescript"] != "" {
+		m.lang = "typescript"
+	}
+	// A library can ship auxiliary build tools alongside its exports.
+	if pkg.Exports == nil {
+		switch bin := pkg.Bin.(type) {
+		case string:
+			m.launch = m.launch || bin != ""
+		case map[string]any:
+			m.launch = m.launch || len(bin) > 0
+		}
+	}
+	for _, name := range []string{"start", "serve", "dev", "dev-server"} {
+		command := strings.TrimSpace(pkg.Scripts[name])
+		if command == "" || strings.Contains(command, "--workspaces") {
+			continue
+		}
+		if (!m.workspace && (name == "start" || name == "serve")) || name == "dev-server" || reDevLaunch.MatchString(command) {
+			m.launch = true
+		}
+	}
+}
+
+var (
+	reDevLaunch     = regexp.MustCompile(`(?:^|\s)(?:node|tsx|ts-node|nodemon|next|nuxt|nest|vite|react-scripts|--serve)(?:\s|$)`)
+	rePyServer      = regexp.MustCompile(`(?i)(?:^|[,"'[:space:]])(?:uvicorn|gunicorn|hypercorn|waitress|daphne)\b`)
+	rePyEntry       = regexp.MustCompile(`(?m)^(?:if\s+__name__\s*==\s*['"]__main__['"]|[\w.]+\s*=\s*(?:[\w.]+\.)?(?:FastAPI|Flask|Sanic|get_wsgi_application|get_asgi_application)\s*\()`)
+	reGoMain        = regexp.MustCompile(`(?m)^func\s+main\s*\(\s*\)`)
+	reGoPackageMain = regexp.MustCompile(`(?m)^package\s+main\b`)
+	reJSLaunch      = regexp.MustCompile(`(?m)^\s*(?:await\s+)?(?:[\w.]+\.listen|Bun\.serve|Deno\.serve)\s*\(`)
+	reDevServer     = regexp.MustCompile(`\b(?:proxy|server)\s*:`)
+)
+
+func (m *projectMarker) pythonPackage(data []byte, project bool) {
+	if m.lang == "" {
+		m.lang = "python"
+	}
+	if project && m.inferredSvc == "" {
+		if match := rePyProjName.FindSubmatch(data); len(match) > 1 {
+			m.inferredSvc = strings.TrimSpace(string(match[1]))
+		}
+	}
+	// Ignore optional dependencies, build tooling and plugin entry points.
+	section := ""
+	inDependencies := false
+	for line := range strings.SplitSeq(string(data), "\n") {
+		line, _, _ = strings.Cut(line, "#")
+		line = strings.TrimSpace(line)
+		if project && strings.HasPrefix(line, "[") {
+			section = line
+			continue
+		}
+		switch {
+		case !project || section == "[tool.poetry.dependencies]":
+			m.launch = m.launch || rePyServer.MatchString(line)
+		case section == "[project]":
+			key, value, ok := strings.Cut(line, "=")
+			if ok && strings.TrimSpace(key) == "dependencies" {
+				inDependencies = true
+				line = value
+			}
+			if inDependencies {
+				m.launch = m.launch || rePyServer.MatchString(line)
+				inDependencies = !strings.HasSuffix(line, "]")
+			}
+		case section == "[project.scripts]" || section == "[tool.poetry.scripts]":
+			m.launch = m.launch || strings.Contains(line, ":main")
+		case section == "[tool.uv]":
+			m.launch = m.launch || strings.ReplaceAll(line, " ", "") == "package=false"
+		}
+	}
+}
+
+// Consider conventional startup files during the existing bounded marker
+// walk. They qualify a nearby project manifest but never create a node alone.
+func markerEntry(root fs.FS, rel, base string) bool {
+	var test *regexp.Regexp
+	switch base {
+	case "main.go":
+		test = reGoMain
+	case "main.py", "__main__.py", "app.py", "server.py", "asgi.py", "wsgi.py", "manage.py":
+		test = rePyEntry
+	case "index.js", "index.ts", "server.ts", "server.js", "app.js", "app.ts":
+		test = reJSLaunch
+	case "vite.config.ts", "vite.config.js":
+		test = reDevServer
+	case "next.config.js", "next.config.ts", "next.config.mjs":
+		return true
+	default:
+		return false
+	}
+	data, ok := readCandidate(root, rel, 1<<20)
+	return ok && test.Match(data) && (base != "main.go" || reGoPackageMain.Match(data))
+}

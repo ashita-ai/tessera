@@ -12,7 +12,7 @@ Tessera v2 is configured via environment variables and CLI flags. CLI flags on `
 | `AUTH_DISABLED` | When `true`, `/api/*` endpoints accept unauthenticated requests (ideal for local dev). Set to `false` in production to enforce API keys and scopes. | `true` |
 | `ENVIRONMENT` | Deployment environment label (`development` or `production`). | `development` |
 | `TESSERA_ZOMBIE_DAYS` | Number of days with zero observed OTLP traffic before a contracted operation is flagged as `zombie_operation` in drift reports. | `30` |
-| `TESSERA_ZERO_TRAFFIC_AUTOPASS` | When `true`, downgrades breaking changes on operations with zero observed traffic and zero active blocking consumers so they do not block CI. | `false` |
+| `TESSERA_ZERO_TRAFFIC_AUTOPASS` | When enabled, allow breaking changes on a service without consumer evidence only if it has no observed calls. With the default setting a breaking change on such a service requires review. | `false` |
 | `WEBHOOK_SECRET` | Default HMAC-SHA256 signing secret used to sign outbound webhooks (`X-Tessera-Signature: sha256=...`) when a webhook record does not define its own secret. | *(empty)* |
 | `WEBHOOK_ALLOWED_DOMAINS` | Comma-separated allowlist of permitted outbound webhook hostnames/suffixes (e.g., `hooks.slack.com,internal.example.com`). Empty permits all public hosts. | *(all public)* |
 | `TESSERA_ALLOW_PRIVATE_WEBHOOKS` | Permit outbound webhooks to loopback or RFC 1918 private IPs. Keep `false` in production for SSRF protection. | `false` |
@@ -52,18 +52,20 @@ Tessera uses a single unified `sqlstore` layer that automatically runs idempoten
 
 ## Authentication & API Key Scopes
 
-When `AUTH_DISABLED=false`, every request under `/api/` requires an API key passed via either header:
+When `AUTH_DISABLED=false`, every request under `/api/` and every HTTP MCP request requires an API key passed via either header:
 
 - `X-API-Key: tsr_...`
 - `Authorization: Bearer tsr_...`
 
-Scopes map cleanly to HTTP methods:
+The embedded UI prompts for your key when the API requires one. Use HTTPS or a trusted loopback instance. Tessera keeps the key in memory for the current page and preserves the URL of the review you opened. Signing out or reloading clears the key. Set `TESSERA_API_KEY` for CLI requests.
+
+Before enabling authentication on a new database, create a team and an admin key on a trusted loopback instance using that same database. Save the token when issued. Restart the instance with `AUTH_DISABLED=false`.
 
 | Scope | Allowed Operations |
 |---|---|
-| `read` | All `GET` endpoints (topology, contracts, blast radius, drift, changesets, audit) |
-| `write` | All `read` endpoints plus `POST`, `PATCH`, and `PUT` (checks, publishes, acknowledgments, repo sync, dependencies) |
-| `admin` | Full access including `DELETE` endpoints (service deletion, API key revocation, webhook deletion) and `force-publish` |
+| `read` | HTTP MCP and all `GET` endpoints under `/api/` |
+| `write` | Read access, checks, normal publications, repo sync, dependencies, acknowledgments for the team’s consumers, and refresh or withdrawal for the team’s producers |
+| `admin` | Full access including key creation, deletion, approval across teams and both force publication paths |
 
 Note that non-`/api/` endpoints (`/healthz`, `/v1/traces`, `/docs`, `/openapi.yaml`, and the embedded UI) remain accessible without `/api/` key enforcement so collectors and health probes work cleanly; place Tessera behind your internal ingress/network policy when exposing `/v1/traces` or `/mcp`.
 

@@ -2,6 +2,7 @@ package graphqlengine
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 
@@ -83,39 +84,66 @@ func (e *Engine) Diff(oldSpec, newSpec string, mode domain.CompatibilityMode) (*
 
 	var changes []domain.DiffChange
 
+	usage := graphQLTypeUsage(oldS)
+	diffRoots(oldS, newS, mode, &changes)
+	diffImplementations(oldS, newS, usage, mode, &changes)
 	for _, name := range userTypeNames(oldS) {
 		oldT := oldS.Types[name]
+		isRoot := oldT == oldS.Query || oldT == oldS.Mutation || oldT == oldS.Subscription
+		start := len(changes)
 		newT, ok := newS.Types[name]
 		if !ok {
+			// The binding already accounts for every direct caller. Keep a
+			// separate removal only if this type could be used elsewhere.
+			if isRoot && slices.Equal(usage[name], rootOperations(oldT)) {
+				continue
+			}
 			changes = append(changes, domain.DiffChange{
-				Code:      "GQL_TYPE_REMOVED",
-				Path:      name,
-				Direction: "operation",
-				Severity:  domain.SeverityBreaking,
-				Message:   fmt.Sprintf("GraphQL type %s was removed", name),
+				Code:               "GQL_TYPE_REMOVED",
+				AffectedOperations: usage[name],
+				Path:               name,
+				Direction:          "operation",
+				Severity:           domain.SeverityBreaking,
+				Message:            fmt.Sprintf("GraphQL type %s was removed", name),
 			})
 			continue
 		}
 		if oldT.Kind != newT.Kind {
 			changes = append(changes, domain.DiffChange{
-				Code:      "GQL_TYPE_KIND_CHANGED",
-				Path:      name,
-				Direction: "operation",
-				Severity:  domain.SeverityBreaking,
-				OldValue:  string(oldT.Kind),
-				NewValue:  string(newT.Kind),
-				Message:   fmt.Sprintf("GraphQL type %s kind changed from %s to %s", name, oldT.Kind, newT.Kind),
+				Code:               "GQL_TYPE_KIND_CHANGED",
+				AffectedOperations: usage[name],
+				Path:               name,
+				Direction:          "operation",
+				Severity:           domain.SeverityBreaking,
+				OldValue:           string(oldT.Kind),
+				NewValue:           string(newT.Kind),
+				Message:            fmt.Sprintf("GraphQL type %s kind changed from %s to %s", name, oldT.Kind, newT.Kind),
 			})
 			continue
 		}
 		switch oldT.Kind {
 		case ast.Object, ast.Interface:
-			diffObjectFields(oldT, newT, &changes)
+			diffObjectFields(oldT, newT, isRoot, mode, &changes)
 		case ast.InputObject:
+			diffOneOfInput(oldT, newT, mode, usage, &changes)
 			diffInputFields(oldT, newT, &changes)
 		case ast.Enum:
 			diffEnumValues(oldT, newT, &changes)
+		case ast.Union:
+			members := make(map[string]bool, len(newT.Types))
+			for _, member := range newT.Types {
+				members[member] = true
+			}
+			for _, member := range oldT.Types {
+				if !members[member] {
+					changes = append(changes, domain.DiffChange{
+						Code: "GQL_UNION_MEMBER_REMOVED", Path: name + "." + member, Direction: "operation",
+						Severity: domain.SeverityBreaking, Message: fmt.Sprintf("Union %s no longer includes %s, invalidating fragments on that type", name, member),
+					})
+				}
+			}
 		}
+		usage.Scope(name, changes[start:])
 	}
 
 	for _, name := range userTypeNames(newS) {
@@ -133,8 +161,67 @@ func (e *Engine) Diff(oldSpec, newSpec string, mode domain.CompatibilityMode) (*
 	return engine.FinalizeDiff(domain.ProtocolGraphQL, mode, changes), nil
 }
 
-func diffObjectFields(oldT, newT *ast.Definition, changes *[]domain.DiffChange) {
-	isRoot := oldT.Name == "Query" || oldT.Name == "Mutation" || oldT.Name == "Subscription"
+// GraphQL roots are individual fields. A query can also reach a type
+// through nested inputs, field arguments or fragments on a possible result.
+func graphQLTypeUsage(schema *ast.Schema) engine.TypeUsage {
+	roots, refs := map[string][]string{}, map[string][]string{}
+	for name, def := range schema.Types {
+		if def.BuiltIn || strings.HasPrefix(name, "__") {
+			continue
+		}
+		for _, field := range def.Fields {
+			if strings.HasPrefix(field.Name, "__") {
+				continue
+			}
+			types := []string{field.Type.Name()}
+			for _, arg := range field.Arguments {
+				types = append(types, arg.Type.Name())
+			}
+			refs[name] = append(refs[name], types...)
+			if def == schema.Query || def == schema.Mutation || def == schema.Subscription {
+				roots[name+"."+field.Name] = types
+			}
+		}
+		if def.IsAbstractType() {
+			for _, member := range schema.GetPossibleTypes(def) {
+				refs[name] = append(refs[name], member.Name)
+			}
+		}
+	}
+	usage := engine.IndexTypeUsage(roots, refs)
+	// Directive inputs can occur on queries independently of the root
+	// signature. Preserve the wide fallback for their reachable input types.
+	var directiveInputs []string
+	for _, directive := range schema.Directives {
+		for _, arg := range directive.Arguments {
+			directiveInputs = append(directiveInputs, arg.Type.Name())
+		}
+	}
+	global := engine.IndexTypeUsage(map[string][]string{"directives": directiveInputs}, refs)
+	if usage == nil || global == nil {
+		return nil
+	}
+	// A root can also be returned by a field. Include both direct calls
+	// and nested uses when the root type itself disappears.
+	for _, root := range []*ast.Definition{schema.Query, schema.Mutation, schema.Subscription} {
+		if root != nil {
+			ops := append(usage[root.Name], rootOperations(root)...)
+			slices.Sort(ops)
+			usage[root.Name] = slices.Compact(ops)
+		}
+	}
+	for name, def := range schema.Types {
+		// An abstract type may also appear as a fragment on a concrete
+		// object, without a direct reference in a field signature.
+		if global[name] != nil || def.IsAbstractType() {
+			// Distinguish possible use on any operation from no use at all.
+			usage[name] = nil
+		}
+	}
+	return usage
+}
+
+func diffObjectFields(oldT, newT *ast.Definition, isRoot bool, mode domain.CompatibilityMode, changes *[]domain.DiffChange) {
 	oldFields := fieldMap(oldT.Fields)
 	newFields := fieldMap(newT.Fields)
 
@@ -153,7 +240,7 @@ func diffObjectFields(oldT, newT *ast.Definition, changes *[]domain.DiffChange) 
 				Path:      path,
 				FieldPath: fname,
 				Direction: "response",
-				Severity:  domain.SeverityBreaking,
+				Severity:  engine.DirectionalSeverity(mode, true),
 				Message:   fmt.Sprintf("Field %s was removed", path),
 			})
 			continue
@@ -178,12 +265,17 @@ func diffObjectFields(oldT, newT *ast.Definition, changes *[]domain.DiffChange) 
 	for _, fname := range sortedKeys(newFields) {
 		if _, ok := oldFields[fname]; !ok {
 			path := newT.Name + "." + fname
+			opKey := ""
+			if isRoot {
+				opKey = path
+			}
 			*changes = append(*changes, domain.DiffChange{
 				Code:      "GQL_FIELD_ADDED",
+				Operation: opKey,
 				Path:      path,
 				FieldPath: fname,
 				Direction: "response",
-				Severity:  domain.SeverityInfo,
+				Severity:  engine.DirectionalSeverity(mode, false),
 				Message:   fmt.Sprintf("Field %s was added", path),
 			})
 		}
@@ -212,6 +304,14 @@ func diffArguments(fieldPath, opKey string, oldArgs, newArgs ast.ArgumentDefinit
 				Message:   fmt.Sprintf("Argument %s removed from %s", name, fieldPath),
 			})
 			continue
+		}
+		if oa.DefaultValue != nil && na.DefaultValue == nil && na.Type.NonNull && oa.Type.NonNull {
+			*changes = append(*changes, domain.DiffChange{
+				Code: "GQL_ARG_DEFAULT_REMOVED", Operation: opKey,
+				Path: fieldPath + "(" + name + ")", Direction: "request",
+				Severity: domain.SeverityBreaking,
+				Message:  fmt.Sprintf("Argument %s on %s can no longer be omitted", name, fieldPath),
+			})
 		}
 		if !inputTypeCompatible(oa.Type, na.Type) {
 			*changes = append(*changes, domain.DiffChange{
@@ -244,6 +344,28 @@ func diffArguments(fieldPath, opKey string, oldArgs, newArgs ast.ArgumentDefinit
 	}
 }
 
+// @oneOf constrains the whole input object even when every field keeps
+// its nullable type. Removing it matters for new clients on older servers.
+func diffOneOfInput(oldT, newT *ast.Definition, mode domain.CompatibilityMode, usage engine.TypeUsage, changes *[]domain.DiffChange) {
+	before := oldT.Directives.ForName("oneOf") != nil
+	after := newT.Directives.ForName("oneOf") != nil
+	if before == after {
+		return
+	}
+	ch := domain.DiffChange{Path: oldT.Name, Direction: "request", Severity: engine.DirectionalSeverity(mode, after)}
+	if _, reachable := usage[oldT.Name]; usage != nil && !reachable {
+		ch.Severity = domain.SeverityInfo
+	}
+	if after {
+		ch.Code, ch.NewValue = "GQL_INPUT_ONEOF_ADDED", "@oneOf"
+		ch.Message = fmt.Sprintf("Input %s now uses @oneOf and requires exactly one field with a non-null value", oldT.Name)
+	} else {
+		ch.Code, ch.OldValue = "GQL_INPUT_ONEOF_REMOVED", "@oneOf"
+		ch.Message = fmt.Sprintf("Input %s no longer uses @oneOf. Older servers still require exactly one non-null field.", oldT.Name)
+	}
+	*changes = append(*changes, ch)
+}
+
 func diffInputFields(oldT, newT *ast.Definition, changes *[]domain.DiffChange) {
 	of := fieldMap(oldT.Fields)
 	nf := fieldMap(newT.Fields)
@@ -258,6 +380,14 @@ func diffInputFields(oldT, newT *ast.Definition, changes *[]domain.DiffChange) {
 				Message:   fmt.Sprintf("Input field %s.%s was removed", oldT.Name, name),
 			})
 			continue
+		}
+		if of[name].DefaultValue != nil && f.DefaultValue == nil && f.Type.NonNull && of[name].Type.NonNull {
+			*changes = append(*changes, domain.DiffChange{
+				Code: "GQL_INPUT_FIELD_DEFAULT_REMOVED",
+				Path: oldT.Name + "." + name, Direction: "request",
+				Severity: domain.SeverityBreaking,
+				Message:  fmt.Sprintf("Input field %s.%s can no longer be omitted", oldT.Name, name),
+			})
 		}
 		if !inputTypeCompatible(of[name].Type, f.Type) {
 			*changes = append(*changes, domain.DiffChange{

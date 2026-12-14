@@ -2,8 +2,46 @@ package sqlstore
 
 import (
 	"context"
+	"crypto/sha256"
 	"fmt"
 	"strings"
+)
+
+const (
+	dependencyTable = `CREATE TABLE IF NOT EXISTS service_dependencies (
+		id TEXT PRIMARY KEY,
+		consumer_service_id TEXT NOT NULL REFERENCES services(id),
+		producer_service_id TEXT NOT NULL REFERENCES services(id),
+		interface_id TEXT NOT NULL DEFAULT '',
+		operation_key TEXT NOT NULL DEFAULT '*',
+		used_fields {{JSON}} NOT NULL DEFAULT '[]',
+		source TEXT NOT NULL DEFAULT 'declared',
+		status TEXT NOT NULL DEFAULT 'active',
+		pinned_version TEXT NOT NULL DEFAULT '',
+		call_site TEXT NOT NULL DEFAULT '',
+		call_count BIGINT NOT NULL DEFAULT 0,
+		error_count BIGINT NOT NULL DEFAULT 0,
+		latency_p50_ms DOUBLE PRECISION NOT NULL DEFAULT 0,
+		latency_p95_ms DOUBLE PRECISION NOT NULL DEFAULT 0,
+		latency_p99_ms DOUBLE PRECISION NOT NULL DEFAULT 0,
+		confidence DOUBLE PRECISION NOT NULL DEFAULT 1.0,
+		first_seen_at TEXT NOT NULL,
+		last_seen_at TEXT NOT NULL,
+		created_at TEXT NOT NULL,
+		updated_at TEXT NOT NULL,
+		UNIQUE(consumer_service_id, producer_service_id, operation_key, source, interface_id)
+	)`
+	dependencyProducerIndex = `CREATE INDEX IF NOT EXISTS idx_deps_producer ON service_dependencies(producer_service_id)`
+	dependencyConsumerIndex = `CREATE INDEX IF NOT EXISTS idx_deps_consumer ON service_dependencies(consumer_service_id)`
+	dependencyOriginsTable  = `CREATE TABLE IF NOT EXISTS static_dependency_origins (
+		dependency_id TEXT NOT NULL REFERENCES service_dependencies(id) ON DELETE CASCADE,
+		origin TEXT NOT NULL,
+		namespace TEXT NOT NULL,
+		call_site TEXT NOT NULL,
+		confidence DOUBLE PRECISION NOT NULL,
+		PRIMARY KEY (dependency_id, origin, namespace)
+	)`
+	dependencyOriginIndex = `CREATE INDEX IF NOT EXISTS idx_static_origins_scope ON static_dependency_origins(origin, namespace)`
 )
 
 var schemaStatements = []string{
@@ -42,6 +80,25 @@ var schemaStatements = []string{
 		ON services(name, environment) WHERE deleted_at IS NULL`,
 	`CREATE INDEX IF NOT EXISTS idx_services_otel_name ON services(otel_service_name)`,
 	`CREATE INDEX IF NOT EXISTS idx_services_owner_team ON services(owner_team_id)`,
+	`CREATE TABLE IF NOT EXISTS kubernetes_bindings (
+		namespace TEXT NOT NULL,
+		kind TEXT NOT NULL,
+		name TEXT NOT NULL,
+		service_id TEXT NOT NULL REFERENCES services(id),
+		PRIMARY KEY (namespace, kind, name)
+	)`,
+
+	`CREATE TABLE IF NOT EXISTS repo_service_bindings (
+  origin TEXT NOT NULL,
+  namespace TEXT NOT NULL,
+  name TEXT NOT NULL,
+  service_id TEXT NOT NULL REFERENCES services(id),
+  PRIMARY KEY (origin, namespace, name)
+ )`,
+	`CREATE INDEX IF NOT EXISTS idx_repo_service_lookup ON repo_service_bindings(namespace, name, service_id)`,
+	`CREATE TABLE IF NOT EXISTS kubernetes_discovery_scopes (namespace TEXT PRIMARY KEY)`,
+	`INSERT INTO kubernetes_discovery_scopes(namespace)
+   SELECT DISTINCT namespace FROM kubernetes_bindings WHERE namespace <> '' ON CONFLICT DO NOTHING`,
 
 	`CREATE TABLE IF NOT EXISTS service_interfaces (
 		id TEXT PRIMARY KEY,
@@ -81,30 +138,11 @@ var schemaStatements = []string{
 	`CREATE INDEX IF NOT EXISTS idx_contracts_interface_status ON contracts(interface_id, status)`,
 	`CREATE INDEX IF NOT EXISTS idx_contracts_service ON contracts(service_id)`,
 
-	`CREATE TABLE IF NOT EXISTS service_dependencies (
-		id TEXT PRIMARY KEY,
-		consumer_service_id TEXT NOT NULL REFERENCES services(id),
-		producer_service_id TEXT NOT NULL REFERENCES services(id),
-		interface_id TEXT NOT NULL DEFAULT '',
-		operation_key TEXT NOT NULL DEFAULT '*',
-		used_fields {{JSON}} NOT NULL DEFAULT '[]',
-		source TEXT NOT NULL DEFAULT 'declared',
-		status TEXT NOT NULL DEFAULT 'active',
-		pinned_version TEXT NOT NULL DEFAULT '',
-		call_count BIGINT NOT NULL DEFAULT 0,
-		error_count BIGINT NOT NULL DEFAULT 0,
-		latency_p50_ms DOUBLE PRECISION NOT NULL DEFAULT 0,
-		latency_p95_ms DOUBLE PRECISION NOT NULL DEFAULT 0,
-		latency_p99_ms DOUBLE PRECISION NOT NULL DEFAULT 0,
-		confidence DOUBLE PRECISION NOT NULL DEFAULT 1.0,
-		first_seen_at TEXT NOT NULL,
-		last_seen_at TEXT NOT NULL,
-		created_at TEXT NOT NULL,
-		updated_at TEXT NOT NULL,
-		UNIQUE(consumer_service_id, producer_service_id, operation_key, source)
-	)`,
-	`CREATE INDEX IF NOT EXISTS idx_deps_producer ON service_dependencies(producer_service_id)`,
-	`CREATE INDEX IF NOT EXISTS idx_deps_consumer ON service_dependencies(consumer_service_id)`,
+	dependencyTable,
+	dependencyProducerIndex,
+	dependencyConsumerIndex,
+	dependencyOriginsTable,
+	dependencyOriginIndex,
 
 	`CREATE TABLE IF NOT EXISTS observed_operations (
 		id TEXT PRIMARY KEY,
@@ -128,6 +166,7 @@ var schemaStatements = []string{
 		title TEXT NOT NULL,
 		description TEXT NOT NULL DEFAULT '',
 		source_ref TEXT NOT NULL DEFAULT '',
+		commit_sha TEXT NOT NULL DEFAULT '',
 		status TEXT NOT NULL DEFAULT 'pending',
 		change_type TEXT NOT NULL,
 		proposed_by_team_id TEXT NOT NULL,
@@ -222,30 +261,118 @@ var schemaStatements = []string{
 }
 
 var incrementalAlterStatements = []string{
+	`ALTER TABLE changesets ADD COLUMN commit_sha TEXT NOT NULL DEFAULT ''`,
+	`ALTER TABLE service_dependencies ADD COLUMN call_site TEXT NOT NULL DEFAULT ''`,
 	`ALTER TABLE services ADD COLUMN kind TEXT NOT NULL DEFAULT 'service'`,
 	`ALTER TABLE services ADD COLUMN language TEXT NOT NULL DEFAULT ''`,
 	`ALTER TABLE services ADD COLUMN runtime_needs {{JSON}}`,
 }
 
+// Fingerprint both sets of ordered statements so a new migration is applied
+// once without a separate version counter. No SQL statement can contain NUL.
+func migrationFingerprint() string {
+	h := sha256.New()
+	for _, group := range [][]string{schemaStatements, incrementalAlterStatements} {
+		for _, stmt := range group {
+			h.Write([]byte(stmt))
+			h.Write([]byte{0})
+		}
+		h.Write([]byte{0})
+	}
+	return fmt.Sprintf("%x", h.Sum(nil))
+}
+
 func (s *SQLStore) migrate(ctx context.Context) error {
+	if s.dialect == DialectSQLite {
+		return s.migrateSQLite(ctx)
+	}
+	tx, err := s.pool.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := s.applySchema(ctx, tx); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func (s *SQLStore) migrateSQLite(ctx context.Context) error {
+	// The first CREATE IF NOT EXISTS may only read an existing schema.
+	// A deferred transaction then has to upgrade its snapshot to a writer,
+	// which can fail immediately with SQLITE_BUSY despite busy_timeout.
+	// Reserve the writer before inspecting the schema, on this connection only.
+	conn, err := s.pool.Conn(ctx)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	if _, err = conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
+		return fmt.Errorf("lock schema: %w", err)
+	}
+	if err = s.applySchema(ctx, conn); err == nil {
+		_, err = conn.ExecContext(ctx, "COMMIT")
+	}
+	if err != nil {
+		_, _ = conn.ExecContext(context.Background(), "ROLLBACK")
+	}
+	return err
+}
+
+func (s *SQLStore) applySchema(ctx context.Context, tx executor) error {
+	var fingerprint string
 	jsonType := "TEXT"
 	if s.dialect == DialectPostgres {
 		jsonType = "JSONB"
+		// Concurrent CREATE TABLE IF NOT EXISTS can still race while
+		// PostgreSQL creates the table's composite type. Serialize schema
+		// setup until commit. A failed migration releases the lock too.
+		if _, err := tx.ExecContext(ctx, "SELECT pg_advisory_xact_lock(hashtext('ashita.tessera.schema'))"); err != nil {
+			return fmt.Errorf("lock schema: %w", err)
+		}
+
+		// IF NOT EXISTS on an index or column still locks its table. A
+		// restarting replica must not replay DDL against active reviews.
+		if _, err := tx.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS tessera_migrations (
+            fingerprint TEXT PRIMARY KEY,
+            applied_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+        )`); err != nil {
+			return fmt.Errorf("create migration history: %w", err)
+		}
+		fingerprint = migrationFingerprint()
+		var applied bool
+		if err := tx.QueryRowContext(ctx, s.rebind("SELECT EXISTS (SELECT 1 FROM tessera_migrations WHERE fingerprint = ?)"), fingerprint).Scan(&applied); err != nil {
+			return fmt.Errorf("read migration history: %w", err)
+		}
+		if applied {
+			return nil
+		}
 	}
 	for i, stmt := range schemaStatements {
 		q := strings.ReplaceAll(stmt, "{{JSON}}", jsonType)
-		if _, err := s.db.ExecContext(ctx, q); err != nil {
+		if _, err := tx.ExecContext(ctx, q); err != nil {
 			return fmt.Errorf("migration statement %d failed: %w", i, err)
 		}
 	}
 	for _, stmt := range incrementalAlterStatements {
 		q := strings.ReplaceAll(stmt, "{{JSON}}", jsonType)
-		if _, err := s.db.ExecContext(ctx, q); err != nil {
-			msg := strings.ToLower(err.Error())
-			if strings.Contains(msg, "duplicate column") || strings.Contains(msg, "already exists") {
+		if s.dialect == DialectPostgres {
+			// A duplicate-column error would abort the whole transaction.
+			q = strings.Replace(q, "ADD COLUMN ", "ADD COLUMN IF NOT EXISTS ", 1)
+		}
+		if _, err := tx.ExecContext(ctx, q); err != nil {
+			if s.dialect == DialectSQLite && strings.Contains(strings.ToLower(err.Error()), "duplicate column") {
 				continue
 			}
 			return fmt.Errorf("incremental migration failed: %w", err)
+		}
+	}
+	if err := s.scopeDependencyKeys(ctx, tx); err != nil {
+		return fmt.Errorf("scope dependency keys: %w", err)
+	}
+	if s.dialect == DialectPostgres {
+		if _, err := tx.ExecContext(ctx, s.rebind("INSERT INTO tessera_migrations (fingerprint) VALUES (?)"), fingerprint); err != nil {
+			return fmt.Errorf("record migration: %w", err)
 		}
 	}
 	return nil

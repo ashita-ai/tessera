@@ -76,6 +76,8 @@ tessera diff schema/v1/storefront.graphql schema/v2/storefront.graphql
 | Change `CreateOrderInput.couponCode: String` &rarr; `String!` | **BREAKING** (contravariant input) | `GQL_INPUT_FIELD_TYPE_CHANGED` |
 | Change `CreateOrderInput.customerId: ID!` &rarr; `ID` | **Safe** | *(compatible)* |
 | Add `orders(region: String!)` without default | **BREAKING** | `GQL_ARG_ADDED_REQUIRED` |
+| Add `@oneOf` to a reachable input object | **BREAKING** in backward and full modes | `GQL_INPUT_ONEOF_ADDED` |
+| Remove `@oneOf` from a reachable input object | **BREAKING** in forward and full modes | `GQL_INPUT_ONEOF_REMOVED` |
 | Add `orders(region: String! = "us")` with default | **Safe** | *(compatible)* |
 | Remove `OrderStatus.PENDING` | **BREAKING** | `GQL_ENUM_VALUE_REMOVED` |
 | Remove a type or change `OBJECT` &rarr; `INTERFACE` | **BREAKING** | `GQL_TYPE_REMOVED`, `GQL_TYPE_KIND_CHANGED` |

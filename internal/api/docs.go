@@ -297,8 +297,13 @@ const apiDocsHTML = `<!doctype html>
   -d '{"path": "/path/to/repo", "auto_import": true}'</pre>
       </div>
       <div class="endpoint">
+        <div class="ep-head"><span class="method POST">POST</span><code class="path">/api/v1/discover/k8s/snapshot</code></div>
+        <p class="desc">Replace the Kubernetes bindings and inferred links for one namespace. Use the CLI on a workstation with kubectl access. This sends a derived map and keeps raw manifests local. An authenticated server requires an admin key.</p>
+        <pre>tessera discover k8s --context dev -n shop --import-local</pre>
+      </div>
+      <div class="endpoint">
         <div class="ep-head"><span class="method POST">POST</span><code class="path">/api/v1/discover/promote-edge</code></div>
-        <p class="desc">Promote an OTLP-observed or statically inferred edge into an officially declared <code>ServiceDependency</code> (audit-logged as <code>dependency.promoted</code>).</p>
+        <p class="desc">Create a declaration from an observed or inferred call. Use <code>interface_id</code> to limit its scope. Concrete paths resolve to a unique matching contract template. Existing declarations return HTTP 409 and retain their fields.</p>
       </div>
       <div class="endpoint">
         <div class="ep-head"><span class="method POST">POST</span><code class="path">/api/v1/discover/simulate-trace</code></div>
@@ -329,8 +334,8 @@ const apiDocsHTML = `<!doctype html>
 
     <section id="contracts">
       <h2>Contracts, PR Gate Check &amp; Stateless Diff</h2>
-      <div class="endpoint"><div class="ep-head"><span class="method POST">POST</span><code class="path">/api/v1/services/{id}/check</code></div><p class="desc">Dry-run compatibility check and traffic-weighted blast-radius verdict for CI/PR gates.</p></div>
-      <div class="endpoint"><div class="ep-head"><span class="method POST">POST</span><code class="path">/api/v1/services/{id}/publish</code></div><p class="desc">Atomically publish compatible contracts (201) or open a blocking ChangeSet (202) when breaking changes impact live or declared consumers.</p></div>
+      <div class="endpoint"><div class="ep-head"><span class="method POST">POST</span><code class="path">/api/v1/services/{id}/check</code></div><p class="desc">Preview compatibility and consumer impact. For edits, include <code>expected_contract_id</code> on each interface to match the revision you opened. An empty string expects no active revision. The result includes a <code>check_token</code>.</p></div>
+      <div class="endpoint"><div class="ep-head"><span class="method POST">POST</span><code class="path">/api/v1/services/{id}/publish</code></div><p class="desc">Publish contracts atomically (201) or open a blocking ChangeSet (202). To require the reviewed outcome, resend the same interfaces and force setting with the top-level <code>check_token</code> from your preview. On HTTP 409 <code>CHECK_STALE</code>, compare your draft with the current contract and check again.</p></div>
       <div class="endpoint"><div class="ep-head"><span class="method GET">GET</span><code class="path">/api/v1/interfaces/{id}/contracts</code></div><p class="desc">List version history for a service interface.</p></div>
       <div class="endpoint"><div class="ep-head"><span class="method GET">GET</span><code class="path">/api/v1/contracts/{id}</code></div><p class="desc">Retrieve an immutable published contract revision.</p></div>
       <div class="endpoint"><div class="ep-head"><span class="method POST">POST</span><code class="path">/api/v1/diff</code></div><p class="desc">Stateless protocol-native diff between any two OpenAPI, Protobuf, or GraphQL specs (plus optional SLO guarantees).</p></div>
@@ -338,11 +343,14 @@ const apiDocsHTML = `<!doctype html>
 
     <section id="changesets">
       <h2>Atomic ChangeSets &amp; Acknowledgments</h2>
-      <div class="endpoint"><div class="ep-head"><span class="method GET">GET</span><code class="path">/api/v1/changesets</code></div><p class="desc">List ChangeSets filterable by <code>service_id</code> and <code>status</code>.</p></div>
-      <div class="endpoint"><div class="ep-head"><span class="method GET">GET</span><code class="path">/api/v1/changesets/{id}</code></div><p class="desc">Inspect a ChangeSet and all downstream consumer acknowledgments.</p></div>
-      <div class="endpoint"><div class="ep-head"><span class="method POST">POST</span><code class="path">/api/v1/changesets/{id}/acknowledge</code></div><p class="desc">Record a consumer service response (<code>approved</code>, <code>migrating</code>, or <code>blocked</code>). Auto-publishes the ChangeSet once all blocking consumers approve.</p></div>
+      <div class="endpoint"><div class="ep-head"><span class="method GET">GET</span><code class="path">/api/v1/changesets</code></div><p class="desc">Search with <code>q</code> and filter by <code>service_id</code> or <code>status</code> before pagination.</p></div>
+      <div class="endpoint"><div class="ep-head"><span class="method GET">GET</span><code class="path">/api/v1/changesets/{id}</code></div><p class="desc">Inspect migration plans, consumer responses, traffic coverage gaps and changes since the review began.</p></div>
+      <div class="endpoint"><div class="ep-head"><span class="method POST">POST</span><code class="path">/api/v1/changesets/{id}/acknowledge</code></div><p class="desc">Record a consumer service response (<code>approved</code>, <code>migrating</code>, or <code>blocked</code>). Auto-publishes the ChangeSet once all blocking consumers approve and there are no traffic coverage gaps.</p></div>
       <div class="endpoint"><div class="ep-head"><span class="method POST">POST</span><code class="path">/api/v1/changesets/{id}/force-publish</code></div><p class="desc">Admin override to publish a pending ChangeSet with a mandatory audit-logged reason.</p></div>
-      <div class="endpoint"><div class="ep-head"><span class="method POST">POST</span><code class="path">/api/v1/changesets/{id}/withdraw</code></div><p class="desc">Withdraw a pending ChangeSet.</p></div>
+      <div class="endpoint"><div class="ep-head"><span class="method POST">POST</span><code class="path">/api/v1/changesets/{id}/refresh</code></div><p class="desc">As the producer team or an administrator, replace a pending ChangeSet after consumer impact changes. The new review starts without approvals. For a newer contract, preview a rebase.</p></div>
+      <div class="endpoint"><div class="ep-head"><span class="method POST">POST</span><code class="path">/api/v1/changesets/{id}/rebase/preview</code></div><p class="desc">Compare the proposed and published edits. Review overlapping paths, merged specifications and current callers before replacing a stale review.</p></div>
+      <div class="endpoint"><div class="ep-head"><span class="method POST">POST</span><code class="path">/api/v1/changesets/{id}/rebase</code></div><p class="desc">Supply the preview token and the same choices to create a new pending review. This withdraws the previous review and never publishes.</p></div>
+      <div class="endpoint"><div class="ep-head"><span class="method POST">POST</span><code class="path">/api/v1/changesets/{id}/withdraw</code></div><p class="desc">Withdraw a pending ChangeSet as the producer team or an administrator.</p></div>
     </section>
 
     <section id="topology">
@@ -351,8 +359,8 @@ const apiDocsHTML = `<!doctype html>
       <div class="endpoint"><div class="ep-head"><span class="method GET">GET</span><code class="path">/api/v1/topology/blast-radius/{id}</code></div><p class="desc">Transitive downstream blast-radius BFS traversal (optional <code>operation</code> and <code>depth</code> query params).</p></div>
       <div class="endpoint"><div class="ep-head"><span class="method GET">GET</span><code class="path">/api/v1/topology/drift</code></div><p class="desc">Contract-vs-reality drift report: shadow operations, zombie endpoints, undeclared consumers, stale dependencies, and SLO breaches.</p></div>
       <div class="endpoint"><div class="ep-head"><span class="method GET">GET</span><code class="path">/api/v1/dependencies</code></div><p class="desc">List directed dependency edges filterable by <code>consumer_service_id</code> and <code>producer_service_id</code>.</p></div>
-      <div class="endpoint"><div class="ep-head"><span class="method POST">POST</span><code class="path">/api/v1/dependencies</code></div><p class="desc">Declare or upsert an explicit consumer → producer dependency edge (optionally operation- and field-scoped).</p></div>
-      <div class="endpoint"><div class="ep-head"><span class="method DELETE">DELETE</span><code class="path">/api/v1/dependencies/{id}</code></div><p class="desc">Remove a dependency edge.</p></div>
+      <div class="endpoint"><div class="ep-head"><span class="method POST">POST</span><code class="path">/api/v1/dependencies</code></div><p class="desc">Declare a consumer → producer dependency. Include <code>expected_updated_at</code> with the original timestamp when editing or an empty string when creating. Send <code>used_fields: []</code> for full coverage.</p></div>
+      <div class="endpoint"><div class="ep-head"><span class="method DELETE">DELETE</span><code class="path">/api/v1/dependencies/{id}</code></div><p class="desc">Remove a dependency. Pass <code>expected_updated_at</code> in the query to guard against concurrent edits.</p></div>
     </section>
 
     <section id="otlp">
@@ -367,7 +375,7 @@ const apiDocsHTML = `<!doctype html>
       <h2>Embedded MCP Server (JSON-RPC 2.0)</h2>
       <div class="endpoint">
         <div class="ep-head"><span class="method POST">POST</span><code class="path">/mcp</code></div>
-        <p class="desc">Model Context Protocol endpoint for AI coding agents (also available over stdio via <code>tessera mcp</code>). Exposes tools including <code>tessera_service_map</code>, <code>tessera_blast_radius</code>, <code>tessera_check_change</code>, and <code>tessera_drift_report</code>.</p>
+        <p class="desc">Model Context Protocol endpoint for AI coding agents (also available over stdio via <code>tessera mcp</code>). Exposes tools including <code>tessera_service_map</code>, <code>tessera_blast_radius</code>, <code>tessera_inspect_service</code>, <code>tessera_check_contract</code>, and <code>tessera_drift_report</code>. Checkout tools are exclusive to <code>tessera mcp --local /path/to/project</code> over stdio.</p>
       </div>
     </section>
 
@@ -375,7 +383,7 @@ const apiDocsHTML = `<!doctype html>
       <h2>Audit Log, API Keys &amp; Webhooks</h2>
       <div class="endpoint"><div class="ep-head"><span class="method GET">GET</span><code class="path">/api/v1/audit</code></div><p class="desc">Append-only audit trail filterable by <code>entity_type</code>, <code>entity_id</code>, and <code>action</code>.</p></div>
       <div class="endpoint"><div class="ep-head"><span class="method GET">GET</span><code class="path">/api/v1/api-keys</code></div><p class="desc">List API keys for human users, CI pipelines, and AI agents.</p></div>
-      <div class="endpoint"><div class="ep-head"><span class="method POST">POST</span><code class="path">/api/v1/api-keys</code></div><p class="desc">Issue a new scoped API key (raw token returned once).</p></div>
+      <div class="endpoint"><div class="ep-head"><span class="method POST">POST</span><code class="path">/api/v1/api-keys</code></div><p class="desc">Admin only. Issue a new scoped API key (raw token returned once).</p></div>
       <div class="endpoint"><div class="ep-head"><span class="method DELETE">DELETE</span><code class="path">/api/v1/api-keys/{id}</code></div><p class="desc">Revoke an API key.</p></div>
       <div class="endpoint"><div class="ep-head"><span class="method GET">GET</span><code class="path">/api/v1/webhooks</code></div><p class="desc">List HMAC-signed outbound webhooks and Slack channels.</p></div>
       <div class="endpoint"><div class="ep-head"><span class="method POST">POST</span><code class="path">/api/v1/webhooks</code></div><p class="desc">Register a webhook or Slack notification target (SSRF-protected).</p></div>
@@ -628,18 +636,25 @@ paths:
   /api/v1/services/{id}/check:
     post:
       summary: Dry-run PR compatibility check & blast radius
+      description: Each interface can include expected_contract_id to require a matching active revision. An empty string requires no active revision.
       parameters:
         - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: environment, in: query, schema: { type: string } }
       responses:
-        "200": { description: Check verdict }
+        "200": { description: Check verdict including a check_token for optional conditional publication }
+        "409": { description: CHECK_STALE if an expected contract changed }
   /api/v1/services/{id}/publish:
     post:
       summary: Publish contracts or create an atomic ChangeSet
+      description: Optionally pass the check_token returned by check with identical interfaces and force setting to require the reviewed outcome.
       parameters:
         - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: environment, in: query, schema: { type: string } }
       responses:
+        "200": { description: No change or existing review }
         "201": { description: Contracts published }
         "202": { description: Atomic ChangeSet created }
+        "409": { description: Publication conflict including CHECK_STALE when a precondition fails }
   /api/v1/interfaces/{id}/contracts:
     get:
       summary: List contract revisions for an interface
@@ -731,6 +746,47 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/ScanResponse' }
+  /api/v1/discover/k8s/snapshot:
+    post:
+      summary: Replace Kubernetes bindings and inferred dependencies for one namespace
+      description: Used by tessera discover k8s --import-local. An empty map clears the namespace's Kubernetes evidence. Authenticated servers require an admin key.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [namespace, nodes, edges]
+              properties:
+                namespace: { type: string, minLength: 1, maxLength: 63 }
+                nodes:
+                  type: array
+                  items:
+                    type: object
+                    additionalProperties: false
+                    required: [name, kind, service_names]
+                    properties:
+                      name: { type: string }
+                      resource_name: { type: string }
+                      workload_kind: { type: string, enum: [Deployment, StatefulSet, DaemonSet, Service, ''] }
+                      kind: { type: string, enum: [service, database, queue, external] }
+                      service_names: { type: array, items: { type: string } }
+                      secret_refs: { type: integer, minimum: 0 }
+                      config_map_refs: { type: integer, minimum: 0 }
+                edges:
+                  type: array
+                  items:
+                    type: object
+                    additionalProperties: false
+                    required: [consumer, producer]
+                    properties:
+                      consumer: { type: string }
+                      producer: { type: string }
+      responses:
+        "200": { description: Resolved namespace map and import report }
+        "400": { description: Invalid or incomplete snapshot }
+        "403": { description: Admin scope required }
   /api/v1/discover/promote-edge:
     post:
       summary: Promote an observed or static edge into a declared dependency
@@ -744,10 +800,13 @@ paths:
               properties:
                 consumer_service_id: { type: string }
                 producer_service_id: { type: string }
+                interface_id: { type: string, description: Interface belonging to the producer }
                 operation_key: { type: string }
                 used_fields: { type: array, items: { type: string } }
       responses:
         "201": { description: Promoted declared dependency }
+        "400": { description: Invalid scope or unknown or ambiguous operation }
+        "409": { description: Declaration already exists }
   /api/v1/discover/simulate-trace:
     post:
       summary: Generate and ingest a correlated CLIENT->SERVER OTLP trace
@@ -797,18 +856,30 @@ paths:
         "200": { description: Dependency list }
     post:
       summary: Upsert a service dependency
+      description: Use expected_updated_at with the original updated_at timestamp for edits or an empty string for creation only. Omit it to allow unconditional writes. Send an empty used_fields array to restore full response coverage.
       responses:
         "201": { description: Dependency saved }
+        "409": { description: Declaration changed or was removed }
   /api/v1/dependencies/{id}:
     delete:
       summary: Delete a dependency
       parameters:
         - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: expected_updated_at, in: query, schema: { type: string, format: date-time } }
       responses:
         "204": { description: Deleted }
+        "404": { description: Dependency does not exist }
+        "409": { description: Dependency changed since the given timestamp }
   /api/v1/changesets:
     get:
       summary: List atomic ChangeSets
+      parameters:
+        - { name: q, in: query, schema: { type: string }, description: Search reviews and migration steps }
+        - { name: status, in: query, schema: { type: string } }
+        - { name: service_id, in: query, schema: { type: string } }
+        - { name: participant_id, in: query, schema: { type: string }, description: Exact producer or affected consumer service ID }
+        - { name: limit, in: query, schema: { type: integer } }
+        - { name: offset, in: query, schema: { type: integer } }
       responses:
         "200": { description: ChangeSet list }
   /api/v1/changesets/{id}:
@@ -823,6 +894,7 @@ paths:
       summary: Submit consumer acknowledgment for a ChangeSet
       parameters:
         - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: environment, in: query, schema: { type: string } }
       responses:
         "200": { description: Updated ChangeSet }
   /api/v1/changesets/{id}/force-publish:
@@ -832,9 +904,86 @@ paths:
         - { name: id, in: path, required: true, schema: { type: string } }
       responses:
         "200": { description: Force-published ChangeSet }
+  /api/v1/changesets/{id}/refresh:
+    post:
+      summary: Recalculate consumer impact and start a fresh review
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                actor: { type: string }
+      responses:
+        "201": { description: Pending replacement ChangeSet without approvals }
+        "403": { description: Requires the producer team or an administrator }
+        "409": { description: Review is current or closed, contract changed or a replacement already exists }
+  /api/v1/changesets/{id}/rebase/preview:
+    post:
+      summary: Preview a three-way merge of a stale review
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                choices:
+                  type: object
+                  description: Overlapping edits by interface name
+                  additionalProperties:
+                    type: object
+                    required: [active_contract_id, paths]
+                    properties:
+                      active_contract_id: { type: string }
+                      paths:
+                        type: object
+                        description: Decisions by JSON pointer
+                        additionalProperties: { type: string, enum: [active, proposed] }
+      responses:
+        "200": { description: Preview with conflicts or a merged check and a rebase_token when ready }
+        "400": { description: Invalid request }
+        "403": { description: Requires the producer team or an administrator }
+        "409": { description: The proposal or its baseline changed }
+  /api/v1/changesets/{id}/rebase:
+    post:
+      summary: Replace a stale review using its checked preview token
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [rebase_token]
+              properties:
+                actor: { type: string }
+                rebase_token: { type: string }
+                choices:
+                  type: object
+                  description: Overlapping edits by interface name
+                  additionalProperties:
+                    type: object
+                    required: [active_contract_id, paths]
+                    properties:
+                      active_contract_id: { type: string }
+                      paths:
+                        type: object
+                        description: Decisions by JSON pointer
+                        additionalProperties: { type: string, enum: [active, proposed] }
+      responses:
+        "201": { description: Pending replacement ChangeSet with no prior approvals }
+        "400": { description: Invalid request }
+        "403": { description: Requires the producer team or an administrator }
+        "409": { description: The proposal or its baseline changed }
   /api/v1/changesets/{id}/withdraw:
     post:
-      summary: Withdraw a pending ChangeSet
+      summary: Withdraw a pending ChangeSet as the producer team or an administrator
       parameters:
         - { name: id, in: path, required: true, schema: { type: string } }
       responses:
@@ -850,7 +999,7 @@ paths:
       responses:
         "200": { description: API key list }
     post:
-      summary: Create API key
+      summary: Create API key (admin only)
       responses:
         "201": { description: Issued API key }
   /api/v1/api-keys/{id}:

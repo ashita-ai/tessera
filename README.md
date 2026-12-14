@@ -1,114 +1,125 @@
 <p align="center">
-  <img src="assets/logo.png" alt="Tessera" width="300">
+  <img src="assets/logo.png" alt="Tessera" width="200">
 </p>
 
-<h3 align="center">Service topology mapping & native service contract coordination — built in Go</h3>
+<h3 align="center">What might break if I ship this change?</h3>
 
 <p align="center">
   <a href="#60-second-quickstart">Quickstart</a> &bull;
-  <a href="#auto-discovery">Auto-Discovery</a> &bull;
-  <a href="#protocol-native-engines">Protocol Engines</a> &bull;
-  <a href="#cli-reference">CLI</a> &bull;
-  <a href="#mcp-for-ai-agents">MCP</a> &bull;
+  <a href="#mcp-for-ai-agents">Connect an agent</a> &bull;
+  <a href="docs/getting-started/airflow.md">Explore Airflow</a> &bull;
+  <a href="docs/guides/ci-cd.md">CI</a> &bull;
   <a href="https://ashita-ai.github.io/tessera">Documentation</a>
 </p>
 
----
+**Tessera traces dependencies from architecture down to the line of code.** Give it a checkout to find callers, handlers and contracts. Give it a diff to see what changed and how to test it. Connect live traffic and teams to coordinate a rollout.
 
-In ancient Rome, a *tessera hospitalis* was a tablet broken in half between two parties as a contract of mutual obligation. Each side kept one piece; fitting them together proved the relationship.
+Suppose Orders drops `currency` from `GET /orders/{id}`. Two services call it. Checkout declares that it reads other fields. Billing reads `currency`. Tessera gives Payments a specific question and a test to run before approving.
 
-**Tessera v2** is a single static Go binary (`CGO_ENABLED=0`, ~24 MB) with zero runtime dependencies. It **maps your live service topology** from OpenTelemetry traces and repositories, **diffs native OpenAPI, gRPC (Protobuf), and GraphQL contracts** without lossy JSON Schema flattening, enforces **operational SLO guarantees**, and coordinates breaking changes through **consumer-aware atomic ChangeSets** — with an embedded React + D3 UI and a built-in **MCP server** for AI coding agents.
-
----
-
-## Architecture
-
-```mermaid
-flowchart LR
-  subgraph Sources["Auto-Discovery Inputs"]
-    OTEL["OpenTelemetry Traces<br/>gRPC :4317 &middot; HTTP /v1/traces"]
-    REPOS["Git Repos &amp; Local Scans<br/>tessera.yaml &middot; Compose &middot; K8s<br/>OpenAPI &middot; .proto &middot; .graphql"]
-    CI["CI / PR Gates<br/>tessera check &middot; publish"]
-  end
-
-  subgraph Binary["Tessera v2 Single Static Go Binary (:9440)"]
-    OTLP["OTLP Receiver<br/>CLIENT &rarr; SERVER Correlation"]
-    ENG["Protocol-Native Engines<br/>OpenAPI 3.x &middot; protocompile<br/>gqlparser &middot; SLO Diff"]
-    COORD["Atomic ChangeSet Coordinator<br/>Field-Aware Impact &amp; Acks"]
-    DRIFT["Drift &amp; Shadow API Engine<br/>Shadow &middot; Zombie &middot; SLO Breaches"]
-    API["REST v1 API &middot; /docs &middot; /openapi.yaml"]
-    UI["Embedded React + D3 UI"]
-    MCP["MCP Server<br/>stdio &amp; POST /mcp"]
-  end
-
-  subgraph Outputs["Storage & Notifications"]
-    DB["SQLite (embedded)<br/>or PostgreSQL"]
-    HOOKS["Signed Webhooks (HMAC-SHA256)<br/>&amp; Slack Block Kit"]
-    AGENTS["AI Coding Agents<br/>Claude Code &middot; Cursor &middot; Antigravity"]
-  end
-
-  OTEL --> OTLP --> DRIFT
-  REPOS --> ENG
-  CI --> API
-  ENG --> COORD
-  OTLP --> COORD
-  COORD --> DB
-  DRIFT --> DB
-  COORD --> HOOKS
-  API --> UI
-  MCP --> AGENTS
-```
-
----
+![Tessera asks Payments to verify Billing against a response without currency and shows the surrounding services](docs/assets/review.png)
 
 ## 60-Second Quickstart
 
-Run Tessera locally with an embedded in-memory SQLite database and a realistic seeded microservice topology (OpenAPI + gRPC + GraphQL services, live OTLP edges, a pending ChangeSet, and drift findings):
+[Download the binary](docs/getting-started/installation.md) or run `make build` and `export PATH="$PWD/bin:$PATH"` in this repository. The agent server, CLI and browser UI ship together.
 
-```bash
-# 1. Build the embedded UI + static Go binary
-make all
+| Start with | Run | Look for |
+|---|---|---|
+| A coding agent | [Connect Tessera over stdio](#mcp-for-ai-agents) | A caller, its handler and a test for the proposed change |
+| A Git checkout | `tessera review --head HEAD -f brief` | The latest commit compared with its first parent |
+| Uncommitted edits | `tessera review -f brief` | Tracked changes against `HEAD`. New files must be staged to be included. |
+| A service map | `tessera explore .` | Open the printed address and follow a call |
+| An empty machine | `tessera demo` | A pending review, sample traffic and two consumers of the same endpoint |
 
-# 2. Launch with seeded demo topology on :9440 (HTTP/UI/OTLP/MCP) and :4317 (OTLP gRPC)
-./bin/tessera serve --db sqlite://:memory: --seed-demo
+## MCP for AI Agents
 
-# 3. Explore the interactive Service Topology & Contract UI
-open http://localhost:9440
+Give the MCP client a directory it can read. Replace both absolute paths. This local mode runs offline with no database, instrumentation or running services.
 
-# 4. Inspect interactive API docs or OpenAPI spec
-open http://localhost:9440/docs
-curl -s http://localhost:9440/api/v1/stats | jq
+```json
+{
+  "mcpServers": {
+    "tessera": {
+      "command": "/absolute/path/to/tessera",
+      "args": ["mcp", "--local", "/absolute/path/to/project"]
+    }
+  }
+}
 ```
 
-Try an offline protocol-native diff immediately (zero server required):
+Try asking your agent this question.
 
-```bash
-tessera diff api/v1/orders.proto api/v2/orders.proto
+> Find a recent change that could break a consumer. Show the call site, what the reader expects, and the smallest test that would settle it. Tell me which part still needs a decision.
+
+1. **Before editing**, `tessera_context` searches by service, operation or file. A link from Compose and a call in source carry different evidence.
+2. **On a clean checkout**, `tessera_history` searches recent first-parent pairs for contract and Go JSON edits. Pass a returned `head_commit` to `tessera_review` as `commit`.
+3. **After editing**, `tessera_review` returns a short JSON brief. Read `status`, `coverage` and `unknowns` alongside `gate`. Page through findings or request the evidence for one `finding_id`.
+
+For shared deployments, use `POST /mcp`. Inspect a service and its current contract before checking a candidate. With a pending proposal, `tessera_get_changeset` accepts `action_only: true`. The result names one next action, its owner when known and what to verify. A stale baseline takes precedence over a request for approval. [Agent guide and examples](docs/guides/mcp-agents.md)
+
+### Start with your repository
+
+Run `tessera explore .`. Choose **Follow** on the map, then **Find operation** to inspect the provider. **Review changes** checks the working tree. Choose **Check HTTP routes** to compare registrations, then **Copy brief for agent** to share the bounded review. **Recent changes** opens past comparisons without switching branches.
+
+The [Airflow walkthrough](docs/getting-started/airflow.md) follows `GET /api/v2/version` from a TypeScript client to its Python handler and response fields.
+
+![Airflow caller, registration and OpenAPI response shown together](docs/assets/airflow-operation.png)
+
+You can also pass several checkouts or individual API files. This offline example uses the fixtures in the Tessera repository.
+
+```sh
+tessera explore testdata/storefront testdata/specs/catalog.yaml
 ```
 
----
+Follow `GET /books` from the TypeScript client to the catalog schema. The local map stays in memory until you press Ctrl+C. Rerun `explore` to rescan the map after edits. [Workspace guide](docs/getting-started/quickstart.md)
+
+### Work from the terminal
+
+```sh
+tessera scan . --format json
+tessera review --base origin/main --head HEAD --format brief
+tessera review --base origin/main --head HEAD --routes --format json
+```
+
+A passing gate can still carry a review finding. For example, an old Go reader can silently discard a renamed JSON key. The brief distinguishes a field-level decoder experiment from an actual call in the base revision. Test both rollout orders with complete messages. Use `--fail-on-wire` to make Go JSON findings and comparison gaps fail CI. [Review semantics and limits](docs/guides/ci-cd.md)
+
+### Try a complete review without a project
+
+```sh
+tessera demo
+```
+
+Open the printed URL. Select **Review impact**, inspect Billing’s migration plan and record **Migrating**. Choose **Approve** to simulate a completed migration and check the published contract. The demo uses loopback HTTP and in-memory SQLite. Restart it to reset the scenario.
+
+## Architecture
+
+Tessera is one Go binary with an embedded React UI, native contract engines and an optional OTLP receiver. Persistent deployments use SQLite or PostgreSQL. Local review needs only Git and the project files.
 
 ## Auto-Discovery
 
-Tessera builds and maintains your service contract graph across **three layers** so you never have to hand-maintain spreadsheets of service dependencies:
+| Evidence | What it can establish |
+|---|---|
+| Repositories, API specs, generated SDKs | Where a call, handler or operation is defined. SDK support alone cannot establish actual use. |
+| Compose and Kubernetes manifests | Which services are configured together and which probes depend on a route. |
+| Declared dependencies and `used_fields` | Which operations and fields a consumer says it needs. |
+| OpenTelemetry | Which calls were observed and when. Missing traffic can also mean missing instrumentation. |
 
-1. **Live OTLP Trace Receiver (`:4317` gRPC & `/v1/traces` HTTP)**
-   Ingests standard OpenTelemetry spans (protobuf or JSON) and correlates `CLIENT` &rarr; `SERVER` spans into `consumer -> producer -> operation` edges with call counts, error rates, and p50/p95/p99 latencies. Unknown services are auto-discovered zero-touch.
-2. **Git Repository Sync & Local Scanner (`/api/v1/repos`, `/api/v1/discover/scan`)**
-   Polls connected Git repositories (or scans directories locally) to discover `tessera.yaml` manifests, `docker-compose.yml` (`services:`, `depends_on:`, service URLs), Kubernetes manifests, OpenAPI 3.x specs, `.proto` files, `.graphql` schemas, and `CODEOWNERS`.
-3. **Drift & Shadow API Reconciliation (`/api/v1/topology/drift`)**
-   Continuously compares published contracts against live OTLP traffic to surface:
-   - `shadow_operation` — live traffic hitting undocumented endpoints
-   - `zombie_operation` — contracted operations with zero traffic (safe to delete)
-   - `undeclared_consumer` — live callers not registered as declared dependencies (one-click promote via `POST /api/v1/discover/promote-edge`)
-   - `stale_dependency` — declared dependencies with zero observed calls
-   - `slo_breach` — live p99 latency or error rate violating contracted SLO guarantees
+[Repository sync](docs/guides/git-repo-sync.md) keeps maps current. [Drift checks](docs/concepts/drift-detection.md) surface undocumented traffic, undeclared consumers, potentially stale dependencies and SLO violations.
+
+### Map a Kubernetes application
+
+Preview a rendered chart locally without granting cluster access.
+
+```bash
+helm template my-app ./chart --namespace shop | tessera discover k8s --file - -n shop
+tessera discover k8s --file manifests.yaml --format json
+```
+
+For a deployed application, run `tessera discover k8s --context dev -n shop`. The preview reads your local kubectl context. With `--import` or in the browser, **the server** runs kubectl using its own credentials. See the [discovery guide](docs/guides/docker.md#map-a-kubernetes-application) for permissions and limits.
 
 ---
 
 ## Protocol-Native Engines
 
-Tessera never flattens service specs into lossy JSON Schema. Each protocol runs a native compiler/parser with accurate compatibility semantics:
+Each engine compares the original protocol and its compatibility rules.
 
 | Engine | Implementation | What It Catches |
 |---|---|---|
@@ -119,9 +130,11 @@ Tessera never flattens service specs into lossy JSON Schema. Each protocol runs 
 
 ### Consumer-Aware Atomic ChangeSets
 
-- **One atomic ChangeSet per PR** spanning all modified interfaces of a service.
+- **One atomic ChangeSet per submission** covering changed interfaces. Retrying an identical pending review returns the existing proposal.
 - **Consumer `used_fields` filtering** prevents false-positive blocks when a removed response field isn't used by a downstream caller.
-- **Per-consumer acknowledgments** (`approved`, `migrating`, `blocked`) with migration deadlines and notes. When every blocking consumer approves, Tessera auto-publishes all contracts in the ChangeSet atomically.
+- **Missing consumer coverage** holds a breaking proposal for manual review by default. [Review options](docs/concepts/changesets.md#when-a-review-stalls)
+- **Stale review protection** prevents approval or forced publication when the baseline or consumer impact changes. Choose **Preview rebase** for a newer contract or **Refresh review** for a change in callers. Both replacement flows start a new review with no approvals.
+- **Per-consumer acknowledgments** (`approved`, `migrating`, `blocked`) with migration deadlines and notes. When all blocking consumers approve and affected traffic has known callers, Tessera auto-publishes all contracts in the ChangeSet atomically.
 - **Admin `force-publish`** escape hatch (mandatory reason, written to the append-only audit log) + **HMAC-SHA256 signed webhooks** (with SSRF protection) and **Slack Block Kit** alerts.
 
 ---
@@ -130,116 +143,39 @@ Tessera never flattens service specs into lossy JSON Schema. Each protocol runs 
 
 | Command | Purpose | Example |
 |---|---|---|
+| `tessera explore` | Start a temporary local browser map | `tessera explore .` |
+| `tessera explore` | Combine local projects and API files | `tessera explore ./web ./orders ./catalog.yaml` |
+| `tessera scan` | Map local services and dependencies | `tessera scan .` |
+| `tessera review` | Review a local diff with caller evidence | `tessera review --base origin/main -f brief` |
+| `tessera demo` | Try a pending proposal on loopback | `tessera demo` |
 | `tessera serve` | Start HTTP server (`:9440`), OTLP/gRPC (`:4317`), embedded UI, `/v1/traces`, `/mcp`, `/docs` | `tessera serve --addr :9440 --otlp-grpc :4317 --db sqlite://./tessera.db` |
 | `tessera diff` | Offline protocol-native diff (auto-detects protocol; exits `1` on breaking) | `tessera diff old.yaml new.yaml --mode backward --format table` |
 | `tessera check` | CI / PR compatibility & live blast-radius dry-run gate (`table`, `markdown`, `json`) | `tessera check --service orders-api --spec api/openapi.yaml --format markdown` |
+| `tessera changeset list` | Search pending proposals | `tessera changeset list --query currency` |
+| `tessera changeset show` | Inspect migration plans, responses and conflicts | `tessera changeset show ID` |
+| `tessera changeset ack` | Record a consumer response | `tessera changeset ack ID --consumer billing-svc --response migrating` |
+| `tessera changeset refresh` | Start a fresh review when consumer impact changes | `tessera changeset refresh ID` |
+| `tessera changeset rebase` | [Preview a three-way merge](docs/guides/ci-cd.md#merge-a-stale-proposal) when a newer contract has shipped | `tessera changeset rebase ID` |
+| `tessera changeset withdraw` | Close an obsolete draft | `tessera changeset withdraw ID --confirm` |
 | `tessera publish` | Auto-publish compatible updates or open an atomic ChangeSet on breaking changes | `tessera publish --manifest tessera.yaml --ref "PR#412" --actor alice` |
 | `tessera map` | Print live service topology from server or scan a local repo for specs & `CODEOWNERS` | `tessera map` / `tessera map --local .` |
-| `tessera mcp` | Run embedded JSON-RPC 2.0 MCP server over stdio for AI coding agents | `tessera mcp --db sqlite://./tessera.db` |
+| `tessera mcp` | Connect an agent over stdio | `tessera mcp --local .` |
 
 ---
 
 ## Pointing OpenTelemetry at Tessera
 
-Send traces directly to Tessera's embedded OTLP receivers:
+For a preview, open **Connect local traces** and copy the settings into the instrumented apps. Use the names on the map as `OTEL_SERVICE_NAME` values. Make a request across services, then check the caller and operation.
 
-- **OTLP/gRPC**: `tessera:4317`
-- **OTLP/HTTP** (protobuf or JSON): `http://tessera:9440/v1/traces`
-
-OpenTelemetry Collector exporter snippet:
-
-```yaml
-exporters:
-  otlp/tessera:
-    endpoint: tessera:4317
-    tls:
-      insecure: true
-
-service:
-  pipelines:
-    traces:
-      exporters: [otlp/tessera]
-```
-
-Or configure any OpenTelemetry SDK directly via environment variable:
-
-```bash
-export OTEL_EXPORTER_OTLP_TRACES_ENDPOINT="http://localhost:9440/v1/traces"
-```
-
----
-
-## MCP for AI Agents
-
-Tessera ships an embedded **Model Context Protocol (MCP)** server over both **stdio** (`tessera mcp`) and **HTTP** (`POST http://localhost:9440/mcp`), exposing five tools:
-
-- `tessera_service_map` — live service topology with call counts & latencies
-- `tessera_blast_radius` — direct & transitive downstream services impacted by a service or operation
-- `tessera_check_contract` — dry-run proposed OpenAPI, `.proto`, or GraphQL specs before editing code
-- `tessera_drift_report` — shadow APIs, zombie operations, undeclared consumers, and live SLO breaches
-- `tessera_pending_changesets` — open breaking-change proposals awaiting acknowledgments
-
-Add Tessera to Claude Code, Cursor, or Antigravity (stdio):
-
-```json
-{
-  "mcpServers": {
-    "tessera": {
-      "command": "tessera",
-      "args": ["mcp", "--db", "sqlite:///path/to/tessera.db"]
-    }
-  }
-}
-```
-
-Or connect any remote MCP client over HTTP to `POST http://localhost:9440/mcp`.
-
----
+A persistent server accepts OTLP/gRPC on port 4317 and OTLP/HTTP at `/v1/traces` on port 9440 by default. [Collector and SDK setup](docs/guides/otel-setup.md)
 
 ## Docker & PostgreSQL
 
-Run Tessera with PostgreSQL 16 via Docker Compose:
-
-```bash
-docker compose up --build
-```
-
-Or run the minimal Alpine container directly with embedded SQLite:
-
-```bash
-docker run -p 9440:9440 -p 4317:4317 \
-  -v tessera_data:/data \
-  -e DATABASE_URL=sqlite:///data/tessera.db \
-  ghcr.io/ashita-ai/tessera:latest
-```
-
-To scale on PostgreSQL, set `DATABASE_URL`:
-
-```bash
-export DATABASE_URL="postgres://tessera:tessera@localhost:5432/tessera?sslmode=disable"
-export AUTH_DISABLED="false"
-tessera serve --addr :9440 --otlp-grpc :4317
-```
-
----
+See [installation](docs/getting-started/installation.md) for SQLite and Compose, or the [Docker guide](docs/guides/docker.md) for a persistent deployment.
 
 ## Configuration
 
-| Variable | Description | Default |
-|---|---|---|
-| `TESSERA_HTTP_ADDR` | HTTP listen address (REST API, Web UI, OTLP/HTTP, MCP, `/docs`) | `:9440` |
-| `TESSERA_OTLP_GRPC_ADDR` | Embedded OTLP/gRPC trace receiver address (`off` to disable) | `:4317` |
-| `DATABASE_URL` | `sqlite://./tessera.db`, `sqlite://:memory:`, or `postgres://...` | `sqlite://./tessera.db` |
-| `AUTH_DISABLED` | Disable API key checks for local dev (`false` in production) | `true` |
-| `ENVIRONMENT` | Deployment label (`development` or `production`) | `development` |
-| `TESSERA_ZOMBIE_DAYS` | Days of zero traffic before flagging a contracted operation as zombie | `30` |
-| `TESSERA_ZERO_TRAFFIC_AUTOPASS` | Allow breaking changes on operations with zero traffic & zero consumers to pass | `false` |
-| `WEBHOOK_SECRET` | Default HMAC-SHA256 signing secret for outbound webhooks | *(empty)* |
-| `WEBHOOK_ALLOWED_DOMAINS` | Comma-separated domain allowlist for outbound webhooks | *(all public)* |
-| `TESSERA_ALLOW_PRIVATE_WEBHOOKS` | Permit webhook delivery to loopback/private IPs (local dev only) | `false` |
-| `CORS_ALLOWED_ORIGINS` | Comma-separated CORS origins | `*` |
-
----
+See the [configuration reference](docs/getting-started/configuration.md) for storage, listeners, authentication, telemetry and webhook settings. Configure authentication before exposing a server to a network.
 
 ## Documentation
 

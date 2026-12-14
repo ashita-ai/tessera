@@ -1,0 +1,244 @@
+package discovery
+
+import (
+	"fmt"
+	"net/url"
+	"sort"
+	"strings"
+
+	"github.com/ashita-ai/tessera/internal/domain"
+	"github.com/ashita-ai/tessera/internal/topology"
+)
+
+// Calls retain just enough of the source to look up an operation. Never
+// include the request URL, body, or argument expressions in scan evidence.
+type httpCall struct {
+	key, host, env, location string
+}
+
+func isProbe(key string) bool {
+	switch key {
+	case "GET /health", "GET /healthz", "GET /ready", "GET /readyz", "GET /livez", "GET /metrics":
+		return true
+	}
+	return false
+}
+
+// Keep newlines and byte offsets intact for location diagnostics. Later
+// checks for URLs, environment keys and proxy hints also skip these comments.
+func maskComment(src string, masked []byte, start, end int) []byte {
+	if masked == nil {
+		masked = []byte(src)
+	}
+	for i := start; i < end; i++ {
+		if masked[i] != '\n' {
+			masked[i] = ' '
+		}
+	}
+	return masked
+}
+
+// A leading placeholder represents a dynamic base URL. Retain its origin
+// when it comes from a named environment variable.
+func splitOrigin(raw string) (path, env string) {
+	if strings.HasPrefix(raw, "{") {
+		if key, rest, ok := strings.Cut(raw[1:], "}"); ok {
+			return rest, key
+		}
+	}
+	return raw, ""
+}
+
+func (sig *codeSignals) addCall(method, raw, env, location string) {
+	var host string
+	raw, _, _ = strings.Cut(raw, "?")
+	raw, _, _ = strings.Cut(raw, "#")
+	if strings.HasPrefix(raw, "https://") || strings.HasPrefix(raw, "http://") {
+		u, err := url.Parse(raw)
+		if err != nil || u.User != nil || u.Hostname() == "" {
+			return
+		}
+		host, raw = strings.ToLower(u.Hostname()), u.Path
+	}
+	if strings.HasPrefix(raw, "//") || strings.ContainsAny(raw, "\n\t ") {
+		return
+	}
+	// A bare root carries no identifying path. Only consider an explicit
+	// address, never a path-only match to whichever server has GET /.
+	if path := normalizeRoutePath(raw); path != "" && (path != "/" || host != "" || env != "") {
+		sig.calls = append(sig.calls, httpCall{method + " " + path, host, env, location})
+	}
+}
+
+func (sig *codeSignals) addRoute(method, path, file string, line int) {
+	path = normalizeRoutePath(path)
+	if path == "" {
+		return
+	}
+	key := method + " " + path
+	if !sig.routes[key] {
+		sig.locations[key] = fmt.Sprintf("%s:%d", file, line)
+		sig.routes[key] = true
+	}
+}
+
+func isHTTPMethod(method string) bool {
+	switch method {
+	case "GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS", "TRACE":
+		return true
+	}
+	return false
+}
+
+// A service may have a route in code which is absent from its contract. Keep
+// both indexes, but publish evidence under the contract's parameter spelling.
+type httpTarget struct {
+	name   string
+	routes map[string]domain.Operation
+	hosts  map[string]bool
+}
+
+func routeShape(key string) string {
+	return reBraceParam.ReplaceAllString(key, "{}")
+}
+
+func httpTargets(svcs map[string]*serviceRecord, signals map[string]*codeSignals, specs []specInventory) []httpTarget {
+	byService := map[string]*httpTarget{}
+	for name, svc := range svcs {
+		if svc.kind == domain.NodeService {
+			byService[name] = &httpTarget{name: name, routes: map[string]domain.Operation{}, hosts: map[string]bool{strings.ToLower(name): true}}
+		}
+	}
+	declared := map[string]map[string]bool{}
+	for _, spec := range specs {
+		t := byService[spec.service]
+		if t == nil {
+			continue
+		}
+		if declared[t.name] == nil {
+			declared[t.name] = map[string]bool{}
+		}
+		for host := range spec.hosts {
+			t.hosts[host] = true
+		}
+		for op := range spec.operations {
+			declared[t.name][routeShape(op)] = true
+			t.routes[op] = domain.Operation{Key: op}
+		}
+	}
+	var all []httpTarget
+	for name, target := range byService {
+		if sig := signals[name]; sig != nil {
+			for op := range sig.routes {
+				if !declared[name][routeShape(op)] {
+					target.routes[op] = domain.Operation{Key: op}
+				}
+			}
+		}
+		if len(target.routes) > 0 {
+			all = append(all, *target)
+		}
+	}
+	sort.Slice(all, func(i, j int) bool { return all[i].name < all[j].name })
+	return all
+}
+
+// Require a known operation on exactly one plausible producer. An explicit
+// host is authoritative, so external calls cannot bind to a local namesake
+// solely because the request paths happen to look alike.
+func matchHTTPCall(consumer *serviceRecord, call httpCall, targets []httpTarget, svcs map[string]*serviceRecord, bindings repoBindings) (producer, operation string) {
+	hints := consumer.deps
+	if call.env != "" {
+		hints = map[string]bool{}
+		for _, name := range consumer.envServices(call.env, svcs) {
+			hints[name] = true
+		}
+	}
+	bound, resolved := bindings.forCaller(call.host, consumer)
+	strongest := 0
+	for _, target := range targets {
+		score := 1
+		switch {
+		case resolved:
+			if target.name != bound {
+				continue
+			}
+			score = 3
+		case call.host != "":
+			if !svcs[target.name].matchesCodeHost(call.host, consumer, target.hosts) {
+				continue
+			}
+			score = 3
+		case hints[target.name]:
+			score = 2
+		case call.env != "":
+			continue
+		case isProbe(call.key):
+			continue
+		}
+		op := topology.MatchContractOp(call.key, target.routes)
+		if op == "" {
+			continue
+		}
+		if target.name == consumer.name && call.host == "" && call.env == "" {
+			return "", ""
+		}
+		if score > strongest {
+			strongest = score
+			producer, operation = target.name, op
+		} else if score == strongest {
+			producer, operation = "", ""
+		}
+	}
+	return producer, operation
+}
+
+func addHTTPDependencies(apps []*serviceRecord, svcs map[string]*serviceRecord, signals map[string]*codeSignals, specs []specInventory, res *AutoDetectResult, addDep func(domain.InferredDepInfo)) {
+	// A collection or its dynamic item lookup (e.g. /books/{}) could
+	// just as easily be an external API. For Go clients without a known
+	// origin, require supporting deployment or manifest evidence.
+	type pair struct{ from, to string }
+	configured := map[pair]bool{}
+	for _, d := range res.Dependencies {
+		if !strings.HasPrefix(d.Source, "code:") || d.Source == "code:client-snapshot" {
+			configured[pair{d.Consumer, d.Producer}] = true
+		}
+	}
+
+	targets := httpTargets(svcs, signals, specs)
+	for _, rec := range apps {
+		// Resolve all calls before adding edges so earlier calls cannot
+		// silently break ties on later ambiguous routes.
+		var edges []domain.InferredDepInfo
+		for _, call := range signals[rec.name].calls {
+			if signals[rec.name].opaqueOrigins[call.env] {
+				continue
+			}
+			producer, op := matchHTTPCall(rec, call, targets, svcs, res.serviceBindings)
+			if call.host == "" && call.env == "" && rec.language == "go" && strings.Count(strings.TrimSuffix(call.key, "/{}"), "/") == 1 && !configured[pair{rec.name, producer}] {
+				continue
+			}
+			if producer != "" && producer != rec.name {
+				edges = append(edges, domain.InferredDepInfo{
+					Consumer: rec.name, Producer: producer, OperationKey: op, Source: "code:http", Evidence: call.location,
+				})
+			}
+		}
+		for _, edge := range edges {
+			addDep(edge)
+		}
+	}
+}
+
+func (rec *serviceRecord) matchesCodeHost(host string, caller *serviceRecord, declared map[string]bool) bool {
+	if rec == nil {
+		return false
+	}
+	host = strings.TrimSuffix(host, ".")
+	canonical := strings.ToLower(rec.name)
+	if declared[host] || host == canonical || rec.aliases[host] != "" {
+		return rec.matchesCallerNamespace(host, caller)
+	}
+	name, ns := kubeDNSParts(host)
+	return name != "" && (name == canonical || rec.aliases[name] != "") && rec.matchesQualifiedHost(host, name, ns)
+}

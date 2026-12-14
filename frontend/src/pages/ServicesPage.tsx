@@ -1,9 +1,9 @@
 import { useMemo, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
-import { api, type NodeKind } from "@/lib/api";
+import { api, loadServiceCatalog, type NodeKind } from "@/lib/api";
 import { LanguageBadge, NodeKindBadge, ProtocolBadge, TierBadge } from "@/components/shared/Badges";
-import { EmptyState, Skeleton } from "@/components/shared/EmptyState";
+import { EmptyState, LoadError, Skeleton } from "@/components/shared/EmptyState";
 import { PlusIcon, SearchIcon } from "@/components/shared/Icons";
 import { RegisterServiceModal } from "@/components/shared/RegisterServiceModal";
 import {
@@ -25,9 +25,9 @@ export function ServicesPage() {
   const [tierFilter, setTierFilter] = useState("");
   const [registerOpen, setRegisterOpen] = useState(false);
 
-  const { data: servicesData, isLoading } = useQuery({
+  const { data: servicesData, isLoading, error, refetch } = useQuery({
     queryKey: ["services"],
-    queryFn: () => api.listServices({ limit: 300 }),
+    queryFn: loadServiceCatalog,
   });
 
   const { data: topoData } = useQuery({
@@ -48,7 +48,7 @@ export function ServicesPage() {
     return map;
   }, [topoData]);
 
-  const allServices = servicesData?.services ?? [];
+  const allServices = useMemo(() => servicesData?.services ?? [], [servicesData]);
 
   const kindCounts = useMemo(() => {
     const counts: Record<NodeKind, number> = { service: 0, database: 0, queue: 0, external: 0 };
@@ -196,6 +196,8 @@ export function ServicesPage() {
             <Skeleton key={i} className="h-14 w-full rounded-lg" />
           ))}
         </div>
+      ) : error ? (
+        <LoadError resource="services" error={error} retry={refetch} />
       ) : filtered.length === 0 ? (
         <EmptyState
           title="No matching services or dependencies"

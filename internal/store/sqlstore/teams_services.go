@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/ashita-ai/tessera/internal/domain"
 	"github.com/ashita-ai/tessera/internal/store"
@@ -166,7 +167,18 @@ func (s *SQLStore) GetService(ctx context.Context, id string) (*domain.Service, 
 		s.kind, s.language, s.runtime_needs, s.repo_url, s.repo_path, s.otel_service_name, s.tier, s.tags, s.metadata, s.created_at, s.updated_at, s.deleted_at
 		FROM services s LEFT JOIN teams t ON t.id = s.owner_team_id
 		WHERE s.id = ? AND s.deleted_at IS NULL`)
-	return scanServiceRow(s.db.QueryRowContext(ctx, q, id), id)
+	if s.dialect == DialectPostgres && s.db != s.pool && !s.snapshot {
+		// A review relies on the owner of every affected consumer through
+		// commit. Reciprocal producers may already hold opposite write locks,
+		// so never wait on a second service row. SQLite has one writer.
+		q += " FOR SHARE OF s NOWAIT"
+	}
+	svc, err := scanServiceRow(s.db.QueryRowContext(ctx, q, id), id)
+	var lockErr *pgconn.PgError
+	if errors.As(err, &lockErr) && lockErr.Code == "55P03" {
+		return nil, domain.Conflict("SERVICE_BUSY", "An affected service is being updated. Retry after the other update finishes.")
+	}
+	return svc, err
 }
 
 func (s *SQLStore) GetServiceByName(ctx context.Context, name, env string) (*domain.Service, error) {
@@ -236,9 +248,8 @@ func (s *SQLStore) ListServices(ctx context.Context, f store.ServiceFilter) ([]d
 		args = append(args, f.Environment)
 	}
 	if f.Query != "" {
-		where = append(where, "(LOWER(s.name) LIKE ? OR LOWER(s.description) LIKE ?)")
-		pat := "%" + strings.ToLower(f.Query) + "%"
-		args = append(args, pat, pat)
+		where = append(where, `LOWER(s.id || ' ' || s.name || ' ' || s.display_name || ' ' || s.description || ' ' || s.otel_service_name || ' ' || COALESCE(t.name,'')) LIKE ? ESCAPE '!'`)
+		args = append(args, searchPattern(f.Query))
 	}
 	limit := f.Limit
 	if limit <= 0 {
@@ -247,7 +258,7 @@ func (s *SQLStore) ListServices(ctx context.Context, f store.ServiceFilter) ([]d
 	q := fmt.Sprintf(`SELECT s.id, s.name, s.display_name, s.description, s.environment, s.owner_team_id, COALESCE(t.name, ''),
 		s.kind, s.language, s.runtime_needs, s.repo_url, s.repo_path, s.otel_service_name, s.tier, s.tags, s.metadata, s.created_at, s.updated_at, s.deleted_at
 		FROM services s LEFT JOIN teams t ON t.id = s.owner_team_id
-		WHERE %s ORDER BY s.name ASC LIMIT ? OFFSET ?`, strings.Join(where, " AND "))
+		WHERE %s ORDER BY s.name ASC, s.id ASC LIMIT ? OFFSET ?`, strings.Join(where, " AND "))
 	args = append(args, limit, f.Offset)
 
 	rows, err := s.db.QueryContext(ctx, s.rebind(q), args...)
@@ -289,7 +300,11 @@ func (s *SQLStore) ListServices(ctx context.Context, f store.ServiceFilter) ([]d
 }
 
 func (s *SQLStore) UpdateService(ctx context.Context, svc *domain.Service) error {
-	svc.UpdatedAt = time.Now().UTC()
+	expected := svc.UpdatedAt
+	now := time.Now().UTC()
+	if !now.After(expected) {
+		now = expected.Add(time.Nanosecond)
+	}
 	if svc.Kind == "" {
 		svc.Kind = domain.NodeService
 	}
@@ -303,21 +318,32 @@ func (s *SQLStore) UpdateService(ctx context.Context, svc *domain.Service) error
 	if svc.RuntimeNeeds != nil {
 		needsJSON = marshalJSON(svc.RuntimeNeeds)
 	}
-	q := s.rebind(`UPDATE services
+	q := `UPDATE services
 		SET display_name = ?, description = ?, owner_team_id = ?, kind = ?, language = ?, runtime_needs = ?,
 		    repo_url = ?, repo_path = ?, otel_service_name = ?, tier = ?, tags = ?, metadata = ?, updated_at = ?
-		WHERE id = ? AND deleted_at IS NULL`)
-	res, err := s.db.ExecContext(ctx, q,
+		WHERE id = ? AND deleted_at IS NULL`
+	args := []any{
 		svc.DisplayName, svc.Description, svc.OwnerTeamID, string(svc.Kind), svc.Language, needsJSON,
 		svc.RepoURL, svc.RepoPath, svc.OTelServiceName, string(svc.Tier), marshalJSON(svc.Tags), marshalJSON(svc.Metadata),
-		formatTime(svc.UpdatedAt), svc.ID,
-	)
+		formatTime(now), svc.ID,
+	}
+	// A background refresh can hold a snapshot across an ownership change.
+	// Match both timestamp encodings used by existing databases.
+	if !expected.IsZero() {
+		q += " AND updated_at IN (?, ?)"
+		args = append(args, formatTime(expected), expected.UTC().Format(time.RFC3339Nano))
+	}
+	res, err := s.db.ExecContext(ctx, s.rebind(q), args...)
 	if err != nil {
 		return err
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
-		return domain.NotFound("service", svc.ID)
+		if _, err := s.GetService(ctx, svc.ID); err != nil {
+			return err
+		}
+		return domain.Conflict("SERVICE_STALE", "This service changed since it was loaded. Reload the current service and retry your update.")
 	}
+	svc.UpdatedAt = now
 	return nil
 }
 

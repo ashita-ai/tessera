@@ -7,10 +7,10 @@ When a pull request modifies both `orders-http` (OpenAPI) and `orders-grpc` (Pro
 ```mermaid
 stateDiagram-v2
   [*] --> Check: tessera check / publish
-  Check --> AutoPublished: Compatible OR 0 blocking consumers
-  Check --> Pending: Breaking change impacts >= 1 consumer
+  Check --> AutoPublished: Compatible or known consumers unaffected
+  Check --> Pending: Blocking consumers or unknown coverage
   Pending --> Pending: Consumer acks (migrating / blocked / partial approved)
-  Pending --> Published: All blocking consumers approved (auto-publish)
+  Pending --> Published: All blocking consumers approved and no coverage gaps
   Pending --> ForcePublished: Admin force-publish (reason required, audit-logged)
   Pending --> Withdrawn: Producer withdraws proposal
 ```
@@ -18,13 +18,45 @@ stateDiagram-v2
 1. **Dry-run in CI (`POST /api/v1/services/{id}/check` or `tessera check`)** — Diffs every submitted interface in the PR against its active contract (schema + SLO guarantees) and computes the exact set of impacted downstream services without mutating state.
 2. **Publish (`POST /api/v1/services/{id}/publish` or `tessera publish`)**:
    - **No changes**: returns `action: "no_change"`.
-   - **Compatible update (or 0 blocking consumers)**: immediately deprecates prior active contracts, publishes new immutable versions with computed semver (`patch`/`minor`/`major`), records an audit event, and returns HTTP `201` (`action: "published"`).
+   - **Compatible update or known consumers unaffected**: immediately deprecates prior active contracts, publishes new immutable versions with computed semver (`patch`/`minor`/`major`), records an audit event, and returns HTTP `201` (`action: "published"`).
    - **Breaking change with blocking consumers**: opens **one atomic `ChangeSet`** containing all modified interfaces and all impacted consumers, notifies owning teams via signed webhooks and Slack Block Kit, and returns HTTP `202` (`action: "proposal_created"`).
 3. **Consumer Acknowledgments (`POST /api/v1/changesets/{id}/acknowledge`)** — Each impacted downstream service responds with:
    - `approved` — Ready for the producer to ship.
    - `migrating` — Actively updating client code (can attach a `migration_deadline` timestamp and `notes`).
    - `blocked` — Cannot migrate yet; explains blocker in `notes`.
-4. **Automatic Atomic Publishing** — The instant the last blocking consumer service submits `approved`, Tessera atomically publishes **every interface contract** inside the ChangeSet, marks the ChangeSet `published`, appends an audit event, and emits `changeset.resolved` notifications.
+4. **Automatic Atomic Publishing** — When there are no traffic coverage gaps and the last blocking consumer service submits `approved`, Tessera atomically publishes **every interface contract** inside the ChangeSet, marks the ChangeSet `published`, appends an audit event, and emits `changeset.resolved` notifications.
+
+## When a review stalls
+
+- **No caller data.** A breaking update waits for review by default. Register dependencies or ingest traces. If this identifies affected consumers, refresh the review. If you verify that all known consumers are unaffected, withdraw and resubmit for a new publication decision. An administrator can override the hold with a written reason. For isolated environments, `TESSERA_ZERO_TRAFFIC_AUTOPASS=true` permits publication when the service has no known consumers and no observed calls.
+- **Traffic with no identified consumer.** A server span can show an operation is in use even when the caller is unknown. Check `coverage_gaps` in the review. An unrelated dependency cannot account for those calls. Tessera saves approvals and holds publication. Declare a consumer for the listed operation or supply correlated traces. Refresh if the affected work changed. Otherwise submit the final approval again. An administrator can override the hold with a written reason.
+- **A retry.** The same actor resubmitting the same source, title, description, changes and reviewers reuses the pending proposal with HTTP 200 and `proposal_existing`. Approvals survive the retry.
+- **Consumer impact changed.** `CHANGESET_IMPACT_CHANGED` identifies added or removed consumers, ownership changes and differences in migration work. Tessera rechecks pending drafts against current compatibility rules. New breaking findings after an upgrade require a fresh review even when the same consumers are involved. Call counts alone never reset a review. Check the preview with `tessera changeset show ID`, then choose **Refresh review** or run `tessera changeset refresh ID`. The producer team or an administrator can do this.
+- **Draft no longer valid.** `CHANGESET_INVALID` shows why a fresh submission would fail. Withdraw the draft and submit a corrected version. Neither approval nor force publication can bypass this check.
+- **A newer contract shipped.** `CHANGESET_STALE` shows what changed since the review began. Choose **Preview rebase** or run [`tessera changeset rebase ID`](../guides/ci-cd.md#merge-a-stale-proposal). A stale proposal cannot be refreshed, approved or force-published.
+- **A failed publication.** Contract writes, final acknowledgment, status and audit events share one database transaction. A failure rolls back that transition. Notifications follow commit.
+
+A refresh keeps the draft and source reference, withdraws the old ChangeSet and creates a pending replacement in one transaction. Its audit entries link both IDs. Prior approvals, deadlines and notes stay on the old review. The replacement starts with no responses, even if the consumer list is empty. Refresh never publishes a contract.
+
+Follow **Open replacement review** from a withdrawn review to find its successor. Use **Open previous review** to read the original responses. These links also appear in `tessera changeset show ID`. The review API and MCP tool expose the adjacent IDs as `replacement_changeset_id` and `replaces_changeset_id` when available, including after a rebase.
+
+## Resolve overlapping edits
+
+Suppose a draft removes a field while a teammate publishes a description change. Both of you also edited `info.version`. Open the pending review and choose **Preview rebase**.
+
+1. Tessera compares the original document, the current contract and the draft. It keeps both independent OpenAPI edits. At `/info/version`, choose **Keep active** or **Use proposed**. Lists are a single choice because changing their order can change the meaning.
+2. Choose **Preview merged result**. Inspect the specification, compare it with the active contract and review the affected consumers. Copy the merged specification into the source repository and check its formatting and comments.
+3. Choose **Replace review** to withdraw the old proposal and open a pending replacement in one transaction. This leaves the active contract unchanged. Ask consumers to review the new version. Previous responses remain on the withdrawn review.
+
+If another edit lands before replacement, start a fresh preview. If Tessera cannot reconcile the documents, merge them in the repository, run `tessera check`, withdraw the obsolete proposal and submit the revised draft. If everything is already active, verify the active contract before withdrawing the obsolete proposal.
+
+## Reading a migration plan
+
+Use `tessera changeset list -q currency` to find pending reviews that touch a field, then `tessera changeset show ID` to inspect the work by consumer. Each step identifies the interface, operation, change and a suggested test. Copy a single consumer’s plan from the web UI to share it. The suggestions come from compatibility rules. Run the tests in the consumer’s repository before approving.
+
+For example, if Billing reads `currency` and Checkout reads `total_cents`, removing both fields gives each team a different task on the same endpoint. If Billing changes its field declaration during review, Tessera rechecks the work even if both teams are still involved. Older reviews without migration steps retain operation-level checks.
+
+For shared Protobuf and GraphQL types, Tessera follows the original schema from operation inputs and results through nested types. It keeps a broader scope when it cannot determine which operations use a type.
 
 ## Consumer Field-Level Impact Filtering (`used_fields`)
 
