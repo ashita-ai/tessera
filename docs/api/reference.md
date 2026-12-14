@@ -197,11 +197,13 @@ curl -s -X POST http://localhost:9440/api/v1/services/orders-api/publish \
 | `GET` | `/api/v1/topology/drift` | Reconcile contracts vs. live OTLP traffic (`shadow_operation`, `zombie_operation`, `undeclared_consumer`, `stale_dependency`, `slo_breach`). Query param: `service_id`. |
 | `GET` | `/api/v1/dependencies` | List dependency edges. Query params: `consumer_service_id`, `producer_service_id`. |
 | `POST` | `/api/v1/dependencies` | Upsert a dependency by consumer, producer, interface, operation and source. Omitting `used_fields` keeps the previous projection. Send `[]` to include all fields. Returns the stored edge with its stable ID. |
-| `DELETE` | `/api/v1/dependencies/{id}` | Delete a dependency edge (`admin` scope). |
+| `DELETE` | `/api/v1/dependencies/{id}` | Delete a dependency edge (`admin` scope). Pass the row's URL-encoded `updated_at` as the `expected_updated_at` query parameter to reject a stale deletion. |
 
 Use the producer's `interface_id` when two interfaces expose the same operation. For instance, a caller can depend on `price` in the public API and only `id` in the internal API. Omitting the ID creates or updates a separate declaration covering every matching interface. Keep the same interface ID when editing. List responses include `interface_name` for a known interface.
 
 For declarations, send `expected_updated_at` with the timestamp from the current row to guard an edit, or an empty string to create only. A conflicting edit returns HTTP 409 with `DECLARATION_STALE`. Reload the declaration and reconcile your changes before saving.
+
+The REST API records successful declaration writes, promotions and removals as `dependency.declared`, `dependency.promoted` and `dependency.deleted`. Each event and its change commit together. Use `GET /api/v1/audit?entity_type=dependency&entity_id=<id>` to see the history, including the fields at deletion.
 
 When upgrading a database with the older four-column dependency key, back it up and stop older writers before starting the new binary. The upgrade preserves existing IDs and discovery origins. Earlier writes may already have replaced a declaration for another interface. Check those operations and restore any missing declarations.
 
@@ -235,7 +237,7 @@ curl -s "http://localhost:9440/api/v1/topology/drift?service_id=orders-api" | jq
 | `DELETE` | `/api/v1/repos/{id}` | Disconnect a repository (`admin` scope). |
 | `POST` | `/api/v1/repos/{id}/sync` | Trigger an immediate Git clone/pull and discovery sync. |
 | `POST` | `/api/v1/discover/scan` | Scan a local directory path for `tessera.yaml`, Docker Compose, K8s manifests, API specs, and `CODEOWNERS`. |
-| `POST` | `/api/v1/discover/promote-edge` | Promote an OTLP-observed `undeclared_consumer` edge to a `declared` dependency. |
+| `POST` | `/api/v1/discover/promote-edge` | Create a declaration from an observed or inferred call. Include `interface_id` to limit the scope. A duplicate returns HTTP 409 and preserves existing fields. |
 | `POST` | `/api/v1/discover/simulate-trace` | Emit synthetic OTLP spans into Tessera to test live topology & drift workflows. |
 
 ```bash
@@ -260,6 +262,8 @@ curl -s -X POST http://localhost:9440/api/v1/discover/promote-edge \
     "operation_key": "GET /orders/{id}"
   }' | jq
 ```
+
+Promotion uses the producer's active operations. A request such as `GET /orders/42` is stored under `GET /orders/{id}` when that is the unique best match. If routes tie, select an interface or supply its template explicitly. If no active operation matches, check the producer's contract for a missing route. Before a producer publishes any operations you can declare a key directly. To revise a declaration, use `POST /api/v1/dependencies` with its current timestamp.
 
 ---
 

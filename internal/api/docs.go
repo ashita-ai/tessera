@@ -303,7 +303,7 @@ const apiDocsHTML = `<!doctype html>
       </div>
       <div class="endpoint">
         <div class="ep-head"><span class="method POST">POST</span><code class="path">/api/v1/discover/promote-edge</code></div>
-        <p class="desc">Promote an OTLP-observed or statically inferred edge into an officially declared <code>ServiceDependency</code> (audit-logged as <code>dependency.promoted</code>).</p>
+        <p class="desc">Create a declaration from an observed or inferred call. Use <code>interface_id</code> to limit its scope. Concrete paths resolve to a unique matching contract template. Existing declarations return HTTP 409 and retain their fields.</p>
       </div>
       <div class="endpoint">
         <div class="ep-head"><span class="method POST">POST</span><code class="path">/api/v1/discover/simulate-trace</code></div>
@@ -360,7 +360,7 @@ const apiDocsHTML = `<!doctype html>
       <div class="endpoint"><div class="ep-head"><span class="method GET">GET</span><code class="path">/api/v1/topology/drift</code></div><p class="desc">Contract-vs-reality drift report: shadow operations, zombie endpoints, undeclared consumers, stale dependencies, and SLO breaches.</p></div>
       <div class="endpoint"><div class="ep-head"><span class="method GET">GET</span><code class="path">/api/v1/dependencies</code></div><p class="desc">List directed dependency edges filterable by <code>consumer_service_id</code> and <code>producer_service_id</code>.</p></div>
       <div class="endpoint"><div class="ep-head"><span class="method POST">POST</span><code class="path">/api/v1/dependencies</code></div><p class="desc">Declare a consumer → producer dependency. Include <code>expected_updated_at</code> with the original timestamp when editing or an empty string when creating. Send <code>used_fields: []</code> for full coverage.</p></div>
-      <div class="endpoint"><div class="ep-head"><span class="method DELETE">DELETE</span><code class="path">/api/v1/dependencies/{id}</code></div><p class="desc">Remove a dependency edge.</p></div>
+      <div class="endpoint"><div class="ep-head"><span class="method DELETE">DELETE</span><code class="path">/api/v1/dependencies/{id}</code></div><p class="desc">Remove a dependency. Pass <code>expected_updated_at</code> in the query to guard against concurrent edits.</p></div>
     </section>
 
     <section id="otlp">
@@ -800,10 +800,13 @@ paths:
               properties:
                 consumer_service_id: { type: string }
                 producer_service_id: { type: string }
+                interface_id: { type: string, description: Interface belonging to the producer }
                 operation_key: { type: string }
                 used_fields: { type: array, items: { type: string } }
       responses:
         "201": { description: Promoted declared dependency }
+        "400": { description: Invalid scope or unknown or ambiguous operation }
+        "409": { description: Declaration already exists }
   /api/v1/discover/simulate-trace:
     post:
       summary: Generate and ingest a correlated CLIENT->SERVER OTLP trace
@@ -862,8 +865,11 @@ paths:
       summary: Delete a dependency
       parameters:
         - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: expected_updated_at, in: query, schema: { type: string, format: date-time } }
       responses:
         "204": { description: Deleted }
+        "404": { description: Dependency does not exist }
+        "409": { description: Dependency changed since the given timestamp }
   /api/v1/changesets:
     get:
       summary: List atomic ChangeSets

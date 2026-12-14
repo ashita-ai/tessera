@@ -18,14 +18,49 @@ export function matchesNode(node: GraphNode, term: string) {
   ].some((value) => value?.toLowerCase().includes(query));
 }
 
-// Search only the current view. A known operation identifies both ends of
-// a call, while a wildcard connection has no operation evidence.
+// A wildcard link has no operation evidence.
+function matchesOperation(key: string, query: string) {
+  return key && key !== "*" && key.toLowerCase().includes(query);
+}
+
+// A single link can carry the same operation from several sources or interfaces.
+// Count each operation once per direction and peer in the inspector.
+export function operationPreview(edges: GraphEdge[], selectedId: string, term: string) {
+  const search = term.trim();
+  if (!search) return;
+  const query = search.toLowerCase();
+  const links: { caller: string; provider: string; operation: string }[] = [];
+  let staticKey: string | undefined;
+  for (const edge of edges) {
+    if (edge.consumer_id !== selectedId && edge.producer_id !== selectedId) continue;
+    const seen = new Set<string>();
+    for (const { operation_key: key, source } of edge.operations ?? []) {
+      if (source === "static" && key?.toLowerCase() === query && key.length <= 200 && !/[?#]/.test(key)) {
+        staticKey = key;
+      }
+      if (seen.has(key) || !matchesOperation(key, query)) continue;
+      seen.add(key);
+      links.push({ caller: edge.consumer_name, provider: edge.producer_name, operation: key });
+    }
+  }
+  if (!links.length) return;
+  // Share exact source operations. Keep free text and observed request
+  // paths out of URLs and referrers, including partial searches.
+  const path = `/services/${encodeURIComponent(selectedId)}?tab=dependencies`;
+  return {
+    links,
+    to: staticKey ? path + "&operation=" + encodeURIComponent(staticKey) : path,
+    state: staticKey ? undefined : { relationshipQuery: search },
+  };
+}
+
+// Search only the current view. A known operation identifies both endpoints.
 export function matchingNodes(nodes: GraphNode[], edges: GraphEdge[], term: string) {
   const query = term.trim().toLowerCase();
   if (!query) return [];
   const related = new Set<string>();
   for (const edge of edges) {
-    if (edge.operations?.some(({ operation_key: key }) => key && key !== "*" && key.toLowerCase().includes(query))) {
+    if (edge.operations?.some(({ operation_key: key }) => matchesOperation(key, query))) {
       related.add(edge.consumer_id);
       related.add(edge.producer_id);
     }
@@ -44,6 +79,12 @@ export function filterLinks(graph: ServiceGraph, source: string): ServiceGraph {
     if (source === "connected" || source === "isolated") return true;
     if (source === "undeclared") return edge.undeclared;
     return source === "otlp" ? isObserved(edge) : edge.sources?.includes(source);
+  }).map((edge) => {
+    // Sources are aggregated by pair. Search only evidence in the selected
+    // category. Traffic counters still describe the whole connection.
+    if (!edge.operations?.length || source === "connected" || source === "isolated") return edge;
+    const evidence = source === "undeclared" ? "otlp" : source;
+    return { ...edge, operations: edge.operations.filter((op) => op.source === evidence) };
   });
   const connected = new Set(edges.flatMap((edge) => [edge.consumer_id, edge.producer_id]));
   const isolated = source === "isolated";
@@ -145,9 +186,19 @@ export function wrapNodeName(name: string, capacity: number): string[] {
   const chars = Array.from(name);
   const lines: string[] = [];
   while (chars.length > capacity && lines.length < 2) {
-    let end = capacity;
-    while (end > capacity * 0.62 && !/[-:/._ ]/.test(chars[end - 1])) end--;
-    if (end <= capacity * 0.62) end = capacity;
+    const rows = Math.min(3 - lines.length, Math.ceil(chars.length / capacity));
+    // Balance the remaining rows, but never lose a suffix that would fit
+    // by using more of the current row. Prefer a nearby word boundary.
+    const min = Math.min(capacity, Math.max(1, chars.length - capacity * (rows - 1)));
+    const target = Math.min(capacity, Math.ceil(chars.length / rows));
+    let end = target;
+    let distance = Math.floor(capacity / 3);
+    for (let i = min; i <= Math.min(capacity, chars.length - 3); i++) {
+      if (Math.abs(i - target) <= distance && /[-:/._ ]/.test(chars[i - 1])) {
+        end = i;
+        distance = Math.abs(i - target);
+      }
+    }
     lines.push(chars.splice(0, end).join(""));
   }
   lines.push(chars.length > capacity ? "…" + chars.slice(1 - capacity).join("") : chars.join(""));

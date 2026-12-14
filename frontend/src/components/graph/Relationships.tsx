@@ -1,7 +1,7 @@
 import { useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { api, loadServiceCatalog, type ServiceDependency, type ServiceDetailResponse } from "@/lib/api";
+import { api, ApiError, loadServiceCatalog, type ServiceDependency, type ServiceDetailResponse } from "@/lib/api";
 import { invalidateDependencies } from "@/lib/queryInvalidation";
 import { matchingRelationships, relationship } from "@/lib/relationships";
 import { extractErrorMessage, formatCompact, formatLatency } from "@/lib/utils";
@@ -18,7 +18,7 @@ export function Relationships({ detail, onRegister, onPromote, initialQuery = ""
 }) {
   const [query, setQuery] = useState(initialQuery);
   const search = useRef<HTMLInputElement>(null);
-  const [removal, setRemoval] = useState<{ id: string; label: string } | null>(null);
+  const [removal, setRemoval] = useState<{ dep: ServiceDependency; label: string } | null>(null);
   const { data: catalog } = useQuery({ queryKey: ["services"], queryFn: loadServiceCatalog });
   const qc = useQueryClient();
   const toast = useToast();
@@ -41,7 +41,10 @@ export function Relationships({ detail, onRegister, onPromote, initialQuery = ""
       invalidateDependencies(qc);
       toast.success("Dependency removed");
     },
-    onError: (err) => toast.error("Failed to remove dependency", extractErrorMessage(err)),
+    onError: (err) => {
+      if (err instanceof ApiError && (err.status === 409 || err.status === 404)) invalidateDependencies(qc);
+      toast.error("Failed to remove dependency", extractErrorMessage(err));
+    },
   });
   return (
     <div className="space-y-3">
@@ -123,7 +126,7 @@ export function Relationships({ detail, onRegister, onPromote, initialQuery = ""
                             </button>
                           )}
                           <button type="button" aria-label={`Delete dependency ${label}`} title="Delete dependency"
-                            onClick={() => setRemoval({ id: dep.id, label })} disabled={remove.isPending}
+                            onClick={() => setRemoval({ dep, label })} disabled={remove.isPending}
                             className="rounded p-1.5 text-t3 hover:bg-red-dim hover:text-red">
                             <TrashIcon className="h-3.5 w-3.5" />
                           </button>
@@ -156,13 +159,16 @@ export function Relationships({ detail, onRegister, onPromote, initialQuery = ""
       </div>
       {removal && (
         <Modal open onClose={() => setRemoval(null)} size="sm" title="Delete dependency?" subtitle={removal.label}>
+          {!!removal.dep.used_fields?.length && (
+            <p className="mb-2 break-words text-xs text-t2">Used fields · <code>{removal.dep.used_fields.join(", ")}</code></p>
+          )}
           <p className="text-xs text-t2">Removing this link can change which consumers are included in future reviews.</p>
           <div className="mt-4 flex justify-end gap-2 text-xs">
             <button type="button" className="rounded border border-line px-3 py-2 text-t1" onClick={() => setRemoval(null)}>
               Cancel
             </button>
             <button type="button" className="rounded bg-red-dim px-3 py-2 text-red" onClick={() => {
-              remove.mutate(removal.id);
+              remove.mutate(removal.dep);
               setRemoval(null);
             }}>
               Delete dependency

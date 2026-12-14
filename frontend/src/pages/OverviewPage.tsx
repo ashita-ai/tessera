@@ -6,7 +6,8 @@ import { usePendingReviews } from "@/lib/useChangeSets";
 import { pendingReviewsPath } from "@/lib/reviewSearch";
 import { StatCard } from "@/components/shared/StatCard";
 import { ActivityFeed, type ActivityItem } from "@/components/shared/ActivityFeed";
-import { topologySource } from "@/components/graph/topologyLayout";
+import { operationPreview, topologySource } from "@/components/graph/topologyLayout";
+import { useTopologyView } from "@/components/graph/useTopologyView";
 import { exploreNavigation, overviewCounts } from "@/lib/explore";
 import { traceRefreshIntervals } from "@/lib/traceSetup";
 import { ExploreGroupCard } from "@/components/graph/ExploreGroupCard";
@@ -137,7 +138,10 @@ export function OverviewPage() {
     queryFn: () => api.topology(teamFilter ? { team_id: teamFilter } : undefined),
   });
 
-  const selectedNode = topoData?.nodes.find((node) => node.id === selectedId);
+  const graph = topoData ?? { nodes: [], edges: [] };
+  const view = useTopologyView(graph, selectedId);
+  const selectedNode = view.nodes.find((node) => node.id === selectedId);
+  const preview = selectedNode && operationPreview(view.edges, selectedNode.id, searchQuery);
   const { queue, reviews: selectedReviews, partial, error: reviewError } = usePendingReviews(selectedNode?.id);
   const { changesets: pendingChangeSets, data: csData, error: csError } = queue;
 
@@ -160,7 +164,6 @@ export function OverviewPage() {
   });
 
   const teams = teamsData?.teams ?? [];
-  const graph = topoData ?? { nodes: [], edges: [] };
   const navigation = useMemo(
     () => explore && topoData && !topoError ? exploreNavigation(topoData) : undefined,
     [explore, topoData, topoError],
@@ -285,8 +288,8 @@ export function OverviewPage() {
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
                   aria-label="Highlight service on map"
-                  placeholder="Highlight service..."
-                  className="w-44 rounded-md border border-line bg-bg-raised py-1.5 pl-8 pr-2.5 text-xs text-t1 placeholder:text-t3 focus:border-line-strong"
+                  placeholder="Service or operation…"
+                  className="w-48 rounded-md border border-line bg-bg-raised py-1.5 pl-8 pr-2.5 text-xs text-t1 placeholder:text-t3 focus:border-line-strong"
                 />
               </div>
 
@@ -303,6 +306,7 @@ export function OverviewPage() {
                   }
                   setSelectedId(undefined);
                   setSearchQuery("");
+                  view.reset();
                   setTeamFilter(e.target.value);
                 }}
                 className="rounded-md border border-line bg-bg-raised px-2.5 py-1.5 text-xs text-t2 focus:border-line-strong"
@@ -336,6 +340,7 @@ export function OverviewPage() {
             ) : (
               <ServiceTopologyGraph
                 graph={graph}
+                view={view}
                 scanLabel={scanLabel}
                 key={teamFilter}
                 selectedNodeId={selectedNode?.id}
@@ -491,6 +496,23 @@ export function OverviewPage() {
                   </div>
 
                   <div className="flex-1 space-y-3.5 overflow-y-auto p-4">
+                    {preview && (
+                      <Link to={preview.to} state={preview.state}
+                        className="block space-y-1 rounded-lg border border-accent/25 bg-accent-dim p-3 text-xs hover:border-accent">
+                        <span className="flex items-center justify-between gap-2 font-semibold text-accent">
+                          View matching dependencies
+                          <ArrowRightIcon className="h-3.5 w-3.5 shrink-0" />
+                        </span>
+                        {preview.links.slice(0, 3).map(({ caller, provider, operation }, index) => (
+                          <span key={index} className="block text-[11px] text-t2">
+                            {caller} → {provider} · <code className="text-t1">{operation}</code>
+                          </span>
+                        ))}
+                        {preview.links.length > 3 && (
+                          <span className="block text-[11px] text-t2">+{preview.links.length - 3} more on this map</span>
+                        )}
+                      </Link>
+                    )}
                     <div className="flex flex-wrap items-center gap-1.5">
                       <NodeKindBadge kind={nodeKind} />
                       {nodeLang && <LanguageBadge language={nodeLang} />}

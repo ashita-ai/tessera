@@ -1,13 +1,12 @@
-import { invalidateDependencies } from "@/lib/queryInvalidation";
+import { usePromoteDependency } from "@/lib/usePromoteDependency";
 import { useMemo, useState } from "react";
 import { Link } from "react-router-dom";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { api, type DriftFindingKind } from "@/lib/api";
 import { SeverityBadge } from "@/components/shared/Badges";
 import { SLOBudgetBar } from "@/components/shared/SLOBudgetBar";
 import { EmptyState, LoadError, Skeleton } from "@/components/shared/EmptyState";
-import { useToast } from "@/components/shared/Toast";
-import { cn, driftKindLabel, extractErrorMessage, formatCompact, formatTimestamp } from "@/lib/utils";
+import { cn, driftKindLabel, formatCompact, formatTimestamp } from "@/lib/utils";
 
 const DRIFT_KINDS: Array<{ id: "all" | DriftFindingKind; label: string }> = [
   { id: "all", label: "All Findings" },
@@ -19,8 +18,6 @@ const DRIFT_KINDS: Array<{ id: "all" | DriftFindingKind; label: string }> = [
 ];
 
 export function DriftPage() {
-  const qc = useQueryClient();
-  const toast = useToast();
   const [kindFilter, setKindFilter] = useState<"all" | DriftFindingKind>("all");
 
   const { data, isLoading, error, refetch } = useQuery({
@@ -28,14 +25,7 @@ export function DriftPage() {
     queryFn: () => api.drift(),
   });
 
-  const promoteMut = useMutation({
-    mutationFn: api.promoteEdge,
-    onSuccess: () => {
-      invalidateDependencies(qc);
-      toast.success("Promoted to declared dependency", "Edge is now verified in the service graph.");
-    },
-    onError: (err) => toast.error("Promote failed", extractErrorMessage(err)),
-  });
+  const promoteMut = usePromoteDependency();
 
   const findings = useMemo(() => data?.findings ?? [], [data]);
 

@@ -301,6 +301,24 @@ func scanDependency(row interface{ Scan(...any) error }, dep *domain.ServiceDepe
 	return nil
 }
 
+func (s *SQLStore) GetDependency(ctx context.Context, id string) (*domain.ServiceDependency, error) {
+	q := "SELECT " + dependencyColumns + " FROM service_dependencies WHERE id = ?"
+	if s.dialect == DialectPostgres && s.db != s.pool && !s.snapshot {
+		// Telemetry writers do not take the producer lock. Keep the version
+		// checked by a conditional delete stable until the transaction ends.
+		q += " FOR UPDATE"
+	}
+	var dep domain.ServiceDependency
+	err := scanDependency(s.db.QueryRowContext(ctx, s.rebind(q), id), &dep, false)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, domain.NotFound("dependency", id)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &dep, nil
+}
+
 func (s *SQLStore) DeleteDependency(ctx context.Context, id string) error {
 	q := s.rebind(`DELETE FROM service_dependencies WHERE id = ?`)
 	res, err := s.db.ExecContext(ctx, q, id)

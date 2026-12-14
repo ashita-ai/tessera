@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
-import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
+import { Link, useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   api,
@@ -23,7 +23,7 @@ import { useToast } from "@/components/shared/Toast";
 import { EmptyState, LoadError, Skeleton } from "@/components/shared/EmptyState";
 import { BlastRadiusDiagram } from "@/components/graph/BlastRadiusDiagram";
 import { Relationships } from "@/components/graph/Relationships";
-import { invalidateDependencies } from "@/lib/queryInvalidation";
+import { usePromoteDependency } from "@/lib/usePromoteDependency";
 import { pendingReviewsPath } from "@/lib/reviewSearch";
 import { matchingOperations, orderedFields } from "@/lib/operationSearch";
 import { usePendingReviews } from "@/lib/useChangeSets";
@@ -90,6 +90,9 @@ function ServiceDetails({ id }: { id: string }) {
   const toast = useToast();
 
   const [params, setParams] = useSearchParams();
+  const { state } = useLocation();
+  const relationshipQuery = params.get("operation") ??
+    (typeof state?.relationshipQuery === "string" ? state.relationshipQuery : "");
   const tab = params.get("tab");
   const activeTab = tab === "dependencies" || tab === "drift" ? tab : "interfaces";
   const tabsRef = useRef<HTMLDivElement>(null);
@@ -160,14 +163,7 @@ function ServiceDetails({ id }: { id: string }) {
     onError: (err) => toast.error("Delete failed", extractErrorMessage(err)),
   });
 
-  const promoteMut = useMutation({
-    mutationFn: api.promoteEdge,
-    onSuccess: () => {
-      invalidateDependencies(qc);
-      toast.success("Edge promoted to declared dependency");
-    },
-    onError: (err) => toast.error("Promote failed", extractErrorMessage(err)),
-  });
+  const promoteMut = usePromoteDependency();
 
   if (isLoading) {
     return (
@@ -816,8 +812,8 @@ function ServiceDetails({ id }: { id: string }) {
       {activeTab === "dependencies" && (
         <div className="space-y-6">
           <Relationships
-            key={params.get("operation")}
-            initialQuery={params.get("operation") ?? ""}
+            key={relationshipQuery}
+            initialQuery={relationshipQuery}
             detail={detail}
             onRegister={(dep) => setDependencyEditor(dep ? {
               producerId: dep.producer_service_id,
@@ -827,6 +823,7 @@ function ServiceDetails({ id }: { id: string }) {
             onPromote={promoteMut.isPending ? undefined : (dep) => promoteMut.mutate({
               consumer_service_id: dep.consumer_service_id,
               producer_service_id: dep.producer_service_id,
+              interface_id: dep.interface_id,
               operation_key: dep.operation_key,
             })}
           />
@@ -901,6 +898,7 @@ function ServiceDetails({ id }: { id: string }) {
                   {f.kind === "undeclared_consumer" && f.consumer_service_id && (
                     <button
                       type="button"
+                      disabled={promoteMut.isPending}
                       onClick={() =>
                         promoteMut.mutate({
                           consumer_service_id: f.consumer_service_id!,

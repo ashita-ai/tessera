@@ -264,29 +264,42 @@ func dependencyDrift(svc domain.Service, deps []domain.ServiceDependency, svcNam
 
 // MatchContractOp checks exact match first, then OpenAPI template match (e.g. "GET /orders/42" -> "GET /orders/{id}").
 func MatchContractOp(observed string, contracted map[string]domain.Operation) string {
+	best, _ := MatchContractRoute(observed, contracted)
+	return best
+}
+
+// MatchContractRoute also reports whether multiple distinct templates tie
+// for the best match. A deterministic display label is insufficient to
+// choose the scope of a permanent declaration.
+func MatchContractRoute(observed string, contracted map[string]domain.Operation) (string, bool) {
 	if _, ok := contracted[observed]; ok {
-		return observed
+		return observed, false
 	}
 	obsParts := strings.SplitN(observed, " ", 2)
 	if len(obsParts) != 2 {
-		return ""
+		return "", false
 	}
 	obsMethod, obsPath := obsParts[0], strings.Trim(obsParts[1], "/")
 	obsSegs := strings.Split(obsPath, "/")
 	// Prefer concrete segments over placeholders. For equally specific
 	// templates, use lexical order so every consumer sees the same result.
 	best, specificity := "", -1
+	ambiguous := false
 	for key := range contracted {
 		cParts := strings.SplitN(key, " ", 2)
 		if len(cParts) != 2 || cParts[0] != obsMethod {
 			continue
 		}
 		literals, match := routeSpecificity(obsSegs, cParts[1])
-		if match && (literals > specificity || (literals == specificity && key < best)) {
+		if !match || literals < specificity {
+			continue
+		}
+		ambiguous = literals == specificity
+		if !ambiguous || key < best {
 			best, specificity = key, literals
 		}
 	}
-	return best
+	return best, ambiguous
 }
 
 // Count literal segments so route attribution and drift use the same rules.

@@ -141,3 +141,58 @@ func TestScopedDeclarationsKeepBothInterfaces(t *testing.T) {
 		t.Fatalf("public price removal escaped review: %+v", result)
 	}
 }
+
+func TestPromoteConcreteCallWithinInterface(t *testing.T) {
+	base := setupTestServer(t).URL + "/api/v1/"
+	post := func(path string, body any, want int) map[string]any {
+		t.Helper()
+		res, out := doJSON(t, http.MethodPost, base+path, body)
+		if res.StatusCode != want {
+			t.Fatalf("%s: got %d want %d: %+v", path, res.StatusCode, want, out)
+		}
+		return out
+	}
+	for _, svc := range []string{"client", "shop"} {
+		post("services", map[string]string{"name": svc}, 201)
+	}
+	schema := func(name, key string) map[string]string {
+		return map[string]string{"interface_name": name, "protocol": "openapi", "raw_spec": `openapi: 3.0.3
+info: {title: Shop, version: '1'}
+paths:
+  /items/{` + key + `}:
+    get:
+      responses:
+        '200': {description: ok}
+`}
+	}
+	post("services/shop/publish", map[string]any{"interfaces": []any{schema("public", "sku"), schema("private", "id")}}, 201)
+	_, out := doJSON(t, http.MethodGet, base+"services/shop/interfaces", nil)
+	ids := map[string]string{}
+	for _, item := range out["interfaces"].([]any) {
+		iface := item.(map[string]any)
+		ids[iface["name"].(string)] = iface["id"].(string)
+	}
+	const path = "discover/promote-edge"
+	body := map[string]any{"consumer_service_id": "client", "producer_service_id": "shop", "interface_id": ids["private"], "operation_key": "GET /items/42", "used_fields": []string{" "}}
+	post(path, body, 400)
+	body["used_fields"] = []string{" price "}
+	body["producer_service_id"] = "client"
+	post(path, body, 400)
+	body["producer_service_id"] = "shop"
+	body["operation_key"] = "GET /other"
+	post(path, body, 400)
+	body["operation_key"] = "GET /items/42"
+	delete(body, "interface_id")
+	if out := post(path, body, 400); !strings.Contains(out["error"].(string), "multiple routes") {
+		t.Fatal(out)
+	}
+	for name, key := range map[string]string{"public": "sku", "private": "id"} {
+		body["interface_id"] = ids[name]
+		dep := post(path, body, 201)
+		if dep["interface_id"] != ids[name] || dep["operation_key"] != "GET /items/{"+key+"}" || dep["used_fields"].([]any)[0] != "price" {
+			t.Fatal(dep)
+		}
+		body["operation_key"] = "GET /items/43"
+		post(path, body, 409)
+	}
+}

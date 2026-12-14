@@ -905,8 +905,8 @@ export const api = {
     source?: DependencySource;
     pinned_version?: string;
   }) => req<ServiceDependency>("/api/v1/dependencies", { method: "POST", body: JSON.stringify(body) }),
-  deleteDependency: (id: string) =>
-    req<void>(`/api/v1/dependencies/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  deleteDependency: ({ id, updated_at }: Pick<ServiceDependency, "id" | "updated_at">) =>
+    req<void>(`/api/v1/dependencies/${encodeURIComponent(id)}${buildQuery({ expected_updated_at: updated_at })}`, { method: "DELETE" }),
 
   // Auto-Discovery & Repositories
   listRepos: () => req<{ repos: Repository[] }>("/api/v1/repos"),
@@ -953,6 +953,7 @@ export const api = {
   promoteEdge: (body: {
     consumer_service_id: string;
     producer_service_id: string;
+    interface_id?: string;
     operation_key?: string;
     used_fields?: string[];
   }) => req<ServiceDependency>("/api/v1/discover/promote-edge", { method: "POST", body: JSON.stringify(body) }),

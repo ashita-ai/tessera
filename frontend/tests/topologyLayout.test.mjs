@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  directNeighbors, edgePath, filterLinks, fitBoxes, keyboardTarget, layoutGraph, matchesNode, matchingNodes, topologySource, wrapNodeName,
+  directNeighbors, edgePath, filterLinks, fitBoxes, keyboardTarget, layoutGraph, matchesNode, matchingNodes,
+  operationPreview, topologySource, wrapNodeName,
 } from "../src/components/graph/topologyLayout.ts";
 
 function graph(count) {
@@ -97,6 +98,21 @@ test("search matches full names and ownership when the visible label is abbrevia
   assert.equal(matchesNode(node, "production"), false);
 });
 
+test("labels balance whole words and avoid leaving an orphan letter", () => {
+  assert.deepEqual(wrapNodeName("gateway-doc-processor", 20), ["gateway-doc-", "processor"]);
+  assert.deepEqual(wrapNodeName("shipping-transactionhistory", 20), ["shipping-", "transactionhistory"]);
+  for (const capacity of [13, 15, 20, 22]) {
+    for (let size = 1; size <= capacity * 3; size++) {
+      const name = "𐐀".repeat(size);
+      const lines = wrapNodeName(name, capacity);
+      assert.equal(lines.join(""), name);
+      assert.equal(lines.length, Math.ceil(size / capacity));
+      assert.ok(lines.every((line) => Array.from(line).length <= capacity));
+      if (size > capacity) assert.ok(Array.from(lines.at(-1)).length > 1);
+    }
+  }
+});
+
 test("same-column, self and reverse edges all produce finite coordinates", () => {
   const { nodes, edges } = graph(14);
   const { boxes, pitchY, gap } = layoutGraph(nodes, edges, 650, 540, "flow");
@@ -126,6 +142,55 @@ test("search ranks exact names first and uses operation evidence from both endpo
   assert.deepEqual(ids("gRPC"), ["c"]);
   assert.deepEqual(ids("NIGHTLY"), ["b"]);
   assert.deepEqual(ids("test"), ["d"]);
+});
+
+test("the inspector follows the same operation from either endpoint without exposing free text or trace paths", () => {
+  const operation = "GET /items/{id}";
+  const traced = "GET /items/123";
+  const edge = {
+    consumer_id: "web shop", consumer_name: "shop", producer_id: "p", producer_name: "catalog",
+    operations: [
+      { source: "declared", operation_key: operation }, { source: "static", operation_key: operation },
+      { source: "otlp", operation_key: traced }, { source: "static", operation_key: "*" },
+    ],
+  };
+  for (const id of ["web shop", "p"]) {
+    const exact = operationPreview([edge], id, "  get /items/{id} ");
+    assert.deepEqual(exact.links, [{ caller: "shop", provider: "catalog", operation }]);
+    assert.equal(exact.to, `/services/${encodeURIComponent(id)}?tab=dependencies&operation=GET%20%2Fitems%2F%7Bid%7D`);
+    assert.equal(exact.state, undefined);
+    const partial = operationPreview([edge], id, " ITEMS ");
+    assert.equal(partial.links.length, 2);
+    assert.equal(partial.state.relationshipQuery, "ITEMS");
+    const live = operationPreview([edge], id, traced);
+    assert.equal(live.to, `/services/${encodeURIComponent(id)}?tab=dependencies`);
+    assert.equal(live.state.relationshipQuery, traced);
+  }
+  assert.equal(operationPreview([edge], "other", operation), undefined);
+  for (const term of ["shop", " ", "*", "no operation"]) assert.equal(operationPreview([edge], "p", term), undefined);
+});
+
+test("source filters limit both search and inspector operations on a shared link", () => {
+  const original = {
+    nodes: [{ id: "a", name: "shop" }, { id: "b", name: "api" }],
+    edges: [{
+      consumer_id: "a", producer_id: "b", sources: ["declared", "static", "otlp"],
+      operations: [
+        { source: "declared", operation_key: "GET /declared" },
+        { source: "static", operation_key: "GET /inferred" },
+        { source: "otlp", operation_key: "GET /observed" },
+      ],
+    }],
+  };
+  for (const source of ["declared", "static", "otlp"]) {
+    const { nodes, edges } = filterLinks(original, source);
+    for (const op of original.edges[0].operations) {
+      const include = source === op.source;
+      assert.equal(matchingNodes(nodes, edges, op.operation_key).length, include ? 2 : 0);
+      assert.equal(!!operationPreview(edges, "a", op.operation_key), include);
+    }
+  }
+  assert.equal(original.edges[0].operations.length, 3);
 });
 
 test("connection filters keep candidates distinct and only include links between visible nodes", () => {

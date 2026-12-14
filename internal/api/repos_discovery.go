@@ -333,69 +333,6 @@ func (s *Server) handleKubernetesSnapshot(w http.ResponseWriter, r *http.Request
 	writeJSON(w, http.StatusOK, res)
 }
 
-func (s *Server) handlePromoteEdge(w http.ResponseWriter, r *http.Request) {
-	var in struct {
-		ConsumerServiceID string   `json:"consumer_service_id"`
-		ProducerServiceID string   `json:"producer_service_id"`
-		OperationKey      string   `json:"operation_key"`
-		UsedFields        []string `json:"used_fields"`
-	}
-	if err := decodeJSON(r, &in); err != nil {
-		writeErr(w, err)
-		return
-	}
-	if strings.TrimSpace(in.ConsumerServiceID) == "" || strings.TrimSpace(in.ProducerServiceID) == "" {
-		writeErr(w, domain.InvalidInput("consumer_service_id and producer_service_id are required"))
-		return
-	}
-	cSvc, err := s.resolveService(r, in.ConsumerServiceID)
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	pSvc, err := s.resolveService(r, in.ProducerServiceID)
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	opKey := strings.TrimSpace(in.OperationKey)
-	if opKey == "" {
-		opKey = "*"
-	}
-
-	dep := &domain.ServiceDependency{
-		ConsumerServiceID: cSvc.ID,
-		ProducerServiceID: pSvc.ID,
-		OperationKey:      opKey,
-		UsedFields:        in.UsedFields,
-		Source:            domain.SourceDeclared,
-		Status:            domain.DepActive,
-		Confidence:        1.0,
-	}
-	if err := s.store.UpsertDependency(r.Context(), dep); err != nil {
-		writeErr(w, err)
-		return
-	}
-
-	_ = s.store.AppendAuditEvent(r.Context(), &domain.AuditEvent{
-		EntityType: "dependency",
-		EntityID:   dep.ID,
-		Action:     "dependency.promoted",
-		Actor:      "api",
-		ActorType:  "human",
-		Payload: map[string]any{
-			"consumer_service_id": cSvc.ID,
-			"consumer_service":    cSvc.Name,
-			"producer_service_id": pSvc.ID,
-			"producer_service":    pSvc.Name,
-			"operation_key":       opKey,
-			"used_fields":         dep.UsedFields,
-		},
-	})
-
-	writeJSON(w, http.StatusCreated, dep)
-}
-
 func (s *Server) handleSimulateTrace(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		ConsumerService string          `json:"consumer_service"`

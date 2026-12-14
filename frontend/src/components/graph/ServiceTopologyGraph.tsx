@@ -3,10 +3,12 @@ import type { GraphNode, NodeKind, ServiceGraph } from "@/lib/api";
 import { cn, formatCompact, nodeKindColor, nodeKindLabel, normalizeNodeKind } from "@/lib/utils";
 import { CloseIcon, FitIcon } from "@/components/shared/Icons";
 import { TopologyCanvas, nodeIcons, type CanvasControls } from "./TopologyCanvas";
-import { directNeighbors, filterLinks, isObserved, layoutGraph, matchingNodes, type LayoutMode } from "./topologyLayout";
+import type { useTopologyView } from "./useTopologyView";
+import { filterLinks, isObserved, layoutGraph, matchingNodes, type LayoutMode } from "./topologyLayout";
 
 interface Props {
   graph: ServiceGraph;
+  view: ReturnType<typeof useTopologyView>;
   selectedNodeId?: string;
   highlightQuery: string;
   onSelectNode: (node?: GraphNode) => void;
@@ -20,17 +22,14 @@ const kinds: NodeKind[] = ["service", "database", "queue", "external"];
 const control = "rounded-md border border-line-strong bg-bg px-2 py-1.5 text-xs text-t2 hover:text-t1";
 
 export function ServiceTopologyGraph({
-  graph, selectedNodeId, highlightQuery, onSelectNode, onClearSearch, height = 540, emptyState, scanLabel = "Code scan",
+  graph, view, selectedNodeId, highlightQuery, onSelectNode, onClearSearch, height = 540, emptyState, scanLabel = "Code scan",
 }: Props) {
   const container = useRef<HTMLDivElement>(null);
   const controls = useRef<CanvasControls>(null);
   const [width, setWidth] = useState(0);
   const [mode, setMode] = useState<LayoutMode>("flow");
-  const [kind, setKind] = useState("all");
-  const [source, setSource] = useState("all");
   const [metrics, setMetrics] = useState(true);
-  const [focusId, setFocus] = useState<string>();
-  const focus = selectedNodeId ? focusId : undefined;
+  const { nodes, edges, kind, setKind, source, setSource, focus, setFocus } = view;
 
   useLayoutEffect(() => {
     const element = container.current!;
@@ -48,19 +47,6 @@ export function ServiceTopologyGraph({
   }, [graph.nodes]);
 
   const isolatedCount = useMemo(() => filterLinks(graph, "isolated").nodes.length, [graph]);
-  const { nodes, edges } = useMemo(() => {
-    const filtered = filterLinks(graph, source);
-    const eligible = filtered.nodes.filter((node) => kind === "all" || normalizeNodeKind(node.kind) === kind);
-    const ids = new Set(eligible.map((node) => node.id));
-    const links = filtered.edges.filter((edge) => ids.has(edge.consumer_id) && ids.has(edge.producer_id));
-    if (!focus) return { nodes: eligible, edges: links };
-    const visible = directNeighbors(focus, links);
-    return {
-      nodes: eligible.filter((node) => visible.has(node.id)),
-      edges: links.filter((edge) => edge.consumer_id === focus || edge.producer_id === focus),
-    };
-  }, [graph, kind, source, focus]);
-
   const selected = nodes.find((node) => node.id === selectedNodeId);
   const neighbors = useMemo(() => {
     if (!selected) return [];
@@ -71,8 +57,8 @@ export function ServiceTopologyGraph({
       if (edge.consumer_id === selected.id) dependencies.add(edge.producer_id);
     }
     return [
-      { label: "Called by", nodes: nodes.filter((node) => callers.has(node.id)) },
-      { label: "Calls", nodes: nodes.filter((node) => dependencies.has(node.id)) },
+      { label: "Dependents", nodes: nodes.filter((node) => callers.has(node.id)) },
+      { label: "Depends on", nodes: nodes.filter((node) => dependencies.has(node.id)) },
     ].filter((group) => group.nodes.length);
   }, [selected, nodes, edges]);
   const results = useMemo(() => matchingNodes(nodes, edges, highlightQuery), [nodes, edges, highlightQuery]);
@@ -81,9 +67,7 @@ export function ServiceTopologyGraph({
   const layout = useMemo(() => layoutGraph(nodes, edges, width, height, mode), [nodes, edges, width, height, mode]);
 
   const reset = () => {
-    setKind("all");
-    setSource("all");
-    setFocus(undefined);
+    view.reset();
     onClearSearch();
     onSelectNode();
   };
@@ -184,8 +168,7 @@ export function ServiceTopologyGraph({
                     </button>
                   ) : filtered ? (
                     <button type="button" className="py-1 text-accent hover:underline" onClick={() => {
-                      setKind("all");
-                      setSource("all");
+                      view.reset();
                       select();
                     }}>
                       Search all nodes
