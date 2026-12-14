@@ -149,6 +149,7 @@ func (k NodeKind) Valid() bool {
 
 // RuntimeNeeds captures what a service exposes, depends on at runtime, and who maintains it.
 type RuntimeNeeds struct {
+	ServiceAliases []string `json:"service_aliases,omitempty"`
 	EnvVars        []string `json:"env_vars,omitempty"`
 	Databases      []string `json:"databases,omitempty"`
 	Queues         []string `json:"queues,omitempty"`

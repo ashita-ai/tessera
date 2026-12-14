@@ -455,6 +455,11 @@ export function OverviewPage() {
                           {selectedNode.name}
                         </h3>
                       </div>
+                      {!!selectedNode.service_aliases?.length && (
+                        <p className="mt-1 text-[11px] text-t2">
+                          Kubernetes Services <span className="font-mono">{selectedNode.service_aliases.join(", ")}</span>
+                        </p>
+                      )}
                       <p className="mt-0.5 truncate text-[11px] text-t3">
                         {selectedNode.team_name
                           ? `${selectedNode.team_name} · ${selectedNode.environment}`

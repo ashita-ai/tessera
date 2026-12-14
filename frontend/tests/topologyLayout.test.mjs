@@ -91,6 +91,7 @@ test("search matches full names and ownership when the visible label is abbrevia
   assert.equal(lines.length, 3);
   assert.ok(lines.every((line) => line.length <= 14));
   assert.ok(lines.at(-1).endsWith("staging"));
+  assert.ok(matchesNode({ ...node, service_aliases: ["public-web"] }, "PUBLIC-Web"));
   assert.ok(matchesNode(node, " staging "));
   assert.ok(matchesNode(node, "TEAM"));
   assert.equal(matchesNode(node, "production"), false);

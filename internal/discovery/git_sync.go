@@ -403,6 +403,14 @@ func (g *GitSyncer) importDetected(
 			kind = domain.NodeService
 		}
 
+		if len(ds.ServiceAliases) > 0 {
+			needs := domain.RuntimeNeeds{}
+			if ds.RuntimeNeeds != nil {
+				needs = *ds.RuntimeNeeds
+			}
+			needs.ServiceAliases = ds.ServiceAliases
+			ds.RuntimeNeeds = &needs
+		}
 		existing, err := g.store.GetServiceByName(ctx, ds.Name, env)
 		if err == nil {
 			updated := false
@@ -416,6 +424,9 @@ func (g *GitSyncer) importDetected(
 			}
 			if ds.RuntimeNeeds != nil {
 				existing.RuntimeNeeds = ds.RuntimeNeeds
+				updated = true
+			} else if existing.RuntimeNeeds != nil && len(existing.RuntimeNeeds.ServiceAliases) != 0 && existing.RepoURL == repoURL {
+				existing.RuntimeNeeds.ServiceAliases = nil
 				updated = true
 			}
 			if updated {

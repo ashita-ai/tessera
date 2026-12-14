@@ -187,6 +187,7 @@ export interface ServiceDetailResponse {
 }
 
 export interface GraphNode {
+  service_aliases?: string[];
   id: string;
   name: string;
   display_name?: string;

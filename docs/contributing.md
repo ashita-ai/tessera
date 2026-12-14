@@ -77,3 +77,7 @@ go test -run '^$' -fuzz '^FuzzSchemaIdentity$' -fuzztime 10m ./internal/engine/o
 ```
 
 Use synthetic, minimal regression cases when a local checkout reveals a problem. Keep source files, private routes, environment values and repository paths out of fixtures and benchmark reports.
+
+### Measure topology builds
+
+Run `go test -run '^$' -bench '^BenchmarkBuildServiceGraph$' -benchmem ./internal/topology`. The in-memory SQLite fixture has 650 services, each with a 64 KiB document, 50 operations and an open review. Setup is excluded from the measurement. The benchmark fails if any node loses its operation count or pending review.

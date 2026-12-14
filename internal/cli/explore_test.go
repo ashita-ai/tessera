@@ -25,22 +25,33 @@ func TestExploreLocalMap(t *testing.T) {
 			t.Setenv("TESSERA_OTLP_GRPC_ADDR", "invalid")
 			cmd := NewRootCmd()
 			args := []string{"explore"}
+			const deployment = `apiVersion: v1
+kind: Service
+metadata: {name: app-public}
+spec: {selector: {app: store}}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: app}
+spec:
+  template:
+    metadata: {labels: {app: store}}
+    spec:
+      containers:
+      - env: [{name: CACHE_HOST, value: cache}]
+---
+`
 			if source == "repository" {
 				err := os.WriteFile("compose.yaml", []byte("services:\n  app: {image: app, depends_on: [cache]}\n  cache: {image: 'redis:7'}\n"), 0600)
 				if err != nil {
 					t.Fatal(err)
 				}
+				if err := os.WriteFile("app.yaml", []byte(deployment), 0600); err != nil {
+					t.Fatal(err)
+				}
 			} else {
 				args = append(args, "--k8s", "-", "-n", "shop")
-				cmd.SetIn(strings.NewReader(`kind: Deployment
-metadata: {name: app}
-spec:
-  template:
-    spec:
-      containers:
-      - env: [{name: CACHE_HOST, value: cache}]
----
-kind: StatefulSet
+				cmd.SetIn(strings.NewReader(deployment + `kind: StatefulSet
 metadata: {name: cache}
 ---
 kind: Secret
@@ -101,6 +112,9 @@ data: {token: private-test-value}
 			get("api/v1/services", "https://other.example", http.StatusForbidden)
 			if data := get("api/v1/dependencies", strings.TrimSuffix(url, "/"), 200); !bytes.Contains(data, []byte("consumer_service_id")) {
 				t.Fatalf("missing local edge: %s", data)
+			}
+			if data := get("api/v1/topology", "", 200); !bytes.Contains(data, []byte(`"service_aliases":["app-public"]`)) {
+				t.Fatalf("missing Service alias in graph: %s", data)
 			}
 			get("", "", 200)
 			cancel()

@@ -43,6 +43,15 @@ type DiscoverySnapshot struct {
 	Dependencies []domain.ServiceDependency
 }
 
+// GraphSummary describes a service without loading contract or review bodies.
+type GraphSummary struct {
+	Protocols              []domain.Protocol
+	ServiceAliases         []string
+	Interfaces, Operations int
+	Calls, Errors          int64
+	Pending                bool
+}
+
 const KubernetesOrigin = "kubernetes"
 
 // Store is the persistence contract implemented by both SQLite and PostgreSQL backends.
@@ -51,6 +60,7 @@ type Store interface {
 	Ping(ctx context.Context) error
 	Dialect() string
 	Stats(ctx context.Context) (Stats, error)
+	GraphSummaries(ctx context.Context, environment string) (map[string]GraphSummary, error)
 
 	// Teams
 	CreateTeam(ctx context.Context, t *domain.Team) error

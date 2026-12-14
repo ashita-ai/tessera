@@ -14,7 +14,7 @@ export function matchesNode(node: GraphNode, term: string) {
   const query = term.trim().toLowerCase();
   return [
     node.name, node.display_name, node.team_name, node.language, node.kind, node.environment,
-    ...(node.inferred_owners ?? []), ...(node.protocols ?? []), ...(node.tags ?? []),
+    ...(node.service_aliases ?? []), ...(node.inferred_owners ?? []), ...(node.protocols ?? []), ...(node.tags ?? []),
   ].some((value) => value?.toLowerCase().includes(query));
 }
 

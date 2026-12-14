@@ -13,6 +13,7 @@ import (
 
 // GraphNode represents a Service or infrastructure node in the interactive topology map.
 type GraphNode struct {
+	ServiceAliases     []string           `json:"service_aliases,omitempty"`
 	ID                 string             `json:"id"`
 	Name               string             `json:"name"`
 	DisplayName        string             `json:"display_name,omitempty"`
@@ -144,24 +145,9 @@ func (g *GraphBuilder) BuildServiceGraph(ctx context.Context, teamID, environmen
 		svcByID[s.ID] = s
 	}
 
-	pendingCS, err := g.store.ListChangeSets(ctx, store.ChangeSetFilter{Status: domain.ChangeSetPending, Limit: 500})
+	summaries, err := g.store.GraphSummaries(ctx, environment)
 	if err != nil {
 		return nil, err
-	}
-	breakingSvc := map[string]bool{}
-	for _, cs := range pendingCS {
-		breakingSvc[cs.ServiceID] = true
-	}
-
-	allObs, err := g.store.ListAllObservedOperations(ctx)
-	if err != nil {
-		return nil, err
-	}
-	obsCallsBySvc := map[string]int64{}
-	obsErrsBySvc := map[string]int64{}
-	for _, o := range allObs {
-		obsCallsBySvc[o.ServiceID] += o.CallCount
-		obsErrsBySvc[o.ServiceID] += o.ErrorCount
 	}
 
 	allDeps, err := g.store.ListAllDependencies(ctx)
@@ -201,28 +187,13 @@ func (g *GraphBuilder) BuildServiceGraph(ctx context.Context, teamID, environmen
 		if !included[s.ID] {
 			continue
 		}
-		ifaces, err := g.store.ListInterfacesByService(ctx, s.ID)
-		if err != nil {
-			return nil, err
+		summary := summaries[s.ID]
+		if summary.Protocols == nil {
+			summary.Protocols = []domain.Protocol{}
 		}
-		protoSet := map[domain.Protocol]bool{}
-		opCount := 0
-		for _, iface := range ifaces {
-			protoSet[iface.Protocol] = true
-			if iface.ActiveContractID != "" {
-				c, err := g.store.GetContract(ctx, iface.ActiveContractID)
-				if err != nil {
-					return nil, err
-				}
-				opCount += len(c.Operations)
-			}
+		if s.RuntimeNeeds != nil && s.Metadata[domain.KubernetesResourceKey] == nil {
+			summary.ServiceAliases = s.RuntimeNeeds.ServiceAliases
 		}
-		protos := make([]domain.Protocol, 0, len(protoSet))
-		for p := range protoSet {
-			protos = append(protos, p)
-		}
-		sort.Slice(protos, func(i, j int) bool { return protos[i] < protos[j] })
-
 		kind := s.Kind
 		if kind == "" {
 			kind = domain.NodeService
@@ -246,12 +217,13 @@ func (g *GraphBuilder) BuildServiceGraph(ctx context.Context, teamID, environmen
 			InferredOwners:     inferredOwners,
 			NeedsCount:         needsCount,
 			Tier:               s.Tier,
-			Protocols:          protos,
-			InterfaceCount:     len(ifaces),
-			OperationCount:     opCount,
-			ObservedCalls:      obsCallsBySvc[s.ID],
-			ObservedErrors:     obsErrsBySvc[s.ID],
-			HasPendingBreaking: breakingSvc[s.ID],
+			ServiceAliases:     summary.ServiceAliases,
+			Protocols:          summary.Protocols,
+			InterfaceCount:     summary.Interfaces,
+			OperationCount:     summary.Operations,
+			ObservedCalls:      summary.Calls,
+			ObservedErrors:     summary.Errors,
+			HasPendingBreaking: summary.Pending,
 			Tags:               s.Tags,
 		})
 	}
