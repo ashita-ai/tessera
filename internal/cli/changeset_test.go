@@ -103,9 +103,19 @@ func TestChangeSetReviewLifecycle(t *testing.T) {
 	if strings.Count(detail, "no response") != 2 || strings.Contains(detail, "by Ann") {
 		t.Fatal("previous response incorrectly carried forward")
 	}
-	contains(run("ack", id, "--consumer", checkout.ID, "--response", "blocked"), "blocked", "pending")
+	contains(detail, "--if-response none")
+	contains(run("ack", id, "--consumer", checkout.ID, "--response", "blocked", "--if-response", "none"), "blocked", "pending")
+	var blocked coordinator.Review
+	if err := json.Unmarshal([]byte(run("show", id, "-f", "json")), &blocked); err != nil || len(blocked.Acknowledgments) != 1 {
+		t.Fatalf("expected one acknowledgment: %+v %v", blocked, err)
+	}
+	prior := blocked.Acknowledgments[0].ID
+	contains(run("show", id), "--if-response "+prior)
 	contains(run("ack", id, "--consumer", "billing-svc", "--response", "approved"), "approved", "pending")
-	out := run("ack", id, "--consumer", checkout.ID, "--response", "approved", "-f", "json")
+	if _, err := runChangeSet(t, "ack", id, "--consumer", checkout.ID, "--response", "approved", "--if-response", "none"); err == nil || !strings.Contains(err.Error(), "response changed") {
+		t.Fatalf("stale response should not publish: %v", err)
+	}
+	out := run("ack", id, "--consumer", checkout.ID, "--response", "approved", "--if-response", prior, "-f", "json")
 	var published struct {
 		ChangeSet domain.ChangeSet  `json:"changeset"`
 		Contracts []domain.Contract `json:"published_contracts"`

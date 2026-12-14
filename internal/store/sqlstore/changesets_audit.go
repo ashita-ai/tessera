@@ -189,6 +189,8 @@ func (s *SQLStore) UpsertAcknowledgment(ctx context.Context, ack *domain.Acknowl
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(changeset_id, consumer_service_id)
 		DO UPDATE SET
+			id = excluded.id,
+			consumer_team_id = excluded.consumer_team_id,
 			response = excluded.response,
 			actor = excluded.actor,
 			migration_deadline = excluded.migration_deadline,

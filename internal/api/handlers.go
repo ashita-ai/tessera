@@ -722,13 +722,7 @@ func (s *Server) handleGetChangeSet(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleAcknowledgeChangeSet(w http.ResponseWriter, r *http.Request) {
-	var in struct {
-		ConsumerServiceID string             `json:"consumer_service_id"`
-		Response          domain.AckResponse `json:"response"`
-		Actor             string             `json:"actor"`
-		Notes             string             `json:"notes"`
-		MigrationDeadline *time.Time         `json:"migration_deadline"`
-	}
+	var in coordinator.ConsumerResponse
 	if err := decodeJSON(r, &in); err != nil {
 		writeErr(w, err)
 		return
@@ -749,15 +743,13 @@ func (s *Server) handleAcknowledgeChangeSet(w http.ResponseWriter, r *http.Reque
 			return
 		}
 	}
-	cs, published, err := s.coordinator.Acknowledge(r.Context(), r.PathValue("id"), cSvc.ID, in.Response, in.Actor, in.Notes, in.MigrationDeadline)
+	in.ConsumerServiceID = cSvc.ID
+	result, err := s.coordinator.Respond(r.Context(), r.PathValue("id"), in)
 	if err != nil {
 		writeErr(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"changeset":           cs,
-		"published_contracts": published,
-	})
+	writeJSON(w, http.StatusOK, result)
 }
 
 func (s *Server) handleForcePublishChangeSet(w http.ResponseWriter, r *http.Request) {

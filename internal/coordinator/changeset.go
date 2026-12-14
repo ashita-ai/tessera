@@ -47,13 +47,49 @@ func (c *Coordinator) withPending(ctx context.Context, id string, fn func(*Coord
 
 // Acknowledge records a response and publishes on the last blocking approval.
 func (c *Coordinator) Acknowledge(ctx context.Context, changeSetID, consumerServiceID string, resp domain.AckResponse, actor, notes string, deadline *time.Time) (*domain.ChangeSet, []domain.Contract, error) {
-	switch resp {
+	result, err := c.Respond(ctx, changeSetID, ConsumerResponse{
+		ConsumerServiceID: consumerServiceID, Response: resp, Actor: actor, Notes: notes, MigrationDeadline: deadline,
+	})
+	return result.ChangeSet, result.PublishedContracts, err
+}
+
+type ConsumerResponse struct {
+	ConsumerServiceID        string             `json:"consumer_service_id"`
+	Response                 domain.AckResponse `json:"response"`
+	Actor                    string             `json:"actor"`
+	Notes                    string             `json:"notes"`
+	MigrationDeadline        *time.Time         `json:"migration_deadline"`
+	ExpectedAcknowledgmentID *string            `json:"expected_acknowledgment_id,omitempty"`
+}
+
+// ResponseResult identifies this write even if another reviewer responds
+// before the client reloads the review.
+type ResponseResult struct {
+	ChangeSet          *domain.ChangeSet `json:"changeset"`
+	PublishedContracts []domain.Contract `json:"published_contracts"`
+	AcknowledgmentID   string            `json:"acknowledgment_id"`
+}
+
+// Respond can condition the update on the exact response the reviewer saw.
+// "none" requires a first response. Omitting the condition preserves legacy clients.
+func (c *Coordinator) Respond(ctx context.Context, changeSetID string, in ConsumerResponse) (ResponseResult, error) {
+	if id := in.ExpectedAcknowledgmentID; id != nil && strings.TrimSpace(*id) == "" {
+		return ResponseResult{}, domain.InvalidInput("expected_acknowledgment_id must be a response ID or none")
+	}
+	switch in.Response {
 	case domain.AckApproved, domain.AckBlocked, domain.AckMigrating:
 	default:
-		return nil, nil, domain.InvalidInput("response must be approved, blocked or migrating")
+		return ResponseResult{}, domain.InvalidInput("response must be approved, blocked or migrating")
 	}
-	ack := &domain.Acknowledgment{ChangeSetID: changeSetID, ConsumerServiceID: consumerServiceID, Response: resp, Actor: actor, Notes: notes, MigrationDeadline: deadline}
-	return c.resolve(ctx, changeSetID, actor, "", ack)
+	ack := &domain.Acknowledgment{
+		ChangeSetID: changeSetID, ConsumerServiceID: in.ConsumerServiceID, Response: in.Response,
+		Actor: in.Actor, Notes: in.Notes, MigrationDeadline: in.MigrationDeadline,
+	}
+	cs, published, err := c.resolve(ctx, changeSetID, in.Actor, "", ack, in.ExpectedAcknowledgmentID)
+	if err != nil {
+		return ResponseResult{}, err
+	}
+	return ResponseResult{ChangeSet: cs, PublishedContracts: published, AcknowledgmentID: ack.ID}, nil
 }
 
 // ForcePublishChangeSet bypasses outstanding approvals with an audited reason.
@@ -61,10 +97,10 @@ func (c *Coordinator) ForcePublishChangeSet(ctx context.Context, changeSetID, ac
 	if strings.TrimSpace(reason) == "" {
 		return nil, nil, domain.InvalidInput("reason is required for force-publish")
 	}
-	return c.resolve(ctx, changeSetID, actor, reason, nil)
+	return c.resolve(ctx, changeSetID, actor, reason, nil, nil)
 }
 
-func (c *Coordinator) recordResponse(ctx context.Context, cs *domain.ChangeSet, ack *domain.Acknowledgment) (bool, error) {
+func (c *Coordinator) recordResponse(ctx context.Context, cs *domain.ChangeSet, ack *domain.Acknowledgment, expected *string) (bool, error) {
 	outstanding := map[string]bool{}
 	affected := false
 	for _, a := range cs.AffectedServices {
@@ -78,6 +114,24 @@ func (c *Coordinator) recordResponse(ctx context.Context, cs *domain.ChangeSet, 
 	if !affected {
 		return false, domain.InvalidInput("only an affected consumer can acknowledge this ChangeSet")
 	}
+	// The producer transaction serializes this read with other responses,
+	// their audit events and any resulting publication. Never count the
+	// previous approval of the consumer whose response is being replaced.
+	acks, err := c.store.ListAcknowledgments(ctx, cs.ID)
+	if err != nil {
+		return false, err
+	}
+	previous := "none"
+	for _, a := range acks {
+		if a.ConsumerServiceID == ack.ConsumerServiceID {
+			previous = a.ID
+		} else if a.Response == domain.AckApproved {
+			delete(outstanding, a.ConsumerServiceID)
+		}
+	}
+	if expected != nil && *expected != previous {
+		return false, domain.Conflict("ACKNOWLEDGMENT_STALE", "This consumer's response changed. Review the latest response before submitting again.")
+	}
 	consumer, err := c.store.GetService(ctx, ack.ConsumerServiceID)
 	if err != nil {
 		return false, err
@@ -88,23 +142,20 @@ func (c *Coordinator) recordResponse(ctx context.Context, cs *domain.ChangeSet, 
 	}
 	if err := c.store.AppendAuditEvent(ctx, &domain.AuditEvent{
 		EntityType: "changeset", EntityID: cs.ID, Action: "changeset.acknowledged", Actor: ack.Actor, ActorType: "human",
-		Payload: map[string]any{"consumer_service": consumer.Name, "response": ack.Response, "notes": ack.Notes, "migration_deadline": ack.MigrationDeadline},
+		Payload: map[string]any{
+			"consumer_service": consumer.Name, "response": ack.Response, "notes": ack.Notes, "migration_deadline": ack.MigrationDeadline,
+			"acknowledgment_id": ack.ID, "previous_acknowledgment_id": previous,
+		},
 	}); err != nil {
 		return false, err
 	}
-	acks, err := c.store.ListAcknowledgments(ctx, cs.ID)
-	if err != nil {
-		return false, err
-	}
-	for _, a := range acks {
-		if a.Response == domain.AckApproved {
-			delete(outstanding, a.ConsumerServiceID)
-		}
+	if ack.Response == domain.AckApproved {
+		delete(outstanding, ack.ConsumerServiceID)
 	}
 	return len(outstanding) == 0, nil
 }
 
-func (c *Coordinator) resolve(ctx context.Context, id, actor, reason string, ack *domain.Acknowledgment) (*domain.ChangeSet, []domain.Contract, error) {
+func (c *Coordinator) resolve(ctx context.Context, id, actor, reason string, ack *domain.Acknowledgment, expected *string) (*domain.ChangeSet, []domain.Contract, error) {
 	var contracts []domain.Contract
 	var a assessment
 	cs, err := c.withPending(ctx, id, func(tx *Coordinator, cs *domain.ChangeSet) error {
@@ -117,7 +168,7 @@ func (c *Coordinator) resolve(ctx context.Context, id, actor, reason string, ack
 			return domain.Conflict(conflict.Code, conflict.Message)
 		}
 		if ack != nil {
-			ready, err := tx.recordResponse(ctx, cs, ack)
+			ready, err := tx.recordResponse(ctx, cs, ack, expected)
 			// Keep the approval on file, but do not auto-publish when a broken
 			// operation has observed traffic and no identifiable caller.
 			if err != nil || !ready || len(a.current.CoverageGaps) > 0 {

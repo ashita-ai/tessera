@@ -172,7 +172,7 @@ func changeSetIDArg(cmd *cobra.Command, args []string) error {
 }
 
 func (opt *changeSetOptions) ackCmd() *cobra.Command {
-	var consumer, response, notes, deadline, actor, environment string
+	var consumer, response, notes, deadline, actor, environment, expected string
 	cmd := &cobra.Command{
 		Use:   "ack <id> --consumer <service> --response <approved|migrating|blocked>",
 		Short: "Record a consumer response. Final approval can publish the contracts.",
@@ -187,6 +187,12 @@ func (opt *changeSetOptions) ackCmd() *cobra.Command {
 				return fmt.Errorf("--response must be approved, migrating or blocked")
 			}
 			payload := map[string]any{"consumer_service_id": consumer, "response": response, "actor": actor, "notes": notes}
+			if cmd.Flags().Changed("if-response") {
+				if strings.TrimSpace(expected) == "" {
+					return fmt.Errorf("--if-response requires the previous response ID or none")
+				}
+				payload["expected_acknowledgment_id"] = expected
+			}
 			if cmd.Flags().Changed("deadline") {
 				t, err := time.Parse(time.RFC3339, deadline)
 				if err != nil {
@@ -209,6 +215,7 @@ func (opt *changeSetOptions) ackCmd() *cobra.Command {
 	cmd.Flags().StringVar(&consumer, "consumer", "", "Affected consumer service name or ID (required)")
 	cmd.Flags().StringVar(&environment, "environment", "", "Consumer service environment")
 	cmd.Flags().StringVar(&response, "response", "", "Consumer response (approved|migrating|blocked, required)")
+	cmd.Flags().StringVar(&expected, "if-response", "", "Require this consumer's current response ID, or none for a first response")
 	cmd.Flags().StringVar(&notes, "notes", "", "Notes for the producer and other reviewers")
 	cmd.Flags().StringVar(&deadline, "deadline", "", "Migration deadline in RFC3339 format")
 	cmd.Flags().StringVar(&actor, "actor", os.Getenv("USER"), "Actor name")
@@ -290,6 +297,9 @@ func printChangeSet(out io.Writer, result coordinator.Review) {
 			requirement = "required"
 		}
 		fmt.Fprintf(out, "\n%s (%s) · %s · %s\n", cmp.Or(svc.ServiceName, svc.ServiceID), cmp.Or(svc.OwnerTeamName, svc.OwnerTeamID, "unassigned"), requirement, state)
+		if cs.Status == domain.ChangeSetPending && result.Conflict == nil {
+			fmt.Fprintf(out, "  Guard     --if-response %s\n", cmp.Or(ack.ID, "none"))
+		}
 		if ack.MigrationDeadline != nil {
 			fmt.Fprintf(out, "  Deadline  %s\n", ack.MigrationDeadline.Format(time.RFC3339))
 		}
@@ -313,6 +323,6 @@ func printChangeSet(out io.Writer, result coordinator.Review) {
 		if len(result.CoverageGaps) == 0 {
 			fmt.Fprintln(out, "The last required approval publishes the contracts.")
 		}
-		fmt.Fprintf(out, "  tessera changeset ack %s --consumer <service> --response <response>\n", cs.ID)
+		fmt.Fprintf(out, "  tessera changeset ack %s --consumer <service> --response <response> --if-response <ID-or-none>\n", cs.ID)
 	}
 }

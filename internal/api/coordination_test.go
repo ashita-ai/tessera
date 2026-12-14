@@ -121,7 +121,17 @@ func TestAuthenticatedReview(t *testing.T) {
 	detail = "/api/v1/changesets/" + refreshed.ChangeSet.ID
 	request("producer", detail+"/acknowledge", approve, 403)
 	request("consumer", detail+"/force-publish", `{"reason":"urgent"}`, 403)
-	request("consumer", detail+"/acknowledge", `{"consumer_service_id":"consumer","response":"migrating"}`, 200)
+	request("consumer", detail+"/acknowledge", `{"consumer_service_id":"consumer","response":"migrating","expected_acknowledgment_id":""}`, 400)
+	var saved coordinator.ResponseResult
+	must(json.Unmarshal([]byte(request("consumer", detail+"/acknowledge", `{"consumer_service_id":"consumer","response":"migrating","expected_acknowledgment_id":"none"}`, 200)), &saved))
+	var after coordinator.Review
+	must(json.Unmarshal([]byte(request("consumer", detail, "", 200)), &after))
+	if saved.AcknowledgmentID == "" || len(after.Acknowledgments) != 1 || after.Acknowledgments[0].ID != saved.AcknowledgmentID {
+		t.Fatalf("response ID does not match saved decision: %q %+v", saved.AcknowledgmentID, after.Acknowledgments)
+	}
+	if got := request("consumer", detail+"/acknowledge", `{"consumer_service_id":"consumer","response":"approved","expected_acknowledgment_id":"none"}`, 409); !strings.Contains(got, "ACKNOWLEDGMENT_STALE") {
+		t.Fatalf("wrong conflict: %s", got)
+	}
 	request("producer", path, input("order: String id: ID price: Int"), 201)
 	for _, response := range []string{
 		request("producer", detail, "", 200),

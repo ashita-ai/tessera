@@ -268,12 +268,17 @@ Checks and pending review details list any observed operations with missing cons
 
 Only `CHANGESET_IMPACT_CHANGED` can be refreshed. Refresh returns `409` for unchanged scope (`CHANGESET_CURRENT`), a newer contract (`CHANGESET_STALE`), a closed review (`CHANGESET_NOT_PENDING`) or an existing replacement (`CHANGESET_ALREADY_PENDING`). A successful refresh withdraws the old review and keeps its approvals on the old ID. [Review lifecycle](../concepts/changesets.md#when-a-review-stalls)
 
+Before responding, read the review and find the acknowledgment for your consumer. Send its `id` as `expected_acknowledgment_id`, or `"none"` if the consumer has yet to respond. Every accepted response gets a new ID, returned as `acknowledgment_id`. A concurrent response from that consumer causes HTTP 409 `ACKNOWLEDGMENT_STALE`. Read the new notes and decision before trying again. Other consumers can respond independently. Older clients that omit this field can still overwrite a response.
+
+The CLI shows the current value in `tessera changeset show <id>`. Pass it to `tessera changeset ack <id> --consumer checkout-svc --response approved --if-response <ID-or-none>`.
+
 ```bash
-# Acknowledge a pending ChangeSet
+# Record a first response to a pending ChangeSet
 curl -s -X POST http://localhost:9440/api/v1/changesets/<changeset-id>/acknowledge \
   -H "Content-Type: application/json" \
   -d '{
     "consumer_service_id": "checkout-svc",
+    "expected_acknowledgment_id": "none",
     "response": "approved",
     "actor": "bob",
     "notes": "Updated client parser in PR#889"
