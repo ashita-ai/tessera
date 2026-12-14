@@ -119,6 +119,8 @@ export OTEL_EXPORTER_OTLP_TRACES_PROTOCOL=http/protobuf
 
 For a workload running inside a cluster, use a Collector with network access to your Tessera server. Loopback in a Pod refers to that Pod. Include [Kubernetes resource attributes](https://opentelemetry.io/docs/specs/semconv/resource/k8s/) on exported spans. Tessera matches `k8s.namespace.name` plus one of `k8s.deployment.name`, `k8s.statefulset.name` or `k8s.daemonset.name` to an imported workload. Otherwise it uses `service.name`.
 
+An imported repository can supply Kubernetes Service DNS names before the first cluster import. The map and the trace receiver use the same namespace and selector evidence. Reimporting the same repository replaces its bindings. When repositories disagree, Tessera leaves the destination unresolved. A completed cluster import takes precedence throughout its namespace, including when it removes a Service. An all-namespace import takes precedence across the cluster.
+
 For a client span without a matching server span, a peer address such as `api.shop.svc.cluster.local` can identify the workload selected by the Service. Short addresses like `api` require the caller's namespace. A database or queue span needs a network address and a matching node kind. Reimport after changing selectors. The next export uses the refreshed mapping and historical calls stay with their original targets.
 
 ## Kubernetes Deployment Snippet

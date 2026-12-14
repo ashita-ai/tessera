@@ -51,6 +51,18 @@ var schemaStatements = []string{
 		PRIMARY KEY (namespace, kind, name)
 	)`,
 
+	`CREATE TABLE IF NOT EXISTS repo_service_bindings (
+  origin TEXT NOT NULL,
+  namespace TEXT NOT NULL,
+  name TEXT NOT NULL,
+  service_id TEXT NOT NULL REFERENCES services(id),
+  PRIMARY KEY (origin, namespace, name)
+ )`,
+	`CREATE INDEX IF NOT EXISTS idx_repo_service_lookup ON repo_service_bindings(namespace, name, service_id)`,
+	`CREATE TABLE IF NOT EXISTS kubernetes_discovery_scopes (namespace TEXT PRIMARY KEY)`,
+	`INSERT INTO kubernetes_discovery_scopes(namespace)
+   SELECT DISTINCT namespace FROM kubernetes_bindings WHERE namespace <> '' ON CONFLICT DO NOTHING`,
+
 	`CREATE TABLE IF NOT EXISTS service_interfaces (
 		id TEXT PRIMARY KEY,
 		service_id TEXT NOT NULL REFERENCES services(id),

@@ -3,9 +3,16 @@ package discovery_test
 import (
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
+	coltracepb "go.opentelemetry.io/proto/otlp/collector/trace/v1"
+	commonpb "go.opentelemetry.io/proto/otlp/common/v1"
+	resourcepb "go.opentelemetry.io/proto/otlp/resource/v1"
+	tracepb "go.opentelemetry.io/proto/otlp/trace/v1"
+
 	"github.com/ashita-ai/tessera/internal/discovery"
+	"github.com/ashita-ai/tessera/internal/topology"
 )
 
 const repoService = `apiVersion: v1
@@ -174,5 +181,50 @@ spec: {template: {spec: {containers: [{image: web}]}}}
 				t.Fatalf("caller namespaces %v, host %s: got %v, want %v", tc.namespaces, tc.host, got, want)
 			}
 		})
+	}
+}
+
+func TestImportedServiceDNSFollowsCurrentWorkload(t *testing.T) {
+	ctx := t.Context()
+	st, _, syncer, _ := setupDiscoveryTest(t)
+	defer st.Close()
+	root := t.TempDir()
+	rx := topology.NewOTLPReceiver(st)
+	attr := func(key, value string) *commonpb.KeyValue {
+		return &commonpb.KeyValue{Key: key, Value: &commonpb.AnyValue{Value: &commonpb.AnyValue_StringValue{StringValue: value}}}
+	}
+	for _, target := range []string{"stock", "newstock"} {
+		manifest := strings.Replace(repoWorkload, "name: stock", "name: "+target, 1)
+		mustWriteFile(t, filepath.Join(root, "service.yaml"), repoService+"---\n"+manifest+"---\napiVersion: apps/v1\nkind: Deployment\nmetadata: {name: web, namespace: retail}\n")
+		if _, err := syncer.ScanAndImport(ctx, root, "", true, false); err != nil {
+			t.Fatal(err)
+		}
+		attrs := []*commonpb.KeyValue{attr("service.name", "web")}
+		span := &tracepb.Span{Name: "GET /items/7", Kind: tracepb.Span_SPAN_KIND_CLIENT,
+			Attributes: []*commonpb.KeyValue{attr("server.address", "shop-public.retail.svc.cluster.local")}}
+		got, err := rx.IngestRequest(ctx, &coltracepb.ExportTraceServiceRequest{ResourceSpans: []*tracepb.ResourceSpans{{
+			Resource: &resourcepb.Resource{Attributes: attrs}, ScopeSpans: []*tracepb.ScopeSpans{{Spans: []*tracepb.Span{span}}},
+		}}})
+		if err != nil || got.ServicesDiscovered != 0 {
+			t.Fatalf("duplicate peer: %+v %v", got, err)
+		}
+		graph, err := topology.NewGraphBuilder(st).BuildServiceGraph(ctx, "", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		matched := false
+		for _, node := range graph.Nodes {
+			if slices.Contains(node.ServiceAliases, "shop-public") != (node.Name == target) {
+				t.Fatalf("stale alias: %+v", node)
+			}
+		}
+		for _, edge := range graph.Edges {
+			if edge.ConsumerName == "web" && edge.ProducerName == target && edge.TotalCalls == 1 {
+				matched = true
+			}
+		}
+		if !matched {
+			t.Fatalf("wrong trace destination: %+v", graph.Edges)
+		}
 	}
 }

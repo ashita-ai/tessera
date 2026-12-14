@@ -38,6 +38,7 @@ type AutoDetectSpec struct {
 
 // AutoDetectResult is the complete output of scanning a directory or cloned repository.
 type AutoDetectResult struct {
+	serviceBindings        map[domain.KubernetesResource]string
 	envelopes              map[string]map[string]responseEnvelope
 	ClientSnapshots        []domain.ClientSnapshot
 	ImplementationFindings []domain.ImplementationFinding
@@ -413,7 +414,7 @@ func AutoDetectWithOptions(rootDir string, opts AutoDetectOptions) (*AutoDetectR
 		}
 	}
 	unclaimed := discoverCodeMarkerServices(root, svcs, ensureSvc, specDirs)
-	kube.resolve(svcs, explicitDeps, ensureSvc)
+	res.serviceBindings = kube.resolve(svcs, explicitDeps, ensureSvc)
 	rawSpecs = bundleGRPCSpecs(root, rawSpecs, res, manifestSpecPaths, normSpecPaths)
 	rawSpecs = assignGRPCSpecs(rawSpecs, svcs, res, manifestSpecPaths, normSpecPaths)
 

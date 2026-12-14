@@ -92,7 +92,8 @@ func (r *repoKubernetes) read(data []byte, dir string, register registerService)
 	}
 }
 
-func (r *repoKubernetes) resolve(svcs map[string]*serviceRecord, deps []domain.InferredDepInfo, register registerService) {
+func (r *repoKubernetes) resolve(svcs map[string]*serviceRecord, deps []domain.InferredDepInfo, register registerService) map[domain.KubernetesResource]string {
+	bindings := make(map[domain.KubernetesResource]string)
 	declared := map[string]bool{}
 	for _, d := range deps {
 		declared[d.Producer] = true
@@ -115,6 +116,7 @@ func (r *repoKubernetes) resolve(svcs map[string]*serviceRecord, deps []domain.I
 			rec := register(name, defs[0].root, "kubernetes", domain.NodeService)
 			for _, def := range defs {
 				rec.recordNamespace(def.namespace)
+				bindings[domain.KubernetesResource{Kind: "Service", Namespace: def.namespace, Name: name}] = name
 			}
 			continue
 		}
@@ -123,7 +125,9 @@ func (r *repoKubernetes) resolve(svcs map[string]*serviceRecord, deps []domain.I
 			rec.aliases = map[string]string{}
 		}
 		rec.aliases[name] = id.namespace
+		bindings[domain.KubernetesResource{Kind: "Service", Namespace: id.namespace, Name: name}] = target
 	}
+	return bindings
 }
 
 // Keep DNS aliases out of service ownership and contract assignment.

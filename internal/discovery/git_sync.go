@@ -403,14 +403,6 @@ func (g *GitSyncer) importDetected(
 			kind = domain.NodeService
 		}
 
-		if len(ds.ServiceAliases) > 0 {
-			needs := domain.RuntimeNeeds{}
-			if ds.RuntimeNeeds != nil {
-				needs = *ds.RuntimeNeeds
-			}
-			needs.ServiceAliases = ds.ServiceAliases
-			ds.RuntimeNeeds = &needs
-		}
 		existing, err := g.store.GetServiceByName(ctx, ds.Name, env)
 		if err == nil {
 			updated := false
@@ -424,9 +416,6 @@ func (g *GitSyncer) importDetected(
 			}
 			if ds.RuntimeNeeds != nil {
 				existing.RuntimeNeeds = ds.RuntimeNeeds
-				updated = true
-			} else if existing.RuntimeNeeds != nil && len(existing.RuntimeNeeds.ServiceAliases) != 0 && existing.RepoURL == repoURL {
-				existing.RuntimeNeeds.ServiceAliases = nil
 				updated = true
 			}
 			if updated {
@@ -474,7 +463,14 @@ func (g *GitSyncer) importDetected(
 
 	// Upsert static/declared dependencies BEFORE publishing contracts so breaking changes
 	// detected during sync immediately know about static downstream consumers!
-	snapshot := store.DiscoverySnapshot{Origin: origin}
+	snapshot := store.DiscoverySnapshot{Origin: origin, Bindings: make(map[domain.KubernetesResource]string)}
+	for key, name := range detected.serviceBindings {
+		svc := svcByName[name]
+		if svc == nil {
+			return nil, fmt.Errorf("missing service for Kubernetes binding %s/%s", key.Namespace, key.Name)
+		}
+		snapshot.Bindings[key] = svc.ID
+	}
 	for _, dep := range detected.Dependencies {
 		cSvc := svcByName[dep.Consumer]
 		pSvc := svcByName[dep.Producer]

@@ -36,7 +36,7 @@ func (s *SQLStore) GraphSummaries(ctx context.Context, environment string) (map[
   FROM changesets p JOIN live l ON l.id=p.service_id WHERE p.status='pending'
   UNION ALL
   SELECT DISTINCT b.service_id, 'alias', b.name, 0, 0
-  FROM kubernetes_bindings b JOIN live l ON l.id=b.service_id WHERE b.kind='Service' AND b.name<>l.name`
+  FROM (` + resolvedBindings + `) b JOIN live l ON l.id=b.service_id WHERE b.kind='Service' AND b.name<>l.name`
 	rows, err := s.db.QueryContext(ctx, s.rebind(query), args...)
 	if err != nil {
 		return nil, err

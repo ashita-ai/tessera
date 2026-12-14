@@ -101,7 +101,6 @@ func mergeRuntimeNeeds(old, added *domain.RuntimeNeeds) *domain.RuntimeNeeds {
 		return old
 	}
 	return &domain.RuntimeNeeds{
-		ServiceAliases: old.ServiceAliases,
 		EnvVars:        uniqueSorted(slices.Concat(old.EnvVars, added.EnvVars)),
 		Databases:      uniqueSorted(slices.Concat(old.Databases, added.Databases)),
 		Queues:         uniqueSorted(slices.Concat(old.Queues, added.Queues)),

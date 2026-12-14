@@ -16,6 +16,9 @@ func (s *SQLStore) ReplaceDiscovery(ctx context.Context, snapshot store.Discover
 	if s.db != s.pool || snapshot.Origin == "" {
 		return fmt.Errorf("discovery requires an origin and a separate transaction")
 	}
+	if snapshot.Origin != store.KubernetesOrigin && snapshot.Namespaces != nil {
+		return fmt.Errorf("repository discovery must replace its entire scope")
+	}
 	tx, err := s.pool.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -51,7 +54,10 @@ func (s *SQLStore) ReplaceDiscovery(ctx context.Context, snapshot store.Discover
 		for key, id := range snapshot.Bindings {
 			namespaces[id] = key.Namespace
 		}
+	} else if err := scoped.replaceRepoBindings(ctx, snapshot); err != nil {
+		return err
 	}
+
 	q := s.rebind(`INSERT INTO static_dependency_origins
 		(dependency_id, origin, namespace, call_site, confidence) VALUES (?, ?, ?, ?, ?)
 		ON CONFLICT(dependency_id, origin, namespace) DO UPDATE
@@ -81,6 +87,10 @@ func (s *SQLStore) ReplaceDiscovery(ctx context.Context, snapshot store.Discover
 // may also contain static rows without provenance. Never sweep those globally.
 func (s *SQLStore) removeOrigin(ctx context.Context, origin, namespace string, removed map[string]bool) error {
 	if origin == store.KubernetesOrigin {
+		// Completing even an empty cluster import retires repository fallback.
+		if _, err := s.db.ExecContext(ctx, s.rebind("INSERT INTO kubernetes_discovery_scopes(namespace) VALUES (?) ON CONFLICT DO NOTHING"), namespace); err != nil {
+			return err
+		}
 		if _, err := s.db.ExecContext(ctx, s.rebind("DELETE FROM kubernetes_bindings WHERE ? = '' OR namespace = ?"), namespace, namespace); err != nil {
 			return err
 		}

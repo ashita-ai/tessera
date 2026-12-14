@@ -191,9 +191,6 @@ func (g *GraphBuilder) BuildServiceGraph(ctx context.Context, teamID, environmen
 		if summary.Protocols == nil {
 			summary.Protocols = []domain.Protocol{}
 		}
-		if s.RuntimeNeeds != nil && s.Metadata[domain.KubernetesResourceKey] == nil {
-			summary.ServiceAliases = s.RuntimeNeeds.ServiceAliases
-		}
 		kind := s.Kind
 		if kind == "" {
 			kind = domain.NodeService
