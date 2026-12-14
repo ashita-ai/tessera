@@ -105,6 +105,7 @@ func (c *Coordinator) check(ctx context.Context, svc *domain.Service, in Publish
 	seen := map[string]bool{}
 	var interfaceChanges []domain.InterfaceChange
 	var missingBaselines []string
+	var unreadable []string
 	var inputs []checkedInput
 
 	for _, sub := range in.Interfaces {
@@ -161,6 +162,7 @@ func (c *Coordinator) check(ctx context.Context, svc *domain.Service, in Publish
 			return nil, domain.InvalidInput(fmt.Sprintf("unsupported compatibility mode %q", mode))
 		}
 		var diffRes *domain.DiffResult
+		diffMode := mode
 		currentVersion := ""
 		if activeContract == nil {
 			missingBaselines = append(missingBaselines, sub.InterfaceName)
@@ -182,12 +184,24 @@ func (c *Coordinator) check(ctx context.Context, svc *domain.Service, in Publish
 			currentVersion = activeContract.Version
 			diffRes, err = eng.Diff(activeContract.RawSpec, sub.RawSpec, mode)
 			if err != nil {
-				return nil, fmt.Errorf("diff interface %s: %w", sub.InterfaceName, err)
+				// A stricter parser can strand contracts accepted by an older
+				// release. The candidate already parsed above. Only a proven
+				// failure on the stored side permits a replacement review.
+				if _, oldErr := eng.Parse(activeContract.RawSpec); oldErr == nil {
+					return nil, fmt.Errorf("diff interface %s: %w", sub.InterfaceName, err)
+				}
+				unreadable = append(unreadable, sub.InterfaceName)
+				diffMode = domain.CompatFull
+				diffRes = engine.FinalizeDiff(sub.Protocol, diffMode, []domain.DiffChange{{
+					Code: "BASELINE_UNREADABLE", Severity: domain.SeverityBreaking, Path: sub.InterfaceName,
+					OldValue: activeContract.ID,
+					Message:  fmt.Sprintf("Tessera cannot parse the stored %s contract at %s. Review the complete replacement with every caller.", sub.InterfaceName, currentVersion),
+				}})
 			}
 			// Merge SLO / operational guarantee diffs
-			if sloChanges := slo.Diff(activeContract.Guarantees, sub.Guarantees, mode); len(sloChanges) > 0 {
+			if sloChanges := slo.Diff(activeContract.Guarantees, sub.Guarantees, diffMode); len(sloChanges) > 0 {
 				allChanges := append(diffRes.Changes, sloChanges...)
-				diffRes = engine.FinalizeDiff(sub.Protocol, mode, allChanges)
+				diffRes = engine.FinalizeDiff(sub.Protocol, diffMode, allChanges)
 			}
 		}
 
@@ -204,7 +218,7 @@ func (c *Coordinator) check(ctx context.Context, svc *domain.Service, in Publish
 			// Keep an explicit policy transition in the review. It applies with
 			// the contract and must also invalidate checks on an unchanged spec.
 			impact := diffRes.ChangeType
-			diffRes = engine.FinalizeDiff(sub.Protocol, mode, append(diffRes.Changes, domain.DiffChange{
+			diffRes = engine.FinalizeDiff(sub.Protocol, diffMode, append(diffRes.Changes, domain.DiffChange{
 				Code: "COMPATIBILITY_MODE_CHANGED", Path: sub.InterfaceName, Severity: domain.SeverityInfo,
 				OldValue: string(existingIface.CompatibilityMode), NewValue: string(mode),
 				Message: fmt.Sprintf("Compatibility mode changes from %s to %s for this and future revisions", existingIface.CompatibilityMode, mode),
@@ -259,11 +273,13 @@ func (c *Coordinator) check(ctx context.Context, svc *domain.Service, in Publish
 	}
 
 	unknownCallers := hasBreaking && !evidence.hasDependencies && (evidence.hasTraffic || !c.allowZeroTrafficAutoPass)
-	requiresProposal := blockingCount > 0 || unknownCallers || len(evidence.gaps) > 0
+	requiresProposal := blockingCount > 0 || unknownCallers || len(evidence.gaps) > 0 || len(unreadable) > 0
 	safeToShip := !requiresProposal
 
 	var summary string
 	switch {
+	case len(unreadable) > 0:
+		summary = fmt.Sprintf("Stored contract unreadable for %s. Review the complete replacement before publication.", summarize(unreadable))
 	case !hasBreaking && len(missingBaselines) > 0:
 		summary = fmt.Sprintf("No active baseline for %s on %s. Verify the environment and interface before the first publication.", summarize(missingBaselines), svc.Name)
 	case !hasBreaking:
@@ -460,6 +476,7 @@ func (c *Coordinator) publish(ctx context.Context, svc *domain.Service, in Publi
 			"force_reason":        in.ForceReason,
 			"commit_sha":          in.CommitSHA,
 			"compatibility_modes": publishedModes(changes),
+			"replaced_baselines":  replacedBaselines(changes),
 		},
 	}); err != nil {
 		return nil, err
@@ -471,6 +488,18 @@ func (c *Coordinator) publish(ctx context.Context, svc *domain.Service, in Publi
 		AffectedServices: check.AffectedServices,
 		Summary:          fmt.Sprintf("Published %d contract(s) for %s", len(contracts), svc.Name),
 	}, nil
+}
+
+func replacedBaselines(changes []domain.InterfaceChange) map[string]string {
+	ids := make(map[string]string)
+	for _, ch := range changes {
+		for _, diff := range ch.Diff.Changes {
+			if diff.Code == "BASELINE_UNREADABLE" {
+				ids[ch.InterfaceName] = diff.OldValue
+			}
+		}
+	}
+	return ids
 }
 
 func publishedModes(changes []domain.InterfaceChange) map[string]domain.CompatibilityMode {

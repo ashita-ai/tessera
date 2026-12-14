@@ -26,6 +26,14 @@ Every `ServiceInterface` starts with `backward` compatibility unless you choose 
 
 Shared GraphQL and Protobuf type changes include `affected_operations` when the original schema identifies the operations that use the type. Tessera follows nested and recursive types, and falls back to broader review when it cannot safely narrow the impact.
 
+### Replacing a contract after a parser upgrade
+
+An earlier parser may have accepted a document that the current parser cannot read, such as an OpenAPI file with unresolved external references. Bundle the references, then run `tessera check` against the active interface. A malformed candidate still fails validation.
+
+If the replacement is valid but the stored version cannot be parsed, the check reports `BASELINE_UNREADABLE`. Tessera treats the replacement as an interface-wide breaking change and recommends a major version. Publishing opens a review even with checks disabled or no observed traffic. Each known caller should test the full replacement before approving. When no caller is known, identify and register the consumers and refresh the review. An administrator can use the existing force action with a recorded reason after independent verification.
+
+The original contract remains in version history. The publication audit event records its ID under `replaced_baselines`.
+
 ## 1. OpenAPI 3.0 / 3.1 Engine (Contravariant Requests vs. Covariant Responses)
 
 The engine compares each declared request and response media type, including wildcard coverage. It respects `readOnly` and `writeOnly` properties and compares security alternatives and required scopes. Changes inside the definitions of named security schemes still need a manual review.

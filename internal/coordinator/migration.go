@@ -16,6 +16,8 @@ func consumerAction(ch *domain.DiffChange) string {
 		field = ch.Path
 	}
 	switch ch.Code {
+	case "BASELINE_UNREADABLE":
+		return "Compare the complete replacement with your deployed client. Test every operation you use before approving."
 	case "RESPONSE_FIELD_REMOVED":
 		return fmt.Sprintf("Remove reads of %q or agree on a replacement. Test with a response that omits the field.", field)
 	case "RESPONSE_FIELD_MADE_OPTIONAL", "RESPONSE_MADE_NULLABLE":
