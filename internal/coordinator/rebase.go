@@ -37,11 +37,13 @@ type RebaseChoices map[string]struct {
 }
 
 func (c *Coordinator) PreviewRebase(ctx context.Context, id string, choices RebaseChoices) (*RebasePreview, error) {
-	cs, err := c.store.GetChangeSet(ctx, id)
-	if err != nil {
-		return nil, err
-	}
-	return c.previewRebase(ctx, cs, choices)
+	return readSnapshot(ctx, c, func(snapshot *Coordinator) (*RebasePreview, error) {
+		cs, err := snapshot.store.GetChangeSet(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		return snapshot.previewRebase(ctx, cs, choices)
+	})
 }
 
 func (c *Coordinator) previewRebase(ctx context.Context, cs *domain.ChangeSet, choices RebaseChoices) (*RebasePreview, error) {

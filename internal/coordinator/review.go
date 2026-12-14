@@ -187,6 +187,12 @@ func (a assessment) conflict(cs *domain.ChangeSet) *ReviewConflict {
 }
 
 func (c *Coordinator) GetReview(ctx context.Context, id string) (*Review, error) {
+	return readSnapshot(ctx, c, func(snapshot *Coordinator) (*Review, error) {
+		return snapshot.getReview(ctx, id)
+	})
+}
+
+func (c *Coordinator) getReview(ctx context.Context, id string) (*Review, error) {
 	cs, err := c.store.GetChangeSet(ctx, id)
 	if err != nil {
 		return nil, err

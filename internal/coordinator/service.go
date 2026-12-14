@@ -86,14 +86,27 @@ func New(st store.Store, reg *engine.Registry, notifier *notify.Dispatcher, allo
 	}
 }
 
+func readSnapshot[T any](ctx context.Context, c *Coordinator, read func(*Coordinator) (*T, error)) (*T, error) {
+	var result *T
+	err := c.store.WithSnapshot(ctx, func(st store.Store) error {
+		snapshot := *c
+		snapshot.store = st
+		var err error
+		result, err = read(&snapshot)
+		return err
+	})
+	return result, err
+}
+
 // Check runs a full dry-run compatibility & live-consumer blast-radius evaluation without mutating state.
 func (c *Coordinator) Check(ctx context.Context, in PublishInput) (*CheckResult, error) {
-	svc, err := c.store.GetService(ctx, in.ServiceID)
-	if err != nil {
-		return nil, err
-	}
-
-	return c.check(ctx, svc, in, true)
+	return readSnapshot(ctx, c, func(snapshot *Coordinator) (*CheckResult, error) {
+		svc, err := snapshot.store.GetService(ctx, in.ServiceID)
+		if err != nil {
+			return nil, err
+		}
+		return snapshot.check(ctx, svc, in, true)
+	})
 }
 
 func (c *Coordinator) check(ctx context.Context, svc *domain.Service, in PublishInput, issueToken bool) (*CheckResult, error) {

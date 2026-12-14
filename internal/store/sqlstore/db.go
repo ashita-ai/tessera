@@ -29,9 +29,10 @@ type executor interface {
 
 // SQLStore implements store.Store on top of database/sql for both SQLite and PostgreSQL.
 type SQLStore struct {
-	db      executor
-	pool    *sql.DB
-	dialect string
+	db       executor
+	pool     *sql.DB
+	dialect  string
+	snapshot bool
 }
 
 // Open connects to SQLite or PostgreSQL based on databaseURL and applies schema migrations.
@@ -90,6 +91,28 @@ func Open(ctx context.Context, databaseURL string) (*SQLStore, error) {
 		return nil, fmt.Errorf("migrate %s database: %w", dialect, err)
 	}
 	return s, nil
+}
+
+// WithSnapshot avoids combining an old pending status with a newer approval
+// or active version. SQLite pins the WAL snapshot at the first read. Postgres
+// needs repeatable read because its default snapshots each query separately.
+func (s *SQLStore) WithSnapshot(ctx context.Context, fn func(store.Store) error) error {
+	if s.db != s.pool {
+		// A rebase runs its final check inside the producer transaction.
+		return fn(s)
+	}
+	opts := &sql.TxOptions{ReadOnly: true}
+	if s.dialect == DialectPostgres {
+		opts.Isolation = sql.LevelRepeatableRead
+	}
+	tx, err := s.pool.BeginTx(ctx, opts)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	scoped := *s
+	scoped.db, scoped.snapshot = tx, true
+	return fn(&scoped)
 }
 
 // WithServiceTx locks the producer before reading any mutable state, including

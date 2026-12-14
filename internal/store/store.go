@@ -108,6 +108,10 @@ type Store interface {
 	ListObservedOperations(ctx context.Context, serviceID string) ([]domain.ObservedOperation, error)
 	ListAllObservedOperations(ctx context.Context) ([]domain.ObservedOperation, error)
 
+	// WithSnapshot keeps related reads on the same database revision.
+	// The callback must only read and use the supplied store.
+	WithSnapshot(ctx context.Context, fn func(Store) error) error
+
 	// WithServiceTx serializes contract transitions for one producer. Use only
 	// the supplied store inside fn. Returning an error rolls back all writes.
 	WithServiceTx(ctx context.Context, serviceID string, fn func(Store) error) error

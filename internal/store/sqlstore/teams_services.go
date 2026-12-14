@@ -167,7 +167,7 @@ func (s *SQLStore) GetService(ctx context.Context, id string) (*domain.Service, 
 		s.kind, s.language, s.runtime_needs, s.repo_url, s.repo_path, s.otel_service_name, s.tier, s.tags, s.metadata, s.created_at, s.updated_at, s.deleted_at
 		FROM services s LEFT JOIN teams t ON t.id = s.owner_team_id
 		WHERE s.id = ? AND s.deleted_at IS NULL`)
-	if s.dialect == DialectPostgres && s.db != s.pool {
+	if s.dialect == DialectPostgres && s.db != s.pool && !s.snapshot {
 		// A review relies on the owner of every affected consumer through
 		// commit. Reciprocal producers may already hold opposite write locks,
 		// so never wait on a second service row. SQLite has one writer.
