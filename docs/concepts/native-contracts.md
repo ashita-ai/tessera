@@ -59,6 +59,12 @@ Tessera parses OpenAPI YAML/JSON natively, expands internal `$ref` pointers (up 
 
 An explicit response code can replace an existing range or default. For example, when a new `200` schema overrides `2XX`, Tessera compares it with the previous `2XX` schema. This follows [OpenAPI response precedence](https://spec.openapis.org/oas/v3.1.0.html#responses-object).
 
+### Dictionaries and closed objects
+
+Tessera compares [`additionalProperties`](https://json-schema.org/understanding-json-schema/reference/object#additionalproperties) for JSON objects. For example, changing the value type of `scores` from string to integer affects `scores.*`. A caller reading `scores.eu` will see the change. A caller reading only `profile.id` will not. Use `*` at the dictionary key position to describe a field read across entries, such as `prices.*.currency`.
+
+Setting `additionalProperties: false` on a previously open request can reject payloads that used to work. On a response, adding a field to a previously closed object can break clients whose decoders reject unknown keys.
+
 ### Swagger 2.0 payloads
 
 Tessera also reads the [Swagger 2.0 wire format](https://spec.openapis.org/oas/v2.0.html). A body parameter describes the payload itself, so its display name does not become a field. Form fields keep their `formData.` prefix. The engine follows local references in parameters, responses and definitions, and compares inline parameter constraints and response schemas. Operation-level `consumes` and `produces` lists override the document defaults. With no media type declared, the schema applies to any representation.

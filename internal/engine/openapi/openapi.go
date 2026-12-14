@@ -390,16 +390,26 @@ func diffSchema(op, loc, fieldPath string, oldS, newS *schema, isRequest bool, m
 
 	diffConstraints(op, loc, fieldPath, dir, oldS, newS, mode, changes)
 
+	if oldS.types&newS.types&objectType != 0 {
+		if oldS.closed != newS.closed {
+			code, action := "_ADDITIONAL_PROPERTIES_ALLOWED", "allows"
+			if newS.closed {
+				code, action = "_ADDITIONAL_PROPERTIES_FORBIDDEN", "forbids"
+			}
+			*changes = append(*changes, domain.DiffChange{
+				Code: strings.ToUpper(dir) + code, Operation: op, Path: op + "." + loc + ".additionalProperties",
+				FieldPath: joinFieldPath(fieldPath, "*"), Direction: dir,
+				Severity: engine.DirectionalSeverity(mode, isRequest == newS.closed),
+				Message:  fmt.Sprintf("%s now %s additional properties at %s", op, action, loc),
+			})
+		} else if !oldS.closed && (oldS.additional != nil || newS.additional != nil) {
+			diffSchema(op, loc+".*", joinFieldPath(fieldPath, "*"), unconstrainedIfNil(oldS.additional), unconstrainedIfNil(newS.additional), isRequest, mode, changes)
+		}
+	}
+
 	// Array items recursion
 	if oldS.items != nil || newS.items != nil {
-		oldItems, newItems := oldS.items, newS.items
-		if oldItems == nil {
-			oldItems = &schema{types: anyType}
-		}
-		if newItems == nil {
-			newItems = &schema{types: anyType}
-		}
-		diffSchema(op, loc+"[]", joinFieldPath(fieldPath, "[]"), oldItems, newItems, isRequest, mode, changes)
+		diffSchema(op, loc+"[]", joinFieldPath(fieldPath, "[]"), unconstrainedIfNil(oldS.items), unconstrainedIfNil(newS.items), isRequest, mode, changes)
 	}
 
 	// Object properties recursion
@@ -449,6 +459,11 @@ func diffSchema(op, loc, fieldPath string, oldS, newS *schema, isRequest bool, m
 		}
 		subLoc := loc + "." + prop
 		subField := joinFieldPath(fieldPath, prop)
+		// A newly named key can override the value type that applied
+		// to it when it was part of a dictionary.
+		if oldS.additional != nil {
+			diffSchema(op, subLoc, subField, oldS.additional, newProps[prop], isRequest, mode, changes)
+		}
 		if isRequest && newReq[prop] {
 			*changes = append(*changes, domain.DiffChange{
 				Code:      "REQUEST_FIELD_ADDED_REQUIRED",
@@ -458,6 +473,13 @@ func diffSchema(op, loc, fieldPath string, oldS, newS *schema, isRequest bool, m
 				Direction: "request",
 				Severity:  engine.DirectionalSeverity(mode, true),
 				Message:   fmt.Sprintf("New required request field %q added to %s", subField, op),
+			})
+		} else if !isRequest && oldS.closed {
+			*changes = append(*changes, domain.DiffChange{
+				Code:      "RESPONSE_CLOSED_FIELD_ADDED",
+				Operation: op, Path: op + "." + subLoc, FieldPath: subField, Direction: dir,
+				Severity: engine.DirectionalSeverity(mode, true),
+				Message:  fmt.Sprintf("Response field %q was added to an object that forbade extra fields on %s", subField, op),
 			})
 		} else {
 			*changes = append(*changes, domain.DiffChange{
@@ -723,6 +745,13 @@ func lookupRef(root map[string]any, ref string) map[string]any {
 		cur = m[p]
 	}
 	return asMap(cur)
+}
+
+func unconstrainedIfNil(value *schema) *schema {
+	if value == nil {
+		return &schema{types: anyType}
+	}
+	return value
 }
 
 func joinFieldPath(prefix, part string) string {

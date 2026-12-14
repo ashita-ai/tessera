@@ -15,6 +15,7 @@ type schema struct {
 	properties   map[string]*schema
 	required     map[string]bool
 	items        *schema
+	additional   *schema // additionalProperties schema for undeclared keys
 	bounds       map[string]float64
 	enum         map[string]string // JSON identity -> display value
 	hidden       bool              // readOnly on input or writeOnly on output
@@ -142,7 +143,7 @@ func (r *resolver) expand(raw map[string]any, depth, level int, request bool) *s
 	if s == nil {
 		return nil
 	}
-	hasConstraints := s.hidden || s.closed || len(s.properties)+len(s.required)+len(s.enum)+len(s.bounds) > 0 || s.items != nil
+	hasConstraints := s.hidden || s.closed || len(s.properties)+len(s.required)+len(s.enum)+len(s.bounds) > 0 || s.items != nil || s.additional != nil
 	if s.types != anyType || hasConstraints {
 		parts = append(parts, s)
 	}
@@ -210,7 +211,7 @@ func (r *resolver) localSchema(raw map[string]any, depth, level int, request boo
 		return nil
 	}
 	s := &schema{
-		types: parseTypes(raw), required: requiredSet(req), closed: raw["additionalProperties"] == false,
+		types: parseTypes(raw), required: requiredSet(req),
 		hidden: (request && raw["readOnly"] == true) || (!request && raw["writeOnly"] == true),
 	}
 	if len(enums) != 0 {
@@ -270,6 +271,21 @@ func (r *resolver) localSchema(raw map[string]any, depth, level int, request boo
 			s.properties[name] = field
 		}
 	}
+	if v, ok := raw["additionalProperties"]; ok {
+		switch value := v.(type) {
+		case bool:
+			s.closed = !value
+		case map[string]any:
+			s.additional = r.expand(value, depth+1, level+1, request)
+			if r.err != nil {
+				r.err = fmt.Errorf("additionalProperties: %w", r.err)
+				return nil
+			}
+		default:
+			r.err = fmt.Errorf("additionalProperties must be a boolean or a schema")
+			return nil
+		}
+	}
 	s.items = r.expand(asMap(raw["items"]), depth+1, level+1, request)
 	if r.err != nil {
 		return nil
@@ -278,7 +294,7 @@ func (r *resolver) localSchema(raw map[string]any, depth, level int, request boo
 }
 
 // A required name need not be declared in the same properties map. Delay
-// adding these unconstrained fields and projecting read/write visibility
+// adding these fields and projecting read/write visibility
 // until sibling declarations and allOf have been combined.
 func (s *schema) fields() map[string]*schema {
 	out := make(map[string]*schema, len(s.properties))
@@ -289,6 +305,8 @@ func (s *schema) fields() map[string]*schema {
 	}
 	for name := range s.required {
 		if s.properties[name] == nil {
+			// Compare the wildcard schema once below its own path. Expanding
+			// it again for every required name can multiply nested maps.
 			out[name] = &schema{types: anyType}
 		}
 	}
@@ -306,6 +324,11 @@ func (s *schema) collectFields(prefix string, out map[string]struct{}) {
 	}
 	if s.items != nil {
 		s.items.collectFields(joinFieldPath(prefix, "[]"), out)
+	}
+	if s.additional != nil {
+		path := joinFieldPath(prefix, "*")
+		out[path] = struct{}{}
+		s.additional.collectFields(path, out)
 	}
 }
 

@@ -73,13 +73,24 @@ components:
 			// inventory intentionally only includes success response fields.
 			for _, code := range []string{"200", "422"} {
 				diff := compareSchemas(t, strings.Replace(old, "200:", code+":", 1), strings.Replace(next, "200:", code+":", 1), domain.CompatBackward)
-				if diff.IsBreaking || diff.WarningCount != 1 || len(diff.Changes) != 2 {
-					t.Fatalf("reported a lost guarantee at %s: %+v", code, diff)
+				// The localized arm always returns locale, which the original
+				// closed Receipt explicitly forbids. Neither code nor label was lost.
+				if !diff.IsBreaking || diff.BreakingCount != 1 || diff.WarningCount != 1 || len(diff.Changes) != 2 {
+					t.Fatalf("missed a closed object violation at %s: %+v", code, diff)
 				}
 				warning, added := diff.Changes[0], diff.Changes[1]
 				if warning.Code != "RESPONSE_COMPOSITION_CHANGED" || !strings.Contains(warning.Message, keyword) || !strings.Contains(warning.Message, "overlap") ||
-					added.Code != "RESPONSE_FIELD_ADDED" || added.FieldPath != "locale" {
+					added.Code != "RESPONSE_CLOSED_FIELD_ADDED" || added.FieldPath != "locale" {
 					t.Fatalf("unexpected composition diff: %+v", diff)
+				}
+				open := func(doc string) string {
+					doc = strings.ReplaceAll(doc, "additionalProperties: false", "additionalProperties: true")
+					return strings.Replace(doc, "200:", code+":", 1)
+				}
+				permissive := compareSchemas(t, open(old), open(next), domain.CompatBackward)
+				if permissive.IsBreaking || permissive.WarningCount != 1 || len(permissive.Changes) != 2 ||
+					permissive.Changes[1].Code != "RESPONSE_FIELD_ADDED" || permissive.Changes[1].FieldPath != "locale" {
+					t.Fatalf("reported a lost guarantee for an open object at %s: %+v", code, permissive)
 				}
 			}
 			reordered := composedDoc("{}", fmt.Sprintf("{%s: [%s, %s]}", keyword, localized, base)) + defs

@@ -16,6 +16,10 @@ func consumerAction(ch *domain.DiffChange) string {
 		field = ch.Path
 	}
 	switch ch.Code {
+	case "REQUEST_ADDITIONAL_PROPERTIES_FORBIDDEN":
+		return "Check request builders and remove undeclared keys, including those supplied by middleware."
+	case "RESPONSE_ADDITIONAL_PROPERTIES_ALLOWED", "RESPONSE_CLOSED_FIELD_ADDED":
+		return "Test strict response decoders with an extra key and update any closed object validators."
 	case "BASELINE_UNREADABLE":
 		return "Compare the complete replacement with your deployed client. Test every operation you use before approving."
 	case "RESPONSE_FIELD_REMOVED":

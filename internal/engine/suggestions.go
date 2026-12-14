@@ -10,6 +10,10 @@ import (
 // advice alongside the diff so CI, the API and the UI see the same guidance.
 func migrationSuggestion(ch domain.DiffChange) string {
 	switch ch.Code {
+	case "REQUEST_ADDITIONAL_PROPERTIES_FORBIDDEN":
+		return "Continue accepting extra keys while clients remove them from requests."
+	case "RESPONSE_ADDITIONAL_PROPERTIES_ALLOWED", "RESPONSE_CLOSED_FIELD_ADDED":
+		return "Delay emitting new keys until clients accept additional response properties."
 	case "RESPONSE_FIELD_REMOVED", "RESPONSE_FIELD_MADE_OPTIONAL", "RESPONSE_MADE_NULLABLE":
 		if ch.FieldPath != "" {
 			return fmt.Sprintf("Keep returning %q with its previous guarantees until callers can handle its absence.", ch.FieldPath)

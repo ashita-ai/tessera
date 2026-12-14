@@ -69,7 +69,7 @@ func (s *schema) signature() string {
 		for name, child := range s.fields() {
 			props[name] = child.signature()
 		}
-		value, _ := json.Marshal([]any{s.types, s.bounds, s.enum, s.required, s.closed, props, s.items.signature(), s.choiceKeys()})
+		value, _ := json.Marshal([]any{s.types, s.bounds, s.enum, s.required, s.closed, props, s.items.signature(), s.additional.signature(), s.choiceKeys()})
 		sum := sha256.Sum256(value)
 		s.digest = fmt.Sprintf("%x", sum)
 	}

@@ -292,6 +292,15 @@ func touchesFields(ch *domain.DiffChange, fields []string) bool {
 		return true
 	}
 	fp := normalizeField(ch.FieldPath)
+	if ch.Code == "RESPONSE_CLOSED_FIELD_ADDED" {
+		// No current projection can name a previously forbidden field.
+		// A strict decoder for its enclosing object can reject the payload.
+		parent := strings.LastIndexByte(fp, '.')
+		if parent < 0 {
+			return true
+		}
+		fp = fp[:parent]
+	}
 	for _, field := range fields {
 		u := normalizeField(field)
 		// GraphQL shared fields carry the field name on the declaring type,
@@ -299,11 +308,27 @@ func touchesFields(ch *domain.DiffChange, fields []string) bool {
 		if strings.HasPrefix(ch.Code, "GQL_FIELD_") && strings.Contains("."+u+".", "."+fp+".") {
 			return true
 		}
-		if u == "" || u == "*" || fp == "" || u == fp || strings.HasPrefix(u, fp+".") || strings.HasPrefix(fp, u+".") {
+		if u == "" || fp == "" || fieldPathsOverlap(u, fp) {
 			return true
 		}
 	}
 	return false
+}
+
+// Parent selections cover their children. A dictionary wildcard covers
+// exactly one key at that depth (labels.*.id includes labels.us.id).
+func fieldPathsOverlap(a, b string) bool {
+	for {
+		left, restA, moreA := strings.Cut(a, ".")
+		right, restB, moreB := strings.Cut(b, ".")
+		if left != right && left != "*" && right != "*" {
+			return false
+		}
+		if !moreA || !moreB {
+			return true
+		}
+		a, b = restA, restB
+	}
 }
 
 func normalizeField(path string) string {

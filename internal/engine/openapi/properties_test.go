@@ -18,6 +18,8 @@ func FuzzSchemaIdentity(f *testing.F) {
 		`{"allOf":[{"type":"number","minimum":0},{"type":"integer","maximum":100}]}`,
 		`{"type":"array","items":{"oneOf":[{"type":"number"},{"type":"string"}]}}`,
 		`{"anyOf":[{"required":["name"]},{"required":["id"]}]}`,
+		`{"type":"object","additionalProperties":{"type":"array","items":{"type":"string"}}}`,
+		`{"allOf":[{"additionalProperties":{"type":"number"}},{"properties":{"stock":{"type":"integer"}}}]}`,
 	} {
 		f.Add(schema)
 	}

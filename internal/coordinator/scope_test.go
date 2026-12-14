@@ -26,3 +26,27 @@ func TestUnknownDeclarationsDoNotNarrowCoverage(t *testing.T) {
 		t.Fatal(valid)
 	}
 }
+
+func TestDictionaryFieldProjection(t *testing.T) {
+	change := &domain.DiffChange{Direction: "response", Operation: "GET /quotes", FieldPath: "quotes.*[].price"}
+	for projection, want := range map[string]bool{
+		"quotes": true, "quotes.*": true, "quotes.us.price": true, "quotes.us[].price": true,
+		"quotes.us[].price.amount": true, "quotes.*.currency": false, "quotes.us.currency": false,
+		"quotesExtra": false, "profile.us.price": false, "*.us.price": true, "id": false,
+	} {
+		if touchesFields(change, []string{projection}) != want {
+			t.Errorf("wrong scope for %s", projection)
+		}
+	}
+}
+
+func TestClosedObjectImpactAppliesToExistingProjections(t *testing.T) {
+	change := &domain.DiffChange{Code: "RESPONSE_CLOSED_FIELD_ADDED", Direction: "response", FieldPath: "orders[].currency"}
+	if !touchesFields(change, []string{"orders.id"}) || touchesFields(change, []string{"customer.name"}) {
+		t.Fatal("expected review only for consumers decoding orders")
+	}
+	change.FieldPath = "currency"
+	if !touchesFields(change, []string{"id"}) {
+		t.Fatal("strict root decoders must review new keys")
+	}
+}

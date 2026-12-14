@@ -32,7 +32,7 @@ func (r *resolver) combine(parts []*schema, alternatives bool) *schema {
 	fields := make(map[string][]*schema)
 	required := make(map[string]int)
 	allowed := make(map[string]int)
-	var items []*schema
+	var items, mapsWithValues []*schema
 	objects, arrays, closed := 0, 0, 0
 	for _, part := range parts {
 		if !r.spend(1 + len(part.required) + len(part.properties) + len(part.enum)) {
@@ -50,6 +50,8 @@ func (r *resolver) combine(parts []*schema, alternatives bool) *schema {
 			objects++
 			if part.closed {
 				closed++
+			} else if part.additional != nil {
+				mapsWithValues = append(mapsWithValues, part)
 			}
 			for name := range part.required {
 				field := part.properties[name]
@@ -57,7 +59,7 @@ func (r *resolver) combine(parts []*schema, alternatives bool) *schema {
 					continue
 				}
 				required[name]++
-				if alternatives && field == nil {
+				if alternatives && field == nil && part.additional == nil {
 					// Keep names required by only some alternatives in
 					// the field inventory without making them mandatory.
 					fields[name] = append(fields[name], &schema{types: anyType})
@@ -114,6 +116,16 @@ func (r *resolver) combine(parts []*schema, alternatives bool) *schema {
 		return out
 	}
 	out.closed = closed > 0 && (!alternatives || closed == objects)
+	if !out.closed && len(mapsWithValues) > 0 && (!alternatives || len(mapsWithValues) == objects-closed) {
+		values := make([]*schema, 0, len(mapsWithValues))
+		for _, part := range mapsWithValues {
+			values = append(values, part.additional)
+		}
+		out.additional = r.combine(values, alternatives)
+		if r.err != nil {
+			return nil
+		}
+	}
 	for name, count := range required {
 		if !alternatives || count == objects {
 			out.required[name] = true
@@ -132,6 +144,16 @@ func (r *resolver) combine(parts []*schema, alternatives bool) *schema {
 			continue
 		}
 		children := fields[name]
+		// additionalProperties only exempts names declared in its own
+		// operand. A sibling's named field still has to match the schema.
+		if !r.spend(len(mapsWithValues)) {
+			return nil
+		}
+		for _, part := range mapsWithValues {
+			if part.properties[name] == nil {
+				children = append(children, part.additional)
+			}
+		}
 		if alternatives && len(children)-allowed[name] < objects-closed {
 			children = append(children, &schema{types: anyType})
 		}
