@@ -19,6 +19,7 @@ import {
   TierBadge,
 } from "@/components/shared/Badges";
 import { SLOBudgetBar } from "@/components/shared/SLOBudgetBar";
+import { RegisterDependencyModal } from "@/components/shared/RegisterDependencyModal";
 import { Modal } from "@/components/shared/Modal";
 import { useToast } from "@/components/shared/Toast";
 import { EmptyState, LoadError, Skeleton } from "@/components/shared/EmptyState";
@@ -76,7 +77,7 @@ function ServiceDetails({ id }: { id: string }) {
 
   // Modals
   const [publishOpen, setPublishOpen] = useState(false);
-  const [depOpen, setDepOpen] = useState(false);
+  const [dependencyEditor, setDependencyEditor] = useState<{ producerId?: string; operationKey?: string } | null>(null);
   const [editOpen, setEditOpen] = useState(false);
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
 
@@ -296,7 +297,7 @@ function ServiceDetails({ id }: { id: string }) {
             </button>
             <button
               type="button"
-              onClick={() => setDepOpen(true)}
+              onClick={() => setDependencyEditor({})}
               className="inline-flex items-center gap-1.5 rounded-md border border-line-strong bg-bg px-3 py-2 text-xs font-medium text-t1 transition-colors hover:bg-bg-hover"
             >
               <PlusIcon className="h-3.5 w-3.5" />
@@ -828,7 +829,7 @@ function ServiceDetails({ id }: { id: string }) {
                 </div>
                 <button
                   type="button"
-                  onClick={() => setDepOpen(true)}
+                  onClick={() => setDependencyEditor({})}
                   className="rounded border border-line-strong bg-bg px-2 py-1 font-mono text-[10.5px] text-t2 hover:text-accent"
                 >
                   + Add
@@ -846,7 +847,7 @@ function ServiceDetails({ id }: { id: string }) {
                       dep.producer_service_id.slice(0, 8);
                     return (
                       <div key={dep.id} className="flex items-start justify-between gap-3 py-3 first:pt-0 last:pb-0">
-                        <div className="min-w-0 space-y-1">
+                        <div className="min-w-0 space-y-1 [overflow-wrap:anywhere]">
                           <div className="flex flex-wrap items-center gap-2">
                             <Link
                               to={`/services/${dep.producer_service_id}`}
@@ -876,6 +877,18 @@ function ServiceDetails({ id }: { id: string }) {
                           </p>
                         </div>
                         <div className="flex shrink-0 items-center gap-1.5">
+                          {dep.source === "declared" && (
+                            <button
+                              type="button"
+                              aria-label={`Edit dependency on ${targetName} ${dep.operation_key}`}
+                              onClick={() => setDependencyEditor({
+                                producerId: dep.producer_service_id, operationKey: dep.operation_key,
+                              })}
+                              className="rounded border border-line px-2 py-1 text-xs text-t2 hover:bg-bg-hover"
+                            >
+                              Edit
+                            </button>
+                          )}
                           {dep.source === "otlp" && (
                             <button
                               type="button"
@@ -1155,14 +1168,13 @@ function ServiceDetails({ id }: { id: string }) {
         />
       )}
 
-      {/* Register Dependency Modal */}
-      <RegisterDependencyModal
-        open={depOpen}
-        onClose={() => setDepOpen(false)}
-        consumerServiceId={service.id}
-        consumerServiceName={service.name}
-        allServices={(allServicesData?.services ?? []).filter((s) => s.id !== service.id)}
-      />
+      {dependencyEditor && (
+        <RegisterDependencyModal
+          onClose={() => setDependencyEditor(null)}
+          consumer={service}
+          initial={dependencyEditor}
+        />
+      )}
 
       {/* Edit Service Modal */}
       <EditServiceModal
@@ -1203,133 +1215,6 @@ function ServiceDetails({ id }: { id: string }) {
         </div>
       </Modal>
     </div>
-  );
-}
-
-/* ── Register Dependency Modal ─────────────────────────────────────── */
-function RegisterDependencyModal({
-  open,
-  onClose,
-  consumerServiceId,
-  consumerServiceName,
-  allServices,
-}: {
-  open: boolean;
-  onClose: () => void;
-  consumerServiceId: string;
-  consumerServiceName: string;
-  allServices: Array<{ id: string; name: string }>;
-}) {
-  const qc = useQueryClient();
-  const toast = useToast();
-  const [producerId, setProducerId] = useState("");
-  const [operationKey, setOperationKey] = useState("*");
-  const [usedFieldsRaw, setUsedFieldsRaw] = useState("");
-
-  const effectiveProducer = producerId || allServices[0]?.id || "";
-
-  const mut = useMutation({
-    mutationFn: api.upsertDependency,
-    onSuccess: () => {
-      invalidateDependencies(qc);
-      toast.success("Dependency registered");
-      setOperationKey("*");
-      setUsedFieldsRaw("");
-      onClose();
-    },
-    onError: (err) => toast.error("Failed to register dependency", extractErrorMessage(err)),
-  });
-
-  const handleSubmit = (e: FormEvent) => {
-    e.preventDefault();
-    if (!effectiveProducer) return;
-    const usedFields = usedFieldsRaw
-      .split(",")
-      .map((s) => s.trim())
-      .filter(Boolean);
-    mut.mutate({
-      consumer_service_id: consumerServiceId,
-      producer_service_id: effectiveProducer,
-      operation_key: operationKey.trim() || "*",
-      used_fields: usedFields.length ? usedFields : undefined,
-      source: "declared",
-    });
-  };
-
-  return (
-    <Modal
-      open={open}
-      onClose={onClose}
-      title="Register Dependency"
-      subtitle={`Declare an upstream dependency called by ${consumerServiceName}.`}
-      size="sm"
-    >
-      <form onSubmit={handleSubmit} className="space-y-3.5">
-        <div>
-          <label className="mb-1 block text-[11px] font-medium uppercase tracking-wider text-t3">
-            Producer Service *
-          </label>
-          <select
-            value={effectiveProducer}
-            onChange={(e) => setProducerId(e.target.value)}
-            className="w-full rounded-md border border-line bg-bg px-3 py-2 font-mono text-xs text-t1"
-            required
-          >
-            {allServices.map((s) => (
-              <option key={s.id} value={s.id}>
-                {s.name}
-              </option>
-            ))}
-          </select>
-        </div>
-
-        <div>
-          <label className="mb-1 block text-[11px] font-medium uppercase tracking-wider text-t3">
-            Operation Key
-          </label>
-          <input
-            type="text"
-            value={operationKey}
-            onChange={(e) => setOperationKey(e.target.value)}
-            placeholder="GET /orders/{id} or *"
-            className="w-full rounded-md border border-line bg-bg px-3 py-2 font-mono text-xs text-t1"
-          />
-        </div>
-
-        <div>
-          <label className="mb-1 block text-[11px] font-medium uppercase tracking-wider text-t3">
-            Used Fields (comma-separated, optional)
-          </label>
-          <input
-            type="text"
-            value={usedFieldsRaw}
-            onChange={(e) => setUsedFieldsRaw(e.target.value)}
-            placeholder="id, status, total_cents"
-            className="w-full rounded-md border border-line bg-bg px-3 py-2 font-mono text-xs text-t1"
-          />
-          <p className="mt-1 text-[11px] text-t3">
-            Enables field-aware impact filtering so unrelated breaking changes do not block this consumer.
-          </p>
-        </div>
-
-        <div className="flex justify-end gap-2 border-t border-line pt-3">
-          <button
-            type="button"
-            onClick={onClose}
-            className="rounded-md border border-line px-3 py-1.5 text-xs text-t2 hover:bg-bg-hover"
-          >
-            Cancel
-          </button>
-          <button
-            type="submit"
-            disabled={!effectiveProducer || mut.isPending}
-            className="rounded-md bg-accent px-4 py-1.5 text-xs font-semibold text-bg disabled:opacity-50"
-          >
-            {mut.isPending ? "Saving..." : "Save Dependency"}
-          </button>
-        </div>
-      </form>
-    </Modal>
   );
 }
 
