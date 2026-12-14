@@ -6,6 +6,55 @@ import (
 	"testing"
 )
 
+func TestJSXPlaceholderURLs(t *testing.T) {
+	const source = `<input placeholder="https://sample.example/path" />
+	<Text.Field placeholder='http://demo-service/path' />
+	<Input placeholder={hasExample() ? "https://example.org" : "none"} />
+	<textarea
+	  placeholder =
+	    "https://example.org/help"
+	/>
+	<input placeholder={
+	  "https://docs.example/"
+	}/>
+	<input type="url" onChange={(e) => setValue(e.target.value)}
+	  placeholder={saved?.active ? "Leave blank" : "https://hooks.slack.com/services/example"} />
+	<Editor placeholder={
+	  kind === "connection"
+	    ? "postgres://data.example/db"
+	    : "https://api.example.test/v2"
+	} />
+	fetch('https://live.example/orders')`
+	sig := newCodeSignals()
+	analyzeJSSource(sig, "form.tsx", source)
+	if len(sig.externalAPIs) != 0 || len(sig.databases) != 0 || !slices.Equal(sortedKeys(sig.calledHosts), []string{"live.example"}) {
+		t.Fatalf("placeholder dependency: external=%v db=%v hosts=%v", sig.externalAPIs, sig.databases, sig.calledHosts)
+	}
+	if len(sig.calls) != 1 || sig.calls[0].host != "live.example" || sig.calls[0].location != "form.tsx:18" {
+		t.Fatalf("lost request or changed line numbers: %+v", sig.calls)
+	}
+}
+
+func TestJSXPlaceholderPreservesRealDestinations(t *testing.T) {
+	for _, source := range []string{
+		`const placeholder = "https://live.example/api";`,
+		`<input placeholder="example" />; const placeholder="https://live.example"`,
+		`<Input data-placeholder="https://live.example"/>`,
+		`<Input placeholder="https://sample.example" endpoint="https://live.example"/>`,
+		`<Input placeholder={fetch("https://live.example")}/>`,
+		`<Input placeholder={ok ? fetch("https://live.example") : "retry"}/>`,
+		`<Input placeholder={fetch(ok ? "https://live.example" : fallback)}/>`,
+		`<Input placeholder={url === "https://live.example" ? "valid" : "invalid"}/>`,
+		`<Input onChange={() => {const placeholder = "https://live.example"}}/>`,
+	} {
+		sig := newCodeSignals()
+		analyzeJSSource(sig, "form.jsx", source)
+		if sig.calledHosts["live.example"] == "" {
+			t.Errorf("masked a real destination in %s", source)
+		}
+	}
+}
+
 func TestJSScopedRequests(t *testing.T) {
 	for _, tc := range []struct {
 		name   string

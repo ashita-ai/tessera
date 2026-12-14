@@ -76,6 +76,62 @@ func jsIdentifier(b byte) bool {
 	return b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9' || b == '_' || b == '$'
 }
 
+// Recognize a quoted JSX placeholder or a literal arm of a simple conditional.
+// Never mask a whole expression: it may contain calls with real destinations.
+func jsxPlaceholder(before []jsToken, tail string) bool {
+	before = before[max(0, len(before)-96):]
+	i := len(before) - 1
+	if i < 3 || before[i].literal {
+		return false
+	}
+	switch before[i].value {
+	case "=": // placeholder="..."
+	case "{", "?", ":":
+		next := strings.TrimLeft(tail, " \t\r\n")
+		if len(next) == 0 || (next[0] != '}' && next[0] != ':') {
+			return false
+		}
+		i = jsxOpener(before, "{") - 1
+	default:
+		return false
+	}
+	if i < 3 || before[i].value != "=" || before[i-1].value != "placeholder" ||
+		(!before[i-2].literal && (before[i-2].value == "-" || before[i-2].value == ".")) {
+		return false
+	}
+	tag := jsxOpener(before[:i-1], "<")
+	return tag >= 0 && jsName.MatchString(before[tag+1].value)
+}
+
+// Skip balanced expressions in earlier props and conditional tests. Stop
+// at the boundary of an enclosing call, block, or already closed tag.
+func jsxOpener(tokens []jsToken, want string) int {
+	depth := 0
+	for i := len(tokens) - 1; i >= 0; i-- {
+		if tokens[i].literal {
+			continue
+		}
+		v := tokens[i].value
+		if depth == 0 && v == want {
+			return i
+		}
+		switch v {
+		case "}", "]", ")":
+			depth++
+		case "{", "[", "(":
+			if depth == 0 {
+				return -1
+			}
+			depth--
+		case ">", ";", "const", "let", "var":
+			if depth == 0 && want == "<" {
+				return -1
+			}
+		}
+	}
+	return -1
+}
+
 func jsTokens(src string) ([]jsToken, string) {
 	// Most source files average several bytes per token. Cap the hint
 	// for bundles containing very long string literals.
@@ -105,6 +161,9 @@ func jsTokens(src string) ([]jsToken, string) {
 		case src[i] == '"' || src[i] == '\'' || src[i] == '`':
 			t.literal = true
 			t.value, i = jsString(src, i, 0)
+			if strings.Contains(t.value, "://") && jsxPlaceholder(tokens, src[i:]) && !strings.Contains(src[start:i], "${") {
+				masked = maskComment(src, masked, start, i)
+			}
 		case jsIdentifier(src[i]):
 			for i < len(src) && jsIdentifier(src[i]) {
 				i++
