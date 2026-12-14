@@ -260,10 +260,7 @@ func autoDetect(absRoot string, root fs.FS, opts AutoDetectOptions, readOwners f
 		return rec
 	}
 
-	var composeDepends []struct {
-		consumer string
-		producer string
-	}
+	var compose composeEvidence
 	var testCompose []string
 	composeRoots := map[string]bool{}
 	var rawSpecs []DiscoveredSpec
@@ -406,7 +403,7 @@ func autoDetect(absRoot string, root fs.FS, opts AutoDetectOptions, readOwners f
 				return nil
 			}
 			dir := filepath.Dir(rel)
-			if parseDockerCompose(data, dir, ensureSvc, &composeDepends) && composeFileNames[lowerBase] {
+			if parseDockerCompose(data, dir, ensureSvc, &compose) && composeFileNames[lowerBase] {
 				composeRoots[dir] = true
 			}
 			return nil
@@ -460,7 +457,7 @@ func autoDetect(absRoot string, root fs.FS, opts AutoDetectOptions, readOwners f
 		}
 		if !composeRoots[ancestor] {
 			if data, err := fs.ReadFile(root, rel); err == nil {
-				parseDockerCompose(data, dir, ensureSvc, &composeDepends)
+				parseDockerCompose(data, dir, ensureSvc, &compose)
 			}
 		}
 	}
@@ -477,6 +474,7 @@ func autoDetect(absRoot string, root fs.FS, opts AutoDetectOptions, readOwners f
 		}
 	}
 	unclaimed := discoverCodeMarkerServices(root, absRoot, svcs, ensureSvc, specDirs)
+	compose.classifyDatabases(svcs)
 	res.serviceBindings = kube.resolve(svcs, explicitDeps, ensureSvc)
 	rawSpecs = bundleGRPCSpecs(rawSpecs, res, manifestSpecPaths, normSpecPaths)
 	rawSpecs = assignGRPCSpecs(root, rawSpecs, svcs, res, manifestSpecPaths, normSpecPaths)
@@ -550,7 +548,7 @@ func autoDetect(absRoot string, root fs.FS, opts AutoDetectOptions, readOwners f
 		}
 		addDep(d)
 	}
-	for _, cd := range composeDepends {
+	for _, cd := range compose.depends {
 		if _, exists := svcs[cd.producer]; exists {
 			addDep(domain.InferredDepInfo{
 				Consumer:     cd.consumer,
@@ -576,7 +574,8 @@ func autoDetect(absRoot string, root fs.FS, opts AutoDetectOptions, readOwners f
 			targets := extractReferencedServices(env, hosts, res.serviceBindings)
 			// Named endpoints can differ from the provider name. Even an
 			// external literal must take precedence over a key-based guess.
-			if env.namespace != "" || (strings.Contains(env.value, "://") && !strings.Contains(env.value, "$")) {
+			explicitDB := len(targets) == 1 && composeDatabaseHost(env) == targets[0] && svcs[targets[0]].kind == domain.NodeDatabase
+			if env.namespace != "" || explicitDB || (strings.Contains(env.value, "://") && !strings.Contains(env.value, "$")) {
 				if rec.destinations == nil {
 					rec.destinations = map[string][]string{}
 				}
@@ -737,7 +736,7 @@ func parseDockerCompose(
 	data []byte,
 	composeDir string,
 	ensureSvc func(name, rootPath, source string, kind domain.NodeKind) *serviceRecord,
-	composeDepends *[]struct{ consumer, producer string },
+	compose *composeEvidence,
 ) bool {
 	var doc struct {
 		Services map[string]struct {
@@ -752,6 +751,7 @@ func parseDockerCompose(
 		return false
 	}
 
+	databases := map[string]bool{}
 	for svcName, svcDef := range doc.Services {
 		if svcDef.Build == nil && isOneShotComposeHelper(svcDef.Image, svcDef.Restart) {
 			continue
@@ -796,18 +796,19 @@ func parseDockerCompose(
 		case []any:
 			for _, item := range d {
 				if target, ok := item.(string); ok && target != "" {
-					*composeDepends = append(*composeDepends, struct{ consumer, producer string }{svcName, target})
+					compose.depends = append(compose.depends, composeDependency{svcName, target})
 				}
 			}
 		case map[string]any:
 			for target := range d {
 				if target != "" {
-					*composeDepends = append(*composeDepends, struct{ consumer, producer string }{svcName, target})
+					compose.depends = append(compose.depends, composeDependency{svcName, target})
 				}
 			}
 		}
 
 		// environment: map or list of KEY=VAL
+		start := len(rec.envVars)
 		switch e := svcDef.Environment.(type) {
 		case map[string]any:
 			for _, k := range sortedKeys(e) {
@@ -824,6 +825,12 @@ func parseDockerCompose(
 					}
 				}
 			}
+		}
+		collectComposeDatabaseHints(databases, svcName, rec.envVars[start:])
+	}
+	for name, service := range doc.Services {
+		if service.Image != "" || service.Build != nil {
+			compose.recordDatabase(name, service.Image, service.Build == nil && databases[name])
 		}
 	}
 	return true
