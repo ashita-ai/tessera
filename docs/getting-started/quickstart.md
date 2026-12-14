@@ -1,5 +1,9 @@
 # Quickstart
 
+## Ask a coding agent
+
+[Configure the local MCP server](../guides/mcp-agents.md) and ask your agent to trace one request before editing. A clean repository works too. Use `tessera_history` to pick a past change and `tessera_review` to check what might have broken. To try the same review from a terminal, run `tessera review --head HEAD -f brief`.
+
 ### Start with your repository
 
 [Install a binary for your platform](installation.md) or run `make build` and `export PATH="$PWD/bin:$PATH"` from a Tessera source checkout. The UI is already embedded. In the project you want to map, run one command.

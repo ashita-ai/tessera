@@ -2,6 +2,10 @@
 
 **See who calls an operation and who needs to act when it changes.**
 
+## Start with an agent
+
+[Connect a checkout](guides/mcp-agents.md) using `tessera mcp --local /path/to/project`. Ask which service reads a changed field and how to test it. Without an MCP client, try `tessera review --head HEAD --format brief` in a repository with at least two commits.
+
 ## Start with a map
 
 [Install the CLI](getting-started/installation.md) and run `tessera explore .` in your project. Open the printed URL to inspect dependencies and contracts. To try a breaking change with sample data, run `tessera demo` and follow the [review walkthrough](getting-started/quickstart.md#try-a-complete-review-without-a-project).

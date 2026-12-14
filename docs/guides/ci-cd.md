@@ -4,6 +4,14 @@
 
 Run `tessera review --base origin/main --format json` in a checkout with the base revision available. The comparison includes all tracked changes in the working tree, including staged files. It checks schemas including tracked Protobuf imports, flags deletions and includes migration suggestions. Stage new files first. The command exits nonzero if checks fail or it finds a breaking change. Inspect `invalid_count` and `breaking_count` in the JSON report. This comparison uses the exact revision you provide.
 
+### Give an agent a bounded review
+
+```sh
+tessera review --base origin/main --head HEAD -f brief --limit 3
+```
+
+The [brief](mcp-agents.md#read-the-brief) includes caller and route checks by default. Pass `--routes=false` to omit route checks or also set `--callers=false` to skip both scans. Use `--offset` with the returned `next_offset`. For a single finding, pass `--finding ID` to page through its evidence. Gate status and coverage always apply to the full comparison. Keep the JSON on stdout when the command exits nonzero. Diagnostics use stderr.
+
 ### Reproduce a change from Git
 
 ```sh
@@ -34,6 +42,8 @@ The optional `wire_scan` lists compared packages, groups of similar edits and co
 In the browser, or with `--callers`, look for `calls` on individual field changes. A response match traces a local decoder back to the HTTP request and pairs that line with a static dependency in the base commit. A handler match identifies a decoder in a registered handler. Verify what it reads. A handler can also decode a cached value or a response from another service. Choose **Follow call** when the map also contains that consumer, provider and static operation. The link opens the matching dependency in a new tab.
 
 A group can include a synthetic example. This tests a representative field with Go’s default JSON behavior in isolation. An old key such as `{"currency":"demo"}` can be accepted and ignored by a reader expecting `currency_code`. Verify the result with real callers and strict readers. Test both rollout orders and assert the decoded values. For a rename, deploy readers that accept both names first, migrate writers, then retire the older spelling after checking stored messages and older clients.
+
+The field check also covers narrower integer ranges, quoted numeric values, fractional values read into integers, fixed arrays that truncate trailing elements, base64 byte slices and selected primitive slice and string-keyed map values. A `field_test` in a brief is a single-field example. Its `direction` identifies the tested writer and reader. For example, a byte slice accepts a JSON array of bytes, but its base64 output can fail with an older fixed-array reader. Nested container constraints, architecture-dependent widths and custom serialization can escape these checks.
 
 Tessera compares matching package directories, package names and direct struct declarations with at least one explicit JSON tag on either side. It examines tracked production Go files without building the application. It excludes tests, vendored sources, generated `.pb.go` files and hidden directories. Type removals, package moves, untagged structs, dynamic messages and external consumers can escape detection. Embedded fields, custom codecs, parse failures and ambiguous declarations can limit comparison. Limits are 2 MiB per file, 32 MiB and 2,048 files per package.
 
