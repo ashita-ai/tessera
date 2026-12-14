@@ -1,4 +1,4 @@
-import type { Operation } from "./api";
+import type { Operation, ServiceInterface } from "./api";
 
 export function matchingOperations(operations: Operation[], query: string) {
   const term = query.trim().toLowerCase();
@@ -20,4 +20,22 @@ export function orderedFields(fields: string[], query: string) {
     (field.toLowerCase().includes(term) ? hits : rest).push(field);
   }
   return hits.concat(rest);
+}
+
+// An operation link identifies an exact key. Free text also searches fields
+// and summaries. Mixing the two can bury GET /items among its subroutes.
+export function operationGroups(interfaces: ServiceInterface[], query: string, exact: boolean, interfaceId?: string) {
+  const groups = [];
+  let matches = 0;
+  let total = 0;
+  for (const iface of interfaces) {
+    const operations = iface.active_contract?.operations ?? [];
+    total += operations.length;
+    if (exact && interfaceId && iface.id !== interfaceId) continue;
+    const ops = exact ? operations.filter((op) => op.key === query) : matchingOperations(operations, query);
+    if (query.trim() && !ops.length) continue;
+    groups.push({ iface, ops });
+    matches += ops.length;
+  }
+  return { groups, matches, total };
 }

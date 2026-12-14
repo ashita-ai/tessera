@@ -33,9 +33,8 @@ export function promotionFor(item: ServiceDependency | DriftFinding): Promotion 
 
 // Only display a scanner location. Infrastructure and environment evidence
 // can contain credentials and must stay out of the rendered and searchable text.
-function sourceLocation(dep: ServiceDependency) {
-  const site = dep.call_site;
-  if (dep.source !== "static" || !site || site.length > 4096) return;
+export function sourceLocation(site?: string) {
+  if (typeof site !== "string" || !site || site.length > 4096) return;
   if (!/^[\p{L}\p{N}_.+ ()[\]/-]+\.(?:go|tsx?|jsx?|[mc]js|py|java):[1-9]\d*$/iu.test(site)) return;
   if (site.split("/").some((part) => !part || part === "." || part === "..")) return;
   return site;
@@ -55,7 +54,7 @@ export function relationship(
   const operation = dep.operation_key && dep.operation_key !== "*" ? dep.operation_key
     : dep.source === "declared" ? "All operations (*)" : "Operation unknown";
   const allFields = dep.source === "declared" && !dep.used_fields?.length ? "All response fields" : undefined;
-  return { dep, peerId, peerName, operation, scope, site: sourceLocation(dep), allFields, promotion: promotionFor(dep) };
+  return { dep, peerId, peerName, operation, scope, site: dep.source === "static" ? sourceLocation(dep.call_site) : undefined, allFields, promotion: promotionFor(dep) };
 }
 
 export type Relationship = ReturnType<typeof relationship>;
@@ -67,4 +66,16 @@ export function matchingRelationships(rows: Relationship[], query: string) {
     [peerName, operation, dep.operation_key, scope, dep.interface_id, dep.source, site, allFields,
       promotion?.status === "available" ? undefined : promotion?.message, ...(dep.used_fields ?? [])]
       .some((value) => value?.toLowerCase().includes(term)));
+}
+
+// Only put known source operations in shareable links. Observed paths
+// and manually entered keys can contain identifiers or query values.
+export function providerOperation(dep: ServiceDependency) {
+  const key = dep.contract_operation_key || dep.operation_key;
+  if (!key || key === "*" || (dep.source === "otlp" && !dep.contract_operation_key)) return;
+  const path = `/services/${encodeURIComponent(dep.producer_service_id)}`;
+  if (dep.source === "static" && key.length <= 200 && !/[?#]/.test(key) && !dep.interface_id) {
+    return { to: path + "?operation=" + encodeURIComponent(key) };
+  }
+  return { to: path, state: { operationQuery: key, interfaceId: dep.interface_id } };
 }

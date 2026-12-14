@@ -100,6 +100,7 @@ export interface RuntimeNeeds {
   external_apis?: string[];
   inferred_owners?: string[];
   exposed_routes?: string[];
+  route_locations?: Record<string, string>;
 }
 
 export interface Service {
@@ -189,6 +190,7 @@ export interface ServiceDependency {
   interface_name?: string;
   call_site?: string;
   declaration_id?: string;
+  contract_operation_key?: string;
   promotion_issue?: string;
   operation_key: string;
   used_fields?: string[];

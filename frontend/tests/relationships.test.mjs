@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { matchingRelationships, promotionFor, relationship } from "../src/lib/relationships.ts";
+import { matchingRelationships, promotionFor, providerOperation, relationship } from "../src/lib/relationships.ts";
 
 const services = new Map([["c", "web"], ["p", "catalog"]]);
 const interfaces = new Map([["public", "Public API"]]);
@@ -105,4 +105,16 @@ test("route coverage and promotion issues replace the action and remain searchab
     assert.equal(promotionFor({ ...drift, operation_key }).status, "blocked");
     assert.equal(row({ source: "otlp", operation_key }).promotion.status, "blocked");
   }
+});
+
+test("provider links use shareable source keys and keep telemetry and declarations out of URLs", () => {
+  assert.deepEqual(providerOperation(base), { to: "/services/p?operation=GET%20%2Fitems" });
+  for (const key of ["*", ""]) assert.equal(providerOperation({ ...base, operation_key: key }), undefined);
+  const call = { ...base, source: "otlp", operation_key: "GET /items/private", interface_id: "public" };
+  assert.equal(providerOperation(call), undefined);
+  assert.deepEqual(providerOperation({ ...call, contract_operation_key: "GET /items/{id}" }), {
+    to: "/services/p", state: { operationQuery: "GET /items/{id}", interfaceId: "public" },
+  });
+  assert.equal(providerOperation({ ...base, source: "declared" }).to, "/services/p");
+  assert.equal(providerOperation({ ...base, operation_key: "GET /items?query" }).to, "/services/p");
 });

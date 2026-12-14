@@ -63,6 +63,10 @@ func TestDeclarationCoverageAgreesWithGraphAndDrift(t *testing.T) {
 	must(topology.AnnotateDeclarations(ctx, st, rows))
 	for _, d := range rows {
 		want := map[string]string{observed: first, search: second}[d.ID]
+		key := map[string]string{observed: shared, internal: shared, unknown: shared, search: unique, literal: "GET /items/export", outsider: shared}[d.ID]
+		if d.ContractOperationKey != key {
+			t.Errorf("contract key for %+v want %q", d, key)
+		}
 		if d.DeclarationID != want || (d.PromotionIssue != "") != (d.ID == shadow || d.ID == unknownCall) {
 			t.Errorf("coverage for %+v want %q", d, want)
 		}

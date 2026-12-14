@@ -3,6 +3,7 @@ package discovery
 import (
 	"context"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
@@ -100,7 +101,14 @@ func mergeRuntimeNeeds(old, added *domain.RuntimeNeeds) *domain.RuntimeNeeds {
 	if added == nil {
 		return old
 	}
+	locations := maps.Clone(old.RouteLocations)
+	if locations == nil {
+		locations = maps.Clone(added.RouteLocations)
+	} else {
+		maps.Copy(locations, added.RouteLocations)
+	}
 	return &domain.RuntimeNeeds{
+		RouteLocations: locations,
 		EnvVars:        uniqueSorted(slices.Concat(old.EnvVars, added.EnvVars)),
 		Databases:      uniqueSorted(slices.Concat(old.Databases, added.Databases)),
 		Queues:         uniqueSorted(slices.Concat(old.Queues, added.Queues)),

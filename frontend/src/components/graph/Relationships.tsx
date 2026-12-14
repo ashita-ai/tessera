@@ -3,7 +3,7 @@ import { Link } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, ApiError, loadServiceCatalog, type ServiceDependency, type ServiceDetailResponse } from "@/lib/api";
 import { invalidateDependencies } from "@/lib/queryInvalidation";
-import { matchingRelationships, relationship, type Promote } from "@/lib/relationships";
+import { matchingRelationships, providerOperation, relationship, type Promote } from "@/lib/relationships";
 import { extractErrorMessage, formatCompact, formatLatency } from "@/lib/utils";
 import { SourceBadge } from "@/components/shared/Badges";
 import { SearchIcon, TrashIcon } from "@/components/shared/Icons";
@@ -19,7 +19,12 @@ export function Relationships({ detail, onRegister, onPromote, initialQuery = ""
   const [query, setQuery] = useState(initialQuery);
   const search = useRef<HTMLInputElement>(null);
   const [removal, setRemoval] = useState<{ dep: ServiceDependency; label: string } | null>(null);
-  const { data: catalog } = useQuery({ queryKey: ["services"], queryFn: loadServiceCatalog });
+  // Older API responses omit peer names. Fetch the catalog only for those rows.
+  const { data: catalog } = useQuery({
+    queryKey: ["services"], queryFn: loadServiceCatalog,
+    enabled: !!(detail.upstream?.some((d) => !d.producer_service_name) ||
+      detail.downstream?.some((d) => !d.consumer_service_name)),
+  });
   const qc = useQueryClient();
   const toast = useToast();
   const service = detail.service.name;
@@ -100,6 +105,7 @@ export function Relationships({ detail, onRegister, onPromote, initialQuery = ""
               )}
               <ul className="divide-y divide-line/60">
                 {visible.map(({ dep, peerId, peerName, operation, scope, site, allFields, promotion }) => {
+                  const target = upstream && providerOperation(dep);
                   const pair = upstream ? `${service} → ${peerName}` : `${peerName} → ${service}`;
                   const label = [pair, operation, scope, dep.source].filter(Boolean).join(" · ");
                   return (
@@ -135,7 +141,15 @@ export function Relationships({ detail, onRegister, onPromote, initialQuery = ""
                           </button>
                         </div>
                       </div>
-                      <p className="font-mono text-accent">{operation}</p>
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-accent">
+                        <code>{operation}</code>
+                        {target && (
+                          <Link {...target} aria-label={`Find operation ${operation} on ${peerName}`}
+                            className="py-1 font-medium underline underline-offset-2">
+                            Find operation →
+                          </Link>
+                        )}
+                      </div>
                       {scope && <p>{dep.interface_id && "Interface · "}<code>{scope}</code>{allFields && ` · ${allFields}`}</p>}
                       {promotion?.status === "blocked" && (
                         <p className="text-amber">Cannot promote · {promotion.message}</p>

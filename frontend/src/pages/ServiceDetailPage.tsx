@@ -25,7 +25,8 @@ import { BlastRadiusDiagram } from "@/components/graph/BlastRadiusDiagram";
 import { Relationships } from "@/components/graph/Relationships";
 import { usePromoteDependency } from "@/lib/usePromoteDependency";
 import { pendingReviewsPath } from "@/lib/reviewSearch";
-import { matchingOperations, orderedFields } from "@/lib/operationSearch";
+import { sourceLocation } from "@/lib/relationships";
+import { operationGroups, orderedFields } from "@/lib/operationSearch";
 import { usePendingReviews } from "@/lib/useChangeSets";
 import { PublishContractModal } from "@/components/diff/PublishContractModal";
 import { ContractSource } from "@/components/diff/ContractSource";
@@ -95,7 +96,15 @@ function ServiceDetails({ id }: { id: string }) {
   const tab = params.get("tab");
   const activeTab = tab === "dependencies" || tab === "drift" ? tab : "interfaces";
   const tabsRef = useRef<HTMLDivElement>(null);
-  const [opSearch, setOpSearch] = useState("");
+  const linkedKey = activeTab === "interfaces"
+    ? params.get("operation") || (typeof state?.operationQuery === "string" ? state.operationQuery : "")
+    : "";
+  const [typedQuery, setTypedQuery] = useState("");
+  const opSearch = linkedKey || typedQuery;
+  const setOpSearch = (query: string) => {
+    setTypedQuery(query);
+    if (linkedKey) setParams({}, { replace: true });
+  };
   const [routeSearch, setRouteSearch] = useState("");
   const [collapsedIfaces, setCollapsedIfaces] = useState<Record<string, boolean>>({});
   const [historyIface, setHistoryIface] = useState<ServiceInterface | null>(null);
@@ -114,10 +123,10 @@ function ServiceDetails({ id }: { id: string }) {
   const { reviews, partial, error: reviewError } = usePendingReviews(detail?.service.id);
 
   useEffect(() => {
-    if (activeTab !== "interfaces" && detail?.service.id) {
+    if ((linkedKey || activeTab !== "interfaces") && detail?.service.id) {
       tabsRef.current?.scrollIntoView({ block: "start" });
     }
-  }, [activeTab, detail?.service.id]);
+  }, [activeTab, linkedKey, detail?.service.id]);
 
   const { data: teamsData } = useQuery({
     queryKey: ["teams"],
@@ -188,6 +197,7 @@ function ServiceDetails({ id }: { id: string }) {
   }
 
   const { service, interfaces, upstream, downstream, observed_operations } = detail;
+  const operations = operationGroups(interfaces, opSearch, !!linkedKey, state?.interfaceId);
   const serviceDrift = driftData?.findings ?? [];
   const totalObservedCalls = (observed_operations ?? []).reduce((s, o) => s + (o.call_count || 0), 0);
   const historyContracts = historyContractsData?.contracts ?? [];
@@ -202,6 +212,7 @@ function ServiceDetails({ id }: { id: string }) {
   const envVars = rn?.env_vars ?? [];
   const inferredOwners = rn?.inferred_owners ?? [];
   const exposedRoutes = rn?.exposed_routes ?? [];
+  const handler = linkedKey && exposedRoutes.includes(linkedKey) && sourceLocation(rn?.route_locations?.[linkedKey]);
   const connections = databases.length + queues.length + externalApis.length;
   const runtimeCount = connections + envVars.length + inferredOwners.length + exposedRoutes.length;
   const routeTerm = routeSearch.trim().toLowerCase();
@@ -589,6 +600,17 @@ function ServiceDetails({ id }: { id: string }) {
       {/* TAB 1: Interfaces & Operations */}
       {activeTab === "interfaces" && (
         <div className="space-y-4">
+          {linkedKey && (handler || !interfaces.length) && (
+            <div className="rounded-lg border border-line bg-bg-raised px-4 py-3 text-xs text-t2">
+              <p className="font-mono text-accent">{linkedKey}</p>
+              {handler ? <p className="mt-1">Source handler · <code>{handler}</code></p> : (
+                <p className="mt-1">No matching source location in the last scan.</p>
+              )}
+              {!operations.matches && handler && (
+                <p className="mt-1">Found in source. No matching operation in the current contracts.</p>
+              )}
+            </div>
+          )}
           {interfaces.length > 0 && (
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="relative w-full max-w-sm">
@@ -602,10 +624,16 @@ function ServiceDetails({ id }: { id: string }) {
                   className="w-full rounded-md border border-line bg-bg-raised py-1.5 pl-8 pr-3 text-xs text-t1 placeholder:text-t3 focus:border-line-strong"
                 />
               </div>
-              <span className="font-mono text-[11px] text-t3">
-                {interfaces.reduce((sum, i) => sum + (i.active_contract?.operations?.length ?? 0), 0)}{" "}
-                contracted operations
-              </span>
+              <div className="flex flex-wrap items-center gap-2">
+                <span role="status" className="font-mono text-[11px] text-t2">
+                  {opSearch.trim() && `${operations.matches} of `}{operations.total} contracted {operations.total === 1 ? "operation" : "operations"}
+                </span>
+                {opSearch && (
+                  <button type="button" onClick={() => setOpSearch("")} className="py-1 text-xs text-accent hover:underline">
+                    Show all operations
+                  </button>
+                )}
+              </div>
             </div>
           )}
 
@@ -624,11 +652,14 @@ function ServiceDetails({ id }: { id: string }) {
               }
             />
           ) : (
-            interfaces.map((iface) => {
+            operations.groups.length === 0 ? !handler && (
+              <p className="rounded-xl border border-line bg-bg-raised p-5 text-sm text-t2">
+                {linkedKey ? "This operation was not found in the current contract. Check the interface and version." : "No operations match your filter."}
+              </p>
+            ) : operations.groups.map(({ iface, ops }) => {
               const contract = iface.active_contract;
               const guarantees = contract?.guarantees;
               const collapsed = collapsedIfaces[iface.id] ?? false;
-              const ops = matchingOperations(contract?.operations ?? [], opSearch);
 
               return (
                 <div
@@ -747,6 +778,9 @@ function ServiceDetails({ id }: { id: string }) {
                                         </span>
                                       )}
                                     </div>
+                                    {!linkedKey && sourceLocation(rn?.route_locations?.[op.key]) && (
+                                      <p className="mt-1 text-[11px] text-t2">Source handler · <code>{rn?.route_locations?.[op.key]}</code></p>
+                                    )}
                                     {op.summary && (
                                       <p className="mt-1 text-[11px] text-t3">{op.summary}</p>
                                     )}

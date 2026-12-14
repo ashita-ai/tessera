@@ -23,7 +23,7 @@ func TestKubernetesImportIdentityAndSourceEvidence(t *testing.T) {
 	}
 	defer st.Close()
 	source := &domain.Service{Name: "app", Environment: "production", Tier: domain.TierStandard, Tags: []string{"existing"}, RuntimeNeeds: &domain.RuntimeNeeds{
-		EnvVars: []string{"LOCAL"}, ExposedRoutes: []string{"GET /orders"},
+		EnvVars: []string{"LOCAL"}, ExposedRoutes: []string{"GET /orders"}, RouteLocations: map[string]string{"GET /orders": "app/main.go:43"},
 	}}
 	if err := st.CreateService(ctx, source); err != nil {
 		t.Fatal(err)
@@ -56,7 +56,7 @@ metadata: {name: db, namespace: SPACE}
 	byID := map[string]domain.Service{}
 	for _, s := range svcs {
 		byID[s.ID] = s
-		if s.Name == "app" && (s.ID != source.ID || !slices.Contains(s.Tags, "existing") || s.RuntimeNeeds == nil || !slices.Equal(s.RuntimeNeeds.EnvVars, []string{"DATA_ADDR", "LOCAL"}) || !slices.Contains(s.RuntimeNeeds.ExposedRoutes, "GET /orders")) {
+		if s.Name == "app" && (s.ID != source.ID || !slices.Contains(s.Tags, "existing") || s.RuntimeNeeds == nil || !slices.Equal(s.RuntimeNeeds.EnvVars, []string{"DATA_ADDR", "LOCAL"}) || !slices.Contains(s.RuntimeNeeds.ExposedRoutes, "GET /orders") || s.RuntimeNeeds.RouteLocations["GET /orders"] != "app/main.go:43") {
 			t.Fatalf("lost repository evidence: %+v", s)
 		}
 	}

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { matchingOperations, orderedFields } from "../src/lib/operationSearch.ts";
+import { matchingOperations, operationGroups, orderedFields } from "../src/lib/operationSearch.ts";
 
 const orders = {
   key: "GET /orders", path: "/orders", summary: "List current orders",
@@ -28,4 +28,21 @@ test("matching fields surface in the preview without losing fields or changing s
   assert.deepEqual(orderedFields(fields, "missing"), fields);
   assert.equal(orderedFields(fields, ""), fields);
   assert.equal(fields[0], "id");
+});
+
+test("a provider link isolates the exact key and interface, clearing restores the full catalog", () => {
+  const orderLine = { key: "GET /orders/{id}", path: "/orders/{id}" };
+  const interfaces = [
+    { id: "staff", active_contract: { operations: [orderLine, orders] } },
+    { id: "public", active_contract: { operations: [orders, catalog] } },
+    { id: "empty" },
+  ];
+  assert.deepEqual(operationGroups(interfaces, orders.key, true, "public"), {
+    groups: [{ iface: interfaces[1], ops: [orders] }], matches: 1, total: 4,
+  });
+  assert.equal(operationGroups(interfaces, orders.key, true).matches, 2);
+  assert.equal(operationGroups(interfaces, orders.key, true, "retired").matches, 0);
+  assert.equal(operationGroups(interfaces, orders.key, false).matches, 3);
+  assert.equal(operationGroups(interfaces, "409", false).matches, 2);
+  assert.equal(operationGroups(interfaces, "", false).groups.length, 3);
 });

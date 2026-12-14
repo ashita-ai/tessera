@@ -26,6 +26,11 @@ fetch("https://result/")`,
 		{"metrics", "GET /", ""},
 		{"metrics", "POST /", "services/metrics/routes.go:4"},
 	} {
+		for _, service := range res.Services {
+			if service.Name == check.name && (service.RuntimeNeeds == nil || service.RuntimeNeeds.RouteLocations[check.key] != check.source) {
+				t.Errorf("registration missing from %s service details for %s", check.name, check.key)
+			}
+		}
 		if got := res.RouteLocations[check.name][check.key]; got != check.source {
 			t.Errorf("%s %s at %q, expected %q", check.name, check.key, got, check.source)
 		}

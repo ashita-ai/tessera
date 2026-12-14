@@ -98,6 +98,10 @@ func (c coverage) record(d *domain.ServiceDependency) {
 // interfaces expose the same key, unscoped traffic remains unscoped.
 func (c coverage) match(dep *domain.ServiceDependency) callScope {
 	op, iface, issue := c.routes.resolve(dep.InterfaceID, dep.OperationKey)
+	dep.ContractOperationKey = ""
+	if issue == "" && len(c.routes[dep.InterfaceID]) > 0 {
+		dep.ContractOperationKey = op
+	}
 	local := c.declared[caller{dep.ConsumerServiceID, iface}]
 	all := c.declared[caller{dep.ConsumerServiceID, ""}]
 	// Before the first contract, a declared route may be the only

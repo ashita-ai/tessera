@@ -1094,6 +1094,7 @@ func analyzeCodebase(
 				ExternalAPIs:   exts,
 				InferredOwners: owners,
 				ExposedRoutes:  routes,
+				RouteLocations: sig.locations,
 			}
 		}
 
