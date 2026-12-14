@@ -391,11 +391,11 @@ func ImportInfrastructure(ctx context.Context, st store.Store, res *domain.Infra
 				existing.RuntimeNeeds = needs
 				updated = true
 			}
-			if key := kubeIdentity(n); key != "" && existing.Metadata[kubeResourceKey] != key {
+			if key := kubeIdentity(n); key != "" && existing.Metadata[domain.KubernetesResourceKey] != key {
 				if existing.Metadata == nil {
 					existing.Metadata = map[string]any{}
 				}
-				existing.Metadata[kubeResourceKey] = key
+				existing.Metadata[domain.KubernetesResourceKey] = key
 				existing.Tags = uniqueSorted(slices.Concat(existing.Tags, n.Tags))
 				updated = true
 			}
@@ -427,7 +427,7 @@ func ImportInfrastructure(ctx context.Context, st store.Store, res *domain.Infra
 			Tags:            n.Tags,
 		}
 		if key := kubeIdentity(n); key != "" {
-			svc.Metadata = map[string]any{kubeResourceKey: key}
+			svc.Metadata = map[string]any{domain.KubernetesResourceKey: key}
 		}
 		if err := st.CreateService(ctx, svc); err != nil {
 			if again, getErr := st.GetServiceByName(ctx, n.Name, "production"); getErr == nil && compatibleInfra(again, n) {
@@ -442,6 +442,23 @@ func ImportInfrastructure(ctx context.Context, st store.Store, res *domain.Infra
 		report.ServicesDiscovered = append(report.ServicesDiscovered, svc.Name)
 	}
 	sort.Strings(report.ServicesDiscovered)
+
+	if res.Source == "kubernetes" && len(report.Errors) == 0 {
+		bindings := make(map[domain.KubernetesResource]string)
+		for _, n := range res.Nodes {
+			if kubeIdentity(n) == "" {
+				continue
+			}
+			id := svcByName[n.Name].ID
+			bindings[domain.KubernetesResource{Namespace: n.Namespace, Kind: n.WorkloadKind, Name: n.ResourceName}] = id
+			for _, name := range n.ServiceNames {
+				bindings[domain.KubernetesResource{Namespace: n.Namespace, Kind: "Service", Name: name}] = id
+			}
+		}
+		if err := st.ReplaceKubernetesBindings(ctx, res.Namespace, bindings); err != nil {
+			return nil, fmt.Errorf("refresh Kubernetes trace identities: %w", err)
+		}
+	}
 
 	for _, e := range res.Edges {
 		c := svcByName[e.Consumer]

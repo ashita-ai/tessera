@@ -55,11 +55,11 @@ type spanKey struct {
 type spanInfo struct {
 	key           spanKey
 	parent        spanKey
-	serviceName   string
+	service       nodeRef
 	kind          tracepb.Span_SpanKind
 	protocol      domain.Protocol
 	operationKey  string
-	peerService   string
+	peerService   nodeRef
 	peerKind      domain.NodeKind
 	peerOperation string
 	durationMs    float64
@@ -120,16 +120,32 @@ func (r *OTLPReceiver) IngestRequest(ctx context.Context, req *coltracepb.Export
 	var spans []spanInfo
 	clients := map[spanKey]spanInfo{}
 
+	kube := kubeLookup{st: r.store}
 	for _, rs := range req.GetResourceSpans() {
-		svcName := attrString(rs.GetResource().GetAttributes(), "service.name")
-		if svcName == "" {
+		resource := rs.GetResource().GetAttributes()
+		ns := attrString(resource, "k8s.namespace.name")
+		svc, err := kube.workload(ctx, resource, ns)
+		if err != nil {
+			return nil, err
+		}
+		if svc.name == "" && svc.id == "" {
 			continue
 		}
 		for _, ss := range rs.GetScopeSpans() {
 			for _, sp := range ss.GetSpans() {
 				attrs := sp.GetAttributes()
 				proto, opKey := extractOperation(sp.GetName(), attrs)
-				peerName, peerKind, peerOp := extractPeerTarget(sp.GetName(), attrs)
+				var peer nodeRef
+				var peerKind domain.NodeKind
+				var peerOp string
+				if sp.GetKind() == tracepb.Span_SPAN_KIND_CLIENT || sp.GetKind() == tracepb.Span_SPAN_KIND_PRODUCER {
+					var peerName string
+					peerName, peerKind, peerOp = extractPeerTarget(sp.GetName(), attrs)
+					peer, peerKind, err = kube.peer(ctx, attrs, ns, peerName, peerKind)
+					if err != nil {
+						return nil, err
+					}
+				}
 				var durMs float64
 				if start, end := sp.GetStartTimeUnixNano(), sp.GetEndTimeUnixNano(); start != 0 && end > start {
 					durMs = float64(end-start) / 1e6
@@ -149,11 +165,11 @@ func (r *OTLPReceiver) IngestRequest(ctx context.Context, req *coltracepb.Export
 				info := spanInfo{
 					key:           spanKey{string(sp.GetTraceId()), string(sp.GetSpanId())},
 					parent:        spanKey{string(sp.GetTraceId()), string(sp.GetParentSpanId())},
-					serviceName:   svcName,
+					service:       svc,
 					kind:          sp.GetKind(),
 					protocol:      proto,
 					operationKey:  opKey,
-					peerService:   peerName,
+					peerService:   peer,
 					peerKind:      peerKind,
 					peerOperation: peerOp,
 					durationMs:    durMs,
@@ -173,25 +189,35 @@ func (r *OTLPReceiver) IngestRequest(ctx context.Context, req *coltracepb.Export
 		return summary, nil
 	}
 
-	// Ensure all referenced services and infra nodes exist (cache by otel service name).
-	svcCache := map[string]*domain.Service{}
-	ensureNode := func(name string, kind domain.NodeKind) (*domain.Service, error) {
-		if name == "" {
-			return nil, nil
+	// Use imported identities directly. Auto-discover unresolved OTel names once per export.
+	svcCache := map[nodeRef]string{}
+	ensureNode := func(ref nodeRef, kind domain.NodeKind) (string, error) {
+		if ref.id != "" {
+			return ref.id, nil
 		}
 		if kind == "" {
 			kind = domain.NodeService
 		}
-		if cached, ok := svcCache[name]; ok {
+		if cached, ok := svcCache[ref]; ok {
 			return cached, nil
 		}
+		name := ref.name
 		svc, err := r.store.GetServiceByOTelName(ctx, name)
+		if err == nil && ref.namespace != "" {
+			// A missing short DNS name must not fall through to a workload
+			// imported from a different namespace.
+			resource, _ := svc.Metadata[domain.KubernetesResourceKey].(string)
+			if resource != "" && !strings.HasPrefix(resource, ref.namespace+"/") {
+				name += "." + ref.namespace
+				svc, err = r.store.GetServiceByOTelName(ctx, name)
+			}
+		}
 		if err == nil {
-			svcCache[name] = svc
-			return svc, nil
+			svcCache[ref] = svc.ID
+			return svc.ID, nil
 		}
 		if !errors.Is(err, domain.ErrNotFound) {
-			return nil, err
+			return "", err
 		}
 		// Auto-discover node cleanly without forcing any fake team!
 		tags := []string{"auto-discovered", "otlp"}
@@ -210,28 +236,28 @@ func (r *OTLPReceiver) IngestRequest(ctx context.Context, req *coltracepb.Export
 		}
 		if err := r.store.CreateService(ctx, svc); err != nil {
 			if !errors.Is(err, domain.ErrConflict) {
-				return nil, err
+				return "", err
 			}
 			// Handle concurrent creation race by re-fetching.
 			svc, err = r.store.GetServiceByOTelName(ctx, name)
 			if err != nil {
-				return nil, err
+				return "", err
 			}
 		} else {
 			summary.ServicesDiscovered++
 		}
-		svcCache[name] = svc
-		return svc, nil
+		svcCache[ref] = svc.ID
+		return svc.ID, nil
 	}
 
 	type edgeKey struct {
-		consumer     string
-		producer     string
+		consumer     nodeRef
+		producer     nodeRef
 		producerKind domain.NodeKind
 		op           string
 	}
 	type opKey struct {
-		service string
+		service nodeRef
 		proto   domain.Protocol
 		op      string
 	}
@@ -242,8 +268,8 @@ func (r *OTLPReceiver) IngestRequest(ctx context.Context, req *coltracepb.Export
 
 	// Resolve concrete HTTP paths once per producer per batch. Grouping by
 	// contract before aggregation keeps per-request IDs out of topology keys.
-	routes := map[string]map[string]domain.Operation{}
-	resolveRoute := func(name, key string) (string, error) {
+	routes := map[nodeRef]map[string]domain.Operation{}
+	resolveRoute := func(name nodeRef, key string) (string, error) {
 		if !strings.Contains(key, " /") {
 			return key, nil
 		}
@@ -253,7 +279,7 @@ func (r *OTLPReceiver) IngestRequest(ctx context.Context, req *coltracepb.Export
 			if err != nil {
 				return "", err
 			}
-			ops, err = activeHTTPRoutes(ctx, r.store, svc.ID)
+			ops, err = activeHTTPRoutes(ctx, r.store, svc)
 			if err != nil {
 				return "", err
 			}
@@ -265,7 +291,7 @@ func (r *OTLPReceiver) IngestRequest(ctx context.Context, req *coltracepb.Export
 		return key, nil
 	}
 
-	recordCall := func(caller, fallback, service, operation string, durationMs float64, failed bool, at time.Time) {
+	recordCall := func(caller nodeRef, fallback string, service nodeRef, operation string, durationMs float64, failed bool, at time.Time) {
 		if caller == service {
 			return
 		}
@@ -279,23 +305,23 @@ func (r *OTLPReceiver) IngestRequest(ctx context.Context, req *coltracepb.Export
 			continue
 		}
 		if sp.protocol == domain.ProtocolOpenAPI {
-			op, err := resolveRoute(sp.serviceName, sp.operationKey)
+			op, err := resolveRoute(sp.service, sp.operationKey)
 			if err != nil {
 				return nil, err
 			}
 			sp.operationKey = op
 		}
 		if sp.operationKey != "" {
-			k := opKey{service: sp.serviceName, proto: sp.protocol, op: sp.operationKey}
+			k := opKey{service: sp.service, proto: sp.protocol, op: sp.operationKey}
 			b := bucketFor(ops, k)
 			b.add(sp.durationMs, sp.isError, sp.endTime)
 		}
 		if sp.parent.spanID != "" {
 			if parent, ok := clients[sp.parent]; ok {
 				correlatedClientSpans[parent.key] = true
-				recordCall(parent.serviceName, parent.operationKey, sp.serviceName, sp.operationKey, sp.durationMs, sp.isError, sp.endTime)
+				recordCall(parent.service, parent.operationKey, sp.service, sp.operationKey, sp.durationMs, sp.isError, sp.endTime)
 			} else if parent, ok := r.pending.match(sp, true, time.Now()); ok {
-				recordCall(parent.service, parent.operation, sp.serviceName, sp.operationKey, sp.durationMs, sp.isError, sp.endTime)
+				recordCall(parent.service, parent.operation, sp.service, sp.operationKey, sp.durationMs, sp.isError, sp.endTime)
 			}
 		}
 	}
@@ -308,11 +334,11 @@ func (r *OTLPReceiver) IngestRequest(ctx context.Context, req *coltracepb.Export
 		}
 		if sp.kind == tracepb.Span_SPAN_KIND_CLIENT {
 			if server, ok := r.pending.match(sp, false, time.Now()); ok {
-				recordCall(sp.serviceName, sp.operationKey, server.service, server.operation, server.durationMs, server.isError, server.endTime)
+				recordCall(sp.service, sp.operationKey, server.service, server.operation, server.durationMs, server.isError, server.endTime)
 				continue
 			}
 		}
-		if sp.peerService == "" || sp.peerService == sp.serviceName {
+		if sp.peerService == (nodeRef{}) || sp.peerService == sp.service {
 			continue
 		}
 		op := sp.peerOperation
@@ -333,7 +359,7 @@ func (r *OTLPReceiver) IngestRequest(ctx context.Context, req *coltracepb.Export
 			}
 			op = resolved
 		}
-		ek := edgeKey{consumer: sp.serviceName, producer: sp.peerService, producerKind: pKind, op: op}
+		ek := edgeKey{consumer: sp.service, producer: sp.peerService, producerKind: pKind, op: op}
 		b := bucketFor(edges, ek)
 		b.add(sp.durationMs, sp.isError, sp.endTime)
 	}
@@ -346,7 +372,7 @@ func (r *OTLPReceiver) IngestRequest(ctx context.Context, req *coltracepb.Export
 		}
 		p50, p95, p99 := b.percentiles()
 		if err := r.store.RecordObservedOperation(ctx, &domain.ObservedOperation{
-			ServiceID:    svc.ID,
+			ServiceID:    svc,
 			Protocol:     k.proto,
 			OperationKey: k.op,
 			CallCount:    b.calls,
@@ -372,11 +398,14 @@ func (r *OTLPReceiver) IngestRequest(ctx context.Context, req *coltracepb.Export
 		if err != nil {
 			return nil, err
 		}
+		if consumer == producer {
+			continue
+		}
 		p50, p95, p99 := b.percentiles()
 		conf := math.Min(1.0, 0.5+0.12*math.Log10(float64(b.calls+1)))
 		if err := r.store.UpsertDependency(ctx, &domain.ServiceDependency{
-			ConsumerServiceID: consumer.ID,
-			ProducerServiceID: producer.ID,
+			ConsumerServiceID: consumer,
+			ProducerServiceID: producer,
 			OperationKey:      k.op,
 			Source:            domain.SourceOTLP,
 			Status:            domain.DepActive,

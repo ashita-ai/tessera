@@ -16,12 +16,13 @@ const (
 )
 
 type pendingCall struct {
-	key                spanKey
-	server             bool
-	service, operation string
-	durationMs         float64
-	isError            bool
-	endTime, expires   time.Time
+	key              spanKey
+	server           bool
+	service          nodeRef
+	operation        string
+	durationMs       float64
+	isError          bool
+	endTime, expires time.Time
 }
 
 type callCache struct {
@@ -60,7 +61,7 @@ func (c *callCache) match(sp spanInfo, server bool, now time.Time) (pendingCall,
 		c.remove(e)
 		return *other, true
 	}
-	if (!server && sp.peerService != "") || len(sp.serviceName) > 256 || len(sp.operationKey) > 2048 {
+	if (!server && sp.peerService != (nodeRef{})) || len(sp.service.name)+len(sp.service.namespace) > 256 || len(sp.operationKey) > 2048 {
 		return pendingCall{}, false
 	}
 	if c.index == nil {
@@ -70,7 +71,7 @@ func (c *callCache) match(sp spanInfo, server bool, now time.Time) (pendingCall,
 		c.remove(c.order.Front())
 	}
 	c.index[key] = c.order.PushBack(&pendingCall{
-		key: key, server: server, service: strings.Clone(sp.serviceName), operation: strings.Clone(sp.operationKey),
+		key: key, server: server, service: sp.service.clone(), operation: strings.Clone(sp.operationKey),
 		durationMs: sp.durationMs, isError: sp.isError, endTime: sp.endTime, expires: now.Add(pendingCallWindow),
 	})
 	return pendingCall{}, false

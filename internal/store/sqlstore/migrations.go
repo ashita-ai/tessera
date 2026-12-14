@@ -43,6 +43,13 @@ var schemaStatements = []string{
 		ON services(name, environment) WHERE deleted_at IS NULL`,
 	`CREATE INDEX IF NOT EXISTS idx_services_otel_name ON services(otel_service_name)`,
 	`CREATE INDEX IF NOT EXISTS idx_services_owner_team ON services(owner_team_id)`,
+	`CREATE TABLE IF NOT EXISTS kubernetes_bindings (
+		namespace TEXT NOT NULL,
+		kind TEXT NOT NULL,
+		name TEXT NOT NULL,
+		service_id TEXT NOT NULL REFERENCES services(id),
+		PRIMARY KEY (namespace, kind, name)
+	)`,
 
 	`CREATE TABLE IF NOT EXISTS service_interfaces (
 		id TEXT PRIMARY KEY,

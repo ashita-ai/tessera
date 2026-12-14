@@ -104,11 +104,28 @@ type ScanResponse struct {
 	Report                 *SyncReport             `json:"report,omitempty"`
 }
 
+// KubernetesResourceKey stores the namespaced workload identity on an imported service.
+const KubernetesResourceKey = "tessera.kubernetes.resource"
+
+// KubernetesResource identifies a workload or Service in a single cluster.
+type KubernetesResource struct {
+	Namespace, Kind, Name string
+}
+
+// KubernetesBinding is the resolved target needed by a trace receiver.
+type KubernetesBinding struct {
+	ID   string
+	Kind NodeKind
+}
+
 // InfraNode describes a live workload, database, queue, or external dependency discovered from Docker or Kubernetes.
 type InfraNode struct {
-	ResourceName   string        `json:"resource_name,omitempty"` // Original workload name, before namespace disambiguation.
-	WorkloadKind   string        `json:"workload_kind,omitempty"`
-	ServiceAliases []string      `json:"service_aliases,omitempty"`
+	ResourceName   string   `json:"resource_name,omitempty"` // Original workload name, before namespace disambiguation.
+	WorkloadKind   string   `json:"workload_kind,omitempty"`
+	ServiceAliases []string `json:"service_aliases,omitempty"`
+	// ServiceNames includes the matching Service even if it has the same
+	// name as its workload. A workload name alone does not imply a DNS entry.
+	ServiceNames   []string      `json:"-"`
 	SecretRefs     int           `json:"secret_refs,omitempty"`
 	ConfigMapRefs  int           `json:"config_map_refs,omitempty"`
 	Name           string        `json:"name"`
@@ -123,10 +140,12 @@ type InfraNode struct {
 
 // InfraDiscoveryResponse is returned by live Docker and Kubernetes discovery endpoints.
 type InfraDiscoveryResponse struct {
-	Source   string            `json:"source"`
-	Imported bool              `json:"imported"`
-	Nodes    []InfraNode       `json:"nodes"`
-	Edges    []InferredDepInfo `json:"edges"`
-	Warnings []string          `json:"warnings,omitempty"`
-	Report   *SyncReport       `json:"report,omitempty"`
+	// Namespace identifies the scope to refresh even if no workloads remain.
+	Namespace string            `json:"-"`
+	Source    string            `json:"source"`
+	Imported  bool              `json:"imported"`
+	Nodes     []InfraNode       `json:"nodes"`
+	Edges     []InferredDepInfo `json:"edges"`
+	Warnings  []string          `json:"warnings,omitempty"`
+	Report    *SyncReport       `json:"report,omitempty"`
 }

@@ -108,6 +108,19 @@ tessera discover k8s --context dev --namespace shop --import
 - A literal address in a container or init container environment variable can create a possible dependency. A shared configuration reference alone cannot prove that two applications call each other. If a chart supplies all connection strings through Secrets, the workload inventory can be complete and the link count can still be zero.
 - Repeated imports preserve the identity of namespaced workloads when the namespace filter changes. Keep separate clusters in separate Tessera stores if they reuse namespace and workload names.
 
+### Connect traces to the map
+
+Point an OTLP/HTTP exporter at the printed local address with the path `/v1/traces`. In an Explore session the map and trace data last until you stop the process. For example, run the following in another terminal, substituting the address from Explore. Start your instrumented application from that terminal.
+
+```bash
+export OTEL_EXPORTER_OTLP_TRACES_ENDPOINT=http://127.0.0.1:9440/v1/traces
+export OTEL_EXPORTER_OTLP_TRACES_PROTOCOL=http/protobuf
+```
+
+For a workload running inside a cluster, use a Collector with network access to your Tessera server. Loopback in a Pod refers to that Pod. Include [Kubernetes resource attributes](https://opentelemetry.io/docs/specs/semconv/resource/k8s/) on exported spans. Tessera matches `k8s.namespace.name` plus one of `k8s.deployment.name`, `k8s.statefulset.name` or `k8s.daemonset.name` to an imported workload. Otherwise it uses `service.name`.
+
+For a client span without a matching server span, a peer address such as `api.shop.svc.cluster.local` can identify the workload selected by the Service. Short addresses like `api` require the caller's namespace. A database or queue span needs a network address and a matching node kind. Reimport after changing selectors. The next export uses the refreshed mapping and historical calls stay with their original targets.
+
 ## Kubernetes Deployment Snippet
 
 ```yaml

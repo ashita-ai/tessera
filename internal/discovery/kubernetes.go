@@ -273,7 +273,7 @@ func (index kubeLabelIndex) resolve(id kubeID, selector map[string]any) (match *
 
 func kubeGraph(items []kubeObject, target string) (*domain.InfraDiscoveryResponse, error) {
 	target = strings.TrimSpace(target)
-	res := &domain.InfraDiscoveryResponse{Source: "kubernetes", Nodes: []domain.InfraNode{}, Edges: []domain.InferredDepInfo{}}
+	res := &domain.InfraDiscoveryResponse{Source: "kubernetes", Namespace: target, Nodes: []domain.InfraNode{}, Edges: []domain.InferredDepInfo{}}
 	var services []kubeObject
 	var workloads []*kubeWorkload
 	pods := kubeLabelIndex{}
@@ -335,6 +335,7 @@ func kubeGraph(items []kubeObject, target string) (*domain.InfraDiscoveryRespons
 		switch {
 		case w != nil:
 			dns[id] = w
+			w.node.ServiceNames = append(w.node.ServiceNames, id.name)
 			if w.node.Name != id.name {
 				w.node.ServiceAliases = append(w.node.ServiceAliases, id.name)
 			}
@@ -385,6 +386,7 @@ func kubeGraph(items []kubeObject, target string) (*domain.InfraDiscoveryRespons
 			dns[key] = w
 		}
 		n.ServiceAliases = uniqueSorted(n.ServiceAliases)
+		n.ServiceNames = uniqueSorted(n.ServiceNames)
 		secretRefs += n.SecretRefs
 		configRefs += n.ConfigMapRefs
 		res.Nodes = append(res.Nodes, *n)

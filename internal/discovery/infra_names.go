@@ -10,8 +10,6 @@ import (
 	"github.com/ashita-ai/tessera/internal/store"
 )
 
-const kubeResourceKey = "tessera.kubernetes.resource"
-
 func kubeIdentity(n domain.InfraNode) string {
 	if n.Namespace == "" || n.WorkloadKind == "" {
 		return ""
@@ -24,7 +22,7 @@ func compatibleInfra(svc *domain.Service, n domain.InfraNode) bool {
 	if key == "" {
 		return true
 	}
-	if id, ok := svc.Metadata[kubeResourceKey].(string); ok {
+	if id, ok := svc.Metadata[domain.KubernetesResourceKey].(string); ok {
 		return id == key
 	}
 	// Imports predating the resource ID kept the namespace in tags.
@@ -56,7 +54,7 @@ func resolveKubeNames(ctx context.Context, st store.Store, res *domain.InfraDisc
 		for i := range list {
 			s := &list[i]
 			byName[s.Name] = s
-			if key, _ := s.Metadata[kubeResourceKey].(string); key != "" {
+			if key, _ := s.Metadata[domain.KubernetesResourceKey].(string); key != "" {
 				byID[key] = s.Name
 			}
 		}
