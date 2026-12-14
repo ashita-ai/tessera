@@ -67,23 +67,19 @@ curl -s -X DELETE http://localhost:9440/api/v1/repos/<repo-id>
 
 ### CLI Preview (No Server Required)
 
-Preview what Tessera discovers inside any local repo before pushing anything:
+From a project directory, run a preview before importing a baseline.
 
 ```bash
-tessera map --local .
+tessera scan .
+tessera scan ../another-project --format json
 ```
 
-Example output:
+1. Check which service owns each contract. In a monorepo, Tessera separates a valid OpenAPI client copy when it can identify a single producer by title, overlapping operations, route registrations and an actual caller. An explicit `tessera.yaml` declaration takes precedence. The report names both files and lists missing and extra operations in `client_snapshots`.
+2. Follow an operation-specific dependency to its repository-relative file and line. Tessera matches Go and JavaScript or TypeScript calls against known routes. Dynamic URLs and ambiguous producers can leave a service without an operation match. Confirm the connection with traces or a manifest. An inferred call shows a possible dependency. Request counts come from traces.
+3. Read `implementation_findings` before publishing. An invalid OpenAPI document cannot establish a baseline. A route present only in code may be intentionally private. If no routes match, check the server prefix and service ownership. Tessera skips inferred documents when checking source coverage.
+4. For a Go JSON response warning, inspect the indicated encoder. Tessera checks named structs written to an HTTP response directly or through one local helper. It flags groups of fields that appear at the top level in Go and under a common parent in the documented 200 response. Custom marshaling, ambiguous handlers and dynamic values can prevent detection. Confirm the behavior with a response fixture.
 
-```text
-Scanned /workspace/platform-services: 3 manifest(s), 5 spec file(s), 4 CODEOWNERS rule(s)
-
-PROTOCOL  NAME         PATH
-openapi   orders       services/orders-api/api/orders.yaml
-grpc      orders       services/orders-api/proto/orders.proto
-openapi   billing      services/billing-svc/api/billing.yaml
-graphql   storefront   services/web-bff/schema/storefront.graphql
-```
+Use `tessera serve --scan .` to import locally and inspect the map. With an existing server, `tessera scan . --import` asks the server to read its filesystem. Make sure the project directory is visible to the server.
 
 ### Server-Side Local Scan (`POST /api/v1/discover/scan`)
 

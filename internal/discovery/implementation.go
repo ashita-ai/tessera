@@ -99,8 +99,12 @@ func collectImplementationFindings(res *AutoDetectResult) []domain.Implementatio
 		}
 		var unmatched []string
 		for _, key := range sortedKeys(locations) {
-			if _, ok := idx.operations[routeShape(key)]; !ok {
+			if route, ok := idx.operations[routeShape(key)]; !ok {
 				unmatched = append(unmatched, key)
+			} else if env := res.envelopes[name][key]; len(env.fields) > 0 && route.path != "" {
+				if msg := misplacedFields(env, route); msg != "" {
+					out = append(out, domain.ImplementationFinding{Code: "RESPONSE_ENVELOPE_MISMATCH", ServiceName: name, Operation: route.op.Key, Location: env.location, SpecPath: route.path, Message: msg})
+				}
 			}
 		}
 		if len(idx.operations) > 0 && len(unmatched) == len(locations) {

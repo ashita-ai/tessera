@@ -39,6 +39,7 @@ type AutoDetectSpec struct {
 
 // AutoDetectResult is the complete output of scanning a directory or cloned repository.
 type AutoDetectResult struct {
+	envelopes              map[string]map[string]responseEnvelope
 	ClientSnapshots        []domain.ClientSnapshot
 	ImplementationFindings []domain.ImplementationFinding
 	RouteLocations         map[string]map[string]string // service -> operation -> repository-relative file:line
@@ -160,6 +161,7 @@ func AutoDetectWithOptions(rootDir string, opts AutoDetectOptions) (*AutoDetectR
 
 	res := &AutoDetectResult{
 		RouteLocations: map[string]map[string]string{},
+		envelopes:      map[string]map[string]responseEnvelope{},
 		RootDir:        absRoot,
 		CodeOwners:     map[string]string{},
 		ServiceTeams:   map[string]string{},

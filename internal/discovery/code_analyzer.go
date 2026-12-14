@@ -25,6 +25,7 @@ type AutoDetectOptions struct {
 
 // codeSignals accumulates everything detected from source code and config files for one service.
 type codeSignals struct {
+	responses     goResponses
 	language      string
 	routes        map[string]bool
 	locations     map[string]string
@@ -785,6 +786,7 @@ func analyzeCodebase(
 				rec.language = "go"
 			}
 			analyzeGoMod(sig, content)
+			sig.responses.module(rel, content)
 		case lowerBase == "package.json":
 			analyzePackageJSON(sig, rec, rawBytes)
 		case lowerBase == "pyproject.toml" || lowerBase == "requirements.txt":
@@ -988,6 +990,15 @@ func analyzeCodebase(
 		}
 
 		res.RouteLocations[rec.name] = sig.locations
+		for key, location := range sig.locations {
+			env := sig.responses.envelope(location)
+			if len(env.fields) > 0 {
+				if res.envelopes[rec.name] == nil {
+					res.envelopes[rec.name] = map[string]responseEnvelope{}
+				}
+				res.envelopes[rec.name][key] = env
+			}
+		}
 		routes := sortedKeys(sig.routes)
 		envVars := sortedKeys(sig.envVars)
 		dbs := sortedKeys(sig.databases)
