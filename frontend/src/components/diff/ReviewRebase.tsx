@@ -96,6 +96,7 @@ export function ReviewRebase({ review, baseline, disabled }: { review: ChangeSet
       </button>
       <Modal
         open={!!draft}
+        pendingWrite={replace.isPending}
         onClose={close}
         title={`Rebase review · ${review.service_name}`}
         subtitle="Compare the proposal with the latest contracts. A preview leaves the review unchanged. Replacing it never publishes."

@@ -1,8 +1,8 @@
 import { StrictMode, useState, useSyncExternalStore } from "react";
 import { createRoot } from "react-dom/client";
-import { focusManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { focusManager, QueryClientProvider } from "@tanstack/react-query";
 import { session } from "@/lib/api";
-import { refreshOnReturn } from "@/lib/queryInvalidation";
+import { createWorkspaceClient } from "@/lib/queryInvalidation";
 import { ConnectPage } from "@/pages/ConnectPage";
 import App from "./App";
 import "./index.css";
@@ -20,15 +20,7 @@ focusManager.setEventListener((notify) => {
 
 // Each signed-in session gets a fresh cache, including mutation responses.
 function Workspace() {
-  const [queryClient] = useState(() => new QueryClient({
-    defaultOptions: {
-      queries: {
-        staleTime: 25_000,
-        retry: 1,
-        refetchOnWindowFocus: refreshOnReturn,
-      },
-    },
-  }));
+  const [queryClient] = useState(createWorkspaceClient);
   return <QueryClientProvider client={queryClient}><App /></QueryClientProvider>;
 }
 

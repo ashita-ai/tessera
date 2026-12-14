@@ -73,8 +73,6 @@ function ChangeSetReview({ id }: { id: string }) {
 
   const ackMut = useMutation({
     onSettled: invalidateReview,
-    networkMode: "always",
-    retry: false,
     mutationFn: (input: Parameters<typeof api.acknowledgeChangeSet>[1]) => api.acknowledgeChangeSet(id, input),
     onSuccess: (res, vars) => {
       if (res.changeset.status === "published") {
@@ -500,6 +498,7 @@ function ChangeSetReview({ id }: { id: string }) {
 
       <Modal
         open={isPending && confirmWithdrawal}
+        pendingWrite={withdrawMut.isPending}
         onClose={() => setConfirmWithdrawal(false)}
         title="Withdraw this ChangeSet?"
         subtitle="This closes the review without publishing. Responses stay in the audit history. A new submission needs fresh approvals."
@@ -507,7 +506,8 @@ function ChangeSetReview({ id }: { id: string }) {
       >
         <p className="break-words text-sm font-medium text-t1">{cs.title}</p>
         <div className="mt-4 flex justify-end gap-2 text-xs">
-          <button type="button" className="rounded-md border border-line px-3 py-1.5 text-t2" onClick={() => setConfirmWithdrawal(false)}>
+          <button type="button" disabled={withdrawMut.isPending}
+            className="rounded-md border border-line px-3 py-1.5 text-t2 disabled:opacity-40" onClick={() => setConfirmWithdrawal(false)}>
             Cancel
           </button>
           <button
@@ -524,6 +524,7 @@ function ChangeSetReview({ id }: { id: string }) {
       {/* Force Publish Modal */}
       <Modal
         open={canReview && forceModalOpen}
+        pendingWrite={forceMut.isPending}
         onClose={() => setForceModalOpen(false)}
         title="Force Publish Breaking ChangeSet"
         subtitle="Bypass remaining downstream acknowledgments. Reason is permanently recorded in the audit log."
@@ -537,6 +538,7 @@ function ChangeSetReview({ id }: { id: string }) {
             <textarea
               id="override-reason"
               rows={3}
+              disabled={forceMut.isPending}
               value={forceReason}
               onChange={(e) => setForceReason(e.target.value)}
               placeholder="Emergency security patch — downstream teams notified in #incidents"
@@ -548,7 +550,8 @@ function ChangeSetReview({ id }: { id: string }) {
             <button
               type="button"
               onClick={() => setForceModalOpen(false)}
-              className="rounded-md border border-line px-3 py-1.5 text-xs text-t2 hover:bg-bg-hover"
+              disabled={forceMut.isPending}
+              className="rounded-md border border-line px-3 py-1.5 text-xs text-t2 hover:bg-bg-hover disabled:opacity-40"
             >
               Cancel
             </button>

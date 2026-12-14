@@ -1,4 +1,22 @@
-import type { Query, QueryClient } from "@tanstack/react-query";
+import { QueryClient, type Query } from "@tanstack/react-query";
+
+export function createWorkspaceClient() {
+  return new QueryClient({
+    defaultOptions: {
+      // A local Tessera can be reachable even when the browser reports offline.
+      // Send each write once, now. Never replay a user action on reconnect.
+      mutations: { networkMode: "always", retry: false },
+      queries: {
+        // Read back the result of successful local writes while offline too.
+        networkMode: "always",
+        refetchOnReconnect: true,
+        staleTime: 25_000,
+        retry: 1,
+        refetchOnWindowFocus: refreshOnReturn,
+      },
+    },
+  });
+}
 
 // React Query already checks visibility, freshness and active observers.
 // Leave open forms alone and avoid replaying a long paginated history on focus.

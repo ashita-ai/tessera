@@ -6,6 +6,7 @@ import { cn } from "@/lib/utils";
 interface ModalProps {
   open: boolean;
   onClose: () => void;
+  pendingWrite?: boolean;
   title: string;
   subtitle?: string;
   size?: "sm" | "md" | "lg" | "xl";
@@ -19,7 +20,7 @@ const SIZE_CLASSES: Record<NonNullable<ModalProps["size"]>, string> = {
   xl: "max-w-4xl",
 };
 
-export function Modal({ open, onClose, title, subtitle, size = "md", children }: ModalProps) {
+export function Modal({ open, onClose, pendingWrite, title, subtitle, size = "md", children }: ModalProps) {
   const label = useId();
   const panel = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -35,24 +36,27 @@ export function Modal({ open, onClose, title, subtitle, size = "md", children }:
 
   useEffect(() => {
     if (!open) return;
+    // Disabling the submit button can otherwise leave focus on the page behind the dialog.
+    if (pendingWrite && !panel.current?.contains(document.activeElement)) panel.current?.focus();
     const onKey = (e: KeyboardEvent) => {
       const root = panel.current;
       if (!root || e.defaultPrevented) return;
-      if (e.key === "Escape") onClose();
+      if (e.key === "Escape" && !pendingWrite) onClose();
       if (e.key !== "Tab") return;
       const controls = [...root.querySelectorAll<HTMLElement>(
         'button:enabled, a[href], input:enabled, select:enabled, textarea:enabled, [tabindex="0"]',
       )].filter((el) => el.tabIndex >= 0 && el.getClientRects().length);
       const first = controls[0] ?? root;
       const last = controls.at(-1) ?? root;
-      if (document.activeElement === root || document.activeElement === (e.shiftKey ? first : last)) {
+      if (!root.contains(document.activeElement) || document.activeElement === root ||
+          document.activeElement === (e.shiftKey ? first : last)) {
         e.preventDefault();
         (e.shiftKey ? last : first).focus();
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [open, onClose]);
+  }, [open, onClose, pendingWrite]);
 
   if (!open) return null;
 
@@ -62,7 +66,7 @@ export function Modal({ open, onClose, title, subtitle, size = "md", children }:
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 [overflow-wrap:anywhere]">
       <div
         className="fixed inset-0 bg-black/70 backdrop-blur-sm transition-opacity"
-        onClick={onClose}
+        onClick={pendingWrite ? undefined : onClose}
       />
       <div
         ref={panel}
@@ -79,11 +83,15 @@ export function Modal({ open, onClose, title, subtitle, size = "md", children }:
           <div className="min-w-0">
             <h2 id={label} className="text-sm font-semibold text-t1">{title}</h2>
             {subtitle && <p className="mt-0.5 text-xs text-t3">{subtitle}</p>}
+            {pendingWrite && (
+              <p role="status" className="mt-2 text-xs text-t2">Request sent. Waiting for confirmation from Tessera.</p>
+            )}
           </div>
           <button
             type="button"
             onClick={onClose}
-            className="rounded-md p-1 text-t3 transition-colors hover:bg-bg-hover hover:text-t1"
+            disabled={pendingWrite}
+            className="rounded-md p-1 text-t3 transition-colors hover:bg-bg-hover hover:text-t1 disabled:opacity-40"
             aria-label="Close modal"
           >
             <CloseIcon className="h-4 w-4" />

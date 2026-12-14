@@ -1,7 +1,68 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { QueryClient, QueryObserver } from "@tanstack/react-query";
-import { invalidateContracts, invalidateDependencies, refreshOnReturn, refreshView } from "../src/lib/queryInvalidation.ts";
+import { MutationObserver, onlineManager, QueryClient, QueryObserver } from "@tanstack/react-query";
+import { api } from "../src/lib/api.ts";
+import { createWorkspaceClient, invalidateContracts, invalidateDependencies, refreshOnReturn, refreshView } from "../src/lib/queryInvalidation.ts";
+
+function offlineWorkspace(t) {
+  const client = createWorkspaceClient();
+  const online = onlineManager.isOnline();
+  client.mount();
+  onlineManager.setOnline(false);
+  t.after(() => {
+    client.unmount();
+    client.clear();
+    onlineManager.setOnline(online);
+  });
+  return client;
+}
+
+test("review writes fail once when disconnected and cannot replay on reconnect", async (t) => {
+  const client = offlineWorkspace(t);
+  const paths = [];
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    assert.equal(init.method, "POST");
+    paths.push(url);
+    throw new TypeError("offline");
+  });
+  const actions = {
+    "force-publish": () => api.forcePublishChangeSet("review", { reason: "verified migration" }),
+    withdraw: () => api.withdrawChangeSet("review"),
+    refresh: () => api.refreshChangeSet("review"),
+    "rebase/preview": () => api.previewRebase("review", {}),
+    rebase: () => api.rebaseChangeSet("review", { choices: {}, rebase_token: "test" }),
+    acknowledge: () => api.acknowledgeChangeSet("review", {
+      consumer_service_id: "shop", response: "approved", expected_acknowledgment_id: "none",
+    }),
+  };
+  const expected = Object.keys(actions).map((action) => "/api/v1/changesets/review/" + action);
+  const requests = Object.values(actions).map((mutationFn) =>
+    assert.rejects(new MutationObserver(client, { mutationFn }).mutate(), /offline/));
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(paths, expected);
+  assert.equal(client.isMutating(), 0);
+  onlineManager.setOnline(true);
+  await Promise.all(requests);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(paths, expected);
+});
+
+test("a reachable local review updates immediately even while the browser reports offline", async (t) => {
+  const client = offlineWorkspace(t);
+  const key = ["changeset", "local"];
+  const review = new QueryObserver(client, {
+    queryKey: key, initialData: { status: "pending" },
+    queryFn: async () => ({ status: "withdrawn" }),
+  });
+  t.after(review.subscribe(() => {}));
+  const withdraw = new MutationObserver(client, {
+    mutationFn: async () => true, onSettled: () => invalidateContracts(client),
+  });
+  const request = withdraw.mutate();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(client.getQueryData(key).status, "withdrawn");
+  assert.equal(await request, true);
+});
 
 test("dependency changes invalidate both service views and stale approval data", async () => {
   const client = new QueryClient();
