@@ -15,6 +15,7 @@ export type DriftFindingKind =
   | "slo_breach";
 
 export interface ExploreSession {
+  review_base?: string;
   route_match_count?: number;
   source: "repository" | "kubernetes";
   name: string;
@@ -22,6 +23,31 @@ export interface ExploreSession {
   contracts: number;
   dependencies: number;
   warnings?: string[];
+}
+
+export interface ExploreReviewCaller {
+  consumer: string;
+  producer: string;
+  operation_key: string;
+  source: string;
+  evidence?: string;
+}
+
+export interface ExploreReviewFile {
+  path: string;
+  diff?: DiffResult;
+  error?: string;
+  callers?: ExploreReviewCaller[];
+  caller_note?: string;
+}
+
+export interface ExploreReview {
+  base: string;
+  base_commit: string;
+  files: ExploreReviewFile[];
+  breaking_count: number;
+  invalid_count: number;
+  caller_scan?: { commit: string; summary: string; error?: string };
 }
 
 export interface HealthResponse {
@@ -753,6 +779,8 @@ export const api = {
   // Health & Stats
   health: () => req<HealthResponse>("/healthz"),
   exploreScan: (signal?: AbortSignal) => req<DiscoverScanResult>("/api/v1/explore/scan", { signal, cache: "no-store" }),
+  exploreReview: (signal: AbortSignal) =>
+    req<ExploreReview>("/api/v1/explore/review", { method: "POST", signal, cache: "no-store" }),
   stats: () => req<StatsResponse>("/api/v1/stats"),
 
   // Teams

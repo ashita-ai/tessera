@@ -26,6 +26,7 @@ try {
   app: {image: app, depends_on: [catalog]}
   catalog: {image: catalog}
 `);
+  const checkReview = useBrowser ? (await import("../frontend/browser/review.mjs")).prepareReview(cwd) : null;
   const child = spawn(binary, ["explore", "."], {
     cwd, stdio: ["ignore", "pipe", "inherit"], timeout: 120000,
   });
@@ -93,7 +94,7 @@ try {
     }
     if (useBrowser) {
       const { checkExplore } = await import("../frontend/browser/explore.mjs");
-      await checkExplore(url, sendCall);
+      await checkExplore(url, sendCall, checkReview);
     } else {
       await sendCall();
     }
@@ -119,7 +120,7 @@ try {
     const { checkRebase } = await import("../frontend/browser/rebase.mjs");
     await checkRebase(binary, cwd);
   }
-  assert.deepEqual(readdirSync(cwd), ["compose.yaml"]);
+  assert.deepEqual(readdirSync(cwd).sort(), useBrowser ? [".git", "compose.yaml", "services"] : ["compose.yaml"]);
 } finally {
   rmSync(cwd, { recursive: true, force: true });
 }

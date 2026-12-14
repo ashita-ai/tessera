@@ -1,0 +1,45 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+
+// A developer deletes the contract and its caller together. The running
+// map still gets live traffic while the review reads the base commit.
+export function prepareReview(cwd) {
+  const git = (...args) => execFileSync("git", [
+    "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+    "-c", "commit.gpgsign=false", "-c", "core.hooksPath=.disabled", ...args,
+  ], { cwd, timeout: 15000 });
+  const restore = () => {
+    mkdirSync(join(cwd, "services/app"), { recursive: true });
+    mkdirSync(join(cwd, "services/catalog"), { recursive: true });
+    writeFileSync(join(cwd, "services/app/client.ts"), "fetch('/books/42')\n");
+    writeFileSync(join(cwd, "services/catalog/openapi.yaml"), `openapi: 3.0.3
+info: {title: Catalog, version: "1.0.0"}
+paths:
+  /books/{id}:
+    get: {}
+`);
+  };
+  git("init", "-q", "-b", "fixture");
+  restore();
+  git("add", "compose.yaml", "services");
+  git("commit", "-qm", "baseline");
+  rmSync(join(cwd, "services"), { recursive: true });
+  return async page => {
+    const open = page.getByRole("button", { name: "Review changes", exact: true });
+    await open.click();
+    const dialog = page.getByRole("dialog", { name: "Review changes" });
+    await dialog.getByText(/services\/app\/client\.ts:1/).first().waitFor();
+    assert.match(await dialog.innerText(), /GET \/books\/\{id\}/);
+    assert.equal(await dialog.evaluate(el => el.scrollWidth - el.clientWidth), 0);
+    restore();
+    await dialog.getByRole("button", { name: "Check again" }).click();
+    await dialog.getByText(/No tracked contract changes/).first().waitFor();
+    assert.doesNotMatch(await dialog.innerText(), /client\.ts:1/);
+    await page.keyboard.press("Escape");
+    await open.and(page.locator(":focus")).waitFor();
+    assert.equal(git("status", "--porcelain").toString(), "");
+    console.log("Reviewed a deleted contract, found its original caller and checked the restored files");
+  };
+}

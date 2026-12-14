@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { chromium } from "playwright-core";
 
-export async function checkExplore(url, sendCall) {
+export async function checkExplore(url, sendCall, checkReview) {
   const browser = await chromium.launch({ channel: "chrome" });
   const errors = [];
   try {
@@ -37,6 +37,7 @@ export async function checkExplore(url, sendCall) {
     }));
 
     await sendCall();
+    if (checkReview) await checkReview(pages[1]);
     for (const page of pages) {
       await page.getByText("1 server request · 1 call between nodes").waitFor();
       await page.getByRole("link", { name: /Server Requests\s+1/i }).waitFor();

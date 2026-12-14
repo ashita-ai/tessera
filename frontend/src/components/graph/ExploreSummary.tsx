@@ -3,12 +3,14 @@ import { useQuery } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
 import type { ExploreSession } from "@/lib/api";
 import { exploreCounts, initialScanQuery, missingLinksHint, type exploreNavigation } from "@/lib/explore";
+import { reviewBase } from "@/lib/exploreReview";
 import { ArrowRightIcon, FolderScanIcon, KubernetesIcon } from "@/components/shared/Icons";
 import { ScanResults } from "@/components/discovery/ScanResults";
 import { LoadError } from "@/components/shared/EmptyState";
 import { Modal } from "@/components/shared/Modal";
 import { hasScanResults } from "@/lib/scanReport";
 import { ExploreTraces } from "./ExploreTraces";
+import { ExploreReviewAction } from "./ExploreReview";
 
 function InitialScanContent() {
   const { data, error, refetch, isFetchedAfterMount, isFetching } = useQuery(initialScanQuery);
@@ -58,6 +60,7 @@ interface Props {
 
 export function ExploreSummary({ session, navigation, onWatch }: Props) {
   const manifests = session.source === "kubernetes";
+  const base = reviewBase(session);
   const Icon = manifests ? KubernetesIcon : FolderScanIcon;
   const target = navigation?.target;
   const warnings = session.warnings ?? [];
@@ -75,6 +78,7 @@ export function ExploreSummary({ session, navigation, onWatch }: Props) {
           <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1">
             <p>Initial scan · {exploreCounts(session)}</p>
             {!manifests && <InitialScan />}
+            {base && <ExploreReviewAction key={JSON.stringify([session.name, base])} project={session.name} base={base} />}
           </div>
         </div>
         {target && (
