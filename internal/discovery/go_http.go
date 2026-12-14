@@ -245,7 +245,7 @@ func (v goHTTPValues) registrations(file *ast.File) map[*ast.Object]goRegistrati
 
 func analyzeGoHTTP(sig *codeSignals, path, content string) string {
 	httpSource := strings.Contains(content, "http") || strings.Contains(content, "Handle") || strings.Contains(content, "Getenv") || reGoFramework.MatchString(content)
-	if !httpSource && !strings.Contains(content, "json:") && !strings.Contains(content, "MarshalJSON") {
+	if !httpSource && !hasGoResponseSignals(content) {
 		return content
 	}
 	fset := token.NewFileSet()
@@ -257,7 +257,7 @@ func analyzeGoHTTP(sig *codeSignals, path, content string) string {
 	if err != nil {
 		return content
 	}
-	sig.responses.inspect(fset, file, path)
+	imports := sig.responses.inspect(fset, file, path)
 	var masked []byte
 	for _, comment := range file.Comments {
 		masked = maskComment(content, masked, fset.PositionFor(comment.Pos(), false).Offset, fset.PositionFor(comment.End(), false).Offset)
@@ -292,7 +292,7 @@ func analyzeGoHTTP(sig *codeSignals, path, content string) string {
 				sig.addRoute(method, route, path, line)
 			}
 			if len(methods) == 1 && len(c.Args) == 2 {
-				sig.responses.register(path, line, c.Args[1])
+				sig.responses.register(path, line, c.Args[1], imports)
 			}
 			return true
 		}
