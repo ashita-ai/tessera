@@ -272,55 +272,66 @@ func (s *Server) handleUpdateService(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	if in.DisplayName != nil {
-		svc.DisplayName = *in.DisplayName
-	}
-	if in.Description != nil {
-		svc.Description = *in.Description
-	}
-	if in.OwnerTeamID != nil {
-		tid := strings.TrimSpace(*in.OwnerTeamID)
-		if tid != "" {
-			if t, err := s.store.GetTeam(r.Context(), tid); err == nil {
-				tid = t.ID
-			} else if t, slugErr := s.store.GetTeamBySlug(r.Context(), tid); slugErr == nil {
-				tid = t.ID
-			} else {
-				writeErr(w, err)
-				return
+	// Resolution above only pinned the identity. Another editor may have
+	// transferred this service while the request body was still arriving.
+	// Apply just the requested fields to the latest row under its lock.
+	ctx := r.Context()
+	err = s.store.WithServiceTx(ctx, svc.ID, func(st store.Store) error {
+		current, err := st.GetService(ctx, svc.ID)
+		if err != nil {
+			return err
+		}
+		if in.DisplayName != nil {
+			current.DisplayName = *in.DisplayName
+		}
+		if in.Description != nil {
+			current.Description = *in.Description
+		}
+		if in.OwnerTeamID != nil {
+			tid := strings.TrimSpace(*in.OwnerTeamID)
+			current.OwnerTeamID, current.OwnerTeamName = "", ""
+			if tid != "" {
+				team, err := st.GetTeam(ctx, tid)
+				if errors.Is(err, domain.ErrNotFound) {
+					team, err = st.GetTeamBySlug(ctx, tid)
+				}
+				if err != nil {
+					return err
+				}
+				current.OwnerTeamID, current.OwnerTeamName = team.ID, team.Name
 			}
 		}
-		svc.OwnerTeamID = tid
-	}
-	if in.Kind != nil {
-		if *in.Kind != "" && !in.Kind.Valid() {
-			writeErr(w, domain.InvalidInput("kind must be one of: service, database, queue, external"))
-			return
+		if in.Kind != nil {
+			if *in.Kind != "" && !in.Kind.Valid() {
+				return domain.InvalidInput("kind must be one of: service, database, queue, external")
+			}
+			current.Kind = *in.Kind
 		}
-		svc.Kind = *in.Kind
-	}
-	if in.Language != nil {
-		svc.Language = strings.TrimSpace(*in.Language)
-	}
-	if in.RuntimeNeeds != nil {
-		svc.RuntimeNeeds = in.RuntimeNeeds
-	}
-	if in.RepoURL != nil {
-		svc.RepoURL = *in.RepoURL
-	}
-	if in.RepoPath != nil {
-		svc.RepoPath = *in.RepoPath
-	}
-	if in.OTelServiceName != nil {
-		svc.OTelServiceName = *in.OTelServiceName
-	}
-	if in.Tier != nil {
-		svc.Tier = *in.Tier
-	}
-	if in.Tags != nil {
-		svc.Tags = in.Tags
-	}
-	if err := s.store.UpdateService(r.Context(), svc); err != nil {
+		if in.Language != nil {
+			current.Language = strings.TrimSpace(*in.Language)
+		}
+		if in.RuntimeNeeds != nil {
+			current.RuntimeNeeds = in.RuntimeNeeds
+		}
+		if in.RepoURL != nil {
+			current.RepoURL = *in.RepoURL
+		}
+		if in.RepoPath != nil {
+			current.RepoPath = *in.RepoPath
+		}
+		if in.OTelServiceName != nil {
+			current.OTelServiceName = *in.OTelServiceName
+		}
+		if in.Tier != nil {
+			current.Tier = *in.Tier
+		}
+		if in.Tags != nil {
+			current.Tags = in.Tags
+		}
+		svc = current
+		return st.UpdateService(ctx, current)
+	})
+	if err != nil {
 		writeErr(w, err)
 		return
 	}
