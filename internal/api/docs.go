@@ -823,6 +823,7 @@ paths:
         - { name: q, in: query, schema: { type: string }, description: Search reviews and migration steps }
         - { name: status, in: query, schema: { type: string } }
         - { name: service_id, in: query, schema: { type: string } }
+        - { name: participant_id, in: query, schema: { type: string }, description: Exact producer or affected consumer service ID }
         - { name: limit, in: query, schema: { type: integer } }
         - { name: offset, in: query, schema: { type: integer } }
       responses:

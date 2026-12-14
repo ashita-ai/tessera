@@ -18,11 +18,12 @@ type ServiceFilter struct {
 
 // ChangeSetFilter controls changeset listing queries.
 type ChangeSetFilter struct {
-	Query     string
-	ServiceID string
-	Status    domain.ChangeSetStatus
-	Limit     int
-	Offset    int
+	Query         string
+	ServiceID     string
+	ParticipantID string // producer or affected consumer
+	Status        domain.ChangeSetStatus
+	Limit         int
+	Offset        int
 }
 
 // AuditFilter controls audit log listing queries.

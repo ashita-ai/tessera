@@ -75,6 +75,13 @@ func TestAuthenticatedReview(t *testing.T) {
 	request("producer", path, input("id: ID")+"{}", 400)
 	var result coordinator.PublishResult
 	must(json.Unmarshal([]byte(request("producer", path, input("id: ID"), 202)), &result))
+	for _, participant := range []string{"producer", "consumer", "producer-staging", "consum"} {
+		got := request("consumer", "/api/v1/changesets?status=pending&participant_id="+participant+"&q=query.order", "", 200)
+		want := participant == "producer" || participant == "consumer"
+		if strings.Contains(got, result.ChangeSet.ID) != want {
+			t.Fatalf("unexpected review list for participant %s: %s", participant, got)
+		}
+	}
 	if got := request("consumer", "/api/v1/changesets?status=pending&q=query.order", "", 200); !strings.Contains(got, result.ChangeSet.ID) {
 		t.Fatalf("matched operation missing: %s", got)
 	}

@@ -698,11 +698,12 @@ func (s *Server) handleDeleteDependency(w http.ResponseWriter, r *http.Request) 
 func (s *Server) handleListChangeSets(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	list, err := s.store.ListChangeSets(r.Context(), store.ChangeSetFilter{
-		Query:     q.Get("q"),
-		ServiceID: q.Get("service_id"),
-		Status:    domain.ChangeSetStatus(q.Get("status")),
-		Limit:     queryInt(r, "limit", 100),
-		Offset:    queryInt(r, "offset", 0),
+		Query:         q.Get("q"),
+		ServiceID:     q.Get("service_id"),
+		ParticipantID: q.Get("participant_id"),
+		Status:        domain.ChangeSetStatus(q.Get("status")),
+		Limit:         queryInt(r, "limit", 100),
+		Offset:        queryInt(r, "offset", 0),
 	})
 	if err != nil {
 		writeErr(w, err)

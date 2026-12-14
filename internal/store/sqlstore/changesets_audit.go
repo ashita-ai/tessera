@@ -90,6 +90,14 @@ func (s *SQLStore) ListChangeSets(ctx context.Context, f store.ChangeSetFilter) 
 		where = append(where, "c.service_id = ?")
 		args = append(args, f.ServiceID)
 	}
+	if f.ParticipantID != "" {
+		consumer := `EXISTS (SELECT 1 FROM json_each(c.affected_services) AS a WHERE json_extract(a.value, '$.service_id') = ?)`
+		if s.dialect == DialectPostgres {
+			consumer = `EXISTS (SELECT 1 FROM jsonb_array_elements(c.affected_services) AS a(value) WHERE a.value ->> 'service_id' = ?)`
+		}
+		where = append(where, "(c.service_id = ? OR "+consumer+")")
+		args = append(args, f.ParticipantID, f.ParticipantID)
+	}
 	if f.Status != "" {
 		where = append(where, "c.status = ?")
 		args = append(args, string(f.Status))

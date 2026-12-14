@@ -257,7 +257,7 @@ curl -s -X POST http://localhost:9440/api/v1/discover/promote-edge \
 
 | Method | Path | Description |
 |---|---|---|
-| `GET` | `/api/v1/changesets` | List ChangeSets. Search with `q` across proposal metadata, producers, interface names, consumers and migration steps before pagination. Additional filters include `service_id`, `status` (`pending`\|`published`\|`withdrawn`), `limit`, `offset`. |
+| `GET` | `/api/v1/changesets` | Filter by `participant_id` for an exact producer or affected consumer ID, or `service_id` for the producer alone. Combine with `q` to search metadata, interfaces, consumers and migration steps, and `status` (`pending`\|`published`\|`withdrawn`). Filters apply before `limit` and `offset`. |
 | `GET` | `/api/v1/changesets/{id}` | Get a ChangeSet, recorded `acknowledgments` and an optional `conflict` with `code` and `message`. A stale proposal returns 409 on approval or force publication. |
 | `POST` | `/api/v1/changesets/{id}/acknowledge` | Submit a consumer service acknowledgment (`approved`\|`migrating`\|`blocked`). Auto-publishes once all blocking consumers approve and there are no traffic coverage gaps. |
 | `POST` | `/api/v1/changesets/{id}/force-publish` | Bypass remaining pending acknowledgments (`reason` required, audit-logged). |
