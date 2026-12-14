@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   checkCounts, contractLocation, filterScanReport, findingLabel, formatCheck, hasScanResults, initialSection, scanReport,
-  scanSummary, skipsPublication, snapshotChanged, snapshotGaps,
+  scanSummary, skipsPublication, snapshotChanged, snapshotComparison, snapshotGaps,
 } from "../src/lib/scanReport.ts";
 
 test("server contracts stay separate from bundled clients, with operation differences searchable", () => {
@@ -22,6 +22,28 @@ test("server contracts stay separate from bundled clients, with operation differ
   assert.equal(scanReport(result, "legacy").snapshots.length, 1);
   assert.equal(scanReport(result, "products").snapshots.length, 1);
   assert.equal(result.client_snapshots[0].consumer, "worker");
+});
+
+test("snapshot comparisons count shared keys without treating omissions as zero", () => {
+  const changed = { missing_operations: ["GET /items"] };
+  assert.equal(snapshotComparison(changed), "");
+  assert.equal(snapshotComparison({ ...changed, matched_operations: 0 }), "0 shared operation keys");
+  assert.equal(snapshotComparison({ matched_operations: 0 }), "0 shared operation keys");
+  assert.equal(snapshotComparison({ ...changed, matched_operations: 1 }), "1 shared operation key");
+  assert.equal(snapshotComparison({ matched_operations: 25 }), "25 shared operation keys · Operation lists match.");
+  assert.equal(snapshotComparison({}), "Operation lists match.");
+});
+
+test("bundled specs stay separate from call sites even when the same pair has both", () => {
+  const pair = { consumer: "tool", producer: "inventory" };
+  const copy = { ...pair, source: "code:client-snapshot", evidence: "client/copy.yaml → provider/api.yaml", operation_key: "*" };
+  const source = { ...pair, source: "code:http", evidence: "client/read.ts:20", operation_key: "GET /items" };
+  const report = scanReport({ dependencies: [copy, source] });
+  assert.deepEqual(report.links, [copy]);
+  assert.deepEqual(report.callers, [source]);
+  assert.deepEqual(filterScanReport(report, "copy.yaml").callers, []);
+  assert.deepEqual(filterScanReport(report, "read.ts:20").links, []);
+  assert.equal(scanReport({ dependencies: [{ ...copy, operation_key: "GET /items" }] }).callers.length, 0);
 });
 
 test("operation evidence, manifest fields and general links remain distinct through search", () => {

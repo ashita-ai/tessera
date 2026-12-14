@@ -1,5 +1,17 @@
-import { api, type DriftReport, type ExploreSession, type GraphNode, type ServiceGraph, type StatsResponse } from "./api.ts";
+import { api, type DriftReport, type ExploreSession, type GraphNode, type HealthResponse, type ServiceGraph, type StatsResponse } from "./api.ts";
 import type { MapTraffic } from "./traceSetup";
+
+// The shell refreshes health for the status badge. Subscribe to that result
+// without issuing another request or flashing a deployment label on startup.
+export const cachedHealthQuery = { queryKey: ["health"], queryFn: api.health, enabled: false };
+
+// The scanner supplies an environment for lookup even when the input is
+// just an API file. A preview establishes no deployment environment.
+export function serviceContext(health: HealthResponse | undefined, environment: string) {
+  if (!health) return;
+  if (!health.explore) return environment;
+  return health.explore.source === "workspace" ? "Local workspace" : "Local preview";
+}
 
 // A new Explore session can reuse the same port, path and project name.
 // Load the snapshot once per dialog and drop it on close.
@@ -79,7 +91,10 @@ function preferExample(previous: ExampleCall | undefined, operation: string, pro
 
 // Rank direct relationships on the current map. Multiple operations or
 // observations of a single caller/provider pair count as one connection.
-export function exploreNavigation({ nodes, edges }: ServiceGraph) {
+export function exploreNavigation({ nodes, edges }: ServiceGraph, source?: ExploreSession["source"]) {
+  // A workspace can link a client to a provider from a bundled specification
+  // alone. Only named operations can provide a specific call to inspect.
+  const consumerLabel = source === "workspace" ? "consumer" : "caller";
   const index = new Map(nodes.map((node) => [node.id, {
     node, providers: new Set<string>(), callers: new Set<string>(),
   }]));
@@ -111,7 +126,7 @@ export function exploreNavigation({ nodes, edges }: ServiceGraph) {
       return {
         node: entry.node,
         path: `/services/${encodeURIComponent(entry.node.id)}?tab=dependencies`,
-        detail: countLabel(entry[by].size, by === "providers" ? "provider" : "caller"),
+        detail: countLabel(entry[by].size, by === "providers" ? "provider" : consumerLabel),
       };
     });
 
@@ -126,7 +141,7 @@ export function exploreNavigation({ nodes, edges }: ServiceGraph) {
     return !entry.callers.size && !entry.providers.size;
   });
   if (callers.length) {
-    groups.push({ title: "Mapped callers", rows: callers });
+    groups.push({ title: `Mapped ${consumerLabel}s`, rows: callers });
     const providers = ranked("callers");
     const shared = providers.filter(({ node }) => index.get(node.id)!.callers.size > 1);
     groups.push(shared.length
@@ -166,7 +181,21 @@ export function exploreNavigation({ nodes, edges }: ServiceGraph) {
 }
 
 export function missingLinksHint(source: ExploreSession["source"]) {
+  if (source === "workspace") {
+    return "Include the client source alongside the provider API, or connect local traces to find calls.";
+  }
   return source === "kubernetes"
     ? "Include Services with matching pod selectors and literal hostnames in workload environment variables."
     : "Scan the directory containing both callers and providers, or register a dependency from the calling service.";
+}
+
+export function emptyScanHint(source: ExploreSession["source"]) {
+  switch (source) {
+    case "workspace":
+      return "Run tessera explore with a supported API file or a directory containing service code.";
+    case "kubernetes":
+      return "Render the chart first, then preview a manifest containing Deployments, StatefulSets, DaemonSets or Services.";
+    case "repository":
+      return "Run tessera explore . from a directory containing service source code, API specifications or a Compose file.";
+  }
 }

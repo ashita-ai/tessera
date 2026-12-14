@@ -245,7 +245,7 @@ paths:
 				}
 				return
 			}
-			expect := domain.ClientSnapshot{Consumer: "tool", Producer: "warehouse", RelPath: "services/tool/api.yaml", ProducerPath: "services/warehouse/api.yaml", MissingOperations: []string{"GET /v2/warehouse"}, ExtraOperations: []string{"POST /v2/old"}}
+			expect := domain.ClientSnapshot{MatchedOperations: 1, Consumer: "tool", Producer: "warehouse", RelPath: "services/tool/api.yaml", ProducerPath: "services/warehouse/api.yaml", MissingOperations: []string{"GET /v2/warehouse"}, ExtraOperations: []string{"POST /v2/old"}}
 			if !reflect.DeepEqual(scan.ClientSnapshots, []domain.ClientSnapshot{expect}) || len(scan.Specs) != 1 || scan.Specs[0].ServiceName != "warehouse" {
 				t.Fatalf("snapshot assignment: %+v, specs=%+v", scan.ClientSnapshots, scan.Specs)
 			}

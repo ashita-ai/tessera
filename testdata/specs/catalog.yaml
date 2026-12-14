@@ -1,0 +1,21 @@
+openapi: 3.0.3
+info:
+  title: Catalog
+  version: 1.0.0
+paths:
+  /books:
+    get:
+      operationId: listBooks
+      responses:
+        '200':
+          description: Books available in the storefront
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  required: [title]
+                  properties:
+                    title:
+                      type: string

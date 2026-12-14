@@ -72,6 +72,7 @@ type InferredDepInfo struct {
 // ClientSnapshot links a bundled client spec to the service that owns it.
 // The operation lists describe the differences from the producer's document.
 type ClientSnapshot struct {
+	MatchedOperations     int      `json:"matched_operations,omitempty"`
 	Consumer              string   `json:"consumer"`
 	Producer              string   `json:"producer"`
 	RelPath               string   `json:"rel_path"`

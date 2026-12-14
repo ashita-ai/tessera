@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bytes"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -9,6 +10,63 @@ import (
 
 	"github.com/ashita-ai/tessera/internal/domain"
 )
+
+func workspaceFixture(t *testing.T) []string {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.CopyFS(dir, os.DirFS("../../testdata")); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(dir)
+	if err := os.WriteFile("specs/unselected.yaml", []byte("openapi: 3.0.3\ninfo: {title: Unselected, version: '1'}\npaths: {}\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	return []string{"storefront", "specs/catalog.yaml"}
+}
+
+func checkWorkspace(t *testing.T, data []byte) domain.ScanResponse {
+	t.Helper()
+	var scan domain.ScanResponse
+	if err := json.Unmarshal(data, &scan); err != nil {
+		t.Fatal(err)
+	}
+	if scan.Path != workspaceName || len(scan.Services) != 2 || len(scan.Dependencies) != 1 || len(scan.Specs) != 1 ||
+		bytes.Contains(data, []byte("unselected")) || bytes.Contains(data, []byte("specs/catalog.yaml")) {
+		t.Fatalf("unexpected workspace: %s", data)
+	}
+	edge := scan.Dependencies[0]
+	if edge.Consumer != "storefront" || edge.Producer != "catalog" || edge.OperationKey != "GET /books" || edge.Evidence != "storefront/client.ts:2" {
+		t.Fatalf("missing cross-project call: %+v", edge)
+	}
+	return scan
+}
+
+func TestLocalWorkspace(t *testing.T) {
+	args := workspaceFixture(t)
+	out, err := runCLI(t, append([]string{"scan", "-f", "json"}, args...)...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if scan := checkWorkspace(t, []byte(out)); scan.Imported {
+		t.Fatal("local scan imported a workspace")
+	}
+	out, err = runCLI(t, "scan", args[1])
+	if err != nil || !strings.Contains(out, "catalog") || !strings.Contains(out, "same paths") {
+		t.Fatalf("standalone file: %s %v", out, err)
+	}
+	for _, invalid := range [][]string{
+		{"scan", "--import", args[0], args[1]},
+		{"scan", args[0], "https://example.invalid/api.git"},
+		{"explore", "https://example.invalid/app.git", args[1]},
+		{"explore", "--base", "HEAD", args[0], args[1]},
+		{"explore", "--base", "HEAD", args[1]},
+		{"explore", "--k8s", "-", args[0], args[1]},
+	} {
+		if _, err := runCLI(t, invalid...); err == nil {
+			t.Errorf("accepted %q", invalid)
+		}
+	}
+}
 
 func TestScanRelativeSibling(t *testing.T) {
 	t.Chdir(t.TempDir())

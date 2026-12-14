@@ -4,8 +4,8 @@ import type {
   ClientSnapshot, DiscoveredService, DiscoverScanResult, InferredDepInfo,
 } from "@/lib/api";
 import {
-  checkCounts, filterScanReport, findingLabel, initialSection, scanReport, scanSummary, serviceNeeds,
-  snapshotChanged, snapshotGaps, type ScanSection,
+  checkCounts, filterScanReport, findingLabel, initialSection, isSnapshotLink, scanReport, scanSummary, serviceNeeds,
+  snapshotComparison, snapshotGaps, type ScanSection,
 } from "@/lib/scanReport";
 import { cn } from "@/lib/utils";
 import { LanguageBadge, NodeKindBadge, ProtocolBadge } from "@/components/shared/Badges";
@@ -23,49 +23,52 @@ const sections: { id: ScanSection; label: string }[] = [
 
 const guidance: Record<ScanSection, string> = {
   contracts: "These specifications belong to the services that provide the interfaces.",
-  snapshots: "These bundled copies belong to clients. Compare them with the server before regenerating clients.",
-  callers: "Each entry connects a caller to a specific operation. Verify the file and line or manifest before relying on inferred usage.",
+  snapshots: "Shared keys identify operations listed in both files. A bundled spec alone cannot show which operations the client calls.",
+  callers: "Each entry names an operation found in source code or a declaration. Check the file and line or manifest. Use traces to confirm traffic.",
   routes: "Source registrations matched by method and path to one OpenAPI operation. Use traces to confirm actual calls.",
   links: "These connections have no specific operation. Register known calls or connect traces to narrow the impact of a change.",
   checks: "Static checks compare source files with their contracts. Confirm behavior with a test or trace.",
   nodes: "Inspect the services and infrastructure detected in this project.",
 };
 
+function bundleTitle({ consumer, producer }: Pick<ClientSnapshot, "consumer" | "producer">) {
+  return `${consumer} bundles the ${producer} specification`;
+}
+
 function Snapshot({ snapshot, query }: { snapshot: ClientSnapshot; query: string }) {
   const term = query.toLowerCase().trim();
+  const comparison = snapshotComparison(snapshot);
   return (
     <>
-      <h4 className="font-semibold text-t1">{snapshot.consumer} uses {snapshot.producer}</h4>
+      <h4 className="font-semibold text-t1">{bundleTitle(snapshot)}</h4>
       <p>Client <code className="text-t1">{snapshot.rel_path}</code></p>
       <p>Server <code className="text-t1">{snapshot.producer_path}</code></p>
-      {snapshotChanged(snapshot) ? (
-        snapshotGaps(snapshot).map(({ label, ops }, index) => {
-          if (!ops?.length) return null;
-          const matched = term ? ops.filter((op) => op.toLowerCase().includes(term)) : [];
-          return (
-            <details key={label} open={index === 0 || matched.length > 0 || ops.length <= 3}>
-              <summary className="cursor-pointer py-1 font-medium text-amber">
-                {label} ({ops.length})
-              </summary>
-              <ul tabIndex={0} aria-label={label} className="max-h-36 space-y-1 overflow-y-auto pl-2 font-mono text-[11px] text-t1">
-                {(matched.length ? matched : ops).map((op) => <li key={op}>{op}</li>)}
-              </ul>
-              {matched.length > 0 && matched.length < ops.length && <p>Showing {matched.length} matching operations.</p>}
-            </details>
-          );
-        })
-      ) : (
-        <p className="text-green">Operation lists match.</p>
-      )}
+      {comparison && <p className="font-medium text-t1">{comparison}</p>}
+      {snapshotGaps(snapshot).map(({ label, ops }, index) => {
+        if (!ops?.length) return null;
+        const matched = term ? ops.filter((op) => op.toLowerCase().includes(term)) : [];
+        return (
+          <details key={label} open={index === 0 || matched.length > 0 || ops.length <= 3}>
+            <summary className="cursor-pointer py-1 font-medium text-amber">
+              {label} ({ops.length})
+            </summary>
+            <ul tabIndex={0} aria-label={label} className="max-h-36 space-y-1 overflow-y-auto pl-2 font-mono text-[11px] text-t1">
+              {(matched.length ? matched : ops).map((op) => <li key={op}>{op}</li>)}
+            </ul>
+            {matched.length > 0 && matched.length < ops.length && <p>Showing {matched.length} matching operations.</p>}
+          </details>
+        );
+      })}
     </>
   );
 }
 
 function Dependency({ edge }: { edge: InferredDepInfo }) {
+  const bundle = isSnapshotLink(edge);
   return (
     <>
-      <h4 className="font-medium text-t1">{edge.consumer} &rarr; {edge.producer}</h4>
-      {edge.operation_key && edge.operation_key !== "*" && (
+      <h4 className="font-medium text-t1">{bundle ? bundleTitle(edge) : `${edge.consumer} → ${edge.producer}`}</h4>
+      {!bundle && edge.operation_key && edge.operation_key !== "*" && (
         <p className="font-mono text-accent">{edge.operation_key}</p>
       )}
       {edge.evidence && <p className="font-mono text-[11px] text-t1">{edge.evidence}</p>}
@@ -229,7 +232,7 @@ export function ScanResults({ result }: { result: DiscoverScanResult }) {
       {changedSnapshots > 0 && (
         <p className="text-amber">
           {changedSnapshots} client {changedSnapshots === 1 ? "snapshot has" : "snapshots have"} different operations.
-          {usedGaps > 0 && ` Client code calls ${usedGaps} missing ${usedGaps === 1 ? "operation" : "operations"}.`}{" "}
+          {usedGaps > 0 && ` Client source references ${usedGaps} missing ${usedGaps === 1 ? "operation" : "operations"}.`}{" "}
           <button type="button" className="font-medium text-accent hover:underline" onClick={() => jump("snapshots")}>Compare copies</button>
         </p>
       )}

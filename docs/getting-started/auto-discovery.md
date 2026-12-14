@@ -1,8 +1,6 @@
 # Auto-Discovery
 
-The #1 reason contract registries fail in practice is manual toil: nobody wants to register 80 microservices and keep a YAML dependency list updated by hand.
-
-Tessera v2 solves the cold-start problem with **three complementary auto-discovery layers** that build and verify your service graph continuously.
+Start with a repository or [combine local checkouts and API files](quickstart.md#map-separate-projects-and-api-files) to see where services appear to interact. Add traces to find calls that static analysis missed and compare observed operations with published contracts.
 
 ```mermaid
 flowchart TB

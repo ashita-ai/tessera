@@ -28,6 +28,7 @@ test("review requires a repository with an advertised Git base", () => {
   assert.equal(reviewBase({ source: "repository", review_base: "  " }), undefined);
   assert.equal(reviewBase({ source: "repository" }), undefined);
   assert.equal(reviewBase({ source: "kubernetes", review_base: "HEAD" }), undefined);
+  assert.equal(reviewBase({ source: "workspace", inputs: ["api.yaml"], review_base: "HEAD" }), undefined);
 });
 
 test("review separates change and file counts and puts invalid and breaking files first", () => {

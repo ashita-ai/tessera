@@ -18,9 +18,11 @@ import (
 )
 
 func TestExploreLocalMap(t *testing.T) {
-	for _, source := range []string{"repository", "kubernetes"} {
+	for _, source := range []string{"repository", "workspace", "kubernetes"} {
 		t.Run(source, func(t *testing.T) {
-			t.Chdir(t.TempDir())
+			if source != "workspace" {
+				t.Chdir(t.TempDir())
+			}
 			t.Setenv("TESSERA_HTTP_ADDR", "bad-address")
 			t.Setenv("DATABASE_URL", "sqlite://./must-not-exist.db")
 			t.Setenv("TESSERA_OTLP_GRPC_ADDR", "invalid")
@@ -50,6 +52,8 @@ spec:
 				if err := os.WriteFile("app.yaml", []byte(deployment), 0600); err != nil {
 					t.Fatal(err)
 				}
+			} else if source == "workspace" {
+				args = append(args, workspaceFixture(t)...)
 			} else {
 				args = append(args, "--k8s", "-", "-n", "shop")
 				cmd.SetIn(strings.NewReader(deployment + `kind: StatefulSet
@@ -113,7 +117,19 @@ data: {token: private-test-value}
 			get("api/v1/services", "https://other.example", http.StatusForbidden)
 			const scanPath = "api/v1/explore/scan"
 			get(scanPath, "https://other.example", http.StatusForbidden)
-			if source == "repository" {
+			if source == "workspace" {
+				info := health.Explore
+				if strings.Join(info.Inputs, ",") != "storefront,catalog.yaml" || info.ReviewBase != "" {
+					t.Fatalf("workspace must expose only basenames and omit Git review: %+v", info)
+				}
+				if err := os.Remove("specs/catalog.yaml"); err != nil {
+					t.Fatal(err)
+				}
+				scan := checkWorkspace(t, get(scanPath, "", 200))
+				if !scan.Imported || scan.Report == nil || len(scan.Report.ServicesDiscovered) != 2 {
+					t.Fatalf("unexpected workspace import: %+v", scan)
+				}
+			} else if source == "repository" {
 				// Changing the original checkout must not trigger another scan.
 				if err := os.Remove("compose.yaml"); err != nil {
 					t.Fatal(err)
@@ -131,7 +147,11 @@ data: {token: private-test-value}
 			if data := get("api/v1/dependencies", strings.TrimSuffix(url, "/"), 200); !bytes.Contains(data, []byte("consumer_service_id")) {
 				t.Fatalf("missing local edge: %s", data)
 			}
-			if data := get("api/v1/topology", "", 200); !bytes.Contains(data, []byte(`"service_aliases":["app-public"]`)) {
+			if data := get("api/v1/topology", "", 200); source == "workspace" {
+				if !bytes.Contains(data, []byte("storefront")) || !bytes.Contains(data, []byte("catalog")) {
+					t.Fatalf("missing workspace topology: %s", data)
+				}
+			} else if !bytes.Contains(data, []byte(`"service_aliases":["app-public"]`)) {
 				t.Fatalf("missing Service alias in graph: %s", data)
 			}
 			get("", "", 200)

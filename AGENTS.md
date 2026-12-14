@@ -17,6 +17,8 @@ Open the printed address and inspect the pending ChangeSet. The demo uses in-mem
 
 Use `./bin/tessera scan /path/to/project --format json` for a terminal report. Run `./bin/tessera review --base origin/main --routes` to compare tracked files against a local commit. Stage new files for the review to see them. The optional `--routes` flag adds caller evidence and advisory checks for removed HTTP handlers. Contract breaks and review errors affect the exit status.
 
+For an offline workspace, run `./bin/tessera explore testdata/storefront testdata/specs/catalog.yaml`. Follow `GET /books` to the catalog contract. For discovery changes, keep the rules independent of project names and releases. Use pinned revisions only in fixtures and checks. Verify that a generated SDK matching a server adds no operation-specific calls on its own.
+
 ## Find the right code
 
 | Change | Start here |

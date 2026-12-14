@@ -118,6 +118,29 @@ check_project apache/airflow 8d7eed76a97ef2c3e0032503d47933bf7ab31eda \
         (map(select(.spec_path | endswith("/_private_ui.yaml"))) | length) == 38 and
         any(.[]; .operation == "GET /api/v2/dags/{dag_id}" and
             (.location | endswith("/routes/public/dags.py:209"))))'
+check_project apache/airflow-client-python 2239fa90fba4f5bc484d465e045aadf309981b5d \
+    'any(.specs[]; .rel_path == "spec/v2.yaml") and (.dependencies | length) == 0'
+
+# Exercise both a full checkout and just its contract. Generated SDK methods
+# identify a client snapshot without implying application traffic.
+samples=${TESSERA_SAMPLES_DIR:-$work}
+airflow=$(cd "$samples/airflow" && pwd -P)
+sdk=$(cd "$samples/airflow-client-python" && pwd -P)
+for api in "$airflow" "$airflow/airflow-core/src/airflow/api_fastapi/core_api/openapi/v2-rest-api-generated.yaml"; do
+    "$bin" scan "$api" "$sdk" -f json > "$work/workspace.json"
+    jq -e '(.client_snapshots | length) == 1 and
+        (.client_snapshots[0] | .consumer == "apache-airflow-client" and
+            .matched_operations == 134 and (.missing_operations | length) == 5 and
+            (.extra_operations | length) == 0 and (.used_missing_operations | length) == 0) and
+        (.client_snapshots[0].producer as $server |
+            [.dependencies[] | select(.consumer == "apache-airflow-client") | [.producer, .operation_key, .source]]
+            == [[$server, "*", "code:client-snapshot"]]) and
+        all(.specs[]; .service_name != "apache-airflow-client")' "$work/workspace.json" > /dev/null || {
+        echo "Incorrect client snapshot or inferred SDK usage for $api" >&2
+        exit 1
+    }
+done
+
 check_project GoogleCloudPlatform/microservices-demo d2e4dbdd50def1eb3afd8a73e0900628fd95fa53 \
     'edge("checkoutservice"; "cartservice"; "hipstershop.CartService/EmptyCart") and
      any(.services[]; .name == "frontend" and .service_aliases == ["frontend-external"]) and

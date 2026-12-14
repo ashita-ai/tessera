@@ -76,23 +76,26 @@ func newScanCmd() *cobra.Command {
 	var doImport, noSynthesize bool
 
 	cmd := &cobra.Command{
-		Use:     "scan [path-or-git-url]",
-		Short:   "Find services, contracts, dependencies and owners in a repository",
-		Long:    "Scan a local directory or Git URL without a server. With --import, a running Tessera server reads the path or URL and publishes compatible contracts or opens a review. Files are not uploaded.",
-		Example: "  tessera scan .\n  tessera scan . --format json\n  tessera scan . --import",
-		Args:    cobra.MaximumNArgs(1),
+		Use:     "scan [path ... | git-url]",
+		Short:   "Find services, contracts, dependencies and owners across projects",
+		Long:    "Scan local directories and API files together, or scan a single Git URL. With --import, a running Tessera server reads one directory or Git URL and publishes compatible contracts or opens a review. Files are not uploaded.",
+		Example: "  tessera scan .\n  tessera scan ./storefront ./catalog.yaml --format json\n  tessera scan . --import",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if err := validateFormat(formatFlag); err != nil {
 				return err
 			}
-			target := "."
-			if len(args) == 1 {
-				target = args[0]
-			}
 			synth := !noSynthesize
 
 			var resp *domain.ScanResponse
+			workspace := false
 			if doImport {
+				if len(args) > 1 {
+					return fmt.Errorf("--import accepts one server-side directory or Git URL. Omit --import to scan a local workspace")
+				}
+				target := "."
+				if len(args) == 1 {
+					target = args[0]
+				}
 				if u, err := url.Parse(serverURL); err == nil && (u.Hostname() == "localhost" || u.Hostname() == "127.0.0.1" || u.Hostname() == "::1") {
 					if local, cleaned, err := discovery.ValidateGitSource(localScanTarget(target)); err == nil && local {
 						target = cleaned
@@ -109,12 +112,20 @@ func newScanCmd() *cobra.Command {
 				}
 				resp = &out
 			} else {
-				isLocal, cleaned, err := discovery.ValidateGitSource(localScanTarget(target))
+				inputs, err := resolveScanInputs(args)
 				if err != nil {
 					return err
 				}
-				if isLocal {
-					detected, err := discovery.AutoDetectWithOptions(cleaned, discovery.AutoDetectOptions{
+				if len(inputs.workspace) > 0 {
+					workspace = true
+					detected, err := discovery.AutoDetectWorkspace(inputs.workspace, discovery.AutoDetectOptions{SynthesizeContracts: synth})
+					if err != nil {
+						return err
+					}
+					resp = detected.ToScanResponse(false, nil)
+					resp.Path = workspaceName
+				} else if inputs.directory != "" {
+					detected, err := discovery.AutoDetectWithOptions(inputs.directory, discovery.AutoDetectOptions{
 						SynthesizeContracts: synth,
 					})
 					if err != nil {
@@ -123,7 +134,7 @@ func newScanCmd() *cobra.Command {
 					resp = detected.ToScanResponse(false, nil)
 				} else {
 					syncer := discovery.NewGitSyncer(nil, nil, "", nil)
-					out, err := syncer.ScanAndImport(cmd.Context(), cleaned, "", false, synth)
+					out, err := syncer.ScanAndImport(cmd.Context(), inputs.gitURL, "", false, synth)
 					if err != nil {
 						return err
 					}
@@ -140,6 +151,8 @@ func newScanCmd() *cobra.Command {
 				switch {
 				case len(resp.Services) == 0:
 					fmt.Fprintln(cmd.OutOrStdout(), "No services found. Scan a project directory or add tessera.yaml with a service name and interface specs.")
+				case workspace:
+					fmt.Fprintln(cmd.OutOrStdout(), "Run tessera explore with the same paths to inspect this workspace in your browser.")
 				case !doImport:
 					fmt.Fprintln(cmd.OutOrStdout(), "From the project root, run tessera explore . for a temporary browser map or tessera review to check tracked edits.\nTo keep the baseline, run tessera serve --scan . --addr 127.0.0.1:9440 --otlp-grpc off.")
 				case resp.Report != nil && resp.Report.ChangeSetsCreated > 0:

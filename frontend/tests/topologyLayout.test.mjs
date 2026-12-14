@@ -98,6 +98,15 @@ test("search matches full names and ownership when the visible label is abbrevia
   assert.equal(matchesNode(node, "production"), false);
 });
 
+test("preview search ignores default environments and keeps service name matches", () => {
+  const nodes = [
+    { id: "one", name: "app", environment: "production" },
+    { id: "two", name: "production-lines", environment: "staging" },
+  ];
+  assert.deepEqual(matchingNodes(nodes, [], "production", false), [nodes[1]]);
+  assert.deepEqual(matchingNodes(nodes, [], "production"), [nodes[1], nodes[0]]);
+});
+
 test("labels balance whole words and avoid leaving an orphan letter", () => {
   assert.deepEqual(wrapNodeName("gateway-doc-processor", 20), ["gateway-doc-", "processor"]);
   assert.deepEqual(wrapNodeName("shipping-transactionhistory", 20), ["shipping-", "transactionhistory"]);

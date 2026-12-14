@@ -11,6 +11,46 @@ import (
 	"github.com/ashita-ai/tessera/internal/domain"
 )
 
+const workspaceName = "Local workspace"
+
+// Exactly one of these sources is set. Only a single directory has one
+// unambiguous Git baseline. A file never grants access to its parent directory.
+type scanInputs struct {
+	directory string
+	gitURL    string
+	workspace []string
+}
+
+func resolveScanInputs(args []string) (scanInputs, error) {
+	if len(args) == 0 {
+		args = []string{"."}
+	}
+	inputs := make([]string, 0, len(args))
+	for _, raw := range args {
+		local, target, err := discovery.ValidateGitSource(localScanTarget(raw))
+		if err != nil {
+			return scanInputs{}, err
+		}
+		if !local {
+			if len(args) != 1 {
+				return scanInputs{}, fmt.Errorf("a workspace requires local inputs. Clone remote repositories first")
+			}
+			return scanInputs{gitURL: target}, nil
+		}
+		if len(args) == 1 {
+			info, err := os.Stat(target)
+			if err != nil {
+				return scanInputs{}, err
+			}
+			if info.IsDir() {
+				return scanInputs{directory: target}, nil
+			}
+		}
+		inputs = append(inputs, target)
+	}
+	return scanInputs{workspace: inputs}, nil
+}
+
 // Keep a large first scan readable. JSON retains every location and operation.
 func printScanEvidence(out io.Writer, scan *domain.ScanResponse) {
 	const preview = 6
@@ -48,6 +88,9 @@ func printScanEvidence(out io.Writer, scan *domain.ScanResponse) {
 		fmt.Fprintln(out, "\nBundled client specifications (excluded from publication)")
 		for _, copy := range scan.ClientSnapshots {
 			fmt.Fprintf(out, "  %s → %s  %s compared with %s\n", copy.Consumer, copy.Producer, copy.RelPath, copy.ProducerPath)
+			if copy.MatchedOperations > 0 {
+				fmt.Fprintf(out, "    %d shared operations. A bundled spec alone cannot establish usage.\n", copy.MatchedOperations)
+			}
 			fmt.Fprintf(out, "    %d missing from client, %d only in client\n", len(copy.MissingOperations), len(copy.ExtraOperations))
 			ops := copy.MissingOperations
 			if used := copy.UsedMissingOperations; len(used) > 0 {

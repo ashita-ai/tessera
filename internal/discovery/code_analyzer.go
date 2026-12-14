@@ -33,6 +33,7 @@ type codeSignals struct {
 	routes        map[string]bool
 	locations     map[string]string
 	calls         []httpCall
+	sdkOperations map[string]bool // generated SDK surface, never evidence of a call
 	envVars       map[string]bool
 	databases     map[string]bool
 	configuredDB  map[string]string // environment lookup -> database technology
@@ -749,6 +750,9 @@ func analyzeCodebase(
 		if owner, ok := ownerByDir[""]; ok {
 			return owner
 		}
+		if workspace, ok := root.(workspaceFS); ok {
+			return workspace.fallbackOwner(relPath)
+		}
 		ext := strings.ToLower(filepath.Ext(relPath))
 		base := strings.ToLower(filepath.Base(relPath))
 		if (ext == ".go" || base == "go.mod") && len(goServices) == 1 {
@@ -847,6 +851,7 @@ func analyzeCodebase(
 			if rec.language == "" {
 				rec.language = "python"
 			}
+			observePythonSDK(sig, rel, content)
 			analyzePythonSource(sig, rel, content)
 		case ext == ".java":
 			if rec.language == "" {

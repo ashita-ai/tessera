@@ -16,13 +16,14 @@ interface Props {
   height?: number;
   emptyState?: ReactNode;
   scanLabel?: string;
+  includeEnvironment?: boolean;
 }
 
 const kinds: NodeKind[] = ["service", "database", "queue", "external"];
 const control = "rounded-md border border-line-strong bg-bg px-2 py-1.5 text-xs text-t2 hover:text-t1";
 
 export function ServiceTopologyGraph({
-  graph, view, selectedNodeId, highlightQuery, onSelectNode, onClearSearch, height = 540, emptyState, scanLabel = "Code scan",
+  graph, view, selectedNodeId, highlightQuery, onSelectNode, onClearSearch, height = 540, emptyState, scanLabel = "Code scan", includeEnvironment = true,
 }: Props) {
   const container = useRef<HTMLDivElement>(null);
   const controls = useRef<CanvasControls>(null);
@@ -61,7 +62,8 @@ export function ServiceTopologyGraph({
       { label: "Depends on", nodes: nodes.filter((node) => dependencies.has(node.id)) },
     ].filter((group) => group.nodes.length);
   }, [selected, nodes, edges]);
-  const results = useMemo(() => matchingNodes(nodes, edges, highlightQuery), [nodes, edges, highlightQuery]);
+  const results = useMemo(() => matchingNodes(nodes, edges, highlightQuery, includeEnvironment),
+    [nodes, edges, highlightQuery, includeEnvironment]);
   const matches = highlightQuery.trim() ? new Set(results.map((node) => node.id)) : undefined;
   const selectedIndex = results.findIndex((node) => node.id === selectedNodeId);
   const layout = useMemo(() => layoutGraph(nodes, edges, width, height, mode), [nodes, edges, width, height, mode]);

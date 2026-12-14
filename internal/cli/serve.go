@@ -121,6 +121,7 @@ func newServeCmd() *cobra.Command {
 }
 
 type serverStart struct {
+	workspace  []string
 	scanTarget string
 	seedDemo   bool
 	localDemo  bool
@@ -156,11 +157,16 @@ func runServer(cmd *cobra.Command, cfg config.Config, start serverStart) error {
 	syncer := discovery.NewGitSyncer(st, coord, "", logger)
 
 	var initialScan []byte
-	if scanTarget != "" {
-		logger.Info("scanning repository for zero-config topology discovery", "target", scanTarget)
-		scanResp, err := syncer.ScanAndImport(ctx, localScanTarget(scanTarget), "", true, true)
+	if scanTarget != "" || len(start.workspace) > 0 {
+		var scanResp *domain.ScanResponse
+		if len(start.workspace) > 0 {
+			scanResp, err = syncer.ExploreWorkspace(ctx, start.workspace)
+		} else {
+			logger.Info("scanning repository for zero-config topology discovery", "target", scanTarget)
+			scanResp, err = syncer.ScanAndImport(ctx, localScanTarget(scanTarget), "", true, true)
+		}
 		if err != nil {
-			return fmt.Errorf("startup scan failed for %s: %w", scanTarget, err)
+			return fmt.Errorf("startup scan failed: %w", err)
 		}
 		if scanResp.Report != nil {
 			for _, problem := range scanResp.Report.Errors {

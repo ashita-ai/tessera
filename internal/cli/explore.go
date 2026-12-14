@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -12,7 +11,6 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/ashita-ai/tessera/internal/config"
-	"github.com/ashita-ai/tessera/internal/discovery"
 	"github.com/ashita-ai/tessera/internal/domain"
 )
 
@@ -20,11 +18,10 @@ func newExploreCmd() *cobra.Command {
 	var port uint16
 	var manifest, namespace, base string
 	cmd := &cobra.Command{
-		Use:     "explore [directory]",
-		Short:   "Serve a temporary local map of a project or rendered Kubernetes manifests",
-		Long:    "Scan a project into a fresh in-memory database and print the local browser URL. Stop with Ctrl+C to discard this session. The server listens only on this computer.",
-		Example: "  tessera explore .\n  tessera explore ./services --port 9440\n  helm template shop ./chart | tessera explore --k8s - -n shop",
-		Args:    cobra.MaximumNArgs(1),
+		Use:     "explore [path ...]",
+		Short:   "Map local projects and API files together or preview Kubernetes manifests",
+		Long:    "Scan one or more local directories and API files into a fresh in-memory database and print the local browser URL. Stop with Ctrl+C to discard this session. The server listens only on this computer.",
+		Example: "  tessera explore .\n  tessera explore ./storefront ./catalog ./billing.yaml\n  helm template shop ./chart | tessera explore --k8s - -n shop",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			var start serverStart
 			info := &config.ExploreInfo{Source: "repository"}
@@ -51,28 +48,23 @@ func newExploreCmd() *cobra.Command {
 				if namespace != "" {
 					info.Name += " (" + namespace + ")"
 				}
+			} else if cmd.Flags().Changed("namespace") {
+				return fmt.Errorf("--namespace requires --k8s")
+			} else if inputs, err := resolveScanInputs(args); err != nil {
+				return err
+			} else if inputs.gitURL != "" {
+				return fmt.Errorf("explore needs a local project. Clone the repository first or use tessera scan")
+			} else if len(inputs.workspace) > 0 {
+				if cmd.Flags().Changed("base") {
+					return fmt.Errorf("--base requires a single Git working directory")
+				}
+				start.workspace = inputs.workspace
+				info.Source, info.Name = "workspace", workspaceName
+				for _, input := range inputs.workspace {
+					info.Inputs = append(info.Inputs, filepath.Base(input))
+				}
 			} else {
-				if cmd.Flags().Changed("namespace") {
-					return fmt.Errorf("--namespace requires --k8s")
-				}
-				target := "."
-				if len(args) == 1 {
-					target = args[0]
-				}
-				local, dir, err := discovery.ValidateGitSource(localScanTarget(target))
-				if err != nil {
-					return err
-				}
-				if !local {
-					return fmt.Errorf("explore needs a local project. Clone the repository first or use tessera scan")
-				}
-				stat, err := os.Stat(dir)
-				if err != nil {
-					return err
-				}
-				if !stat.IsDir() {
-					return fmt.Errorf("expected a project directory. For rendered Kubernetes YAML use --k8s %s", target)
-				}
+				dir := inputs.directory
 				start.scanTarget = dir
 				info.Name = filepath.Base(dir)
 				if _, err := resolveReviewBase(cmd.Context(), dir, base); err == nil {

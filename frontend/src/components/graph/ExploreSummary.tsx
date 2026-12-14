@@ -2,7 +2,7 @@ import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
 import type { ExploreSession } from "@/lib/api";
-import { exploreCounts, initialScanQuery, missingLinksHint, type exploreNavigation } from "@/lib/explore";
+import { emptyScanHint, exploreCounts, initialScanQuery, missingLinksHint, type exploreNavigation } from "@/lib/explore";
 import { reviewBase } from "@/lib/exploreReview";
 import { ArrowRightIcon, FolderScanIcon, KubernetesIcon } from "@/components/shared/Icons";
 import { ScanResults } from "@/components/discovery/ScanResults";
@@ -12,7 +12,31 @@ import { hasScanResults } from "@/lib/scanReport";
 import { ExploreTraces } from "./ExploreTraces";
 import { ExploreReviewAction } from "./ExploreReview";
 
-function InitialScanContent() {
+function WorkspaceInputs({ inputs = [] }: Pick<ExploreSession, "inputs">) {
+  if (!inputs.length) return null;
+  const compact = inputs.length <= 3 && inputs.join("").length <= 72;
+  const names = (
+    <ul
+      aria-label="Workspace inputs"
+      tabIndex={compact ? undefined : 0}
+      className="flex max-h-36 flex-wrap gap-1 overflow-y-auto font-mono text-[11px] text-t1"
+    >
+      {inputs.map((name, index) => (
+        <li key={index} className="min-w-0 rounded border border-line bg-bg px-1.5">{name}</li>
+      ))}
+    </ul>
+  );
+  return compact ? names : (
+    <details className="min-w-0">
+      <summary className="w-fit cursor-pointer py-1 font-medium text-accent">
+        {inputs.length} workspace {inputs.length === 1 ? "input" : "inputs"}
+      </summary>
+      {names}
+    </details>
+  );
+}
+
+function InitialScanContent({ source }: Pick<ExploreSession, "source">) {
   const { data, error, refetch, isFetchedAfterMount, isFetching } = useQuery(initialScanQuery);
   if (error && !isFetching) {
     return <LoadError resource="scan report" error={error} retry={() => void refetch()} />;
@@ -23,18 +47,18 @@ function InitialScanContent() {
   return hasScanResults(data) ? (
     <ScanResults result={data} />
   ) : (
-    <p className="text-sm text-t2">No services or contracts found. Try the project root or add a tessera.yaml file.</p>
+    <p className="text-sm text-t2">No services or contracts found. {emptyScanHint(source)}</p>
   );
 }
 
-function InitialScan() {
+export function InitialScan({ source }: Pick<ExploreSession, "source">) {
   const [open, setOpen] = useState(false);
   return (
     <>
       <button
         type="button"
         aria-haspopup="dialog"
-        className="font-medium text-accent hover:underline"
+        className="min-h-6 font-medium text-accent hover:underline"
         onClick={() => setOpen(true)}
       >
         View scan report
@@ -46,7 +70,7 @@ function InitialScan() {
         subtitle="Captured when this map opened. Restart tessera explore to scan changed files."
         size="lg"
       >
-        <InitialScanContent />
+        <InitialScanContent source={source} />
       </Modal>
     </>
   );
@@ -60,6 +84,7 @@ interface Props {
 
 export function ExploreSummary({ session, navigation, onWatch }: Props) {
   const manifests = session.source === "kubernetes";
+  const workspace = session.source === "workspace";
   const base = reviewBase(session);
   const Icon = manifests ? KubernetesIcon : FolderScanIcon;
   const target = navigation?.target;
@@ -68,16 +93,19 @@ export function ExploreSummary({ session, navigation, onWatch }: Props) {
     <section aria-label="Local preview" className="space-y-2 rounded-xl border border-line-strong bg-bg-raised p-4 text-xs leading-relaxed text-t2 [overflow-wrap:anywhere]">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="min-w-0">
-          <h2 className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm font-semibold text-t1">
-            <span className="inline-flex items-center gap-1.5 text-xs font-medium text-accent">
-              <Icon className="h-4 w-4 shrink-0" />
-              {manifests ? "Kubernetes manifests" : "Local repository"}
-            </span>
-            <code className="min-w-0">{session.name}</code>
-          </h2>
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+            <h2 className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-sm font-semibold text-t1">
+              <span className="inline-flex items-center gap-1.5 text-xs font-medium text-accent">
+                <Icon className="h-4 w-4 shrink-0" />
+                {workspace ? session.name : manifests ? "Kubernetes manifests" : "Local repository"}
+              </span>
+              {!workspace && <code className="min-w-0">{session.name}</code>}
+            </h2>
+            {workspace && <WorkspaceInputs inputs={session.inputs} />}
+          </div>
           <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1">
             <p>Initial scan · {exploreCounts(session)}</p>
-            {!manifests && <InitialScan />}
+            {!manifests && <InitialScan source={session.source} />}
             {base && <ExploreReviewAction key={JSON.stringify([session.name, base])} project={session.name} base={base} />}
           </div>
         </div>
@@ -91,7 +119,11 @@ export function ExploreSummary({ session, navigation, onWatch }: Props) {
           </Link>
         )}
       </div>
-      <p>Local preview. The map and edits stay in memory until Tessera stops. Your files stay unchanged.</p>
+      {workspace ? (
+        <p>One-time scan. Edits stay in memory. Rerun <code>tessera explore</code> after file changes.</p>
+      ) : (
+        <p>Local preview. The map and edits stay in memory until Tessera stops. Your files stay unchanged.</p>
+      )}
       {target && !navigation.hasLinks && session.dependencies === 0 && (
         <p><span className="font-medium text-t1">No links inferred.</span> {missingLinksHint(session.source)}</p>
       )}

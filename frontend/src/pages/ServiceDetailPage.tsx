@@ -22,7 +22,9 @@ import { Modal } from "@/components/shared/Modal";
 import { useToast } from "@/components/shared/Toast";
 import { EmptyState, LoadError, Skeleton } from "@/components/shared/EmptyState";
 import { BlastRadiusDiagram } from "@/components/graph/BlastRadiusDiagram";
+import { InitialScan } from "@/components/graph/ExploreSummary";
 import { Relationships } from "@/components/graph/Relationships";
+import { cachedHealthQuery, serviceContext } from "@/lib/explore";
 import { usePromoteDependency } from "@/lib/usePromoteDependency";
 import { pendingReviewsPath } from "@/lib/reviewSearch";
 import { sourceLocation } from "@/lib/relationships";
@@ -116,6 +118,9 @@ function ServiceDetails({ id }: { id: string }) {
   const [editOpen, setEditOpen] = useState(false);
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
 
+  const { data: health } = useQuery(cachedHealthQuery);
+  const explore = health?.explore;
+  const workspace = explore?.source === "workspace";
   const { data: detail, isLoading, error } = useQuery({
     queryKey: ["service", id],
     queryFn: () => api.getService(id),
@@ -197,6 +202,8 @@ function ServiceDetails({ id }: { id: string }) {
   }
 
   const { service, interfaces, upstream, downstream, observed_operations } = detail;
+  const context = serviceContext(health, service.environment);
+  const trafficLabel = explore ? "OTLP traces" : "Live OTLP";
   const operations = operationGroups(interfaces, opSearch, !!linkedKey, state?.interfaceId);
   const serviceDrift = driftData?.findings ?? [];
   const totalObservedCalls = (observed_operations ?? []).reduce((s, o) => s + (o.call_count || 0), 0);
@@ -249,9 +256,11 @@ function ServiceDetails({ id }: { id: string }) {
               <NodeKindBadge kind={nodeKind} />
               {service.language && <LanguageBadge language={service.language} />}
               {nodeKind === "service" && <TierBadge tier={service.tier} />}
-              <span className="rounded border border-line bg-bg px-2 py-0.5 font-mono text-[10px] text-t3">
-                {service.environment}
-              </span>
+              {context && (
+                <span className="rounded border border-line bg-bg px-2 py-0.5 font-mono text-[10px] text-t3">
+                  {context}
+                </span>
+              )}
             </div>
 
             {service.description && (
@@ -275,7 +284,7 @@ function ServiceDetails({ id }: { id: string }) {
                 OTel: <span className="text-accent">{service.otel_service_name}</span>
               </span>
               <span className="font-mono">
-                Calls: <span className="text-t1">{formatCompact(totalObservedCalls)}</span>
+                {explore ? "Traced requests" : "Calls"}: <span className="text-t1">{formatCompact(totalObservedCalls)}</span>
               </span>
               {service.repo_url && (
                 <a
@@ -501,7 +510,8 @@ function ServiceDetails({ id }: { id: string }) {
                   </div>
                 ) : !service.owner_team_name ? (
                   <p className="text-[11px] text-t3">
-                    No team assigned — scan a git repo to infer contributors automatically.
+                    {workspace ? "No team or maintainers identified in these inputs."
+                      : "No team assigned — scan a git repo to infer contributors automatically."}
                   </p>
                 ) : null}
               </div>
@@ -549,6 +559,13 @@ function ServiceDetails({ id }: { id: string }) {
             )}
           </div>
         </details>
+      ) : workspace ? (
+        <div className="text-xs leading-relaxed text-t2">
+          {nodeKind === "service"
+            ? <>To look for route handlers and runtime needs, include the service source directory when you rerun <code>tessera explore</code>.</>
+            : "No runtime details found for this node."}{" "}
+          <InitialScan source={explore.source} />
+        </div>
       ) : (
         <p className="text-xs text-t2">
           No runtime requirements, source routes or maintainers detected for this service.{" "}
@@ -758,7 +775,7 @@ function ServiceDetails({ id }: { id: string }) {
                               <th className="px-4 py-2.5 font-medium">Request Fields</th>
                               <th className="px-4 py-2.5 font-medium">Response Fields</th>
                               <th className="px-4 py-2.5 font-medium">Status</th>
-                              <th className="px-4 py-2.5 font-medium text-right">Live OTLP</th>
+                              <th className="px-4 py-2.5 font-medium text-right">{trafficLabel}</th>
                             </tr>
                           </thead>
                           <tbody className="divide-y divide-line/60 text-xs">
@@ -806,7 +823,7 @@ function ServiceDetails({ id }: { id: string }) {
                                     </div>
                                   </td>
                                   <td className="align-top max-lg:flex max-lg:flex-wrap max-lg:items-center max-lg:gap-2 lg:px-4 lg:py-3 lg:text-right">
-                                    <span aria-hidden="true" className="text-[11px] text-t3 lg:hidden">Live OTLP</span>
+                                    <span aria-hidden="true" className="text-[11px] text-t3 lg:hidden">{trafficLabel}</span>
                                     {obs ? (
                                       <div className="inline-flex flex-col items-end gap-1">
                                         <span className="font-mono text-[11px] text-t1">
@@ -823,7 +840,7 @@ function ServiceDetails({ id }: { id: string }) {
                                         )}
                                       </div>
                                     ) : (
-                                      <span className="font-mono text-[10.5px] text-t3">no traffic</span>
+                                      <span className="font-mono text-[10.5px] text-t3">{explore ? "none recorded" : "no traffic"}</span>
                                     )}
                                   </td>
                                 </tr>
@@ -886,8 +903,8 @@ function ServiceDetails({ id }: { id: string }) {
             <Skeleton className="h-24 w-full rounded-lg" />
           ) : serviceDrift.length === 0 ? (
             <EmptyState
-              title="No drift detected for this service"
-              description="No discrepancies found in the available data."
+              title={explore && !totalObservedCalls ? "No requests traced yet" : "No drift detected for this service"}
+              description={explore && !totalObservedCalls ? "Send traces to compare requests with this service’s contracts." : "No discrepancies found in the available data."}
               action={!totalObservedCalls && <Link className="text-xs text-accent" to="/discovery#otlp">Connect traces to check live traffic &rarr;</Link>}
             />
           ) : (
@@ -978,6 +995,7 @@ function ServiceDetails({ id }: { id: string }) {
           onClose={() => setDependencyEditor(null)}
           consumer={service}
           initial={dependencyEditor}
+          includeEnvironment={!!health && !explore}
         />
       )}
 

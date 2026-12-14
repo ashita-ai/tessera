@@ -31,6 +31,21 @@ Return to **Overview** and select **View scan report**. The counts below belong 
 
 Press Ctrl+C to stop the preview. Keep using the same shell so `$sample` still points to the checkout.
 
+## Add a separately released SDK
+
+Fetch the [Python client](https://github.com/apache/airflow-client-python/tree/2239fa90fba4f5bc484d465e045aadf309981b5d) into a second directory. You can skip this step if you only need the server map.
+
+```sh
+git init -q "$sample/airflow-client-python"
+git -C "$sample/airflow-client-python" fetch --depth=1 --no-tags https://github.com/apache/airflow-client-python.git 2239fa90fba4f5bc484d465e045aadf309981b5d
+git -C "$sample/airflow-client-python" checkout -q --detach FETCH_HEAD
+tessera explore "$sample/airflow" "$sample/airflow-client-python"
+```
+
+Open **View scan report**, then **Client snapshots**. Look for the SDK's `spec/v2.yaml`. The two documents share 134 operations by method and path. Five public server operations are missing from this copy. Tessera recognizes generated Python request serializers and associates the client spec with the matching server. This establishes a relationship between the projects. It does not establish payload compatibility or usage of those 134 methods.
+
+Press Ctrl+C before continuing.
+
 ## Break a constraint in a copy
 
 Airflow's DAG run wait operation accepts a positive polling interval. Raise the exclusive minimum from zero to one second in a separate file.

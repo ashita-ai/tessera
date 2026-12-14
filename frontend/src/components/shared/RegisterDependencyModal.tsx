@@ -10,8 +10,9 @@ import { useToast } from "./Toast";
 const control = "block w-full min-w-0 rounded-md border border-line bg-bg px-3 py-2 font-mono text-xs text-t1";
 const label = "mb-1 block text-[11px] font-medium uppercase tracking-wider text-t2";
 
-export function RegisterDependencyModal({ consumer, initial, onClose }: {
+export function RegisterDependencyModal({ consumer, initial, onClose, includeEnvironment = true }: {
   consumer: Service;
+  includeEnvironment?: boolean;
   initial: { producerId?: string; operationKey?: string; interfaceId?: string };
   onClose: () => void;
 }) {
@@ -85,7 +86,7 @@ export function RegisterDependencyModal({ consumer, initial, onClose }: {
               disabled={save.isPending || !producers.length}
               onChange={(e) => { setProducerId(e.target.value); setInterfaceId(""); setOperation("*"); }}>
               <option value="" disabled>Choose a producer</option>
-              {producers.map((s) => <option key={s.id} value={s.id}>{s.name} · {s.environment}</option>)}
+              {producers.map((s) => <option key={s.id} value={s.id}>{s.name}{includeEnvironment && ` · ${s.environment}`}</option>)}
             </select>
             {catalog.isLoading && <p role="status">Loading services…</p>}
             {catalog.isSuccess && !producers.length && <p>Add another service before declaring a dependency.</p>}

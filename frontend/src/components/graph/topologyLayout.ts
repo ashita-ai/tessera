@@ -10,10 +10,10 @@ export type NodeBox = Point & {
   lines: string[];
 };
 
-export function matchesNode(node: GraphNode, term: string) {
+export function matchesNode(node: GraphNode, term: string, includeEnvironment = true) {
   const query = term.trim().toLowerCase();
   return [
-    node.name, node.display_name, node.team_name, node.language, node.kind, node.environment,
+    node.name, node.display_name, node.team_name, node.language, node.kind, includeEnvironment ? node.environment : undefined,
     ...(node.service_aliases ?? []), ...(node.inferred_owners ?? []), ...(node.protocols ?? []), ...(node.tags ?? []),
   ].some((value) => value?.toLowerCase().includes(query));
 }
@@ -55,7 +55,7 @@ export function operationPreview(edges: GraphEdge[], selectedId: string, term: s
 }
 
 // Search only the current view. A known operation identifies both endpoints.
-export function matchingNodes(nodes: GraphNode[], edges: GraphEdge[], term: string) {
+export function matchingNodes(nodes: GraphNode[], edges: GraphEdge[], term: string, includeEnvironment = true) {
   const query = term.trim().toLowerCase();
   if (!query) return [];
   const related = new Set<string>();
@@ -69,7 +69,7 @@ export function matchingNodes(nodes: GraphNode[], edges: GraphEdge[], term: stri
     const name = node.name.toLowerCase();
     return name === query ? 0 : name.startsWith(query) ? 1 : name.includes(query) ? 2 : 3;
   };
-  return nodes.filter((node) => related.has(node.id) || matchesNode(node, query))
+  return nodes.filter((node) => related.has(node.id) || matchesNode(node, query, includeEnvironment))
     .sort((a, b) => rank(a) - rank(b));
 }
 

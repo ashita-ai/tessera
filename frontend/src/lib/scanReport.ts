@@ -19,7 +19,7 @@ export function snapshotGaps(snapshot: ClientSnapshot) {
   const called = new Set(snapshot.used_missing_operations ?? []);
   const others = (snapshot.missing_operations ?? []).filter((op) => !called.has(op));
   return [
-    { label: "Called by this client but missing from its copy", ops: [...called] },
+    { label: "Referenced in client source but missing from its copy", ops: [...called] },
     { label: called.size ? "Other operations missing from client" : "Missing from client", ops: others },
     { label: "Only in client", ops: snapshot.extra_operations ?? [] },
   ];
@@ -27,6 +27,13 @@ export function snapshotGaps(snapshot: ClientSnapshot) {
 
 export function snapshotChanged(snapshot: ClientSnapshot) {
   return !!(snapshot.used_missing_operations?.length || snapshot.missing_operations?.length || snapshot.extra_operations?.length);
+}
+
+export function snapshotComparison(snapshot: ClientSnapshot) {
+  const shared = snapshot.matched_operations;
+  const overlap = shared == null ? "" : `${shared} shared operation ${shared === 1 ? "key" : "keys"}`;
+  if (shared === 0 || snapshotChanged(snapshot)) return overlap;
+  return overlap ? `${overlap} · Operation lists match.` : "Operation lists match.";
 }
 
 function snapshotPriority(snapshot: ClientSnapshot) {
@@ -148,9 +155,13 @@ export function hasScanResults(result: DiscoverScanResult) {
     result.client_snapshots?.length || result.route_matches?.length || result.implementation_findings?.length);
 }
 
+export function isSnapshotLink(edge: InferredDepInfo) {
+  return edge.source === "code:client-snapshot";
+}
+
 function hasOperation(edge: InferredDepInfo) {
   const operation = edge.operation_key?.trim();
-  return !!operation && operation !== "*";
+  return !isSnapshotLink(edge) && !!operation && operation !== "*";
 }
 
 interface ScanReport {

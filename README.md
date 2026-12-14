@@ -29,6 +29,14 @@ tessera explore .
 
 Open the address printed in the terminal. If Tessera finds a specific call, choose **Follow** to see its source file and line. Select **Find operation** on the upstream dependency to check the matching handler and contract. For a broader view, open **View scan report** and search for a service, route or file.
 
+**Have separate checkouts or just a spec?** Pass the paths together. For an offline example from the Tessera checkout, run
+
+```bash
+tessera explore testdata/storefront testdata/specs/catalog.yaml
+```
+
+Follow `GET /books` from the TypeScript client to the catalog's response schema. Neither service needs to be running. Substitute your own project directories and API files to [map a workspace](docs/getting-started/quickstart.md#map-separate-projects-and-api-files).
+
 The [Airflow walkthrough](docs/getting-started/airflow.md) follows `GET /api/v2/version` from a TypeScript caller to a Python handler. Here’s what the provider page shows.
 
 ![Airflow's version handler, response fields and status code in Tessera](docs/assets/airflow-operation.png)
@@ -174,6 +182,7 @@ Tessera never flattens service specs into lossy JSON Schema. Each protocol runs 
 | Command | Purpose | Example |
 |---|---|---|
 | `tessera explore` | Start a temporary local browser map | `tessera explore .` |
+| `tessera explore` | Combine local projects and API files | `tessera explore ./web ./orders ./catalog.yaml` |
 | `tessera scan` | Map local services and dependencies | `tessera scan .` |
 | `tessera review` | Check tracked contract changes against a local Git revision | `tessera review --base origin/main` |
 | `tessera demo` | Try a pending proposal on loopback | `tessera demo` |

@@ -25,15 +25,16 @@ type ManifestWithPath struct {
 
 // AutoDetectSpec is a discovered contract specification assigned to a service.
 type AutoDetectSpec struct {
-	declared          bool
-	ServiceName       string
-	InterfaceName     string
-	RelPath           string
-	AbsPath           string
-	Protocol          domain.Protocol
-	Content           string
-	CompatibilityMode domain.CompatibilityMode
-	Guarantees        *domain.ServiceGuarantees
+	declared           bool
+	workspaceReference bool // explicitly selected standalone contract, without a source tree
+	ServiceName        string
+	InterfaceName      string
+	RelPath            string
+	AbsPath            string
+	Protocol           domain.Protocol
+	Content            string
+	CompatibilityMode  domain.CompatibilityMode
+	Guarantees         *domain.ServiceGuarantees
 }
 
 // AutoDetectResult is the complete output of scanning a directory or cloned repository.
@@ -190,13 +191,26 @@ func AutoDetectFS(rootDir string, source fs.FS, opts AutoDetectOptions) (*AutoDe
 
 func autoDetect(absRoot string, root fs.FS, opts AutoDetectOptions, readOwners func(string) ([]string, error)) (*AutoDetectResult, error) {
 	root = newScanTree(root)
-	normSpecPaths := make([]string, 0, len(opts.SpecPaths))
-	for _, sp := range opts.SpecPaths {
-		if n := normalizeRelPath(sp); n != "" {
-			normSpecPaths = append(normSpecPaths, n)
-		}
+	plan, err := inventoryProject(absRoot, root, opts)
+	if err != nil {
+		return nil, err
 	}
+	return plan.analyze(root, readOwners)
+}
 
+// Establish ownership inside each project before matching callers across
+// projects. A manifest, build context or import cannot claim a sibling tree.
+type scanPlan struct {
+	result     *AutoDetectResult
+	services   map[string]*serviceRecord
+	register   registerService
+	unclaimed  map[string]bool
+	explicit   []domain.InferredDepInfo
+	compose    []composeDependency
+	synthesize bool
+}
+
+func newScanPlan(absRoot string) *scanPlan {
 	res := &AutoDetectResult{
 		RouteLocations: map[string]map[string]string{},
 		envelopes:      map[string]map[string]responseEnvelope{},
@@ -204,14 +218,6 @@ func autoDetect(absRoot string, root fs.FS, opts AutoDetectOptions, readOwners f
 		CodeOwners:     map[string]string{},
 		ServiceTeams:   map[string]string{},
 		ServiceMeta:    map[string]Manifest{},
-	}
-
-	// 1. Parse CODEOWNERS if present
-	for _, candidate := range []string{"CODEOWNERS", ".github/CODEOWNERS", "docs/CODEOWNERS"} {
-		if data, err := fs.ReadFile(root, candidate); err == nil {
-			res.CodeOwners = ParseCodeOwners(string(data))
-			break
-		}
 	}
 
 	svcs := map[string]*serviceRecord{}
@@ -258,6 +264,26 @@ func autoDetect(absRoot string, root fs.FS, opts AutoDetectOptions, readOwners f
 			rec.rootPath = normRoot
 		}
 		return rec
+	}
+	return &scanPlan{result: res, services: svcs, register: ensureSvc}
+}
+
+func inventoryProject(absRoot string, root fs.FS, opts AutoDetectOptions) (*scanPlan, error) {
+	plan := newScanPlan(absRoot)
+	res, svcs, ensureSvc := plan.result, plan.services, plan.register
+	normSpecPaths := make([]string, 0, len(opts.SpecPaths))
+	for _, sp := range opts.SpecPaths {
+		if n := normalizeRelPath(sp); n != "" {
+			normSpecPaths = append(normSpecPaths, n)
+		}
+	}
+
+	// 1. Parse CODEOWNERS if present
+	for _, candidate := range []string{"CODEOWNERS", ".github/CODEOWNERS", "docs/CODEOWNERS"} {
+		if data, err := fs.ReadFile(root, candidate); err == nil {
+			res.CodeOwners = ParseCodeOwners(string(data))
+			break
+		}
 	}
 
 	var compose composeEvidence
@@ -510,6 +536,13 @@ func autoDetect(absRoot string, root fs.FS, opts AutoDetectOptions, readOwners f
 		})
 	}
 
+	plan.unclaimed, plan.explicit, plan.compose = unclaimed, explicitDeps, compose.depends
+	plan.synthesize = opts.SynthesizeContracts && len(normSpecPaths) == 0
+	return plan, nil
+}
+
+func (p *scanPlan) analyze(root fs.FS, readOwners func(string) ([]string, error)) (*AutoDetectResult, error) {
+	res, svcs, ensureSvc := p.result, p.services, p.register
 	// 4. Infer static dependencies from compose depends_on and compose/k8s environment variables
 	type depKey struct{ consumer, producer, operation, source string }
 	depDedup := map[depKey]int{}
@@ -539,7 +572,7 @@ func autoDetect(absRoot string, root fs.FS, opts AutoDetectOptions, readOwners f
 		}
 	}
 
-	for _, d := range explicitDeps {
+	for _, d := range p.explicit {
 		// A consumer's manifest can name a remote service. Create the
 		// referenced node after local spec ownership has been resolved.
 		if svcs[d.Producer] == nil {
@@ -548,7 +581,7 @@ func autoDetect(absRoot string, root fs.FS, opts AutoDetectOptions, readOwners f
 		}
 		addDep(d)
 	}
-	for _, cd := range compose.depends {
+	for _, cd := range p.compose {
 		if _, exists := svcs[cd.producer]; exists {
 			addDep(domain.InferredDepInfo{
 				Consumer:     cd.consumer,
@@ -599,7 +632,7 @@ func autoDetect(absRoot string, root fs.FS, opts AutoDetectOptions, readOwners f
 
 	// 4b. Deep source-code & config analysis (routes, env vars, DBs, queues, external APIs, git owners, draft OpenAPI)
 	// A spec allowlist also excludes inferred contracts from unrelated routes.
-	analyzeCodebase(root, svcs, ensureSvc, addDep, res, opts.SynthesizeContracts && len(normSpecPaths) == 0, unclaimed, readOwners)
+	analyzeCodebase(root, svcs, ensureSvc, addDep, res, p.synthesize, p.unclaimed, readOwners)
 
 	// Refresh knownNames after code analysis (which may have added database/queue/external nodes)
 	knownNames = make([]string, 0, len(svcs))

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { QueryClient, QueryObserver } from "@tanstack/react-query";
-import { exploreCounts, exploreNavigation, initialScanQuery, missingLinksHint, overviewCounts } from "../src/lib/explore.ts";
+import { emptyScanHint, exploreCounts, exploreNavigation, initialScanQuery, missingLinksHint, overviewCounts, serviceContext } from "../src/lib/explore.ts";
 import { traceRefreshIntervals, traceSettings, traceStatus } from "../src/lib/traceSetup.ts";
 import { topologySource } from "../src/components/graph/topologyLayout.ts";
 
@@ -36,6 +36,31 @@ test("static manifests use accurate source labels and local guidance", () => {
   assert.equal(topologySource(nodes, edges), "Code scan");
   assert.match(missingLinksHint("kubernetes"), /selectors/);
   assert.match(missingLinksHint("repository"), /calling service/);
+});
+
+test("workspace links from bundles identify consumers without inventing operation callers", () => {
+  const link = { ...edges[0], operations: [{ source: "static", operation_key: "*" }] };
+  const graph = { nodes, edges: [link] };
+  const result = exploreNavigation(graph, "workspace");
+  assert.equal(result.groups[0].title, "Mapped consumers");
+  assert.equal(result.groups[1].rows[0].detail, "1 consumer");
+  assert.equal(result.target.label, "Inspect dependencies for cart");
+  assert.equal(result.target.operation, undefined);
+  assert.equal(result.traffic.edgeCalls, 0);
+  assert.equal(topologySource(nodes, graph.edges, "Workspace scan"), "Workspace scan");
+  assert.match(missingLinksHint("workspace"), /client source/);
+  assert.match(emptyScanHint("workspace"), /API file/);
+
+  link.operations.push({ source: "static", operation_key: "GET /items" });
+  assert.equal(exploreNavigation(graph, "workspace").target.operation, "GET /items");
+});
+
+test("preview context replaces lookup environment until a regular server is known", () => {
+  assert.equal(serviceContext(undefined, "production"), undefined);
+  assert.equal(serviceContext({ explore: { source: "workspace" } }, "production"), "Local workspace");
+  assert.equal(serviceContext({ explore: { source: "repository" } }, "staging"), "Local preview");
+  assert.equal(serviceContext({ explore: { source: "kubernetes" } }, "production"), "Local preview");
+  assert.equal(serviceContext({ status: "ok" }, "staging"), "staging");
 });
 
 test("navigation ranks distinct providers and callers without treating operations or traffic as extra links", () => {

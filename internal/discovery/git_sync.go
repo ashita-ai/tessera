@@ -277,6 +277,21 @@ func (g *GitSyncer) ScanAndImport(ctx context.Context, targetPathOrURL, ownerTea
 	return resp, nil
 }
 
+// ExploreWorkspace populates a temporary local map without registering a
+// repository or attributing the combined evidence to any one Git revision.
+func (g *GitSyncer) ExploreWorkspace(ctx context.Context, inputs []string) (*domain.ScanResponse, error) {
+	detected, err := AutoDetectWorkspace(inputs, AutoDetectOptions{SynthesizeContracts: true})
+	if err != nil {
+		return nil, err
+	}
+	origin := fmt.Sprintf("workspace:%x", sha256.Sum256([]byte(strings.Join(inputs, "\x00"))))
+	report, err := g.importDetected(ctx, detected, "", "", "", "local-scan", origin)
+	if err != nil {
+		return nil, err
+	}
+	return detected.ToScanResponse(true, report), nil
+}
+
 func (g *GitSyncer) checkoutRemote(ctx context.Context, repoID, gitURL, branch string) (string, string, error) {
 	// A basename is useful for inferring a service name but does not
 	// identify a remote. Isolate repositories, including a changed origin

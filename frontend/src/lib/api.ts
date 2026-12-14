@@ -17,8 +17,9 @@ export type DriftFindingKind =
 export interface ExploreSession {
   review_base?: string;
   route_match_count?: number;
-  source: "repository" | "kubernetes";
+  source: "repository" | "kubernetes" | "workspace";
   name: string;
+  inputs?: string[];
   services: number;
   contracts: number;
   dependencies: number;
@@ -626,6 +627,7 @@ export interface ClientSnapshot {
   producer: string;
   rel_path: string;
   producer_path: string;
+  matched_operations?: number;
   used_missing_operations?: string[];
   missing_operations?: string[];
   extra_operations?: string[];

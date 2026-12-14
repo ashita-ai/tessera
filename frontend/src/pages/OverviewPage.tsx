@@ -8,7 +8,7 @@ import { StatCard } from "@/components/shared/StatCard";
 import { ActivityFeed, type ActivityItem } from "@/components/shared/ActivityFeed";
 import { operationPreview, topologySource } from "@/components/graph/topologyLayout";
 import { useTopologyView } from "@/components/graph/useTopologyView";
-import { exploreNavigation, overviewCounts } from "@/lib/explore";
+import { cachedHealthQuery, emptyScanHint, exploreNavigation, overviewCounts, serviceContext } from "@/lib/explore";
 import { traceRefreshIntervals } from "@/lib/traceSetup";
 import { ExploreGroupCard } from "@/components/graph/ExploreGroupCard";
 import { ExploreSummary } from "@/components/graph/ExploreSummary";
@@ -109,14 +109,14 @@ export function OverviewPage() {
     },
   });
 
-  // The shell already fetches health and refreshes it for the status badge.
-  const { data: health, isPending: healthPending } = useQuery({
-    queryKey: ["health"],
-    queryFn: api.health,
-    enabled: false,
-  });
+  const { data: health, isPending: healthPending } = useQuery(cachedHealthQuery);
   const explore = health?.explore;
-  const scanLabel = explore?.source === "kubernetes" ? "Manifest scan" : "Code scan";
+  const scanLabel = explore?.source === "kubernetes" ? "Manifest scan"
+    : explore?.source === "workspace" ? "Workspace scan" : "Code scan";
+  const linkHint = explore?.source === "workspace"
+    ? "Consumer → provider links can come from bundled specs. Counts show traced calls."
+    : explore ? "Arrows group dependencies by caller and provider. Link counts show traced calls between nodes."
+      : "Arrows point from callers to dependencies.";
   const onboarding = !healthPending && !explore;
 
   const { data: teamsData } = useQuery({
@@ -165,7 +165,7 @@ export function OverviewPage() {
 
   const teams = teamsData?.teams ?? [];
   const navigation = useMemo(
-    () => explore && topoData && !topoError ? exploreNavigation(topoData) : undefined,
+    () => explore && topoData && !topoError ? exploreNavigation(topoData, explore.source) : undefined,
     [explore, topoData, topoError],
   );
   const largeMap = graph.nodes.length > 15;
@@ -271,10 +271,7 @@ export function OverviewPage() {
                   {topoData && (!explore || graph.edges.length > 0) && (
                     <span className="font-medium text-t2">{topologySource(graph.nodes, graph.edges, scanLabel)} · </span>
                   )}
-                  {graph.edges.length > 0 && (explore
-                    ? "Arrows group dependencies by caller and provider. "
-                    : "Arrows point from callers to dependencies. ")}
-                  {explore && "Link counts show traced calls between nodes. "}
+                  {graph.edges.length > 0 && `${linkHint} `}
                   Select a node to inspect it.
                 </p>
               )}
@@ -333,15 +330,14 @@ export function OverviewPage() {
             ) : emptyPreview ? (
               <EmptyState
                 title="No nodes on this map"
-                description={explore.source === "kubernetes"
-                  ? "Render the chart first, then preview a manifest containing Deployments, StatefulSets, DaemonSets or Services."
-                  : "Run tessera explore . from a directory containing service source code, API specifications or a Compose file."}
+                description={emptyScanHint(explore.source)}
               />
             ) : (
               <ServiceTopologyGraph
                 graph={graph}
                 view={view}
                 scanLabel={scanLabel}
+                includeEnvironment={!!health && !explore}
                 key={teamFilter}
                 selectedNodeId={selectedNode?.id}
                 highlightQuery={searchQuery}
@@ -478,11 +474,8 @@ export function OverviewPage() {
                         </p>
                       )}
                       <p className="mt-0.5 truncate text-[11px] text-t3">
-                        {selectedNode.team_name
-                          ? `${selectedNode.team_name} · ${selectedNode.environment}`
-                          : maintainers.length > 0
-                            ? `${maintainers.slice(0, 2).join(", ")} · ${selectedNode.environment}`
-                            : selectedNode.environment}
+                        {[selectedNode.team_name || maintainers.slice(0, 2).join(", "),
+                          serviceContext(health, selectedNode.environment)].filter(Boolean).join(" · ")}
                       </p>
                     </div>
                     <button
@@ -537,7 +530,7 @@ export function OverviewPage() {
 
                     <div className="grid grid-cols-4 gap-1.5 rounded-lg border border-line bg-bg p-2.5 font-mono">
                       <div>
-                        <p className="text-[8.5px] uppercase text-t3">Exposes</p>
+                        <p className="text-[8.5px] uppercase text-t3">{explore ? "Operations" : "Exposes"}</p>
                         <p className="text-xs font-semibold text-t1">
                           {selectedNode.operation_count || needs?.exposed_routes?.length || 0}
                         </p>
@@ -559,10 +552,12 @@ export function OverviewPage() {
                         <p
                           className={cn(
                             "text-xs font-semibold",
-                            selectedNode.observed_errors > 0 ? "text-amber" : "text-green",
+                            !selectedNode.observed_calls ? "text-t3" : selectedNode.observed_errors > 0 ? "text-amber" : "text-green",
                           )}
                         >
-                          {formatErrorRate(selectedNode.observed_errors, selectedNode.observed_calls)}
+                          {selectedNode.observed_calls
+                            ? formatErrorRate(selectedNode.observed_errors, selectedNode.observed_calls)
+                            : <span aria-label="No requests observed">—</span>}
                         </p>
                       </div>
                     </div>
