@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { findingLabel, hasScanResults, initialSection, scanReport, skipsPublication, snapshotChanged, snapshotGaps } from "../src/lib/scanReport.ts";
+import {
+  checkCounts, contractLocation, filterScanReport, findingLabel, formatCheck, hasScanResults, initialSection, scanReport,
+  scanSummary, skipsPublication, snapshotChanged, snapshotGaps,
+} from "../src/lib/scanReport.ts";
 
 test("server contracts stay separate from bundled clients, with operation differences searchable", () => {
   const result = {
@@ -99,4 +102,97 @@ test("source route matches are searchable separately from findings and traffic",
     assert.equal(report.checks.length + report.callers.length, 0);
   }
   assert.equal(scanReport(result, "missing").routes.length, 0);
+});
+
+test("prioritizes actionable findings across services and retains every advisory in scanner order", () => {
+  const advisory = Array.from({ length: 1300 }, (_, i) => ({
+    code: "UNDOCUMENTED_ROUTE", service_name: "first", operation: "GET /route/" + i, spec_path: "first/api.yaml",
+  }));
+  const checks = [
+    ...advisory,
+    { code: "RESPONSE_ENVELOPE_MISMATCH", service_name: "last" },
+    { code: "CALLED_ROUTE_UNDOCUMENTED", service_name: "last" },
+    { code: "INVALID_PROTOBUF", spec_path: "service.proto" },
+    { code: "INVALID_OPENAPI", spec_path: "last/api.yaml", service_name: "last" },
+    { code: "ANOTHER_CHECK", service_name: "last" },
+  ];
+  const report = scanReport({ implementation_findings: checks });
+  assert.deepEqual([...checkCounts(report.checks)], [
+    ["INVALID_OPENAPI", 1], ["INVALID_PROTOBUF", 1], ["CALLED_ROUTE_UNDOCUMENTED", 1],
+    ["RESPONSE_ENVELOPE_MISMATCH", 1], ["UNDOCUMENTED_ROUTE", 1300], ["ANOTHER_CHECK", 1],
+  ]);
+  assert.deepEqual(report.checks.slice(4, -1), advisory);
+  assert.equal(checks[0], advisory[0]);
+  assert.equal(filterScanReport(report, "  "), report);
+  assert.equal(filterScanReport(report, "protobuf import").checks[0].spec_path, "service.proto");
+  assert.equal(filterScanReport(report, "FIRST/api.yaml").checks.length, 1300);
+  assert.equal(filterScanReport(report, "/route/1299").checks.length, 1);
+  assert.equal(skipsPublication(report.checks[1]), false);
+});
+
+test("findings expose only matching HTTP caller source from the same producer, method and path", () => {
+  const call = { consumer: "client", producer: "orders", operation_key: "GET /items/{itemId}", source: "code:http", evidence: "client/use.ts:9" };
+  const finding = {
+    code: "CALLED_ROUTE_UNDOCUMENTED", service_name: "orders", operation: "GET /items/{sku}",
+    location: "provider/router.ts:31", spec_path: "api/orders.yaml", message: "Missing from the contract.",
+  };
+  const report = scanReport({
+    implementation_findings: [finding, { ...finding, code: "UNDOCUMENTED_ROUTE" }],
+    dependencies: [
+      call,
+      { ...call, operation_key: "POST /items/{itemId}", evidence: "wrong-method" },
+      { ...call, operation_key: "GET /items/new", evidence: "wrong-path" },
+      { ...call, producer: "stock", evidence: "wrong-producer" },
+      { ...call, source: "manifest", evidence: "wrong-kind" },
+      { ...call, operation_key: "*", evidence: "wrong-scope" },
+      { ...call, evidence: "" },
+    ],
+  });
+  assert.deepEqual(report.checks[0].callers, [call]);
+  assert.equal(report.checks[1].callers, undefined);
+  assert.equal(finding.callers, undefined);
+  const matched = filterScanReport(report, " CLIENT/USE.ts:9 ");
+  assert.equal(matched.checks.length, 1);
+  assert.equal(matched.callers.length, 1);
+  assert.equal(filterScanReport(report, "wrong").checks.length, 0);
+  const text = formatCheck(matched.checks[0]);
+  for (const term of ["orders", finding.operation, finding.location, finding.spec_path, finding.message, call.evidence, "Verify the caller"]) {
+    assert.ok(text.includes(term), text);
+  }
+  assert.doesNotMatch(text, /wrong|undefined/);
+});
+
+test("summaries count distinct invalid files and affected services and retain exact parser locations", () => {
+  const invalid = { code: "INVALID_OPENAPI", service_name: "orders", spec_path: "api.yaml", message: 'line 51: mapping key "get" already defined at line 42' };
+  const other = { ...invalid, service_name: "app", spec_path: "copy/api.yaml" };
+  const report = scanReport({ implementation_findings: [
+    invalid, other, { ...other, service_name: "billing" },
+    { code: "UNDOCUMENTED_ROUTE", spec_path: "api.yaml", location: "app.ts:40" },
+  ] });
+  const summary = scanSummary(report);
+  assert.deepEqual([...summary.invalidPaths], ["api.yaml", "copy/api.yaml"]);
+  assert.deepEqual([...summary.affected], ["orders", "app", "billing"]);
+  assert.deepEqual([...summary.byPath], [["api.yaml", 2], ["copy/api.yaml", 2]]);
+  assert.equal(contractLocation(invalid), "api.yaml:51");
+  assert.ok(formatCheck(invalid).includes("api.yaml:51"));
+  assert.match(formatCheck(invalid), /single definition/);
+  assert.equal(filterScanReport(report, "copy/api.yaml:51").checks.length, 2);
+  assert.equal(contractLocation({ ...invalid, message: "error at line 5" }), "api.yaml");
+  assert.equal(contractLocation({ ...invalid, code: "ANOTHER_CHECK" }), "api.yaml");
+});
+
+test("used client gaps outrank optional differences, with blocked contracts still first", () => {
+  const stale = { consumer: "worker", producer: "orders", missing_operations: ["GET /health"] };
+  const used = { consumer: "app", producer: "orders", used_missing_operations: ["GET /mine"] };
+  const copies = [stale, used];
+  const report = scanReport({ client_snapshots: copies });
+  assert.deepEqual(report.snapshots, [used, stale]);
+  assert.equal(copies[0], stale);
+  assert.equal(scanSummary(report).usedGaps, 1);
+  assert.equal(scanSummary(report).changedSnapshots, 2);
+  assert.deepEqual(filterScanReport(report, "GET /MINE").snapshots, [used]);
+  const called = { code: "CALLED_ROUTE_UNDOCUMENTED" };
+  assert.equal(initialSection({ ...report, checks: [called] }), "snapshots");
+  assert.equal(initialSection({ ...report, snapshots: [stale], checks: [called] }), "checks");
+  assert.equal(initialSection({ ...report, checks: [{ code: "INVALID_OPENAPI" }] }), "checks");
 });

@@ -614,7 +614,10 @@ export function DiscoveryPage() {
                   <h3 className="text-xs font-semibold text-t1">{scanResult.imported ? "Import results" : "Scan preview"}</h3>
                   <span className="font-mono text-[11px] text-t2">{scanResult.path}</span>
                 </div>
-                <ImportErrors report={scanResult.report} />
+                <ImportErrors
+                  report={scanResult.report}
+                  collapsed={scanResult.implementation_findings?.some(skipsPublication) || (scanResult.report?.errors?.length ?? 0) > 3}
+                />
                 <ScanGuidance result={scanResult} />
                 {hasScanResults(scanResult) && <ScanResults result={scanResult} />}
               </section>
@@ -1053,14 +1056,27 @@ function ScanGuidance({ result }: { result: DiscoverScanResult }) {
   );
 }
 
-function ImportErrors({ report }: { report?: SyncReport }) {
+function ImportErrors({ report, collapsed }: { report?: SyncReport; collapsed?: boolean }) {
   if (!report?.errors?.length) return null;
+  const messages = (
+    <ul tabIndex={0} aria-label="Import errors" className="mt-1 max-h-40 list-inside list-disc overflow-auto break-words">
+      {report.errors.map((message, index) => <li key={index}>{message}</li>)}
+    </ul>
+  );
+  if (collapsed) {
+    return (
+      <details className="rounded-md bg-amber-dim px-3 py-2 text-xs text-amber">
+        <summary className="cursor-pointer font-medium">
+          <span role="alert">Import incomplete · {report.errors.length} {report.errors.length === 1 ? "error" : "errors"}</span>
+        </summary>
+        {messages}
+      </details>
+    );
+  }
   return (
     <div role="alert" className="rounded-md border border-amber/30 bg-amber-dim p-3 text-xs text-amber">
       <p className="font-semibold">Import incomplete</p>
-      <ul className="mt-1 max-h-40 list-inside list-disc overflow-auto break-words">
-        {report.errors.map((message, index) => <li key={index}>{message}</li>)}
-      </ul>
+      {messages}
     </div>
   );
 }
