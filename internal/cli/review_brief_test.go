@@ -91,3 +91,63 @@ func TestBriefRanksEvidenceBeforeGapsWithoutHidingGate(t *testing.T) {
 		t.Fatalf("unlinked field buried by a gap: %+v %v", b, err)
 	}
 }
+
+func TestBriefDoesNotInferFieldReadsFromOperationCalls(t *testing.T) {
+	p := newRangeFixture(t)
+	const spec = "services/catalog/openapi.yaml"
+	const original = `openapi: 3.0.3
+info: {title: Catalog, version: "1"}
+paths:
+  /version:
+    get:
+      responses:
+        '200':
+          description: Version
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, revision]
+                properties:
+                  id: {type: string}
+                  revision: {type: string}
+`
+	p.write(spec, original)
+	p.write("services/app/client.ts", "fetch('/version')")
+	p.write("services/worker/client.ts", "fetch('/version')")
+	const manifest = "services/worker/tessera.yaml"
+	p.write(manifest, "service: worker\ndependencies:\n  - service: catalog\n    operations: ['GET /version']\n    used_fields: [revision]\n")
+	p.save()
+	// The candidate cannot rewrite what the baseline declared.
+	p.write(manifest, "service: worker\n")
+	for _, field := range []string{"revision", "id"} {
+		body := strings.Replace(original, "                  "+field+": {type: string}\n", "", 1)
+		body = strings.ReplaceAll(strings.ReplaceAll(body, ", "+field+"]", "]"), "["+field+", ", "[")
+		p.write(spec, body)
+		r, err := reviewRange(t.Context(), p.dir, "HEAD", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var idx reviewCallerIndex
+		idx.annotate(t.Context(), p.dir, r, true)
+		b, err := r.brief(briefPage{limit: 1}, false)
+		if err != nil || b.Status != "breaking" || b.Gate != "fail" || len(b.Findings) != 1 || len(b.Findings[0].Evidence) != 2 {
+			t.Fatalf("%s %+v %v", field, b, err)
+		}
+		if field == "revision" && b.Findings[0].Evidence[0].Consumer != "worker" {
+			t.Fatalf("declared field should rank first: %+v", b.Findings[0])
+		}
+		for i, e := range b.Findings[0].Evidence {
+			want := "unverified"
+			if field == "revision" && e.Consumer == "worker" {
+				want = "declared"
+				if i != 0 || e.Declaration != manifest || e.Call != "services/worker/client.ts:1" {
+					t.Fatalf("lost declaration %+v", e)
+				}
+			}
+			if e.FieldUsage != want {
+				t.Fatalf("%s: %+v", field, e)
+			}
+		}
+	}
+}

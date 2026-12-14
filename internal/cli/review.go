@@ -37,6 +37,7 @@ type reviewReport struct {
 }
 
 type reviewFile struct {
+	declarations     []domain.InferredDepInfo
 	callerIncomplete bool
 	beforeName       string
 	Callers          []domain.InferredDepInfo `json:"callers,omitempty"`

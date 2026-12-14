@@ -54,7 +54,8 @@ type briefCoverage struct {
 // Coverage is always reported separately, even if the agent reads only
 // one item. A skipped check should not bury a more specific test it can run.
 const (
-	knownCallerBreak = iota
+	declaredFieldBreak = iota
+	knownCallerBreak
 	unlinkedBreak
 	invalidCandidate
 	linkedOperation
@@ -85,6 +86,8 @@ type briefFinding struct {
 // Target refers to the candidate (including its deployment probes).
 // Registration, call and decode locations refer to the base revision.
 type briefEvidence struct {
+	FieldUsage   string `json:"field_usage,omitempty"`
+	Declaration  string `json:"declaration,omitempty"`
 	Kind         string `json:"kind"`
 	Base         string `json:"base,omitempty"`
 	Target       string `json:"target,omitempty"`
@@ -174,6 +177,63 @@ func invalidContract(file reviewFile) briefFinding {
 	return f
 }
 
+// A call proves neither that the client reads a response property nor
+// that it can tolerate its absence. Join positive, exact declarations only.
+// Wildcards, projections of parent objects and stale field lists must never
+// suppress a finding. The shared coordinator handles full projection checks.
+func (b *reviewBrief) contractEvidence(file reviewFile, ch domain.DiffChange, f *briefFinding, linked map[string]bool) {
+	type key struct{ consumer, producer, operation string }
+	rows := map[key]briefEvidence{}
+	add := func(d domain.InferredDepInfo, declared bool) {
+		if ch.Code != "CONTRACT_REMOVED" && ch.Operation != d.OperationKey && !slices.Contains(ch.AffectedOperations, d.OperationKey) {
+			return
+		}
+		k := key{d.Consumer, d.Producer, d.OperationKey}
+		row := rows[k]
+		row.Operation, row.Consumer, row.Producer = d.OperationKey, d.Consumer, d.Producer
+		if declared {
+			row.Kind, row.Declaration = "declaration", briefText(d.Evidence)
+		} else {
+			row.Kind, row.Call = "caller", d.Evidence
+		}
+		if ch.Direction == "response" && ch.FieldPath != "" && ch.Path != ch.Operation {
+			if row.FieldUsage == "" {
+				row.FieldUsage = "unverified"
+			}
+			if declared && slices.Contains(d.UsedFields, ch.FieldPath) {
+				row.FieldUsage = "declared"
+			}
+		}
+		rows[k] = row
+		linked[d.OperationKey] = true
+	}
+	for _, d := range file.declarations {
+		add(d, true)
+	}
+	for _, d := range file.Callers {
+		add(d, false)
+	}
+	ordered := make([]briefEvidence, 0, len(rows))
+	for _, row := range rows {
+		ordered = append(ordered, row)
+	}
+	slices.SortFunc(ordered, func(a, d briefEvidence) int {
+		return cmp.Or(cmp.Compare(a.FieldUsage, d.FieldUsage), cmp.Compare(a.Operation, d.Operation), cmp.Compare(a.Consumer, d.Consumer), cmp.Compare(a.Producer, d.Producer))
+	})
+	f.priority = unlinkedBreak
+	for _, row := range ordered {
+		if row.FieldUsage == "declared" {
+			f.priority = declaredFieldBreak
+		} else if f.priority == unlinkedBreak {
+			f.priority = knownCallerBreak
+		}
+		b.evidence(f, row)
+	}
+	if len(ordered) > 0 && ch.Code == "RESPONSE_FIELD_REMOVED" && ch.FieldPath != "" {
+		f.Action = fmt.Sprintf("Check whether %s reads %q. Test the consumer with a complete response missing that field and verify the result.", ordered[0].Consumer, ch.FieldPath)
+	}
+}
+
 func (b *reviewBrief) contracts(files []reviewFile) {
 	for _, file := range files {
 		if file.Error != "" {
@@ -188,16 +248,8 @@ func (b *reviewBrief) contracts(files []reviewFile) {
 			f := briefFinding{Rule: ch.Code, Direction: ch.Direction, Field: briefText(ch.FieldPath), Path: file.Path, Operation: ch.Operation, Summary: ch.Message, Action: ch.Suggestion}
 			switch ch.Severity {
 			case domain.SeverityBreaking:
-				f.Kind, f.priority = "breaking", knownCallerBreak
-				for _, d := range file.Callers {
-					if ch.Code == "CONTRACT_REMOVED" || ch.Operation == d.OperationKey || slices.Contains(ch.AffectedOperations, d.OperationKey) {
-						linked[d.OperationKey] = true
-						b.caller(&f, d)
-					}
-				}
-				if len(f.Evidence)+f.More == 0 {
-					f.priority = unlinkedBreak
-				}
+				f.Kind = "breaking"
+				b.contractEvidence(file, ch, &f, linked)
 				if f.Action == "" {
 					f.Action = "Keep the previous contract available until affected consumers have migrated."
 				}

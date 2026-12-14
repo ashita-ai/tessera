@@ -23,13 +23,14 @@ type reviewCallerScan struct {
 // Each explore session owns one index for its fixed project directory.
 // Only the base commit is reusable. Parse the working tree on every request.
 type reviewCallerIndex struct {
-	wire        *wireCallIndex
-	routes      *discovery.RouteIndex
-	commit      string
-	owners      map[reviewOperation]int
-	operations  map[string][]reviewOperation
-	unreadable  map[string]error
-	byOperation map[reviewOperation][]domain.InferredDepInfo
+	declarations map[reviewOperation][]domain.InferredDepInfo
+	wire         *wireCallIndex
+	routes       *discovery.RouteIndex
+	commit       string
+	owners       map[reviewOperation]int
+	operations   map[string][]reviewOperation
+	unreadable   map[string]error
+	byOperation  map[reviewOperation][]domain.InferredDepInfo
 }
 
 func (idx *reviewCallerIndex) annotate(ctx context.Context, dir string, r *reviewReport, routes bool) {
@@ -115,16 +116,22 @@ func indexReviewCallers(found *discovery.AutoDetectResult) reviewCallerIndex {
 			operations[spec.RelPath] = append(operations[spec.RelPath], key)
 		}
 	}
+	declarations := map[reviewOperation][]domain.InferredDepInfo{}
 	byOperation := map[reviewOperation][]domain.InferredDepInfo{}
 	for _, d := range found.Dependencies {
-		if (d.Source != "code:http" && d.Source != "code:grpc") || d.OperationKey == "" || d.OperationKey == "*" {
+		if d.OperationKey == "" || d.OperationKey == "*" {
 			continue
 		}
 		key := reviewOperation{d.Producer, d.OperationKey}
-		byOperation[key] = append(byOperation[key], d)
+		switch d.Source {
+		case "code:http", "code:grpc":
+			byOperation[key] = append(byOperation[key], d)
+		case "tessera.yaml":
+			declarations[key] = append(declarations[key], d)
+		}
 	}
 	return reviewCallerIndex{
-		routes: discovery.NewRouteIndex(found),
+		routes: discovery.NewRouteIndex(found), declarations: declarations,
 		owners: owners, operations: operations, unreadable: unreadable, byOperation: byOperation,
 	}
 }
@@ -168,6 +175,7 @@ func (r *reviewReport) matchCallers(idx *reviewCallerIndex) {
 				continue
 			}
 			f.Callers = append(f.Callers, idx.byOperation[op]...)
+			f.declarations = append(f.declarations, idx.declarations[op]...)
 		}
 		if len(f.Callers) == 0 && f.CallerNote == "" {
 			f.CallerNote = "No matching call sites found. Check other repositories and live traffic."

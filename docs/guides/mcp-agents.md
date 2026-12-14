@@ -64,6 +64,8 @@ EOF
 
 A finding includes a rule, finding ID, summary, suggested action and up to three initial evidence items. A `response` links a decoder to a request. A `handler` places a decoder inside a registered function. Verify it reads the request body. Locations for `call`, `registration` and `decode` refer to the base. `target` refers to the candidate. Use `other_evidence` to decide whether to retrieve more. Use the full `tessera review --routes -f json` for raw diagnostics and all findings.
 
+A source call establishes the operation only. For response field changes, read `evidence[].field_usage`. The value `declared` requires an exact `used_fields` entry for that consumer, producer and operation in the base revision’s `tessera.yaml`. Otherwise the read remains `unverified`. Check the reader and test it against a response without the field. Neither label changes the contract verdict.
+
 When asking a human for a decision, lead with the most consequential verified issue, its consumer, one source reference and the smallest useful next check. Include unknowns that could change that decision. Keep routine findings available for follow-up.
 
 ## Connect a shared Tessera server
