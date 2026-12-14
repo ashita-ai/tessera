@@ -53,6 +53,15 @@ type GraphSummary struct {
 	Pending                bool
 }
 
+// ActiveContractSummary is the routing and drift data for one published interface.
+type ActiveContractSummary struct {
+	ServiceID, InterfaceID string
+	Protocol               domain.Protocol
+	PublishedAt            time.Time
+	Guarantees             *domain.ServiceGuarantees
+	OperationKeys          []string
+}
+
 const KubernetesOrigin = "kubernetes"
 
 // Store is the persistence contract implemented by both SQLite and PostgreSQL backends.
@@ -93,6 +102,7 @@ type Store interface {
 	GetContract(ctx context.Context, id string) (*domain.Contract, error)
 	GetContractByVersion(ctx context.Context, interfaceID, version string) (*domain.Contract, error)
 	GetActiveContract(ctx context.Context, interfaceID string) (*domain.Contract, error)
+	ActiveContractSummaries(ctx context.Context, serviceIDs []string) (map[string][]ActiveContractSummary, error)
 	ListContractsByInterface(ctx context.Context, interfaceID string) ([]domain.Contract, error)
 	DeprecateActiveContracts(ctx context.Context, interfaceID string) error
 

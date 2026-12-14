@@ -188,6 +188,8 @@ export interface ServiceDependency {
   interface_id?: string;
   interface_name?: string;
   call_site?: string;
+  declaration_id?: string;
+  promotion_issue?: string;
   operation_key: string;
   used_fields?: string[];
   source: DependencySource;
@@ -253,6 +255,8 @@ export interface GraphNode {
 export interface OperationEdgeStat {
   operation_key: string;
   source: string;
+  interface_id?: string;
+  undeclared?: boolean;
   call_count: number;
   error_count: number;
   latency_p99_ms: number;
@@ -497,6 +501,9 @@ export interface DriftFinding {
   service_name: string;
   consumer_service_id?: string;
   consumer_name?: string;
+  interface_id?: string;
+  interface_name?: string;
+  promotion_issue?: string;
   operation_key?: string;
   observed_calls?: number;
   observed_p99_ms?: number;

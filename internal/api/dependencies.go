@@ -15,6 +15,9 @@ import (
 func (s *Server) handleListDependencies(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	deps, err := s.store.ListDependencies(r.Context(), q.Get("consumer_service_id"), q.Get("producer_service_id"))
+	if err == nil {
+		err = topology.AnnotateDeclarations(r.Context(), s.store, deps)
+	}
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -25,45 +28,18 @@ func (s *Server) handleListDependencies(w http.ResponseWriter, r *http.Request) 
 // A declaration can narrow the scope of an inferred dependency. Once there
 // is a contract, a typo must not silently opt a caller out of every review.
 func resolveDeclaredOperation(ctx context.Context, st store.Store, dep *domain.ServiceDependency, promote bool) error {
-	key := dep.OperationKey
-	if key == "*" {
+	if dep.OperationKey == "*" {
 		return nil
 	}
-	interfaces, err := st.ListInterfacesByService(ctx, dep.ProducerServiceID)
+	summaries, err := st.ActiveContractSummaries(ctx, []string{dep.ProducerServiceID})
 	if err != nil {
 		return err
 	}
-	routes := make(map[string]domain.Operation)
-	for _, iface := range interfaces {
-		if iface.ActiveContractID == "" || (dep.InterfaceID != "" && iface.ID != dep.InterfaceID) {
-			continue
-		}
-		active, err := st.GetContract(ctx, iface.ActiveContractID)
-		if err != nil {
-			return err
-		}
-		for _, op := range active.Operations {
-			routes[op.Key] = op
-			if op.Key == key {
-				return nil
-			}
-		}
+	key, err := topology.DeclarationOperation(summaries[dep.ProducerServiceID], dep.InterfaceID, dep.OperationKey, promote)
+	if err != nil {
+		return err
 	}
-	// Telemetry can contain a concrete request path. Store the contract key
-	// so future field and route changes find the declaration.
-	if promote {
-		matched, ambiguous := topology.MatchContractRoute(key, routes)
-		if ambiguous {
-			return domain.InvalidInput("multiple routes match this call. Choose the interface and operation on the calling service")
-		}
-		if matched != "" {
-			dep.OperationKey = matched
-			return nil
-		}
-	}
-	if len(routes) > 0 {
-		return domain.InvalidInput("unknown operation_key. Choose an operation from the producer's active contract or use * for all operations")
-	}
+	dep.OperationKey = key
 	return nil
 }
 

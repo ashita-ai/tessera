@@ -29,18 +29,28 @@ func NewDriftAnalyzer(st store.Store, zombieWindow time.Duration) *DriftAnalyzer
 // Analyze inspects a single service (when serviceID != "") or all services and returns
 // shadow endpoints, zombie endpoints, undeclared consumers, stale dependencies, and SLO breaches.
 func (a *DriftAnalyzer) Analyze(ctx context.Context, serviceID string) (*domain.DriftReport, error) {
+	var report *domain.DriftReport
+	err := a.store.WithSnapshot(ctx, func(st store.Store) error {
+		var err error
+		report, err = analyzeDrift(ctx, st, serviceID, a.zombieWindow)
+		return err
+	})
+	return report, err
+}
+
+func analyzeDrift(ctx context.Context, st store.Store, serviceID string, window time.Duration) (*domain.DriftReport, error) {
 	now := time.Now().UTC()
-	cutoff := now.Add(-a.zombieWindow)
+	cutoff := now.Add(-window)
 	var services []domain.Service
 	if serviceID != "" {
-		s, err := a.store.GetService(ctx, serviceID)
+		s, err := st.GetService(ctx, serviceID)
 		if err != nil {
 			return nil, err
 		}
 		services = []domain.Service{*s}
 	} else {
 		var err error
-		services, err = listServices(ctx, a.store, "")
+		services, err = listServices(ctx, st, "")
 		if err != nil {
 			return nil, err
 		}
@@ -49,7 +59,7 @@ func (a *DriftAnalyzer) Analyze(ctx context.Context, serviceID string) (*domain.
 	allSvcs := services
 	if serviceID != "" {
 		var err error
-		allSvcs, err = listServices(ctx, a.store, "")
+		allSvcs, err = listServices(ctx, st, "")
 		if err != nil {
 			return nil, err
 		}
@@ -71,55 +81,65 @@ func (a *DriftAnalyzer) Analyze(ctx context.Context, serviceID string) (*domain.
 		report.Counts[string(f.Kind)]++
 	}
 
+	// Fetch each kind of evidence in bulk. The workspace view is polled
+	// by the dashboard and must not fetch raw specs for every service.
+	ids := make([]string, 0, len(services))
 	for _, svc := range services {
-		ifaces, err := a.store.ListInterfacesByService(ctx, svc.ID)
-		if err != nil {
-			return nil, err
-		}
-		obsOps, err := a.store.ListObservedOperations(ctx, svc.ID)
-		if err != nil {
-			return nil, err
-		}
-
-		// Index contracted operations & SLO guarantees across all interfaces of this service.
-		contractOps := map[string]domain.Operation{}
-		active := map[string]*domain.Contract{}
+		ids = append(ids, svc.ID)
+	}
+	contracts, err := st.ActiveContractSummaries(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
+	var observations []domain.ObservedOperation
+	if serviceID != "" {
+		observations, err = st.ListObservedOperations(ctx, serviceID)
+	} else {
+		observations, err = st.ListAllObservedOperations(ctx)
+	}
+	if err != nil {
+		return nil, err
+	}
+	deps, err := st.ListDependencies(ctx, "", serviceID)
+	if err != nil {
+		return nil, err
+	}
+	byProducer := map[string][]domain.ServiceDependency{}
+	byService := map[string][]domain.ObservedOperation{}
+	for _, d := range deps {
+		byProducer[d.ProducerServiceID] = append(byProducer[d.ProducerServiceID], d)
+	}
+	for _, obs := range observations {
+		byService[obs.ServiceID] = append(byService[obs.ServiceID], obs)
+	}
+	for _, svc := range services {
+		active := map[string]*store.ActiveContractSummary{}
 		protocolPublished := map[domain.Protocol]time.Time{}
-		for _, iface := range ifaces {
-			if iface.ActiveContractID == "" {
-				continue
-			}
-			c, err := a.store.GetContract(ctx, iface.ActiveContractID)
-			if err != nil {
-				return nil, err
-			}
+		for i := range contracts[svc.ID] {
+			c := &contracts[svc.ID][i]
 			if c.PublishedAt.After(protocolPublished[c.Protocol]) {
 				protocolPublished[c.Protocol] = c.PublishedAt
 			}
-			for _, op := range c.Operations {
-				contractOps[op.Key] = op
-				if prev := active[op.Key]; prev == nil || c.PublishedAt.After(prev.PublishedAt) {
-					active[op.Key] = c
+			for _, key := range c.OperationKeys {
+				if prev := active[key]; prev == nil || c.PublishedAt.After(prev.PublishedAt) {
+					active[key] = c
 				}
 			}
 		}
-
-		operationDrift(svc, obsOps, contractOps, active, protocolPublished, cutoff, add)
-		deps, err := a.store.ListDependencies(ctx, "", svc.ID)
-		if err != nil {
-			return nil, err
+		operationDrift(svc, byService[svc.ID], active, protocolPublished, cutoff, add)
+		if rows := byProducer[svc.ID]; len(rows) > 0 {
+			dependencyDrift(svc, rows, svcNameByID, indexRoutes(contracts[svc.ID]), cutoff, add)
 		}
-		dependencyDrift(svc, deps, svcNameByID, contractOps, cutoff, add)
 	}
 
 	slices.SortFunc(report.Findings, func(x, y domain.DriftFinding) int {
 		return cmp.Or(cmp.Compare(x.ServiceName, y.ServiceName), cmp.Compare(x.Kind, y.Kind),
-			cmp.Compare(x.ConsumerName, y.ConsumerName), cmp.Compare(x.OperationKey, y.OperationKey), cmp.Compare(x.Message, y.Message))
+			cmp.Compare(x.ConsumerName, y.ConsumerName), cmp.Compare(x.OperationKey, y.OperationKey), cmp.Compare(x.InterfaceID, y.InterfaceID), cmp.Compare(x.Message, y.Message))
 	})
 	return report, nil
 }
 
-func operationDrift(svc domain.Service, obsOps []domain.ObservedOperation, contractOps map[string]domain.Operation, active map[string]*domain.Contract, protocolPublished map[domain.Protocol]time.Time, cutoff time.Time, add func(domain.DriftFinding)) {
+func operationDrift(svc domain.Service, obsOps []domain.ObservedOperation, active map[string]*store.ActiveContractSummary, protocolPublished map[domain.Protocol]time.Time, cutoff time.Time, add func(domain.DriftFinding)) {
 	observedKeys := map[string]bool{}
 	early, recent := map[domain.Protocol]bool{}, map[domain.Protocol]bool{}
 	for _, obs := range obsOps {
@@ -133,9 +153,9 @@ func operationDrift(svc domain.Service, obsOps []domain.ObservedOperation, contr
 			continue
 		}
 		recent[obs.Protocol] = true
-		matchedKey := MatchContractOp(obs.OperationKey, contractOps)
+		matchedKey, _ := MatchContractRoute(obs.OperationKey, active)
 		if matchedKey == "" {
-			if len(contractOps) > 0 && !obs.LastSeenAt.Before(protocolPublished[obs.Protocol]) {
+			if len(active) > 0 && !obs.LastSeenAt.Before(protocolPublished[obs.Protocol]) {
 				add(domain.DriftFinding{
 					Kind:          domain.DriftShadowOperation,
 					Severity:      domain.SeverityWarning,
@@ -187,7 +207,7 @@ func operationDrift(svc domain.Service, obsOps []domain.ObservedOperation, contr
 	// Absence of traffic is only meaningful after a full window with
 	// telemetry on this protocol. A new scan or a silent collector does
 	// not establish that an operation has been unused.
-	for opKey := range contractOps {
+	for opKey := range active {
 		proto := active[opKey].Protocol
 		if observedKeys[opKey] || !early[proto] || !recent[proto] || active[opKey].PublishedAt.After(cutoff) {
 			continue
@@ -200,65 +220,77 @@ func operationDrift(svc domain.Service, obsOps []domain.ObservedOperation, contr
 	}
 }
 
-func dependencyDrift(svc domain.Service, deps []domain.ServiceDependency, svcNameByID map[string]string, contractOps map[string]domain.Operation, cutoff time.Time, add func(domain.DriftFinding)) {
-	// Preserve operation scope so declaring one route does not conceal
-	// traffic on undeclared routes from the same service.
-	type usage struct{ consumer, op string }
-	declared := map[usage]bool{}
-	eligible := map[usage]bool{}
+func dependencyDrift(svc domain.Service, deps []domain.ServiceDependency, names map[string]string, routes contractRoutes, cutoff time.Time, add func(domain.DriftFinding)) {
+	c := coverageFor(routes)
+	for i := range deps {
+		c.record(&deps[i])
+	}
+	missing := map[callScope]domain.DriftFinding{}
+	seen := map[callScope]bool{}
+	unknownOp := map[caller]bool{}
+	unknownOwner := map[callScope]bool{}
 	earlyTraffic := false
-	observed := map[usage]int64{}
-	hasTraffic := map[string]bool{}
 	for _, d := range deps {
-		if d.Status == domain.DepRejected || svcNameByID[d.ConsumerServiceID] == "" {
+		if d.Source != domain.SourceOTLP || d.Status == domain.DepRejected || names[d.ConsumerServiceID] == "" || d.CallCount <= 0 {
 			continue
 		}
-		key := usage{d.ConsumerServiceID, d.OperationKey}
-		if matched := MatchContractOp(key.op, contractOps); matched != "" {
-			key.op = matched
+		if !d.FirstSeenAt.IsZero() && !d.FirstSeenAt.After(cutoff) {
+			earlyTraffic = true
 		}
-		switch d.Source {
-		case domain.SourceDeclared:
-			declared[key] = true
-			eligible[key] = !d.FirstSeenAt.IsZero() && !d.FirstSeenAt.After(cutoff) && d.CallCount == 0
-		case domain.SourceOTLP:
-			if d.CallCount <= 0 {
-				continue
-			}
-			if !d.FirstSeenAt.IsZero() && !d.FirstSeenAt.After(cutoff) {
-				earlyTraffic = true
-			}
-			if !d.LastSeenAt.Before(cutoff) {
-				observed[key] += d.CallCount
-				hasTraffic[key.consumer] = true
-			}
+		if d.LastSeenAt.Before(cutoff) {
+			continue
 		}
+		key := c.match(&d)
+		// A missing operation or interface cannot prove a scoped
+		// declaration is stale, even if it cannot prove coverage either.
+		if key.op == "*" {
+			unknownOp[caller{key.consumer, key.iface}] = true
+		}
+		if key.iface == "" {
+			unknownOwner[key] = true
+			unknownOwner[callScope{key.consumer, "", "*"}] = true
+		}
+		seen[key] = true
+		seen[callScope{key.consumer, key.iface, "*"}] = true
+		seen[callScope{key.consumer, "", key.op}] = true
+		seen[callScope{key.consumer, "", "*"}] = true
+		if d.DeclarationID != "" {
+			continue
+		}
+		// Preserve the explicitly observed scope on promotion. An inferred
+		// owner can change if a second interface is subsequently published.
+		group := callScope{key.consumer, d.InterfaceID, key.op}
+		f := missing[group]
+		f.Kind, f.Severity = domain.DriftUndeclaredConsumer, domain.SeverityWarning
+		f.ServiceID, f.ServiceName = svc.ID, svc.Name
+		f.ConsumerServiceID, f.ConsumerName = key.consumer, names[key.consumer]
+		f.InterfaceID, f.InterfaceName = d.InterfaceID, d.InterfaceName
+		f.OperationKey, f.PromotionIssue = key.op, d.PromotionIssue
+		f.ObservedCalls += d.CallCount
+		missing[group] = f
 	}
-	for key, calls := range observed {
-		if declared[key] || declared[usage{key.consumer, "*"}] {
+	for _, f := range missing {
+		f.Message = fmt.Sprintf("%s called %s on %s %d time(s) without a declaration", f.ConsumerName, f.OperationKey, svc.Name, f.ObservedCalls)
+		add(f)
+	}
+	if !earlyTraffic || len(seen) == 0 {
+		return
+	}
+	for _, d := range deps {
+		if d.Source != domain.SourceDeclared || d.Status != domain.DepActive || d.FirstSeenAt.IsZero() || d.FirstSeenAt.After(cutoff) || d.CallCount != 0 {
 			continue
 		}
-		name := svcNameByID[key.consumer]
+		key := callScope{d.ConsumerServiceID, d.InterfaceID, d.OperationKey}
+		if names[key.consumer] == "" || seen[key] || unknownOwner[callScope{key.consumer, "", key.op}] ||
+			unknownOp[caller{key.consumer, key.iface}] || unknownOp[caller{key.consumer, ""}] {
+			continue
+		}
 		add(domain.DriftFinding{
-			Kind: domain.DriftUndeclaredConsumer, Severity: domain.SeverityWarning,
-			ServiceID: svc.ID, ServiceName: svc.Name, ConsumerServiceID: key.consumer, ConsumerName: name,
-			OperationKey: key.op, ObservedCalls: calls,
-			Message: fmt.Sprintf("%s called %s on %s %d time(s) without a declaration", name, key.op, svc.Name, calls),
+			Kind: domain.DriftStaleDependency, Severity: domain.SeverityInfo,
+			ServiceID: svc.ID, ServiceName: svc.Name, ConsumerServiceID: key.consumer, ConsumerName: names[key.consumer],
+			InterfaceID: d.InterfaceID, InterfaceName: d.InterfaceName, OperationKey: key.op,
+			Message: fmt.Sprintf("%s declared %s on %s but has no observed calls since %s", names[key.consumer], key.op, svc.Name, cutoff.Format(time.RFC3339)),
 		})
-	}
-	if earlyTraffic && len(observed) > 0 {
-		for key := range declared {
-			if !eligible[key] || observed[key] > 0 || observed[usage{key.consumer, "*"}] > 0 || (key.op == "*" && hasTraffic[key.consumer]) {
-				continue
-			}
-			name := svcNameByID[key.consumer]
-			add(domain.DriftFinding{
-				Kind: domain.DriftStaleDependency, Severity: domain.SeverityInfo,
-				ServiceID: svc.ID, ServiceName: svc.Name, ConsumerServiceID: key.consumer, ConsumerName: name,
-				OperationKey: key.op,
-				Message:      fmt.Sprintf("%s declared %s on %s but has no observed calls since %s", name, key.op, svc.Name, cutoff.Format(time.RFC3339)),
-			})
-		}
 	}
 }
 
@@ -271,7 +303,7 @@ func MatchContractOp(observed string, contracted map[string]domain.Operation) st
 // MatchContractRoute also reports whether multiple distinct templates tie
 // for the best match. A deterministic display label is insufficient to
 // choose the scope of a permanent declaration.
-func MatchContractRoute(observed string, contracted map[string]domain.Operation) (string, bool) {
+func MatchContractRoute[T any](observed string, contracted map[string]T) (string, bool) {
 	if _, ok := contracted[observed]; ok {
 		return observed, false
 	}

@@ -201,6 +201,10 @@ curl -s -X POST http://localhost:9440/api/v1/services/orders-api/publish \
 
 Use the producer's `interface_id` when two interfaces expose the same operation. For instance, a caller can depend on `price` in the public API and only `id` in the internal API. Omitting the ID creates or updates a separate declaration covering every matching interface. Keep the same interface ID when editing. List responses include `interface_name` for a known interface.
 
+Observed dependencies include `declaration_id` when an active declaration covers the call. An interface-specific declaration covers traffic attributed to that interface, including an operation with only one possible owner. If the operation is shared and the trace supplies no interface, Tessera leaves the call unscoped. A service-wide declaration can cover it. Review the caller before widening the scope.
+
+The graph reports `undeclared` on each operation and on any connection containing an undeclared call. Drift findings retain the observed interface when available. When Tessera cannot safely promote a call, the optional `promotion_issue` explains what to check. For example, a request matching two equally specific templates needs an explicit route selection.
+
 For declarations, send `expected_updated_at` with the timestamp from the current row to guard an edit, or an empty string to create only. A conflicting edit returns HTTP 409 with `DECLARATION_STALE`. Reload the declaration and reconcile your changes before saving.
 
 The REST API records successful declaration writes, promotions and removals as `dependency.declared`, `dependency.promoted` and `dependency.deleted`. Each event and its change commit together. Use `GET /api/v1/audit?entity_type=dependency&entity_id=<id>` to see the history, including the fields at deletion.

@@ -183,7 +183,7 @@ paths:
 	post(path, body, 400)
 	body["operation_key"] = "GET /items/42"
 	delete(body, "interface_id")
-	if out := post(path, body, 400); !strings.Contains(out["error"].(string), "multiple routes") {
+	if out := post(path, body, 400); !strings.Contains(out["error"].(string), "Multiple routes") {
 		t.Fatal(out)
 	}
 	for name, key := range map[string]string{"public": "sku", "private": "id"} {

@@ -12,10 +12,10 @@ import {
   MethodBadge,
   NodeKindBadge,
   ProtocolBadge,
-  SeverityBadge,
   StatusBadge,
   TierBadge,
 } from "@/components/shared/Badges";
+import { DriftFindingCard } from "@/components/shared/DriftFindingCard";
 import { SLOBudgetBar } from "@/components/shared/SLOBudgetBar";
 import { RegisterDependencyModal } from "@/components/shared/RegisterDependencyModal";
 import { Modal } from "@/components/shared/Modal";
@@ -45,7 +45,6 @@ import {
 } from "@/components/shared/Icons";
 import {
   cn,
-  driftKindLabel,
   extractErrorMessage,
   formatCompact,
   formatDate,
@@ -820,12 +819,7 @@ function ServiceDetails({ id }: { id: string }) {
               operationKey: dep.operation_key,
               interfaceId: dep.interface_id,
             } : {})}
-            onPromote={promoteMut.isPending ? undefined : (dep) => promoteMut.mutate({
-              consumer_service_id: dep.consumer_service_id,
-              producer_service_id: dep.producer_service_id,
-              interface_id: dep.interface_id,
-              operation_key: dep.operation_key,
-            })}
+            onPromote={promoteMut.isPending ? undefined : promoteMut.mutate}
           />
 
           {/* Visual Transitive Blast Radius Diagram */}
@@ -864,55 +858,8 @@ function ServiceDetails({ id }: { id: string }) {
             />
           ) : (
             serviceDrift.map((f, i) => (
-              <div
-                key={`${f.kind}-${f.operation_key}-${i}`}
-                className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-line bg-bg-raised p-4"
-              >
-                <div className="min-w-0 flex-1 space-y-1">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <SeverityBadge severity={f.severity} />
-                    <span className="font-mono text-[11px] uppercase tracking-wider text-amber">
-                      {driftKindLabel(f.kind)}
-                    </span>
-                    {f.operation_key && (
-                      <span className="font-mono text-xs font-medium text-t1">{f.operation_key}</span>
-                    )}
-                    {f.consumer_name && (
-                      <span className="font-mono text-[11px] text-accent">
-                        caller: {f.consumer_name}
-                      </span>
-                    )}
-                  </div>
-                  <p className="text-xs text-t2">{f.message}</p>
-                </div>
-
-                <div className="flex shrink-0 items-center gap-3">
-                  {f.observed_p99_ms && f.expected_p99_ms ? (
-                    <SLOBudgetBar
-                      observedMs={f.observed_p99_ms}
-                      budgetMs={f.expected_p99_ms}
-                      className="w-48"
-                    />
-                  ) : null}
-
-                  {f.kind === "undeclared_consumer" && f.consumer_service_id && (
-                    <button
-                      type="button"
-                      disabled={promoteMut.isPending}
-                      onClick={() =>
-                        promoteMut.mutate({
-                          consumer_service_id: f.consumer_service_id!,
-                          producer_service_id: f.service_id,
-                          operation_key: f.operation_key,
-                        })
-                      }
-                      className="rounded-md border border-accent/35 bg-accent-dim px-3 py-1.5 font-mono text-[11px] font-medium text-accent transition-colors hover:bg-accent-mid"
-                    >
-                      Promote to Declared
-                    </button>
-                  )}
-                </div>
-              </div>
+              <DriftFindingCard key={`${f.kind}-${f.interface_id}-${f.operation_key}-${i}`} inService
+                finding={f} onPromote={promoteMut.isPending ? undefined : promoteMut.mutate} />
             ))
           )}
         </div>

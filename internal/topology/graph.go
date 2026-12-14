@@ -37,6 +37,8 @@ type GraphNode struct {
 
 // OperationEdgeStat summarizes one operation's traffic along a consumer->producer edge.
 type OperationEdgeStat struct {
+	InterfaceID  string  `json:"interface_id,omitempty"`
+	Undeclared   bool    `json:"undeclared"`
 	OperationKey string  `json:"operation_key"`
 	Source       string  `json:"source"`
 	CallCount    int64   `json:"call_count"`
@@ -228,6 +230,9 @@ func (g *GraphBuilder) BuildServiceGraph(ctx context.Context, teamID, environmen
 	type pair struct{ c, p string }
 	edgeMap := map[pair]*GraphEdge{}
 	edgeSources := map[pair]map[string]bool{}
+	if err := AnnotateDeclarations(ctx, g.store, allDeps); err != nil {
+		return nil, err
+	}
 
 	for _, d := range allDeps {
 		if d.Status == domain.DepRejected {
@@ -259,7 +264,10 @@ func (g *GraphBuilder) BuildServiceGraph(ctx context.Context, teamID, environmen
 		if d.LatencyP99Ms > e.MaxLatencyP99 {
 			e.MaxLatencyP99 = d.LatencyP99Ms
 		}
+		undeclared := d.Source == domain.SourceOTLP && d.CallCount > 0 && d.DeclarationID == ""
+		e.Undeclared = e.Undeclared || undeclared
 		e.Operations = append(e.Operations, OperationEdgeStat{
+			InterfaceID: d.InterfaceID, Undeclared: undeclared,
 			OperationKey: d.OperationKey,
 			Source:       string(d.Source),
 			CallCount:    d.CallCount,
@@ -270,20 +278,6 @@ func (g *GraphBuilder) BuildServiceGraph(ctx context.Context, teamID, environmen
 
 	edges := make([]GraphEdge, 0, len(edgeMap))
 	for k, e := range edgeMap {
-		declared := map[string]domain.Operation{}
-		for _, op := range e.Operations {
-			if op.Source == string(domain.SourceDeclared) {
-				declared[op.OperationKey] = domain.Operation{Key: op.OperationKey}
-			}
-		}
-		if _, all := declared["*"]; !all {
-			for _, op := range e.Operations {
-				if op.Source == string(domain.SourceOTLP) && op.CallCount > 0 && MatchContractOp(op.OperationKey, declared) == "" {
-					e.Undeclared = true
-					break
-				}
-			}
-		}
 		for src := range edgeSources[k] {
 			e.Sources = append(e.Sources, src)
 		}

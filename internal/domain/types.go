@@ -299,6 +299,8 @@ type DiffResult struct {
 // ServiceDependency represents a directed consumer -> producer dependency edge,
 // optionally scoped to a specific operation and set of fields.
 type ServiceDependency struct {
+	DeclarationID     string           `json:"declaration_id,omitempty"` // Read-only coverage for observations.
+	PromotionIssue    string           `json:"promotion_issue,omitempty"`
 	InterfaceName     string           `json:"interface_name,omitempty"` // Read-only label for lists.
 	CallSite          string           `json:"call_site,omitempty"`
 	ID                string           `json:"id"`
@@ -470,6 +472,9 @@ const (
 
 // DriftFinding represents one contract-vs-reality mismatch.
 type DriftFinding struct {
+	InterfaceID       string           `json:"interface_id,omitempty"`
+	InterfaceName     string           `json:"interface_name,omitempty"`
+	PromotionIssue    string           `json:"promotion_issue,omitempty"`
 	Kind              DriftFindingKind `json:"kind"`
 	Severity          ChangeSeverity   `json:"severity"`
 	ServiceID         string           `json:"service_id"`

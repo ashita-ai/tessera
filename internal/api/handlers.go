@@ -12,6 +12,7 @@ import (
 	"github.com/ashita-ai/tessera/internal/engine"
 	"github.com/ashita-ai/tessera/internal/engine/slo"
 	"github.com/ashita-ai/tessera/internal/store"
+	"github.com/ashita-ai/tessera/internal/topology"
 )
 
 type teamView struct {
@@ -212,6 +213,10 @@ func (s *Server) handleGetService(w http.ResponseWriter, r *http.Request) {
 	}
 	downstream, err := s.store.ListDependencies(r.Context(), "", svc.ID)
 	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	if err := topology.AnnotateDeclarations(r.Context(), s.store, upstream, downstream); err != nil {
 		writeErr(w, err)
 		return
 	}

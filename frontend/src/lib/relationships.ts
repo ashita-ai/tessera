@@ -1,4 +1,35 @@
-import type { ServiceDependency } from "./api";
+import type { api, DriftFinding, ServiceDependency } from "./api";
+
+type PromotionRequest = Parameters<typeof api.promoteEdge>[0];
+export type Promote = (request: PromotionRequest) => void;
+type Promotion =
+  | { status: "covered" | "blocked"; message: string }
+  | { status: "available"; request: PromotionRequest };
+
+// The API resolves route templates and interface coverage. Reconstructing
+// those rules from the visible rows could offer a duplicate declaration.
+export function promotionFor(item: ServiceDependency | DriftFinding): Promotion | undefined {
+  if ("source" in item) {
+    if (item.source !== "otlp") return;
+    if (item.declaration_id) return { status: "covered", message: "Already declared" };
+  } else if (item.kind !== "undeclared_consumer") return;
+
+  if (item.promotion_issue) return { status: "blocked", message: item.promotion_issue };
+  if (!item.consumer_service_id) return;
+  const operation = item.operation_key?.trim();
+  if (!operation || operation === "*") {
+    return { status: "blocked", message: "Operation unknown. Declare the operations used by the calling service." };
+  }
+  return {
+    status: "available",
+    request: {
+      consumer_service_id: item.consumer_service_id,
+      producer_service_id: "source" in item ? item.producer_service_id : item.service_id,
+      ...(item.interface_id && { interface_id: item.interface_id }),
+      operation_key: operation,
+    },
+  };
+}
 
 // Only display a scanner location. Infrastructure and environment evidence
 // can contain credentials and must stay out of the rendered and searchable text.
@@ -24,7 +55,7 @@ export function relationship(
   const operation = dep.operation_key && dep.operation_key !== "*" ? dep.operation_key
     : dep.source === "declared" ? "All operations (*)" : "Operation unknown";
   const allFields = dep.source === "declared" && !dep.used_fields?.length ? "All response fields" : undefined;
-  return { dep, peerId, peerName, operation, scope, site: sourceLocation(dep), allFields };
+  return { dep, peerId, peerName, operation, scope, site: sourceLocation(dep), allFields, promotion: promotionFor(dep) };
 }
 
 export type Relationship = ReturnType<typeof relationship>;
@@ -32,7 +63,8 @@ export type Relationship = ReturnType<typeof relationship>;
 export function matchingRelationships(rows: Relationship[], query: string) {
   const term = query.trim().toLowerCase();
   if (!term) return rows;
-  return rows.filter(({ dep, peerName, operation, scope, site, allFields }) =>
-    [peerName, operation, dep.operation_key, scope, dep.interface_id, dep.source, site, allFields, ...(dep.used_fields ?? [])]
+  return rows.filter(({ dep, peerName, operation, scope, site, allFields, promotion }) =>
+    [peerName, operation, dep.operation_key, scope, dep.interface_id, dep.source, site, allFields,
+      promotion?.status === "available" ? undefined : promotion?.message, ...(dep.used_fields ?? [])]
       .some((value) => value?.toLowerCase().includes(term)));
 }

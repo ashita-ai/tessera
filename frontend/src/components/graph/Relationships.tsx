@@ -3,7 +3,7 @@ import { Link } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, ApiError, loadServiceCatalog, type ServiceDependency, type ServiceDetailResponse } from "@/lib/api";
 import { invalidateDependencies } from "@/lib/queryInvalidation";
-import { matchingRelationships, relationship } from "@/lib/relationships";
+import { matchingRelationships, relationship, type Promote } from "@/lib/relationships";
 import { extractErrorMessage, formatCompact, formatLatency } from "@/lib/utils";
 import { SourceBadge } from "@/components/shared/Badges";
 import { SearchIcon, TrashIcon } from "@/components/shared/Icons";
@@ -14,7 +14,7 @@ export function Relationships({ detail, onRegister, onPromote, initialQuery = ""
   detail: ServiceDetailResponse;
   initialQuery?: string;
   onRegister: (dep?: ServiceDependency) => void;
-  onPromote?: (dep: ServiceDependency) => void;
+  onPromote?: Promote;
 }) {
   const [query, setQuery] = useState(initialQuery);
   const search = useRef<HTMLInputElement>(null);
@@ -99,7 +99,7 @@ export function Relationships({ detail, onRegister, onPromote, initialQuery = ""
                 </p>
               )}
               <ul className="divide-y divide-line/60">
-                {visible.map(({ dep, peerId, peerName, operation, scope, site, allFields }) => {
+                {visible.map(({ dep, peerId, peerName, operation, scope, site, allFields, promotion }) => {
                   const pair = upstream ? `${service} → ${peerName}` : `${peerName} → ${service}`;
                   const label = [pair, operation, scope, dep.source].filter(Boolean).join(" · ");
                   return (
@@ -110,6 +110,9 @@ export function Relationships({ detail, onRegister, onPromote, initialQuery = ""
                           {peerName}
                         </Link>
                         <SourceBadge source={dep.source} />
+                        {promotion?.status === "covered" && (
+                          <span className="text-accent">{promotion.message}</span>
+                        )}
                         <div className="ml-auto flex items-center gap-1.5">
                           {upstream && dep.source === "declared" && (
                             <button type="button" aria-label={`Edit dependency ${label}`}
@@ -118,10 +121,10 @@ export function Relationships({ detail, onRegister, onPromote, initialQuery = ""
                               Edit
                             </button>
                           )}
-                          {dep.source === "otlp" && (
+                          {promotion?.status === "available" && (
                             <button type="button" aria-label={`Promote dependency ${label}`}
-                              onClick={() => onPromote?.(dep)} disabled={!onPromote}
-                              className="rounded border border-accent/30 bg-accent-dim px-2 py-1 text-accent hover:bg-accent-mid">
+                              onClick={() => onPromote?.(promotion.request)} disabled={!onPromote}
+                              className="rounded border border-accent/30 bg-accent-dim px-2 py-1 text-accent hover:bg-accent-mid disabled:opacity-50">
                               Promote
                             </button>
                           )}
@@ -134,6 +137,9 @@ export function Relationships({ detail, onRegister, onPromote, initialQuery = ""
                       </div>
                       <p className="font-mono text-accent">{operation}</p>
                       {scope && <p>{dep.interface_id && "Interface · "}<code>{scope}</code>{allFields && ` · ${allFields}`}</p>}
+                      {promotion?.status === "blocked" && (
+                        <p className="text-amber">Cannot promote · {promotion.message}</p>
+                      )}
                       {site && <p>{dep.operation_key === "*" ? "Source" : "Call site"} · <code>{site}</code></p>}
                       {!!dep.used_fields?.length && (
                         <div className="flex flex-wrap items-center gap-1">

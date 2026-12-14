@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { matchingRelationships, relationship } from "../src/lib/relationships.ts";
+import { matchingRelationships, promotionFor, relationship } from "../src/lib/relationships.ts";
 
 const services = new Map([["c", "web"], ["p", "catalog"]]);
 const interfaces = new Map([["public", "Public API"]]);
@@ -67,4 +67,42 @@ test("the same operation can have distinct declarations per interface", () => {
   assert.deepEqual(matchingRelationships(rows, "declared"), [first, second]);
   assert.deepEqual(matchingRelationships(rows, "item list.tsx:38"), [source]);
   assert.deepEqual(matchingRelationships(rows, "missing"), []);
+});
+
+test("promotion uses the exact same interface scope in both drift views and either relationship direction", () => {
+  const drift = {
+    kind: "undeclared_consumer", service_id: "p", consumer_service_id: "c", operation_key: "GET /items",
+  };
+  for (const scope of [{}, { interface_id: "staff" }, { interface_id: "public" }]) {
+    const request = {
+      consumer_service_id: "c", producer_service_id: "p", operation_key: "GET /items", ...scope,
+    };
+    const expected = { status: "available", request };
+    assert.deepEqual(promotionFor({ ...drift, ...scope }), expected);
+    assert.deepEqual(row({ source: "otlp", ...scope }).promotion, expected);
+    assert.deepEqual(row({ source: "otlp", ...scope }, "downstream").promotion, expected);
+  }
+  assert.equal(promotionFor({ ...drift, kind: "stale_dependency" }), undefined);
+  assert.equal(promotionFor({ ...drift, consumer_service_id: undefined }), undefined);
+  assert.equal(row({ source: "declared" }).promotion, undefined);
+  assert.equal(row({ source: "static" }).promotion, undefined);
+});
+
+test("route coverage and promotion issues replace the action and remain searchable", () => {
+  const covered = row({ source: "otlp", operation_key: "GET /items/7", declaration_id: "items-template" });
+  assert.equal(covered.promotion.status, "covered");
+  assert.equal(covered.promotion.request, undefined);
+  const issue = "No matching operation on this interface.";
+  const blocked = row({ source: "otlp", interface_id: "staff", promotion_issue: issue });
+  assert.deepEqual(blocked.promotion, { status: "blocked", message: issue });
+  assert.deepEqual(matchingRelationships([blocked, covered], "already declared"), [covered]);
+  assert.deepEqual(matchingRelationships([blocked, covered], "NO MATCHING"), [blocked]);
+  const drift = {
+    kind: "undeclared_consumer", service_id: "p", consumer_service_id: "c", operation_key: "GET /items",
+  };
+  assert.deepEqual(promotionFor({ ...drift, promotion_issue: issue }), blocked.promotion);
+  for (const operation_key of [undefined, "", " ", "*"]) {
+    assert.equal(promotionFor({ ...drift, operation_key }).status, "blocked");
+    assert.equal(row({ source: "otlp", operation_key }).promotion.status, "blocked");
+  }
 });

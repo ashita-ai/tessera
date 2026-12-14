@@ -10,14 +10,14 @@ export function usePromoteDependency() {
   return useMutation({
     mutationFn: api.promoteEdge,
     onSuccess: (dep) => {
-      invalidateDependencies(qc);
       toast.success("Dependency declared", dep.operation_key === "*" ? "All operations" : dep.operation_key);
+      // Keep the action disabled until refreshed rows show declaration coverage.
+      return invalidateDependencies(qc);
     },
     onError: (err) => {
       if (err instanceof ApiError && err.code === "DECLARATION_STALE") {
-        invalidateDependencies(qc);
         toast.error("Already declared", "Review the existing fields on the calling service before editing.");
-        return;
+        return invalidateDependencies(qc);
       }
       toast.error("Promotion failed", extractErrorMessage(err));
     },

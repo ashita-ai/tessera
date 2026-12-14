@@ -193,6 +193,30 @@ test("source filters limit both search and inspector operations on a shared link
   assert.equal(original.edges[0].operations.length, 3);
 });
 
+test("undeclared search uses uncovered OTLP operations only, falling back for older servers", () => {
+  const nodes = [{ id: "a", name: "shop" }, { id: "b", name: "catalog" }];
+  const mixed = {
+    consumer_id: "a", producer_id: "b", sources: ["declared", "otlp"], undeclared: true,
+    operations: [
+      { source: "declared", operation_key: "GET /private", undeclared: false },
+      { source: "otlp", operation_key: "GET /orders", interface_id: "public", undeclared: false },
+      { source: "otlp", operation_key: "GET /orders", interface_id: "staff", undeclared: true },
+      { source: "otlp", operation_key: "GET /covered", undeclared: false },
+      { source: "otlp", operation_key: "GET /unknown" },
+    ],
+  };
+  const { edges } = filterLinks({ nodes, edges: [mixed] }, "undeclared");
+  assert.deepEqual(edges[0].operations, [mixed.operations[2]]);
+  assert.equal(matchingNodes(nodes, edges, "orders").length, 2);
+  for (const query of ["covered", "private", "unknown"]) {
+    assert.equal(matchingNodes(nodes, edges, query).length, 0);
+    assert.equal(operationPreview(edges, "a", query), undefined);
+  }
+  const legacy = { ...mixed, operations: [{ source: "otlp", operation_key: "GET /legacy" }] };
+  assert.deepEqual(filterLinks({ nodes, edges: [legacy] }, "undeclared").edges, [legacy]);
+  assert.equal(mixed.operations.length, 5);
+});
+
 test("connection filters keep candidates distinct and only include links between visible nodes", () => {
   const data = graph(9);
   const one = data.edges[0];

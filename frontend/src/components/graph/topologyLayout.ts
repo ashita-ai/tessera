@@ -84,7 +84,13 @@ export function filterLinks(graph: ServiceGraph, source: string): ServiceGraph {
     // category. Traffic counters still describe the whole connection.
     if (!edge.operations?.length || source === "connected" || source === "isolated") return edge;
     const evidence = source === "undeclared" ? "otlp" : source;
-    return { ...edge, operations: edge.operations.filter((op) => op.source === evidence) };
+    const operations = edge.operations.filter((op) => op.source === evidence);
+    // Older servers only marked the caller/provider pair. Once an operation
+    // has coverage metadata, never include a covered sibling in that search.
+    if (source === "undeclared" && operations.some((op) => op.undeclared !== undefined)) {
+      return { ...edge, operations: operations.filter((op) => op.undeclared) };
+    }
+    return { ...edge, operations };
   });
   const connected = new Set(edges.flatMap((edge) => [edge.consumer_id, edge.producer_id]));
   const isolated = source === "isolated";
