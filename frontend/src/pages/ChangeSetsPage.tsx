@@ -1,6 +1,6 @@
 import { Link, useSearchParams } from "react-router-dom";
 import { useSearchTerm } from "@/lib/useSearchTerm";
-import { reviewFilter, reviewFilters } from "@/lib/reviewSearch";
+import { participantLabel, reviewFilter, reviewFilters } from "@/lib/reviewSearch";
 import { useChangeSets } from "@/lib/useChangeSets";
 import { ProtocolBadge, StatusBadge } from "@/components/shared/Badges";
 import { EmptyState, LoadError, Skeleton } from "@/components/shared/EmptyState";
@@ -11,10 +11,11 @@ export function ChangeSetsPage() {
   const [params, setParams] = useSearchParams();
   const status = reviewFilter(params.get("status"));
   const search = params.get("q") ?? "";
+  const participant = params.get("participant_id") ?? "";
   const term = useSearchTerm(search);
   const {
     changesets, isLoading, error, refetch, hasNextPage, fetchNextPage, isFetchingNextPage, isFetchNextPageError,
-  } = useChangeSets(status, term);
+  } = useChangeSets(status, term, participant);
   const searching = isLoading || search.trim() !== term;
   const update = (key: string, value: string) => {
     const next = new URLSearchParams(params);
@@ -28,9 +29,17 @@ export function ChangeSetsPage() {
       <div>
         <h1 className="text-lg font-semibold text-t1">ChangeSets</h1>
         <p className="text-xs text-t3">
-          Review proposed changes with the services that depend on them. The last required approval publishes the change.
+          Review proposed changes with the services that depend on them. The last approval publishes once caller coverage is confirmed.
         </p>
       </div>
+      {participant && (
+        <div className="flex flex-wrap items-center gap-2 text-xs text-t2">
+          <span>Producer or affected consumer · <strong>{participantLabel(changesets, participant)}</strong></span>
+          <button type="button" onClick={() => update("participant_id", "")} className="text-accent hover:underline">
+            Show all services
+          </button>
+        </div>
+      )}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div role="group" aria-label="Filter by status" className="flex flex-wrap items-center rounded-lg border border-line bg-bg-raised p-1">
           {reviewFilters.map((tab) => (
@@ -75,9 +84,9 @@ export function ChangeSetsPage() {
       ) : error && !isFetchNextPageError ? (
         <LoadError resource="ChangeSets" error={error} retry={refetch} />
       ) : changesets.length === 0 ? (
-        search.trim() || status !== "all" ? (
+        search.trim() || participant || status !== "all" ? (
           <EmptyState
-            title={search.trim() ? "No matching reviews" : `No ${status} ChangeSets`}
+            title={search.trim() || participant ? "No matching reviews" : `No ${status} ChangeSets`}
             description="Try another search or status."
             action={<button type="button" className="text-xs text-accent" onClick={() => setParams({}, { replace: true })}>Clear filters</button>}
           />

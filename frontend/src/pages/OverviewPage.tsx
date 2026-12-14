@@ -1,9 +1,9 @@
 import { useMemo, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { api, type AuditEvent, type GraphNode } from "@/lib/api";
-import { useChangeSets } from "@/lib/useChangeSets";
-import { reviewsForService } from "@/lib/reviewSearch";
+import { api, type AuditEvent } from "@/lib/api";
+import { usePendingReviews } from "@/lib/useChangeSets";
+import { pendingReviewsPath } from "@/lib/reviewSearch";
 import { StatCard } from "@/components/shared/StatCard";
 import { ActivityFeed, type ActivityItem } from "@/components/shared/ActivityFeed";
 import { topologySource } from "@/components/graph/topologyLayout";
@@ -80,7 +80,7 @@ export function OverviewPage() {
   const toast = useToast();
   const [teamFilter, setTeamFilter] = useState("");
   const [searchQuery, setSearchQuery] = useState("");
-  const [selectedNode, setSelectedNode] = useState<GraphNode | null>(null);
+  const [selectedId, setSelectedId] = useState<string>();
 
   const quickDockerMut = useMutation({
     mutationFn: () => api.discoverDocker(true),
@@ -132,7 +132,9 @@ export function OverviewPage() {
     queryFn: () => api.topology(teamFilter ? { team_id: teamFilter } : undefined),
   });
 
-  const { changesets: pendingChangeSets, data: csData, error: csError } = useChangeSets("pending");
+  const selectedNode = topoData?.nodes.find((node) => node.id === selectedId);
+  const { queue, reviews: selectedReviews, partial, error: reviewError } = usePendingReviews(selectedNode?.id);
+  const { changesets: pendingChangeSets, data: csData, error: csError } = queue;
 
   const { data: driftData, error: driftError } = useQuery({
     queryKey: ["drift"],
@@ -144,7 +146,7 @@ export function OverviewPage() {
     queryFn: () => api.listAudit({ limit: 15 }),
   });
 
-  const { data: selectedDetail } = useQuery({
+  const { data: selectedDetail, error: detailError, isPending: detailPending } = useQuery({
     queryKey: ["service", selectedNode?.id],
     queryFn: () => api.getService(selectedNode!.id),
     enabled: Boolean(selectedNode?.id),
@@ -158,8 +160,7 @@ export function OverviewPage() {
   );
   const largeMap = graph.nodes.length > 15;
   const emptyPreview = explore && topoData && !teamFilter && !topoError && !graph.nodes.length;
-  const selectedReviews = selectedNode ? reviewsForService(pendingChangeSets, selectedNode.id) : [];
-  const singleReview = pendingChangeSets.length === 1 ? pendingChangeSets[0] : undefined;
+  const singleReview = !partial && pendingChangeSets.length === 1 ? pendingChangeSets[0] : undefined;
   const firstService = graph.nodes.find((node) => normalizeNodeKind(node.kind) === "service");
   const driftFindings = driftData?.findings ?? [];
 
@@ -289,7 +290,7 @@ export function OverviewPage() {
                 value={teamFilter}
                 aria-label="Filter topology by team"
                 onChange={(e) => {
-                  setSelectedNode(null);
+                  setSelectedId(undefined);
                   setSearchQuery("");
                   setTeamFilter(e.target.value);
                 }}
@@ -329,7 +330,7 @@ export function OverviewPage() {
                 selectedNodeId={selectedNode?.id}
                 highlightQuery={searchQuery}
                 onClearSearch={() => setSearchQuery("")}
-                onSelectNode={(node) => setSelectedNode(node ?? null)}
+                onSelectNode={(node) => setSelectedId(node?.id)}
                 height={explore && graph.nodes.length <= 5 ? 320 : 540}
                 emptyState={
                   onboarding && !teamFilter ? (
@@ -470,7 +471,7 @@ export function OverviewPage() {
                     </div>
                     <button
                       type="button"
-                      onClick={() => setSelectedNode(null)}
+                      onClick={() => setSelectedId(undefined)}
                       className="rounded p-1 text-t3 hover:bg-bg-hover hover:text-t1"
                       aria-label="Close service drawer"
                     >
@@ -488,14 +489,15 @@ export function OverviewPage() {
                       ))}
                     </div>
 
-                    {(selectedNode.has_pending_breaking || selectedReviews.length > 0) && (
+                    {(selectedNode.has_pending_breaking || selectedReviews.length > 0 || reviewError) && (
                       <Link
-                        to={selectedReviews.length === 1
+                        to={!partial && selectedReviews.length === 1
                           ? `/changesets/${selectedReviews[0].id}`
-                          : `/changesets?status=pending&q=${encodeURIComponent(selectedNode.name)}`}
+                          : pendingReviewsPath(selectedNode.id)}
                         className="flex items-center justify-between rounded-lg border border-red/30 bg-red-dim px-3 py-2 text-xs text-red transition-colors hover:border-red/50"
                       >
-                        <span className="font-medium">Review pending changes</span>
+                        <span className="font-medium">{reviewError ? "Review lookup failed · View all pending reviews"
+                          : partial || selectedReviews.length > 1 ? "View all pending reviews" : "Review pending changes"}</span>
                         <ArrowRightIcon className="h-3.5 w-3.5" />
                       </Link>
                     )}
@@ -606,7 +608,11 @@ export function OverviewPage() {
                       <p className="mb-1.5 font-mono text-[10px] uppercase tracking-wider text-t3">
                         Exposes ({selectedDetail?.interfaces?.length ?? selectedNode.interface_count})
                       </p>
-                      {selectedDetail?.interfaces?.length ? (
+                      {detailError ? (
+                        <p role="alert" className="text-xs text-amber">Service details unavailable. {extractErrorMessage(detailError)}</p>
+                      ) : detailPending ? (
+                        <Skeleton className="h-8" />
+                      ) : selectedDetail?.interfaces?.length ? (
                         <div className="space-y-1.5">
                           {selectedDetail.interfaces.map((iface) => (
                             <div

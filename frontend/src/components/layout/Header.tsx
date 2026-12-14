@@ -1,14 +1,22 @@
 import { QuickSearch } from "./QuickSearch";
-import { useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, session } from "@/lib/api";
-import { ExternalLinkIcon, PlusIcon } from "@/components/shared/Icons";
-import { cn } from "@/lib/utils";
+import { refreshView } from "@/lib/queryInvalidation";
+import { useToast } from "@/components/shared/Toast";
+import { ExternalLinkIcon, PlusIcon, RefreshIcon } from "@/components/shared/Icons";
+import { cn, extractErrorMessage } from "@/lib/utils";
 
 interface Props {
   onOpenRegisterService: () => void;
 }
 
 export function Header({ onOpenRegisterService }: Props) {
+  const client = useQueryClient();
+  const toast = useToast();
+  const refresh = useMutation({
+    mutationFn: () => refreshView(client),
+    onError: (error) => toast.error("Some data could not be refreshed", extractErrorMessage(error)),
+  });
   const { data: health } = useQuery({
     queryKey: ["health"],
     queryFn: api.health,
@@ -23,6 +31,20 @@ export function Header({ onOpenRegisterService }: Props) {
 
       {/* Right actions: /docs link, DB Dialect pill, + Register Service CTA */}
       <div className="flex shrink-0 items-center gap-2.5">
+        <button
+          type="button"
+          aria-label="Refresh current view"
+          title="Refresh current view"
+          disabled={refresh.isPending}
+          onClick={() => refresh.mutate()}
+          className="rounded-md border border-line p-2 text-t2 hover:bg-bg-hover hover:text-t1 disabled:opacity-60"
+        >
+          <RefreshIcon className={cn("h-3.5 w-3.5", refresh.isPending && "motion-safe:animate-spin")} />
+        </button>
+        <span className="sr-only" role="status">
+          {refresh.isPending ? "Refreshing current view" : refresh.isSuccess ? "Current view refreshed" :
+            refresh.isError ? "Some data could not be refreshed" : ""}
+        </span>
         {session.status() === "connected" && (
           <button
             type="button"

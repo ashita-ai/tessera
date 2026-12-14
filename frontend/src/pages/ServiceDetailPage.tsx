@@ -25,8 +25,8 @@ import { useToast } from "@/components/shared/Toast";
 import { EmptyState, LoadError, Skeleton } from "@/components/shared/EmptyState";
 import { BlastRadiusDiagram } from "@/components/graph/BlastRadiusDiagram";
 import { invalidateDependencies } from "@/lib/queryInvalidation";
-import { reviewsForService } from "@/lib/reviewSearch";
-import { useChangeSets } from "@/lib/useChangeSets";
+import { pendingReviewsPath } from "@/lib/reviewSearch";
+import { usePendingReviews } from "@/lib/useChangeSets";
 import { PublishContractModal } from "@/components/diff/PublishContractModal";
 import { ContractSource } from "@/components/diff/ContractSource";
 import {
@@ -69,7 +69,6 @@ function ServiceDetails({ id }: { id: string }) {
   const tab = params.get("tab");
   const activeTab = tab === "dependencies" || tab === "drift" ? tab : "interfaces";
   const tabsRef = useRef<HTMLDivElement>(null);
-  const { changesets } = useChangeSets("pending");
   const [opSearch, setOpSearch] = useState("");
   const [collapsedIfaces, setCollapsedIfaces] = useState<Record<string, boolean>>({});
   const [historyIface, setHistoryIface] = useState<ServiceInterface | null>(null);
@@ -85,6 +84,7 @@ function ServiceDetails({ id }: { id: string }) {
     queryKey: ["service", id],
     queryFn: () => api.getService(id),
   });
+  const { reviews, partial, error: reviewError } = usePendingReviews(detail?.service.id);
 
   useEffect(() => {
     if (activeTab !== "interfaces" && detail?.service.id) {
@@ -95,6 +95,7 @@ function ServiceDetails({ id }: { id: string }) {
   const { data: allServicesData } = useQuery({
     queryKey: ["services"],
     queryFn: loadServiceCatalog,
+    enabled: activeTab === "dependencies",
   });
 
   const { data: teamsData } = useQuery({
@@ -105,7 +106,7 @@ function ServiceDetails({ id }: { id: string }) {
   const { data: blastData, error: blastError, refetch: refetchBlast } = useQuery({
     queryKey: ["blast-radius", detail?.service.id],
     queryFn: () => api.blastRadius(detail!.service.id),
-    enabled: Boolean(detail?.service.id),
+    enabled: activeTab === "dependencies" && Boolean(detail?.service.id),
   });
 
   const { data: driftData, error: driftError, refetch: refetchDrift } = useQuery({
@@ -175,7 +176,7 @@ function ServiceDetails({ id }: { id: string }) {
     );
   }
 
-  if (error || !detail) {
+  if (!detail) {
     return (
       <EmptyState
         title="Unable to load service"
@@ -196,7 +197,6 @@ function ServiceDetails({ id }: { id: string }) {
   const viewedContract =
     historyContracts.find((c) => c.id === selectedContractId) ?? historyContracts[0] ?? null;
 
-  const reviews = reviewsForService(changesets, service.id);
   const nodeKind = normalizeNodeKind(service.kind);
   const rn = service.runtime_needs;
   const databases = rn?.databases ?? [];
@@ -215,6 +215,11 @@ function ServiceDetails({ id }: { id: string }) {
 
   return (
     <div className="space-y-5 animate-enter [overflow-wrap:anywhere]">
+      {error && (
+        <p role="alert" className="rounded border border-amber/30 bg-amber-dim p-3 text-xs text-amber">
+          Showing the previous service details. Refresh failed. {extractErrorMessage(error)}
+        </p>
+      )}
       {/* Breadcrumb + Header */}
       <div className="rounded-xl border border-line bg-bg-raised p-5">
         <div className="flex flex-wrap items-center gap-2 font-mono text-[11px] text-t3">
@@ -323,9 +328,10 @@ function ServiceDetails({ id }: { id: string }) {
         </div>
       </div>
 
-      {reviews.length > 0 && (
+      {(reviews.length > 0 || reviewError) && (
         <section className="rounded-xl border border-amber/30 bg-amber-dim px-4 py-3">
           <h2 className="text-xs font-semibold text-amber">Pending reviews for {service.name}</h2>
+          {reviewError && <p role="alert" className="my-2 text-xs text-t2">The latest reviews could not be loaded.</p>}
           <ul className="mt-1 divide-y divide-line">
             {reviews.slice(0, 3).map((review) => (
               <li key={review.id}>
@@ -341,9 +347,9 @@ function ServiceDetails({ id }: { id: string }) {
               </li>
             ))}
           </ul>
-          {reviews.length > 3 && (
-            <Link to={`/changesets?status=pending&q=${encodeURIComponent(service.name)}`} className="text-xs text-accent hover:underline">
-              Find all matching reviews &rarr;
+          {(partial || reviews.length > 3) && (
+            <Link to={pendingReviewsPath(service.id)} className="text-xs text-accent hover:underline">
+              View all pending reviews &rarr;
             </Link>
           )}
         </section>
@@ -1177,12 +1183,13 @@ function ServiceDetails({ id }: { id: string }) {
       )}
 
       {/* Edit Service Modal */}
-      <EditServiceModal
-        open={editOpen}
-        onClose={() => setEditOpen(false)}
-        service={service}
-        teams={teamsData?.teams ?? []}
-      />
+      {editOpen && (
+        <EditServiceModal
+          onClose={() => setEditOpen(false)}
+          service={service}
+          teams={teamsData?.teams ?? []}
+        />
+      )}
 
       {/* Delete Confirm Modal */}
       <Modal
@@ -1220,12 +1227,10 @@ function ServiceDetails({ id }: { id: string }) {
 
 /* ── Edit Service Modal ────────────────────────────────────────────── */
 function EditServiceModal({
-  open,
   onClose,
   service,
   teams,
 }: {
-  open: boolean;
   onClose: () => void;
   service: {
     id: string;
@@ -1253,20 +1258,6 @@ function EditServiceModal({
   const [repoUrl, setRepoUrl] = useState(service.repo_url || "");
   const [otelName, setOtelName] = useState(service.otel_service_name);
   const [tagsRaw, setTagsRaw] = useState((service.tags ?? []).join(", "));
-
-  useEffect(() => {
-    if (open) {
-      setDisplayName(service.display_name || "");
-      setDescription(service.description || "");
-      setKind(normalizeNodeKind(service.kind));
-      setLanguage(service.language || "");
-      setOwnerTeamId(service.owner_team_id || "");
-      setTier(service.tier);
-      setRepoUrl(service.repo_url || "");
-      setOtelName(service.otel_service_name);
-      setTagsRaw((service.tags ?? []).join(", "));
-    }
-  }, [open, service]);
 
   const mut = useMutation({
     mutationFn: (body: Parameters<typeof api.updateService>[1]) =>
@@ -1300,7 +1291,7 @@ function EditServiceModal({
   };
 
   return (
-    <Modal open={open} onClose={onClose} title={`Edit ${service.name}`} size="md">
+    <Modal open onClose={onClose} title={`Edit ${service.name}`} size="md">
       <form onSubmit={handleSubmit} className="space-y-3">
         <div className="grid gap-3 sm:grid-cols-2">
           <div>

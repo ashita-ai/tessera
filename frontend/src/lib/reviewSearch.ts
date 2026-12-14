@@ -13,3 +13,16 @@ export function reviewsForService(changes: ChangeSet[], serviceId: string) {
     change.affected_services?.some((svc) => svc.service_id === serviceId),
   );
 }
+
+export function pendingReviewsPath(serviceId: string) {
+  return `/changesets?status=pending&participant_id=${encodeURIComponent(serviceId)}`;
+}
+
+export function participantLabel(changes: ChangeSet[], id: string) {
+  for (const change of changes) {
+    if (change.service_id === id) return change.service_name;
+    const consumer = change.affected_services?.find((svc) => svc.service_id === id);
+    if (consumer) return consumer.service_name;
+  }
+  return id;
+}

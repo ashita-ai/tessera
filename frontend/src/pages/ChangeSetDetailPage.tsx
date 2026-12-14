@@ -1,4 +1,4 @@
-import { useMemo, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { format } from "date-fns";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -132,6 +132,18 @@ function ChangeSetReview({ id }: { id: string }) {
     return map;
   }, [data]);
 
+  const busy = ackMut.isPending || forceMut.isPending || withdrawMut.isPending || refreshMut.isPending;
+  const status = data?.changeset.status;
+  const previousStatus = useRef(status);
+  useEffect(() => {
+    // A CLI or teammate can resolve the review while this tab watches it.
+    // Local actions already refresh these views through onSettled.
+    if (!busy && previousStatus.current === "pending" && status && status !== "pending") {
+      invalidateContracts(qc, id);
+    }
+    previousStatus.current = status;
+  }, [busy, status, qc, id]);
+
   if (isLoading) {
     return (
       <div className="space-y-4">
@@ -165,7 +177,6 @@ function ChangeSetReview({ id }: { id: string }) {
   const coverageGaps = isPending ? data.coverage_gaps ?? [] : [];
 
   const canReview = isPending && !conflict;
-  const busy = ackMut.isPending || forceMut.isPending || withdrawMut.isPending || refreshMut.isPending;
 
   const handleForceSubmit = (e: FormEvent) => {
     e.preventDefault();

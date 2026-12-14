@@ -871,7 +871,7 @@ export const api = {
   }) => req<SimulateTraceResult>("/api/v1/discover/simulate-trace", { method: "POST", body: JSON.stringify(body) }),
 
   // ChangeSets
-  listChangeSets: (params?: { service_id?: string; status?: string; q?: string; limit?: number; offset?: number }) =>
+  listChangeSets: (params?: { service_id?: string; participant_id?: string; status?: string; q?: string; limit?: number; offset?: number }) =>
     req<{ changesets: ChangeSet[] }>(`/api/v1/changesets${buildQuery(params ?? {})}`),
   getChangeSet: (id: string) => req<ChangeSetDetailResponse>(`/api/v1/changesets/${encodeURIComponent(id)}`),
   acknowledgeChangeSet: (

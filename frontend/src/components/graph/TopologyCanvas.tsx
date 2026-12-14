@@ -1,4 +1,4 @@
-import { useId, useImperativeHandle, useLayoutEffect, useRef, useState, type Ref } from "react";
+import { useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type Ref } from "react";
 import { select, zoom, zoomIdentity, zoomTransform, type ZoomBehavior } from "d3";
 import type { GraphEdge, GraphNode } from "@/lib/api";
 import { formatCompact, formatLatency, getNodeColor, nodeKindLabel, normalizeNodeKind } from "@/lib/utils";
@@ -66,12 +66,13 @@ export function TopologyCanvas({ layout, width, edges, controls, selectedId, mat
   const neighborhood = active && directNeighbors(active, edges);
   const labels = metrics ? metricLabels(edges, positions) : [];
 
-  // D3 owns the viewport transform. Hover, search, selection and metric
-  // changes only affect the contents, never the user's zoom or pan.
+  // Fresh traffic counts replace the node objects but leave the map bounds
+  // unchanged. Preserve the user's zoom and pan across those refreshes.
+  const { x, y, k } = useMemo(() => fitBoxes(boxes, width, height), [boxes, width, height]);
   useLayoutEffect(() => {
     const root = svg.current!;
     const group = viewport.current!;
-    const fit = transformFor(boxes, width, height);
+    const fit = zoomIdentity.translate(x, y).scale(k);
     const panZoom = zoom<SVGSVGElement, unknown>()
       .scaleExtent([Math.min(0.25, fit.k), 4])
       .filter((event) => {
@@ -89,7 +90,7 @@ export function TopologyCanvas({ layout, width, edges, controls, selectedId, mat
       select(root).on(".zoom", null).interrupt();
       behavior.current = null;
     };
-  }, [boxes, width, height]);
+  }, [x, y, k, height]);
 
   // A search jump or keyboard move can target a card outside both the
   // zoomed SVG and the visible part of a tall, scrolling mobile page.
