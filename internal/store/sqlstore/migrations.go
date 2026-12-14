@@ -274,12 +274,43 @@ func migrationFingerprint() string {
 }
 
 func (s *SQLStore) migrate(ctx context.Context) error {
+	if s.dialect == DialectSQLite {
+		return s.migrateSQLite(ctx)
+	}
 	tx, err := s.pool.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
+	if err := s.applySchema(ctx, tx); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
 
+func (s *SQLStore) migrateSQLite(ctx context.Context) error {
+	// The first CREATE IF NOT EXISTS may only read an existing schema.
+	// A deferred transaction then has to upgrade its snapshot to a writer,
+	// which can fail immediately with SQLITE_BUSY despite busy_timeout.
+	// Reserve the writer before inspecting the schema, on this connection only.
+	conn, err := s.pool.Conn(ctx)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	if _, err = conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
+		return fmt.Errorf("lock schema: %w", err)
+	}
+	if err = s.applySchema(ctx, conn); err == nil {
+		_, err = conn.ExecContext(ctx, "COMMIT")
+	}
+	if err != nil {
+		_, _ = conn.ExecContext(context.Background(), "ROLLBACK")
+	}
+	return err
+}
+
+func (s *SQLStore) applySchema(ctx context.Context, tx executor) error {
 	var fingerprint string
 	jsonType := "TEXT"
 	if s.dialect == DialectPostgres {
@@ -305,7 +336,7 @@ func (s *SQLStore) migrate(ctx context.Context) error {
 			return fmt.Errorf("read migration history: %w", err)
 		}
 		if applied {
-			return tx.Commit()
+			return nil
 		}
 	}
 	for i, stmt := range schemaStatements {
@@ -332,5 +363,5 @@ func (s *SQLStore) migrate(ctx context.Context) error {
 			return fmt.Errorf("record migration: %w", err)
 		}
 	}
-	return tx.Commit()
+	return nil
 }
