@@ -106,6 +106,8 @@ curl -s -X POST http://localhost:9440/api/v1/services/orders-api/interfaces \
 
 Specify `?environment=staging` on check or publish to resolve a service ID or name within staging. A missing match returns 404. The CLI sends the manifest environment when supplied. Use `--environment` to select it explicitly for `check`, `publish` or `changeset ack`.
 
+Each version belongs to a single revision of an interface. If an edit requests a version already published on that interface, check and publish return HTTP 409 `CONTRACT_VERSION_EXISTS` before opening a review. This includes deprecated versions. Choose an unused version and recheck. A checked submission whose version was taken after the check returns `CHECK_STALE`. Retrying the unchanged active contract remains a no-op.
+
 ### Check a Proposed Contract Change (`POST /api/v1/services/{id}/check`)
 
 ```bash

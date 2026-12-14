@@ -235,6 +235,20 @@ func (c *Coordinator) check(ctx context.Context, svc *domain.Service, in Publish
 				return nil, err
 			}
 		}
+		// Published versions are immutable, including those no longer active.
+		// Reject a collision before opening a review that could never publish.
+		if existingIface != nil && (activeContract == nil || len(diffRes.Changes) != 0) {
+			_, err := c.store.GetContractByVersion(ctx, existingIface.ID, proposedVer)
+			if err == nil {
+				if in.CheckToken != "" {
+					return nil, domain.Conflict("CHECK_STALE", fmt.Sprintf("Version %q of %s is already published. Check the latest contract and choose an unused version.", proposedVer, sub.InterfaceName))
+				}
+				return nil, domain.Conflict("CONTRACT_VERSION_EXISTS", fmt.Sprintf("Version %q of %s is already published. Choose an unused version before requesting review.", proposedVer, sub.InterfaceName))
+			}
+			if !errors.Is(err, domain.ErrNotFound) {
+				return nil, err
+			}
+		}
 
 		if diffRes.IsBreaking {
 			hasBreaking = true
