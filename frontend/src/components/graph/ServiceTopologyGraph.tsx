@@ -3,7 +3,7 @@ import type { GraphNode, NodeKind, ServiceGraph } from "@/lib/api";
 import { cn, formatCompact, nodeKindColor, nodeKindLabel, normalizeNodeKind } from "@/lib/utils";
 import { CloseIcon, FitIcon } from "@/components/shared/Icons";
 import { TopologyCanvas, nodeIcons, type CanvasControls } from "./TopologyCanvas";
-import { directNeighbors, isObserved, layoutGraph, matchesNode, type LayoutMode } from "./topologyLayout";
+import { directNeighbors, filterLinks, isObserved, layoutGraph, matchingNodes, type LayoutMode } from "./topologyLayout";
 
 interface Props {
   graph: ServiceGraph;
@@ -46,31 +46,37 @@ export function ServiceTopologyGraph({
     return totals;
   }, [graph.nodes]);
 
+  const isolatedCount = useMemo(() => filterLinks(graph, "isolated").nodes.length, [graph]);
   const { nodes, edges } = useMemo(() => {
-    const eligible = graph.nodes.filter((node) => kind === "all" || normalizeNodeKind(node.kind) === kind);
+    const filtered = filterLinks(graph, source);
+    const eligible = filtered.nodes.filter((node) => kind === "all" || normalizeNodeKind(node.kind) === kind);
     const ids = new Set(eligible.map((node) => node.id));
-    const links = graph.edges.filter((edge) => {
-      if (!ids.has(edge.consumer_id) || !ids.has(edge.producer_id)) return false;
-      if (source === "all") return true;
-      if (source === "undeclared") return edge.undeclared;
-      return source === "otlp" ? isObserved(edge) : edge.sources?.includes(source);
-    });
-    if (focus) {
-      const visible = directNeighbors(focus, links);
-      return {
-        nodes: eligible.filter((node) => visible.has(node.id)),
-        edges: links.filter((edge) => edge.consumer_id === focus || edge.producer_id === focus),
-      };
-    }
-    if (source === "all") return { nodes: eligible, edges: links };
-    const connected = new Set(links.flatMap((edge) => [edge.consumer_id, edge.producer_id]));
-    return { nodes: eligible.filter((node) => connected.has(node.id)), edges: links };
+    const links = filtered.edges.filter((edge) => ids.has(edge.consumer_id) && ids.has(edge.producer_id));
+    if (!focus) return { nodes: eligible, edges: links };
+    const visible = directNeighbors(focus, links);
+    return {
+      nodes: eligible.filter((node) => visible.has(node.id)),
+      edges: links.filter((edge) => edge.consumer_id === focus || edge.producer_id === focus),
+    };
   }, [graph, kind, source, focus]);
 
   const selected = nodes.find((node) => node.id === selectedNodeId);
-  const matches = highlightQuery.trim()
-    ? new Set(nodes.filter((node) => matchesNode(node, highlightQuery)).map((node) => node.id))
-    : undefined;
+  const neighbors = useMemo(() => {
+    if (!selected) return [];
+    const callers = new Set<string>();
+    const dependencies = new Set<string>();
+    for (const edge of edges) {
+      if (edge.producer_id === selected.id) callers.add(edge.consumer_id);
+      if (edge.consumer_id === selected.id) dependencies.add(edge.producer_id);
+    }
+    return [
+      { label: "Called by", nodes: nodes.filter((node) => callers.has(node.id)) },
+      { label: "Calls", nodes: nodes.filter((node) => dependencies.has(node.id)) },
+    ].filter((group) => group.nodes.length);
+  }, [selected, nodes, edges]);
+  const results = useMemo(() => matchingNodes(nodes, edges, highlightQuery), [nodes, edges, highlightQuery]);
+  const matches = highlightQuery.trim() ? new Set(results.map((node) => node.id)) : undefined;
+  const selectedIndex = results.findIndex((node) => node.id === selectedNodeId);
   const layout = useMemo(() => layoutGraph(nodes, edges, width, height, mode), [nodes, edges, width, height, mode]);
 
   const reset = () => {
@@ -83,6 +89,14 @@ export function ServiceTopologyGraph({
   const select = (node?: GraphNode) => {
     if (!node || !selectedNodeId) setFocus(undefined);
     onSelectNode(node);
+  };
+  const jumpTo = (node: GraphNode) => {
+    select(node);
+    // Wait for the selected-node controls to take their place above the SVG.
+    requestAnimationFrame(() => {
+      container.current?.scrollIntoView({ block: "start" });
+      controls.current?.reveal(node.id);
+    });
   };
   const filtered = kind !== "all" || source !== "all" || focus;
   const observed = graph.edges.some(isObserved);
@@ -121,6 +135,12 @@ export function ServiceTopologyGraph({
               <select aria-label="Connection type" className={control} value={source}
                 onChange={(event) => { select(); setSource(event.target.value); }}>
                 <option value="all">All links</option>
+                {isolatedCount > 0 && (
+                  <>
+                    <option value="connected">Connected ({graph.nodes.length - isolatedCount})</option>
+                    <option value="isolated">Isolated ({isolatedCount})</option>
+                  </>
+                )}
                 <option value="static">Code scan</option>
                 <option value="declared">Declared</option>
                 <option value="otlp">OTLP traffic</option>
@@ -143,23 +163,57 @@ export function ServiceTopologyGraph({
           {(matches || selected) && (
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line bg-accent-dim px-3 py-2 text-xs">
               {matches && (
-                <div className="flex items-center gap-2" role="status">
-                  <span>{matches.size} {matches.size === 1 ? "match" : "matches"}</span>
-                  {!!matches.size && (
-                    <button type="button" className="text-accent hover:underline" onClick={() => {
-                      const results = nodes.filter((node) => matches.has(node.id));
-                      const index = results.findIndex((node) => node.id === selectedNodeId);
-                      select(results[(index + 1) % results.length]);
-                    }}>
+                <div className="flex min-w-0 flex-wrap items-center gap-2">
+                  <span role="status">{matches.size} {matches.size === 1 ? "match" : "matches"}</span>
+                  {matches.size > 1 && (
+                    <select
+                      aria-label="Choose matching node"
+                      value={selectedIndex < 0 ? "" : selectedIndex}
+                      onChange={(event) => jumpTo(results[Number(event.target.value)])}
+                      className={cn(control, "w-44 max-w-full")}
+                    >
+                      <option value="" disabled>Jump to a node</option>
+                      {results.map((node, index) => <option value={index} key={node.id}>{node.name}</option>)}
+                    </select>
+                  )}
+                  {matches.size > 0 ? (
+                    <button type="button" className="py-1 text-accent hover:underline"
+                      onClick={() => jumpTo(results[(selectedIndex + 1) % results.length])}>
                       {matches.size > 1 ? "Next match" : "Select match"}
                     </button>
-                  )}
-                  <button type="button" onClick={onClearSearch} className="text-t2 hover:text-t1">Clear search</button>
+                  ) : filtered ? (
+                    <button type="button" className="py-1 text-accent hover:underline" onClick={() => {
+                      setKind("all");
+                      setSource("all");
+                      select();
+                    }}>
+                      Search all nodes
+                    </button>
+                  ) : null}
+                  <button type="button" onClick={onClearSearch} className="py-1 text-t2 hover:text-t1">Clear search</button>
                 </div>
               )}
               {selected && (
-                <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
-                  <span className="min-w-0 flex-auto font-mono text-t1 [overflow-wrap:anywhere]">{selected.name}</span>
+                <div className="flex min-w-0 flex-auto flex-wrap items-center gap-2">
+                  <span role="status" className="min-w-0 flex-auto font-mono text-t1 [overflow-wrap:anywhere]">{selected.name}</span>
+                  {neighbors.length > 0 && (
+                    <select
+                      className={cn(control, "w-40 max-w-full")}
+                      aria-label="Jump to a caller or dependency"
+                      value=""
+                      onChange={(event) => {
+                        const node = nodes.find((item) => item.id === event.target.value);
+                        if (node) jumpTo(node);
+                      }}
+                    >
+                      <option value="" disabled>Follow a link</option>
+                      {neighbors.map((group) => (
+                        <optgroup key={group.label} label={`${group.label} (${group.nodes.length})`}>
+                          {group.nodes.map((node) => <option key={node.id} value={node.id}>{node.name}</option>)}
+                        </optgroup>
+                      ))}
+                    </select>
+                  )}
                   <button type="button" className={control} aria-pressed={!!focus}
                     onClick={() => setFocus(focus ? undefined : selected.id)}>
                     {focus ? "Show all" : "Focus connections"}
@@ -195,6 +249,7 @@ export function ServiceTopologyGraph({
             <span className="text-t2" role="status">
               {nodes.length} {nodes.length === 1 ? "node" : "nodes"} · {edges.length} {edges.length === 1 ? "link" : "links"}
               {selected && ` · ${formatCompact(selected.observed_calls)} observed calls`}
+              {!filtered && isolatedCount > 0 && ` · ${isolatedCount} isolated`}
             </span>
             <div className="flex flex-wrap items-center gap-3 text-t2">
               {kinds.filter((key) => counts[key]).map((key) => {

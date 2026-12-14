@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  directNeighbors, edgePath, fitBoxes, layoutGraph, matchesNode, topologySource, wrapNodeName,
+  directNeighbors, edgePath, filterLinks, fitBoxes, keyboardTarget, layoutGraph, matchesNode, matchingNodes, topologySource, wrapNodeName,
 } from "../src/components/graph/topologyLayout.ts";
 
 function graph(count) {
@@ -105,4 +105,48 @@ test("same-column, self and reverse edges all produce finite coordinates", () =>
       assert.doesNotMatch(path, /NaN|Infinity/);
     }
   }
+});
+
+test("search ranks exact names first and uses operation evidence from both endpoints", () => {
+  const nodes = [
+    { id: "a", name: "legacy-catalog" },
+    { id: "b", name: "catalog-worker", tags: ["nightly"] },
+    { id: "c", name: "catalog", protocols: ["grpc"] },
+    { id: "d", name: "gateway", environment: "test" },
+  ];
+  const links = [
+    { consumer_id: "d", producer_id: "c", operations: [{ operation_key: "Shop/GetItem" }] },
+    { consumer_id: "a", producer_id: "c", operations: [{ operation_key: "*" }] },
+  ];
+  const ids = (query) => matchingNodes(nodes, links, query).map((node) => node.id);
+  assert.deepEqual(ids(" catalog "), ["c", "b", "a"]);
+  assert.deepEqual(ids("getitem"), ["c", "d"]);
+  assert.deepEqual(ids("*"), []);
+  assert.deepEqual(ids("gRPC"), ["c"]);
+  assert.deepEqual(ids("NIGHTLY"), ["b"]);
+  assert.deepEqual(ids("test"), ["d"]);
+});
+
+test("connection filters keep candidates distinct and only include links between visible nodes", () => {
+  const data = graph(9);
+  const one = data.edges[0];
+  one.sources = ["otlp"];
+  one.undeclared = true;
+  const connected = filterLinks(data, "connected");
+  const isolated = filterLinks(data, "isolated");
+  assert.equal(connected.nodes.length + isolated.nodes.length, data.nodes.length);
+  assert.equal(isolated.nodes.length, 2);
+  assert.equal(isolated.edges.length, 0);
+  assert.deepEqual(filterLinks(data, "otlp").edges, [one]);
+  assert.deepEqual(filterLinks(data, "undeclared").edges, [one]);
+  assert.equal(filterLinks(data, "declared").nodes.length, 0);
+  assert.equal(filterLinks(data, "all"), data);
+});
+
+test("arrow keys move by visual position independent of API order", () => {
+  const boxes = [{ x: 20, y: 10 }, { x: 10, y: 10 }, { x: 10, y: 0 }, { x: 20, y: 0 }];
+  assert.equal(keyboardTarget(boxes, boxes[0], "ArrowLeft"), 1);
+  assert.equal(keyboardTarget(boxes, boxes[0], "ArrowUp"), 3);
+  assert.equal(keyboardTarget(boxes, boxes[0], "ArrowRight"), -1);
+  assert.equal(keyboardTarget(boxes, boxes[0], "Enter"), -1);
 });

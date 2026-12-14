@@ -3,12 +3,13 @@ import { select, zoom, zoomIdentity, zoomTransform, type ZoomBehavior } from "d3
 import type { GraphEdge, GraphNode } from "@/lib/api";
 import { formatCompact, formatLatency, getNodeColor, nodeKindLabel, normalizeNodeKind } from "@/lib/utils";
 import { DatabaseIcon, GlobeIcon, QueueIcon, ServiceIcon } from "@/components/shared/Icons";
-import { directNeighbors, edgePath, fitBoxes, isObserved, type layoutGraph, type NodeBox, type Point } from "./topologyLayout";
+import { directNeighbors, edgePath, fitBoxes, isObserved, keyboardTarget, type layoutGraph, type NodeBox, type Point } from "./topologyLayout";
 
 export const nodeIcons = { service: ServiceIcon, database: DatabaseIcon, queue: QueueIcon, external: GlobeIcon };
 export interface CanvasControls {
   zoomBy: (factor: number) => void;
   fit: () => void;
+  reveal: (id: string) => void;
 }
 
 interface Props {
@@ -55,11 +56,13 @@ export function TopologyCanvas({ layout, width, edges, controls, selectedId, mat
   const drag = useRef<(Point & { id: string; moved: boolean }) | null>(null);
   const [offsets, setOffsets] = useState<Map<string, Point>>(new Map());
   const [hoverId, setHoverId] = useState<string>();
+  const [tabStop, setTabStop] = useState<string>();
   const marker = useId();
   const { boxes, gap, pitchY, height } = layout;
   const placed = boxes.map((box) => ({ ...box, ...offsets.get(box.node.id) }));
   const positions = new Map(placed.map((box) => [box.node.id, box]));
-  const active = hoverId || selectedId;
+  const active = hoverId || (selectedId && (!matches || matches.has(selectedId)) ? selectedId : undefined);
+  const entryId = tabStop && positions.has(tabStop) ? tabStop : selectedId ?? boxes[0]?.node.id;
   const neighborhood = active && directNeighbors(active, edges);
   const labels = metrics ? metricLabels(edges, positions) : [];
 
@@ -77,7 +80,8 @@ export function TopologyCanvas({ layout, width, edges, controls, selectedId, mat
       })
       .on("zoom", (event) => {
         group.setAttribute("transform", event.transform.toString());
-        root.style.touchAction = event.transform.k > fit.k ? "none" : "pan-y";
+        // Tall maps must still let touch users scroll the page to reach Fit.
+        root.style.touchAction = event.transform.k > fit.k && height < window.innerHeight * 0.8 ? "none" : "pan-y";
       });
     behavior.current = panZoom;
     select(root).call(panZoom).call(panZoom.transform, fit);
@@ -87,7 +91,31 @@ export function TopologyCanvas({ layout, width, edges, controls, selectedId, mat
     };
   }, [boxes, width, height]);
 
+  // A search jump or keyboard move can target a card outside both the
+  // zoomed SVG and the visible part of a tall, scrolling mobile page.
+  const reveal = (id: string) => {
+    const root = svg.current;
+    const box = positions.get(id);
+    const zoomer = behavior.current;
+    if (!root || !box || !zoomer) return;
+    const view = zoomTransform(root);
+    const [left, top] = view.apply([box.x - box.width / 2, box.y - box.height / 2]);
+    const right = left + box.width * view.k;
+    const bottom = top + box.height * view.k;
+    const k = Math.min((width - 24) / box.width, view.k < 0.8 ? 1 : view.k);
+    const visibleHeight = Math.min(height, Math.max(160, window.innerHeight - root.getBoundingClientRect().top - 12));
+    if (left < 0 || top < 0 || right > width || bottom > visibleHeight || view.k !== k) {
+      const next = zoomIdentity.translate(width / 2 - box.x * k, visibleHeight / 2 - box.y * k).scale(k);
+      select(root).call(zoomer.transform, next);
+    }
+    setTabStop(id);
+  };
+
   useImperativeHandle(controls, () => ({
+    reveal: (id) => {
+      setHoverId(undefined);
+      reveal(id);
+    },
     zoomBy: (factor) => {
       if (svg.current && behavior.current) select(svg.current).call(behavior.current.scaleBy, factor);
     },
@@ -104,7 +132,7 @@ export function TopologyCanvas({ layout, width, edges, controls, selectedId, mat
     <svg
       ref={svg}
       role="group"
-      aria-label="Dependency map. Arrows point from callers to dependencies. Choose a node to inspect its connections."
+      aria-label="Dependency map. Use arrow keys to move between nodes and Enter to select one."
       className="block w-full cursor-grab active:cursor-grabbing"
       style={{
         height,
@@ -174,26 +202,27 @@ export function TopologyCanvas({ layout, width, edges, controls, selectedId, mat
               role="button"
               aria-label={`${node.name}, ${nodeKindLabel(kind)}${status ? ", " + status : ""}`}
               aria-pressed={selected}
-              tabIndex={0}
+              tabIndex={entryId === node.id ? 0 : -1}
               transform={`translate(${x - w / 2},${y - h / 2})`}
-              opacity={(neighborhood && !neighborhood.has(node.id)) || (!active && matches && !highlighted) ? 0.36 : 1}
+              opacity={!highlighted && ((neighborhood && !neighborhood.has(node.id)) || (!active && matches)) ? 0.4 : 1}
               onPointerEnter={(event) => { if (event.pointerType === "mouse") setHoverId(node.id); }}
               onPointerLeave={() => setHoverId(undefined)}
               onFocus={(event) => {
                 if (!event.currentTarget.matches(":focus-visible")) return;
                 setHoverId(node.id);
-                const root = svg.current!;
-                const zoomState = zoomTransform(root);
-                const [left, top] = zoomState.apply([x - w / 2, y - h / 2]);
-                if (left < 0 || top < 0 || left + w * zoomState.k > width || top + h * zoomState.k > height) {
-                  select(root).call(behavior.current!.translateTo, x, y);
-                }
+                reveal(node.id);
               }}
               onBlur={() => setHoverId(undefined)}
               onKeyDown={(event) => {
                 if (event.key === "Enter" || event.key === " ") {
                   event.preventDefault();
                   onSelect(node);
+                } else if (event.key.startsWith("Arrow")) {
+                  event.preventDefault();
+                  const index = keyboardTarget(placed, { x, y }, event.key);
+                  const next = svg.current?.querySelectorAll<SVGGElement>(".service-node")[index];
+                  next?.focus({ preventScroll: true });
+                  next?.scrollIntoView({ block: "nearest", inline: "nearest" });
                 }
               }}
               onPointerDown={(event) => {

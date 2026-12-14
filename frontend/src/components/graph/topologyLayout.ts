@@ -1,5 +1,5 @@
 import { forceCollide, forceLink, forceManyBody, forceSimulation, forceX, forceY } from "d3";
-import type { GraphEdge, GraphNode } from "@/lib/api";
+import type { GraphEdge, GraphNode, ServiceGraph } from "@/lib/api";
 
 export type LayoutMode = "flow" | "force";
 export type Point = { x: number; y: number };
@@ -12,8 +12,67 @@ export type NodeBox = Point & {
 
 export function matchesNode(node: GraphNode, term: string) {
   const query = term.trim().toLowerCase();
-  return [node.name, node.display_name, node.team_name, node.language, node.kind, ...(node.inferred_owners ?? [])]
-    .some((value) => value?.toLowerCase().includes(query));
+  return [
+    node.name, node.display_name, node.team_name, node.language, node.kind, node.environment,
+    ...(node.inferred_owners ?? []), ...(node.protocols ?? []), ...(node.tags ?? []),
+  ].some((value) => value?.toLowerCase().includes(query));
+}
+
+// Search only the current view. A known operation identifies both ends of
+// a call, while a wildcard connection has no operation evidence.
+export function matchingNodes(nodes: GraphNode[], edges: GraphEdge[], term: string) {
+  const query = term.trim().toLowerCase();
+  if (!query) return [];
+  const related = new Set<string>();
+  for (const edge of edges) {
+    if (edge.operations?.some(({ operation_key: key }) => key && key !== "*" && key.toLowerCase().includes(query))) {
+      related.add(edge.consumer_id);
+      related.add(edge.producer_id);
+    }
+  }
+  const rank = (node: GraphNode) => {
+    const name = node.name.toLowerCase();
+    return name === query ? 0 : name.startsWith(query) ? 1 : name.includes(query) ? 2 : 3;
+  };
+  return nodes.filter((node) => related.has(node.id) || matchesNode(node, query))
+    .sort((a, b) => rank(a) - rank(b));
+}
+
+export function filterLinks(graph: ServiceGraph, source: string): ServiceGraph {
+  if (source === "all") return graph;
+  const edges = graph.edges.filter((edge) => {
+    if (source === "connected" || source === "isolated") return true;
+    if (source === "undeclared") return edge.undeclared;
+    return source === "otlp" ? isObserved(edge) : edge.sources?.includes(source);
+  });
+  const connected = new Set(edges.flatMap((edge) => [edge.consumer_id, edge.producer_id]));
+  const isolated = source === "isolated";
+  return { nodes: graph.nodes.filter((node) => connected.has(node.id) !== isolated), edges: isolated ? [] : edges };
+}
+
+const arrows: Record<string, Point> = {
+  ArrowDown: { x: 0, y: 1 }, ArrowUp: { x: 0, y: -1 },
+  ArrowRight: { x: 1, y: 0 }, ArrowLeft: { x: -1, y: 0 },
+};
+
+// Prefer a straight step, then a nearby diagonal at the end of a short row.
+export function keyboardTarget(boxes: NodeBox[], origin: Point, key: string) {
+  const direction = arrows[key];
+  if (!direction) return -1;
+  let nearest = -1;
+  let score = Infinity;
+  boxes.forEach(({ x, y }, index) => {
+    const dx = x - origin.x;
+    const dy = y - origin.y;
+    const forward = dx * direction.x + dy * direction.y;
+    if (forward <= 0) return;
+    const sideways = Math.abs(dx * direction.y - dy * direction.x);
+    if (forward + 2 * sideways < score) {
+      nearest = index;
+      score = forward + 2 * sideways;
+    }
+  });
+  return nearest;
 }
 
 export function isObserved(edge: GraphEdge) {
@@ -196,7 +255,7 @@ export function layoutGraph(nodes: GraphNode[], edges: GraphEdge[], width: numbe
   });
   const cardHeight = Math.max(38, ...boxes.map((box) => box.height));
   const gap = cols < 2 ? minGap : Math.max(minGap, Math.min(135, (width - 24 - cols * cardWidth) / (cols - 1)));
-  const rowHeight = cardHeight + 18;
+  const rowHeight = cardHeight + (width < 500 ? 10 : 18);
   if (mode === "flow") flowPositions(boxes, edges, cols, Math.floor((height - 20) / rowHeight));
   else forcePositions(boxes, edges, cols);
   const rowCount = boxes.reduce((max, box) => Math.max(max, box.y + 1), 0);
