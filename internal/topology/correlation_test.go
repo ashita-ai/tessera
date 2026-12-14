@@ -13,6 +13,7 @@ import (
 	resourcepb "go.opentelemetry.io/proto/otlp/resource/v1"
 	tracepb "go.opentelemetry.io/proto/otlp/trace/v1"
 
+	"github.com/ashita-ai/tessera/internal/domain"
 	"github.com/ashita-ai/tessera/internal/store/sqlstore"
 )
 
@@ -101,10 +102,10 @@ func TestPendingCallLifetimeCapacityAndIdentity(t *testing.T) {
 	}
 	foreign := key(2)
 	foreign.traceID = "ponmlkjihgfedcba"
-	if _, matched := cache.match(spanInfo{parent: foreign}, true, now); matched {
+	if _, result := cache.match(spanInfo{parent: foreign}, true, now); result == matched {
 		t.Fatal("matched different traces")
 	}
-	if _, matched := cache.match(spanInfo{parent: key(3)}, true, now.Add(pendingCallWindow)); matched || len(cache.index) != 1 {
+	if _, result := cache.match(spanInfo{parent: key(3)}, true, now.Add(pendingCallWindow)); result == matched || len(cache.index) != 1 {
 		t.Fatal("matched expired calls")
 	}
 }
@@ -119,7 +120,7 @@ func TestCallCacheConcurrentDelivery(t *testing.T) {
 		key := spanKey{"abcdefghijklmnop", string(id[:])}
 		for _, server := range []bool{false, true} {
 			wg.Go(func() {
-				if _, ok := cache.match(spanInfo{key: key, parent: key}, server, time.Now()); ok {
+				if _, ok := cache.match(spanInfo{key: key, parent: key}, server, time.Now()); ok == matched {
 					completed.Add(1)
 				}
 			})
@@ -128,5 +129,108 @@ func TestCallCacheConcurrentDelivery(t *testing.T) {
 	wg.Wait()
 	if completed.Load() != 1000 || len(cache.index) != 0 {
 		t.Fatalf("completed %d pending %d", completed.Load(), len(cache.index))
+	}
+}
+
+func TestClientMethodWaitsForServerRoute(t *testing.T) {
+	for _, tc := range []struct {
+		name            string
+		server, validID bool
+		want            string
+	}{
+		{"matched", true, true, "GET /orders/{id}"},
+		{"shutdown fallback", false, true, "*"},
+		{"invalid trace fallback", false, false, "*"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			st, err := sqlstore.Open(ctx, "sqlite://:memory:")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer st.Close()
+			r := NewOTLPReceiver(st)
+			attr := func(k, v string) *commonpb.KeyValue {
+				return &commonpb.KeyValue{Key: k, Value: &commonpb.AnyValue{Value: &commonpb.AnyValue_StringValue{StringValue: v}}}
+			}
+			export := func(name string, span *tracepb.Span) *IngestSummary {
+				t.Helper()
+				summary, err := r.IngestRequest(ctx, &coltracepb.ExportTraceServiceRequest{ResourceSpans: []*tracepb.ResourceSpans{{
+					Resource:   &resourcepb.Resource{Attributes: []*commonpb.KeyValue{attr("service.name", name)}},
+					ScopeSpans: []*tracepb.ScopeSpans{{Spans: []*tracepb.Span{span}}},
+				}}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				return summary
+			}
+			client := &tracepb.Span{
+				Kind: tracepb.Span_SPAN_KIND_CLIENT, Name: "GET", SpanId: []byte("12345678"),
+				Attributes:        []*commonpb.KeyValue{attr("server.address", "orders")},
+				StartTimeUnixNano: 1e9, EndTimeUnixNano: 1011e6,
+			}
+			if tc.validID {
+				client.TraceId = []byte("abcdefghijklmnop")
+			}
+			first := export("checkout", client)
+			if (first.EdgesRecorded == 0) != tc.validID {
+				t.Fatalf("initial batch %+v", first)
+			}
+			if err := r.FlushPeerHints(ctx, false); err != nil {
+				t.Fatal(err)
+			}
+			if tc.server {
+				second := export("orders", &tracepb.Span{
+					Kind: tracepb.Span_SPAN_KIND_SERVER, Name: "GET /orders/{id}", TraceId: client.TraceId, ParentSpanId: client.SpanId,
+					StartTimeUnixNano: 1e9, EndTimeUnixNano: 1023e6, Status: &tracepb.Status{Code: tracepb.Status_STATUS_CODE_ERROR},
+				})
+				if second.EdgesRecorded != 1 {
+					t.Fatal(second)
+				}
+			}
+			for range 2 {
+				if err := r.FlushPeerHints(ctx, true); err != nil {
+					t.Fatal(err)
+				}
+			}
+			rows, err := st.ListAllDependencies(ctx)
+			if err != nil || len(rows) != 1 || rows[0].OperationKey != tc.want || rows[0].CallCount != 1 {
+				t.Fatalf("got %+v %v", rows, err)
+			}
+			if tc.server && (rows[0].ErrorCount != 1 || rows[0].LatencyP99Ms != 23) {
+				t.Fatalf("missing server metrics %+v", rows)
+			}
+			if !tc.server && rows[0].LatencyP99Ms != 11 {
+				t.Fatalf("missing client duration %+v", rows)
+			}
+		})
+	}
+}
+
+func TestPendingPeerCapacityAndExpiration(t *testing.T) {
+	now := time.Now()
+	var c callCache
+	client := spanInfo{kind: tracepb.Span_SPAN_KIND_CLIENT, operationKey: "POST", protocol: domain.ProtocolOpenAPI,
+		service: nodeRef{name: "caller"}, peerService: nodeRef{name: "api"}, peerKind: domain.NodeService}
+	for i := 1; i <= peerHintLimit; i++ {
+		var id [8]byte
+		binary.BigEndian.PutUint64(id[:], uint64(i))
+		client.key = spanKey{"abcdefghijklmnop", string(id[:])}
+		if _, result := c.match(client, false, now); result != deferredPeer {
+			t.Fatalf("entry %d", i)
+		}
+	}
+	client.key.traceID = "ponmlkjihgfedcba"
+	if _, result := c.match(client, false, now); result != unmatched {
+		t.Fatal("saturated cache must fall back immediately")
+	}
+	if got := c.takeHints(now.Add(peerHintWindow-time.Second), false); len(got) != 0 {
+		t.Fatal("early flush")
+	}
+	if got := c.takeHints(now.Add(peerHintWindow), false); len(got) != peerHintLimit {
+		t.Fatal("lost pending hints", len(got))
+	}
+	if len(c.hints)+len(c.index) != 0 {
+		t.Fatal("pending calls retained")
 	}
 }

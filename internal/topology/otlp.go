@@ -184,6 +184,21 @@ func (r *OTLPReceiver) IngestRequest(ctx context.Context, req *coltracepb.Export
 		}
 	}
 
+	return r.ingestSpans(ctx, spans, clients)
+}
+
+// FlushPeerHints commits method-only client spans with no server match.
+// A server should call this periodically and once with all=true after drain.
+func (r *OTLPReceiver) FlushPeerHints(ctx context.Context, all bool) error {
+	spans := r.pending.takeHints(time.Now(), all)
+	if len(spans) == 0 {
+		return nil
+	}
+	_, err := r.ingestSpans(ctx, spans, nil)
+	return err
+}
+
+func (r *OTLPReceiver) ingestSpans(ctx context.Context, spans []spanInfo, clients map[spanKey]spanInfo) (*IngestSummary, error) {
 	summary := &IngestSummary{SpansProcessed: len(spans)}
 	if len(spans) == 0 {
 		return summary, nil
@@ -320,7 +335,7 @@ func (r *OTLPReceiver) IngestRequest(ctx context.Context, req *coltracepb.Export
 			if parent, ok := clients[sp.parent]; ok {
 				correlatedClientSpans[parent.key] = true
 				recordCall(parent.service, parent.operationKey, sp.service, sp.operationKey, sp.durationMs, sp.isError, sp.endTime)
-			} else if parent, ok := r.pending.match(sp, true, time.Now()); ok {
+			} else if parent, result := r.pending.match(sp, true, time.Now()); result == matched {
 				recordCall(parent.service, parent.operation, sp.service, sp.operationKey, sp.durationMs, sp.isError, sp.endTime)
 			}
 		}
@@ -333,7 +348,11 @@ func (r *OTLPReceiver) IngestRequest(ctx context.Context, req *coltracepb.Export
 			continue
 		}
 		if sp.kind == tracepb.Span_SPAN_KIND_CLIENT {
-			if server, ok := r.pending.match(sp, false, time.Now()); ok {
+			server, result := r.pending.match(sp, false, time.Now())
+			switch result {
+			case deferredPeer:
+				continue
+			case matched:
 				recordCall(sp.service, sp.operationKey, server.service, server.operation, server.durationMs, server.isError, server.endTime)
 				continue
 			}
@@ -341,11 +360,8 @@ func (r *OTLPReceiver) IngestRequest(ctx context.Context, req *coltracepb.Export
 		if sp.peerService == (nodeRef{}) || sp.peerService == sp.service {
 			continue
 		}
-		op := sp.peerOperation
-		if op == "" {
-			op = sp.operationKey
-		}
-		if op == "" {
+		op := firstNonEmpty(sp.peerOperation, sp.operationKey, "*")
+		if incompleteHTTPPeer(sp) {
 			op = "*"
 		}
 		pKind := sp.peerKind

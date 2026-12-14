@@ -223,23 +223,36 @@ func runServer(cmd *cobra.Command, cfg config.Config, start serverStart) error {
 	// Drain in-flight requests before closing the store.
 	served := make(chan error, 1)
 	go func() { served <- httpSrv.Serve(listener) }()
-	select {
-	case err := <-served:
-		if grpcSrv != nil {
-			grpcSrv.Stop()
+	ticker := time.NewTicker(3 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ticker.C:
+			// Finish incomplete peer hints even when the exporter goes quiet.
+			flushCtx, done := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			err := otlpRx.FlushPeerHints(flushCtx, false)
+			done()
+			if err != nil {
+				logger.Warn("could not record pending OTLP calls", "error", err)
+			}
+		case err := <-served:
+			if grpcSrv != nil {
+				grpcSrv.Stop()
+			}
+			if errors.Is(err, http.ErrServerClosed) {
+				return nil
+			}
+			return err
+		case <-ctx.Done():
+			shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			if grpcSrv != nil {
+				stop := time.AfterFunc(5*time.Second, grpcSrv.Stop)
+				defer stop.Stop()
+				grpcSrv.GracefulStop()
+			}
+			shutdownErr := httpSrv.Shutdown(shutCtx)
+			return errors.Join(shutdownErr, otlpRx.FlushPeerHints(shutCtx, true))
 		}
-		if errors.Is(err, http.ErrServerClosed) {
-			return nil
-		}
-		return err
-	case <-ctx.Done():
-		shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		if grpcSrv != nil {
-			stop := time.AfterFunc(5*time.Second, grpcSrv.Stop)
-			defer stop.Stop()
-			grpcSrv.GracefulStop()
-		}
-		return httpSrv.Shutdown(shutCtx)
 	}
 }

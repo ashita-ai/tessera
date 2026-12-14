@@ -20,7 +20,7 @@ Tessera embeds a native OpenTelemetry trace receiver on **`:4317` (OTLP/gRPC)** 
 
 When spans arrive, Tessera automatically:
 
-1. **Extracts `service.name`** from each `ResourceSpans` block and **auto-discovers unknown services** zero-touch under the `Unassigned (Discovered)` team (tagged `auto-discovered`) until claimed by a team or repository sync.
+1. **Identifies the service** from a [matched Kubernetes workload](../guides/docker.md#connect-traces-to-the-map) or `service.name`. New services receive the `auto-discovered` tag and have no owner until a team or repository sync claims them.
 2. **Normalizes operations across protocols** using OTel semantic conventions:
    - **OpenAPI / HTTP**: `http.request.method` + `http.route` (falling back to `url.path` / `http.target`) &rarr; `GET /orders/{id}`
    - **gRPC**: `rpc.service` + `rpc.method` &rarr; `orders.v1.OrderService/GetOrder`
@@ -28,7 +28,15 @@ When spans arrive, Tessera automatically:
 3. **Correlates `CLIENT` &rarr; `SERVER` spans** by `parent_span_id` (and falls back to `peer.service` / `server.address` for uncorrelated client spans) to build directed `consumer -> producer -> operation` dependency edges.
 4. **Computes live metrics** per operation and per edge: call count, error count (status error or HTTP `5xx`), and **p50 / p95 / p99 latencies**.
 
-Want to test OTLP discovery without configuring a collector yet? Use the built-in trace simulator endpoint:
+### When traces arrive separately
+
+Tessera matches the trace ID and parent span ID across exports. A client span that already identifies the peer and operation can create a link immediately. If an internal HTTP client reports only a method such as `GET` and a peer, Tessera waits about 15 seconds for a server route. A late or missing server leaves a service-wide dependency (`*`). A full buffer or missing trace ID also triggers this conservative fallback. Graceful shutdown flushes pending peer hints.
+
+Each receiver can hold up to 8,192 pending matches, including at most 4,096 peer hints. A span without a peer can wait up to two minutes for its counterpart. Correlation state lives in memory. A process crash can lose pending spans. If multiple replicas receive traces, route both sides of a trace to the same replica.
+
+### Simulate a call
+
+Use the built-in trace simulator to try discovery before configuring a collector.
 
 ```bash
 curl -s -X POST http://localhost:9440/api/v1/discover/simulate-trace \
