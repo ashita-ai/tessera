@@ -18,6 +18,10 @@ tessera explore "$sample/airflow"
 
 Open the printed address. Choose **Follow edge3 → airflow-core** and look for the call in `NavTabs.tsx:38`. Select **Find operation** to open one of the 181 contracted operations. The service page shows the Python registration, the two response fields and the expected status code.
 
+Under **Who depends on this operation?**, choose **Inspect link** beside the static evidence for `edge3`. This returns to that specific dependency, even if another service exposes the same path. **Show all links** restores the caller’s other dependencies. You can also start at the server by choosing **Inspect callers** in its operation catalog or selecting a route under **What it needs & ownership**.
+
+A declaration covering all operations can appear here even without a recorded call. A general link from a repository scan cannot establish which operation the client uses. An empty list leaves caller coverage unknown.
+
 ![The version handler at line 28 returns git_version and version](../assets/airflow-operation.png)
 
 Return to **Overview** and select **View scan report**. The counts below belong to this checkout. Different revisions and chart settings can produce different maps.

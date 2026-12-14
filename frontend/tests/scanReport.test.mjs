@@ -2,8 +2,17 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   checkCounts, contractLocation, filterScanReport, findingLabel, formatCheck, hasScanResults, initialSection, scanReport,
-  scanSummary, skipsPublication, snapshotChanged, snapshotComparison, snapshotGaps,
+  scanSummary, skippedContracts, skipsPublication, snapshotChanged, snapshotComparison, snapshotGaps,
 } from "../src/lib/scanReport.ts";
+
+test("an empty catalog only explains skipped publications for the selected service", () => {
+  const problem = { service_name: "catalog", code: "INVALID_OPENAPI", spec_path: "api.yaml" };
+  const report = { implementation_findings: [
+    problem, { ...problem, service_name: "catalog-admin" }, { ...problem, code: "UNDOCUMENTED_ROUTE" },
+  ] };
+  assert.deepEqual(skippedContracts(report, "catalog"), [problem]);
+  assert.deepEqual(skippedContracts({}, "catalog"), []);
+});
 
 test("server contracts stay separate from bundled clients, with operation differences searchable", () => {
   const result = {

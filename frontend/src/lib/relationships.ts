@@ -59,7 +59,33 @@ export function relationship(
 
 export type Relationship = ReturnType<typeof relationship>;
 
-export function matchingRelationships(rows: Relationship[], query: string) {
+// Keep this lookup separate from free-text search. GET /items/7 may be
+// evidence for a template, but GET /items/70 is never evidence for /items/7.
+// Only the server can resolve an observed path to a contract operation.
+export function operationCallers(
+  downstream: ServiceDependency[], key: string, interfaces: ReadonlyMap<string, string>, interfaceId?: string,
+) {
+  const callers = new Map<string, Relationship[]>();
+  if (!key || key === "*") return callers;
+  const services = new Map<string, string>();
+  for (const dep of downstream) {
+    if (dep.status === "rejected" || dep.status === "stale") continue;
+    if (interfaceId && dep.interface_id && dep.interface_id !== interfaceId) continue;
+    const operation = dep.source === "otlp" ? dep.contract_operation_key : dep.operation_key;
+    // A wildcard on a different interface cannot cover this operation.
+    // With no matching published contract, retain only exact evidence.
+    const coversAll = dep.source === "declared" && dep.operation_key === "*" && dep.status === "active" &&
+      (dep.interface_id ? interfaces.has(dep.interface_id) : interfaces.size > 0);
+    if (operation !== key && !coversAll) continue;
+    const rows = callers.get(dep.consumer_service_id) ?? [];
+    rows.push(relationship(dep, "downstream", services, interfaces));
+    callers.set(dep.consumer_service_id, rows);
+  }
+  return callers;
+}
+
+export function matchingRelationships(rows: Relationship[], query: string, dependencyId?: string) {
+  if (dependencyId) return rows.filter(({ dep }) => dep.id === dependencyId);
   const term = query.trim().toLowerCase();
   if (!term) return rows;
   return rows.filter(({ dep, peerName, operation, scope, site, allFields, promotion }) =>

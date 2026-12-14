@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { matchingRelationships, promotionFor, providerOperation, relationship } from "../src/lib/relationships.ts";
+import { matchingRelationships, operationCallers, promotionFor, providerOperation, relationship } from "../src/lib/relationships.ts";
 
 const services = new Map([["c", "web"], ["p", "catalog"]]);
 const interfaces = new Map([["public", "Public API"]]);
@@ -9,6 +9,42 @@ const base = {
   source: "static", call_site: "ui/pages/[id]/Item List.tsx:38",
 };
 const row = (dep = {}, direction = "upstream") => relationship({ ...base, ...dep }, direction, services, interfaces);
+
+test("operation callers group distinct kinds of evidence and exclude lookalikes and inferred wildcards", () => {
+  const exact = { ...base, id: "site", status: "active" };
+  const all = { ...exact, id: "all", operation_key: "*", source: "declared", interface_id: "public" };
+  const callers = operationCallers([
+    exact, all, { ...all, source: "static" }, { ...all, interface_id: "staff" },
+    { ...exact, operation_key: "GET /items/7" }, { ...exact, operation_key: "GET /Items" },
+    { ...exact, status: "stale" }, { ...exact, status: "rejected" }, { ...exact, source: "otlp" },
+  ], exact.operation_key, interfaces, "public");
+  assert.deepEqual([...callers.keys()], ["c"]);
+  const rows = callers.get("c");
+  assert.deepEqual(rows.map((r) => r.dep.id), ["site", "all"]);
+  assert.equal(rows[0].site, exact.call_site);
+  assert.equal(rows[1].site, undefined);
+  assert.equal(rows[1].scope, "Public API");
+  assert.equal(operationCallers([all], "*", interfaces).size, 0);
+  assert.equal(operationCallers([all], exact.operation_key, new Map()).size, 0);
+  assert.equal(operationCallers([{ ...all, interface_id: "staff" }], exact.operation_key, interfaces).size, 0);
+  assert.equal(operationCallers([{ ...all, interface_id: undefined }], exact.operation_key, interfaces).size, 1);
+});
+
+test("observations use server-resolved templates and keep their interface scope", () => {
+  const key = "GET /items/{id}";
+  const obs = { ...base, id: "request", source: "otlp", operation_key: "GET /items/7",
+    contract_operation_key: key, interface_id: "staff" };
+  assert.equal(operationCallers([obs], obs.operation_key, interfaces).size, 0);
+  assert.equal(operationCallers([obs], key, interfaces, "public").size, 0);
+  assert.equal(operationCallers([obs], key, interfaces, "staff").get("c")[0].dep, obs);
+  assert.equal(operationCallers([obs], key, interfaces).size, 1);
+});
+
+test("inspecting a caller selects the exact dependency even with identical operation keys", () => {
+  const rows = [row({ id: "selected" }), row({ id: "other", producer_service_id: "p2" })];
+  assert.deepEqual(matchingRelationships(rows, "", "selected"), [rows[0]]);
+  assert.deepEqual(matchingRelationships(rows, "", "removed"), []);
+});
 
 test("the same source location explains both directions of a link", () => {
   const up = row();

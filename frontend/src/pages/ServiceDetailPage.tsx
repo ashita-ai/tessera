@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -24,7 +24,9 @@ import { EmptyState, LoadError, Skeleton } from "@/components/shared/EmptyState"
 import { BlastRadiusDiagram } from "@/components/graph/BlastRadiusDiagram";
 import { InitialScan } from "@/components/graph/ExploreSummary";
 import { Relationships } from "@/components/graph/Relationships";
-import { cachedHealthQuery, serviceContext } from "@/lib/explore";
+import { OperationCallers } from "@/components/graph/OperationCallers";
+import { cachedHealthQuery, initialScanQuery, serviceContext } from "@/lib/explore";
+import { contractLocation, skippedContracts } from "@/lib/scanReport";
 import { usePromoteDependency } from "@/lib/usePromoteDependency";
 import { pendingReviewsPath } from "@/lib/reviewSearch";
 import { sourceLocation } from "@/lib/relationships";
@@ -62,6 +64,30 @@ export function ServiceDetailPage() {
   return id ? <ServiceDetails key={id} id={id} /> : null;
 }
 
+function EmptyCatalog({ service, checkScan, children }: {
+  service: string;
+  checkScan: boolean;
+  children: ReactNode;
+}) {
+  const scan = useQuery({ ...initialScanQuery, enabled: checkScan });
+  if (!checkScan || scan.error) return children;
+  if (!scan.isFetchedAfterMount || !scan.data) return <Skeleton className="h-24 w-full rounded-xl" />;
+  const skipped = skippedContracts(scan.data, service);
+  if (!skipped.length) return children;
+  return (
+    <section className="space-y-2 rounded-lg border border-amber/30 bg-amber-dim p-4 text-xs leading-relaxed text-t2">
+      <h3 className="font-semibold text-amber">OpenAPI import failed in the initial scan</h3>
+      {skipped.map((issue, i) => (
+        <div key={i}>
+          <code className="text-t1">{contractLocation(issue)}</code>
+          <p>{issue.message}</p>
+        </div>
+      ))}
+      <p>Fix the document and restart <code>tessera explore</code> to refresh this map.</p>
+    </section>
+  );
+}
+
 function OperationFields({ fields, query, response = false }: { fields?: string[]; query: string; response?: boolean }) {
   const [expanded, setExpanded] = useState(false);
   if (!fields?.length) return <span className="text-[11px] text-t3">—</span>;
@@ -93,6 +119,7 @@ function ServiceDetails({ id }: { id: string }) {
 
   const [params, setParams] = useSearchParams();
   const { state } = useLocation();
+  const dependencyId = typeof state?.dependencyId === "string" ? state.dependencyId : undefined;
   const relationshipQuery = params.get("operation") ??
     (typeof state?.relationshipQuery === "string" ? state.relationshipQuery : "");
   const tab = params.get("tab");
@@ -539,9 +566,10 @@ function ServiceDetails({ id }: { id: string }) {
                     const parts = route.trim().split(/\s+/);
                     const hasMethod = parts.length >= 2 && /^[A-Z]+$/.test(parts[0]);
                     return (
-                      <span
+                      <Link to={`/services/${encodeURIComponent(id)}`} state={{ operationQuery: route }}
                         key={route}
-                        className="inline-flex min-w-0 max-w-full items-center gap-1.5 rounded border border-line bg-bg-raised px-2 py-1 font-mono text-[11px] text-t1"
+                        aria-label={`Inspect callers for ${route}`}
+                        className="inline-flex min-w-0 max-w-full items-center gap-1.5 rounded border border-line bg-bg-raised px-2 py-1 font-mono text-[11px] text-t1 hover:border-accent hover:text-accent"
                       >
                         {hasMethod ? (
                           <>
@@ -551,7 +579,7 @@ function ServiceDetails({ id }: { id: string }) {
                         ) : (
                           <span>{route}</span>
                         )}
-                      </span>
+                      </Link>
                     );
                   })}
                 </div>
@@ -617,15 +645,24 @@ function ServiceDetails({ id }: { id: string }) {
       {/* TAB 1: Interfaces & Operations */}
       {activeTab === "interfaces" && (
         <div className="space-y-4">
-          {linkedKey && (handler || !interfaces.length) && (
+          {linkedKey && (
             <div className="rounded-lg border border-line bg-bg-raised px-4 py-3 text-xs text-t2">
-              <p className="font-mono text-accent">{linkedKey}</p>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="font-mono text-accent">{linkedKey} → {service.name}</p>
+                {!interfaces.length && (
+                  <button type="button" className="text-accent hover:underline" onClick={() => setOpSearch("")}>
+                    Clear operation
+                  </button>
+                )}
+              </div>
               {handler ? <p className="mt-1">Source handler · <code>{handler}</code></p> : (
                 <p className="mt-1">No matching source location in the last scan.</p>
               )}
               {!operations.matches && handler && (
                 <p className="mt-1">Found in source. No matching operation in the current contracts.</p>
               )}
+              <OperationCallers key={JSON.stringify([linkedKey, state?.interfaceId])}
+                detail={detail} operation={linkedKey} interfaceId={state?.interfaceId} />
             </div>
           )}
           {interfaces.length > 0 && (
@@ -655,19 +692,21 @@ function ServiceDetails({ id }: { id: string }) {
           )}
 
           {interfaces.length === 0 ? (
-            <EmptyState
-              title="No interfaces published yet"
-              description="Publish an OpenAPI, gRPC (.proto), or GraphQL SDL contract to enable operation catalogs, breaking-change detection, and SLO drift checks."
-              action={
-                <button
-                  type="button"
-                  onClick={() => setPublishTarget({})}
-                  className="rounded-md bg-accent px-3.5 py-1.5 text-xs font-semibold text-bg"
-                >
-                  Publish First Contract
-                </button>
-              }
-            />
+            <EmptyCatalog service={service.name} checkScan={!!explore?.warnings?.length}>
+              <EmptyState
+                title="No interfaces published yet"
+                description="Publish an OpenAPI, gRPC (.proto), or GraphQL SDL contract to enable operation catalogs, breaking-change detection, and SLO drift checks."
+                action={
+                  <button
+                    type="button"
+                    onClick={() => setPublishTarget({})}
+                    className="rounded-md bg-accent px-3.5 py-1.5 text-xs font-semibold text-bg"
+                  >
+                    Publish First Contract
+                  </button>
+                }
+              />
+            </EmptyCatalog>
           ) : (
             operations.groups.length === 0 ? !handler && (
               <p className="rounded-xl border border-line bg-bg-raised p-5 text-sm text-t2">
@@ -801,6 +840,14 @@ function ServiceDetails({ id }: { id: string }) {
                                     {op.summary && (
                                       <p className="mt-1 text-[11px] text-t3">{op.summary}</p>
                                     )}
+                                    {!linkedKey && (
+                                      <Link to={`/services/${encodeURIComponent(id)}`}
+                                        state={{ operationQuery: op.key, interfaceId: iface.id }}
+                                        aria-label={`Inspect callers for ${op.key} on ${iface.name}`}
+                                        className="inline-block py-1 text-[11px] text-accent underline underline-offset-2">
+                                        Inspect callers →
+                                      </Link>
+                                    )}
                                   </td>
                                   <td className="align-top max-lg:block lg:px-4 lg:py-3">
                                     <span aria-hidden="true" className="mb-1 block text-[11px] text-t3 lg:hidden">Request fields</span>
@@ -862,8 +909,9 @@ function ServiceDetails({ id }: { id: string }) {
       {activeTab === "dependencies" && (
         <div className="space-y-6">
           <Relationships
-            key={relationshipQuery}
+            key={JSON.stringify([relationshipQuery, dependencyId])}
             initialQuery={relationshipQuery}
+            initialDependencyId={dependencyId}
             detail={detail}
             onRegister={(dep) => setDependencyEditor(dep ? {
               producerId: dep.producer_service_id,

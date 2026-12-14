@@ -50,6 +50,16 @@ export async function checkExplore(url, sendCall, checkReview) {
         await page.getByRole("button", { name: "Clear search" }).click();
         assert.equal(await filter.inputValue(), "");
         await filter.and(page.locator(":focus")).waitFor();
+        await page.getByRole("link", { name: "Find operation GET /books/{id} on catalog" }).first().click();
+        const callers = page.getByRole("region", { name: "Operation callers" });
+        await callers.getByText("services/app/client.ts:1", { exact: true }).waitFor();
+        await page.getByText("services/catalog/routes.ts:1", { exact: true }).first().waitFor();
+        await callers.getByRole("link", { name: "Inspect static dependency from app to catalog" }).click();
+        await page.getByText("Showing the selected dependency.").waitFor();
+        await page.getByText("Call site · services/app/client.ts:1").waitFor();
+        assert.equal(await page.getByText("Operation unknown", { exact: true }).count(), 0);
+        await page.getByRole("button", { name: "Show all links" }).click();
+        await filter.waitFor();
       }
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth), 0);
       console.log("Explore report, search and live traffic passed at", page.viewportSize().width, "px");

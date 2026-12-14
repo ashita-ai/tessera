@@ -44,6 +44,11 @@ export function skipsPublication(finding: ImplementationFinding) {
   return finding.code === "INVALID_OPENAPI";
 }
 
+export function skippedContracts(result: DiscoverScanResult, service: string) {
+  return (result.implementation_findings ?? []).filter((item) =>
+    item.service_name === service && skipsPublication(item));
+}
+
 // Keep high-confidence problems ahead of bulk route inventories across
 // service boundaries. Preserve scanner order within each category.
 const findingLabels = new Map([

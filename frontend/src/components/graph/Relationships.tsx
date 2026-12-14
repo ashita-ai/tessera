@@ -10,13 +10,15 @@ import { SearchIcon, TrashIcon } from "@/components/shared/Icons";
 import { Modal } from "@/components/shared/Modal";
 import { useToast } from "@/components/shared/Toast";
 
-export function Relationships({ detail, onRegister, onPromote, initialQuery = "" }: {
+export function Relationships({ detail, onRegister, onPromote, initialQuery = "", initialDependencyId }: {
   detail: ServiceDetailResponse;
   initialQuery?: string;
+  initialDependencyId?: string;
   onRegister: (dep?: ServiceDependency) => void;
   onPromote?: Promote;
 }) {
   const [query, setQuery] = useState(initialQuery);
+  const [dependencyId, setDependencyId] = useState(initialDependencyId);
   const search = useRef<HTMLInputElement>(null);
   const [removal, setRemoval] = useState<{ dep: ServiceDependency; label: string } | null>(null);
   // Older API responses omit peer names. Fetch the catalog only for those rows.
@@ -36,7 +38,7 @@ export function Relationships({ detail, onRegister, onPromote, initialQuery = ""
       rows: (detail[direction] ?? []).map((dep) => relationship(dep, direction, services, interfaces)),
     }));
   }, [catalog, detail]);
-  const matches = groups.map((group) => ({ ...group, visible: matchingRelationships(group.rows, query) }));
+  const matches = groups.map((group) => ({ ...group, visible: matchingRelationships(group.rows, query, dependencyId) }));
   const total = groups.reduce((sum, group) => sum + group.rows.length, 0);
   const count = matches.reduce((sum, group) => sum + group.visible.length, 0);
 
@@ -53,7 +55,14 @@ export function Relationships({ detail, onRegister, onPromote, initialQuery = ""
   });
   return (
     <div className="space-y-3">
-      {total > 0 && (
+      {dependencyId ? (
+        <div className="flex flex-wrap items-center gap-3 text-xs text-t2">
+          {count ? "Showing the selected dependency." : "The selected dependency is no longer available."}
+          <button type="button" className="text-accent hover:underline" onClick={() => setDependencyId(undefined)}>
+            Show all links
+          </button>
+        </div>
+      ) : total > 0 && (
         <div className="flex flex-wrap items-center gap-3">
           <label className="relative w-full max-w-md">
             <span className="sr-only">Search dependencies and consumers by service, operation, interface, field, source or file</span>
@@ -76,6 +85,7 @@ export function Relationships({ detail, onRegister, onPromote, initialQuery = ""
       <div className="grid gap-5 lg:grid-cols-2">
         {matches.map(({ direction, visible, rows }) => {
           const upstream = direction === "upstream";
+          if (dependencyId && !visible.length) return null;
           return (
             <section key={direction} className="min-w-0 rounded-xl border border-line bg-bg-raised p-4">
               <div className="mb-3 flex items-center justify-between gap-2">
