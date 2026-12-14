@@ -110,6 +110,19 @@ test("route search matches handlers, specifications and possible callers from th
   assert.deepEqual(filterReviewRoutes(routes, "missing"), []);
 });
 
+test("route search brings matching probe references into view without changing the original report", () => {
+  const probes = [
+    { kind: "startupProbe", chart: "books", location: "templates/app.yaml:45" },
+    { kind: "readinessProbe", namespace: "shop", workload: "Deployment/reader", location: "deploy/api.yaml:32" },
+  ];
+  const rows = [{ ...route, probes }];
+  for (const name of ["readiness", "shop", "reader", "api.yaml:32"]) {
+    assert.equal(filterReviewRoutes(rows, name)[0].probes[0], probes[1]);
+  }
+  assert.equal(filterReviewRoutes(rows, "books")[0].probes[0], probes[0]);
+  assert.equal(rows[0].probes[0].kind, "startupProbe");
+});
+
 test("local review posts no arguments, treats findings as data and reads a fresh report on request", async (t) => {
   const signal = new AbortController().signal;
   const results = [mixed, empty];

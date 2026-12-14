@@ -20,6 +20,8 @@ A source edit can unregister a handler while the contract still promises the end
 
 The route check compares registrations by service, HTTP method and path shape. It ignores changes to parameter names, line numbers and source locations. A removed health or metrics handler prompts a check of deployment and monitoring settings. A shared probe path alone cannot identify a caller. Both sides use tracked files. Stage moved and new files first. Use a complete checkout of the selected subtree.
 
+If a removed GET path still appears in a Kubernetes HTTP probe, inspect `route_scan.removed[].probes`. These file and line references come from the **current working tree**. Tessera checks literal paths in YAML for Deployments, StatefulSets and DaemonSets whose name matches the service. In a Helm chart named for the service, a literal probe block in a template is a potential match. Render the chart to confirm which workload and port it targets. Tessera does not execute templates or contact a cluster during review.
+
 Each finding shows the original registration, its location in the base revision and, when available, the previous OpenAPI operation and possible call sites. Test the old URL, check for a renamed service or dynamic routing, and restore the handler or coordinate the removal with the clients. The same check works without an OpenAPI file.
 
 The JSON report separates `route_scan.removed` from `breaking_count`. A missing registration is advisory because static analysis cannot establish what is running. It leaves the contract verdict unchanged. A failed source comparison sets `route_scan.error` and the CLI exits nonzero. The `--routes` option also enables `--callers`.

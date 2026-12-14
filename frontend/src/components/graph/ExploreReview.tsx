@@ -134,7 +134,7 @@ function ReviewList<T>({ rows, label, filter, hasManyCallers, children }: Review
   const [query, setQuery] = useState("");
   const search = useRef<HTMLInputElement>(null);
   const filtered = useMemo(() => filter(rows, query), [filter, rows, query]);
-  const placeholder = `Search ${label} or callers`;
+  const placeholder = label === "routes" ? "Search routes, probes or callers" : "Search files or callers";
   return (
     <>
       {(rows.length > pageSize || hasManyCallers) && (
@@ -311,7 +311,8 @@ function ReviewRoutes({ report, sharedFailure }: { report: ExploreReview; shared
         <p>{scan.summary || "Check for service renames, moved handlers and dynamic route registrations."}</p>
         <p>Handlers and possible callers come from base <code className="text-t1">{scan.commit.slice(0, 12)}</code>. Other callers may exist.</p>
         <ReviewList rows={scan.removed} label="routes" filter={filterReviewRoutes}
-          hasManyCallers={scan.removed.some((route) => (route.callers?.length ?? 0) > pageSize)}>
+          hasManyCallers={scan.removed.some((route) =>
+            (route.callers?.length ?? 0) > pageSize || (route.probes?.length ?? 0) > pageSize)}>
           {(visible) => visible.map((route, index) => <RouteEvidence key={index} route={route} />)}
         </ReviewList>
       </div>
@@ -328,7 +329,19 @@ function RouteEvidence({ route }: { route: ExploreReviewRoute }) {
         <span>{route.service_name}</span>
       </h4>
       <p>Previous handler · <code className="select-all">{route.location}</code></p>
-      {route.guidance && <p className="text-amber">{route.guidance}</p>}
+      {route.probes?.length ? (
+        <>
+          <p className="text-amber">Check these probes in the working tree before removing the handler.</p>
+          <ReviewPage rows={route.probes} label="probes">
+            {(visible) => visible.map((p, index) => (
+              <p key={index}>
+                {p.kind} · {p.chart ? `Helm chart ${p.chart} (render to verify)` :
+                  [p.namespace, p.workload].filter(Boolean).join("/")} · <code className="select-all">{p.location}</code>
+              </p>
+            ))}
+          </ReviewPage>
+        </>
+      ) : route.guidance && <p className="text-amber">{route.guidance}</p>}
       {(route.spec_path || route.operation) && (
         <p>OpenAPI · <code>{[route.spec_path, route.operation].filter(Boolean).join(" · ")}</code></p>
       )}

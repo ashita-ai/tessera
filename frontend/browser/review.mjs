@@ -15,7 +15,18 @@ export function prepareReview(cwd) {
     mkdirSync(join(cwd, "services/app"), { recursive: true });
     mkdirSync(join(cwd, "services/catalog"), { recursive: true });
     writeFileSync(join(cwd, "services/app/client.ts"), "fetch('/books/42')\n");
-    writeFileSync(handler, "router.get('/books/:id', read)\n");
+    writeFileSync(handler, "router.get('/books/:id', read)\nrouter.get('/ready', ready)\n");
+    writeFileSync(join(cwd, "services/catalog/deploy.yaml"), `apiVersion: apps/v1
+kind: Deployment
+metadata: {name: catalog, namespace: shop}
+spec:
+  template:
+    spec:
+      containers:
+      - name: server
+        readinessProbe:
+          httpGet: {path: /ready, port: 8080}
+`);
     writeFileSync(join(cwd, "services/catalog/openapi.yaml"), `openapi: 3.0.3
 info: {title: Catalog, version: "1.0.0"}
 paths:
@@ -42,9 +53,10 @@ paths:
     // The contract can stay the same while the source registration goes away.
     writeFileSync(handler, "");
     await dialog.getByRole("button", { name: "Check HTTP routes" }).click();
-    await dialog.getByText(/1 possible route removal/).waitFor();
+    await dialog.getByText(/2 possible route removals/).waitFor();
     assert.match(await dialog.innerText(), /routes\.ts:1/);
     assert.match(await dialog.innerText(), /client\.ts:1/);
+    assert.match(await dialog.innerText(), /readinessProbe · shop\/Deployment\/catalog · services\/catalog\/deploy\.yaml:10/);
     restore();
     await dialog.getByRole("button", { name: "Check again" }).click();
     await dialog.getByText(/No missing HTTP route registrations/).waitFor();

@@ -41,11 +41,11 @@ func (scan *reviewRouteScan) compare(ctx context.Context, dir string, base *disc
 	if err != nil {
 		return err
 	}
-	current, err := discovery.AutoDetectFS(project, tree, discovery.AutoDetectOptions{})
+	removed, err := base.MissingFromFS(project, tree)
 	if err != nil {
 		return err
 	}
-	scan.Removed = append(scan.Removed, base.MissingFrom(current)...)
+	scan.Removed = append(scan.Removed, removed...)
 	return ctx.Err()
 }
 
@@ -71,6 +71,21 @@ func (scan *reviewRouteScan) print(w io.Writer) {
 		}
 		if r.Guidance != "" {
 			fmt.Fprintf(w, "    %s\n", r.Guidance)
+		}
+		for j, p := range r.Probes {
+			if j == 5 {
+				fmt.Fprintf(w, "    %d more probe references. Use --format json for all matches.\n", len(r.Probes)-j)
+				break
+			}
+			if p.Chart != "" {
+				fmt.Fprintf(w, "    Possible %s in Helm chart %s  %s  Render the chart to verify.\n", p.Kind, p.Chart, p.Location)
+				continue
+			}
+			target := p.Workload
+			if p.Namespace != "" {
+				target = p.Namespace + "/" + target
+			}
+			fmt.Fprintf(w, "    Current %s in %s  %s\n", p.Kind, target, p.Location)
 		}
 		for j, c := range r.Callers {
 			if j == 5 {

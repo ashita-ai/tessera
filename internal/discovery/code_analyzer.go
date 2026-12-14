@@ -21,6 +21,7 @@ import (
 type AutoDetectOptions struct {
 	SpecPaths           []string
 	SynthesizeContracts bool
+	reviewProbes        probeIndex
 }
 
 // codeSignals accumulates everything detected from source code and config files for one service.

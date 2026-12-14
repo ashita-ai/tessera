@@ -69,6 +69,12 @@ export function filterReviewRoutes(routes: ExploreReviewRoute[], query: string) 
   const matches = (text?: string) => text?.toLowerCase().includes(term);
   return routes.flatMap((route) => {
     const callers = prioritizeCallers(route.callers, matches);
+    const probeMatch = (p: NonNullable<ExploreReviewRoute["probes"]>[number]) =>
+      [p.kind, p.location, p.workload, p.namespace, p.chart].some(matches);
+    if (route.probes?.some(probeMatch)) {
+      const probes = [...route.probes].sort((a, b) => Number(probeMatch(b)) - Number(probeMatch(a)));
+      return [{ ...route, probes, callers: callers ?? route.callers }];
+    }
     if (callers) return [{ ...route, callers }];
     return [route.service_name, route.route, route.location, route.operation, route.spec_path].some(matches) ? [route] : [];
   });

@@ -18,6 +18,7 @@ type RouteRemoval struct {
 	Operation   string                   `json:"operation,omitempty"`
 	SpecPath    string                   `json:"spec_path,omitempty"`
 	Guidance    string                   `json:"guidance,omitempty"`
+	Probes      []ProbeReference         `json:"probes,omitempty"`
 	Callers     []domain.InferredDepInfo `json:"callers,omitempty"`
 }
 

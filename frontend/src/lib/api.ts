@@ -42,6 +42,7 @@ export interface ExploreReviewFile {
 }
 
 export interface ExploreReviewRoute {
+  probes?: { kind: string; location: string; workload?: string; namespace?: string; chart?: string }[];
   guidance?: string;
   service_name: string;
   route: string;

@@ -421,6 +421,9 @@ func autoDetect(absRoot string, root fs.FS, opts AutoDetectOptions, readOwners f
 
 			// Check for Kubernetes manifests in YAML files
 			if ext == ".yaml" || ext == ".yml" {
+				if len(opts.reviewProbes) != 0 && strings.Contains(content, "httpGet") {
+					opts.reviewProbes.read(root, rel, content)
+				}
 				kube.read(data, filepath.Dir(rel), ensureSvc)
 			}
 		}
