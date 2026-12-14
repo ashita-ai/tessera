@@ -14,10 +14,6 @@ import (
 	"strings"
 	"time"
 
-	coltracepb "go.opentelemetry.io/proto/otlp/collector/trace/v1"
-	"google.golang.org/protobuf/encoding/protojson"
-	"google.golang.org/protobuf/proto"
-
 	"github.com/ashita-ai/tessera/internal/config"
 	"github.com/ashita-ai/tessera/internal/coordinator"
 	"github.com/ashita-ai/tessera/internal/discovery"
@@ -250,34 +246,6 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 		"version": config.Version,
 		"dialect": s.store.Dialect(),
 	})
-}
-
-// handleOTLPTraces ingests OTLP/HTTP traces in either protobuf or JSON encoding.
-func (s *Server) handleOTLPTraces(w http.ResponseWriter, r *http.Request) {
-	body, err := io.ReadAll(io.LimitReader(r.Body, 16*1024*1024))
-	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "read body failed"})
-		return
-	}
-	var req coltracepb.ExportTraceServiceRequest
-	ct := strings.ToLower(r.Header.Get("Content-Type"))
-	if strings.Contains(ct, "application/json") || (len(body) > 0 && body[0] == '{') {
-		if err := (protojson.UnmarshalOptions{DiscardUnknown: true}).Unmarshal(body, &req); err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid OTLP JSON: " + err.Error()})
-			return
-		}
-	} else {
-		if err := proto.Unmarshal(body, &req); err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid OTLP protobuf: " + err.Error()})
-			return
-		}
-	}
-	summary, err := s.otlp.IngestRequest(r.Context(), &req)
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, summary)
 }
 
 func extractAPIKey(r *http.Request) string {

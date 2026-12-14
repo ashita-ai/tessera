@@ -68,6 +68,11 @@ Any standard OpenTelemetry SDK can export directly to Tessera over HTTP or gRPC 
 
 ## How Tessera Correlates Spans
 
+Use a shared collector or send both sides of a call to the same Tessera process. OTLP/HTTP accepts gzip, JSON and binary Protobuf. The maximum batch size is 16 MiB both on the wire and after decompression. For JSON, send a 32-digit hexadecimal trace ID and 16-digit hexadecimal span IDs. The JSON endpoint returns ingestion counts. A successful binary Protobuf export has an empty Protobuf response.
+
+When services export separately, Tessera pairs a server span with its client parent by trace ID and parent span ID. Either can arrive first. Up to 8,192 unmatched records can wait for two minutes in memory. The receiver records an explicit peer immediately if the client arrives first, so a later server span contributes operation metrics without counting that network call twice. Restarting Tessera clears unmatched records. Previously persisted dependencies remain available.
+
+
 Tessera extracts topology and latency metrics using standard OpenTelemetry semantic conventions:
 
 1. **Service Identity**: Resource attribute `service.name` maps to `Service.otel_service_name`. Unknown services are auto-created under `Unassigned (Discovered)` and tagged `auto-discovered`.

@@ -22,7 +22,8 @@ import (
 // edges and per-operation traffic/latency/error observations.
 type OTLPReceiver struct {
 	coltracepb.UnimplementedTraceServiceServer
-	store store.Store
+	store   store.Store
+	pending callCache
 }
 
 // NewOTLPReceiver creates an OTLP trace receiver backed by Store.
@@ -264,6 +265,14 @@ func (r *OTLPReceiver) IngestRequest(ctx context.Context, req *coltracepb.Export
 		return key, nil
 	}
 
+	recordCall := func(caller, fallback, service, operation string, durationMs float64, failed bool, at time.Time) {
+		if caller == service {
+			return
+		}
+		key := edgeKey{consumer: caller, producer: service, producerKind: domain.NodeService, op: firstNonEmpty(operation, fallback, "*")}
+		bucketFor(edges, key).add(durationMs, failed, at)
+	}
+
 	// Pass 1: SERVER spans -> record ObservedOperations & correlate with parent CLIENT span
 	for _, sp := range spans {
 		if sp.kind != tracepb.Span_SPAN_KIND_SERVER {
@@ -282,18 +291,11 @@ func (r *OTLPReceiver) IngestRequest(ctx context.Context, req *coltracepb.Export
 			b.add(sp.durationMs, sp.isError, sp.endTime)
 		}
 		if sp.parent.spanID != "" {
-			if parent, ok := clients[sp.parent]; ok && parent.serviceName != sp.serviceName {
+			if parent, ok := clients[sp.parent]; ok {
 				correlatedClientSpans[parent.key] = true
-				op := sp.operationKey
-				if op == "" {
-					op = parent.operationKey
-				}
-				if op == "" {
-					op = "*"
-				}
-				ek := edgeKey{consumer: parent.serviceName, producer: sp.serviceName, producerKind: domain.NodeService, op: op}
-				b := bucketFor(edges, ek)
-				b.add(sp.durationMs, sp.isError, sp.endTime)
+				recordCall(parent.serviceName, parent.operationKey, sp.serviceName, sp.operationKey, sp.durationMs, sp.isError, sp.endTime)
+			} else if parent, ok := r.pending.match(sp, true, time.Now()); ok {
+				recordCall(parent.service, parent.operation, sp.serviceName, sp.operationKey, sp.durationMs, sp.isError, sp.endTime)
 			}
 		}
 	}
@@ -303,6 +305,12 @@ func (r *OTLPReceiver) IngestRequest(ctx context.Context, req *coltracepb.Export
 		isClient := sp.kind == tracepb.Span_SPAN_KIND_CLIENT || sp.kind == tracepb.Span_SPAN_KIND_PRODUCER
 		if !isClient || correlatedClientSpans[sp.key] {
 			continue
+		}
+		if sp.kind == tracepb.Span_SPAN_KIND_CLIENT {
+			if server, ok := r.pending.match(sp, false, time.Now()); ok {
+				recordCall(sp.serviceName, sp.operationKey, server.service, server.operation, server.durationMs, server.isError, server.endTime)
+				continue
+			}
 		}
 		if sp.peerService == "" || sp.peerService == sp.serviceName {
 			continue

@@ -15,6 +15,7 @@ import (
 	"github.com/spf13/cobra"
 	coltracepb "go.opentelemetry.io/proto/otlp/collector/trace/v1"
 	"google.golang.org/grpc"
+	_ "google.golang.org/grpc/encoding/gzip" // Accept compressed OTLP exports.
 
 	"github.com/ashita-ai/tessera/internal/api"
 	"github.com/ashita-ai/tessera/internal/config"
