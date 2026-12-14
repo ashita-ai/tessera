@@ -26,6 +26,7 @@ type sourcePackage struct {
 const (
 	customCodec   = "custom encoding methods"
 	duplicateType = "multiple type declarations"
+	maxShapeDepth = 16
 )
 
 func parsePackage(files map[string][]byte, version string, result *Result) *sourcePackage {
@@ -169,8 +170,10 @@ func (p *sourcePackage) message(name string) message {
 			keyName = ""
 		}
 		shape := p.shape(f.Type, 0)
-		if slices.Contains(strings.Split(opts, ","), "string") && (shape == "number" || shape == "boolean") {
-			shape = "string"
+		if shape != "" && slices.Contains(strings.Split(opts, ","), "string") && p.quotedScalar(f.Type) {
+			// The outer token is a string, but its contents must themselves
+			// be JSON. In particular "demo" and "\"demo\"" are different.
+			shape = "quoted " + shape
 		}
 		for _, id := range f.Names {
 			if !id.IsExported() {
@@ -197,6 +200,35 @@ func (p *sourcePackage) message(name string) message {
 	return m
 }
 
+// For a field with a known shape, encoding/json honors ,string only on
+// scalar types, following at most one unnamed pointer. A []byte also
+// produces a JSON string, but it ignores this option.
+func (p *sourcePackage) quotedScalar(expr ast.Expr) bool {
+	allowPointer := true
+	for depth := 0; depth <= maxShapeDepth; depth++ {
+		switch t := ast.Unparen(expr).(type) {
+		case *ast.StarExpr:
+			if !allowPointer {
+				return false
+			}
+			allowPointer = false
+			expr = t.X
+		case *ast.Ident:
+			def := p.types[t.Name]
+			if def == nil {
+				return true // Known primitive.
+			}
+			if !def.Assign.IsValid() {
+				allowPointer = false
+			}
+			expr = def.Type
+		default:
+			return false
+		}
+	}
+	return false
+}
+
 func jsonTag(f *ast.Field) (string, bool) {
 	if f.Tag == nil {
 		return "", false
@@ -218,7 +250,7 @@ func validName(key string) bool {
 // Only compare known JSON kinds. In particular, imported types, generic
 // parameters and custom encoders have no statically guaranteed shape.
 func (p *sourcePackage) shape(expr ast.Expr, depth int) string {
-	if depth > 16 {
+	if depth > maxShapeDepth {
 		return ""
 	}
 	switch t := ast.Unparen(expr).(type) {
@@ -268,7 +300,7 @@ func (p *sourcePackage) shape(expr ast.Expr, depth int) string {
 // encoding/json treats slices of bytes (including locally defined byte
 // types) as base64 strings. Fixed-length byte arrays remain JSON arrays.
 func (p *sourcePackage) byteElement(expr ast.Expr) bool {
-	for range 16 {
+	for range maxShapeDepth {
 		id, ok := ast.Unparen(expr).(*ast.Ident)
 		if !ok || p.problems[id.Name] != "" {
 			return false

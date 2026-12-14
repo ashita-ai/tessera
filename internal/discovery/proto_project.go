@@ -5,6 +5,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/ashita-ai/tessera/internal/domain"
@@ -38,27 +39,24 @@ func (p *ProtoProject) Bundle(rel string) (string, []string, error) {
 	return bundle, deps, nil
 }
 
-// AffectedServices lists service declarations that import changed files,
-// directly or through other imports. Check both revisions to catch deletions.
-func (p *ProtoProject) AffectedServices(changed map[string]bool) []string {
+// AffectedServices lists unchanged service roots whose import graph changed.
+// A newly added file can make an existing import ambiguous without editing
+// any previously reachable file. Compare resolution itself on both sides.
+func (p *ProtoProject) AffectedServices(next *ProtoProject, changed map[string]bool) []string {
 	var affected []string
 	for _, rel := range sortedKeys(p.resolver.files) {
-		source := p.resolver.files[rel]
 		if changed[rel] {
 			continue
 		}
-		if hasService, _ := p.resolver.hasService(rel, source); !hasService {
+		source := p.resolver.files[rel]
+		if service, _ := p.resolver.hasService(rel, source); !service {
 			continue
 		}
-		_, deps, err := p.resolver.resolve(rel, source)
-		if err != nil {
-			continue
-		}
-		for _, dep := range deps {
-			if changed[dep] {
-				affected = append(affected, rel)
-				break
-			}
+		_, before, oldErr := p.resolver.resolve(rel, source)
+		_, after, newErr := next.resolver.resolve(rel, source)
+		if (oldErr == nil) != (newErr == nil) || !slices.Equal(before, after) ||
+			slices.ContainsFunc(before, func(dep string) bool { return changed[dep] }) {
+			affected = append(affected, rel)
 		}
 	}
 	return affected

@@ -262,3 +262,24 @@ func TestReviewMovedOutOfDiscovery(t *testing.T) {
 		})
 	}
 }
+
+func TestQuotedJSONStringsAreVisibleToCIAndHistory(t *testing.T) {
+	p := newRangeFixture(t)
+	const plain = "package model\ntype Result struct { Title string `json:\"title\"` }"
+	p.write("result.go", plain)
+	p.save()
+	p.write("result.go", strings.Replace(plain, "title", "title,string", 1))
+	head := p.save()
+	r, err := p.read("--head", head, "--fail-on-wire")
+	if err == nil || errors.Is(err, ErrBreaking) || r.Breaking != 0 || r.WireScan == nil || len(r.WireScan.Groups) != 1 {
+		t.Fatalf("expected opted-in gate failure: %v %+v", err, r.WireScan)
+	}
+	g := r.WireScan.Groups[0]
+	if g.Kind != "shape_changed" || g.Before != "title" || g.Example != nil {
+		t.Fatalf("expected shape advisory without generic decoding example: %+v", g)
+	}
+	h, err := recentHistory(t.Context(), p.dir, head)
+	if err != nil || len(h.Entries) != 1 || h.Entries[0].Groups != 1 || h.Entries[0].Breaking != 0 {
+		t.Fatalf("history disagrees: %v %+v", err, h)
+	}
+}

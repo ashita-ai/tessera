@@ -6,9 +6,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
-	"maps"
 	"os"
-	"slices"
 	"strings"
 
 	"github.com/ashita-ai/tessera/internal/discovery"
@@ -100,13 +98,7 @@ func (r *reviewReport) compareProto(root *os.Root, tree fs.FS, tracked []string,
 	}
 	old := discovery.NewProtoProject(root, oldFiles)
 	next := discovery.NewProtoProject(root, newFiles)
-	affected := map[string]bool{}
-	for _, project := range []*discovery.ProtoProject{old, next} {
-		for _, path := range project.AffectedServices(changed) {
-			affected[path] = true
-		}
-	}
-	for _, path := range slices.Sorted(maps.Keys(affected)) {
+	for _, path := range old.AffectedServices(next, changed) {
 		edits = append(edits, protoEdit{beforeName: path, afterName: path, existed: true, exists: true})
 	}
 	for _, e := range edits {

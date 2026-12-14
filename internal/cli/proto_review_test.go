@@ -101,3 +101,29 @@ func TestLocalProtoDiffAndSubmission(t *testing.T) {
 		t.Fatalf("incorrect submission: %s %v", source, err)
 	}
 }
+
+// Adding a second matching root can invalidate a service that did not edit
+// its own source or any previously reachable message.
+func TestReviewNewProtoImportAmbiguity(t *testing.T) {
+	p := newRangeFixture(t)
+	p.write("orders.proto", strings.Replace(protoOrders, "messages.proto", "public/messages.proto", 1))
+	p.write("v1/public/messages.proto", protoMessages)
+	p.write("unrelated.proto", strings.Replace(protoOrders, "messages.proto", "missing.proto", 1))
+	p.save()
+	p.write("v2/public/messages.proto", protoMessages)
+	p.git("add", "v2")
+	check := func(flags ...string) {
+		t.Helper()
+		r, err := p.read(flags...)
+		if err == nil || r.Invalid != 1 || len(r.Files) != 2 || r.Files[0].Path != "orders.proto" || !strings.Contains(r.Files[0].Error, "ambiguous import") {
+			t.Fatalf("untracked resolution change: %v %+v", err, r.Files)
+		}
+	}
+	check()
+	head := p.save()
+	check("--head", head)
+	h, err := recentHistory(t.Context(), p.dir, head)
+	if err != nil || h.Incomplete != 1 || len(h.Entries) != 1 || h.Entries[0].Invalid != 1 || h.Entries[0].Contracts != 2 {
+		t.Fatalf("history missed import ambiguity: %v %+v", err, h)
+	}
+}

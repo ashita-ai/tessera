@@ -78,7 +78,8 @@ func Example(c Change) *Witness {
 }
 
 // Use non-zero values. A RawMessage stands for an arbitrary token when only
-// recognition of the key (or outer array) is known.
+// recognition of the key (or outer array) is known. Omit quoted scalars:
+// decoding a single token does not exercise a field's ,string option.
 func fixture(shape string) (any, any) {
 	switch shape {
 	case "":

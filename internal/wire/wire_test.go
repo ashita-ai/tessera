@@ -115,9 +115,92 @@ func TestCompareIncompatibleJSONShapes(t *testing.T) {
 		}
 		changes = append(changes, c.Before+" "+c.BeforeShape+" -> "+c.AfterShape)
 	}
-	want := []string{"count number -> string", "data string -> array<number>", "items array<string> -> array<number>"}
+	want := []string{"count number -> quoted number", "data string -> array<number>", "items array<string> -> array<number>"}
 	if len(got.Issues) != 0 || !slices.Equal(changes, want) {
 		t.Fatalf("expected %v, got %+v", want, got)
+	}
+}
+
+func TestCompareStringOptionChangesEncoding(t *testing.T) {
+	type plain struct {
+		Name string `json:"name"`
+	}
+	type quoted struct {
+		Name string `json:"name,string"`
+	}
+	value := "demo"
+	if err := transfer(t, plain{value}, &quoted{}); err == nil {
+		t.Fatal("a quoted reader should reject the plain string")
+	}
+	var dst plain
+	if err := transfer(t, quoted{value}, &dst); err != nil || dst.Name != `"demo"` {
+		t.Fatalf("plain reader retains extra quotes: %+v, %v", dst, err)
+	}
+	a, b := model[plain]("a.go"), model[quoted]("b.go")
+	for _, tc := range []struct {
+		before, after map[string][]byte
+		from, to      string
+	}{
+		{a, b, "string", "quoted string"},
+		{b, a, "quoted string", "string"},
+	} {
+		got := Compare(tc.before, tc.after)
+		if len(got.Issues) != 0 || len(got.Changes) != 1 {
+			t.Fatalf("missing change: %+v", got)
+		}
+		c := got.Changes[0]
+		if c.Kind != "shape_changed" || c.Before != "name" || c.After != "name" || c.BeforeShape != tc.from || c.AfterShape != tc.to {
+			t.Fatalf("incorrect quoted string change: %+v", c)
+		}
+		if w := Example(c); w != nil {
+			t.Fatalf("ordinary token cannot demonstrate ,string decoding: %+v", w)
+		}
+	}
+}
+
+func TestCompareQuotedScalarsAreDistinct(t *testing.T) {
+	type old struct {
+		Value int `json:"value,string"`
+	}
+	type current struct {
+		Value bool `json:"value,string"`
+	}
+	if err := transfer(t, old{7}, &current{}); err == nil {
+		t.Fatal("a quoted boolean reader should reject a quoted number")
+	}
+	got := Compare(model[old]("a.go"), model[current]("b.go"))
+	if len(got.Changes) != 1 || got.Changes[0].BeforeShape != "quoted number" || got.Changes[0].AfterShape != "quoted boolean" {
+		t.Fatalf("unexpected quoted change: %+v", got)
+	}
+	if w := Example(got.Changes[0]); w != nil {
+		t.Fatalf("invalid quoted example: %+v", w)
+	}
+}
+
+func TestCompareStringOptionScope(t *testing.T) {
+	type plain struct {
+		Bytes []byte   `json:"bytes"`
+		Names []string `json:"names"`
+		Ptr   **string `json:"ptr"`
+	}
+	type tagged struct {
+		Bytes []byte   `json:"bytes,string"`
+		Names []string `json:"names,string"`
+		Ptr   **string `json:"ptr,string"`
+	}
+	s := "demo"
+	p := &s
+	var dst tagged
+	if err := transfer(t, plain{[]byte("abc"), []string{s}, &p}, &dst); err != nil || !reflect.DeepEqual(dst, tagged{[]byte("abc"), []string{s}, &p}) {
+		t.Fatalf("unsupported ,string options should be ignored: %+v, %v", dst, err)
+	}
+	if got := Compare(model[plain]("a.go"), model[tagged]("b.go")); len(got.Issues)+len(got.Changes) != 0 {
+		t.Fatalf("ignored options should not affect the shape: %+v", got)
+	}
+	const base = "type Name string; type Pointer *Name; type Alias = *Name; type Bytes []byte; type M struct { A Pointer `json:\"a\"`; B Alias `json:\"b\"`; C Bytes `json:\"c\"` }"
+	got := Compare(src(base), src(strings.ReplaceAll(base, "\"`", ",string\"`")))
+	if len(got.Issues) != 0 || len(got.Changes) != 1 || got.Changes[0].Field != "B" || got.Changes[0].AfterShape != "quoted string" {
+		t.Fatalf("only the unnamed pointer to a string should honor the tag: %+v", got)
 	}
 }
 
