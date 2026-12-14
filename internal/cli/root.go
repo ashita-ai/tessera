@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 	"text/tabwriter"
 
@@ -54,6 +55,20 @@ func newEngineRegistry() *engine.Registry {
 	return engine.NewRegistry(openapi.New(), grpcengine.New(), graphqlengine.New())
 }
 
+// Resolve relative directory arguments only on the machine doing the scan.
+// A remote server resolves its own paths. Leave Git URLs and invalid input
+// untouched so that ValidateGitSource applies the same rules everywhere.
+func localScanTarget(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" || filepath.IsAbs(s) || strings.ContainsAny(s, ":\x00\r\n") || strings.HasPrefix(s, "-") || strings.HasPrefix(s, "git@") {
+		return raw
+	}
+	if abs, err := filepath.Abs(s); err == nil {
+		return abs
+	}
+	return raw
+}
+
 func newScanCmd() *cobra.Command {
 	var serverURL, apiKey, formatFlag string
 	var doImport, noSynthesize bool
@@ -77,7 +92,7 @@ func newScanCmd() *cobra.Command {
 			var resp *domain.ScanResponse
 			if doImport {
 				if u, err := url.Parse(serverURL); err == nil && (u.Hostname() == "localhost" || u.Hostname() == "127.0.0.1" || u.Hostname() == "::1") {
-					if local, cleaned, err := discovery.ValidateGitSource(target); err == nil && local {
+					if local, cleaned, err := discovery.ValidateGitSource(localScanTarget(target)); err == nil && local {
 						target = cleaned
 					}
 				}
@@ -92,7 +107,7 @@ func newScanCmd() *cobra.Command {
 				}
 				resp = &out
 			} else {
-				isLocal, cleaned, err := discovery.ValidateGitSource(target)
+				isLocal, cleaned, err := discovery.ValidateGitSource(localScanTarget(target))
 				if err != nil {
 					return err
 				}

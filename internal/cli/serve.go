@@ -101,7 +101,7 @@ func runServer(cmd *cobra.Command, cfg config.Config, scanTarget string, seedDem
 
 	if scanTarget != "" {
 		logger.Info("scanning repository for zero-config topology discovery", "target", scanTarget)
-		scanResp, err := syncer.ScanAndImport(ctx, scanTarget, "", true, true)
+		scanResp, err := syncer.ScanAndImport(ctx, localScanTarget(scanTarget), "", true, true)
 		if err != nil {
 			return fmt.Errorf("startup scan failed for %s: %w", scanTarget, err)
 		}
