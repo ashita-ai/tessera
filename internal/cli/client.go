@@ -74,12 +74,9 @@ func serverJSON(ctx context.Context, method, baseURL, apiKey, path string, body,
 		var problem struct{ Code, Error string }
 		if json.Unmarshal(raw, &problem) == nil && problem.Error != "" {
 			if resp.StatusCode == http.StatusUnauthorized {
-				return fmt.Errorf("HTTP 401: %s. Set TESSERA_API_KEY or pass --api-key", problem.Error)
+				problem.Error += ". Set TESSERA_API_KEY or pass --api-key"
 			}
-			if problem.Code != "" {
-				return fmt.Errorf("HTTP %d %s: %s", resp.StatusCode, problem.Code, problem.Error)
-			}
-			return fmt.Errorf("HTTP %s: %s", resp.Status, problem.Error)
+			return &commandError{Code: problem.Code, Message: problem.Error, Status: resp.StatusCode}
 		}
 		return fmt.Errorf("server returned HTTP %s: %s", resp.Status, strings.TrimSpace(string(raw)))
 	}

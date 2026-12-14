@@ -31,6 +31,22 @@ tessera publish --check-token "$(jq -er '.check_token' verdict.json)"
 
 The server rechecks the submission while holding the publication lock. A different baseline, payload, outcome or affected consumer set stops publication. Run a new check and review the new result. Changing only traffic counts does not invalidate a check. The token does not grant permissions. The CLI refuses an empty token, an older server with no token support and attempts to combine this option with `--force`.
 
+### Handle a stale review in automation
+
+With `--format json`, command results go to stdout. Operational errors go to stderr as a JSON object with an `error` message, a `code` when available and a numeric `status` for structured HTTP errors. Both the local publication check and the final server check report `CHECK_STALE`. A failed policy verdict such as a breaking change stays on stdout and exits nonzero.
+
+```bash
+token=$(jq -er '.check_token' verdict.json) || exit 1
+if ! tessera publish --format json --check-token "$token" > publish.json 2> error.json; then
+  if jq -e '.code == "CHECK_STALE"' error.json >/dev/null; then
+    echo "Review the changed impact before submitting again." >&2
+  else
+    cat error.json >&2
+  fi
+  exit 1
+fi
+```
+
 ## GitHub Actions for a service repository
 
 Set the repository variable `TESSERA_URL` and the secret `TESSERA_API_KEY`. Use a credential with only the permissions required for each job. For untrusted contributions, run the offline review with no secrets. The server gate below assumes trusted same-repository branches. The publish job runs only after a push to `main`.

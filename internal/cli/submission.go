@@ -148,7 +148,10 @@ func newPublishCmd() *cobra.Command {
 					return fmt.Errorf("server does not support --check-token. Upgrade the server before publishing")
 				}
 				if latest.CheckToken != checkToken {
-					return fmt.Errorf("the submitted edits, active contract or affected consumers changed. Run tessera check again and review the updated result")
+					return &commandError{
+						Code:    "CHECK_STALE",
+						Message: "The submitted edits, active contract or affected consumers changed. Run tessera check again and review the updated result.",
+					}
 				}
 				payload.CheckToken = checkToken
 			}
