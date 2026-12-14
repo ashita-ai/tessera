@@ -281,24 +281,29 @@ func MatchContractOp(observed string, contracted map[string]domain.Operation) st
 		if len(cParts) != 2 || cParts[0] != obsMethod {
 			continue
 		}
-		cSegs := strings.Split(strings.Trim(cParts[1], "/"), "/")
-		if len(cSegs) != len(obsSegs) {
-			continue
-		}
-		match, literals := true, 0
-		for i := range cSegs {
-			if obsSegs[i] != "" && strings.HasPrefix(cSegs[i], "{") && strings.HasSuffix(cSegs[i], "}") {
-				continue
-			}
-			literals++
-			if cSegs[i] != obsSegs[i] {
-				match = false
-				break
-			}
-		}
+		literals, match := routeSpecificity(obsSegs, cParts[1])
 		if match && (literals > specificity || (literals == specificity && key < best)) {
 			best, specificity = key, literals
 		}
 	}
 	return best
+}
+
+// Count literal segments so route attribution and drift use the same rules.
+func routeSpecificity(observed []string, template string) (int, bool) {
+	segments := strings.Split(strings.Trim(template, "/"), "/")
+	if len(segments) != len(observed) {
+		return 0, false
+	}
+	literals := 0
+	for i, segment := range segments {
+		if observed[i] != "" && len(segment) > 2 && strings.HasPrefix(segment, "{") && strings.HasSuffix(segment, "}") {
+			continue
+		}
+		if segment != observed[i] {
+			return 0, false
+		}
+		literals++
+	}
+	return literals, true
 }

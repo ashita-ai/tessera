@@ -134,13 +134,15 @@ func TestCallCacheConcurrentDelivery(t *testing.T) {
 
 func TestClientMethodWaitsForServerRoute(t *testing.T) {
 	for _, tc := range []struct {
-		name            string
+		name, spanName  string
 		server, validID bool
 		want            string
 	}{
-		{"matched", true, true, "GET /orders/{id}"},
-		{"shutdown fallback", false, true, "*"},
-		{"invalid trace fallback", false, false, "*"},
+		{"matched", "GET", true, true, "GET /orders/{id}"},
+		{"Go otelhttp", "HTTP GET", true, true, "GET /orders/{id}"},
+		{"Go otelhttp without server", "HTTP GET", false, true, "*"},
+		{"shutdown fallback", "GET", false, true, "*"},
+		{"invalid trace fallback", "GET", false, false, "*"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
@@ -165,8 +167,8 @@ func TestClientMethodWaitsForServerRoute(t *testing.T) {
 				return summary
 			}
 			client := &tracepb.Span{
-				Kind: tracepb.Span_SPAN_KIND_CLIENT, Name: "GET", SpanId: []byte("12345678"),
-				Attributes:        []*commonpb.KeyValue{attr("server.address", "orders")},
+				Kind: tracepb.Span_SPAN_KIND_CLIENT, Name: tc.spanName, SpanId: []byte("12345678"),
+				Attributes:        []*commonpb.KeyValue{attr("server.address", "127.0.0.1"), attr("http.request.method", "GET")},
 				StartTimeUnixNano: 1e9, EndTimeUnixNano: 1011e6,
 			}
 			if tc.validID {
@@ -182,6 +184,7 @@ func TestClientMethodWaitsForServerRoute(t *testing.T) {
 			if tc.server {
 				second := export("orders", &tracepb.Span{
 					Kind: tracepb.Span_SPAN_KIND_SERVER, Name: "GET /orders/{id}", TraceId: client.TraceId, ParentSpanId: client.SpanId,
+					Attributes:        []*commonpb.KeyValue{attr("http.request.method", "GET"), attr("url.path", "/orders/24")},
 					StartTimeUnixNano: 1e9, EndTimeUnixNano: 1023e6, Status: &tracepb.Status{Code: tracepb.Status_STATUS_CODE_ERROR},
 				})
 				if second.EdgesRecorded != 1 {
@@ -232,5 +235,28 @@ func TestPendingPeerCapacityAndExpiration(t *testing.T) {
 	}
 	if len(c.hints)+len(c.index) != 0 {
 		t.Fatal("pending calls retained")
+	}
+}
+
+func TestRouteInHTTPSpanName(t *testing.T) {
+	attr := func(k, v string) *commonpb.KeyValue {
+		return &commonpb.KeyValue{Key: k, Value: &commonpb.AnyValue{Value: &commonpb.AnyValue_StringValue{StringValue: v}}}
+	}
+	for _, tc := range []struct{ span, route, want string }{
+		{"GET /orders/{id}", "", "GET /orders/{id}"},
+		{"GET /orders/{id}", "/orders/{order}", "GET /orders/{order}"},
+		{"GET /orders/{id}?token=test", "", "GET /orders/24"},
+		{"GET /items/{id}", "", "GET /orders/24"},
+		{"POST /orders/{id}", "", "GET /orders/24"},
+		{"GET /orders/{}", "", "GET /orders/24"},
+		{"GET /orders/{id}/items", "", "GET /orders/24"},
+		{"HTTP GET", "", "GET /orders/24"},
+	} {
+		proto, op := extractOperation(tc.span, []*commonpb.KeyValue{
+			attr("http.request.method", "GET"), attr("http.target", "/orders/24?filter=blue"), attr("http.route", tc.route),
+		})
+		if proto != domain.ProtocolOpenAPI || op != tc.want {
+			t.Errorf("span %q, route %q: got %s %q, want %q", tc.span, tc.route, proto, op, tc.want)
+		}
 	}
 }

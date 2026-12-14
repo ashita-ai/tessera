@@ -60,7 +60,10 @@ func incompleteHTTPPeer(sp spanInfo) bool {
 		sp.protocol != domain.ProtocolOpenAPI || sp.peerOperation != "" {
 		return false
 	}
-	switch strings.ToUpper(sp.operationKey) {
+	// The Go HTTP client instrumentation names its default span "HTTP GET".
+	// This carries no more route information than the method alone.
+	method := strings.TrimPrefix(strings.ToUpper(sp.operationKey), "HTTP ")
+	switch method {
 	case "", "*", "GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS", "TRACE", "CONNECT":
 		return true
 	}

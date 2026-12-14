@@ -603,11 +603,23 @@ func extractOperation(spanName string, attrs []*commonpb.KeyValue) (domain.Proto
 
 	// HTTP semantic conventions (new & legacy OTel attributes)
 	method := firstNonEmpty(attrString(attrs, "http.request.method"), attrString(attrs, "http.method"))
-	route := firstNonEmpty(attrString(attrs, "http.route"), attrString(attrs, "url.path"), attrString(attrs, "http.target"))
-	if method != "" && route != "" {
-		if idx := strings.IndexByte(route, '?'); idx >= 0 {
-			route = route[:idx]
+	route := attrString(attrs, "http.route")
+	if method != "" && route == "" {
+		route, _, _ = strings.Cut(firstNonEmpty(attrString(attrs, "url.path"), attrString(attrs, "http.target")), "?")
+		// Go's otelhttp can set the span name after ServeMux chooses a
+		// pattern, leaving only a concrete url.path in the attributes.
+		// Trust that template only when it matches both method and path.
+		verb, pattern, _ := strings.Cut(strings.TrimSpace(spanName), " ")
+		if strings.EqualFold(verb, method) && strings.HasPrefix(pattern, "/") &&
+			strings.Contains(pattern, "{") && !strings.ContainsAny(pattern, " ?#") {
+			segments := strings.Split(strings.Trim(route, "/"), "/")
+			if literals, ok := routeSpecificity(segments, pattern); ok && literals < len(segments) {
+				route = pattern
+			}
 		}
+	}
+	if method != "" && route != "" {
+		route, _, _ = strings.Cut(route, "?")
 		return domain.ProtocolOpenAPI, strings.ToUpper(method) + " " + route
 	}
 
