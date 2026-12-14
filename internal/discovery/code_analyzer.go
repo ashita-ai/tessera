@@ -34,6 +34,7 @@ type codeSignals struct {
 	calls         []httpCall
 	envVars       map[string]bool
 	databases     map[string]bool
+	configuredDB  map[string]string // environment lookup -> database technology
 	queues        map[string]bool
 	externalAPIs  map[string]bool
 	calledHosts   map[string]string // host -> evidence
@@ -827,6 +828,11 @@ func analyzeCodebase(
 				rec.language = "python"
 			}
 			analyzePythonSource(sig, rel, content)
+		case ext == ".java":
+			if rec.language == "" {
+				rec.language = "java"
+			}
+			analyzeJavaRoutes(sig, rel, content)
 		}
 		if isCode && len(rec.configs) > 0 {
 			rec.readConfiguredTargets(sig, res.serviceBindings, rel, content)
@@ -839,6 +845,34 @@ func analyzeCodebase(
 		sig.python.resolve(sig, rec.name, res.Specs)
 	}
 	grpcCalls.addDependencies(addDep)
+	// Use the configured database instance before generic driver signals.
+	// Resolving one app's connection never identifies another app's host.
+	for _, rec := range appServices {
+		sig := signalsBySvc[rec.name]
+		for _, key := range sortedKeys(sig.configuredDB) {
+			hosts := rec.destinations[key]
+			if len(hosts) != 1 {
+				continue
+			}
+			db := svcs[hosts[0]]
+			if db == nil {
+				continue
+			}
+			if db.kind == domain.NodeService && db.source == "kubernetes" && !db.hasExplicitR &&
+				len(db.ifaces) == 0 && (signalsBySvc[db.name] == nil || len(signalsBySvc[db.name].routes) == 0) {
+				db.kind = domain.NodeDatabase
+			}
+			if db.kind != domain.NodeDatabase {
+				continue
+			}
+			addDep(domain.InferredDepInfo{
+				Consumer: rec.name, Producer: db.name, OperationKey: "*",
+				Source: "code:database", Evidence: sig.calledEnvRef[key],
+			})
+			delete(sig.calledEnvRef, key)
+			delete(sig.databases, sig.configuredDB[key])
+		}
+	}
 
 	// A driver or environment key identifies a technology, not an instance.
 	// Keep ambiguous requirements on the consumer without choosing a peer.

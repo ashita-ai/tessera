@@ -22,6 +22,7 @@ type pyModules map[string]map[string]*pyRouter
 type pyRouter struct {
 	prefix string
 	hidden bool
+	flask  bool // constructed locally from a verified Flask import
 	routes []pyRoute
 	mounts []pyMount
 }
@@ -40,9 +41,10 @@ type pyMount struct {
 
 type pyBinding struct {
 	router       *pyRouter
-	module, name string // explicitly imported symbol
-	literal      string // simple local path constant
-	appBuilder   bool   // direct call to an imported AppBuilder constructor
+	factory      *pyRouter // function returning a local Flask instance
+	module, name string    // explicitly imported symbol
+	literal      string    // simple local path constant
+	appBuilder   bool      // direct call to an imported AppBuilder constructor
 }
 
 type pyScope struct {

@@ -14,9 +14,14 @@ import (
 // cluster for it. References cannot cross directories or namespaces.
 type configScope struct{ dir, namespace, name string }
 
+type configEndpoint struct {
+	kubeID
+	database string
+}
+
 type configEndpoints struct {
 	seen    bool
-	targets map[string]kubeID
+	targets map[string]configEndpoint
 }
 
 func (r *repoKubernetes) config(dir, ns, name string) *configEndpoints {
@@ -33,29 +38,41 @@ func (r *repoKubernetes) config(dir, ns, name string) *configEndpoints {
 	return r.configs[key]
 }
 
-var addressKey = regexp.MustCompile(`^([A-Z][A-Z0-9_]*_)?(ADDR|ADDRESS|HOST|HOSTNAME|ENDPOINT|URL)$`)
+var addressKey = regexp.MustCompile(`^([A-Z][A-Z0-9_]*_)?(ADDR|ADDRESS|HOST|HOSTNAME|ENDPOINT|URL|URI)$`)
 
 // Keep only a candidate service and namespace. Never retain raw configuration
 // values, connection credentials, headers, paths or query parameters.
-func configDestination(key, raw, ns string) kubeID {
-	if !addressKey.MatchString(strings.ToUpper(key)) || strings.ContainsAny(raw, "@$?#{} \r\n\t") {
-		return kubeID{}
+func configDestination(key, raw, ns string) configEndpoint {
+	if !addressKey.MatchString(strings.ToUpper(key)) || strings.ContainsAny(raw, "$?#{} \r\n\t") {
+		return configEndpoint{}
 	}
+	raw = strings.TrimPrefix(raw, "jdbc:")
 	if !strings.Contains(raw, "://") {
 		raw = "//" + raw
 	}
 	u, err := url.Parse(raw)
-	if err != nil || u.Hostname() == "" || u.User != nil {
-		return kubeID{}
+	if err != nil || u.Hostname() == "" {
+		return configEndpoint{}
 	}
 	host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
 	if strings.Contains(host, ".") {
 		host, ns = kubeDNSParts(host)
 	}
 	if !IsValidKubernetesNamespace(host) || !IsValidKubernetesNamespace(ns) {
-		return kubeID{}
+		return configEndpoint{}
 	}
-	return kubeID{namespace: ns, name: host}
+	endpoint := configEndpoint{kubeID: kubeID{namespace: ns, name: host}}
+	switch u.Scheme {
+	case "postgresql", "postgres":
+		endpoint.database = "postgres"
+	case "mysql":
+		endpoint.database = "mysql"
+	default:
+		if u.User != nil || strings.Contains(raw, "@") {
+			return configEndpoint{}
+		}
+	}
+	return endpoint
 }
 
 func (r *repoKubernetes) readEndpoints(dir string, meta kubeMetadata, node *yaml.Node) {
@@ -74,7 +91,7 @@ func (r *repoKubernetes) readEndpoints(dir string, meta kubeMetadata, node *yaml
 	if node.Decode(&doc) != nil {
 		return
 	}
-	m.targets = make(map[string]kubeID)
+	m.targets = make(map[string]configEndpoint)
 	for key, raw := range doc.Data {
 		m.targets[key] = configDestination(key, raw, ns)
 	}
@@ -92,10 +109,10 @@ type containerConfig struct {
 
 // Unresolved imports, including Secret references, may shadow earlier
 // entries. Explicit environment values take precedence over all envFrom.
-func (c containerConfig) target(key string) (kubeID, bool) {
+func (c containerConfig) target(key string) (configEndpoint, bool) {
 	if src, explicit := c.env[key]; explicit {
 		if src.from == nil {
-			return kubeID{}, true
+			return configEndpoint{}, true
 		}
 		return src.from.targets[src.key], true
 	}
@@ -106,13 +123,13 @@ func (c containerConfig) target(key string) (kubeID, bool) {
 			continue
 		}
 		if src.from == nil || src.from.targets == nil {
-			return kubeID{}, true
+			return configEndpoint{}, true
 		}
 		if target, ok := src.from.targets[name]; ok {
 			return target, true
 		}
 	}
-	return kubeID{}, false
+	return configEndpoint{}, false
 }
 
 func (r *repoKubernetes) readConfigRefs(dir, ns string, rec *serviceRecord, node *yaml.Node) {
@@ -160,7 +177,7 @@ func (rec *serviceRecord) readConfiguredTargets(sig *codeSignals, services repoB
 	if len(services) == 0 || !strings.Contains(src, "env") && !strings.Contains(src, "@Value") {
 		return
 	}
-	if strings.HasSuffix(file, "Test.java") || strings.HasSuffix(file, "Tests.java") {
+	if path.Ext(file) == ".java" && !javaApplicationSource(file) {
 		return
 	}
 	record := func(key string, line int) {
@@ -170,7 +187,7 @@ func (rec *serviceRecord) readConfiguredTargets(sig *codeSignals, services repoB
 		if _, explicit := rec.destinations[key]; explicit {
 			return
 		}
-		var owner string
+		var owner, database string
 		matched := false
 		for _, env := range rec.configs {
 			endpoint, found := env.target(key)
@@ -185,11 +202,11 @@ func (rec *serviceRecord) readConfiguredTargets(sig *codeSignals, services repoB
 				continue
 			}
 			name := services.service(endpoint.name, endpoint.namespace)
-			if name == "" || owner != "" && name != owner {
+			if name == "" || owner != "" && (name != owner || database != endpoint.database) {
 				owner = ""
 				break
 			}
-			owner = name
+			owner, database = name, endpoint.database
 		}
 		if !matched {
 			return
@@ -203,6 +220,12 @@ func (rec *serviceRecord) readConfiguredTargets(sig *codeSignals, services repoB
 		if owner != "" && owner != rec.name {
 			rec.destinations[key] = []string{owner}
 			sig.calledEnvRef[key] = fmt.Sprintf("%s:%d", file, line)
+			if database != "" {
+				if sig.configuredDB == nil {
+					sig.configuredDB = make(map[string]string)
+				}
+				sig.configuredDB[key] = database
+			}
 		}
 	}
 	configReads(path.Ext(file), src, record)
@@ -215,38 +238,27 @@ func configReads(ext, src string, record func(string, int)) {
 				continue
 			}
 			s := tokens[i:]
-			matches := func(parts ...string) bool {
-				if len(s) <= len(parts) {
-					return false
-				}
-				for j, p := range parts {
-					if s[j].literal || s[j].value != p {
-						return false
-					}
-				}
-				return true
-			}
 			literal := func(index int) bool {
 				return len(s) > index+1 && s[index].literal && !s[index+1].literal &&
 					(s[index+1].value == ")" || s[index+1].value == "]" || s[index+1].value == ",")
 			}
 			switch {
-			case ext == ".py" && matches("os", ".", "environ", ".", "get", "(") && literal(6):
+			case ext == ".py" && startsTokens(s, "os", ".", "environ", ".", "get", "(") && literal(6):
 				record(s[6].value, t.line)
-			case ext == ".py" && (matches("os", ".", "getenv", "(") || matches("os", ".", "environ", "[")) && literal(4):
+			case ext == ".py" && (startsTokens(s, "os", ".", "getenv", "(") || startsTokens(s, "os", ".", "environ", "[")) && literal(4):
 				record(s[4].value, t.line)
-			case ext == ".java" && matches("System", ".", "getenv", "(") && literal(4):
+			case ext == ".java" && startsTokens(s, "System", ".", "getenv", "(") && literal(4):
 				record(s[4].value, t.line)
-			case ext == ".java" && matches("@", "Value", "(") && literal(3):
+			case ext == ".java" && startsTokens(s, "@", "Value", "(") && literal(3):
 				if _, expr, ok := strings.Cut(s[3].value, "${"); ok {
 					if key, _, closed := strings.Cut(expr, "}"); closed {
 						record(key, t.line)
 					}
 				}
-			case ext == ".go" && (matches("os", ".", "Getenv", "(") || matches("os", ".", "LookupEnv", "(")) && literal(4):
+			case ext == ".go" && (startsTokens(s, "os", ".", "Getenv", "(") || startsTokens(s, "os", ".", "LookupEnv", "(")) && literal(4):
 				record(s[4].value, t.line)
 			case (strings.HasPrefix(ext, ".js") || strings.HasPrefix(ext, ".ts") || ext == ".mjs" || ext == ".cjs") &&
-				(matches("process", ".", "env", ".") && !s[4].literal || matches("process", ".", "env", "[") && literal(4)):
+				(len(s) > 4 && startsTokens(s, "process", ".", "env", ".") && !s[4].literal || startsTokens(s, "process", ".", "env", "[") && literal(4)):
 				record(s[4].value, t.line)
 			}
 		}
@@ -255,6 +267,73 @@ func configReads(ext, src string, record func(string, int)) {
 		pythonStatements(src, func(ts []jsToken, _ int) { read(ts) })
 		return
 	}
+	if ext == ".java" {
+		tokens := javaTokens(src)
+		read(tokens)
+		if strings.Contains(src, "System.getenv") {
+			javaEnvArrayReads(tokens, record)
+		}
+		return
+	}
 	tokens, _ := jsTokens(src)
 	read(tokens)
+}
+
+func startsTokens(tokens []jsToken, parts ...string) bool {
+	if len(tokens) < len(parts) {
+		return false
+	}
+	for j, p := range parts {
+		if tokens[j].literal || tokens[j].value != p {
+			return false
+		}
+	}
+	return true
+}
+
+// A common startup check loops over a constant array of required variables.
+// Restrict the lookup to the loop variable and the first direct statement.
+// Arbitrary loops, fields and expressions do not establish a configuration read.
+func javaEnvArrayReads(tokens []jsToken, record func(string, int)) {
+	arrays := map[string][]jsToken{}
+	for i := range tokens {
+		t := tokens[i:]
+		if len(t) > 9 && startsTokens(t, "static", "final", "String", "[", "]") && startsTokens(t[6:], "=", "{") {
+			name := t[5].value
+			if _, dup := arrays[name]; dup {
+				arrays[name] = nil
+				continue
+			}
+			arrays[name] = nil
+			var keys []jsToken
+			for j := 8; j < len(t)-1 && j < 264 && t[j].literal; j += 2 {
+				keys = append(keys, t[j])
+				if startsTokens(t[j+1:], "}", ";") {
+					arrays[name] = keys
+					break
+				}
+				if !startsTokens(t[j+1:], ",") {
+					break
+				}
+			}
+		}
+	}
+	if len(arrays) == 0 {
+		return
+	}
+	for i := range tokens {
+		t := tokens[i:]
+		if len(t) < 14 || !startsTokens(t, "for", "(", "String") || !startsTokens(t[4:], ":") || !startsTokens(t[6:], ")", "{") {
+			continue
+		}
+		stmt := t[8:]
+		if startsTokens(stmt, "String") && startsTokens(stmt[2:], "=") {
+			stmt = stmt[3:]
+		}
+		if startsTokens(stmt, "System", ".", "getenv", "(", t[3].value, ")", ";") {
+			for _, key := range arrays[t[5].value] {
+				record(key.value, key.line)
+			}
+		}
+	}
 }

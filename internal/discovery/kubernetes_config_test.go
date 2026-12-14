@@ -110,3 +110,63 @@ func TestRepoConfigOverlays(t *testing.T) {
 		t.Fatalf("conflicting overlays assigned a target: %+v", r.Dependencies)
 	}
 }
+
+func TestRepositoryDatabaseAddress(t *testing.T) {
+	const hosts = `apiVersion: v1
+kind: ConfigMap
+metadata: {name: private-directory, namespace: retail}
+data:
+  ORDERS_DB_URI: "postgresql://test-user:test-placeholder@shop-public:5432/private-path"
+  SPRING_DATASOURCE_URL: "jdbc:postgresql://shop-public:5432/private-path"
+`
+	const java = `class Startup {
+	private static final String[] ENV = {"VERSION", "SPRING_DATASOURCE_URL"};
+	void start() {
+		for (String key : ENV) {
+			String value = System.getenv(key);
+		}
+	}
+}`
+	for _, tc := range []struct {
+		name, file, src string
+		matched         bool
+	}{
+		{"database driver", "reader.py", "import psycopg2\nos.getenv('ORDERS_DB_URI')", true},
+		{"required variables", "Startup.java", java, true},
+		{"unused list", "Startup.java", strings.Replace(java, "System.getenv(key)", "other(key)", 1), false},
+		{"wrong variable", "Startup.java", strings.Replace(java, "System.getenv(key)", "System.getenv(other)", 1), false},
+		{"dynamic", "Startup.java", strings.Replace(java, `"SPRING_DATASOURCE_URL"`, `"SPRING_DATASOURCE_URL"+suffix`, 1), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			src := "services/reader/" + tc.file
+			r := markerApps(t, map[string]string{
+				"deploy/app.yaml": hosts + "---\n" + repoService + "---\n" + repoWorkload + "---\n" + lookupPod,
+				src:               tc.src,
+			})
+			body, err := json.Marshal(r)
+			for _, bad := range []string{"test-user", "test-placeholder", "private-", "postgresql://"} {
+				if err != nil || strings.Contains(string(body), bad) {
+					t.Fatal("database configuration in discovery result")
+				}
+			}
+			if !tc.matched {
+				if len(r.Dependencies) != 0 {
+					t.Fatalf("unexpected database %+v", r.Dependencies)
+				}
+				return
+			}
+			if len(r.Services) != 2 || len(r.Dependencies) != 1 {
+				t.Fatalf("expected only the selected database: %+v %+v", r.Services, r.Dependencies)
+			}
+			dep := r.Dependencies[0]
+			if dep.Consumer != "reader" || dep.Producer != "stock" || dep.Source != "code:database" || dep.Evidence != src+":2" {
+				t.Fatalf("bad evidence %+v", dep)
+			}
+			for _, s := range r.Services {
+				if s.Name == "stock" && s.Kind != "database" {
+					t.Fatalf("incorrect classification %+v", s)
+				}
+			}
+		})
+	}
+}

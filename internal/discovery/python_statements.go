@@ -94,14 +94,29 @@ func (p *pythonRoutes) read(sig *codeSignals, file, src string) {
 	module := &pyScope{names: map[string]pyBinding{}}
 	scope := module
 	bodyIndent := 0
+	var function string
+	var mainBlock, nestedDef, decorator bool
 	pythonStatements(src, func(ts []jsToken, indent int) {
 		if indent == 0 {
+			decorated := decorator
+			decorator = ts[0].value == "@"
 			scope = module
 			bodyIndent = 0
-			if ts[0].value == "async" {
+			function = ""
+			mainBlock = pyMainGuard(ts)
+			if mainBlock {
+				scope = &pyScope{names: map[string]pyBinding{}, parent: module}
+				return
+			}
+			async := ts[0].value == "async"
+			if async {
 				ts = ts[1:]
 			}
 			if len(ts) >= 3 && ts[0].value == "def" {
+				module.shadowFlask(ts[1].value)
+				if !async && !decorated {
+					function = ts[1].value
+				}
 				// A registration helper can accept the application as a
 				// typed parameter and import routers inside the function.
 				scope = &pyScope{names: map[string]pyBinding{}, parent: module}
@@ -123,18 +138,57 @@ func (p *pythonRoutes) read(sig *codeSignals, file, src string) {
 			if bodyIndent == 0 {
 				bodyIndent = indent
 			}
-			if scope == module || indent != bodyIndent {
+			if scope == module {
 				return
 			}
+			if indent != bodyIndent {
+				if !nestedDef && !ts[0].literal && ts[0].value == "return" {
+					function = "" // the factory can return a different instance
+				}
+				if !nestedDef && len(ts) >= 2 && ts[1].value == "=" {
+					scope.shadowFlask(ts[0].value)
+				}
+				return
+			}
+			nestedDef = ts[0].value == "def" || ts[0].value == "async"
 		}
-		if len(ts) < 3 || ts[0].literal {
+		if len(ts) == 0 || ts[0].literal {
 			return
 		}
 		switch {
+		case function != "" && ts[0].value == "return":
+			if len(ts) == 2 && !ts[1].literal {
+				if app := scope.names[ts[1].value].router; app != nil && app.flask {
+					module.names[function] = pyBinding{factory: app}
+				}
+			}
+			scope = module
+		case ts[0].value == "import":
+			if len(ts) == 2 || len(ts) == 4 && ts[2].value == "as" {
+				name := ts[len(ts)-1].value
+				if ts[1].value == "flask" {
+					scope.names[name] = pyBinding{module: "flask"}
+				} else {
+					scope.shadowFlask(name)
+				}
+			}
+		case len(ts) < 3:
+			return
+		case ts[0].value == "class" || ts[0].value == "def":
+			scope.shadowFlask(ts[1].value)
 		case ts[0].value == "from":
 			scope.fromImport(file, ts[1:])
 		case ts[1].value == "=":
-			scope.names[ts[0].value] = p.assignment(scope, ts[2:])
+			b, _ := scope.lookup(ts[2].value)
+			if (scope == module || mainBlock) && b.factory != nil && pyDirectCall(ts[2:]) {
+				scope.names[ts[0].value] = pyBinding{router: b.factory}
+			} else {
+				scope.names[ts[0].value] = p.assignment(scope, ts[2:])
+			}
+		case mainBlock:
+			if app := scope.flaskRun(ts); app != nil {
+				p.roots = append(p.roots, app)
+			}
 		case ts[len(ts)-1].value != ")":
 			return
 		case len(ts) >= 5 && ts[1].value == "." && ts[2].value == "include_router" && ts[3].value == "(":
@@ -151,10 +205,19 @@ func (p *pythonRoutes) read(sig *codeSignals, file, src string) {
 			scope.decorator(sig, file, ts[1], ts[3].value, jsCallParts(ts[5:len(ts)-1]))
 		}
 	})
+	// A module-level WSGI application can be served without a main block.
+	for _, name := range []string{"app", "application"} {
+		if app := module.names[name].router; app != nil && app.flask {
+			p.roots = append(p.roots, app)
+		}
+	}
 	p.modules.addModule(file, module.names)
 }
 
 func (p *pythonRoutes) assignment(s *pyScope, ts []jsToken) pyBinding {
+	if s.parent != nil && s.flaskConstructor(ts) {
+		return pyBinding{router: &pyRouter{flask: true}}
+	}
 	if len(ts) >= 3 && ts[len(ts)-1].value == ")" {
 		for len(ts) >= 5 && ts[1].value == "." {
 			ts = ts[2:]
@@ -184,7 +247,15 @@ func (p *pythonRoutes) assignment(s *pyScope, ts []jsToken) pyBinding {
 }
 
 func (s *pyScope) decorator(sig *codeSignals, file string, receiver jsToken, method string, args [][]jsToken) {
-	raw, known := s.path(pyArg(args, "path", true))
+	b, bound := s.lookup(receiver.value)
+	param := "path"
+	if b.router != nil && b.router.flask {
+		if !knownFlaskMethods(method, args) {
+			return
+		}
+		param = "rule"
+	}
+	raw, known := s.path(pyArg(args, param, true))
 	if !known {
 		return
 	}
@@ -200,7 +271,6 @@ func (s *pyScope) decorator(sig *codeSignals, file string, receiver jsToken, met
 			}
 		}
 	}
-	b, bound := s.lookup(receiver.value)
 	for _, verb := range methods {
 		if !isHTTPMethod(verb) {
 			continue
