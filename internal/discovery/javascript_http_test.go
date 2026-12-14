@@ -1,0 +1,101 @@
+package discovery
+
+import (
+	"slices"
+	"strings"
+	"testing"
+)
+
+func TestJSScopedRequests(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		source string
+		want   []string
+	}{
+		{
+			name: "nested scope and query",
+			source: "const path = `/v2/stores/${encodeURIComponent(id)}`;\n" +
+				"async function poll() { try { requestWithTimeout(fetcher, `${path}?offset=${offset}`, signal); } finally {} }",
+			want: []string{"GET /v2/stores/{}"},
+		},
+		{
+			name: "sibling blocks",
+			source: `function a(){const url="/v3/documents"; fetch(url)}
+			function b(){fetch(url)}
+			function c(){const url:string="/v3/photos"; fetch(url,{method:"post"})}`,
+			want: []string{"GET /v3/documents", "POST /v3/photos"},
+		},
+		{
+			name: "function parameters shadow outer declarations",
+			source: `const path = "/wrong";
+			function send(path: string){ fetch(path); }
+			const read = <T>(path: string) => requestWithTimeout<T[]>(fetcher,path,signal);
+			read<Record<string, string>>("/v2/stores");
+			const erase = (path: string) => fetch(path,{method:"DELETE"});
+			erase("/v2/details");`,
+			want: []string{"GET /v2/stores", "DELETE /v2/details"},
+		},
+		{
+			name: "no mutation or partial path guessing",
+			source: `let url="/wrong"; url=getURL(); fetch(url);
+			const path="/v3/files/" + getID(); fetch(path);
+			const method=getMethod(); fetch("/wrong",{method});
+			fetch("/wrong",{method:getMethod()});
+			fetch("/wrong",opts);
+			fetch("/wrong",{method:"POST", ...opts});
+			const call = (url) => fetch(url,opts);
+			call("/wrong");
+			fetch(dynamicURL || "/wrong");
+			axios.post(dynamicURL,"/not-a-url");`,
+		},
+		{
+			name: "preserve explicit destinations",
+			source: "const remote = 'https://exports.example.org'; fetch(`${remote}/v2/a`);\n" +
+				"const config = import.meta.env.REMOTE_URL; fetch(`${config}/v2/b`);\n" +
+				"const base = process.env.REMOTE_URL; fetch(base + '/v2/c');",
+			want: []string{"GET /v2/a to exports.example.org", "GET /v2/b from REMOTE_URL", "GET /v2/c from REMOTE_URL"},
+		},
+		{
+			name: "bounded path builder",
+			source: "const types = {book:'books', record:'records'} as const;\n" +
+				"function path(x: Item): string { return `/${types[x.kind]}/${x.id}/notes`; }\n" +
+				"function save(item: Item){ request(token,path(item),{method:'PUT'}); }\n" +
+				"const fixed = {kind:'book',id:1};request(token,path(fixed));",
+			want: []string{"PUT /books/{}/notes", "PUT /records/{}/notes"},
+		},
+		{
+			name: "unknown or mutable selector",
+			source: "const types = {book:'books', record:'records'};\n" +
+				"function path(x: Item): string { return `/${types[x.kind]}/${x.id}/notes`; }\n" +
+				"function save(item: Item){ request(token,path(item),{method:'PUT'}); }",
+		},
+		{
+			name: "path helper with request callback",
+			source: "function path(id:string){return `/v2/items/${id}/notes`;}\n" +
+				"requestWithTimeout((p,init) => request(p, {...init, method:'PATCH'}), path(id), signal);",
+			want: []string{"PATCH /v2/items/{}/notes"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sig := newCodeSignals()
+			analyzeJSHTTP(sig, "client.ts", tc.source)
+			var got []string
+			for _, c := range sig.calls {
+				key := c.key
+				if c.host != "" {
+					key += " to " + c.host
+				}
+				if c.env != "" {
+					key += " from " + c.env
+				}
+				got = append(got, key)
+				if !strings.HasPrefix(c.location, "client.ts:") {
+					t.Errorf("unexpected location %q", c.location)
+				}
+			}
+			if !slices.Equal(got, tc.want) {
+				t.Errorf("got %q, want %q", got, tc.want)
+			}
+		})
+	}
+}

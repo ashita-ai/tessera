@@ -47,7 +47,12 @@ func printScanEvidence(out io.Writer, scan *domain.ScanResponse) {
 		for _, copy := range scan.ClientSnapshots {
 			fmt.Fprintf(out, "  %s → %s  %s compared with %s\n", copy.Consumer, copy.Producer, copy.RelPath, copy.ProducerPath)
 			fmt.Fprintf(out, "    %d missing from client, %d only in client\n", len(copy.MissingOperations), len(copy.ExtraOperations))
-			for _, op := range copy.MissingOperations[:min(len(copy.MissingOperations), 3)] {
+			ops := copy.MissingOperations
+			if used := copy.UsedMissingOperations; len(used) > 0 {
+				fmt.Fprintf(out, "    Client code calls %d missing operation(s)\n", len(used))
+				ops = used
+			}
+			for _, op := range ops[:min(len(ops), 3)] {
 				fmt.Fprintf(out, "    Missing %s\n", op)
 			}
 			if len(copy.MissingOperations) > 3 || len(copy.ExtraOperations) > 0 {

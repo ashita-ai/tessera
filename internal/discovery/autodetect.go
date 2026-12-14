@@ -567,6 +567,7 @@ func AutoDetectWithOptions(rootDir string, opts AutoDetectOptions) (*AutoDetectR
 		return res.Dependencies[i].Source < res.Dependencies[j].Source
 	})
 
+	markUsedGaps(res)
 	res.ImplementationFindings = collectImplementationFindings(res)
 	return res, nil
 }

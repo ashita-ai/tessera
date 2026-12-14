@@ -14,6 +14,16 @@ export function serviceNeeds(svc: DiscoveredService) {
   };
 }
 
+export function snapshotGaps(snapshot: ClientSnapshot) {
+  const called = new Set(snapshot.used_missing_operations ?? []);
+  const others = (snapshot.missing_operations ?? []).filter((op) => !called.has(op));
+  return [
+    { label: "Called by this client but missing from its copy", ops: [...called] },
+    { label: called.size ? "Other operations missing from client" : "Missing from client", ops: others },
+    { label: "Only in client", ops: snapshot.extra_operations ?? [] },
+  ];
+}
+
 export function snapshotChanged(snapshot: ClientSnapshot) {
   return !!(snapshot.missing_operations?.length || snapshot.extra_operations?.length);
 }
@@ -25,6 +35,7 @@ export function skipsPublication(finding: ImplementationFinding) {
 export function findingLabel(code: string) {
   switch (code) {
     case "INVALID_OPENAPI": return "Invalid OpenAPI";
+    case "CALLED_ROUTE_UNDOCUMENTED": return "Called route missing from OpenAPI";
     case "UNDOCUMENTED_ROUTE": return "Undocumented route";
     case "RESPONSE_ENVELOPE_MISMATCH": return "Response shape mismatch";
     case "ROUTE_PREFIX_UNVERIFIED": return "Unverified route prefix";

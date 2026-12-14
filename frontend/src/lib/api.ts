@@ -512,6 +512,7 @@ export interface ClientSnapshot {
   producer: string;
   rel_path: string;
   producer_path: string;
+  used_missing_operations?: string[];
   missing_operations?: string[];
   extra_operations?: string[];
 }

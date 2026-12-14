@@ -71,12 +71,13 @@ type InferredDepInfo struct {
 // ClientSnapshot links a bundled client spec to the service that owns it.
 // The operation lists describe the differences from the producer's document.
 type ClientSnapshot struct {
-	Consumer          string   `json:"consumer"`
-	Producer          string   `json:"producer"`
-	RelPath           string   `json:"rel_path"`
-	ProducerPath      string   `json:"producer_path"`
-	MissingOperations []string `json:"missing_operations,omitempty"`
-	ExtraOperations   []string `json:"extra_operations,omitempty"`
+	Consumer              string   `json:"consumer"`
+	Producer              string   `json:"producer"`
+	RelPath               string   `json:"rel_path"`
+	ProducerPath          string   `json:"producer_path"`
+	UsedMissingOperations []string `json:"used_missing_operations,omitempty"`
+	MissingOperations     []string `json:"missing_operations,omitempty"`
+	ExtraOperations       []string `json:"extra_operations,omitempty"`
 }
 
 // ImplementationFinding describes a static comparison of source and contract.

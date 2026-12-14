@@ -4,7 +4,7 @@ import type {
   ClientSnapshot, DiscoveredService, DiscoverScanResult, ImplementationFinding, InferredDepInfo,
 } from "@/lib/api";
 import {
-  findingLabel, initialSection, scanReport, serviceNeeds, skipsPublication, snapshotChanged, type ScanSection,
+  findingLabel, initialSection, scanReport, serviceNeeds, skipsPublication, snapshotChanged, snapshotGaps, type ScanSection,
 } from "@/lib/scanReport";
 import { cn } from "@/lib/utils";
 import { LanguageBadge, NodeKindBadge, ProtocolBadge } from "@/components/shared/Badges";
@@ -35,10 +35,7 @@ function Snapshot({ snapshot, query }: { snapshot: ClientSnapshot; query: string
       <p>Client <code className="text-t1">{snapshot.rel_path}</code></p>
       <p>Server <code className="text-t1">{snapshot.producer_path}</code></p>
       {snapshotChanged(snapshot) ? (
-        [
-          { label: "Missing from client", ops: snapshot.missing_operations },
-          { label: "Only in client", ops: snapshot.extra_operations },
-        ].map(({ label, ops }) => {
+        snapshotGaps(snapshot).map(({ label, ops }) => {
           if (!ops?.length) return null;
           const matched = term ? ops.filter((op) => op.toLowerCase().includes(term)) : [];
           return (

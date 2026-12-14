@@ -164,3 +164,21 @@ func classifyOpenAPI(res *AutoDetectResult, signals map[string]*codeSignals, svc
 	res.Specs = keep
 	return owned
 }
+
+// Highlight the subset of producer-only operations that client source uses.
+// Both endpoint identity and caller identity must match the snapshot.
+func markUsedGaps(res *AutoDetectResult) {
+	if len(res.ClientSnapshots) == 0 {
+		return
+	}
+	callers := sourceCallers(res.Dependencies)
+	for i := range res.ClientSnapshots {
+		snapshot := &res.ClientSnapshots[i]
+		snapshot.UsedMissingOperations = nil
+		for _, op := range snapshot.MissingOperations {
+			if callers[calledOperation{snapshot.Producer, routeShape(op)}][snapshot.Consumer] {
+				snapshot.UsedMissingOperations = append(snapshot.UsedMissingOperations, op)
+			}
+		}
+	}
+}

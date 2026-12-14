@@ -23,6 +23,7 @@ type implementationIndex struct {
 	paths      []string
 	operations map[string]documentedRoute
 	invalid    bool
+	unreadable bool
 }
 
 // Some projects register the server prefix in a proxy, others in the app.
@@ -44,9 +45,30 @@ func serverPrefixes(raw string) []string {
 	return prefixes
 }
 
+type calledOperation struct{ service, shape string }
+
+// Keep implementation-only operations visible when source contains evidence
+// on both sides of the call. Missing path keys are advisory even when a
+// duplicate in another endpoint prevents strict publication.
+func sourceCallers(deps []domain.InferredDepInfo) map[calledOperation]map[string]bool {
+	out := map[calledOperation]map[string]bool{}
+	for _, d := range deps {
+		if d.Source != "code:http" || d.OperationKey == "" || d.OperationKey == "*" || d.Evidence == "" {
+			continue
+		}
+		key := calledOperation{d.Producer, routeShape(d.OperationKey)}
+		if out[key] == nil {
+			out[key] = map[string]bool{}
+		}
+		out[key][d.Consumer] = true
+	}
+	return out
+}
+
 func collectImplementationFindings(res *AutoDetectResult) []domain.ImplementationFinding {
 	var out []domain.ImplementationFinding
 	indexes := map[string]*implementationIndex{}
+	callers := sourceCallers(res.Dependencies)
 	for _, spec := range res.Specs {
 		if spec.Protocol != domain.ProtocolOpenAPI || strings.HasPrefix(spec.RelPath, "inferred:") {
 			continue
@@ -71,6 +93,18 @@ func collectImplementationFindings(res *AutoDetectResult) []domain.Implementatio
 			}
 			out = append(out, domain.ImplementationFinding{Code: "INVALID_OPENAPI", ServiceName: name, SpecPath: spec.RelPath, Message: "Fix this document before publication. " + message})
 			idx.invalid = true
+			inv := inventory(spec, nil)
+			if len(inv.operations) == 0 || !strings.Contains(err.Error(), "already defined at line") {
+				idx.unreadable = true
+				continue
+			}
+			idx.paths = append(idx.paths, spec.RelPath)
+			for _, prefix := range serverPrefixes(spec.Content) {
+				for key := range inv.operations {
+					method, p, _ := strings.Cut(key, " ")
+					idx.operations[routeShape(method+" "+normalizeRoutePath(prefix+p))] = documentedRoute{}
+				}
+			}
 			continue
 		}
 		idx.paths = append(idx.paths, spec.RelPath)
@@ -90,7 +124,7 @@ func collectImplementationFindings(res *AutoDetectResult) []domain.Implementatio
 	for _, name := range sortedKeys(indexes) {
 		idx := indexes[name]
 		locations := res.RouteLocations[name]
-		if idx.invalid || len(locations) == 0 {
+		if idx.unreadable || len(locations) == 0 {
 			continue
 		}
 		var specPath string
@@ -101,19 +135,35 @@ func collectImplementationFindings(res *AutoDetectResult) []domain.Implementatio
 		for _, key := range sortedKeys(locations) {
 			if route, ok := idx.operations[routeShape(key)]; !ok {
 				unmatched = append(unmatched, key)
-			} else if env := res.envelopes[name][key]; len(env.fields) > 0 && route.path != "" {
+			} else if env := res.envelopes[name][key]; !idx.invalid && len(env.fields) > 0 && route.path != "" {
 				if msg := misplacedFields(env, route); msg != "" {
 					out = append(out, domain.ImplementationFinding{Code: "RESPONSE_ENVELOPE_MISMATCH", ServiceName: name, Operation: route.op.Key, Location: env.location, SpecPath: route.path, Message: msg})
 				}
 			}
 		}
 		if len(idx.operations) > 0 && len(unmatched) == len(locations) {
+			if idx.invalid {
+				continue
+			}
 			out = append(out, domain.ImplementationFinding{Code: "ROUTE_PREFIX_UNVERIFIED", ServiceName: name, SpecPath: specPath, Message: fmt.Sprintf("None of the %d source routes matched this service’s OpenAPI operations. Check the mount prefix and document ownership.", len(locations))})
 			continue
 		}
+		var uncalled []domain.ImplementationFinding
 		for _, key := range unmatched {
-			out = append(out, domain.ImplementationFinding{Code: "UNDOCUMENTED_ROUTE", ServiceName: name, Operation: key, SpecPath: specPath, Location: locations[key], Message: "Registered in source. Add it to OpenAPI if it is part of the public API."})
+			f := domain.ImplementationFinding{Code: "UNDOCUMENTED_ROUTE", ServiceName: name, Operation: key, SpecPath: specPath, Location: locations[key]}
+			if names := sortedKeys(callers[calledOperation{name, routeShape(key)}]); len(names) > 0 {
+				f.Code = "CALLED_ROUTE_UNDOCUMENTED"
+				f.Message = fmt.Sprintf("Registered in source and called by %s. No matching OpenAPI path and method found.", strings.Join(names, ", "))
+				if idx.invalid {
+					f.Message += " Recheck after fixing the invalid document."
+				}
+				out = append(out, f)
+			} else if !idx.invalid {
+				f.Message = "Registered in source. Add it to OpenAPI if it is part of the public API."
+				uncalled = append(uncalled, f)
+			}
 		}
+		out = append(out, uncalled...)
 	}
 	return out
 }

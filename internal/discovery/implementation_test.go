@@ -33,3 +33,39 @@ func TestImplementationCoverage(t *testing.T) {
 		t.Fatalf("invalid baseline should suppress uncertain route alerts: %+v", got)
 	}
 }
+
+func TestSnapshotUsageAndCalledRoutesWithDuplicatePaths(t *testing.T) {
+	raw := `openapi: 3.0.3
+info: {title: Books, version: 1.0.0}
+paths:
+  /books: {get: {}}
+  /books: {post: {}}
+  /books/{isbn}: {get: {}}
+  /collections: {get: {}}
+`
+	r := &AutoDetectResult{
+		Specs:           []AutoDetectSpec{{Protocol: domain.ProtocolOpenAPI, ServiceName: "books", RelPath: "api.yml", Content: raw}},
+		RouteLocations:  map[string]map[string]string{"books": {"GET /books": "router.go:7", "POST /books": "router.go:8", "GET /books/{id}": "router.go:9", "PATCH /books/{id}": "router.go:10", "GET /health": "router.go:11"}},
+		ClientSnapshots: []domain.ClientSnapshot{{Consumer: "reader", Producer: "books", MissingOperations: []string{"GET /books/{isbn}", "GET /collections", "POST /books"}}},
+		Dependencies: []domain.InferredDepInfo{
+			{Consumer: "reader", Producer: "books", OperationKey: "GET /books/{id}", Source: "code:http", Evidence: "api.ts:12"},
+			{Consumer: "other", Producer: "books", OperationKey: "GET /collections", Source: "code:http", Evidence: "client.go:2"},
+			{Consumer: "reader", Producer: "warehouse", OperationKey: "POST /books", Source: "code:http", Evidence: "api.ts:24"},
+			{Consumer: "editor", Producer: "books", OperationKey: "PATCH /books/{id}", Source: "code:http", Evidence: "api.ts:17"},
+			{Consumer: "admin", Producer: "books", OperationKey: "PATCH /books/{id}", Source: "code:http", Evidence: "edit.ts:31"},
+		},
+	}
+	markUsedGaps(r)
+	markUsedGaps(r)
+	if uses := r.ClientSnapshots[0].UsedMissingOperations; len(uses) != 1 || uses[0] != "GET /books/{isbn}" {
+		t.Fatalf("usage attributed incorrectly: %v", uses)
+	}
+	got := collectImplementationFindings(r)
+	if len(got) != 2 || got[0].Code != "INVALID_OPENAPI" || got[1].Code != "CALLED_ROUTE_UNDOCUMENTED" || got[1].Location != "router.go:10" || !strings.Contains(got[1].Message, "admin, editor") {
+		t.Fatalf("expected only the invalid spec and a corroborated call gap: %+v", got)
+	}
+	r.Specs[0].Content = "openapi: 3.0.3\npaths: ["
+	if got := collectImplementationFindings(r); len(got) != 1 || got[0].Code != "INVALID_OPENAPI" {
+		t.Fatalf("made a claim against unreadable paths: %+v", got)
+	}
+}

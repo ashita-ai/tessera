@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { findingLabel, hasScanResults, initialSection, scanReport, skipsPublication, snapshotChanged } from "../src/lib/scanReport.ts";
+import { findingLabel, hasScanResults, initialSection, scanReport, skipsPublication, snapshotChanged, snapshotGaps } from "../src/lib/scanReport.ts";
 
 test("server contracts stay separate from bundled clients, with operation differences searchable", () => {
   const result = {
@@ -65,4 +65,14 @@ test("empty and legacy scan responses tolerate absent arrays and preserve runtim
   assert.equal(hasScanResults(empty), false);
   const old = { services: [{ name: "catalog", runtime_needs: { queues: ["notifications"] } }] };
   assert.equal(scanReport(old, "notifications").nodes.length, 1);
+});
+
+test("calls missing from a client copy appear first and only once", () => {
+  const groups = snapshotGaps({
+    used_missing_operations: ["POST /items"],
+    missing_operations: ["GET /items", "POST /items"],
+    extra_operations: ["PATCH /old"],
+  });
+  assert.deepEqual(groups.map((group) => group.ops), [["POST /items"], ["GET /items"], ["PATCH /old"]]);
+  assert.equal(skipsPublication({ code: "CALLED_ROUTE_UNDOCUMENTED" }), false);
 });
