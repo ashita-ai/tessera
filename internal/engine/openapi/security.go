@@ -11,9 +11,92 @@ import (
 
 // Security requirements are alternatives. Every scheme and scope inside a
 // single alternative is mandatory. A nil policy permits anonymous access.
-type securityPolicy []map[string]map[string]bool
+type securityPolicy []map[string]securityRequirement
 
-func parseSecurity(raw any) (securityPolicy, error) {
+type securityRequirement struct {
+	scheme securityScheme
+	scopes map[string]bool
+}
+
+// Only model the credentials carried by the request. Descriptions, examples
+// and bearerFormat do not change how clients authenticate.
+type securityScheme struct {
+	kind string
+	in   string
+	name string // API key name or HTTP authentication scheme
+}
+
+func (r *resolver) resolveSecurityScheme(name string) (securityScheme, error) {
+	if cached, ok := r.schemes[name]; ok {
+		return cached, nil
+	}
+	definitions := asMap(asMap(r.root["components"])["securitySchemes"])
+	if r.swagger {
+		definitions = asMap(r.root["securityDefinitions"])
+	}
+	raw, exists := definitions[name]
+	if !exists {
+		// Some partial contracts specify requirements without definitions.
+		// Retain their existing name and scope comparison.
+		return securityScheme{}, nil
+	}
+	def := r.resolve(asMap(raw))
+	if r.err != nil {
+		return securityScheme{}, fmt.Errorf("security scheme %q: %w", name, r.err)
+	}
+	var scheme securityScheme
+	scheme.kind, _ = def["type"].(string)
+	switch scheme.kind {
+	case "apiKey":
+		scheme.in, _ = def["in"].(string)
+		scheme.name, _ = def["name"].(string)
+		if scheme.name == "" || (scheme.in != "header" && scheme.in != "query" && scheme.in != "cookie") {
+			return securityScheme{}, fmt.Errorf("API key scheme %q needs a name and a header, query or cookie location", name)
+		}
+	case "http":
+		scheme.name, _ = def["scheme"].(string)
+		if scheme.name == "" {
+			return securityScheme{}, fmt.Errorf("HTTP security scheme %q needs a scheme", name)
+		}
+	case "basic":
+		if r.swagger {
+			scheme.kind, scheme.name = "http", "basic"
+		}
+	case "":
+		return securityScheme{}, fmt.Errorf("security scheme %q needs a type", name)
+	}
+	if r.schemes == nil {
+		r.schemes = make(map[string]securityScheme)
+	}
+	r.schemes[name] = scheme
+	return scheme, nil
+}
+
+func (s securityScheme) matches(other securityScheme) bool {
+	if s.kind == "" || other.kind == "" {
+		return true // Unknown transport on at least one side.
+	}
+	if s.kind != other.kind || s.in != other.in {
+		return false
+	}
+	if s.kind == "http" || s.in == "header" {
+		return strings.EqualFold(s.name, other.name)
+	}
+	return s.name == other.name
+}
+
+func (s securityScheme) String() string {
+	switch s.kind {
+	case "apiKey":
+		return fmt.Sprintf("apiKey %s %q", s.in, s.name)
+	case "http":
+		return "HTTP " + s.name
+	default:
+		return s.kind
+	}
+}
+
+func (r *resolver) parseSecurity(raw any) (securityPolicy, error) {
 	if raw == nil {
 		return nil, nil
 	}
@@ -22,30 +105,40 @@ func parseSecurity(raw any) (securityPolicy, error) {
 		return nil, fmt.Errorf("security must be a list of alternatives")
 	}
 	var policy securityPolicy
+	anonymous := false
 	for _, item := range list {
 		obj := asMap(item)
 		if obj == nil {
 			return nil, fmt.Errorf("security alternative must be an object")
 		}
 		if len(obj) == 0 {
-			return nil, nil
+			anonymous = true
+			continue
 		}
-		alternative := map[string]map[string]bool{}
+		alternative := make(map[string]securityRequirement, len(obj))
 		for _, name := range sortedKeys(obj) {
 			scopes, ok := obj[name].([]any)
 			if !ok {
 				return nil, fmt.Errorf("security scheme %q requires a list of scopes", name)
 			}
-			alternative[name] = make(map[string]bool, len(scopes))
+			scheme, err := r.resolveSecurityScheme(name)
+			if err != nil {
+				return nil, err
+			}
+			grants := make(map[string]bool, len(scopes))
 			for _, item := range scopes {
 				scope, ok := item.(string)
 				if !ok {
 					return nil, fmt.Errorf("security scheme %q requires string scopes", name)
 				}
-				alternative[name][scope] = true
+				grants[scope] = true
 			}
+			alternative[name] = securityRequirement{scheme: scheme, scopes: grants}
 		}
 		policy = append(policy, alternative)
+	}
+	if anonymous {
+		return nil, nil
 	}
 	return policy, nil
 }
@@ -65,11 +158,11 @@ func (p securityPolicy) accepts(previous securityPolicy) bool {
 		for _, alternative := range p {
 			for scheme, required := range alternative {
 				grants, ok := credentials[scheme]
-				if !ok {
+				if !ok || !required.scheme.matches(grants.scheme) {
 					continue alternatives
 				}
-				for scope := range required {
-					if !grants[scope] {
+				for scope := range required.scopes {
+					if !grants.scopes[scope] {
 						continue alternatives
 					}
 				}
@@ -93,8 +186,11 @@ func (p securityPolicy) String() string {
 		var terms []string
 		for _, scheme := range sortedKeys(alt) {
 			term := scheme
-			if scopes := sortedKeys(alt[scheme]); len(scopes) > 0 {
+			if scopes := sortedKeys(alt[scheme].scopes); len(scopes) > 0 {
 				term += "[" + strings.Join(scopes, ", ") + "]"
+			}
+			if transport := alt[scheme].scheme.String(); transport != "" {
+				term += " (" + transport + ")"
 			}
 			terms = append(terms, term)
 		}

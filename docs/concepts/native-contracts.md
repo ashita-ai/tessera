@@ -36,7 +36,11 @@ The original contract remains in version history. The publication audit event re
 
 ## 1. OpenAPI 3.0 / 3.1 Engine (Contravariant Requests vs. Covariant Responses)
 
-The engine compares each declared request and response media type, including wildcard coverage. It respects `readOnly` and `writeOnly` properties and compares security alternatives and required scopes. Changes inside the definitions of named security schemes still need a manual review.
+The engine compares each declared request and response media type, including wildcard coverage. It respects `readOnly` and `writeOnly` properties and compares security alternatives and required scopes.
+
+Tessera follows local security scheme references in OpenAPI and Swagger 2.0. Moving an API key from a header to a query parameter, renaming the key or changing HTTP authentication from Basic to Bearer can break existing clients even when the scheme name stays the same. `AUTH_REQUIREMENTS_CHANGED` identifies the affected operations and shows the old and new requirements. Header names and HTTP authentication schemes are case-insensitive. Query and cookie names are case-sensitive.
+
+If either version omits a scheme definition, the comparison for that scheme uses only its name and required scopes. Review OAuth flows, issuer URLs and token formats manually.
 
 Tessera parses OpenAPI YAML/JSON natively, expands internal `$ref` pointers (up to 128 levels and 100,000 nodes, with recursive references bounded and unresolved or external references reported as errors), handles both OpenAPI 3.0 `nullable: true` and OpenAPI 3.1 `type: ["string", "null"]`, and applies **directional type variance**:
 

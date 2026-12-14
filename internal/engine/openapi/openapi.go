@@ -633,13 +633,13 @@ func parseOpenAPI(rawSpec string) (*parsedDoc, error) {
 		doc.title, _ = info["title"].(string)
 		doc.version, _ = info["version"].(string)
 	}
-	globalAuth, err := parseSecurity(root["security"])
+	version, _ := root["openapi"].(string)
+	r := &resolver{root: root, swagger: hasSwag, active: map[string]int{}, openAPI31: strings.HasPrefix(version, "3.1.")}
+	globalAuth, err := r.parseSecurity(root["security"])
 	if err != nil {
 		return nil, err
 	}
 
-	version, _ := root["openapi"].(string)
-	r := &resolver{root: root, swagger: hasSwag, active: map[string]int{}, openAPI31: strings.HasPrefix(version, "3.1.")}
 	paths := asMap(root["paths"])
 	if _, exists := root["paths"]; exists && paths == nil {
 		return nil, fmt.Errorf("OpenAPI paths must be an object")
@@ -671,7 +671,7 @@ func parseOpenAPI(rawSpec string) (*parsedDoc, error) {
 			ep.summary, _ = opObj["summary"].(string)
 			ep.deprecated, _ = opObj["deprecated"].(bool)
 			if secRaw, hasSec := opObj["security"]; hasSec {
-				ep.security, err = parseSecurity(secRaw)
+				ep.security, err = r.parseSecurity(secRaw)
 				if err != nil {
 					return nil, fmt.Errorf("%s: %w", key, err)
 				}
@@ -779,6 +779,7 @@ type resolver struct {
 	swagger   bool
 	root      map[string]any
 	active    map[string]int
+	schemes   map[string]securityScheme
 	openAPI31 bool
 	work      int
 	expanded  int
