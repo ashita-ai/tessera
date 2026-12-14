@@ -216,13 +216,16 @@ func diffEndpoint(oldEP, newEP *parsedEndpoint, mode domain.CompatibilityMode, c
 				OldValue:  code,
 				Message:   fmt.Sprintf("Response status %s was removed from %s", code, op),
 			})
-			continue
+			newResp, exists = fallbackResponse(newEP.responses, code)
+			if !exists {
+				continue
+			}
 		}
 		diffContent(op, fmt.Sprintf("response.%s.body", code), "response", oldResp, newResp, mode, changes)
 	}
 	for _, code := range sortedKeys(newEP.responses) {
 		if _, exists := oldEP.responses[code]; !exists {
-			if previous, covered := priorResponse(oldEP.responses, code); covered {
+			if previous, covered := fallbackResponse(oldEP.responses, code); covered {
 				diffContent(op, "response."+code+".body", "response", previous, newEP.responses[code], mode, changes)
 			}
 			*changes = append(*changes, domain.DiffChange{

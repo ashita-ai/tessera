@@ -68,9 +68,9 @@ func (schemas contentSchemas) match(name string) (*schema, bool) {
 	return schema, ok
 }
 
-// An added response can replace a payload already promised for this status.
-// OpenAPI resolves an exact code before its range, then falls back to default.
-func priorResponse(responses map[string]contentSchemas, code string) (contentSchemas, bool) {
+// When a response key is absent on one side of a diff, its payload may still
+// be governed by the status range or, less specifically, by default.
+func fallbackResponse(responses map[string]contentSchemas, code string) (contentSchemas, bool) {
 	if len(code) != 3 || code[0] < '1' || code[0] > '5' {
 		return nil, false
 	}

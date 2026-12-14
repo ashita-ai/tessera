@@ -293,3 +293,64 @@ func TestStatusOverrideComparesThePreviouslySelectedPayload(t *testing.T) {
 		})
 	}
 }
+
+func TestStatusRemovalComparesTheReplacementPayload(t *testing.T) {
+	const doc = `openapi: 3.1.0
+components:
+  responses:
+    Conflict:
+      description: Conflict with error code
+      content:
+        application/json: {schema: {type: object, required: [code], properties: {code: {type: string}}}}
+    Error:
+      description: Generic error
+      content:
+        application/json: {schema: {type: object, properties: {code: {type: string}}}}
+paths:
+  /items:
+    post:
+      responses:
+`
+	response := func(status, name string) string {
+		return fmt.Sprintf("        '%s': {$ref: '#/components/responses/%s'}\n", status, name)
+	}
+	generic := response("default", "Error")
+	specific := response("default", "Conflict")
+	for _, tc := range []struct {
+		name, status, retained string
+		weakened               bool
+	}{
+		{"exact to default", "409", generic, true},
+		{"exact to range", "409", response("4XX", "Error") + specific, true},
+		{"range to default", "4XX", generic, true},
+		{"equivalent range beats default", "409", response("4XX", "Conflict") + generic, false},
+		{"unrelated range", "409", response("5XX", "Error"), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			next := doc + tc.retained
+			old := next + response(tc.status, "Conflict")
+			for _, mode := range []domain.CompatibilityMode{domain.CompatBackward, domain.CompatFull, domain.CompatForward, domain.CompatNone} {
+				diff := compareSchemas(t, old, next, mode)
+				breaks := tc.weakened && (mode == domain.CompatBackward || mode == domain.CompatFull)
+				if diff.IsBreaking != breaks || len(diff.Changes) == 0 || diff.Changes[0].Code != "RESPONSE_STATUS_REMOVED" {
+					t.Fatalf("%s: unexpected verdict or missing removal: %+v", mode, diff.Changes)
+				}
+				if !tc.weakened {
+					if len(diff.Changes) != 1 {
+						t.Fatalf("%s: unexpected fallback changes: %+v", mode, diff.Changes)
+					}
+					continue
+				}
+				if len(diff.Changes) != 2 {
+					t.Fatalf("%s: missing fallback change: %+v", mode, diff.Changes)
+				}
+				ch := diff.Changes[1]
+				if ch.Code != "RESPONSE_FIELD_MADE_OPTIONAL" || ch.Operation != "POST /items" || ch.Direction != "response" ||
+					ch.Path != "POST /items.response."+tc.status+".body.code" || ch.FieldPath != "code" ||
+					(ch.Severity == domain.SeverityBreaking) != breaks {
+					t.Fatalf("%s: incorrect fallback change: %+v", mode, ch)
+				}
+			}
+		})
+	}
+}
