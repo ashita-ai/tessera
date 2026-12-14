@@ -57,6 +57,12 @@ Tessera parses OpenAPI YAML/JSON natively, expands internal `$ref` pointers (up 
 | **Add `security` requirement** | **BREAKING** (`AUTH_REQUIREMENT_ADDED`) | — | Unauthenticated callers immediately receive `401`/`403`. |
 | **Remove `2xx` / `default` status** | — | **BREAKING** (`RESPONSE_STATUS_REMOVED`) | Callers handling `200`/`201` break if the status code disappears. |
 
+### Swagger 2.0 payloads
+
+Tessera also reads the [Swagger 2.0 wire format](https://spec.openapis.org/oas/v2.0.html). A body parameter describes the payload itself, so its display name does not become a field. Form fields keep their `formData.` prefix. The engine follows local references in parameters, responses and definitions, and compares inline parameter constraints and response schemas. Operation-level `consumes` and `produces` lists override the document defaults. With no media type declared, the schema applies to any representation.
+
+For example, removing a field from a shared response can affect a second operation that nests the same response in an array. Use `tessera diff old.json new.json --format json` to see each operation and field path. Compatibility checks cover the payload and parameter rules described here. They do not validate every Swagger extension or encoding option.
+
 ### Composed schemas
 
 For `allOf`, Tessera combines the constraints from every branch. For `anyOf` and `oneOf`, it distinguishes what every alternative guarantees from what only some alternatives allow. A field required in one branch alone does not become mandatory for every caller. When literal tags distinguish object variants, Tessera can compare corresponding branches.

@@ -11,7 +11,7 @@ import (
 	"github.com/ashita-ai/tessera/internal/engine"
 )
 
-// Engine implements native OpenAPI 3.0 / 3.1 parsing and directional compatibility diffing:
+// Engine implements native Swagger 2.0 and OpenAPI 3.0 / 3.1 parsing and directional compatibility diffing:
 //   - Requests (parameters & bodies) are diffed contravariantly.
 //   - Responses (status codes & bodies) are diffed covariantly.
 type Engine struct{}
@@ -517,10 +517,13 @@ func parseOpenAPI(rawSpec string) (*parsedDoc, error) {
 	if root == nil {
 		return nil, fmt.Errorf("empty OpenAPI specification")
 	}
-	if _, hasOAI := root["openapi"]; !hasOAI {
-		if _, hasSwag := root["swagger"]; !hasSwag {
-			return nil, fmt.Errorf("missing 'openapi' or 'swagger' version field")
-		}
+	_, hasOAI := root["openapi"]
+	swagger, hasSwag := root["swagger"]
+	if !hasOAI && !hasSwag {
+		return nil, fmt.Errorf("missing 'openapi' or 'swagger' version field")
+	}
+	if hasSwag && (hasOAI || swagger != "2.0" && swagger != float64(2)) {
+		return nil, fmt.Errorf("expected Swagger 2.0 or a single OpenAPI version")
 	}
 
 	doc := &parsedDoc{
@@ -536,7 +539,7 @@ func parseOpenAPI(rawSpec string) (*parsedDoc, error) {
 	}
 
 	version, _ := root["openapi"].(string)
-	r := &resolver{root: root, active: map[string]int{}, schemaSiblings: strings.HasPrefix(version, "3.1.")}
+	r := &resolver{root: root, swagger: hasSwag, active: map[string]int{}, schemaSiblings: strings.HasPrefix(version, "3.1.")}
 	paths := asMap(root["paths"])
 	if _, exists := root["paths"]; exists && paths == nil {
 		return nil, fmt.Errorf("OpenAPI paths must be an object")
@@ -579,7 +582,14 @@ func parseOpenAPI(rawSpec string) (*parsedDoc, error) {
 			for k, p := range r.extractParams(opObj["parameters"]) {
 				ep.params[k] = p
 			}
-			if rb := r.resolve(asMap(opObj["requestBody"])); rb != nil {
+			if r.err != nil {
+				return nil, fmt.Errorf("%s: %w", key, r.err)
+			}
+			if r.swagger {
+				if err := r.swaggerRequest(ep, opObj); err != nil {
+					return nil, fmt.Errorf("%s: %w", key, err)
+				}
+			} else if rb := r.resolve(asMap(opObj["requestBody"])); rb != nil {
 				ep.reqRequired, _ = rb["required"].(bool)
 				ep.request = r.content(rb["content"], true)
 			}
@@ -589,7 +599,17 @@ func parseOpenAPI(rawSpec string) (*parsedDoc, error) {
 					if resp == nil {
 						continue
 					}
-					ep.responses[code] = r.content(resp["content"], false)
+					if r.swagger {
+						ep.responses[code] = nil
+						if raw, exists := resp["schema"]; exists {
+							if asMap(raw) == nil {
+								return nil, fmt.Errorf("%s: invalid Swagger response schema for %s", key, code)
+							}
+							ep.responses[code] = r.swaggerContent(opObj, "produces", r.expand(asMap(raw), 0, 0, false))
+						}
+					} else {
+						ep.responses[code] = r.content(resp["content"], false)
+					}
 				}
 			}
 			doc.endpoints[key] = ep
@@ -635,11 +655,19 @@ func (r *resolver) extractParams(raw any) map[string]*parsedParam {
 		if in == "header" {
 			key = strings.ToLower(name)
 		}
+		rawSchema := asMap(p["schema"])
+		if r.swagger && in != "body" {
+			rawSchema = p
+		}
+		if _, dup := out[in+":"+key]; dup && r.swagger {
+			r.err = fmt.Errorf("duplicate Swagger parameter %q in %s", name, in)
+			return nil
+		}
 		out[in+":"+key] = &parsedParam{
 			name:     name,
 			in:       in,
 			required: req,
-			schema:   r.expand(asMap(p["schema"]), 0, 0, true),
+			schema:   r.expand(rawSchema, 0, 0, true),
 		}
 	}
 	return out
@@ -648,6 +676,7 @@ func (r *resolver) extractParams(raw any) map[string]*parsedParam {
 // resolver is scoped to one document. Track only references on the current
 // path so a shared schema still expands independently under sibling fields.
 type resolver struct {
+	swagger        bool
 	root           map[string]any
 	active         map[string]int
 	schemaSiblings bool

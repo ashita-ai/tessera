@@ -42,6 +42,18 @@ check_project() {
         }' "$work/map.json" > "$work/scan-$pass.json"
     done
     diff -u "$work/scan-1.json" "$work/scan-2.json"
+    if [ "$name" = etcd ]; then
+        # A shared Swagger 2.0 schema is used by both range and transaction replies.
+        spec="$dir/Documentation/dev-guide/apispec/swagger/rpc.swagger.json"
+        jq 'del(.definitions.etcdserverpbRangeResponse.properties.kvs)' "$spec" > "$work/removed.json"
+        status=0
+        "$bin" diff "$spec" "$work/removed.json" --format json > "$work/diff.json" || status=$?
+        test "$status" -eq 1
+        jq -e '.is_breaking and
+            any(.changes[]; .operation == "POST /v3/kv/range" and .field_path == "kvs" and .severity == "breaking") and
+            any(.changes[]; .operation == "POST /v3/kv/txn" and .field_path == "responses[].response_range.kvs" and .severity == "breaking")' \
+            "$work/diff.json" > /dev/null
+    fi
     if [ "$name" = microservices-demo ]; then
         "$bin" discover k8s --file "$dir/release/kubernetes-manifests.yaml" \
             --namespace boutique --format json > "$work/manifest.json"

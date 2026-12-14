@@ -20,15 +20,11 @@ func (r *resolver) content(raw any, isRequest bool) contentSchemas {
 		if strings.HasPrefix(key, "x-") && !strings.Contains(key, "/") {
 			continue
 		}
-		kind, params, err := mime.ParseMediaType(key)
-		if err != nil || !strings.Contains(kind, "/") {
-			r.err = fmt.Errorf("invalid media type %q", key)
+		name, err := mediaName(key)
+		if err != nil {
+			r.err = err
 			return nil
 		}
-		if charset, ok := params["charset"]; ok {
-			params["charset"] = strings.ToLower(charset)
-		}
-		name := mime.FormatMediaType(kind, params)
 		if _, dup := schemas[name]; dup {
 			r.err = fmt.Errorf("duplicate media type %q", key)
 			return nil
@@ -39,6 +35,17 @@ func (r *resolver) content(raw any, isRequest bool) contentSchemas {
 		}
 	}
 	return schemas
+}
+
+func mediaName(key string) (string, error) {
+	kind, params, err := mime.ParseMediaType(key)
+	if err != nil || !strings.Contains(kind, "/") {
+		return "", fmt.Errorf("invalid media type %q", key)
+	}
+	if charset, ok := params["charset"]; ok {
+		params["charset"] = strings.ToLower(charset)
+	}
+	return mime.FormatMediaType(kind, params), nil
 }
 
 func (schemas contentSchemas) collectFields(out map[string]struct{}) {
