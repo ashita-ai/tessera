@@ -212,3 +212,58 @@ func TestCLIEnvironmentSelection(t *testing.T) {
 		})
 	}
 }
+
+func TestCheckRequiresRealBaseline(t *testing.T) {
+	t.Chdir(t.TempDir())
+	ctx := t.Context()
+	st, err := sqlstore.Open(ctx, "sqlite://:memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	reg := newEngineRegistry()
+	c := coordinator.New(st, reg, nil, false)
+	srv := httptest.NewServer(api.NewServer(config.Config{AuthDisabled: true}, st, reg, c, nil, nil, nil, nil))
+	defer srv.Close()
+	t.Setenv("TESSERA_URL", srv.URL)
+	service := &domain.Service{Name: "books"}
+	if err = st.CreateService(ctx, service); err != nil {
+		t.Fatal(err)
+	}
+	const spec = "type Query { isbn: ID! }"
+	if err = os.WriteFile("api.graphql", []byte(spec), 0600); err != nil {
+		t.Fatal(err)
+	}
+	check := func(extra ...string) (string, error) {
+		return runCLI(t, append([]string{"check", "--spec", "api.graphql", "--service", "books", "--interface", "catalog"}, extra...)...)
+	}
+	out, err := check()
+	if err != nil || !strings.Contains(out, "[INITIAL]") || !strings.Contains(out, "No active baseline") || strings.Contains(out, "Compatible update") {
+		t.Fatalf("ambiguous initial result: %v %s", err, out)
+	}
+	out, err = check("--require-baseline", "--format", "json")
+	var result coordinator.CheckResult
+	if !errors.Is(err, ErrMissingBaseline) || json.Unmarshal([]byte(out), &result) != nil || result.SafeToShip || result.RequiresProposal || len(result.MissingBaselines) != 1 || result.MissingBaselines[0] != "catalog" {
+		t.Fatalf("incorrect gate: %v %s", err, out)
+	}
+	if out, err = check("--require-baseline", "--format", "markdown"); !errors.Is(err, ErrMissingBaseline) || !strings.Contains(out, "Active baseline required") {
+		t.Fatalf("missing markdown instructions: %v %s", err, out)
+	}
+	if ifaces, err := st.ListInterfacesByService(ctx, service.ID); err != nil || len(ifaces) != 0 {
+		t.Fatalf("dry run modified service: %v %+v", err, ifaces)
+	}
+	if _, err = c.Publish(ctx, coordinator.PublishInput{ServiceID: service.ID, Interfaces: []coordinator.InterfaceSubmission{{InterfaceName: "catalog", Protocol: domain.ProtocolGraphQL, RawSpec: spec}}}); err != nil {
+		t.Fatal(err)
+	}
+	if out, err = check("--require-baseline"); err != nil || !strings.Contains(out, "[PASS]") {
+		t.Fatalf("valid baseline blocked: %v %s", err, out)
+	}
+}
+
+func TestRequireBaselinePartialResponse(t *testing.T) {
+	submitted := []coordinator.InterfaceSubmission{{InterfaceName: "api"}, {InterfaceName: "admin"}}
+	res := coordinator.CheckResult{SafeToShip: true, Changes: []domain.InterfaceChange{{InterfaceName: "api", CurrentVersion: "1.2.0"}}}
+	if !enforceBaselines(&res, submitted) || res.SafeToShip || len(res.MissingBaselines) != 1 || res.MissingBaselines[0] != "admin" {
+		t.Fatalf("partial response allowed: %+v", res)
+	}
+}

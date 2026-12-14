@@ -21,8 +21,13 @@ import (
 	"github.com/ashita-ai/tessera/internal/engine"
 )
 
+// ErrMissingBaseline signals a failed comparison policy, distinct from an
+// incompatible change. The structured report is already on stdout.
+var ErrMissingBaseline = errors.New("active baseline required")
+
 func newCheckCmd() *cobra.Command {
 	var opts submissionOptions
+	var requireBaseline bool
 
 	cmd := &cobra.Command{
 		Use:     "check",
@@ -39,6 +44,7 @@ func newCheckCmd() *cobra.Command {
 			if err := serverJSON(cmd.Context(), http.MethodPost, opts.serverURL, opts.apiKey, opts.servicePath(svc, "check"), payload, &res); err != nil {
 				return err
 			}
+			missing := requireBaseline && enforceBaselines(&res, subs)
 			switch opts.format {
 			case "json":
 				if err := writeJSON(cmd.OutOrStdout(), res); err != nil {
@@ -49,6 +55,9 @@ func newCheckCmd() *cobra.Command {
 			default:
 				printCheckTable(cmd.OutOrStdout(), res)
 			}
+			if missing {
+				return ErrMissingBaseline
+			}
 			if !res.SafeToShip {
 				return ErrBreaking
 			}
@@ -56,7 +65,38 @@ func newCheckCmd() *cobra.Command {
 		},
 	}
 	opts.bind(cmd)
+	cmd.Flags().BoolVar(&requireBaseline, "require-baseline", false, "Fail if any submitted interface lacks an active contract for comparison")
 	return cmd
+}
+
+// Verify the response covers the complete request, including on servers
+// predating missing_baselines. A truncated result must not pass a CI gate.
+func enforceBaselines(result *coordinator.CheckResult, submitted []coordinator.InterfaceSubmission) bool {
+	compared := make(map[string]bool, len(result.Changes))
+	for _, change := range result.Changes {
+		if change.CurrentVersion != "" {
+			compared[change.InterfaceName] = true
+		}
+	}
+	for _, name := range result.MissingBaselines {
+		delete(compared, name)
+	}
+	result.MissingBaselines = nil
+	for _, sub := range submitted {
+		if !compared[sub.InterfaceName] {
+			result.MissingBaselines = append(result.MissingBaselines, sub.InterfaceName)
+		}
+	}
+	if len(result.MissingBaselines) == 0 {
+		return false
+	}
+	summary := fmt.Sprintf("Active baseline required for %s. Verify the service, environment and interface. Import the current contract before comparing this edit.", strings.Join(result.MissingBaselines, ", "))
+	if !result.SafeToShip && result.Summary != "" {
+		summary += " " + result.Summary
+	}
+	result.Summary = summary
+	result.SafeToShip = false
+	return true
 }
 
 func newPublishCmd() *cobra.Command {
@@ -274,14 +314,23 @@ func (o *submissionOptions) loadManifest() (string, []coordinator.InterfaceSubmi
 	return svc, subs, nil
 }
 
+func baselineLabel(version string) string {
+	if version == "" {
+		return "initial"
+	}
+	return version
+}
+
 func printCheckTable(out io.Writer, res coordinator.CheckResult) {
 	status := "PASS"
 	if !res.SafeToShip {
 		status = "BLOCKED"
+	} else if len(res.MissingBaselines) > 0 {
+		status = "INITIAL"
 	}
 	fmt.Fprintf(out, "[%s] %s — %s\n\n", status, res.ServiceName, res.Summary)
 	for _, ch := range res.Changes {
-		fmt.Fprintf(out, "Interface: %s (%s) %s -> %s\n", ch.InterfaceName, ch.Protocol, ch.CurrentVersion, ch.ProposedVersion)
+		fmt.Fprintf(out, "Interface: %s (%s) %s -> %s\n", ch.InterfaceName, ch.Protocol, baselineLabel(ch.CurrentVersion), ch.ProposedVersion)
 		for _, d := range ch.Diff.Changes {
 			fmt.Fprintf(out, "  [%s] %s: %s\n", strings.ToUpper(string(d.Severity)), d.Code, d.Message)
 			if d.Suggestion != "" {
@@ -310,10 +359,12 @@ func printCheckMarkdown(out io.Writer, res coordinator.CheckResult) {
 	icon := "✅"
 	if !res.SafeToShip {
 		icon = "🚨"
+	} else if len(res.MissingBaselines) > 0 {
+		icon = "ℹ️"
 	}
 	fmt.Fprintf(out, "## %s Tessera Contract Check: `%s`\n\n%s\n\n", icon, res.ServiceName, res.Summary)
 	for _, ch := range res.Changes {
-		fmt.Fprintf(out, "### `%s` (%s) `%s` → `%s`\n", ch.InterfaceName, ch.Protocol, ch.CurrentVersion, ch.ProposedVersion)
+		fmt.Fprintf(out, "### `%s` (%s) `%s` → `%s`\n", ch.InterfaceName, ch.Protocol, baselineLabel(ch.CurrentVersion), ch.ProposedVersion)
 		for _, d := range ch.Diff.Changes {
 			fmt.Fprintf(out, "- **%s** `%s`: %s\n", strings.ToUpper(string(d.Severity)), d.Code, d.Message)
 			if d.Suggestion != "" {

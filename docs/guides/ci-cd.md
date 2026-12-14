@@ -8,7 +8,9 @@ Run `tessera review --base origin/main --format json` in a checkout with the bas
 
 For `check` and `publish`, use `--interface` to target a specific interface. With a single `--spec`, Tessera tries the filename stem and then a unique interface of that protocol. If several match, it asks you to specify one. Use an explicit name when creating a second interface. A spec-only submission preserves operational guarantees. A manifest submits the full policy.
 
-Tessera v2 provides two CI-first commands:
+On established services, run `tessera check --require-baseline`. If any interface lacks an active contract, the CLI returns exit code 1 and lists the interfaces in `missing_baselines`. This protects a PR gate against a failed initial import, a misspelled interface or a check against the wrong environment. Import the current released contract before checking the candidate. For a deliberately new interface, the default check permits first publication and identifies the missing baseline.
+
+The two commands have different roles in CI.
 
 - **`tessera check`** — Dry-run diff against active contracts and live consumer topology. Outputs `table`, `markdown` (ready for PR comments!), or `json`. Exits `0` if `safe_to_ship: true`, or `1` if a breaking change impacts active consumers.
 - **`tessera publish`** — Runs on merge to `main`: auto-publishes compatible changes immediately, or opens **one atomic ChangeSet** and alerts affected teams if breaking changes require sign-off.
@@ -60,7 +62,7 @@ jobs:
         continue-on-error: true
         run: |
           set +e
-          tessera check \
+          tessera check --require-baseline \
             --manifest tessera.yaml \
             --format markdown > tessera-report.md
           EXIT_CODE=$?

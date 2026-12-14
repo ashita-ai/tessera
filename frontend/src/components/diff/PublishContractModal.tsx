@@ -55,6 +55,7 @@ export function PublishContractModal({
   // A slow check must never label an edited draft as safe.
   const currentCheck = checkMut.variables?.interfaces[0] === submission;
   const checkResult = currentCheck ? checkMut.data : undefined;
+  const initial = !!checkResult?.missing_baselines?.length;
   const breaking = checkResult?.changes.some((change) => change.diff.is_breaking);
 
   const publishMut = useMutation({
@@ -310,7 +311,7 @@ export function PublishContractModal({
               "space-y-3 rounded-xl border p-3.5",
               breaking
                 ? "border-red/35 bg-red-dim/40"
-                : "border-green/30 bg-green/5",
+                : initial ? "border-amber/35 bg-amber-dim/40" : "border-green/30 bg-green/5",
             )}
           >
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -320,10 +321,10 @@ export function PublishContractModal({
                     "rounded px-2 py-0.5 font-mono text-[10px] font-semibold uppercase",
                     breaking
                       ? "bg-red-dim text-red"
-                      : "bg-green/15 text-green",
+                      : initial ? "bg-amber/15 text-amber" : "bg-green/15 text-green",
                   )}
                 >
-                  {draft.mode === "none" ? "Checks disabled" : checkResult.requires_proposal ? "Requires review" : breaking ? "Breaking change" : "No blockers"}
+                  {draft.mode === "none" ? "Checks disabled" : checkResult.requires_proposal ? "Requires review" : breaking ? "Breaking change" : initial ? "First publication" : "No blockers"}
                 </span>
                 <span className="text-xs font-medium text-t1">{checkResult.summary}</span>
               </div>
@@ -395,7 +396,7 @@ export function PublishContractModal({
               ? "Publishing..."
               : checkResult?.requires_proposal
                 ? "Open Breaking ChangeSet"
-                : "Publish Contract"}
+                : initial ? "Publish First Contract" : "Publish Contract"}
           </button>
         </div>
       </div>

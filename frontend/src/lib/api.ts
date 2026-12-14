@@ -375,6 +375,7 @@ export interface PublishInput {
 }
 
 export interface CheckResult {
+  missing_baselines?: string[];
   service_id: string;
   service_name: string;
   safe_to_ship: boolean;

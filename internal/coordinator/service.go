@@ -42,6 +42,7 @@ type PublishInput struct {
 
 // CheckResult is the dry-run compatibility + live-traffic blast-radius verdict (used by PR gates & MCP).
 type CheckResult struct {
+	MissingBaselines []string                 `json:"missing_baselines,omitempty"`
 	CoverageGaps     []string                 `json:"coverage_gaps,omitempty"`
 	ServiceID        string                   `json:"service_id"`
 	ServiceName      string                   `json:"service_name"`
@@ -99,6 +100,7 @@ func (c *Coordinator) check(ctx context.Context, svc *domain.Service, in Publish
 	hasBreaking := false
 	seen := map[string]bool{}
 	var interfaceChanges []domain.InterfaceChange
+	var missingBaselines []string
 
 	for _, sub := range in.Interfaces {
 		if strings.TrimSpace(sub.InterfaceName) == "" {
@@ -150,6 +152,7 @@ func (c *Coordinator) check(ctx context.Context, svc *domain.Service, in Publish
 		var diffRes *domain.DiffResult
 		currentVersion := ""
 		if activeContract == nil {
+			missingBaselines = append(missingBaselines, sub.InterfaceName)
 			diffRes = &domain.DiffResult{
 				Protocol:   sub.Protocol,
 				IsBreaking: false,
@@ -239,6 +242,8 @@ func (c *Coordinator) check(ctx context.Context, svc *domain.Service, in Publish
 
 	var summary string
 	switch {
+	case !hasBreaking && len(missingBaselines) > 0:
+		summary = fmt.Sprintf("No active baseline for %s on %s. Verify the environment and interface before the first publication.", summarize(missingBaselines), svc.Name)
 	case !hasBreaking:
 		summary = fmt.Sprintf("Compatible update to %s (%d interface(s)) — safe to auto-publish", svc.Name, len(interfaceChanges))
 	case len(evidence.gaps) > 0:
@@ -251,7 +256,12 @@ func (c *Coordinator) check(ctx context.Context, svc *domain.Service, in Publish
 		summary = fmt.Sprintf("Breaking change on %s impacts %d downstream service(s) — requires atomic ChangeSet approval", svc.Name, blockingCount)
 	}
 
+	if hasBreaking && len(missingBaselines) > 0 {
+		summary = strings.TrimSuffix(summary, ".") + ". No active baseline for " + summarize(missingBaselines) + "."
+	}
+
 	return &CheckResult{
+		MissingBaselines: missingBaselines,
 		CoverageGaps:     evidence.gaps,
 		ServiceID:        svc.ID,
 		ServiceName:      svc.Name,
