@@ -3,8 +3,10 @@ package coordinator
 import (
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/ashita-ai/tessera/internal/domain"
+	graphqlengine "github.com/ashita-ai/tessera/internal/engine/graphql"
 )
 
 // An operation key can be shared by several active interfaces. Use a unique
@@ -17,6 +19,7 @@ type activeOperations struct {
 	byInterface map[string]map[string]domain.Operation
 	uniqueOwner map[string]string
 	fields      map[operationScope]responseFields
+	graphql     map[string]func() *graphqlengine.ResponseIndex
 }
 
 func newActiveOperations() *activeOperations {
@@ -25,6 +28,18 @@ func newActiveOperations() *activeOperations {
 		byInterface: make(map[string]map[string]domain.Operation),
 		uniqueOwner: make(map[string]string),
 		fields:      make(map[operationScope]responseFields),
+		graphql:     make(map[string]func() *graphqlengine.ResponseIndex),
+	}
+}
+
+// Parse a stored GraphQL schema at most once per assessment, and only when
+// a caller has a projection. Older contracts need no catalog migration.
+func (a *activeOperations) addContract(iface string, contract *domain.Contract) {
+	a.add(iface, contract.Operations)
+	if contract.Protocol == domain.ProtocolGraphQL {
+		a.graphql[iface] = sync.OnceValue(func() *graphqlengine.ResponseIndex {
+			return graphqlengine.NewResponseIndex(contract.RawSpec)
+		})
 	}
 }
 
@@ -79,6 +94,29 @@ func (a *activeOperations) contains(iface, key string) bool {
 	return ok
 }
 
+func (a *activeOperations) excludes(scope operationScope, change *domain.DiffChange, fields []string) bool {
+	if strings.HasPrefix(change.Code, "GQL_FIELD_") {
+		// A root field is the operation itself. A missing reachability
+		// list can mean abstract fragments or unresolved schema usage.
+		if len(fields) == 0 || change.Direction != "response" || change.Operation != "" ||
+			len(change.AffectedOperations) == 0 || change.Path == "" || a.graphql[scope.iface] == nil {
+			return false
+		}
+		return a.graphQLSelection(scope, fields, change.Path)
+	}
+	return !touchesFields(change, fields) && a.recognizes(scope, fields)
+}
+
+func (a *activeOperations) graphQLSelection(scope operationScope, fields []string, change string) bool {
+	idx := a.graphql[scope.iface]()
+	for _, field := range fields {
+		if !idx.Excludes(scope.key, normalizeField(field), change) {
+			return false
+		}
+	}
+	return true
+}
+
 // Build field indexes only for operations with projected consumers. A
 // partial match is insufficient: an unknown child may be a misspelling of
 // the very field being removed. Legacy contracts may lack field metadata.
@@ -88,6 +126,9 @@ func (a *activeOperations) recognizes(scope operationScope, fields []string) boo
 	}
 	if scope.iface == "" {
 		return false
+	}
+	if a.graphql[scope.iface] != nil {
+		return a.graphQLSelection(scope, fields, "")
 	}
 	index, exists := a.fields[scope]
 	if !exists {

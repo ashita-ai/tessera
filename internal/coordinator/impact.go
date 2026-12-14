@@ -75,7 +75,7 @@ func (c *Coordinator) computeAffectedServices(ctx context.Context, producerServi
 		if err != nil {
 			return nil, evidence, err
 		}
-		activeOps.add(iface.ID, active.Operations)
+		activeOps.addContract(iface.ID, active)
 	}
 	deps = reconcileDependencies(deps, activeOps)
 	observed, err := c.store.ListObservedOperations(ctx, producerServiceID)
@@ -115,7 +115,7 @@ func (c *Coordinator) computeAffectedServices(ctx context.Context, producerServi
 			// A wildcard relationship or a shared key may have a different
 			// response on each operation and interface. Only filter against
 			// the actual baseline that would be broken.
-			if !touchesFields(ch, dep.UsedFields) && activeOps.recognizes(operationScope{candidate.interfaceID, op}, dep.UsedFields) {
+			if activeOps.excludes(operationScope{candidate.interfaceID, op}, ch, dep.UsedFields) {
 				continue
 			}
 			if agg == nil {
@@ -301,11 +301,6 @@ func touchesFields(ch *domain.DiffChange, fields []string) bool {
 	}
 	for _, field := range fields {
 		u := normalizeField(field)
-		// GraphQL shared fields carry the field name on the declaring type,
-		// while callers can project it at any depth in a selection.
-		if strings.HasPrefix(ch.Code, "GQL_FIELD_") && strings.Contains("."+strings.ToLower(u)+".", "."+strings.ToLower(fp)+".") {
-			return true
-		}
 		if u == "" || fp == "" || fieldPathsOverlap(u, fp, ch.ExcludedKeys) {
 			return true
 		}
