@@ -1,6 +1,7 @@
 package coordinator
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/ashita-ai/tessera/internal/domain"
@@ -48,5 +49,22 @@ func TestClosedObjectImpactAppliesToExistingProjections(t *testing.T) {
 	change.FieldPath = "currency"
 	if !touchesFields(change, []string{"id"}) {
 		t.Fatal("strict root decoders must review new keys")
+	}
+}
+
+func TestValidationChangesGiveScopedMigrationSteps(t *testing.T) {
+	for _, tc := range []struct{ code, dir, field, advice string }{
+		{"RESPONSE_PATTERN_REMOVED", "response", "data[].id", "validators"},
+		{"REQUEST_PATTERN_ADDED", "request", "data[].id", "retries"},
+		{"RESPONSE_UNIQUE_ITEMS_REMOVED", "response", "data", "double counting"},
+		{"REQUEST_UNIQUE_ITEMS_ADDED", "request", "data", "repeated entries"},
+	} {
+		change := domain.DiffChange{Code: tc.code, Direction: tc.dir, FieldPath: tc.field}
+		if !touchesFields(&change, []string{"data.id"}) || touchesFields(&change, []string{"total"}) != (tc.dir == "request") {
+			t.Errorf("wrong projection for %s", tc.code)
+		}
+		if action := consumerAction(&change); !strings.Contains(action, tc.field) || !strings.Contains(action, tc.advice) {
+			t.Errorf("%s produced %q", tc.code, action)
+		}
 	}
 }

@@ -35,7 +35,7 @@ func (r *resolver) combine(parts []*schema, alternatives bool) *schema {
 	var items, mapsWithValues []*schema
 	objects, arrays, closed := 0, 0, 0
 	for _, part := range parts {
-		if !r.spend(1 + len(part.required) + len(part.properties) + len(part.enum)) {
+		if !r.spend(1 + len(part.required) + len(part.properties) + len(part.enum) + len(part.patterns)) {
 			return nil
 		}
 		if alternatives {
@@ -76,6 +76,11 @@ func (r *resolver) combine(parts []*schema, alternatives bool) *schema {
 			}
 		}
 		if part.types&arrayType != 0 {
+			if alternatives && arrays > 0 {
+				out.uniqueItems = out.uniqueItems && part.uniqueItems
+			} else {
+				out.uniqueItems = out.uniqueItems || part.uniqueItems
+			}
 			arrays++
 			if part.items != nil {
 				items = append(items, part.items)
@@ -90,6 +95,9 @@ func (r *resolver) combine(parts []*schema, alternatives bool) *schema {
 	if out.enum != nil && len(out.enum) == 0 {
 		r.err = fmt.Errorf("allOf has no common enum value")
 		return nil
+	}
+	if out.types&stringType != 0 {
+		out.patterns = combinePatterns(parts, alternatives)
 	}
 	out.bounds = combineBounds(parts, alternatives)
 	if !alternatives {

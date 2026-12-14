@@ -54,9 +54,13 @@ Breaking changes on requests:
 - Removing `nullable` on a request field (`REQUEST_NULLABLE_REMOVED`)
 - Removing an allowed enum value (`REQUEST_ENUM_VALUE_REMOVED`)
 - Tightening a validation bound such as a numeric limit, string length, array size or property count (`REQUEST_CONSTRAINT_TIGHTENED`)
+- Requiring a string to match an additional pattern (`REQUEST_PATTERN_ADDED`)
+- Requiring distinct entries in an array that allowed duplicates (`REQUEST_UNIQUE_ITEMS_ADDED`)
 - Adding authentication to a previously unauthenticated endpoint (`AUTH_REQUIREMENT_ADDED`)
 
 An endpoint accepting a polling interval of zero seconds breaks existing callers if it starts requiring a positive number. OpenAPI 3.1 expresses that limit as `exclusiveMinimum: 0`. Swagger 2.0 and OpenAPI 3.0 use `minimum: 0` with `exclusiveMinimum: true`. For integers, a positive value is equivalent to `minimum: 1`. Tessera compares the effective limits so that equivalent rewrites do not require approval.
+
+Patterns apply only to strings, including the string branch of a union such as `[integer, string]`. Replacing one pattern with another produces a warning. Tessera compares the expressions as text and cannot establish whether they accept the same strings. Test representative values against both validators.
 
 Safe changes on requests:
 
@@ -76,6 +80,7 @@ Breaking changes on responses:
 - Making a non-null response field `nullable` (`RESPONSE_MADE_NULLABLE`)
 - Widening or changing a response field type (e.g., `integer` &rarr; `number` or `string` &rarr; `integer`) (`RESPONSE_TYPE_CHANGED`)
 - Relaxing a response limit so the server can return values outside the previous range (`RESPONSE_CONSTRAINT_RELAXED`)
+- Dropping a string pattern or allowing repeated array entries (`RESPONSE_PATTERN_REMOVED`, `RESPONSE_UNIQUE_ITEMS_REMOVED`)
 
 Warnings & safe changes on responses:
 

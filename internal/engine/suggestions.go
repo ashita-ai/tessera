@@ -10,6 +10,14 @@ import (
 // advice alongside the diff so CI, the API and the UI see the same guidance.
 func migrationSuggestion(ch domain.DiffChange) string {
 	switch ch.Code {
+	case "REQUEST_PATTERN_ADDED":
+		return "Keep accepting old strings while callers check their values against the new pattern."
+	case "RESPONSE_PATTERN_REMOVED":
+		return "Keep emitting strings that match the previous pattern until clients relax their validators."
+	case "REQUEST_UNIQUE_ITEMS_ADDED":
+		return "Accept repeated values until callers can guarantee unique array entries."
+	case "RESPONSE_UNIQUE_ITEMS_REMOVED":
+		return "Keep response entries unique until clients can process duplicates."
 	case "REQUEST_ADDITIONAL_PROPERTIES_FORBIDDEN":
 		return "Continue accepting extra keys while clients remove them from requests."
 	case "RESPONSE_ADDITIONAL_PROPERTIES_ALLOWED", "RESPONSE_CLOSED_FIELD_ADDED":

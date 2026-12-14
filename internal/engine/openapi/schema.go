@@ -17,6 +17,8 @@ type schema struct {
 	items        *schema
 	additional   *schema // additionalProperties schema for undeclared keys
 	bounds       map[string]bound
+	patterns     map[string]bool
+	uniqueItems  bool
 	enum         map[string]string // JSON identity -> display value
 	hidden       bool              // readOnly on input or writeOnly on output
 	closed       bool              // additionalProperties: false
@@ -128,7 +130,8 @@ func (r *resolver) expand(raw map[string]any, depth, level int, request bool) *s
 	if s == nil {
 		return nil
 	}
-	hasConstraints := s.hidden || s.closed || len(s.properties)+len(s.required)+len(s.enum)+len(s.bounds) > 0 || s.items != nil || s.additional != nil
+	hasConstraints := s.hidden || s.closed || s.uniqueItems || s.items != nil || s.additional != nil ||
+		len(s.patterns)+len(s.properties)+len(s.required)+len(s.enum)+len(s.bounds) > 0
 	if s.types != anyType || hasConstraints {
 		parts = append(parts, s)
 	}
@@ -229,6 +232,24 @@ func (r *resolver) localSchema(raw map[string]any, depth, level int, request boo
 		if s.types == anyType && kinds != 0 {
 			s.types = kinds
 		}
+	}
+	if pattern, exists := raw["pattern"]; exists && s.types&stringType != 0 {
+		text, ok := pattern.(string)
+		if !ok {
+			r.err = fmt.Errorf("pattern must be a string")
+			return nil
+		}
+		if text != "" && text != ".*" {
+			s.patterns = map[string]bool{text: true}
+		}
+	}
+	if unique, exists := raw["uniqueItems"]; exists && s.types&arrayType != 0 {
+		flag, ok := unique.(bool)
+		if !ok {
+			r.err = fmt.Errorf("uniqueItems must be a boolean")
+			return nil
+		}
+		s.uniqueItems = flag
 	}
 	s.bounds = r.parseBounds(raw)
 	if r.err != nil {

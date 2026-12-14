@@ -72,6 +72,19 @@ check_project() {
             exit 1
         }
     fi
+    if [ "$name" = eShop ]; then
+        # IDs may be numbers or strings. Check both directions of a shared schema.
+        spec="$dir/src/Catalog.API/Catalog.API.json"
+        jq 'del(.components.schemas.CatalogItem.properties.id.pattern)' "$spec" > "$work/item.json"
+        status=0
+        "$bin" diff "$spec" "$work/item.json" --format json > "$work/item-diff.json" || status=$?
+        test "$status" -eq 1
+        jq -e '.is_breaking and .breaking_count == 7 and
+            any(.changes[]; .operation == "GET /api/catalog/items" and .field_path == "data[].id" and
+                .code == "RESPONSE_PATTERN_REMOVED" and .severity == "breaking") and
+            any(.changes[]; .operation == "POST /api/catalog/items" and .field_path == "id" and
+                .code == "REQUEST_PATTERN_REMOVED" and .severity != "breaking")' "$work/item-diff.json" > /dev/null
+    fi
     if [ "$name" = etcd ]; then
         # A shared Swagger 2.0 schema is used by both range and transaction replies.
         spec="$dir/Documentation/dev-guide/apispec/swagger/rpc.swagger.json"

@@ -16,6 +16,14 @@ func consumerAction(ch *domain.DiffChange) string {
 		field = ch.Path
 	}
 	switch ch.Code {
+	case "REQUEST_PATTERN_ADDED":
+		return fmt.Sprintf("Check values sent in %q against %s, including stored requests and retries.", field, ch.NewValue)
+	case "RESPONSE_PATTERN_REMOVED":
+		return fmt.Sprintf("Test a %q value outside %s and update client validators.", field, ch.OldValue)
+	case "REQUEST_UNIQUE_ITEMS_ADDED":
+		return fmt.Sprintf("Check %q for repeated entries before sending. Confirm whether duplicates carry meaning.", field)
+	case "RESPONSE_UNIQUE_ITEMS_REMOVED":
+		return fmt.Sprintf("Test repeated entries in %q and check for double counting or duplicate writes.", field)
 	case "REQUEST_ADDITIONAL_PROPERTIES_FORBIDDEN":
 		return "Check request builders and remove undeclared keys, including those supplied by middleware."
 	case "RESPONSE_ADDITIONAL_PROPERTIES_ALLOWED", "RESPONSE_CLOSED_FIELD_ADDED":
