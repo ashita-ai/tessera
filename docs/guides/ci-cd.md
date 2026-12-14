@@ -218,6 +218,12 @@ tessera check \
 
 ## How Tessera itself ships
 
+To verify application discovery locally, run `make test-projects` with Git, Go and jq installed. The command downloads seven pinned revisions into a temporary directory, scans each twice and checks selected relationships and repeatability. It never starts the applications or contacts a cluster. For offline use, set `TESSERA_SAMPLES_DIR` to a directory containing clean checkouts at the revisions listed in `scripts/check-public-projects.sh`. Name each checkout after the repository.
+
+The tests check the version call in Airflow, Superset's theme endpoint and ambiguous database instances, the cart calls in Online Boutique and the OpenTelemetry Demo, the voting app's emoji client, eShop's event bus reference and etcd's gRPC interfaces. They also verify Online Boutique's Kubernetes workload count, Service alias and checkout connection. These are targeted regression checks. Real traffic still requires traces.
+
+To run the same checks on GitHub, open the CI workflow, select **Run workflow** and enable **Check discovery against seven pinned open-source projects**. Ordinary pushes and pull requests skip the external downloads.
+
 The [CI workflow](https://github.com/ashita-ai/tessera/actions/workflows/ci.yml) exercises the Go race suite against SQLite and PostgreSQL, verifies frontend tests and builds the Dockerfile from source. Native Linux runners for AMD64 and Arm64 build and start the release containers, check the embedded UI and inspect a seeded pending review. CI also cross-compiles the desktop downloads. The `tessera-downloads` artifact contains all six executables and `SHA256SUMS`. On Unix, restore the executable bit after extracting an artifact.
 
 Pull requests and manual runs build previews only. Changes to documentation on `main` deploy through the Pages workflow. A push of a stable tag such as `v2.1.0` on a commit already in `main` runs all package checks before publishing the GitHub Release and the multi-platform image at `ghcr.io/ashita-ai/tessera`. Use a protected tag rule to limit release permission to maintainers. The release job uses the repository token with package and contents write access. Ensure the repository can write to the package and set package visibility appropriately for your users.

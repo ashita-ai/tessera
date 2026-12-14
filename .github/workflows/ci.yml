@@ -7,6 +7,11 @@ on:
   pull_request:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      public_projects:
+        description: Check discovery against seven pinned open-source projects
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -86,6 +91,9 @@ jobs:
         run: go test -race -count=1 ./...
       - name: Build static binary
         run: make build && bin/tessera --version
+      - name: Verify public application maps
+        if: github.event_name == 'workflow_dispatch' && inputs.public_projects
+        run: scripts/check-public-projects.sh
 
   image:
     runs-on: ubuntu-latest

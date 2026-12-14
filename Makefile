@@ -1,4 +1,4 @@
-.PHONY: all ui build test vet demo clean
+.PHONY: all ui build test test-projects vet demo clean
 
 all: ui build
 
@@ -10,6 +10,9 @@ build:
 
 test:
 	go test -race -v ./cmd/... ./internal/...
+
+test-projects: build
+	scripts/check-public-projects.sh
 
 vet:
 	go vet ./cmd/... ./internal/...

@@ -1,0 +1,72 @@
+#!/bin/sh
+# Read-only black-box regression tests for the CLI. Never build or start the apps.
+set -eu
+export GIT_TERMINAL_PROMPT=0 GIT_LFS_SKIP_SMUDGE=1 GIT_OPTIONAL_LOCKS=0
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+bin=${TESSERA_BIN:-./bin/tessera}
+test -x "$bin" || { echo "Run make build first." >&2; exit 1; }
+command -v jq >/dev/null || { echo "Install jq to check the JSON maps." >&2; exit 1; }
+
+check_project() {
+    repo=$1
+    sha=$2
+    assertion=$3
+    name=${repo##*/}
+    if [ -n "${TESSERA_SAMPLES_DIR:-}" ]; then
+        dir=$TESSERA_SAMPLES_DIR/$name
+    else
+        dir=$work/$name
+        git init -q "$dir"
+        git -C "$dir" fetch -q --no-tags --depth=1 "https://github.com/$repo.git" "$sha"
+        git -C "$dir" -c core.hooksPath=/dev/null checkout -q --detach "$sha"
+    fi
+    if [ "$(git -C "$dir" rev-parse HEAD)" != "$sha" ]; then
+        echo "Expected $repo at $sha" >&2
+        exit 1
+    fi
+    echo "Checking $repo at $sha"
+    for pass in 1 2; do
+        "$bin" scan "$dir" --format json > "$work/map.json"
+        jq -e 'def edge($from; $to; $op):
+            any(.dependencies[]; .consumer == $from and .producer == $to and .operation_key == $op);
+            '"$assertion" "$work/map.json" > /dev/null || {
+            echo "Missing or incorrect mapping in $name" >&2
+            exit 1
+        }
+        # Ordering and local paths are incidental. Compare identities and evidence.
+        jq -S '{
+            services: [.services[] | {name, kind}] | sort,
+            specs: [.specs[] | {service_name, interface_name, protocol, rel_path}] | sort,
+            dependencies: (.dependencies | sort)
+        }' "$work/map.json" > "$work/scan-$pass.json"
+    done
+    diff -u "$work/scan-1.json" "$work/scan-2.json"
+    if [ "$name" = microservices-demo ]; then
+        "$bin" discover k8s --file "$dir/release/kubernetes-manifests.yaml" \
+            --namespace boutique --format json > "$work/manifest.json"
+        jq -e '(.nodes | length) == 12 and (.edges | length) == 16 and
+            any(.nodes[]; .name == "frontend" and .service_aliases == ["frontend-external"]) and
+            any(.edges[]; .consumer == "checkoutservice" and .producer == "cartservice")' \
+            "$work/manifest.json" > /dev/null
+    fi
+}
+
+check_project apache/airflow 8d7eed76a97ef2c3e0032503d47933bf7ab31eda \
+    'edge("edge3"; "airflow-core"; "GET /api/v2/version")'
+check_project GoogleCloudPlatform/microservices-demo d2e4dbdd50def1eb3afd8a73e0900628fd95fa53 \
+    'edge("checkoutservice"; "cartservice"; "hipstershop.CartService/EmptyCart")'
+check_project open-telemetry/opentelemetry-demo bc82e79f8e7224c4604e9f6bf1df2d81cd471d73 \
+    'edge("checkout"; "cart"; "oteldemo.CartService/GetCart")'
+check_project dotnet/eShop f75cb1d7f56b6a65dbe0eb578a3e8317a542d6bd \
+    'edge("basket-api"; "eventbus"; "*") and any(.specs[]; .service_name == "basket-api" and .protocol == "grpc")'
+check_project BuoyantIO/emojivoto 9799218dbc08ff716554557f53fa71f181c98ff8 \
+    'edge("web"; "emoji"; "emojivoto.v1.EmojiService/ListAll")'
+check_project etcd-io/etcd f889d44fa78234bce067f6df2521b84718bd373a \
+    '([.specs[] | select(.protocol == "grpc") | .interface_name] | sort) ==
+     ["Auth","Cluster","KV","Lease","Maintenance","Watch","v3election","v3lock"]'
+check_project apache/superset 57f28f3e5f6355eb502dfd22113bf7546dcdf67f \
+    'edge("superset-frontend"; "superset"; "GET /api/v1/theme/") and
+     (any(.dependencies[]; .consumer == "mcp_service" and .source == "code:database" and
+      (.producer == "db" or .producer == "db-light")) | not)'
+echo "Public project checks passed."
