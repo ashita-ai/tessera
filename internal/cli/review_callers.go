@@ -137,10 +137,12 @@ func (r *reviewReport) matchCallers(idx *reviewCallerIndex) {
 		}
 		path := filepath.ToSlash(f.beforeName)
 		if err := idx.unreadable[path]; err != nil {
+			f.callerIncomplete = true
 			f.CallerNote = fmt.Sprintf("Cannot match callers to the base contract %q. %s", path, err)
 			continue
 		}
 		if len(idx.operations[path]) == 0 {
+			f.callerIncomplete = true
 			f.CallerNote = "Discovery could not identify operations for this contract in the base revision."
 			continue
 		}
@@ -161,6 +163,7 @@ func (r *reviewReport) matchCallers(idx *reviewCallerIndex) {
 				continue
 			}
 			if idx.owners[op] != 1 {
+				f.callerIncomplete = true
 				f.CallerNote = "Skipped operations with more than one matching interface."
 				continue
 			}

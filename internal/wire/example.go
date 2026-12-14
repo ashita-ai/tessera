@@ -7,12 +7,13 @@ import (
 	"strings"
 )
 
-// Witness records what encoding/json did with a synthetic baseline payload
+// Witness records what encoding/json did with a synthetic payload
 // and a minimal reader modeling one change. It cannot establish whether a
 // deployed service sends this key or relies on the decoded value.
 type Witness struct {
-	Payload string `json:"payload"`
-	Outcome string `json:"outcome"`
+	Direction string `json:"direction,omitempty"` // Defaults to old_to_new for earlier reports.
+	Payload   string `json:"payload"`
+	Outcome   string `json:"outcome"`
 }
 
 // Example replays one result of Compare. Only the key and supported JSON
@@ -21,6 +22,11 @@ type Witness struct {
 func Example(c Change) *Witness {
 	if !validName(c.Before) {
 		return nil
+	}
+	if c.Kind == "shape_changed" && validName(c.After) && strings.EqualFold(c.Before, c.After) {
+		if w := constraintWitness(c); w != nil {
+			return w
+		}
 	}
 	sample, baseline := fixture(c.BeforeShape)
 	if baseline == nil {
@@ -52,7 +58,7 @@ func Example(c Change) *Witness {
 		if !errors.As(json.Unmarshal(fields[c.Before], current), &mismatch) {
 			return nil
 		}
-		return &Witness{Payload: string(payload), Outcome: "incompatible_type"}
+		return &Witness{Direction: "old_to_new", Payload: string(payload), Outcome: "incompatible_type"}
 	case "renamed":
 		if !validName(c.After) || strings.EqualFold(c.Before, c.After) {
 			return nil
@@ -74,7 +80,7 @@ func Example(c Change) *Witness {
 	if json.Unmarshal(payload, &current) != nil || strict.Decode(&current) == nil {
 		return nil
 	}
-	return &Witness{Payload: string(payload), Outcome: "unknown_key_ignored"}
+	return &Witness{Direction: "old_to_new", Payload: string(payload), Outcome: "unknown_key_ignored"}
 }
 
 // Use non-zero values. A RawMessage stands for an arbitrary token when only

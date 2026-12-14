@@ -230,7 +230,11 @@ func (scan *reviewWireScan) print(w io.Writer) {
 			if e.Outcome == "incompatible_type" {
 				label = "reader rejects the value type"
 			}
-			fmt.Fprintf(w, "    Synthetic old payload %s → %s in this single-field model.\n", e.Payload, label)
+			if e.Direction == "new_to_old" {
+				fmt.Fprintf(w, "    Synthetic new payload %s → old %s in this single-field model.\n", e.Payload, label)
+			} else {
+				fmt.Fprintf(w, "    Synthetic old payload %s → %s in this single-field model.\n", e.Payload, label)
+			}
 		}
 		for j, s := range g.Changes {
 			if j == 6 {

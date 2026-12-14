@@ -34,7 +34,7 @@ func ReportError(cmd *cobra.Command, err error) {
 		return
 	}
 	w := cmd.ErrOrStderr()
-	if format, _ := cmd.Flags().GetString("format"); format != "json" {
+	if format, _ := cmd.Flags().GetString("format"); format != "json" && format != "brief" {
 		fmt.Fprintln(w, err)
 		return
 	}

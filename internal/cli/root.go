@@ -35,7 +35,7 @@ func NewRootCmd() *cobra.Command {
 		Short:         "Service topology mapping & native service contract coordination",
 		Long:          "Tessera maps live service topologies from OTLP traces and coordinates breaking changes across OpenAPI, gRPC, and GraphQL service contracts.",
 	}
-	root.Example = "  tessera explore .    # Open a temporary local map in the browser\n  tessera scan .       # Map your repository locally\n  tessera review       # Check edited contracts against HEAD\n  tessera demo         # Resolve a sample breaking change in the browser"
+	root.Example = "  tessera mcp --local .   # Give a coding agent checkout context over stdio\n  tessera review -f brief # Rank changes with caller evidence and coverage\n  tessera explore .    # Open a temporary local map in the browser\n  tessera scan .       # Map your repository locally\n  tessera review       # Check edited contracts against HEAD\n  tessera demo         # Resolve a sample breaking change in the browser"
 	root.AddCommand(
 		newDemoCmd(),
 		newExploreCmd(),
@@ -340,12 +340,22 @@ func newMapCmd() *cobra.Command {
 }
 
 func newMCPCmd() *cobra.Command {
-	var dbURL string
+	var dbURL, local, base, head string
 	cmd := &cobra.Command{
 		Use:   "mcp",
 		Args:  cobra.NoArgs,
 		Short: "Run Tessera MCP server over stdio for AI coding agents",
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if cmd.Flags().Changed("local") {
+				project, err := newLocalProject(cmd.Context(), local, base, head, cmd.Flags().Changed("base"), cmd.Flags().Changed("head"))
+				if err != nil {
+					return err
+				}
+				return mcp.ServeLocal(cmd.Context(), cmd.InOrStdin(), cmd.OutOrStdout(), project)
+			}
+			if cmd.Flags().Changed("base") || cmd.Flags().Changed("head") {
+				return fmt.Errorf("--base and --head require --local")
+			}
 			cfg := config.LoadFromEnv()
 			if dbURL != "" {
 				cfg.DatabaseURL = dbURL
@@ -358,10 +368,14 @@ func newMCPCmd() *cobra.Command {
 			defer st.Close()
 			coord := coordinator.New(st, newEngineRegistry(), nil, cfg.AllowZeroTrafficAutoPass)
 			srv := mcp.NewServer(st, coord, cfg.ZombieWindow)
-			return srv.ServeStdio(ctx, os.Stdin, os.Stdout)
+			return srv.ServeStdio(ctx, cmd.InOrStdin(), cmd.OutOrStdout())
 		},
 	}
 	cmd.Flags().StringVar(&dbURL, "db", "", "Database URL (sqlite://./tessera.db or postgres://...)")
+	cmd.Flags().StringVar(&local, "local", "", "Expose checkout context, review and history for one directory without a database")
+	cmd.Flags().StringVar(&base, "base", "HEAD", "Local review baseline (defaults to the first parent with --head)")
+	cmd.Flags().StringVar(&head, "head", "", "Pin local context and review to a Git commit instead of working files")
+	cmd.MarkFlagsMutuallyExclusive("local", "db")
 	return cmd
 }
 

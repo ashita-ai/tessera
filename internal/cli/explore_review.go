@@ -70,6 +70,10 @@ func localRangeHandler(dir, base, head string) http.Handler {
 			return
 		}
 		callers.annotate(r.Context(), dir, report, routes)
-		_ = json.NewEncoder(w).Encode(report)
+		brief, _ := report.brief(briefPage{limit: 5}, false)
+		_ = json.NewEncoder(w).Encode(struct {
+			*reviewReport
+			Brief reviewBrief `json:"brief"`
+		}{report, brief})
 	})
 }

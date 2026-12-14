@@ -117,3 +117,40 @@ func TestExampleRespectsByteSliceDecoding(t *testing.T) {
 		t.Fatalf("numeric arrays can be decoded into []byte: %+v", w)
 	}
 }
+
+func TestNarrowingWitnessReplays(t *testing.T) {
+	for _, tc := range []struct {
+		from, to     string
+		old, current any
+	}{
+		{"int64", "int8", new(int64), new(int8)},
+		{"uint64", "int64", new(uint64), new(int64)},
+		{"float32", "int", new(float32), new(int)},
+		{"int32", "uint32", new(int32), new(uint32)},
+		{"string", "base64 string", new(string), new([]byte)},
+	} {
+		c := Change{Kind: "shape_changed", Before: "field", After: "field", BeforeShape: tc.from, AfterShape: tc.to}
+		w := Example(c)
+		if w == nil || w.Direction != "old_to_new" {
+			t.Fatalf("expected example for %+v", c)
+		}
+		var payload map[string]json.RawMessage
+		if json.Unmarshal([]byte(w.Payload), &payload) != nil || json.Unmarshal(payload["field"], tc.old) != nil || json.Unmarshal(payload["field"], tc.current) == nil {
+			t.Fatalf("invalid narrowing example %+v", w)
+		}
+	}
+	type original struct {
+		Total int64 `json:"total,string"`
+	}
+	type candidate struct {
+		Total int8 `json:"total,string"`
+	}
+	changes := Compare(model[original]("order.go"), model[candidate]("order.go")).Changes
+	if len(changes) != 1 {
+		t.Fatal(changes)
+	}
+	w := Example(changes[0])
+	if w == nil || json.Unmarshal([]byte(w.Payload), &original{}) != nil || json.Unmarshal([]byte(w.Payload), &candidate{}) == nil {
+		t.Fatalf("invalid quoted example %+v", w)
+	}
+}

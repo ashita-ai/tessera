@@ -24,6 +24,7 @@ type Review struct {
 	ChangeSet              *domain.ChangeSet       `json:"changeset"`
 	Acknowledgments        []domain.Acknowledgment `json:"acknowledgments"`
 	Conflict               *ReviewConflict         `json:"conflict,omitempty"`
+	NextAction             ReviewAction            `json:"next_action"`
 }
 
 type ReviewConflict struct {
@@ -227,6 +228,7 @@ func (c *Coordinator) getReview(ctx context.Context, id string) (*Review, error)
 		}
 	}
 	if cs.Status != domain.ChangeSetPending {
+		r.NextAction = r.nextAction(nil)
 		return r, nil
 	}
 	a, err := c.assess(ctx, cs)
@@ -238,6 +240,10 @@ func (c *Coordinator) getReview(ctx context.Context, id string) (*Review, error)
 	}
 	r.ChangeSet = a.pendingView(cs)
 	r.Conflict = a.conflict(cs)
+	r.NextAction = r.nextAction(a.current)
+	if err := c.loadProducerOwner(ctx, r); err != nil {
+		return nil, err
+	}
 	if r.Conflict == nil {
 		return r, nil
 	}

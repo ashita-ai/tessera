@@ -37,24 +37,41 @@ type reviewReport struct {
 }
 
 type reviewFile struct {
-	beforeName string
-	Callers    []domain.InferredDepInfo `json:"callers,omitempty"`
-	CallerNote string                   `json:"caller_note,omitempty"`
-	Path       string                   `json:"path"`
-	Diff       *domain.DiffResult       `json:"diff,omitempty"`
-	Error      string                   `json:"error,omitempty"`
+	callerIncomplete bool
+	beforeName       string
+	Callers          []domain.InferredDepInfo `json:"callers,omitempty"`
+	CallerNote       string                   `json:"caller_note,omitempty"`
+	Path             string                   `json:"path"`
+	Diff             *domain.DiffResult       `json:"diff,omitempty"`
+	Error            string                   `json:"error,omitempty"`
 }
 
 func newReviewCmd() *cobra.Command {
-	var base, head, format string
+	var base, head, format, findingID string
+	var limit, offset int
 	var callers, routes, failWire bool
 	cmd := &cobra.Command{
 		Use:     "review [directory]",
 		Short:   "Check changed contracts against a local Git revision without a server",
-		Example: "  tessera review\n  tessera review --head HEAD --routes\n  tessera review --base origin/main --callers --format json",
+		Example: "  tessera review --format brief\n  tessera review --head HEAD --routes\n  tessera review --base origin/main --callers --format json",
 		Args:    cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if err := validateFormat(format); err != nil {
+			if format == "brief" {
+				if limit < 1 || limit > 20 || offset < 0 {
+					return errors.New("brief requires --limit 1..20 and a nonnegative --offset")
+				}
+				if !cmd.Flags().Changed("callers") {
+					callers = true
+				}
+				if !cmd.Flags().Changed("routes") {
+					routes = callers
+				}
+				if routes && !callers {
+					return errors.New("--routes requires --callers in brief output")
+				}
+			} else if cmd.Flags().Changed("finding") || cmd.Flags().Changed("limit") || cmd.Flags().Changed("offset") {
+				return errors.New("--finding, --limit and --offset require --format brief")
+			} else if err := validateFormat(format); err != nil {
 				return err
 			}
 			dir := "."
@@ -75,31 +92,22 @@ func newReviewCmd() *cobra.Command {
 				var index reviewCallerIndex
 				index.annotate(cmd.Context(), dir, report, routes)
 			}
-			if format == "json" {
+			if format == "brief" {
+				brief, err := report.brief(briefPage{limit: limit, offset: offset, id: findingID}, failWire)
+				if err != nil {
+					return err
+				}
+				if err := json.NewEncoder(cmd.OutOrStdout()).Encode(brief); err != nil {
+					return err
+				}
+			} else if format == "json" {
 				if err := json.NewEncoder(cmd.OutOrStdout()).Encode(report); err != nil {
 					return err
 				}
 			} else {
 				report.print(cmd.OutOrStdout())
 			}
-			if report.Invalid > 0 {
-				return fmt.Errorf("could not check %d contract(s)", report.Invalid)
-			}
-			if report.Breaking > 0 {
-				return ErrBreaking
-			}
-			if report.RouteScan != nil && report.RouteScan.Error != "" {
-				return errors.New("could not compare HTTP routes")
-			}
-			if scan := report.WireScan; failWire && scan != nil {
-				if scan.Error != "" || len(scan.Issues) > 0 {
-					return errors.New("Go JSON review incomplete")
-				}
-				if len(scan.Groups) > 0 {
-					return errors.New("Go JSON changes require review")
-				}
-			}
-			return nil
+			return report.gateError(failWire)
 		},
 	}
 	cmd.Flags().StringVar(&base, "base", "HEAD", "Local Git baseline (defaults to the first parent with --head)")
@@ -107,8 +115,32 @@ func newReviewCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&failWire, "fail-on-wire", false, "Fail on Go JSON field advisories or incomplete Go JSON comparison")
 	cmd.Flags().BoolVar(&callers, "callers", false, "Scan base callers of breaking operations and link Go JSON decodes to HTTP calls")
 	cmd.Flags().BoolVar(&routes, "routes", false, "Also check for missing HTTP registrations in tracked source (advisory, includes --callers)")
-	cmd.Flags().StringVarP(&format, "format", "f", "table", "Output format (table|json)")
+	cmd.Flags().StringVarP(&format, "format", "f", "table", "Output format (table|json|brief). Brief JSON includes callers and routes")
+	cmd.Flags().StringVar(&findingID, "finding", "", "Show one brief finding by ID and paginate its evidence")
+	cmd.Flags().IntVar(&limit, "limit", 5, "Findings per brief (1..20)")
+	cmd.Flags().IntVar(&offset, "offset", 0, "Skip this many ranked findings in brief output")
 	return cmd
+}
+
+func (report *reviewReport) gateError(failWire bool) error {
+	if report.Invalid > 0 {
+		return fmt.Errorf("could not check %d contract(s)", report.Invalid)
+	}
+	if report.Breaking > 0 {
+		return ErrBreaking
+	}
+	if report.RouteScan != nil && report.RouteScan.Error != "" {
+		return errors.New("could not compare HTTP routes")
+	}
+	if scan := report.WireScan; failWire && scan != nil {
+		if scan.Error != "" || len(scan.Issues) > 0 {
+			return errors.New("Go JSON review incomplete")
+		}
+		if len(scan.Groups) > 0 {
+			return errors.New("Go JSON changes require review")
+		}
+	}
+	return nil
 }
 
 func (r reviewReport) print(w io.Writer) {

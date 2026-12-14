@@ -375,7 +375,7 @@ const apiDocsHTML = `<!doctype html>
       <h2>Embedded MCP Server (JSON-RPC 2.0)</h2>
       <div class="endpoint">
         <div class="ep-head"><span class="method POST">POST</span><code class="path">/mcp</code></div>
-        <p class="desc">Model Context Protocol endpoint for AI coding agents (also available over stdio via <code>tessera mcp</code>). Exposes tools including <code>tessera_service_map</code>, <code>tessera_blast_radius</code>, <code>tessera_check_change</code>, and <code>tessera_drift_report</code>.</p>
+        <p class="desc">Model Context Protocol endpoint for AI coding agents (also available over stdio via <code>tessera mcp</code>). Exposes tools including <code>tessera_service_map</code>, <code>tessera_blast_radius</code>, <code>tessera_inspect_service</code>, <code>tessera_check_contract</code>, and <code>tessera_drift_report</code>. Checkout tools are exclusive to <code>tessera mcp --local /path/to/project</code> over stdio.</p>
       </div>
     </section>
 

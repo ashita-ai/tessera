@@ -170,6 +170,7 @@ func (p *sourcePackage) message(name string) message {
 			keyName = ""
 		}
 		shape := p.shape(f.Type, 0)
+		limits := p.constraint(f.Type)
 		if shape != "" && slices.Contains(strings.Split(opts, ","), "string") && p.quotedScalar(f.Type) {
 			// The outer token is a string, but its contents must themselves
 			// be JSON. In particular "demo" and "\"demo\"" are different.
@@ -191,7 +192,7 @@ func (p *sourcePackage) message(name string) message {
 				m.problem = "conflicting JSON keys"
 				continue
 			}
-			m.fields[key] = field{name: id.Name, key: key, shape: shape, location: p.location(id)}
+			m.fields[key] = field{constraint: limits, name: id.Name, key: key, shape: shape, location: p.location(id)}
 			if folded := foldKey(key); m.folded[folded] == "" {
 				m.folded[folded] = key
 			}

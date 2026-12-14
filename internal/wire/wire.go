@@ -70,6 +70,7 @@ func Compare(before, after map[string][]byte) Result {
 }
 
 type field struct {
+	constraint                 constraint
 	name, key, shape, location string
 }
 
@@ -131,11 +132,13 @@ func compareFields(result *Result, pkg, name string, a, b message) {
 				})
 				matched[to.key] = "" // one warning per destination
 			}
-			if !incompatible(from.shape, to.shape) {
+			beforeShape, afterShape, changed := changedShape(from, to)
+			if !changed {
 				continue
 			}
 			change.Kind = "shape_changed"
-			change.After, change.AfterShape, change.Location = to.key, to.shape, to.location
+			change.BeforeShape = beforeShape
+			change.After, change.AfterShape, change.Location = to.key, afterShape, to.location
 		} else if location := b.ignored[from.name]; location != "" {
 			change.Kind, change.Location = "ignored", location
 		} else if to, ok := added[from.name]; ok {
