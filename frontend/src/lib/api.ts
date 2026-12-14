@@ -285,6 +285,7 @@ export interface DiffResult {
 }
 
 export interface InterfaceChange {
+  compatibility_mode?: CompatibilityMode;
   interface_id?: string;
   interface_name: string;
   protocol: Protocol;
@@ -392,6 +393,7 @@ export interface PublishInput {
 export interface CheckResult {
   check_token?: string;
   missing_baselines?: string[];
+  coverage_gaps?: string[];
   service_id: string;
   service_name: string;
   safe_to_ship: boolean;
@@ -400,6 +402,41 @@ export interface CheckResult {
   changes: InterfaceChange[];
   affected_services: AffectedService[];
   summary: string;
+}
+
+export interface RebaseOverlap {
+  path: string;
+  // YAML fragments are strings, including explicit YAML null. A missing
+  // property is represented by a JSON null in the preview.
+  base: string | null;
+  active: string | null;
+  proposed: string | null;
+}
+
+export interface RebaseConflict {
+  interface_name: string;
+  message: string;
+  active_contract_id?: string;
+  overlaps?: RebaseOverlap[];
+}
+
+export type RebaseValue = "active" | "proposed";
+export type RebaseChoices = Record<string, {
+  active_contract_id: string;
+  paths: Record<string, RebaseValue>;
+}>;
+
+export interface RebasePreview {
+  status: "conflict" | "ready" | "already_applied" | "resubmit";
+  summary: string;
+  conflicts?: RebaseConflict[];
+  check?: CheckResult;
+  rebase_token?: string;
+}
+
+export interface RebaseInput {
+  choices: RebaseChoices;
+  rebase_token: string;
 }
 
 export interface PublishResult {
@@ -914,6 +951,16 @@ export const api = {
     req<{ changeset: ChangeSet }>(`/api/v1/changesets/${encodeURIComponent(id)}/refresh`, {
       method: "POST",
       body: JSON.stringify({ actor: "web-ui" }),
+    }),
+  previewRebase: (id: string, choices?: RebaseChoices) =>
+    req<RebasePreview>(`/api/v1/changesets/${encodeURIComponent(id)}/rebase/preview`, {
+      method: "POST",
+      body: JSON.stringify({ choices }),
+    }),
+  rebaseChangeSet: (id: string, { choices, rebase_token }: RebaseInput) =>
+    req<{ changeset: ChangeSet }>(`/api/v1/changesets/${encodeURIComponent(id)}/rebase`, {
+      method: "POST",
+      body: JSON.stringify({ actor: "web-ui", choices, rebase_token }),
     }),
 
   // Audit, API Keys, Webhooks

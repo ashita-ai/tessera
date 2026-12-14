@@ -21,6 +21,13 @@ export async function checkExplore(url, sendCall) {
       await dialog.getByRole("button", { name: "Nodes (2)" }).click();
       await dialog.getByLabel("Search scan results").fill("catalog");
       await dialog.getByRole("button", { name: "Nodes (1)" }).waitFor();
+      // Escape in the search field clears the filter before dismissing
+      // the dialog. Keep focus in the field so a second Escape closes it.
+      await page.keyboard.press("Escape");
+      await dialog.getByRole("button", { name: "Nodes (2)" }).waitFor();
+      const search = dialog.getByLabel("Search scan results");
+      await search.and(page.locator(":focus")).waitFor();
+      assert.equal(await search.inputValue(), "");
       await page.keyboard.press("Escape");
       await dialog.waitFor({ state: "hidden" });
       await report.and(page.locator(":focus")).waitFor();

@@ -7,6 +7,7 @@ import { invalidateContracts } from "@/lib/queryInvalidation";
 import { StatusBadge } from "@/components/shared/Badges";
 import { ConsumerMigrationPlan } from "@/components/diff/ConsumerMigrationPlan";
 import { InterfaceChangeCard } from "@/components/diff/DiffViewer";
+import { ReviewRebase } from "@/components/diff/ReviewRebase";
 import { EmptyState, Skeleton } from "@/components/shared/EmptyState";
 import { Modal } from "@/components/shared/Modal";
 import { useToast } from "@/components/shared/Toast";
@@ -273,10 +274,17 @@ function ChangeSetReview({ id }: { id: string }) {
       </div>
 
       {isPending && conflict && (
-        <section role="alert" className="rounded-lg border border-amber/40 bg-amber-dim p-4 text-xs">
-          <h2 className="font-semibold text-amber">Review paused</h2>
-          <p className="mt-1 text-t1">{conflict.message}</p>
+        <section className="rounded-lg border border-amber/40 bg-amber-dim p-4 text-xs">
+          <div role="alert">
+            <h2 className="font-semibold text-amber">Review paused</h2>
+            <p className="mt-1 text-t1">{conflict.message}</p>
+          </div>
           {!!conflict.details?.length && <ConflictPreview details={conflict.details} />}
+          {conflict.code === "CHANGESET_STALE" && (
+            <div>
+              <ReviewRebase review={cs} baseline={JSON.stringify(conflict)} disabled={busy} />
+            </div>
+          )}
           {conflict.code === "CHANGESET_IMPACT_CHANGED" && (
             <div className="mt-2 space-y-2">
               <p className="max-w-3xl leading-relaxed text-t2">

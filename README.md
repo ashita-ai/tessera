@@ -157,7 +157,7 @@ Tessera never flattens service specs into lossy JSON Schema. Each protocol runs 
 - **One atomic ChangeSet per submission** covering changed interfaces. Retrying an identical pending review returns the existing proposal.
 - **Consumer `used_fields` filtering** prevents false-positive blocks when a removed response field isn't used by a downstream caller.
 - **Missing consumer coverage** holds a breaking proposal for manual review by default. [Review options](docs/concepts/changesets.md#when-a-review-stalls)
-- **Stale review protection** prevents approval or forced publication after a baseline changes or a new blocking consumer appears. Withdraw the old proposal, merge the latest changes and resubmit.
+- **Stale review protection** prevents approval or forced publication when the baseline or consumer impact changes. Choose **Preview rebase** for a newer contract or **Refresh review** for a change in callers. Both replacement flows start a new review with no approvals.
 - **Per-consumer acknowledgments** (`approved`, `migrating`, `blocked`) with migration deadlines and notes. When all blocking consumers approve and affected traffic has known callers, Tessera auto-publishes all contracts in the ChangeSet atomically.
 - **Admin `force-publish`** escape hatch (mandatory reason, written to the append-only audit log) + **HMAC-SHA256 signed webhooks** (with SSRF protection) and **Slack Block Kit** alerts.
 

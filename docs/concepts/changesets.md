@@ -32,10 +32,20 @@ stateDiagram-v2
 - **Traffic with no identified consumer.** A server span can show an operation is in use even when the caller is unknown. Check `coverage_gaps` in the review. An unrelated dependency cannot account for those calls. Tessera saves approvals and holds publication. Declare a consumer for the listed operation or supply correlated traces. Refresh if the affected work changed. Otherwise submit the final approval again. An administrator can override the hold with a written reason.
 - **A retry.** The same actor resubmitting the same source, title, description, changes and reviewers reuses the pending proposal with HTTP 200 and `proposal_existing`. Approvals survive the retry.
 - **Consumer impact changed.** `CHANGESET_IMPACT_CHANGED` identifies added or removed consumers, ownership changes and differences in migration work. Call counts alone never reset a review. Check the preview with `tessera changeset show ID`, then choose **Refresh review** or run `tessera changeset refresh ID`. The producer team or an administrator can do this.
-- **A newer contract shipped.** `CHANGESET_STALE` shows what changed between the reviewed version and the current version. Merge those edits into the draft and run `tessera check`. Withdraw the obsolete proposal with `tessera changeset withdraw ID --confirm` and submit the revised draft. A stale proposal cannot be refreshed, approved or force-published.
+- **A newer contract shipped.** `CHANGESET_STALE` shows what changed since the review began. Choose **Preview rebase** or run [`tessera changeset rebase ID`](../guides/ci-cd.md#merge-a-stale-proposal). A stale proposal cannot be refreshed, approved or force-published.
 - **A failed publication.** Contract writes, final acknowledgment, status and audit events share one database transaction. A failure rolls back that transition. Notifications follow commit.
 
 A refresh keeps the draft and source reference, withdraws the old ChangeSet and creates a pending replacement in one transaction. Its audit entries link both IDs. Prior approvals, deadlines and notes stay on the old review. The replacement starts with no responses, even if the consumer list is empty. Refresh never publishes a contract.
+
+## Resolve overlapping edits
+
+Suppose a draft removes a field while a teammate publishes a description change. Both of you also edited `info.version`. Open the pending review and choose **Preview rebase**.
+
+1. Tessera compares the original document, the current contract and the draft. It keeps both independent OpenAPI edits. At `/info/version`, choose **Keep active** or **Use proposed**. Lists are a single choice because changing their order can change the meaning.
+2. Choose **Preview merged result**. Inspect the specification, compare it with the active contract and review the affected consumers. Copy the merged specification into the source repository and check its formatting and comments.
+3. Choose **Replace review** to withdraw the old proposal and open a pending replacement in one transaction. This leaves the active contract unchanged. Ask consumers to review the new version. Previous responses remain on the withdrawn review.
+
+If another edit lands before replacement, start a fresh preview. If Tessera cannot reconcile the documents, merge them in the repository, run `tessera check`, withdraw the obsolete proposal and submit the revised draft. If everything is already active, verify the active contract before withdrawing the obsolete proposal.
 
 ## Reading a migration plan
 

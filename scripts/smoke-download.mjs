@@ -115,6 +115,10 @@ try {
     child.kill();
     await closed;
   }
+  if (useBrowser) {
+    const { checkRebase } = await import("../frontend/browser/rebase.mjs");
+    await checkRebase(binary, cwd);
+  }
   assert.deepEqual(readdirSync(cwd), ["compose.yaml"]);
 } finally {
   rmSync(cwd, { recursive: true, force: true });

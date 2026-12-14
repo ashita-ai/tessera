@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import type { Protocol } from "@/lib/api";
 import { editProtoFile, parseProtoBundle } from "@/lib/protoBundle";
 import { CopyIcon } from "@/components/shared/Icons";
@@ -12,6 +12,7 @@ interface Props {
 
 export function ContractSource({ protocol, spec, onEdit }: Props) {
   const toast = useToast();
+  const source = useRef<HTMLPreElement>(null);
   const bundle = useMemo(() => protocol === "grpc" ? parseProtoBundle(spec) : null, [protocol, spec]);
   // null opens the root. An empty path selects the complete raw specification.
   const [selected, setSelected] = useState<string | null>(null);
@@ -25,14 +26,24 @@ export function ContractSource({ protocol, spec, onEdit }: Props) {
   const copy = async () => {
     try {
       await navigator.clipboard.writeText(text);
-      toast.success(path ? "Source file copied" : "Bundle JSON copied");
+      toast.success(!bundle ? "Specification copied" : path ? "Source file copied" : "Bundle JSON copied");
     } catch {
-      toast.error("Clipboard unavailable", "Select the specification to copy it manually.");
+      if (source.current?.textContent === text) {
+        source.current.focus();
+        window.getSelection()?.selectAllChildren(source.current);
+      }
+      toast.error("Clipboard unavailable", "Copy the specification manually.");
     }
   };
 
   return (
     <div className="min-w-0 space-y-2">
+      {!bundle && !onEdit && (
+        <button type="button" onClick={copy} className="ml-auto flex items-center gap-1 py-1 text-xs text-accent hover:underline">
+          <CopyIcon className="h-3 w-3" />
+          Copy specification
+        </button>
+      )}
       {bundle && (
         <div className="space-y-1.5 text-xs text-t2">
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -76,6 +87,7 @@ export function ContractSource({ protocol, spec, onEdit }: Props) {
         />
       ) : (
         <pre
+          ref={source}
           key={path}
           tabIndex={0}
           aria-label={path || "Contract specification"}
