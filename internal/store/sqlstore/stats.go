@@ -20,8 +20,7 @@ func (s *SQLStore) Stats(ctx context.Context) (store.Stats, error) {
 			(SELECT COUNT(*) FROM repos WHERE deleted_at IS NULL),
 			(SELECT COUNT(*) FROM changesets WHERE status = 'pending' AND service_id IN (SELECT id FROM live)),
 			(SELECT COALESCE(SUM(call_count),0) FROM observed_operations WHERE service_id IN (SELECT id FROM live)),
-			(SELECT COUNT(*) FROM service_dependencies WHERE status != 'rejected'
-				AND consumer_service_id IN (SELECT id FROM live) AND producer_service_id IN (SELECT id FROM live))`
+			(SELECT COUNT(*) FROM service_dependencies WHERE status != 'rejected' AND ` + liveDependency + `)`
 	var res store.Stats
 	err := s.db.QueryRowContext(ctx, query).Scan(&res.Teams, &res.Services, &res.Interfaces, &res.Contracts, &res.ActiveContracts, &res.Repos, &res.PendingChangeSets, &res.ObservedCalls, &res.Dependencies)
 	return res, err

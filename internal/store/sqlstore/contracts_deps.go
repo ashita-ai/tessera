@@ -231,8 +231,13 @@ func (s *SQLStore) upsertDependency(ctx context.Context, dep *domain.ServiceDepe
 	return scanDependency(row, dep, false)
 }
 
+// Test both endpoints of an existing edge. Two independent IN lists can
+// make SQLite probe the composite index for every possible service pair.
+const liveDependency = `EXISTS (SELECT 1 FROM services WHERE id = service_dependencies.consumer_service_id AND deleted_at IS NULL)
+	AND EXISTS (SELECT 1 FROM services WHERE id = service_dependencies.producer_service_id AND deleted_at IS NULL)`
+
 func (s *SQLStore) ListDependencies(ctx context.Context, consumerID, producerID string) ([]domain.ServiceDependency, error) {
-	where := []string{"consumer_service_id IN (SELECT id FROM services WHERE deleted_at IS NULL)", "producer_service_id IN (SELECT id FROM services WHERE deleted_at IS NULL)"}
+	where := []string{liveDependency}
 	var args []any
 	if consumerID != "" {
 		where = append(where, "consumer_service_id = ?")

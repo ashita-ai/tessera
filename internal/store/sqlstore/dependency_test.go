@@ -173,3 +173,71 @@ func TestDeclarationCompetingEdits(t *testing.T) {
 		})
 	}
 }
+
+func TestLiveDependencyEndpoints(t *testing.T) {
+	databases := map[string]string{"sqlite": "sqlite://:memory:"}
+	if raw := os.Getenv("TESSERA_TEST_POSTGRES"); raw != "" {
+		databases["postgres"] = testPostgresSchema(t, raw)
+	}
+	for name, url := range databases {
+		t.Run(name, func(t *testing.T) {
+			ctx := t.Context()
+			must := func(err error) {
+				t.Helper()
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			st, err := Open(ctx, url)
+			must(err)
+			defer st.Close()
+			for _, id := range []string{"web", "api", "removed"} {
+				must(st.CreateService(ctx, &domain.Service{ID: id, Name: id}))
+			}
+			for _, dep := range []domain.ServiceDependency{
+				{ID: "live", ConsumerServiceID: "web", ProducerServiceID: "api"},
+				{ID: "old-client", ConsumerServiceID: "removed", ProducerServiceID: "api"},
+				{ID: "old-provider", ConsumerServiceID: "web", ProducerServiceID: "removed"},
+				{ID: "loop", ConsumerServiceID: "api", ProducerServiceID: "api"},
+				{ID: "rejected", ConsumerServiceID: "api", ProducerServiceID: "web", Status: domain.DepRejected},
+			} {
+				must(st.UpsertDependency(ctx, &dep))
+			}
+			count := func(want int) {
+				t.Helper()
+				stats, err := st.Stats(ctx)
+				must(err)
+				if int(stats.Dependencies) != want {
+					t.Fatalf("stats counted %d dependencies, want %d", stats.Dependencies, want)
+				}
+			}
+			count(4)
+			must(st.DeleteService(ctx, "removed"))
+			count(2)
+			// The list includes rejected evidence for inspection. Dashboard totals exclude it.
+			for _, tc := range []struct {
+				caller, provider string
+				want             []string
+			}{
+				{"", "", []string{"live", "loop", "rejected"}},
+				{"web", "", []string{"live"}},
+				{"", "api", []string{"live", "loop"}},
+				{"web", "api", []string{"live"}},
+				{"removed", "", nil}, {"", "removed", nil},
+			} {
+				rows, err := st.ListDependencies(ctx, tc.caller, tc.provider)
+				must(err)
+				var got []string
+				for _, d := range rows {
+					got = append(got, d.ID)
+				}
+				slices.Sort(got)
+				if !slices.Equal(got, tc.want) {
+					t.Errorf("%q -> %q: got %v want %v", tc.caller, tc.provider, got, tc.want)
+				}
+			}
+			must(st.DeleteService(ctx, "api"))
+			count(0)
+		})
+	}
+}
