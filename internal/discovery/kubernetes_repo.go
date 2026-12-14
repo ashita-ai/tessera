@@ -2,6 +2,8 @@ package discovery
 
 import (
 	"bytes"
+	"io/fs"
+	"path"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -16,6 +18,71 @@ type repoKubernetes struct {
 	configs  map[configScope]*configEndpoints
 	pods     map[string]kubeLabelIndex
 	services map[string][]repoService
+	patches  map[string]map[string]bool
+}
+
+// A fixture can share a workload name with the actual deployment and
+// contribute spurious env, selectors and probes. Do keep deploy/test and
+// other ordinary environment names. Paths are relative to the scan root.
+func (r *repoKubernetes) skipManifest(root fs.FS, rel, content string) bool {
+	dir := path.Dir(rel)
+	for part := range strings.SplitSeq(dir, "/") {
+		switch strings.ToLower(part) {
+		case "testdata", "__tests__", "fixtures":
+			return true
+		}
+	}
+	if !strings.Contains(content, "apiVersion") {
+		return false
+	}
+	if r.patches == nil {
+		r.patches = map[string]map[string]bool{}
+	}
+	if _, seen := r.patches[dir]; !seen {
+		r.patches[dir] = kustomizePatches(root, dir)
+	}
+	return r.patches[dir][path.Base(rel)]
+}
+
+// A Kustomize patch can look exactly like a standalone resource, but its
+// metadata.name can be ignored in favor of the target selector. Only
+// exclude explicit sibling patches. Never open paths supplied by the file.
+func kustomizePatches(root fs.FS, dir string) map[string]bool {
+	entries, _ := fs.ReadDir(root, dir)
+	for _, entry := range entries {
+		switch entry.Name() {
+		case "kustomization.yaml", "kustomization.yml", "Kustomization":
+		default:
+			continue
+		}
+		if !entry.Type().IsRegular() {
+			continue
+		}
+		raw, ok := readCandidate(root, path.Join(dir, entry.Name()), 256<<10)
+		var cfg struct {
+			Version   string `yaml:"apiVersion"`
+			Kind      string
+			Resources []string
+			Patches   []struct{ Path string }
+			Strategic []string `yaml:"patchesStrategicMerge"`
+		}
+		if !ok || yaml.Unmarshal(raw, &cfg) != nil || !strings.HasPrefix(cfg.Version, "kustomize.config.k8s.io/") ||
+			(cfg.Kind != "Kustomization" && cfg.Kind != "Component") {
+			continue
+		}
+		patches := map[string]bool{}
+		for _, p := range cfg.Patches {
+			patches[path.Clean(p.Path)] = true
+		}
+		for _, p := range cfg.Strategic {
+			patches[path.Clean(p)] = true
+		}
+		for _, p := range cfg.Resources {
+			delete(patches, path.Clean(p))
+		}
+		return patches
+	}
+	return nil
 }
 
 type repoService struct {
@@ -42,21 +109,28 @@ func (r *repoKubernetes) read(data []byte, dir string, register registerService)
 		if err := node.Decode(&doc); err != nil {
 			return
 		}
+		if doc.Metadata.Namespace != "" && !IsValidKubernetesNamespace(doc.Metadata.Namespace) {
+			continue
+		}
 		if doc.Kind == "ConfigMap" && doc.APIVersion == "v1" && doc.Metadata.Name != "" {
-			r.readEndpoints(dir, doc.Metadata, &node)
+			if len(doc.Metadata.Name) <= 253 && snapshotSubdomain.MatchString(doc.Metadata.Name) {
+				r.readEndpoints(dir, doc.Metadata, &node)
+			}
 			continue
 		}
 		if doc.APIVersion == "" || !kubeKind(doc.Kind) {
 			continue
 		}
-		name := strings.TrimSpace(doc.Metadata.Name)
+		name := doc.Metadata.Name
 		if name == "" {
 			name = strings.TrimSpace(doc.Metadata.Labels["app.kubernetes.io/name"])
 		}
 		if name == "" {
 			name = strings.TrimSpace(doc.Metadata.Labels["app"])
 		}
-		if name == "" {
+		// Unrendered placeholders are common in chart overlays. Services
+		// require a single DNS label, while workloads permit subdomains.
+		if len(name) > 253 || !snapshotSubdomain.MatchString(name) {
 			continue
 		}
 		ns := doc.Metadata.Namespace
@@ -64,6 +138,9 @@ func (r *repoKubernetes) read(data []byte, dir string, register registerService)
 			ns = "default"
 		}
 		if doc.Kind == "Service" {
+			if doc.APIVersion == "v1" && !IsValidKubernetesNamespace(name) {
+				continue
+			}
 			if r.services == nil {
 				r.services = map[string][]repoService{}
 			}

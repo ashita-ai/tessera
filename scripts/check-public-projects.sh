@@ -110,6 +110,7 @@ check_project() {
 
 check_project apache/airflow 8d7eed76a97ef2c3e0032503d47933bf7ab31eda \
     'edge("edge3"; "airflow-core"; "GET /api/v2/version") and
+     all(.services[]; .name != "RELEASE-NAME-kerberos-kdc") and
      ([.route_matches[] | select(.service_name == "airflow-core")] |
         (map(select(.spec_path | endswith("/v2-rest-api-generated.yaml"))) | length) == 139 and
         (map(select(.spec_path | endswith("/_private_ui.yaml"))) | length) == 38 and
@@ -120,7 +121,14 @@ check_project GoogleCloudPlatform/microservices-demo d2e4dbdd50def1eb3afd8a73e09
      any(.services[]; .name == "frontend" and .service_aliases == ["frontend-external"]) and
      (any(.services[]; .name == "frontend-external") | not)'
 check_project GoogleCloudPlatform/bank-of-anthos dd38d6c30705b8a2a3cab1f6338b9624e3ca2aaf \
-    'edge("frontend"; "contacts"; "POST /contacts/{username}") and
+    'all(.services[]; .name != "ignored-by-kustomize") and
+     ([.services[] | select(.runtime_needs.exposed_routes != null) |
+         [.name, (.runtime_needs.exposed_routes | unique | length)]] | sort) == [
+         ["balancereader",4], ["contacts",4], ["frontend",14], ["ledgerwriter",3],
+         ["transactionhistory",4], ["userservice",4]
+     ] and
+     any(.services[]; .name == "frontend" and (.runtime_needs.exposed_routes | index("GET /") != null)) and
+     edge("frontend"; "contacts"; "POST /contacts/{username}") and
      edge("frontend"; "ledgerwriter"; "POST /transactions") and
      edge("frontend"; "userservice"; "POST /login") and
      edge("frontend"; "userservice"; "POST /users") and

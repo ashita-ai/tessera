@@ -86,6 +86,8 @@ docker run -d --name tessera \
 
 Tessera itself can run outside the cluster. Use repository scans to identify contract owners and code references. Use rendered manifests or a live deployment to check the actual workload names and declared connections. Use OTLP spans to verify traffic, individual calls and latency.
 
+Repository scans skip Kubernetes manifests in `testdata`, `__tests__` and `fixtures` directories, invalid Kubernetes names and sibling YAML files listed only as Kustomize patches. A directory named `deploy/test` still counts as an environment. Tessera does not apply overlays during a source scan. For the exact resources in an overlay, render it first and pipe the output to `tessera explore --k8s - -n shop`, replacing `shop` with the target namespace.
+
 Start with a rendered chart, a multi-document YAML file or a JSON List. Local preview accepts up to 32 MiB. The CLI ignores Secret and ConfigMap resources and counts environment references without resolving them. Keep the original render private because it can include sensitive values.
 
 When you have the application source, run `tessera explore .` in the repository as well. The repository scanner can match a literal environment lookup in Go, JavaScript, TypeScript, Python or Java to a Kubernetes Service using a checked-in ConfigMap. It checks the workload and ConfigMap in the same directory and namespace, including `envFrom` prefixes and `configMapKeyRef`. It only uses supported address keys and skips conflicting targets. A shared import by itself adds no dependencies. The evidence points to the code that reads the address. Confirm actual calls with traces. No cluster permissions are needed.
