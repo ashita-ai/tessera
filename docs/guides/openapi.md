@@ -58,11 +58,16 @@ Breaking changes on requests:
 - Removing `nullable` on a request field (`REQUEST_NULLABLE_REMOVED`)
 - Removing an allowed enum value (`REQUEST_ENUM_VALUE_REMOVED`)
 - Tightening a validation bound such as a numeric limit, string length, array size or property count (`REQUEST_CONSTRAINT_TIGHTENED`)
+- Changing a `multipleOf` step so existing request values fail validation (`REQUEST_CONSTRAINT_TIGHTENED` or `REQUEST_CONSTRAINT_CHANGED`)
 - Requiring a string to match an additional pattern (`REQUEST_PATTERN_ADDED`)
 - Requiring distinct entries in an array that allowed duplicates (`REQUEST_UNIQUE_ITEMS_ADDED`)
 - Adding authentication to a previously unauthenticated endpoint (`AUTH_REQUIREMENT_ADDED`)
 
 An endpoint accepting a polling interval of zero seconds breaks existing callers if it starts requiring a positive number. OpenAPI 3.1 expresses that limit as `exclusiveMinimum: 0`. Swagger 2.0 and OpenAPI 3.0 use `minimum: 0` with `exclusiveMinimum: true`. For integers, a positive value is equivalent to `minimum: 1`. Tessera compares the effective limits so that equivalent rewrites do not require approval.
+
+For a payment amount, changing `multipleOf: 0.01` to `multipleOf: 0.05` rejects requests for 1.02. Reversing the change can break response readers that expect five-cent increments. Changing a step from 2 to 3 can break both deployment orders because each rule permits values the other rejects. During migration, values divisible by 6 satisfy both rules.
+
+Tessera requires positive finite steps and compares them as fractions after parsing the document. For integers, `multipleOf: 1.5` and `multipleOf: 3` are equivalent. An `allOf` requires the least common multiple of its steps. Tessera rejects combined steps above 4096 bits to bound computation. For untagged alternatives, Tessera checks the divisor guaranteed by every numeric branch and flags changed alternatives for review.
 
 Patterns apply only to strings, including the string branch of a union such as `[integer, string]`. Replacing one pattern with another produces a warning. Tessera compares the expressions as text and cannot establish whether they accept the same strings. Test representative values against both validators.
 
@@ -84,6 +89,7 @@ Breaking changes on responses:
 - Making a non-null response field `nullable` (`RESPONSE_MADE_NULLABLE`)
 - Widening or changing a response field type (e.g., `integer` &rarr; `number` or `string` &rarr; `integer`) (`RESPONSE_TYPE_CHANGED`)
 - Relaxing a response limit so the server can return values outside the previous range (`RESPONSE_CONSTRAINT_RELAXED`)
+- Changing `multipleOf` so responses can include values the previous rule excluded (`RESPONSE_CONSTRAINT_RELAXED` or `RESPONSE_CONSTRAINT_CHANGED`)
 - Dropping a string pattern or allowing repeated array entries (`RESPONSE_PATTERN_REMOVED`, `RESPONSE_UNIQUE_ITEMS_REMOVED`)
 
 Warnings & safe changes on responses:

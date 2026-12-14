@@ -100,6 +100,12 @@ func (r *resolver) combine(parts []*schema, alternatives bool) *schema {
 		out.patterns = combinePatterns(parts, alternatives)
 	}
 	out.bounds = combineBounds(parts, alternatives)
+	if out.types&numberType != 0 {
+		out.multipleOf = r.combineSteps(parts, alternatives, out.types)
+		if r.err != nil {
+			return nil
+		}
+	}
 	if !alternatives {
 		for _, lower := range boundKeys {
 			if !strings.HasPrefix(lower, "min") || out.types&^boundType(lower) != 0 {

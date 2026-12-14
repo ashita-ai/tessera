@@ -381,6 +381,7 @@ func diffSchema(op, loc, fieldPath string, oldS, newS *schema, isRequest bool, m
 	}
 
 	diffConstraints(op, loc, fieldPath, dir, oldS, newS, mode, changes)
+	diffMultipleOf(op, loc, fieldPath, dir, oldS, newS, mode, changes)
 	diffPatterns(op, loc, fieldPath, dir, oldS, newS, mode, changes)
 	diffUniqueItems(op, loc, fieldPath, dir, oldS, newS, mode, changes)
 

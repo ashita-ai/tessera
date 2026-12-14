@@ -50,15 +50,19 @@ func (b bound) integer(lower bool) bound {
 	if !b.Exclusive && !strings.Contains(b.Value, ".") {
 		return b
 	}
-	n := b.number()
+	return bound{Value: integerLimit(b.number(), lower, b.Exclusive).String()}
+}
+
+// Round an inclusive or exclusive endpoint to the nearest allowed integer.
+func integerLimit(n *big.Rat, lower, exclusive bool) *big.Int {
 	// Div rounds down even for negative values because Denom is positive.
 	v := new(big.Int).Div(n.Num(), n.Denom())
-	if lower && (!n.IsInt() || b.Exclusive) {
+	if lower && (!n.IsInt() || exclusive) {
 		v.Add(v, big.NewInt(1))
-	} else if !lower && n.IsInt() && b.Exclusive {
+	} else if !lower && n.IsInt() && exclusive {
 		v.Sub(v, big.NewInt(1))
 	}
-	return bound{Value: v.String()}
+	return v
 }
 
 var boundKeys = []string{"maxLength", "maximum", "maxItems", "maxProperties", "minLength", "minimum", "minItems", "minProperties"}

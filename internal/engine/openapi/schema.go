@@ -3,6 +3,7 @@ package openapi
 import (
 	"encoding/json"
 	"fmt"
+	"math/big"
 	"strings"
 )
 
@@ -16,6 +17,7 @@ type schema struct {
 	items        *schema
 	additional   *schema // additionalProperties schema for undeclared keys
 	bounds       map[string]bound
+	multipleOf   *big.Rat
 	patterns     map[string]bool
 	uniqueItems  bool
 	enum         map[string]string // JSON identity -> display value
@@ -82,7 +84,7 @@ func (types typeSet) String() string {
 
 // Other than the type itself, does this schema constrain the value?
 func (s *schema) hasConstraints() bool {
-	return s.hidden || s.closed || s.uniqueItems || s.items != nil || s.additional != nil ||
+	return s.hidden || s.closed || s.uniqueItems || s.items != nil || s.additional != nil || s.multipleOf != nil ||
 		len(s.patterns)+len(s.properties)+len(s.required)+len(s.enum)+len(s.bounds)+len(s.choices) > 0
 }
 
@@ -277,6 +279,14 @@ func (r *resolver) localSchema(raw map[string]any, depth, level int, request boo
 	s.bounds = r.parseBounds(raw)
 	if r.err != nil {
 		return nil
+	}
+	if value, exists := raw["multipleOf"]; exists {
+		step, ok := new(big.Rat).SetString(r.boundValue("multipleOf", value))
+		if !ok || step.Sign() <= 0 {
+			r.err = fmt.Errorf("multipleOf must be a positive finite number")
+			return nil
+		}
+		s.multipleOf = effectiveStep(step, s.types)
 	}
 	if props != nil {
 		s.properties = make(map[string]*schema, len(props))
