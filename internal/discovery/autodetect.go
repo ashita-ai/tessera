@@ -163,7 +163,9 @@ func AutoDetectWithOptions(rootDir string, opts AutoDetectOptions) (*AutoDetectR
 			return inferGitOwners(absRoot, dir)
 		}
 	}
-	return autoDetect(absRoot, root.FS(), opts, readOwners)
+	tree := &localTree{FS: root.FS(), root: root}
+	defer tree.close()
+	return autoDetect(absRoot, tree, opts, readOwners)
 }
 
 // AutoDetectFS scans source from "." without consulting Git or the host filesystem.
@@ -187,6 +189,7 @@ func AutoDetectFS(rootDir string, source fs.FS, opts AutoDetectOptions) (*AutoDe
 }
 
 func autoDetect(absRoot string, root fs.FS, opts AutoDetectOptions, readOwners func(string) ([]string, error)) (*AutoDetectResult, error) {
+	root = newScanTree(root)
 	normSpecPaths := make([]string, 0, len(opts.SpecPaths))
 	for _, sp := range opts.SpecPaths {
 		if n := normalizeRelPath(sp); n != "" {
