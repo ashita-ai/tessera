@@ -230,7 +230,7 @@ func (g *GraphBuilder) BuildServiceGraph(ctx context.Context, teamID, environmen
 	type pair struct{ c, p string }
 	edgeMap := map[pair]*GraphEdge{}
 	edgeSources := map[pair]map[string]bool{}
-	if err := AnnotateDeclarations(ctx, g.store, allDeps); err != nil {
+	if err := annotateDeclarations(ctx, g.store, false, allDeps); err != nil {
 		return nil, err
 	}
 

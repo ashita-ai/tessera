@@ -3,6 +3,7 @@ package topology
 import (
 	"cmp"
 	"context"
+	"strings"
 
 	"github.com/ashita-ai/tessera/internal/domain"
 	"github.com/ashita-ai/tessera/internal/store"
@@ -119,6 +120,10 @@ func (c coverage) match(dep *domain.ServiceDependency) callScope {
 // AnnotateDeclarations adds read-only coverage to observed rows. Queries
 // without observed calls do not need to load any contract summaries.
 func AnnotateDeclarations(ctx context.Context, st store.Store, groups ...[]domain.ServiceDependency) error {
+	return annotateDeclarations(ctx, st, true, groups...)
+}
+
+func annotateDeclarations(ctx context.Context, st store.Store, explainPromotion bool, groups ...[]domain.ServiceDependency) error {
 	byProducer := map[string][]*domain.ServiceDependency{}
 	for _, deps := range groups {
 		for i := range deps {
@@ -128,23 +133,34 @@ func AnnotateDeclarations(ctx context.Context, st store.Store, groups ...[]domai
 			}
 		}
 	}
-	var ids []string
+	var observed, needRoutes []string
 	for id, rows := range byProducer {
+		hasCalls, resolve := false, explainPromotion
 		for _, row := range rows {
 			if row.Source == domain.SourceOTLP {
-				ids = append(ids, id)
-				break
+				hasCalls = true
+			} else if row.InterfaceID != "" || strings.Contains(row.OperationKey, " ") {
+				// Only scoped declarations or HTTP paths can require
+				// route resolution for the graph's coverage flag.
+				resolve = true
+			}
+		}
+		if hasCalls {
+			observed = append(observed, id)
+			if resolve {
+				needRoutes = append(needRoutes, id)
 			}
 		}
 	}
-	if len(ids) == 0 {
-		return nil
+	var summaries map[string][]store.ActiveContractSummary
+	if len(needRoutes) > 0 {
+		var err error
+		summaries, err = st.ActiveContractSummaries(ctx, needRoutes)
+		if err != nil {
+			return err
+		}
 	}
-	summaries, err := st.ActiveContractSummaries(ctx, ids)
-	if err != nil {
-		return err
-	}
-	for _, id := range ids {
+	for _, id := range observed {
 		c := coverageFor(indexRoutes(summaries[id]))
 		for _, d := range byProducer[id] {
 			c.record(d)

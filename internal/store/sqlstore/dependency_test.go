@@ -29,19 +29,19 @@ func TestDependencyProjectionUpdates(t *testing.T) {
 			}
 			defer st.Close()
 
-			service := func() string {
+			service := func() *domain.Service {
 				t.Helper()
 				svc := &domain.Service{Name: uuid.NewString()}
 				if err := st.CreateService(ctx, svc); err != nil {
 					t.Fatal(err)
 				}
-				return svc.ID
+				return svc
 			}
 			consumer, producer := service(), service()
 			observed := time.Unix(1700000000, 0)
 			upsert := func(payload string) domain.ServiceDependency {
 				t.Helper()
-				dep := domain.ServiceDependency{ConsumerServiceID: consumer, ProducerServiceID: producer, LastSeenAt: observed, CallCount: 1}
+				dep := domain.ServiceDependency{ConsumerServiceID: consumer.ID, ProducerServiceID: producer.ID, LastSeenAt: observed, CallCount: 1}
 				if err := json.Unmarshal([]byte(payload), &dep); err != nil {
 					t.Fatal(err)
 				}
@@ -52,8 +52,10 @@ func TestDependencyProjectionUpdates(t *testing.T) {
 				if dep.ID == "" || dep.CreatedAt.IsZero() || dep.UpdatedAt.Before(before) || dep.UpdatedAt.After(time.Now()) || !dep.FirstSeenAt.Equal(observed) || !dep.LastSeenAt.Equal(observed) {
 					t.Fatalf("incorrect identity or timestamps: %+v", dep)
 				}
-				rows, err := st.ListDependencies(ctx, consumer, producer)
-				if err != nil || len(rows) != 1 || !reflect.DeepEqual(dep, rows[0]) {
+				rows, err := st.ListDependencies(ctx, consumer.ID, producer.ID)
+				want := dep
+				want.ConsumerServiceName, want.ProducerServiceName = consumer.Name, producer.Name
+				if err != nil || len(rows) != 1 || !reflect.DeepEqual(want, rows[0]) {
 					t.Fatalf("returned %+v, persisted %+v (err=%v)", dep, rows, err)
 				}
 				return dep
@@ -229,6 +231,9 @@ func TestLiveDependencyEndpoints(t *testing.T) {
 				must(err)
 				var got []string
 				for _, d := range rows {
+					if d.ConsumerServiceName != d.ConsumerServiceID || d.ProducerServiceName != d.ProducerServiceID {
+						t.Errorf("wrong service names on %+v", d)
+					}
 					got = append(got, d.ID)
 				}
 				slices.Sort(got)

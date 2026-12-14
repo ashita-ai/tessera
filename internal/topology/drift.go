@@ -56,19 +56,6 @@ func analyzeDrift(ctx context.Context, st store.Store, serviceID string, window 
 		}
 	}
 
-	allSvcs := services
-	if serviceID != "" {
-		var err error
-		allSvcs, err = listServices(ctx, st, "")
-		if err != nil {
-			return nil, err
-		}
-	}
-	svcNameByID := map[string]string{}
-	for _, s := range allSvcs {
-		svcNameByID[s.ID] = s.Name
-	}
-
 	report := &domain.DriftReport{
 		GeneratedAt: now,
 		ServiceID:   serviceID,
@@ -128,7 +115,7 @@ func analyzeDrift(ctx context.Context, st store.Store, serviceID string, window 
 		}
 		operationDrift(svc, byService[svc.ID], active, protocolPublished, cutoff, add)
 		if rows := byProducer[svc.ID]; len(rows) > 0 {
-			dependencyDrift(svc, rows, svcNameByID, indexRoutes(contracts[svc.ID]), cutoff, add)
+			dependencyDrift(svc, rows, indexRoutes(contracts[svc.ID]), cutoff, add)
 		}
 	}
 
@@ -220,7 +207,7 @@ func operationDrift(svc domain.Service, obsOps []domain.ObservedOperation, activ
 	}
 }
 
-func dependencyDrift(svc domain.Service, deps []domain.ServiceDependency, names map[string]string, routes contractRoutes, cutoff time.Time, add func(domain.DriftFinding)) {
+func dependencyDrift(svc domain.Service, deps []domain.ServiceDependency, routes contractRoutes, cutoff time.Time, add func(domain.DriftFinding)) {
 	c := coverageFor(routes)
 	for i := range deps {
 		c.record(&deps[i])
@@ -231,7 +218,7 @@ func dependencyDrift(svc domain.Service, deps []domain.ServiceDependency, names 
 	unknownOwner := map[callScope]bool{}
 	earlyTraffic := false
 	for _, d := range deps {
-		if d.Source != domain.SourceOTLP || d.Status == domain.DepRejected || names[d.ConsumerServiceID] == "" || d.CallCount <= 0 {
+		if d.Source != domain.SourceOTLP || d.Status == domain.DepRejected || d.ConsumerServiceName == "" || d.CallCount <= 0 {
 			continue
 		}
 		if !d.FirstSeenAt.IsZero() && !d.FirstSeenAt.After(cutoff) {
@@ -263,7 +250,7 @@ func dependencyDrift(svc domain.Service, deps []domain.ServiceDependency, names 
 		f := missing[group]
 		f.Kind, f.Severity = domain.DriftUndeclaredConsumer, domain.SeverityWarning
 		f.ServiceID, f.ServiceName = svc.ID, svc.Name
-		f.ConsumerServiceID, f.ConsumerName = key.consumer, names[key.consumer]
+		f.ConsumerServiceID, f.ConsumerName = key.consumer, d.ConsumerServiceName
 		f.InterfaceID, f.InterfaceName = d.InterfaceID, d.InterfaceName
 		f.OperationKey, f.PromotionIssue = key.op, d.PromotionIssue
 		f.ObservedCalls += d.CallCount
@@ -281,15 +268,15 @@ func dependencyDrift(svc domain.Service, deps []domain.ServiceDependency, names 
 			continue
 		}
 		key := callScope{d.ConsumerServiceID, d.InterfaceID, d.OperationKey}
-		if names[key.consumer] == "" || seen[key] || unknownOwner[callScope{key.consumer, "", key.op}] ||
+		if d.ConsumerServiceName == "" || seen[key] || unknownOwner[callScope{key.consumer, "", key.op}] ||
 			unknownOp[caller{key.consumer, key.iface}] || unknownOp[caller{key.consumer, ""}] {
 			continue
 		}
 		add(domain.DriftFinding{
 			Kind: domain.DriftStaleDependency, Severity: domain.SeverityInfo,
-			ServiceID: svc.ID, ServiceName: svc.Name, ConsumerServiceID: key.consumer, ConsumerName: names[key.consumer],
+			ServiceID: svc.ID, ServiceName: svc.Name, ConsumerServiceID: key.consumer, ConsumerName: d.ConsumerServiceName,
 			InterfaceID: d.InterfaceID, InterfaceName: d.InterfaceName, OperationKey: key.op,
-			Message: fmt.Sprintf("%s declared %s on %s but has no observed calls since %s", names[key.consumer], key.op, svc.Name, cutoff.Format(time.RFC3339)),
+			Message: fmt.Sprintf("%s declared %s on %s but has no observed calls since %s", d.ConsumerServiceName, key.op, svc.Name, cutoff.Format(time.RFC3339)),
 		})
 	}
 }

@@ -299,29 +299,31 @@ type DiffResult struct {
 // ServiceDependency represents a directed consumer -> producer dependency edge,
 // optionally scoped to a specific operation and set of fields.
 type ServiceDependency struct {
-	DeclarationID     string           `json:"declaration_id,omitempty"` // Read-only coverage for observations.
-	PromotionIssue    string           `json:"promotion_issue,omitempty"`
-	InterfaceName     string           `json:"interface_name,omitempty"` // Read-only label for lists.
-	CallSite          string           `json:"call_site,omitempty"`
-	ID                string           `json:"id"`
-	ConsumerServiceID string           `json:"consumer_service_id"`
-	ProducerServiceID string           `json:"producer_service_id"`
-	InterfaceID       string           `json:"interface_id,omitempty"`
-	OperationKey      string           `json:"operation_key"` // "*" for service-wide, or exact e.g. "GET /users/{id}"
-	UsedFields        []string         `json:"used_fields,omitempty"`
-	Source            DependencySource `json:"source"`
-	Status            DependencyStatus `json:"status"`
-	PinnedVersion     string           `json:"pinned_version,omitempty"`
-	CallCount         int64            `json:"call_count"`
-	ErrorCount        int64            `json:"error_count"`
-	LatencyP50Ms      float64          `json:"latency_p50_ms"`
-	LatencyP95Ms      float64          `json:"latency_p95_ms"`
-	LatencyP99Ms      float64          `json:"latency_p99_ms"`
-	Confidence        float64          `json:"confidence"`
-	FirstSeenAt       time.Time        `json:"first_seen_at"`
-	LastSeenAt        time.Time        `json:"last_seen_at"`
-	CreatedAt         time.Time        `json:"created_at"`
-	UpdatedAt         time.Time        `json:"updated_at"`
+	ConsumerServiceName string           `json:"consumer_service_name,omitempty"` // Read-only labels for lists.
+	ProducerServiceName string           `json:"producer_service_name,omitempty"`
+	DeclarationID       string           `json:"declaration_id,omitempty"` // Read-only coverage for observations.
+	PromotionIssue      string           `json:"promotion_issue,omitempty"`
+	InterfaceName       string           `json:"interface_name,omitempty"` // Read-only label for lists.
+	CallSite            string           `json:"call_site,omitempty"`
+	ID                  string           `json:"id"`
+	ConsumerServiceID   string           `json:"consumer_service_id"`
+	ProducerServiceID   string           `json:"producer_service_id"`
+	InterfaceID         string           `json:"interface_id,omitempty"`
+	OperationKey        string           `json:"operation_key"` // "*" for service-wide, or exact e.g. "GET /users/{id}"
+	UsedFields          []string         `json:"used_fields,omitempty"`
+	Source              DependencySource `json:"source"`
+	Status              DependencyStatus `json:"status"`
+	PinnedVersion       string           `json:"pinned_version,omitempty"`
+	CallCount           int64            `json:"call_count"`
+	ErrorCount          int64            `json:"error_count"`
+	LatencyP50Ms        float64          `json:"latency_p50_ms"`
+	LatencyP95Ms        float64          `json:"latency_p95_ms"`
+	LatencyP99Ms        float64          `json:"latency_p99_ms"`
+	Confidence          float64          `json:"confidence"`
+	FirstSeenAt         time.Time        `json:"first_seen_at"`
+	LastSeenAt          time.Time        `json:"last_seen_at"`
+	CreatedAt           time.Time        `json:"created_at"`
+	UpdatedAt           time.Time        `json:"updated_at"`
 }
 
 // ObservedOperation records real-time server-side traffic on a service operation

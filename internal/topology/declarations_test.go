@@ -1,11 +1,13 @@
 package topology_test
 
 import (
+	"context"
 	"slices"
 	"testing"
 	"time"
 
 	"github.com/ashita-ai/tessera/internal/domain"
+	"github.com/ashita-ai/tessera/internal/store"
 	"github.com/ashita-ai/tessera/internal/store/sqlstore"
 	"github.com/ashita-ai/tessera/internal/topology"
 )
@@ -141,5 +143,60 @@ func TestDeclarationsBeforePublicationAndUnknownOperations(t *testing.T) {
 	report, err := topology.NewDriftAnalyzer(st, time.Minute).Analyze(ctx, "shop")
 	if err != nil || len(report.Findings) != 1 || report.Findings[0].OperationKey != "*" || report.Findings[0].PromotionIssue == "" {
 		t.Fatalf("unknown traffic was used to infer stale dependencies or a declaration: %+v %v", report, err)
+	}
+}
+
+type countingRoutes struct {
+	store.Store
+	requested []string
+}
+
+func (s *countingRoutes) ActiveContractSummaries(ctx context.Context, ids []string) (map[string][]store.ActiveContractSummary, error) {
+	s.requested = append(s.requested, ids...)
+	return s.Store.ActiveContractSummaries(ctx, ids)
+}
+
+func TestGraphOnlyResolvesRoutesWhereCoverageCanDependOnThem(t *testing.T) {
+	ctx := t.Context()
+	db, err := sqlstore.Open(ctx, "sqlite://:memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	st := &countingRoutes{Store: db}
+	for _, name := range []string{"web", "untracked", "wildcard", "graphql", "template"} {
+		if err := st.CreateService(ctx, &domain.Service{ID: name, Name: name}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct{ service, observed, declared string }{
+		{"untracked", "GET /1", ""}, {"wildcard", "GET /2", "*"},
+		{"graphql", "Query.items", "Query.items"}, {"template", "GET /3", "GET /{id}"},
+	} {
+		add := func(source domain.DependencySource, key string, count int64) {
+			t.Helper()
+			err := st.UpsertDependency(ctx, &domain.ServiceDependency{
+				ConsumerServiceID: "web", ProducerServiceID: tc.service, Source: source, OperationKey: key, CallCount: count,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		add(domain.SourceOTLP, tc.observed, 1)
+		if tc.declared != "" {
+			add(domain.SourceDeclared, tc.declared, 0)
+		}
+	}
+	g, err := topology.NewGraphBuilder(st).BuildServiceGraph(ctx, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(st.requested, []string{"template"}) || len(g.Edges) != 4 {
+		t.Fatalf("requested %v, edges %v", st.requested, g.Edges)
+	}
+	for _, edge := range g.Edges {
+		if edge.Undeclared != (edge.ProducerID == "untracked") {
+			t.Error(edge)
+		}
 	}
 }

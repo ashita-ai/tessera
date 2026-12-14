@@ -231,13 +231,14 @@ func (s *SQLStore) upsertDependency(ctx context.Context, dep *domain.ServiceDepe
 	return scanDependency(row, dep, false)
 }
 
-// Test both endpoints of an existing edge. Two independent IN lists can
-// make SQLite probe the composite index for every possible service pair.
-const liveDependency = `EXISTS (SELECT 1 FROM services WHERE id = service_dependencies.consumer_service_id AND deleted_at IS NULL)
-	AND EXISTS (SELECT 1 FROM services WHERE id = service_dependencies.producer_service_id AND deleted_at IS NULL)`
+// Join only the endpoints of stored dependencies. Two independent IN
+// lists can make SQLite probe the index for every possible service pair.
+const liveEndpoints = `
+	JOIN services consumer ON consumer.id = d.consumer_service_id AND consumer.deleted_at IS NULL
+	JOIN services producer ON producer.id = d.producer_service_id AND producer.deleted_at IS NULL`
 
 func (s *SQLStore) ListDependencies(ctx context.Context, consumerID, producerID string) ([]domain.ServiceDependency, error) {
-	where := []string{liveDependency}
+	var where []string
 	var args []any
 	if consumerID != "" {
 		where = append(where, "consumer_service_id = ?")
@@ -247,14 +248,15 @@ func (s *SQLStore) ListDependencies(ctx context.Context, consumerID, producerID 
 		where = append(where, "producer_service_id = ?")
 		args = append(args, producerID)
 	}
-	// A scoped declaration should identify its interface in either
-	// direction without downloading producer contracts for every row.
-	q := "SELECT " + dependencyColumns + `, COALESCE((
-		SELECT name FROM service_interfaces
-		WHERE id = service_dependencies.interface_id AND service_id = service_dependencies.producer_service_id AND deleted_at IS NULL
-	), '') FROM service_dependencies`
-	q += " WHERE " + strings.Join(where, " AND ")
-	q += " ORDER BY call_count DESC, updated_at DESC"
+	// Project the dependency columns in scan order, then add the peer and
+	// interface names so callers need no separate service catalog query.
+	q := `SELECT d.*, consumer.name, producer.name, COALESCE(i.name, '')
+		FROM (SELECT ` + dependencyColumns + ` FROM service_dependencies) d` + liveEndpoints + `
+		LEFT JOIN service_interfaces i ON i.id = d.interface_id AND i.service_id = d.producer_service_id AND i.deleted_at IS NULL`
+	if len(where) != 0 {
+		q += " WHERE " + strings.Join(where, " AND ")
+	}
+	q += " ORDER BY d.call_count DESC, d.updated_at DESC, d.id"
 	return s.queryDependencies(ctx, s.rebind(q), args...)
 }
 
@@ -280,7 +282,7 @@ func (s *SQLStore) queryDependencies(ctx context.Context, q string, args ...any)
 	return out, rows.Err()
 }
 
-func scanDependency(row interface{ Scan(...any) error }, dep *domain.ServiceDependency, includeInterface bool) error {
+func scanDependency(row interface{ Scan(...any) error }, dep *domain.ServiceDependency, includeLabels bool) error {
 	var d domain.ServiceDependency
 	var usedFields, source, status, firstSeen, lastSeen, createdAt, updatedAt string
 	columns := []any{
@@ -289,8 +291,8 @@ func scanDependency(row interface{ Scan(...any) error }, dep *domain.ServiceDepe
 		&d.LatencyP50Ms, &d.LatencyP95Ms, &d.LatencyP99Ms, &d.Confidence,
 		&firstSeen, &lastSeen, &createdAt, &updatedAt,
 	}
-	if includeInterface {
-		columns = append(columns, &d.InterfaceName)
+	if includeLabels {
+		columns = append(columns, &d.ConsumerServiceName, &d.ProducerServiceName, &d.InterfaceName)
 	}
 	if err := row.Scan(columns...); err != nil {
 		return err
