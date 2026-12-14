@@ -797,7 +797,7 @@ func (r *resolver) resolve(m map[string]any) map[string]any {
 			r.err = fmt.Errorf("cyclic or excessively deep reference chain at %q", ref)
 			break
 		}
-		m = lookupRef(r.root, ref)
+		m = asMap(lookupRef(r.root, ref))
 		if m == nil {
 			r.err = fmt.Errorf("cannot resolve %q. Bundle references into a single OpenAPI document", ref)
 		}
@@ -805,7 +805,7 @@ func (r *resolver) resolve(m map[string]any) map[string]any {
 	return nil
 }
 
-func lookupRef(root map[string]any, ref string) map[string]any {
+func lookupRef(root map[string]any, ref string) any {
 	if !strings.HasPrefix(ref, "#/") {
 		return nil
 	}
@@ -819,7 +819,7 @@ func lookupRef(root map[string]any, ref string) map[string]any {
 		}
 		cur = m[p]
 	}
-	return asMap(cur)
+	return cur
 }
 
 func unconstrainedIfNil(value *schema) *schema {

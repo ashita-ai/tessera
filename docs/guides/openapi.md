@@ -4,6 +4,8 @@ Tessera v2 parses OpenAPI 3.0 and 3.1 specifications (YAML or JSON) natively wit
 
 Keep one OpenAPI document per file. Tessera rejects duplicate keys, unexpected trailing content and multiple YAML documents. Stage new files before running `tessera review` so it can report incomplete contracts with a recognizable top-level version marker.
 
+In OpenAPI 3.1, a `true` schema accepts any value. Tessera treats it like an empty schema, including in properties, array items and local references. A `false` schema accepts no values. Tessera reports an unsupported schema error at that location so a review cannot silently pass. The separate `additionalProperties: false` rule is supported and closes the object to extra keys.
+
 ## 1. Define Your Service Manifest
 
 Create a `tessera.yaml` alongside your OpenAPI spec:

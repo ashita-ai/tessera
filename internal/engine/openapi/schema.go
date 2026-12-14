@@ -96,6 +96,18 @@ func (r *resolver) payloadSchema(container map[string]any, label string) map[str
 	if !present || (r.openAPI31 && raw == true) {
 		return nil
 	}
+	return r.schemaObject(raw, label)
+}
+
+// A present nested schema must not silently turn into an unrestricted
+// property or array item when it cannot be represented by the engine.
+func (r *resolver) schemaObject(raw any, label string) map[string]any {
+	if r.err != nil {
+		return nil
+	}
+	if r.openAPI31 && raw == true {
+		return map[string]any{}
+	}
 	if obj := asMap(raw); obj != nil {
 		return obj
 	}
@@ -139,7 +151,7 @@ func (r *resolver) expand(raw map[string]any, depth, level int, request bool) *s
 			return nil
 		}
 		r.active[ref] = level
-		base := r.expand(target, depth+1, level, request)
+		base := r.expand(r.schemaObject(target, ref), depth+1, level, request)
 		delete(r.active, ref)
 		if base == nil {
 			return nil
@@ -176,13 +188,9 @@ func (r *resolver) expand(raw map[string]any, depth, level int, request bool) *s
 		}
 		arms := make([]*schema, 0, len(list))
 		for i, obj := range list {
-			arm := r.expand(asMap(obj), depth+1, level, request)
+			arm := r.expand(r.schemaObject(obj, "operand"), depth+1, level, request)
 			if r.err != nil {
 				r.err = fmt.Errorf("%s[%d]: %w", keyword, i, r.err)
-				return nil
-			}
-			if arm == nil {
-				r.err = fmt.Errorf("%s[%d] must be a schema object", keyword, i)
 				return nil
 			}
 			arms = append(arms, arm)
@@ -291,13 +299,10 @@ func (r *resolver) localSchema(raw map[string]any, depth, level int, request boo
 	if props != nil {
 		s.properties = make(map[string]*schema, len(props))
 		for _, name := range sortedKeys(props) {
-			field := r.expand(asMap(props[name]), depth+1, level+1, request)
+			field := r.expand(r.schemaObject(props[name], "property"), depth+1, level+1, request)
 			if r.err != nil {
 				r.err = fmt.Errorf("property %q: %w", name, r.err)
 				return nil
-			}
-			if field == nil {
-				field = &schema{types: anyType}
 			}
 			s.properties[name] = field
 		}
@@ -317,9 +322,12 @@ func (r *resolver) localSchema(raw map[string]any, depth, level int, request boo
 			return nil
 		}
 	}
-	s.items = r.expand(asMap(raw["items"]), depth+1, level+1, request)
-	if r.err != nil {
-		return nil
+	if items, exists := raw["items"]; exists {
+		s.items = r.expand(r.schemaObject(items, "array element"), depth+1, level+1, request)
+		if r.err != nil {
+			r.err = fmt.Errorf("items: %w", r.err)
+			return nil
+		}
 	}
 	return s
 }
