@@ -1,4 +1,14 @@
 import type { CheckResult, CompatibilityMode, InterfaceSubmission, Protocol, PublishInput, ServiceInterface } from "./api";
+import { parseProtoBundle } from "./protoBundle.ts";
+
+export const contractFileTypes = ".yaml,.yml,.json,.proto,.graphql,.graphqls,.gql";
+
+export function uploadProtocol(filename: string, spec: string): Protocol {
+  const ext = filename.split(".").pop()?.toLowerCase();
+  if (ext === "proto" || (ext === "json" && parseProtoBundle(spec))) return "grpc";
+  if (ext === "graphql" || ext === "graphqls" || ext === "gql") return "graphql";
+  return "openapi";
+}
 
 export function contractDraft(iface?: ServiceInterface) {
   const guarantees = iface?.active_contract?.guarantees;
@@ -19,6 +29,14 @@ export function contractDraft(iface?: ServiceInterface) {
 }
 
 export type ContractDraft = ReturnType<typeof contractDraft>;
+
+export function editedInterfaces(drafts: Record<string, ContractDraft>, interfaces: ServiceInterface[]) {
+  return Object.keys(drafts).filter((id) => {
+    const original = contractDraft(interfaces.find((iface) => iface.id === id));
+    return (Object.keys(original) as (keyof ContractDraft)[]).some((key) =>
+      key !== "baseline" && drafts[id][key] !== original[key]);
+  });
+}
 
 export function toSubmission(draft: ContractDraft): InterfaceSubmission {
   // A submission replaces the entire guarantees object. Keep fields this form

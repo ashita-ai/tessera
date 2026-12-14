@@ -1,8 +1,9 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useMutation } from "@tanstack/react-query";
+import { Link } from "react-router-dom";
 import { api, type CompatibilityMode } from "@/lib/api";
 import { PROTOCOL_SAMPLES } from "@/lib/samples";
-import { DiffChangeList } from "@/components/diff/DiffViewer";
+import { CheckedChanges } from "@/components/diff/CheckedChanges";
 import { ProtocolBadge } from "@/components/shared/Badges";
 import { cn, extractErrorMessage } from "@/lib/utils";
 
@@ -17,11 +18,21 @@ export function DiffSandboxPage() {
     setDrafts((prev) => ({ ...prev, [protocol]: { ...prev[protocol], [field]: value } }));
   };
   const input = { protocol, old_spec: oldSpec, new_spec: newSpec, compatibility_mode: compatMode };
-  const diffMut = useMutation({ mutationFn: api.diffSpecs });
+  const diffMut = useMutation({ mutationFn: api.diffSpecs, networkMode: "always" });
+  const verdict = useRef<HTMLDivElement>(null);
+  const proposed = useRef<HTMLTextAreaElement>(null);
   const current = diffMut.variables;
   const matches = current?.protocol === protocol && current.old_spec === oldSpec
     && current.new_spec === newSpec && current.compatibility_mode === compatMode;
   const result = matches ? diffMut.data : undefined;
+
+  // On phones both editors precede the result. Only move focus when a new
+  // response arrives and its inputs are still on screen.
+  useEffect(() => {
+    if (!diffMut.data && !diffMut.error) return;
+    verdict.current?.focus({ preventScroll: true });
+    verdict.current?.scrollIntoView({ block: "start" });
+  }, [diffMut.data, diffMut.error]);
 
   return (
     <div className="space-y-5 animate-enter">
@@ -30,7 +41,8 @@ export function DiffSandboxPage() {
         <div>
           <h1 className="text-lg font-semibold text-t1">Interactive Diff Sandbox</h1>
           <p className="text-xs text-t3">
-            Run Tessera&apos;s native Go protocol engines (OpenAPI 3.x, Protobuf wire-level AST, GraphQL SDL) side by side.
+            Compare two contracts without saving them. To check the impact on callers, open a{" "}
+            <Link to="/services" className="text-accent hover:underline">service</Link> and choose Check changes.
           </p>
         </div>
 
@@ -71,9 +83,9 @@ export function DiffSandboxPage() {
             ))}
           </div>
 
-          <div className="flex items-center gap-2">
+          <label className="flex items-center gap-2">
             <span className="font-mono text-[10.5px] uppercase tracking-wider text-t3">
-              Compat
+              Compatibility
             </span>
             <select
               value={compatMode}
@@ -85,7 +97,7 @@ export function DiffSandboxPage() {
               <option value="full">full</option>
               <option value="none">none</option>
             </select>
-          </div>
+          </label>
         </div>
 
         <button
@@ -125,6 +137,7 @@ export function DiffSandboxPage() {
           </div>
           <textarea
             rows={16}
+            ref={proposed}
             value={newSpec}
             aria-label="Proposed specification"
             onChange={(e) => edit("newSpec", e.target.value)}
@@ -135,13 +148,15 @@ export function DiffSandboxPage() {
       </div>
 
       {matches && diffMut.error && (
-        <p role="alert" className="break-words rounded-lg border border-red/35 bg-red-dim p-3 text-xs text-red">
+        <div ref={verdict} tabIndex={-1} role="alert"
+          className="scroll-mt-4 rounded-lg bg-red-dim p-3 text-xs text-red [overflow-wrap:anywhere]">
           {extractErrorMessage(diffMut.error)}
-        </p>
+        </div>
       )}
       {/* Live Diff Output */}
       {result && (
-        <div className="space-y-3 rounded-xl border border-line bg-bg-raised p-4 animate-enter">
+        <div ref={verdict} role="region" aria-label="Diff result" tabIndex={-1}
+          className="scroll-mt-4 space-y-3 rounded-xl border border-line bg-bg-raised p-4 animate-enter [overflow-wrap:anywhere]">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex flex-wrap items-center gap-2.5">
               <span
@@ -169,7 +184,10 @@ export function DiffSandboxPage() {
             </div>
           </div>
 
-          <DiffChangeList changes={result.changes ?? []} />
+          <CheckedChanges key={diffMut.submittedAt} changes={result.changes ?? []} />
+          <button type="button" className="py-1 text-xs text-accent hover:underline" onClick={() => proposed.current?.focus()}>
+            Edit proposed specification
+          </button>
         </div>
       )}
     </div>

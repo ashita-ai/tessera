@@ -26,6 +26,7 @@ import { EmptyState, LoadError, Skeleton } from "@/components/shared/EmptyState"
 import { BlastRadiusDiagram } from "@/components/graph/BlastRadiusDiagram";
 import { invalidateDependencies } from "@/lib/queryInvalidation";
 import { pendingReviewsPath } from "@/lib/reviewSearch";
+import { matchingOperations, orderedFields } from "@/lib/operationSearch";
 import { usePendingReviews } from "@/lib/useChangeSets";
 import { PublishContractModal } from "@/components/diff/PublishContractModal";
 import { ContractSource } from "@/components/diff/ContractSource";
@@ -60,6 +61,30 @@ export function ServiceDetailPage() {
   return id ? <ServiceDetails key={id} id={id} /> : null;
 }
 
+function OperationFields({ fields, query, response = false }: { fields?: string[]; query: string; response?: boolean }) {
+  const [expanded, setExpanded] = useState(false);
+  if (!fields?.length) return <span className="text-[11px] text-t3">—</span>;
+  const ordered = orderedFields(fields, query);
+  const term = query.trim().toLowerCase();
+  return (
+    <div className={cn("flex flex-wrap gap-1", response ? "lg:max-w-[240px]" : "lg:max-w-[220px]")}>
+      {(expanded ? ordered : ordered.slice(0, 6)).map((field) => (
+        <span key={field} className={cn("rounded px-1.5 py-0.5 font-mono text-[10px]",
+          term && field.toLowerCase().includes(term) ? "bg-accent-dim text-accent" : "bg-bg-surface text-t2")}>
+          {field}
+        </span>
+      ))}
+      {ordered.length > 6 && (
+        <button type="button" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}
+          className="text-[11px] text-accent hover:underline">
+          {expanded ? "Show fewer" : `+${ordered.length - 6} more`}
+          <span className="sr-only"> {response ? "response" : "request"} fields</span>
+        </button>
+      )}
+    </div>
+  );
+}
+
 function ServiceDetails({ id }: { id: string }) {
   const navigate = useNavigate();
   const qc = useQueryClient();
@@ -75,7 +100,7 @@ function ServiceDetails({ id }: { id: string }) {
   const [selectedContractId, setSelectedContractId] = useState<string | null>(null);
 
   // Modals
-  const [publishOpen, setPublishOpen] = useState(false);
+  const [publishTarget, setPublishTarget] = useState<{ interfaceId?: string } | null>(null);
   const [dependencyEditor, setDependencyEditor] = useState<{ producerId?: string; operationKey?: string } | null>(null);
   const [editOpen, setEditOpen] = useState(false);
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
@@ -294,7 +319,7 @@ function ServiceDetails({ id }: { id: string }) {
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
-              onClick={() => setPublishOpen(true)}
+              onClick={() => setPublishTarget({})}
               className="inline-flex items-center gap-1.5 rounded-md bg-accent px-3.5 py-2 text-xs font-semibold text-bg transition-opacity hover:opacity-90"
             >
               <UploadIcon className="h-3.5 w-3.5" />
@@ -610,7 +635,7 @@ function ServiceDetails({ id }: { id: string }) {
               action={
                 <button
                   type="button"
-                  onClick={() => setPublishOpen(true)}
+                  onClick={() => setPublishTarget({})}
                   className="rounded-md bg-accent px-3.5 py-1.5 text-xs font-semibold text-bg"
                 >
                   Publish First Contract
@@ -622,17 +647,7 @@ function ServiceDetails({ id }: { id: string }) {
               const contract = iface.active_contract;
               const guarantees = contract?.guarantees;
               const collapsed = collapsedIfaces[iface.id] ?? false;
-              const q = opSearch.trim().toLowerCase();
-              const ops = (contract?.operations ?? []).filter((op) => {
-                if (!q) return true;
-                return (
-                  op.key.toLowerCase().includes(q) ||
-                  op.path.toLowerCase().includes(q) ||
-                  (op.summary || "").toLowerCase().includes(q) ||
-                  (op.request_fields ?? []).some((f) => f.toLowerCase().includes(q)) ||
-                  (op.response_fields ?? []).some((f) => f.toLowerCase().includes(q))
-                );
-              });
+              const ops = matchingOperations(contract?.operations ?? [], opSearch);
 
               return (
                 <div
@@ -645,7 +660,8 @@ function ServiceDetails({ id }: { id: string }) {
                       onClick={() =>
                         setCollapsedIfaces((prev) => ({ ...prev, [iface.id]: !collapsed }))
                       }
-                      className="flex min-w-0 items-center gap-2.5 text-left"
+                      aria-expanded={!collapsed}
+                      className="flex min-w-0 flex-wrap items-center gap-2 text-left"
                     >
                       <ChevronDownIcon
                         className={cn(
@@ -653,7 +669,7 @@ function ServiceDetails({ id }: { id: string }) {
                           collapsed && "-rotate-90",
                         )}
                       />
-                      <ProtocolBadge protocol={iface.protocol} />
+                      <ProtocolBadge protocol={iface.protocol} className="shrink-0" />
                       <span className="font-mono text-sm font-semibold text-t1">{iface.name}</span>
                       {contract && (
                         <span className="rounded border border-accent/25 bg-accent-dim px-2 py-0.5 font-mono text-[10.5px] text-accent">
@@ -663,6 +679,9 @@ function ServiceDetails({ id }: { id: string }) {
                       <span className="rounded border border-line bg-bg px-2 py-0.5 font-mono text-[10px] uppercase text-t3">
                         compat: {iface.compatibility_mode}
                       </span>
+                      {opSearch.trim() && collapsed && (
+                        <span className="text-xs text-accent">{ops.length} {ops.length === 1 ? "match" : "matches"}</span>
+                      )}
                     </button>
 
                     <div className="flex flex-wrap items-center gap-2">
@@ -693,6 +712,13 @@ function ServiceDetails({ id }: { id: string }) {
                         </span>
                       )}
 
+                      {contract && (
+                        <button type="button" aria-haspopup="dialog" aria-label={`Check changes to ${iface.name}`}
+                          onClick={() => setPublishTarget({ interfaceId: iface.id })}
+                          className="rounded-md border border-line-strong bg-bg px-2.5 py-1 font-mono text-[10.5px] text-accent hover:border-accent">
+                          Check changes
+                        </button>
+                      )}
                       <button
                         type="button"
                         onClick={() => {
@@ -714,7 +740,7 @@ function ServiceDetails({ id }: { id: string }) {
                         </p>
                       ) : (
                         <table className="w-full text-left">
-                          <thead>
+                          <thead className="max-lg:sr-only">
                             <tr className="border-b border-line bg-bg/50 font-mono text-[10px] uppercase tracking-wider text-t3">
                               <th className="px-4 py-2.5 font-medium">Operation</th>
                               <th className="px-4 py-2.5 font-medium">Request Fields</th>
@@ -727,10 +753,10 @@ function ServiceDetails({ id }: { id: string }) {
                             {ops.map((op) => {
                               const obs = observedByOp.get(op.key);
                               return (
-                                <tr key={op.key} className="hover:bg-bg-hover/40">
-                                  <td className="px-4 py-3 align-top">
-                                    <div className="flex items-center gap-2">
-                                      <MethodBadge method={op.method} />
+                                <tr key={op.key} className="hover:bg-bg-hover/40 max-lg:block max-lg:space-y-2 max-lg:px-4 max-lg:py-3">
+                                  <td className="align-top max-lg:block lg:px-4 lg:py-3">
+                                    <div className="flex flex-wrap items-center gap-2">
+                                      <MethodBadge method={op.method} className="shrink-0" />
                                       <span className="font-mono text-xs font-medium text-t1">
                                         {op.path || op.key}
                                       </span>
@@ -744,38 +770,17 @@ function ServiceDetails({ id }: { id: string }) {
                                       <p className="mt-1 text-[11px] text-t3">{op.summary}</p>
                                     )}
                                   </td>
-                                  <td className="px-4 py-3 align-top">
-                                    <div className="flex max-w-[220px] flex-wrap gap-1">
-                                      {(op.request_fields ?? []).slice(0, 6).map((f) => (
-                                        <span
-                                          key={f}
-                                          className="rounded bg-bg-surface px-1.5 py-0.5 font-mono text-[10px] text-t2"
-                                        >
-                                          {f}
-                                        </span>
-                                      ))}
-                                      {(op.request_fields?.length ?? 0) === 0 && (
-                                        <span className="text-[11px] text-t3">—</span>
-                                      )}
-                                    </div>
+                                  <td className="align-top max-lg:block lg:px-4 lg:py-3">
+                                    <span aria-hidden="true" className="mb-1 block text-[11px] text-t3 lg:hidden">Request fields</span>
+                                    <OperationFields fields={op.request_fields} query={opSearch} />
                                   </td>
-                                  <td className="px-4 py-3 align-top">
-                                    <div className="flex max-w-[240px] flex-wrap gap-1">
-                                      {(op.response_fields ?? []).slice(0, 6).map((f) => (
-                                        <span
-                                          key={f}
-                                          className="rounded bg-bg-surface px-1.5 py-0.5 font-mono text-[10px] text-accent/90"
-                                        >
-                                          {f}
-                                        </span>
-                                      ))}
-                                      {(op.response_fields?.length ?? 0) === 0 && (
-                                        <span className="text-[11px] text-t3">—</span>
-                                      )}
-                                    </div>
+                                  <td className="align-top max-lg:block lg:px-4 lg:py-3">
+                                    <span aria-hidden="true" className="mb-1 block text-[11px] text-t3 lg:hidden">Response fields</span>
+                                    <OperationFields fields={op.response_fields} query={opSearch} response />
                                   </td>
-                                  <td className="px-4 py-3 align-top">
-                                    <div className="flex flex-wrap gap-1 font-mono text-[10px] text-t3">
+                                  <td className="align-top max-lg:flex max-lg:items-center max-lg:gap-2 lg:px-4 lg:py-3">
+                                    <span aria-hidden="true" className="text-[11px] text-t3 lg:hidden">Status</span>
+                                    <div className="flex flex-wrap gap-1 font-mono text-[10px] text-t2">
                                       {(op.status_codes ?? []).length > 0
                                         ? op.status_codes!.map((sc) => (
                                             <span key={sc} className="rounded border border-line bg-bg px-1.5 py-0.5">
@@ -785,7 +790,8 @@ function ServiceDetails({ id }: { id: string }) {
                                         : "—"}
                                     </div>
                                   </td>
-                                  <td className="px-4 py-3 align-top text-right">
+                                  <td className="align-top max-lg:flex max-lg:flex-wrap max-lg:items-center max-lg:gap-2 lg:px-4 lg:py-3 lg:text-right">
+                                    <span aria-hidden="true" className="text-[11px] text-t3 lg:hidden">Live OTLP</span>
                                     {obs ? (
                                       <div className="inline-flex flex-col items-end gap-1">
                                         <span className="font-mono text-[11px] text-t1">
@@ -1164,10 +1170,11 @@ function ServiceDetails({ id }: { id: string }) {
         )}
       </Modal>
 
-      {publishOpen && (
+      {publishTarget && (
         <PublishContractModal
           key={service.id}
-          onClose={() => setPublishOpen(false)}
+          onClose={() => setPublishTarget(null)}
+          initialInterfaceId={publishTarget.interfaceId}
           serviceId={service.id}
           serviceName={service.name}
           existingInterfaces={interfaces}

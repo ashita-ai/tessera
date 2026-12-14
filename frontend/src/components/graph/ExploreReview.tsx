@@ -42,6 +42,7 @@ export function ExploreReviewAction({ project, base }: { project: string; base: 
   const summary = useMemo(() => report && reviewSummary(report), [report]);
   const checking = state?.routes ? "Checking contracts and HTTP routes…" : "Checking local changes…";
   const sharedFailure = state?.routes && !!summary?.callerError && summary.callerError === report?.route_scan?.error;
+  const routeOnly = state?.routes && report && !summary?.rows.length ? routeResult(report).scan?.removed.length : 0;
 
   return (
     <>
@@ -50,17 +51,17 @@ export function ExploreReviewAction({ project, base }: { project: string; base: 
         <GitBranchIcon className="h-3.5 w-3.5" /> Review changes
       </button>
       <Modal open={!!state} onClose={close} size="xl" title="Review changes"
-        subtitle={`${project} · Compare tracked contracts${state?.routes ? " and HTTP routes" : ""} in the working tree with ${base}. New files must be staged.`}>
+        subtitle={`${project} · Working tree vs ${base}. Stage new files to include them.`}>
         <div className="space-y-3 text-xs leading-relaxed text-t2">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div role="status" className="min-w-0">
-              <h3 className={cn("text-sm font-semibold", summary?.breaking || summary?.invalid ? "text-red" : "text-t1")}>
-                {state?.status === "pending" ? checking : summary?.headline ?? "Review unavailable"}
+              <h3 className={cn("text-sm font-semibold", summary?.breaking || summary?.invalid ? "text-red" : routeOnly ? "text-amber" : "text-t1")}>
+                {state?.status === "pending" ? checking : routeOnly ? routeAdvisory(routeOnly) : summary?.headline ?? "Review unavailable"}
               </h3>
               <p>
                 {!!summary?.rows.length && `${summary.rows.length} ${summary.rows.length === 1 ? "file" : "files"} · `}
-                Git base <code className="text-t1">{report?.base || base}</code>
-                {report?.base_commit && <> · <code title={report.base_commit}>{report.base_commit.slice(0, 12)}</code></>}
+                {!!routeOnly && <>No tracked contract changes · </>}
+                Git base <code className="text-t1" title={report?.base_commit}>{report?.base_commit?.slice(0, 12) || base}</code>
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-3">
@@ -88,8 +89,8 @@ export function ExploreReviewAction({ project, base }: { project: string; base: 
           )}
           {summary && report && (summary.rows.length ? (
             <ReviewFiles rows={summary.rows} report={report} callerError={!!summary.callerError} />
-          ) : (
-            <p>Stage new contract files with <code className="text-t1">git add</code>, then choose Check again.</p>
+          ) : !state?.routes && (
+            <p>Changed a handler without editing its contract? Choose <strong>Check HTTP routes</strong> to find missing registrations.</p>
           ))}
         </div>
       </Modal>
@@ -280,6 +281,10 @@ function CallerList({ callers }: { callers: ExploreReviewCaller[] }) {
   );
 }
 
+function routeAdvisory(count: number) {
+  return `Advisory · ${count} possible route ${count === 1 ? "removal" : "removals"}`;
+}
+
 function ReviewRoutes({ report, sharedFailure }: { report: ExploreReview; sharedFailure?: boolean }) {
   const { scan, error } = routeResult(report);
   const [open, setOpen] = useState(!report.files?.length);
@@ -296,20 +301,17 @@ function ReviewRoutes({ report, sharedFailure }: { report: ExploreReview; shared
   if (!count) return <p role="status">No missing HTTP route registrations detected in tracked source.</p>;
   return (
     <section aria-label="HTTP route check" className="rounded-lg border border-line-strong bg-amber-dim p-3">
-      <div className="flex flex-wrap items-center justify-between gap-x-2">
-        <h3 aria-live="polite" className="font-semibold text-amber">
-          Advisory · {count} possible route {count === 1 ? "removal" : "removals"}
-        </h3>
-        {!!report.files?.length && (
+      {!!report.files?.length && (
+        <div className="flex flex-wrap items-center justify-between gap-x-2">
+          <h3 aria-live="polite" className="font-semibold text-amber">{routeAdvisory(count)}</h3>
           <button type="button" className="py-1 font-medium text-accent hover:underline" aria-expanded={open}
             aria-controls={id} onClick={() => setOpen(!open)}>
             {open ? "Hide routes" : "Show routes"}
           </button>
-        )}
-      </div>
-      <div id={id} hidden={!open} className="mt-2 space-y-2">
-        <p>{scan.summary || "Check for service renames, moved handlers and dynamic route registrations."}</p>
-        <p>Handlers and possible callers come from base <code className="text-t1">{scan.commit.slice(0, 12)}</code>. Other callers may exist.</p>
+        </div>
+      )}
+      <div id={id} hidden={!open} className="space-y-2">
+        <p>Check the base handlers and callers below for moves, renames or dynamic routes.</p>
         <ReviewList rows={scan.removed} label="routes" filter={filterReviewRoutes}
           hasManyCallers={scan.removed.some((route) =>
             (route.callers?.length ?? 0) > pageSize || (route.probes?.length ?? 0) > pageSize)}>
@@ -343,7 +345,7 @@ function RouteEvidence({ route }: { route: ExploreReviewRoute }) {
         </>
       ) : route.guidance && <p className="text-amber">{route.guidance}</p>}
       {(route.spec_path || route.operation) && (
-        <p>OpenAPI · <code>{[route.spec_path, route.operation].filter(Boolean).join(" · ")}</code></p>
+        <p>OpenAPI · <code>{[route.spec_path, route.operation !== route.route && route.operation].filter(Boolean).join(" · ")}</code></p>
       )}
       {callers.length ? (
         <>

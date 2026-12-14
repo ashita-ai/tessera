@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { contractDraft, toSubmission, checkRequest, checkedPublishInput, publishDecision } from "../src/lib/contractDraft.ts";
+import {
+  contractDraft, toSubmission, checkRequest, checkedPublishInput, publishDecision,
+  contractFileTypes, uploadProtocol, editedInterfaces,
+} from "../src/lib/contractDraft.ts";
 
 const serviceInterface = {
   name: "orders",
@@ -54,6 +57,35 @@ test("explicit SLO changes leave unrelated guarantees and the source untouched",
 test("a new interface starts without inherited guarantees", () => {
   assert.equal(toSubmission(contractDraft()).guarantees, undefined);
   assert.equal(toSubmission(contractDraft()).expected_contract_id, "");
+});
+
+test("file input and protocol detection agree on supported contract extensions", () => {
+  for (const [protocol, suffixes] of [
+    ["graphql", [".graphql", ".graphqls", ".gql"]],
+    ["grpc", [".proto"]],
+    ["openapi", [".yaml", ".yml", ".json"]],
+  ]) {
+    for (const ext of suffixes) {
+      assert.ok(contractFileTypes.split(",").includes(ext));
+      assert.equal(uploadProtocol("path.to.API" + ext.toUpperCase(), ""), protocol);
+    }
+  }
+  const bundle = { tessera_protobuf: 1, root: "main.proto", source: "", imports: { "amount.proto": "" } };
+  assert.equal(uploadProtocol("main.json", JSON.stringify(bundle)), "grpc");
+});
+
+test("discard protection covers all drafts and respects reverting an edit", () => {
+  const saved = { ...serviceInterface, id: "orders" };
+  const interfaces = [saved];
+  const drafts = { orders: contractDraft(saved), "": contractDraft() };
+  assert.deepEqual(editedInterfaces(drafts, structuredClone(interfaces)), []);
+  drafts.orders.latency = "";
+  drafts[""].spec = "type Query { order: String }";
+  assert.deepEqual(editedInterfaces(drafts, interfaces), ["orders", ""]);
+  drafts.orders.latency = "120";
+  assert.deepEqual(editedInterfaces(drafts, interfaces), [""]);
+  drafts.orders.spec += "message Changed {}";
+  assert.deepEqual(editedInterfaces(drafts, interfaces), ["orders", ""]);
 });
 
 test("a slow check cannot authorize a changed draft or another interface", () => {

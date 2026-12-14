@@ -1,4 +1,4 @@
-const e={openapi:{label:"OpenAPI 3.x (Orders HTTP)",description:"Required request parameter added & response field type narrowed",oldSpec:`openapi: 3.0.3
+import{b as d,j as e}from"./vendor-react-CtW8rmCB.js";import{a6 as p,a7 as u}from"./index-BjXm_5cU.js";const g={openapi:{label:"OpenAPI 3.x (Orders HTTP)",description:"Required request parameter added & response field type narrowed",oldSpec:`openapi: 3.0.3
 info:
   title: Orders API
   version: 1.4.0
@@ -220,4 +220,4 @@ type Query {
 type Mutation {
   cancelOrder(id: ID!, reason: String!): Order!
 }
-`}};export{e as P};
+`}};function l({changes:a}){const[r,o]=d.useState(0),t=d.useMemo(()=>p(a),[a]),i=5,s=r*i,n=Math.min(s+i,t.length);return e.jsxs(e.Fragment,{children:[t.length>i&&e.jsxs("div",{className:"flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-xs text-t2",children:[e.jsxs("span",{role:"status",children:[s+1,"–",n," of ",t.length," changes"]}),e.jsxs("div",{className:"flex gap-3",children:[e.jsx("button",{type:"button","aria-disabled":!r,"aria-label":"Previous changes",className:"py-1 text-accent aria-disabled:text-t3",onClick:()=>r>0&&o(r-1),children:"Previous"}),e.jsx("button",{type:"button","aria-disabled":n===t.length,"aria-label":"Next changes",className:"py-1 text-accent aria-disabled:text-t3",onClick:()=>n<t.length&&o(r+1),children:"Next"})]})]}),e.jsx(u,{changes:t.slice(s,n)},s)]})}export{l as C,g as P};

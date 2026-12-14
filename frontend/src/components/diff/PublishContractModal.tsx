@@ -3,13 +3,15 @@ import { useNavigate } from "react-router-dom";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { api, ApiError, type CompatibilityMode, type Protocol, type ServiceInterface } from "@/lib/api";
 import { invalidateContracts } from "@/lib/queryInvalidation";
-import { checkedPublishInput, checkRequest, contractDraft, publishDecision, toSubmission, type ContractDraft } from "@/lib/contractDraft";
-import { parseProtoBundle } from "@/lib/protoBundle";
+import {
+  checkedPublishInput, checkRequest, contractDraft, contractFileTypes, editedInterfaces,
+  publishDecision, toSubmission, uploadProtocol, type ContractDraft,
+} from "@/lib/contractDraft";
 import { PROTOCOL_SAMPLES } from "@/lib/samples";
 import { cn, extractErrorMessage, formatCompact } from "@/lib/utils";
 import { Modal } from "@/components/shared/Modal";
 import { useToast } from "@/components/shared/Toast";
-import { DiffChangeList } from "./DiffViewer";
+import { CheckedChanges } from "./CheckedChanges";
 import { ContractSource } from "./ContractSource";
 
 export function PublishContractModal({
@@ -17,22 +19,26 @@ export function PublishContractModal({
   serviceId,
   serviceName,
   existingInterfaces,
+  initialInterfaceId,
 }: {
   onClose: () => void;
   serviceId: string;
   serviceName: string;
   existingInterfaces: ServiceInterface[];
+  initialInterfaceId?: string;
 }) {
   const qc = useQueryClient();
   const toast = useToast();
   const navigate = useNavigate();
 
-  const [selectedId, setSelectedId] = useState(existingInterfaces[0]?.id ?? "");
+  const [selectedId, setSelectedId] = useState(initialInterfaceId ?? existingInterfaces[0]?.id ?? "");
   const [drafts, setDrafts] = useState<Record<string, ContractDraft>>({});
   const [title, setTitle] = useState("");
   const [sourceRef, setSourceRef] = useState("");
   const [reading, setReading] = useState(false);
   const verdict = useRef<HTMLDivElement>(null);
+  const waiting = useRef<HTMLParagraphElement>(null);
+  const publishing = useRef(false);
   const selected = existingInterfaces.find((iface) => iface.id === selectedId);
   const baseline = useMemo(() => contractDraft(selected), [selected]);
   const draft = drafts[selectedId] ?? baseline;
@@ -54,10 +60,15 @@ export function PublishContractModal({
   }), [title, sourceRef, submission]);
 
   const checkMut = useMutation({
+    networkMode: "always",
     mutationFn: ({ input }: ReturnType<typeof checkRequest>) => api.checkService(serviceId, input),
   });
   const publishMut = useMutation({
+    // A loopback server may be available offline. Never queue a publication
+    // for automatic submission when the browser reconnects.
+    networkMode: "always",
     mutationFn: (input: NonNullable<ReturnType<typeof checkedPublishInput>>) => api.publishService(serviceId, input),
+    onSettled: () => { publishing.current = false; },
     onSuccess: (res) => {
       invalidateContracts(qc);
       if (res.changeset) {
@@ -80,15 +91,29 @@ export function PublishContractModal({
   const valid = Boolean(submission.interface_name && draft.spec.trim() && !duplicateName);
   const latest = stale || (checkMut.variables?.latest &&
     checkMut.variables.draft.interfaces[0]?.interface_name === submission.interface_name);
+  const cancel = () => {
+    // Once the write starts it may commit even if the dialog is dismissed.
+    // Keep the draft and the server's eventual response together.
+    if (publishing.current) {
+      waiting.current?.focus();
+      return;
+    }
+    const dirty = title.trim() || sourceRef.trim() || editedInterfaces(drafts, existingInterfaces).length;
+    if (!dirty || window.confirm("Discard unsaved edits in this dialog?")) {
+      onClose();
+    }
+  };
   const check = () => {
+    if (busy || publishing.current || !valid) return;
     publishMut.reset();
     checkMut.mutate(checkRequest(payload, latest));
   };
   const publish = () => {
-    if (busy || !valid || !decision?.action || !checkedInput) return;
+    if (busy || publishing.current || !valid || !decision?.action || !checkedInput) return;
+    if (editedInterfaces(drafts, existingInterfaces).some((id) => id !== selectedId) &&
+        !window.confirm(`Continue with ${submission.interface_name} and discard unsaved edits to other interfaces?`)) return;
+    publishing.current = true;
     publishMut.mutate(checkedInput, {
-      // Only the submitting modal should navigate, even if it was closed
-      // and a second draft opened before the request completed.
       onSuccess: (res) => {
         onClose();
         if (res.changeset) navigate(`/changesets/${res.changeset.id}`);
@@ -97,23 +122,27 @@ export function PublishContractModal({
   };
 
   useEffect(() => {
-    if (checkResult || error) verdict.current?.scrollIntoView({ block: "nearest" });
-  }, [checkResult, error]);
+    if (publishMut.isPending) {
+      waiting.current?.focus();
+    } else if (checkResult || error) {
+      verdict.current?.focus({ preventScroll: true });
+      verdict.current?.scrollIntoView({ block: "start" });
+    }
+  }, [checkResult, error, publishMut.isPending]);
 
   const handleFileUpload = async (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
     e.target.value = "";
     setReading(true);
-    const ext = file.name.split(".").pop()?.toLowerCase();
     try {
       const spec = await file.text();
-      const protocol = ext === "proto" || (ext === "json" && parseProtoBundle(spec)) ? "grpc"
-        : ext === "graphql" || ext === "gql" ? "graphql" : "openapi";
+      const protocol = uploadProtocol(file.name, spec);
       if (selected && protocol !== selected.protocol) {
-        toast.error(`Choose a ${protocol} interface for this file.`);
+        toast.error(`Select a matching interface for this file (${protocol}).`);
         return;
       }
+      if (!canReplaceSpec(spec)) return;
       update({ protocol, spec });
     } catch (err) {
       toast.error("Could not read contract", extractErrorMessage(err));
@@ -122,15 +151,18 @@ export function PublishContractModal({
     }
   };
 
+  const canReplaceSpec = (spec: string) => draft.spec === baseline.spec || draft.spec === spec ||
+    window.confirm("Replace your unsaved edits to the specification?");
   const loadSample = (protocol: "openapi" | "grpc" | "graphql") => {
-    update({ protocol, spec: PROTOCOL_SAMPLES[protocol].newSpec, name: draft.name || `${protocol}-api` });
+    const spec = PROTOCOL_SAMPLES[protocol].newSpec;
+    if (canReplaceSpec(spec)) update({ protocol, spec, name: draft.name || `${protocol}-api` });
   };
 
   return (
     <Modal
       open
-      onClose={onClose}
-      title={`Publish Contract — ${serviceName}`}
+      onClose={cancel}
+      title={`${initialInterfaceId ? "Check changes" : "Publish Contract"} — ${serviceName}`}
       subtitle="Check this draft first. Review the diff and affected services before you publish or open a ChangeSet."
       size="xl"
     >
@@ -154,13 +186,13 @@ export function PublishContractModal({
         )}
         <div className="grid gap-3 sm:grid-cols-3">
           <div>
-            <label className="mb-1 block text-[11px] font-medium uppercase tracking-wider text-t3">
+            <label htmlFor="interface-name" className="mb-1 block text-[11px] font-medium uppercase tracking-wider text-t3">
               Interface name
             </label>
             <input
+              id="interface-name"
               value={draft.name}
               disabled={Boolean(selected)}
-              aria-label="Interface name"
               onChange={(e) => update({ name: e.target.value })}
               placeholder="http-api"
               className="w-full rounded-md border border-line bg-bg px-3 py-1.5 font-mono text-xs text-t1"
@@ -169,10 +201,11 @@ export function PublishContractModal({
           </div>
 
           <div>
-            <label className="mb-1 block text-[11px] font-medium uppercase tracking-wider text-t3">
+            <label htmlFor="contract-protocol" className="mb-1 block text-[11px] font-medium uppercase tracking-wider text-t3">
               Protocol
             </label>
             <select
+              id="contract-protocol"
               disabled={Boolean(selected)}
               value={draft.protocol}
               onChange={(e) => update({ protocol: e.target.value as Protocol })}
@@ -208,10 +241,11 @@ export function PublishContractModal({
 
         <div className="grid gap-3 sm:grid-cols-2">
           <div>
-            <label className="mb-1 block text-[11px] font-medium uppercase tracking-wider text-t3">
+            <label htmlFor="contract-title" className="mb-1 block text-[11px] font-medium uppercase tracking-wider text-t3">
               Change Title
             </label>
             <input
+              id="contract-title"
               type="text"
               value={title}
               onChange={(e) => setTitle(e.target.value)}
@@ -220,10 +254,11 @@ export function PublishContractModal({
             />
           </div>
           <div>
-            <label className="mb-1 block text-[11px] font-medium uppercase tracking-wider text-t3">
+            <label htmlFor="contract-source-ref" className="mb-1 block text-[11px] font-medium uppercase tracking-wider text-t3">
               Source Ref (PR / Commit)
             </label>
             <input
+              id="contract-source-ref"
               type="text"
               value={sourceRef}
               onChange={(e) => setSourceRef(e.target.value)}
@@ -264,13 +299,13 @@ export function PublishContractModal({
               >
                 Sample GraphQL
               </button>
-              <label className="cursor-pointer rounded border border-line-strong bg-bg-surface px-2 py-0.5 font-mono text-[10px] text-t1 hover:border-accent/50">
+              <label className="cursor-pointer rounded border border-line-strong bg-bg-surface focus-within:outline focus-within:outline-accent px-2 py-0.5 font-mono text-[10px] text-t1 hover:border-accent/50">
                 {draft.protocol === "grpc" && draft.spec ? "Replace entire spec" : "Upload File"}
                 <input
                   type="file"
-                  accept=".yaml,.yml,.json,.proto,.graphql,.gql"
+                  accept={contractFileTypes}
                   onChange={handleFileUpload}
-                  className="hidden"
+                  className="sr-only"
                 />
               </label>
             </div>
@@ -283,36 +318,25 @@ export function PublishContractModal({
           <p className="mb-2 font-mono text-[10px] font-medium uppercase tracking-wider text-t3">
             Operational SLO Guarantees (Optional)
           </p>
-          <div className="grid gap-2.5 sm:grid-cols-5">
-            <input
-              type="number"
-              value={draft.latency}
-              onChange={(e) => update({ latency: e.target.value })}
-              placeholder="p99 ms (120)"
-              className="rounded border border-line bg-bg-raised px-2.5 py-1.5 font-mono text-[11px] text-t1 placeholder:text-t3"
-            />
-            <input
-              type="number"
-              step="0.01"
-              value={draft.availability}
-              onChange={(e) => update({ availability: e.target.value })}
-              placeholder="SLA % (99.95)"
-              className="rounded border border-line bg-bg-raised px-2.5 py-1.5 font-mono text-[11px] text-t1 placeholder:text-t3"
-            />
-            <input
-              type="number"
-              value={draft.rateLimit}
-              onChange={(e) => update({ rateLimit: e.target.value })}
-              placeholder="Rate RPS (500)"
-              className="rounded border border-line bg-bg-raised px-2.5 py-1.5 font-mono text-[11px] text-t1 placeholder:text-t3"
-            />
-            <input
-              type="text"
-              value={draft.auth}
-              onChange={(e) => update({ auth: e.target.value })}
-              placeholder="Auth (mtls/jwt)"
-              className="rounded border border-line bg-bg-raised px-2.5 py-1.5 font-mono text-[11px] text-t1 placeholder:text-t3"
-            />
+          <div className="grid grid-cols-2 items-end gap-2.5 sm:grid-cols-5">
+            {([
+              ["latency", "P99 latency (ms)", "120"],
+              ["availability", "Availability (%)", "99.95"],
+              ["rateLimit", "Rate limit (RPS)", "500"],
+              ["auth", "Auth scheme", "mtls/jwt"],
+            ] as const).map(([key, label, placeholder]) => (
+              <label key={key} className="block min-w-0 text-[11px] text-t2">
+                {label}
+                <input
+                  type={key === "auth" ? "text" : "number"}
+                  step={key === "availability" ? "0.01" : undefined}
+                  value={draft[key]}
+                  onChange={(e) => update({ [key]: e.target.value })}
+                  placeholder={placeholder}
+                  className="mt-1 block w-full rounded border border-line bg-bg-raised px-2.5 py-1.5 font-mono text-[11px] text-t1 placeholder:text-t3"
+                />
+              </label>
+            ))}
             <label className="flex items-center gap-2 rounded border border-line bg-bg-raised px-2.5 py-1.5 font-mono text-[11px] text-t2">
               <input
                 type="checkbox"
@@ -327,7 +351,8 @@ export function PublishContractModal({
 
       </fieldset>
 
-      <div ref={verdict} className="mt-4 space-y-3 text-xs [overflow-wrap:anywhere]">
+      <div ref={verdict} tabIndex={-1} role="region" aria-label="Contract check"
+        className="mt-4 scroll-mt-3 space-y-3 text-xs [overflow-wrap:anywhere]">
         {stale ? (
           <div role="alert" className="space-y-1 rounded-lg border border-amber/30 bg-amber-dim p-3 text-t2">
             <p className="font-semibold text-amber">Check out of date. Nothing was published.</p>
@@ -378,14 +403,14 @@ export function PublishContractModal({
                 Check the diff against v{change.current_version} for edits you want to keep.
               </p>
             )}
-            {change && decision.action && <DiffChangeList changes={change.diff.changes ?? []} />}
 
             {(checkResult.affected_services?.length ?? 0) > 0 && (
               <div className="rounded-lg border border-line bg-bg p-3">
                 <p className="mb-1.5 font-mono text-[10px] uppercase tracking-wider text-t3">
                   Impacted Downstream Consumers ({checkResult.affected_services.length})
                 </p>
-                <div className="space-y-1.5">
+                <div className="max-h-44 space-y-1.5 overflow-y-auto"
+                  tabIndex={checkResult.affected_services.length > 2 ? 0 : undefined}>
                   {checkResult.affected_services.map((a) => (
                     <div
                       key={a.service_id}
@@ -396,7 +421,7 @@ export function PublishContractModal({
                         {a.owner_team_name && <span className="text-t3">({a.owner_team_name})</span>}
                       </span>
                       <span className="text-t2">
-                        {formatCompact(a.observed_calls)} calls &middot;{" "}
+                        {formatCompact(a.observed_calls)} observed calls &middot;{" "}
                         {a.blocking ? (
                           <span className="text-red">blocking ack</span>
                         ) : (
@@ -409,18 +434,28 @@ export function PublishContractModal({
                 </div>
               </div>
             )}
+            {checkResult.requires_proposal && !checkResult.affected_services?.length && (
+              <p className="text-amber">No affected callers identified. Check caller coverage before approving a release.</p>
+            )}
+            {change && decision.action && <CheckedChanges key={checkMut.submittedAt} changes={change.diff.changes ?? []} />}
           </div>
         )}
 
         {/* Footer Actions */}
         {!currentCheck && checkMut.variables && <p role="status" className="text-t2">Draft changed. Run a new check before publishing.</p>}
+        {publishMut.isPending && (
+          <p ref={waiting} role="status" tabIndex={0} className="text-t1">
+            Waiting for the server. This dialog will stay open until the request finishes.
+          </p>
+        )}
         <div className="flex flex-wrap items-center justify-end gap-2 border-t border-line pt-3">
           <button
             type="button"
-            onClick={onClose}
-            className="rounded-md border border-line px-3.5 py-1.5 text-xs text-t2 hover:bg-bg-hover"
+            onClick={cancel}
+            disabled={publishMut.isPending}
+            className="rounded-md border border-line px-3.5 py-1.5 text-xs text-t2 hover:bg-bg-hover disabled:opacity-50"
           >
-            {publishMut.isPending ? "Close" : "Cancel"}
+            Cancel
           </button>
           <button
             type="button"

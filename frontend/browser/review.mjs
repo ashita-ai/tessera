@@ -53,7 +53,9 @@ paths:
     // The contract can stay the same while the source registration goes away.
     writeFileSync(handler, "");
     await dialog.getByRole("button", { name: "Check HTTP routes" }).click();
-    await dialog.getByText(/2 possible route removals/).waitFor();
+    await dialog.getByRole("heading", { name: /2 possible route removals/ }).waitFor();
+    assert.equal(await dialog.getByText(/2 possible route removals/).count(), 1);
+    assert.match(await dialog.innerText(), /No tracked contract changes/);
     assert.match(await dialog.innerText(), /routes\.ts:1/);
     assert.match(await dialog.innerText(), /client\.ts:1/);
     assert.match(await dialog.innerText(), /readinessProbe · shop\/Deployment\/catalog · services\/catalog\/deploy\.yaml:10/);
