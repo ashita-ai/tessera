@@ -65,3 +65,29 @@ func TestBriefShowsSharedOperationsWithoutObservedCallers(t *testing.T) {
 		t.Fatalf("shared operations: %+v", f)
 	}
 }
+
+func TestBriefRanksEvidenceBeforeGapsWithoutHidingGate(t *testing.T) {
+	r := reviewReport{Invalid: 1, Files: []reviewFile{{Path: "candidate.yaml", beforeName: "base.yaml",
+		Error: "parse old openapi spec: invalid OpenAPI YAML/JSON: yaml: unmarshal errors:\n  line 81: mapping key \"secret\" already defined at line 23"}},
+		WireScan: &reviewWireScan{Issues: []wire.Issue{{Location: "codec.go", Message: "custom decoder"}},
+			Groups: []wireGroup{{Before: "currency", Kind: "removed", Changes: []wireSite{{Calls: []wireCall{{Role: "response", Operation: "GET /book"}}}}}}},
+	}
+	b, err := r.brief(briefPage{limit: 1}, false)
+	if err != nil || b.Gate != "fail" || b.Status != "incomplete" || b.Omitted != 2 || b.Coverage.WireGaps != 1 || b.Findings[0].Kind != "go_json" {
+		t.Fatalf("missed evidence %+v %v", b, err)
+	}
+	u := strings.Join(b.Unknowns, " ")
+	if !strings.Contains(u, "baseline") || !strings.Contains(u, "base.yaml") || !strings.Contains(u, "23 and 81") || strings.Contains(u, "secret") {
+		t.Fatalf("incorrect gap %q", u)
+	}
+	if historyPriority(historyEntry{Issues: 1}) <= historyPriority(historyEntry{Groups: 1}) {
+		t.Fatal("coverage alone outranked a testable change")
+	}
+	r.Files = nil
+	r.Invalid = 0
+	r.WireScan.Groups[0].Changes[0].Calls = nil
+	b, err = r.brief(briefPage{limit: 1}, false)
+	if err != nil || b.Findings[0].Kind != "go_json" || b.Coverage.WireGaps != 1 || b.Status != "incomplete" {
+		t.Fatalf("unlinked field buried by a gap: %+v %v", b, err)
+	}
+}

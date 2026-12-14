@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"crypto/sha256"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 	"unicode/utf8"
@@ -49,6 +50,21 @@ type briefCoverage struct {
 	Missing      int    `json:"missing_registrations"`
 	Callers      string `json:"caller_check"`
 }
+
+// Coverage is always reported separately, even if the agent reads only
+// one item. A skipped check should not bury a more specific test it can run.
+const (
+	knownCallerBreak = iota
+	unlinkedBreak
+	invalidCandidate
+	linkedOperation
+	handlerMatch
+	invalidBaseline
+	codecMatch
+	advisory
+	unlinkedField
+	skippedPackage
+)
 
 type briefFinding struct {
 	FieldTest *wire.Witness `json:"field_test,omitempty"`
@@ -126,10 +142,42 @@ func (b *reviewBrief) add(f briefFinding, key ...string) {
 	b.Findings = append(b.Findings, f)
 }
 
+// Never copy parser diagnostics into a brief. They can contain document
+// contents, local paths and URLs. Retain only recognized phases and line numbers.
+var duplicateLines = regexp.MustCompile(`(?m)^  line ([1-9][0-9]{0,8}): mapping key .* already defined at line ([1-9][0-9]{0,8})$`)
+
+func invalidContract(file reviewFile) briefFinding {
+	f := briefFinding{priority: invalidCandidate, Kind: "incomplete", Rule: "INVALID_CONTRACT", Path: file.Path,
+		Action: "Validate the contract and its imports in both revisions. Re-run the comparison."}
+	phase := "contract"
+	msg := file.Error
+	switch {
+	case strings.HasPrefix(msg, "parse old "), strings.HasPrefix(msg, "compile old proto:"), strings.HasPrefix(msg, "baseline:"):
+		phase = "baseline"
+		f.priority = invalidBaseline
+		f.Path = cmp.Or(file.beforeName, file.Path)
+		f.Action = "Inspect the base commit and its imports. Use a valid baseline before judging the candidate."
+	case strings.HasPrefix(msg, "parse new "), strings.HasPrefix(msg, "compile new proto:"):
+		phase = "candidate"
+		f.Action = "Validate the candidate and its imports, then repeat this comparison."
+	}
+	problem := "could not parse"
+	switch {
+	case strings.Contains(msg, "yaml: unmarshal errors:"):
+		if lines := duplicateLines.FindStringSubmatch(msg); lines != nil {
+			problem = fmt.Sprintf("duplicate key on lines %s and %s", lines[2], lines[1])
+		}
+	case strings.Contains(msg, "cannot resolve ") && strings.Contains(msg, "Bundle references into a single OpenAPI document"):
+		problem = "unresolved OpenAPI reference"
+	}
+	f.Summary = fmt.Sprintf("Cannot compare %s · %s · %s", phase, problem, f.Path)
+	return f
+}
+
 func (b *reviewBrief) contracts(files []reviewFile) {
 	for _, file := range files {
 		if file.Error != "" {
-			b.add(briefFinding{priority: 2, Kind: "incomplete", Rule: "INVALID_CONTRACT", Path: file.Path, Summary: "Could not compare " + file.Path, Action: "Validate the contract and its imports in both revisions. Re-run review before relying on this comparison."})
+			b.add(invalidContract(file))
 			continue
 		}
 		if file.Diff == nil {
@@ -140,7 +188,7 @@ func (b *reviewBrief) contracts(files []reviewFile) {
 			f := briefFinding{Rule: ch.Code, Direction: ch.Direction, Field: briefText(ch.FieldPath), Path: file.Path, Operation: ch.Operation, Summary: ch.Message, Action: ch.Suggestion}
 			switch ch.Severity {
 			case domain.SeverityBreaking:
-				f.Kind = "breaking"
+				f.Kind, f.priority = "breaking", knownCallerBreak
 				for _, d := range file.Callers {
 					if ch.Code == "CONTRACT_REMOVED" || ch.Operation == d.OperationKey || slices.Contains(ch.AffectedOperations, d.OperationKey) {
 						linked[d.OperationKey] = true
@@ -148,14 +196,14 @@ func (b *reviewBrief) contracts(files []reviewFile) {
 					}
 				}
 				if len(f.Evidence)+f.More == 0 {
-					f.priority = 1
+					f.priority = unlinkedBreak
 				}
 				if f.Action == "" {
 					f.Action = "Keep the previous contract available until affected consumers have migrated."
 				}
 			case domain.SeverityWarning:
 				f.Kind = "warning"
-				f.priority = 7
+				f.priority = advisory
 				if f.Action == "" {
 					f.Action = "Check whether existing clients rely on this behavior."
 				}
@@ -176,18 +224,18 @@ func (b *reviewBrief) contracts(files []reviewFile) {
 func wirePriority(s wireSite) int {
 	for _, c := range s.Calls {
 		if c.Role == "response" {
-			return 3
+			return linkedOperation
 		}
 	}
 	if len(s.Calls) > 0 {
-		return 4
+		return handlerMatch
 	}
 	for _, u := range s.Uses {
 		if u.Kind == "JSON encode" || u.Kind == "JSON decode" {
-			return 6
+			return codecMatch
 		}
 	}
-	return 8
+	return unlinkedField
 }
 
 func (b *reviewBrief) wire(g wireGroup) {
@@ -219,7 +267,7 @@ func (b *reviewBrief) wire(g wireGroup) {
 	if strings.HasPrefix(first.AfterShape, "array[") {
 		f.Action = "Send more elements than the new array holds. Check the final length and values even when decoding succeeds."
 	}
-	if f.priority == 4 {
+	if f.priority == handlerMatch {
 		f.Action = "Verify the handler decodes the request body. " + f.Action
 	}
 	// Prefer complete cross-service paths. Every other codec location
@@ -264,31 +312,27 @@ func (b *reviewBrief) wire(g wireGroup) {
 	b.add(f, g.Before, g.After, first.BeforeShape, first.AfterShape)
 }
 
-func (r *reviewReport) brief(page briefPage, failWire bool) (reviewBrief, error) {
-	b := reviewBrief{page: page, Version: 1, Base: r.BaseCommit, Head: r.HeadCommit, Scope: "tracked working tree (excludes untracked files)", Gate: "pass", Findings: []briefFinding{},
-		Unknowns: []string{"Static evidence only. External callers, deployed versions and live usage are unknown."}}
-	if r.HeadCommit != "" {
-		b.Scope = "committed files only"
-	}
-	if err := r.gateError(failWire); err != nil {
-		b.Gate = "fail"
-		b.GateReason = err.Error()
-	}
+func (b *reviewBrief) wireScan(r *reviewReport) {
 	c := &b.Coverage
-	c.TrackedEdits, c.Contracts, c.Breaking, c.Invalid = r.hasEdits, len(r.Files), r.Breaking, r.Invalid
-	b.contracts(r.Files)
 	if w := r.WireScan; w != nil {
 		c.GoPackages, c.Groups, c.WireGaps = w.Packages, len(w.Groups), len(w.Issues)
 		if w.Error != "" {
 			c.WireGaps++
 		}
 		for _, issue := range w.Issues {
-			b.add(briefFinding{priority: 5, Kind: "incomplete", Rule: "GO_JSON_GAP", Path: issue.Location, Summary: issue.Message, Action: "Inspect this Go package manually before relying on its JSON compatibility."}, issue.Message)
+			b.add(briefFinding{priority: skippedPackage, Kind: "incomplete", Rule: "GO_JSON_GAP", Path: issue.Location, Summary: issue.Message, Action: "Inspect this Go package manually before relying on its JSON compatibility."}, issue.Message)
 		}
 		for _, g := range w.Groups {
 			b.wire(g)
 		}
 	}
+	if c.WireGaps > 0 {
+		b.Unknowns = append(b.Unknowns, "Go JSON review has gaps. Inspect affected packages manually.")
+	}
+}
+
+func (b *reviewBrief) callerCoverage(r *reviewReport) {
+	c := &b.Coverage
 	c.Callers = "not_applicable"
 	if r.Breaking > 0 || r.WireScan.hasDecoders() {
 		c.Callers = "not_requested"
@@ -307,6 +351,10 @@ func (r *reviewReport) brief(page briefPage, failWire bool) (reviewBrief, error)
 			b.Unknowns = append(b.Unknowns, "Caller lookup failed. Inspect consumers manually.")
 		}
 	}
+}
+
+func (b *reviewBrief) routes(r *reviewReport) {
+	c := &b.Coverage
 	c.Routes = "not_requested"
 	if s := r.RouteScan; s != nil {
 		c.Routes = "compared"
@@ -323,9 +371,10 @@ func (r *reviewReport) brief(page briefPage, failWire bool) (reviewBrief, error)
 		}
 		c.Missing = len(s.Removed)
 		for _, route := range s.Removed {
-			f := briefFinding{priority: 7, Kind: "http_route", Rule: "REGISTRATION_MISSING", Path: route.Location, Operation: route.Route, Summary: route.ServiceName + " no longer registers " + route.Route + " in detected source", Action: "Verify the route moved or is registered dynamically. Restore an alias before removing a route still in use."}
+			f := briefFinding{priority: advisory, Kind: "http_route", Rule: "REGISTRATION_MISSING", Path: route.Location, Operation: route.Route, Summary: "Registration missing from tracked source for " + route.ServiceName + " · " + route.Route,
+				Action: "Verify the route moved or is registered dynamically. Restore an alias before removing a route still in use."}
 			if len(route.Probes)+len(route.Callers) > 0 {
-				f.priority = 3
+				f.priority = linkedOperation
 			}
 			for _, p := range route.Probes {
 				b.evidence(&f, briefEvidence{Kind: p.Kind, Target: p.Location, Symbol: cmp.Or(p.Workload, p.Chart)})
@@ -339,13 +388,33 @@ func (r *reviewReport) brief(page briefPage, failWire bool) (reviewBrief, error)
 			b.add(f, route.ServiceName)
 		}
 	}
-	incomplete := c.Invalid+c.WireGaps > 0 || c.Callers == "failed" || c.Callers == "partial" || c.Routes == "failed"
+}
+
+func (r *reviewReport) brief(page briefPage, failWire bool) (reviewBrief, error) {
+	b := reviewBrief{page: page, Version: 1, Base: r.BaseCommit, Head: r.HeadCommit, Scope: "tracked working tree (excludes untracked files)", Gate: "pass", Findings: []briefFinding{},
+		Unknowns: []string{"Static evidence only. External callers, deployed versions and live usage are unknown."}}
+	if r.HeadCommit != "" {
+		b.Scope = "committed files only"
+	}
+	if err := r.gateError(failWire); err != nil {
+		b.Gate = "fail"
+		b.GateReason = err.Error()
+	}
+	c := &b.Coverage
+	c.TrackedEdits, c.Contracts, c.Breaking, c.Invalid = r.hasEdits, len(r.Files), r.Breaking, r.Invalid
+	b.contracts(r.Files)
 	if c.Invalid > 0 {
-		b.Unknowns = append(b.Unknowns, "Some contracts could not be compared.")
+		for _, f := range b.Findings {
+			if f.Rule == "INVALID_CONTRACT" {
+				b.Unknowns = append(b.Unknowns, f.Summary)
+				break
+			}
+		}
 	}
-	if c.WireGaps > 0 {
-		b.Unknowns = append(b.Unknowns, "Go JSON review has gaps. Inspect affected packages manually.")
-	}
+	b.wireScan(r)
+	b.callerCoverage(r)
+	b.routes(r)
+	incomplete := c.Invalid+c.WireGaps > 0 || c.Callers == "failed" || c.Callers == "partial" || c.Routes == "failed"
 	slices.SortStableFunc(b.Findings, func(a, d briefFinding) int { return cmp.Compare(a.priority, d.priority) })
 	b.Total = len(b.Findings)
 	switch {
@@ -358,16 +427,6 @@ func (r *reviewReport) brief(page briefPage, failWire bool) (reviewBrief, error)
 	default:
 		b.Status = "no_findings"
 	}
-	switch {
-	case b.Total > 0:
-		b.NextAction = b.Findings[0].Action
-	case incomplete:
-		b.NextAction = "Resolve the coverage gaps before relying on this review."
-	case !r.hasEdits && r.HeadCommit == "":
-		b.NextAction = "Stage new files for review, or inspect recent Git history for a committed change."
-	default:
-		b.NextAction = "Run the affected integration tests. Dynamic behavior and unobserved consumers can still break."
-	}
 	if page.id != "" {
 		i := slices.IndexFunc(b.Findings, func(f briefFinding) bool { return f.ID == page.id })
 		if i < 0 {
@@ -375,15 +434,23 @@ func (r *reviewReport) brief(page briefPage, failWire bool) (reviewBrief, error)
 		}
 		f := b.Findings[i]
 		b.Findings = []briefFinding{f}
-		b.NextAction = f.Action
 		if f.More > page.offset {
 			b.Next = page.offset + len(f.Evidence)
 		}
 	} else {
 		b.Findings, b.Next = reviewPage(b.Findings, page.limit, page.offset)
-		if len(b.Findings) > 0 {
-			b.NextAction = b.Findings[0].Action
-		}
+	}
+	switch {
+	case len(b.Findings) > 0:
+		b.NextAction = b.Findings[0].Action
+	case b.Total > 0:
+		b.NextAction = "The requested page has no findings. Retry from offset zero."
+	case incomplete:
+		b.NextAction = "Resolve the coverage gaps before relying on this review."
+	case !r.hasEdits && r.HeadCommit == "":
+		b.NextAction = "Stage new files for review, or inspect recent Git history for a committed change."
+	default:
+		b.NextAction = "Run the affected integration tests. Dynamic behavior and unobserved consumers can still break."
 	}
 	b.Omitted = b.Total - len(b.Findings)
 	return b, nil
