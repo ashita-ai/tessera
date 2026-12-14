@@ -1,7 +1,6 @@
 package discovery
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -863,8 +862,12 @@ func analyzeCodebase(
 		}
 	}
 
-	// Check if git history is available at absRoot
-	hasGit := hasGitRepo(absRoot)
+	var contributors map[string][]string
+	if _, err := os.Stat(filepath.Join(absRoot, ".git")); err == nil {
+		contributors = collectGitOwners(byDir, func(dir string) ([]string, error) {
+			return inferGitOwners(absRoot, dir)
+		})
+	}
 
 	// Finalize RuntimeNeeds, create infra nodes + static edges, infer owners, and synthesize draft OpenAPI
 	for _, rec := range appServices {
@@ -992,10 +995,8 @@ func analyzeCodebase(
 				addOwner(co)
 			}
 		}
-		if hasGit {
-			for _, contrib := range inferGitOwners(absRoot, rec.rootPath, 3) {
-				addOwner(contrib)
-			}
+		for _, contrib := range contributors[rec.rootPath] {
+			addOwner(contrib)
 		}
 
 		res.RouteLocations[rec.name] = sig.locations
@@ -1499,41 +1500,50 @@ func normalizeRoutePath(p string) string {
 	return p
 }
 
-func hasGitRepo(absRoot string) bool {
-	if _, err := os.Stat(filepath.Join(absRoot, ".git")); err == nil {
-		return true
+// Services built from the same directory share its history. Retry one failed
+// lookup per scan so a transient Git failure need not drop a contributor.
+// A persistently unavailable repository costs at most one extra invocation.
+func collectGitOwners(byDir map[string][]string, read func(string) ([]string, error)) map[string][]string {
+	owners := make(map[string][]string, len(byDir))
+	retried := false
+	for _, dir := range sortedKeys(byDir) {
+		names, err := read(dir)
+		if err != nil && !retried {
+			retried = true
+			names, err = read(dir)
+		}
+		if err == nil {
+			owners[dir] = names
+		}
 	}
-	return false
+	return owners
 }
 
-func inferGitOwners(absRoot, rootPath string, maxOwners int) []string {
-	if maxOwners <= 0 {
-		maxOwners = 3
-	}
+func inferGitOwners(absRoot, rootPath string) ([]string, error) {
+	const maxOwners = 3
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 
-	args := []string{"log", "-n", "50", "--format=%an"}
+	args := []string{"--literal-pathspecs", "log", "-n", "50", "--format=%an"}
 	if rootPath != "" {
 		args = append(args, "--", rootPath)
 	}
 	cmd := exec.CommandContext(ctx, "git", args...)
 	cmd.Dir = absRoot
 	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
-	var out bytes.Buffer
-	cmd.Stdout = &out
-	if err := cmd.Run(); err != nil {
-		return nil
+	out, err := cmd.Output()
+	if err != nil {
+		return nil, err
 	}
 	counts := map[string]int{}
-	for _, line := range strings.Split(out.String(), "\n") {
+	for _, line := range strings.Split(string(out), "\n") {
 		author := strings.TrimSpace(line)
 		if author != "" {
 			counts[author]++
 		}
 	}
 	if len(counts) == 0 {
-		return nil
+		return nil, nil
 	}
 	type authorCount struct {
 		name  string
@@ -1556,7 +1566,7 @@ func inferGitOwners(absRoot, rootPath string, maxOwners int) []string {
 	for _, item := range list {
 		res = append(res, item.name)
 	}
-	return res
+	return res, nil
 }
 
 func deriveGoModuleServiceName(mod string) string {
