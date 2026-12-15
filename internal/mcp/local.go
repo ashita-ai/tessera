@@ -10,6 +10,7 @@ import (
 // filesystem path, run a command, or substitute a Git ref for a listed pair.
 type LocalProject interface {
 	Context(ctx context.Context, query string, limit, offset int) (any, error)
+	Impact(ctx context.Context, file string, line, limit, offset int) (any, error)
 	Review(ctx context.Context, commit, findingID string, limit, offset int, freeze bool) (any, error)
 	History(ctx context.Context, limit, offset int) (any, error)
 	Watch(ctx context.Context, request WatchRequest) (any, error)
@@ -37,10 +38,10 @@ func (s *Server) availableTools() []toolSpec {
 	return localTools
 }
 
-func localSchema(properties map[string]any) map[string]any {
+func localSchema(properties map[string]any, required ...string) map[string]any {
 	properties["offset"] = offsetArg
 	properties["limit"] = map[string]any{"type": "integer", "minimum": 1, "maximum": 20, "description": "Maximum items to show, default 5. Counts cover the full result."}
-	return map[string]any{"type": "object", "properties": properties, "additionalProperties": false}
+	return schema(properties, required...)
 }
 
 var localTools = []toolSpec{
@@ -62,6 +63,10 @@ var localTools = []toolSpec{
 		"spec_path":         textArg("Exact scanned spec_path for the target if multiple interfaces expose the same key."),
 		"commit":            textArg("Optional full head_commit previously returned by tessera_history. Defaults to the configured comparison."),
 	}, "service", "operation")},
+	{Name: "tessera_impact", Description: "Before editing a file or line, trace registered handlers, source calls and API definitions to operations and callers. Reports conflicting OpenAPI declarations. Static scope only. No match does not imply safety.", InputSchema: localSchema(map[string]any{
+		"file": textArg("Exact project-relative source or contract path from the selected checkout. Forward slashes only."),
+		"line": map[string]any{"type": "integer", "minimum": 1, "maximum": 2147483647, "description": "Optional 1-based physical line. Matches direct registration and caller locations, supported Go and Python handler bodies and explicit OpenAPI operations."},
+	}, "file")},
 }
 
 func (s *Server) callLocal(ctx context.Context, name string, args map[string]any) (any, error) {
@@ -74,6 +79,10 @@ func (s *Server) callLocal(ctx context.Context, name string, args map[string]any
 	case "tessera_context":
 		query, _ := args["query"].(string)
 		return s.local.Context(ctx, query, limit, int(offset))
+	case "tessera_impact":
+		file, _ := args["file"].(string)
+		line, _ := args["line"].(float64)
+		return s.local.Impact(ctx, file, int(line), limit, int(offset))
 	case "tessera_review":
 		commit, _ := args["commit"].(string)
 		id, _ := args["finding_id"].(string)

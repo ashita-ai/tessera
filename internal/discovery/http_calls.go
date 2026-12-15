@@ -98,6 +98,12 @@ type httpTarget struct {
 	hosts  map[string]bool
 }
 
+// NamedRouteShape removes only identifier names in braces, preserving
+// methods and literal path segments for comparisons of unverified routes.
+func NamedRouteShape(key string) string {
+	return routeShape(key)
+}
+
 func routeShape(key string) string {
 	return reBraceParam.ReplaceAllString(key, "{}")
 }

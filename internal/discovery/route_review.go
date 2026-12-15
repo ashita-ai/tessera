@@ -98,7 +98,7 @@ func NewRouteIndex(result *AutoDetectResult) *RouteIndex {
 			index.routes = append(index.routes, r)
 		}
 	}
-	for _, d := range result.Dependencies {
+	for _, d := range result.SourceCalls() {
 		if d.Source != "code:http" || d.Consumer == "" || d.Consumer == d.Producer || d.Evidence == "" || isProbe(reviewRouteShape(d.OperationKey)) ||
 			strings.Contains(d.OperationKey, "*") || strings.Contains(d.OperationKey, "{}") {
 			continue

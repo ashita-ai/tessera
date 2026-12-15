@@ -143,6 +143,26 @@ func (p *localProject) Context(ctx context.Context, query string, limit, offset 
 	limit = min(limit, 20)
 	result := checkoutContext{Scope: "working_tree", Commit: p.head, Results: []contextHit{},
 		Unknowns: []string{"Static evidence only. Dynamic routes, external callers and live traffic may be missing."}}
+	if p.head != "" {
+		result.Scope = "commit"
+	} else {
+		result.Unknowns = append(result.Unknowns, "Includes untracked source. Review compares tracked files only.")
+	}
+	err := p.scanProject(ctx, func(tree fs.FS, found *discovery.AutoDetectResult) {
+		result.search(tree, found, strings.ToLower(strings.TrimSpace(query)), limit, offset)
+	})
+	if err != nil {
+		return nil, err
+	}
+	return result, nil
+}
+
+// scanProject keeps checkout access identical for all local source queries.
+// The callback can only inspect the process's fixed tree during the scan.
+func (p *localProject) scanProject(ctx context.Context, visit func(fs.FS, *discovery.AutoDetectResult)) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	scan := func(tree fs.FS) error {
 		found, err := discovery.AutoDetectFS(p.dir, tree, discovery.AutoDetectOptions{})
 		if err != nil {
@@ -151,22 +171,20 @@ func (p *localProject) Context(ctx context.Context, query string, limit, offset 
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		result.search(tree, found, strings.ToLower(strings.TrimSpace(query)), limit, offset)
+		visit(tree, found)
 		return ctx.Err()
 	}
 	var err error
 	if p.head != "" {
-		result.Scope = "commit"
 		err = withReviewSnapshot(ctx, p.dir, p.head, func(tree fs.FS) error { return scan(&contextTree{ctx: ctx, snapshot: tree}) })
 	} else {
-		result.Unknowns = append(result.Unknowns, "Includes untracked source. Review compares tracked files only.")
 		info, statErr := os.Lstat(p.dir)
 		if statErr != nil || !info.IsDir() {
-			return nil, errors.New("local source directory is unavailable or linked")
+			return errors.New("local source directory is unavailable or linked")
 		}
 		root, openErr := os.OpenRoot(p.dir)
 		if openErr != nil {
-			return nil, errors.New("cannot open local source directory")
+			return errors.New("cannot open local source directory")
 		}
 		defer root.Close()
 		tree := &contextTree{ctx: ctx, root: root}
@@ -174,12 +192,12 @@ func (p *localProject) Context(ctx context.Context, query string, limit, offset 
 		err = scan(tree)
 	}
 	if ctx.Err() != nil {
-		return nil, ctx.Err()
+		return ctx.Err()
 	}
 	if err != nil {
-		return nil, errors.New("cannot scan local source. Check the selected directory, file permissions and project manifests")
+		return errors.New("cannot scan local source. Check the selected directory, file permissions and project manifests")
 	}
-	return result, nil
+	return nil
 }
 
 func (r *checkoutContext) search(tree fs.FS, found *discovery.AutoDetectResult, query string, limit, offset int) {
@@ -281,7 +299,7 @@ func (r *checkoutContext) search(tree fs.FS, found *discovery.AutoDetectResult, 
 	r.TotalMatches = len(r.Results)
 	r.Results, r.NextOffset = reviewPage(r.Results, limit, offset)
 	r.Omitted = r.TotalMatches - len(r.Results)
-	r.NextAction = "Inspect the cited source before editing. Use tessera_review to check tracked changes."
+	r.NextAction = "Inspect the cited source before editing. Use tessera_impact for an exact file and line or tessera_watch for an operation."
 	if r.Coverage.InvalidSpecs > 0 {
 		r.Unknowns = append(r.Unknowns, "Some API files could not be parsed. Their operations may be missing.")
 	}

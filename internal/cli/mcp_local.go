@@ -18,6 +18,7 @@ type localProject struct {
 	frozenBase      string
 	listed          map[string]string
 	callers         reviewCallerIndex
+	impact          *impactIndex
 }
 
 func newLocalProject(ctx context.Context, dir, base, head string, baseSet, headSet bool) (*localProject, error) {

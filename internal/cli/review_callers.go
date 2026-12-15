@@ -134,16 +134,14 @@ func indexReviewCallers(found *discovery.AutoDetectResult) reviewCallerIndex {
 	declarations := map[reviewOperation][]domain.InferredDepInfo{}
 	byOperation := map[reviewOperation][]domain.InferredDepInfo{}
 	for _, d := range found.Dependencies {
-		if d.OperationKey == "" || d.OperationKey == "*" {
-			continue
-		}
-		key := reviewOperation{d.Producer, d.OperationKey}
-		switch d.Source {
-		case "code:http", "code:grpc":
-			byOperation[key] = append(byOperation[key], d)
-		case "tessera.yaml":
+		if d.Source == "tessera.yaml" && d.OperationKey != "" && d.OperationKey != "*" {
+			key := reviewOperation{d.Producer, d.OperationKey}
 			declarations[key] = append(declarations[key], d)
 		}
+	}
+	for _, d := range found.SourceCalls() {
+		key := reviewOperation{d.Producer, d.OperationKey}
+		byOperation[key] = append(byOperation[key], d)
 	}
 	return reviewCallerIndex{
 		registrations: found.RouteLocations, matches: found.RouteMatches,

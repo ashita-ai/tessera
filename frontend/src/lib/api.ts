@@ -1,3 +1,4 @@
+import type { ImpactQuery, ImpactReport } from "./impact";
 import type { WatchFile, WatchPreview } from "./operationWatches";
 
 export type Protocol = "openapi" | "grpc" | "graphql" | "asyncapi" | "json_schema";
@@ -909,6 +910,11 @@ export const api = {
   // Health & Stats
   health: () => req<HealthResponse>("/healthz"),
   exploreScan: (signal?: AbortSignal) => req<DiscoverScanResult>("/api/v1/explore/scan", { signal, cache: "no-store" }),
+  exploreImpact: (input: ImpactQuery, signal: AbortSignal, sessionId: string) =>
+    req<ImpactReport>("/api/v1/explore/impact", {
+      method: "POST", signal, cache: "no-store", body: JSON.stringify(input),
+      headers: { "X-Tessera-Session": sessionId },
+    }),
   exploreWatches: (input: WatchFile, signal: AbortSignal, sessionId: string) =>
     req<WatchPreview>("/api/v1/explore/watches", {
       method: "POST", signal, cache: "no-store", body: JSON.stringify(input),
