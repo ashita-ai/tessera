@@ -46,18 +46,13 @@ Open the URL printed in that terminal. Use **API map → Trace code** to follow 
 
 ## MCP for AI Agents
 
-Give the MCP client a directory it can read. Replace both absolute paths. This local mode runs offline with no database, instrumentation or running services.
+From the project you want the agent to understand, print its local configuration.
 
-```json
-{
-  "mcpServers": {
-    "tessera": {
-      "command": "/absolute/path/to/tessera",
-      "args": ["mcp", "--local", "/absolute/path/to/project"]
-    }
-  }
-}
+```sh
+tessera mcp --local . --print-config
 ```
+
+Add the `tessera` entry to your client’s `mcpServers` settings. If it uses a different format, copy the generated command and arguments into its stdio settings. The client starts Tessera. Local mode works offline without a database or a running application. [Setup and examples](docs/guides/mcp-agents.md#connect-a-checkout)
 
 Try asking your agent this question.
 
