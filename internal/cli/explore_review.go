@@ -145,6 +145,13 @@ func (project *localProject) sessionHandler(session string) http.Handler {
 		}
 		project.callers.annotate(r.Context(), dir, report, routes)
 		brief, _ := report.brief(briefPage{limit: 5}, false)
+		// The local viewer pages and searches in memory. Keep the copied
+		// agent brief at five hints and bound the browser response separately.
+		for i, file := range report.Files {
+			if file.Partial != nil {
+				report.Files[i].Partial = file.Partial.page(100, 0)
+			}
+		}
 		_ = json.NewEncoder(w).Encode(struct {
 			*reviewReport
 			Brief reviewBrief `json:"brief"`

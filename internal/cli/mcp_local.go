@@ -126,7 +126,7 @@ func (p *localProject) History(ctx context.Context, limit, offset int) (any, err
 		"scope": "Local first-parent pairs, contract and Go JSON edits only. Breaking changes first, newest first within each priority. Use tessera_review for routes and callers.",
 	}
 	if slices.ContainsFunc(h.Entries, func(e historyEntry) bool { return e.PartialHints > 0 }) {
-		result["note"] = "Partial hints are provisional. Use tessera_review with commit set to the listed head_commit. Repair duplicate paths and repeat the comparison before judging compatibility."
+		result["note"] = "Partial hints are provisional. Use tessera_review with commit set to the listed head_commit. Repair the invalid contract and repeat the comparison before judging compatibility."
 	}
 	if next > 0 {
 		result["next_offset"] = next

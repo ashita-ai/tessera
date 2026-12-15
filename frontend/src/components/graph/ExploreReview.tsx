@@ -339,28 +339,7 @@ function FileSelection({ rows, report, callerError, rule }: ReviewFilesProps & {
           <code className="min-w-0 font-semibold">{file.path}</code>
         </h3>
         {kind === "invalid" || !file.diff ? (
-          <div className="space-y-1 rounded-md bg-red-dim p-3">
-            <p className="whitespace-pre-wrap text-red">{file.error || "The file could not be compared."}</p>
-            <p>Check the contract and its imports in both versions. {report.head_commit
-              ? "Start a new comparison to review a corrected commit."
-              : "Save your corrections, then choose Check again."}</p>
-            {file.partial_review && (
-              <section className="mt-3 space-y-2 rounded-lg border border-amber/30 bg-bg-raised p-3">
-                <h4 className="font-semibold text-amber">Possible changes outside the duplicate paths</h4>
-                <p>Tessera excluded all copies of {file.partial_review.excluded_paths} repeated {file.partial_review.excluded_paths === 1 ? "path" : "paths"} from both versions. Confirm these hints after repairing the contract.</p>
-                <ul className="divide-y divide-line">
-                  {file.partial_review.hints.map((hint, index) =>
-                    <li key={index} className="flex flex-wrap items-baseline gap-x-3 py-1.5">
-                      <code className="font-semibold text-t1">{hint.operation}</code>
-                      {hint.field_path && <code>{hint.field_path}</code>}
-                      <span className="text-amber">{hint.summary}</span>
-                      {hint.suggested_test && <p className="w-full text-t1">{hint.suggested_test}</p>}
-                    </li>)}
-                </ul>
-                {!!file.partial_review.omitted_hints && <p>{file.partial_review.omitted_hints} more hints omitted.</p>}
-              </section>
-            )}
-          </div>
+          <InvalidContract file={file} pinned={!!report.head_commit} />
         ) : (
           <>
             {rule ? <p>{changes.length} of {all.length} changes in this file match the selected rule.</p>
@@ -376,6 +355,55 @@ function FileSelection({ rows, report, callerError, rule }: ReviewFilesProps & {
         )}
       </section>
     </>
+  );
+}
+
+function InvalidContract({ file, pinned }: { file: ExploreReviewFile; pinned: boolean }) {
+  const { unresolved_reference: ref, partial_review: partial } = file;
+  const missing = partial?.reason === "unresolved_schema";
+  return (
+    <div className="space-y-1 rounded-md bg-red-dim p-3">
+      {ref ? (
+        <>
+          <p className="text-red">Unresolved schema reference in the {ref.side} on {ref.lines.length === 1 ? "line" : "lines"} {ref.lines.join(", ")}
+            {ref.omitted ? ` and ${ref.omitted} more` : ""}.</p>
+          <p>Check the <code>$ref</code> against <code>components.schemas</code>. Restore the definition or correct the pointer.</p>
+        </>
+      ) : (
+        <>
+          <p className="whitespace-pre-wrap text-red">{file.error || "The file could not be compared."}</p>
+          <p>Check the contract and its imports in both versions.</p>
+        </>
+      )}
+      <p>{pinned || ref?.side === "baseline"
+        ? "Start a new comparison with the corrected revision."
+        : "Save your corrections, then choose Check again."}</p>
+      {partial && (
+        <section className="mt-3 space-y-2 rounded-lg border border-amber/30 bg-bg-raised p-3">
+          <h4 className="font-semibold text-amber">{missing ? "Possible changes outside paths using this reference" : "Possible changes outside the duplicate paths"}</h4>
+          <p>Tessera excluded {missing ? "" : "all copies of "}{partial.excluded_paths} {missing ? "" : "repeated "}{partial.excluded_paths === 1 ? "path" : "paths"} from both versions. Confirm these hints after repairing the contract.</p>
+          <ReviewList rows={partial.hints} label="provisional hints" placeholder="Search provisional hints"
+            filter={(rows, query) => {
+              const term = query.trim().toLowerCase();
+              return rows.filter(row => [row.operation, row.rule, row.field_path, row.summary]
+                .some(value => value?.toLowerCase().includes(term)));
+            }}>
+            {visible => (
+              <ul className="divide-y divide-line">
+                {visible.map((hint, index) =>
+                  <li key={index} className="flex flex-wrap items-baseline gap-x-3 py-1.5">
+                    <code className="font-semibold text-t1">{hint.operation}</code>
+                    {hint.field_path && <code>{hint.field_path}</code>}
+                    <span className="text-amber">{hint.summary}</span>
+                    {hint.suggested_test && <p className="w-full text-t1">{hint.suggested_test}</p>}
+                  </li>)}
+              </ul>
+            )}
+          </ReviewList>
+          {!!partial.omitted_hints && <p>{partial.omitted_hints} more hints omitted.</p>}
+        </section>
+      )}
+    </div>
   );
 }
 

@@ -36,7 +36,7 @@ export function ReviewHistory({ history, error, retry, select }: Props) {
           compared with its first parent. Only contract edits, Go JSON findings and incomplete checks appear here.</p>
         {history.truncated && <p className="text-amber">The scan reached its time or commit limit. Older commits may be missing.</p>}
         {history.incomplete_count > 0 && <p className="text-amber">Incomplete checks may miss changes.</p>}
-        {hinted.length > 0 && <p>Provisional hints come from operations outside duplicate paths. Repair the contract and compare again to verify them.</p>}
+        {hinted.length > 0 && <p>Provisional hints cover operations outside the paths Tessera had to exclude. Repair the contract and compare again to verify them.</p>}
       </div>
       {hinted.length > 0 && hinted.length < history.entries.length && (
         <label className="flex cursor-pointer items-center gap-2 py-1 font-medium text-t1">

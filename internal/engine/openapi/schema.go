@@ -147,7 +147,7 @@ func (r *resolver) expand(raw map[string]any, depth, level int, request bool) *s
 		}
 		target := lookupRef(r.root, ref)
 		if target == nil {
-			r.err = fmt.Errorf("cannot resolve %q. Bundle references into a single OpenAPI document", ref)
+			r.err = &missingSchema{ref: ref}
 			return nil
 		}
 		r.active[ref] = level
