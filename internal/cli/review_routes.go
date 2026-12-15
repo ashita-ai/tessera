@@ -30,7 +30,7 @@ func newReviewRouteScan(commit string) *reviewRouteScan {
 	}
 }
 
-func (scan *reviewRouteScan) compare(ctx context.Context, dir, head string, base *discovery.RouteIndex, candidate *reviewCallerIndex) error {
+func (scan *reviewRouteScan) compare(ctx context.Context, dir, head string, base *discovery.RouteIndex, candidate *reviewCallerIndex, edits gitEdits) error {
 	project, err := filepath.Abs(dir)
 	if err != nil {
 		return err
@@ -42,6 +42,15 @@ func (scan *reviewRouteScan) compare(ctx context.Context, dir, head string, base
 		}
 		if candidate != nil {
 			*candidate = indexReviewCallers(current)
+		}
+		if len(removed) > 0 {
+			var files []string
+			for _, e := range edits {
+				if e.after != "" && validImpactFile(e.name) {
+					files = append(files, e.name)
+				}
+			}
+			discovery.AnnotateRouteTests(ctx, tree, removed, files)
 		}
 		scan.Removed = append(scan.Removed, removed...)
 		return ctx.Err()
@@ -83,6 +92,9 @@ func (scan *reviewRouteScan) print(w io.Writer) {
 		}
 		if r.Guidance != "" {
 			fmt.Fprintf(w, "    %s\n", r.Guidance)
+		}
+		for _, location := range r.TestReferences {
+			fmt.Fprintf(w, "    Changed test file mentions this method and path at %s. Check the assertion.\n", location)
 		}
 		for j, p := range r.Probes {
 			if j == 5 {

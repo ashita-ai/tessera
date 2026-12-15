@@ -129,6 +129,10 @@ A source edit can unregister a handler while the contract still promises the end
 
 The route check compares registrations by service, HTTP method and path shape. It ignores changes to parameter names, line numbers and source locations. A removed health or metrics handler prompts a check of deployment and monitoring settings. A shared probe path alone cannot identify a caller. Both sides use tracked files. Stage moved and new files first. Use a complete checkout of the selected subtree.
 
+When a route disappears, `route_scan.removed[].test_references` can point to a test updated in the same comparison. Check the assertion. A test might expect the endpoint to return 404, call a different service, or use the path as a fixture. Tessera neither executes tests nor counts them as application callers.
+
+The optional sample looks for matching method and path literals in changed, tracked Go, Python and JavaScript or TypeScript test files. It records one line per file in up to three files per route. It examines at most 128 such files of up to 256 KiB each and reads up to 4 MiB in total. Unchanged tests and dynamically constructed URLs may be missed. A missing reference says nothing about test coverage.
+
 If a removed GET path still appears in a Kubernetes HTTP probe, inspect `route_scan.removed[].probes`. These file and line references come from the **current working tree**. Tessera checks literal paths in YAML for Deployments, StatefulSets and DaemonSets whose name matches the service. In a Helm chart named for the service, a literal probe block in a template is a potential match. Render the chart to confirm which workload and port it targets. Tessera does not execute templates or contact a cluster during review.
 
 Each finding shows the original registration, its location in the base revision and, when available, the previous OpenAPI operation and possible call sites. Test the old URL, check for a renamed service or dynamic routing, and restore the handler or coordinate the removal with the clients. The same check works without an OpenAPI file.

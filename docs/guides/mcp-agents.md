@@ -95,6 +95,10 @@ If `named_in_success_response` is false, follow the assigned object to the retur
 
 This optional check uses simple JSON success objects. It skips ambiguous ownership, unsupported response shapes and dynamic keys. A missing check means coverage is unknown. A named key can be optional or specific to one success variant.
 
+### Verify a missing route
+
+On a `REGISTRATION_MISSING` finding, look for `test_reference` in `evidence`. Its `target` names a line in a changed test file on the candidate side. Read the assertion before deciding whether the removal was intentional. For example, a test might explicitly expect 404. A test mention is separate from a caller, and it cannot make a freeze pass. [See how test references are sampled](ci-cd.md#review-changes-in-http-handlers).
+
 ### Review a file with duplicate paths
 
 If a contract keeps failing validation, start with `tessera_history`. Check each entry's `partial_hint_count` for possible changes elsewhere in the same file. This count covers all displayable hints, including later pages. A missing count means there are no displayable hints. The comparison still counts as incomplete.

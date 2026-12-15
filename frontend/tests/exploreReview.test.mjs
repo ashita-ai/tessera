@@ -324,3 +324,11 @@ test("freeze verifies the pin, effective policy and route comparison before offe
   assert.ok(!freezeMatchesSession({ ...report, route_scan: routeScan }, base, head));
   assert.match(freezeHeading({ ...report, brief: { ...report.brief, gate: "fail" } }), /block/);
 });
+
+test("search changed test references without attributing new callers", () => {
+  const changed = { ...route, test_references: ["tests/retired.test.ts:17"] };
+  const rows = [route, changed];
+  assert.deepEqual(filterReviewRoutes(rows, "RETIRED.test.ts:17"), [changed]);
+  assert.equal(filterReviewRoutes(rows, "retired")[0].callers, route.callers);
+  assert.deepEqual(filterReviewRoutes(rows, "not-found.spec.js"), []);
+});
