@@ -129,3 +129,50 @@ func TestPartialReviewCollectsBoundedSafeOperations(t *testing.T) {
 		t.Fatalf("unexpected report: %s %v", raw, err)
 	}
 }
+
+func TestPartialReviewPagesByFindingID(t *testing.T) {
+	p := newRangeFixture(t)
+	const path = "services/catalog/openapi.yaml"
+	const header = "openapi: 3.0.3\npaths:\n  /duplicate: {}\n  /duplicate: {}\n"
+	before := header
+	for _, route := range []string{"@private@example.invalid", "a", "b", "c", "d", "e", "f", "g", "h"} {
+		before += "  /" + route + ": {get: {}}\n"
+	}
+	p.write(path, before)
+	p.save()
+	p.write(path, header)
+	head := p.save()
+	read := func(args string) reviewBrief {
+		t.Helper()
+		got := localSession(t, p.dir, []string{`{"name":"tessera_review","arguments":{` + args + `}}`}, "--head", head)
+		var b reviewBrief
+		raw := got[0].Result.Structured
+		if json.Unmarshal(raw, &b) != nil || len(b.Findings) != 1 || b.Findings[0].Partial == nil || b.Gate != "fail" || b.Coverage.Breaking != 0 || strings.Contains(string(raw), "private") {
+			t.Fatalf("bad brief: %s", raw)
+		}
+		return b
+	}
+	first := read("")
+	f := first.Findings[0]
+	if first.Next != 0 || f.Partial.Next != 5 || f.Partial.Filtered != 1 || len(f.Partial.Hints) != 5 {
+		t.Fatalf("preview: %+v", f.Partial)
+	}
+	arg := `"finding_id":"` + f.ID + `","limit":2,"offset":`
+	for _, tc := range []struct {
+		offset string
+		next   int
+		want   string
+	}{
+		{"5", 7, "GET /f,GET /g"}, {"7", 0, "GET /h"}, {"90", 0, ""},
+	} {
+		page := read(arg + tc.offset)
+		partial := page.Findings[0].Partial
+		var ops []string
+		for _, hint := range partial.Hints {
+			ops = append(ops, hint.Operation)
+		}
+		if page.Next != tc.next || partial.Next != tc.next || strings.Join(ops, ",") != tc.want || partial.Filtered != 1 || page.Findings[0].ID != f.ID {
+			t.Fatalf("offset %s: %+v", tc.offset, partial)
+		}
+	}
+}

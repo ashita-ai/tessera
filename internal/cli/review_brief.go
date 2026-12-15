@@ -552,10 +552,13 @@ func (r *reviewReport) brief(page briefPage, failWire bool) (reviewBrief, error)
 			return reviewBrief{}, fmt.Errorf("finding missing from this comparison. Refresh the review and use a current finding ID")
 		}
 		f := b.Findings[i]
-		b.Findings = []briefFinding{f}
-		if f.More > page.offset {
+		if f.Partial != nil {
+			f.Partial = f.Partial.page(page.limit, page.offset)
+			b.Next = f.Partial.Next
+		} else if f.More > page.offset {
 			b.Next = page.offset + len(f.Evidence)
 		}
+		b.Findings = []briefFinding{f}
 	} else {
 		b.Findings, b.Next = reviewPage(b.Findings, page.limit, page.offset)
 	}

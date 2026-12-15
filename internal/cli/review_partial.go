@@ -14,9 +14,12 @@ import (
 // Keep diagnostics separate from Diff. A reduced document can never supply
 // a verdict, count as a verified break, or authorize a watch notification.
 type partialReview struct {
+	all      []partialHint
 	Excluded int           `json:"excluded_paths"`
 	Hints    []partialHint `json:"hints"`
 	Omitted  int           `json:"omitted_hints,omitempty"`
+	Filtered int           `json:"filtered_hints,omitempty"`
+	Next     int           `json:"next_offset,omitempty"`
 }
 
 type partialHint struct {
@@ -40,20 +43,28 @@ func diagnoseDuplicatePaths(before, after string) *partialReview {
 	}
 	result := &partialReview{Excluded: n}
 	for _, ch := range changes {
-		if len(result.Hints) >= 5 || ch.Operation == "" || !safeContextHit(contextHit{Producer: "local", Operation: ch.Operation}) {
-			result.Omitted++
+		if ch.Operation == "" || !safeContextHit(contextHit{Producer: "local", Operation: ch.Operation}) {
+			result.Filtered++
 			continue
 		}
 		item := partialHint{Operation: ch.Operation, Rule: ch.Code, Summary: hintSummary(ch), Test: boundaryTest(ch)}
 		if hintField.MatchString(ch.FieldPath) {
 			item.Field = ch.FieldPath
 		}
-		result.Hints = append(result.Hints, item)
+		result.all = append(result.all, item)
 	}
-	if len(result.Hints) == 0 {
+	if len(result.all) == 0 {
 		return nil
 	}
-	return result
+	return result.page(5, 0)
+}
+
+// Page only displayable hints. Keep unsafe coordinates out of counts used
+// to advance the cursor, including when they precede the first safe hint.
+func (p partialReview) page(limit, offset int) *partialReview {
+	p.Hints, p.Next = reviewPage(p.all, limit, offset)
+	p.Omitted = len(p.all) - len(p.Hints) + p.Filtered
+	return &p
 }
 
 // Suggest adjacent sizes, never an executable payload. Other constraints
