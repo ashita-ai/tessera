@@ -75,7 +75,13 @@ def progress():
     assert.match(await dialog.innerText(), /GET \/books\/\{id\}/);
     assert.equal(await dialog.evaluate(el => el.scrollWidth - el.clientWidth), 0);
     const focus = dialog.getByRole("region", { name: "Review brief" });
-    await focus.getByRole("button", { name: "Copy brief for agent" }).click();
+    const copy = focus.getByRole("button", { name: "Copy brief for agent" });
+    await copy.click();
+    const confirmation = page.getByText("Review brief copied", { exact: true });
+    await confirmation.waitFor();
+    await copy.click();
+    await confirmation.waitFor();
+    assert.equal(await confirmation.count(), 1);
     const brief = JSON.parse(await page.evaluate(() => window.copiedBrief));
     assert.equal(brief.status, "breaking");
     assert.equal(brief.gate, "fail");
