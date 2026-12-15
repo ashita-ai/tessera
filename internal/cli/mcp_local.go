@@ -23,7 +23,8 @@ type localProject struct {
 	listed          map[string]string
 	callers         reviewCallerIndex
 	impact          *impactIndex
-	pinnedReview    *reviewReport
+	pinnedReview    *reviewReport // last comparison, with candidate index only for watches
+	historyWindow   *reviewHistory
 }
 
 func (p *localProject) SourceOnly() bool { return p.workspace != nil || p.sourceOnly }
@@ -79,7 +80,7 @@ func (p *localProject) Review(ctx context.Context, commit, findingID string, lim
 	// Local stdio requests are serialized. Only full Git object IDs can
 	// reuse the last comparison. Recompute the brief for each page and
 	// never reuse a working tree, even with a frozen baseline.
-	if last := p.pinnedReview; last != nil && last.HeadCommit == head && last.BaseCommit == base && last.freeze == freeze {
+	if last := p.pinnedReview; last != nil && last.candidate == nil && last.HeadCommit == head && last.BaseCommit == base && last.freeze == freeze {
 		return last.brief(page, false)
 	}
 	p.pinnedReview = nil
@@ -106,7 +107,7 @@ func (p *localProject) Review(ctx context.Context, commit, findingID string, lim
 // Broken contracts are reproducible for a fixed pair. A local read,
 // analysis or route scan failure may disappear after the user retries.
 func (r *reviewReport) reusableForPages() bool {
-	return r.HeadCommit != "" && r.RouteScan != nil && r.RouteScan.Error == "" &&
+	return r.HeadCommit != "" && r.RouteScan != nil && r.RouteScan.Error == "" && !r.RouteScan.skippedCallers &&
 		(r.CallerScan == nil || r.CallerScan.Error == "") &&
 		(r.WireScan == nil || r.WireScan.Error == "" && len(r.WireScan.Issues) == 0)
 }
@@ -115,7 +116,7 @@ func historyPriority(e historyEntry) int {
 	switch {
 	case e.Breaking > 0:
 		return 0
-	case e.Groups > 0:
+	case e.Groups > 0 || e.Missing > 0:
 		return 1
 	case e.PartialHints > 0:
 		return 2
@@ -133,11 +134,20 @@ func historyPriority(e historyEntry) int {
 func (p *localProject) History(ctx context.Context, limit, offset int) (any, error) {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	h, err := recentHistory(ctx, p.dir, p.head)
-	if err != nil {
-		return nil, errors.New("cannot read local Git history. Use tessera_context for a directory without commits")
+	// Keep offsets on the same ranked window, even if HEAD moves or
+	// the route search hits a different time limit. Offset zero refreshes it.
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
-	slices.SortStableFunc(h.Entries, func(a, b historyEntry) int { return cmp.Compare(historyPriority(a), historyPriority(b)) })
+	if offset == 0 || p.historyWindow == nil {
+		window, err := recentHistory(ctx, p.dir, p.head)
+		if err != nil {
+			return nil, errors.New("cannot read local Git history. Use tessera_context for a directory without commits")
+		}
+		slices.SortStableFunc(window.Entries, func(a, b historyEntry) int { return cmp.Compare(historyPriority(a), historyPriority(b)) })
+		p.historyWindow = window
+	}
+	h := *p.historyWindow
 	total := len(h.Entries)
 	var next int
 	h.Entries, next = reviewPage(h.Entries, limit, offset)
@@ -145,8 +155,8 @@ func (p *localProject) History(ctx context.Context, limit, offset int) (any, err
 		p.listed[e.Head] = e.Base
 	}
 	result := map[string]any{
-		"history": h, "total_matches": total, "omitted": total - len(h.Entries),
-		"scope": "Local first-parent pairs, contract and Go JSON edits only. Breaking changes first, newest first within each priority. Use tessera_review for routes and callers.",
+		"history": &h, "total_matches": total, "omitted": total - len(h.Entries),
+		"scope": "Local first-parent comparisons. Breaking changes first. Contract and Go JSON checks plus a limited search for missing HTTP registrations. Only selected pairs receive full route checks. Use tessera_review to inspect callers and verify a revision.",
 	}
 	if slices.ContainsFunc(h.Entries, func(e historyEntry) bool { return e.PartialHints > 0 }) {
 		result["note"] = "Partial hints are provisional. Use tessera_review with commit set to the listed head_commit. Repair the invalid contract and repeat the comparison before judging compatibility."

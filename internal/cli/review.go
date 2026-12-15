@@ -40,6 +40,7 @@ type reviewReport struct {
 }
 
 type reviewFile struct {
+	watches          map[string]*watchArguments
 	emptyRange       *openapi.EmptyRangeError
 	Reference        *referenceSites `json:"unresolved_reference,omitempty"`
 	reads            map[string]discovery.ResponseRead

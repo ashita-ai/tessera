@@ -56,7 +56,7 @@ type impactHit struct {
 	Specs         []impactSpec         `json:"contracts,omitempty"`
 	Calls         []agentCall          `json:"call_sites"`
 	Omitted       int                  `json:"omitted_sites,omitempty"`
-	Watch         *impactWatch         `json:"watch_arguments,omitempty"`
+	Watch         *watchArguments      `json:"watch_arguments,omitempty"`
 }
 
 type impactRegistration struct {
@@ -76,7 +76,7 @@ type impactSpec struct {
 	Declarations []openapi.OperationSite `json:"declarations,omitempty"`
 }
 
-type impactWatch struct {
+type watchArguments struct {
 	Service   string `json:"service"`
 	Operation string `json:"operation"`
 	SpecPath  string `json:"spec_path,omitempty"`
@@ -437,7 +437,7 @@ func (h *impactHit) prepare(q impactQuery) {
 	slices.SortFunc(h.Registrations, func(a, b impactRegistration) int { return strings.Compare(a.Location, b.Location) })
 	slices.SortFunc(h.Specs, func(a, b impactSpec) int { return strings.Compare(a.Path, b.Path) })
 	h.Calls = sampleCalls(slices.Clone(h.Calls), q)
-	watch := impactWatch{Service: h.Service, Operation: h.Operation}
+	watch := watchArguments{Service: h.Service, Operation: h.Operation}
 	switch {
 	case slices.ContainsFunc(h.Specs, func(s impactSpec) bool { return len(s.Declarations) > 1 }):
 		h.Contract = "conflict"

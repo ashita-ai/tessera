@@ -104,6 +104,9 @@ func (idx *reviewCallerIndex) annotate(ctx context.Context, dir string, r *revie
 			r.compareRouteCallers(ctx, dir, idx.routes)
 		}
 	}
+	if r.Breaking != 0 || r.RouteScan != nil && len(r.RouteScan.Removed) > 0 {
+		idx.watchArgumentsForReview(r)
+	}
 }
 
 type reviewOperation struct {

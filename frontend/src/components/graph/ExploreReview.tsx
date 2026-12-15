@@ -86,7 +86,7 @@ function ReviewDialog({ sessionId, project, base, head, graph }: { sessionId: st
   };
   const showEntry = (entry: HistoryEntry, trigger: HTMLButtonElement) => {
     entryButton.current = trigger;
-    void check(false, entry);
+    void check(!!entry.missing_registrations, entry);
     requestAnimationFrame(() => backToHistory.current?.focus());
   };
   const showList = !!history && !selected;
@@ -105,8 +105,8 @@ function ReviewDialog({ sessionId, project, base, head, graph }: { sessionId: st
         className="min-h-6 font-medium text-accent hover:underline">
         Recent changes
       </button>
-      <Modal open={!!original || !!history} onClose={close} size="xl" title="Review changes"
-        subtitle={showList ? `${project} · Recent changes` : reviewSubtitle(project, comparisonBase, reviewHead)}>
+      <Modal open={!!original || !!history} onClose={close} size="xl" title={showList ? "Recent changes" : "Review changes"}
+        subtitle={showList ? project : reviewSubtitle(project, comparisonBase, reviewHead)}>
         <div className="space-y-3 text-xs leading-relaxed text-t2">
           {history && (
             <div hidden={!showList} className="space-y-2">

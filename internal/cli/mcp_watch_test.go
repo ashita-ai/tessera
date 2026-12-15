@@ -47,7 +47,7 @@ func TestLocalWatchBaselineCallerAndControl(t *testing.T) {
 	if err != nil || !strings.Contains(output, "REGISTRATION_MISSING") || strings.Contains(output, "bookmarks") {
 		t.Fatalf("invalid export %s %v", output, err)
 	}
-	// History lists contract or Go JSON edits, not route-only commits.
+	// Replay the registration removal alongside an unrelated contract edit.
 	p.write(spec, strings.Replace(callerSpec, "    delete: {}\n", "", 1))
 	head := p.save()
 	p.write(routes, "router.get('/books/:id', read)\nrouter.get('/bookmarks', list)\n")

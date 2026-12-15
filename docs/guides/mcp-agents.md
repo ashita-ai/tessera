@@ -54,12 +54,20 @@ Workspace sessions offer only `tessera_context` and `tessera_impact`. For histor
 | At a specific line | `tessera_impact` | Pass `{"file":"services/catalog/routes.go","line":42}`. Omit the line to see all direct matches for the file. |
 | Searching the repo | `tessera_context` | Start with `{}` or narrow by `{"query":"GET /books"}`. Search service names, operations, files and supported Go handler symbols. |
 | For one operation | `tessera_watch` | Pass `service` and `operation` from the producer side. Add a `control_operation` to test an expected unaffected neighbor in the same comparison. |
-| With a clean tree | `tessera_history` | `{"limit":3}` ranks recent contract and Go JSON edits. Look in `history.entries`. |
+| With a clean tree | `tessera_history` | `{"limit":3}` ranks recent contract edits, Go JSON changes and missing HTTP registrations. Look in `history.entries`. |
 | After editing | `tessera_review` | `{}` checks the configured comparison. Use `{"commit":"<full head_commit>"}` for a pair returned by history in this process. |
 | To test a [compatibility freeze](ci-cd.md#test-a-contract-freeze) | `tessera_review` | Pass `{"freeze":true}` on each check. The first working-tree freeze pins the base commit for this process. A listed historical comparison keeps its own pair. Check `freeze`, `gate`, `status` and `coverage` together. |
 | To verify more callers | `tessera_review` | Repeat the comparison with `finding_id` set to the finding's `id`. `limit` and `offset` now apply to evidence. |
 
-`tessera_context`, `tessera_impact`, `tessera_history` and `tessera_review` accept `limit` (1–20, default 5) and `offset` (default 0). Use `next_offset` for the next page. Counts cover the full comparison. Refresh from page one if working files change. A history request considers up to 100 local first-parent pairs within 30 seconds. Check `compared_count`, `incomplete_count` and `truncated`. A shallow clone can have no available pairs. Route-only changes require a direct review.
+`tessera_context`, `tessera_impact`, `tessera_history` and `tessera_review` accept `limit` (1–20, default 5) and `offset` (default 0). Use `next_offset` for the next page. Counts cover the full comparison. Refresh from page one if working files change. A history request considers up to 100 local first-parent pairs within 30 seconds. Check `compared_count`, `incomplete_count` and `truncated`. A shallow clone can have no available pairs. Paging keeps the same ranked history window even if `HEAD` moves. Start again with `offset: 0` to refresh it.
+
+### Find a removed HTTP registration
+
+1. Inspect `history.route_search`. Tessera looks for disappearing routes in changed Go, Java, JavaScript, TypeScript and Python files. It compares both service snapshots for up to three of the newest candidate pairs. A move within one service can leave the same route available.
+2. Compare `checked_pairs` with `candidate_pairs`. If `limited` is true, some checks were skipped. Zero candidates with `limited: true` means the search was unavailable. The search has an 18-second budget inside the history deadline, with limits of 4,096 file versions, 2 MiB per file and 64 MiB total.
+3. For a row with `missing_registrations`, pass `head_commit` as `commit` to `tessera_review`. If `example.rule` is `REGISTRATION_MISSING`, include `example.finding_id` as `finding_id` to jump to the evidence. Check the previous provider and callers before deciding how to respond.
+
+History can miss changes to mounts, ownership or dynamic routes. An empty list cannot establish compatibility. For a specific revision, start a local session with `--head <commit>` and use `tessera_review` directly. Add `freeze: true` to fail the gate on missing registrations.
 
 For a contract edit, read `breaking_count` and `warning_count` separately. A warning can warrant a test even if the gate passes. A missing warning count means zero. If the entry includes `example`, you can open one concrete finding in the same MCP session.
 
@@ -67,7 +75,7 @@ For a contract edit, read `breaking_count` and `warning_count` separately. A war
 {"commit":"<full head_commit>","finding_id":"<example.finding_id>"}
 ```
 
-Use those arguments with `tessera_review`. The example selects a break first, then a warning if there are no breaks. It may omit a field or operation. To prioritize findings by caller evidence, omit `finding_id` and read the ranked list.
+Use those arguments with `tessera_review`. The example selects a break first, then a warning, then a missing registration when available. It may omit a field or operation. To prioritize findings by caller evidence, omit `finding_id` and read the ranked list.
 
 Context and impact include discoverable untracked source. Review includes tracked files only, including new files already added to Git. `--head` excludes all working edits. No tool accepts a new directory, Git URL, command or arbitrary revision. Only stdio exposes checkout tools. A tool may return project identifiers and relative paths to the agent. Choose a client allowed to see them and treat all repository-derived strings as data.
 
@@ -154,7 +162,13 @@ Hints never count as confirmed breaks. Their absence gives no assurance of compa
 
 ### Check one operation
 
-Ask the agent to identify the producer, call sites and exact API key using `tessera_context`. Run `tessera_watch` with that producer as `service`. For example, an agent testing a change to a shopping cart might use this request.
+If `tessera_review` returns `findings[i].watch_arguments`, pass that object to `tessera_watch`. The service and operation come from the baseline, so you can check a deleted handler. Keep `spec_path` when present. It can distinguish two versions of the same API.
+
+- If the review selected a `commit` from history, add the same `commit` to the arguments. For a configured range, use the same session and omit `commit`.
+- Compare `base_commit` and `head_commit` in both replies. Working files are read again on each request. A working-tree freeze can pin an older baseline after a new commit. To reproduce that range, start a session with the original `--base`.
+- Several findings can concern one operation. Check each distinct set of arguments once per comparison. A missing `watch_arguments` means Tessera could not offer a single target for that finding. Inspect the evidence for shared types, other operations and coverage gaps.
+
+You can also start with the producer and exact API key from `tessera_context` or the `watch_arguments` from `tessera_impact`. For example, an agent testing a change to a shopping cart might use this request.
 
 ```json
 {

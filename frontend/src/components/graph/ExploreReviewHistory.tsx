@@ -26,15 +26,26 @@ export function ReviewHistory({ history, error, retry, select }: Props) {
   if (!history) {
     return <p role="status">Checking up to 100 local commits… This can take several seconds.</p>;
   }
+  const routes = history.route_search;
   const hinted = history.entries.filter(entry => entry.partial_hint_count);
   const filtered = onlyHints && hinted.length > 0;
   return (
     <section className="space-y-2" aria-label="Recent changes">
       <div role="status">
         <h3 className="text-sm font-semibold text-t1">{historyCounts(history)}</h3>
-        <p>Starting at <code title={history.head_commit}>{history.head_commit.slice(0, 12)}</code>, each commit is
-          compared with its first parent. Only contract edits, Go JSON findings and incomplete checks appear here.</p>
-        {history.truncated && <p className="text-amber">The scan reached its time or commit limit. Older commits may be missing.</p>}
+        <p>From <code title={history.head_commit}>{history.head_commit.slice(0, 12)}</code> · Contracts and Go JSON compared with each first parent.</p>
+        {routes && (
+          <p className={routes.limited ? "text-amber" : undefined}>
+            {routes.candidate_pairs
+              ? `HTTP routes checked in ${routes.checked_pairs} of ${routes.candidate_pairs} candidate commit${routes.candidate_pairs === 1 ? "" : "s"}.`
+              : routes.limited ? "HTTP registration search unavailable." : "No likely HTTP removals found in edited files."}
+            {routes.limited ? " Coverage is limited." : " Only likely removals are checked."}
+          </p>
+        )}
+        {history.entries.some(entry => entry.missing_registrations) && (
+          <p>Missing registrations are advisory by default and block a freeze.</p>
+        )}
+        {history.truncated && <p className="text-amber">Scan limit reached. Older commits may be missing.</p>}
         {history.incomplete_count > 0 && <p className="text-amber">Incomplete checks may miss changes.</p>}
         {hinted.length > 0 && <p>Provisional hints cover operations outside the paths Tessera had to exclude. Repair the contract and compare again to verify them.</p>}
       </div>
@@ -45,7 +56,7 @@ export function ReviewHistory({ history, error, retry, select }: Props) {
         </label>
       )}
       {!history.entries.length ? (
-        <p>{history.compared_count ? "No contract edits or Go JSON findings in the commits checked." : "No commits were compared."}</p>
+        <p>{history.compared_count ? "No findings in the checks completed." : "No commits were compared."}</p>
       ) : (
         <ReviewList key={filtered ? "hints" : "all"} rows={filtered ? hinted : history.entries} label="commits" placeholder="Search commits or findings" filter={filterHistory}>
           {(rows) => (
@@ -58,7 +69,7 @@ export function ReviewHistory({ history, error, retry, select }: Props) {
                       <p className="text-t2" title={entry.example.rule}>Example · {historyExample(entry)}</p>
                     )}
                     <p className={cn("text-[11px]", entry.breaking_count || entry.invalid_count ? "text-red"
-                      : entry.warning_count || entry.wire_count || entry.wire_issue_count || entry.error ? "text-amber" : "text-t2")}>
+                      : entry.warning_count || entry.missing_registrations || entry.wire_count || entry.wire_issue_count || entry.error ? "text-amber" : "text-t2")}>
                       {historyFindings(entry)}
                     </p>
                     {entry.error && <p className="text-amber">{entry.error}</p>}

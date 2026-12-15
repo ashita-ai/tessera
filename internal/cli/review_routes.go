@@ -14,6 +14,7 @@ import (
 // Source discovery can miss dynamic registrations. Keep these findings
 // separate from verified compatibility changes and the breaking exit code.
 type reviewRouteScan struct {
+	watches        map[reviewOperation]*watchArguments
 	editedCallers  []discovery.RouteCallers
 	skippedCallers bool
 	Commit         string                   `json:"commit"`

@@ -180,7 +180,10 @@ func read(data []byte) {
 `);
   const base = save("currency", "base-only");
   rmSync(reader);
+  const temporaryRoute = join(cwd, "services/catalog/legacy.ts");
+  writeFileSync(temporaryRoute, "router.get('/legacy', read)\n");
   const parent = save("parent_key", "parent-only");
+  rmSync(temporaryRoute);
   const head = save("currency_code", "release-only");
   save("tip_key", "tip-only");
   write("staged_key", "staged-only");
@@ -231,7 +234,8 @@ func read(data []byte) {
         assert.match(text, /Synthetic base payload/);
         assert.match(text, /"currency":"demo"/);
         await dialog.getByRole("button", { name: "Recent changes" }).click();
-        const list = dialog.getByRole("region", { name: "Recent changes" });
+        const history = page.getByRole("dialog", { name: "Recent changes" });
+        const list = history.getByRole("region", { name: "Recent changes" });
         await list.getByText(new RegExp(`${Number(git("rev-list", "--first-parent", "--count", head)) - 1} commits compared`)).waitFor();
         assert.doesNotMatch(await list.innerText(), /(?:tip|staged|dirty)_key/);
         const select = list.getByRole("button", { name: "Review " + parent.slice(0, 12) });
@@ -246,8 +250,8 @@ func read(data []byte) {
         assert.equal(detail.route_scan.commit, base);
         await dialog.getByRole("button", { name: "Back to history" }).click();
         await select.and(page.locator(":focus")).waitFor();
-        assert.equal(await dialog.evaluate(el => el.scrollWidth - el.clientWidth), 0);
-        await dialog.getByRole("button", { name: "Back to original review" }).click();
+        assert.equal(await history.evaluate(el => el.scrollWidth - el.clientWidth), 0);
+        await history.getByRole("button", { name: "Back to original review" }).click();
         await wire.getByText("services/catalog/read.go:5", { exact: true }).waitFor();
         assert.match(await dialog.innerText(), /"currency" → "currency_code"/);
         await page.keyboard.press("Escape");
@@ -257,7 +261,15 @@ func read(data []byte) {
         const direct = summary.getByRole("button", { name: "Recent changes" });
         await direct.click();
         await list.waitFor();
-        await dialog.getByRole("button", { name: "Review selected range" }).click();
+        await list.getByText(/1 missing registration/).waitFor();
+        const full = page.waitForResponse(url + "api/v1/explore/review?history=" + head + "&routes=true");
+        await list.getByRole("button", { name: "Review " + head.slice(0, 12) }).click();
+        const selected = await (await full).json();
+        assert.equal(selected.base_commit, parent);
+        assert.equal(selected.brief.coverage.missing_registrations, 1);
+        assert.equal(selected.brief.gate, "pass");
+        await dialog.getByRole("button", { name: "Back to history" }).click();
+        await history.getByRole("button", { name: "Review selected range" }).click();
         await wire.getByText("services/catalog/read.go:5", { exact: true }).waitFor();
         await page.keyboard.press("Escape");
         await direct.and(page.locator(":focus")).waitFor();
