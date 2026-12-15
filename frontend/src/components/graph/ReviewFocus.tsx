@@ -12,11 +12,12 @@ export function ReviewFocus({ brief }: { brief: ReviewBrief }) {
   const evidence = lead?.evidence?.[0];
   const operation = evidence?.operation || lead?.operation;
   const site = evidence?.decode || evidence?.call || (lead?.path && !lead.summary.includes(lead.path) ? lead.path : undefined);
+  const routesPending = brief.coverage.route_check === "not_requested";
   const copy = async () => {
     try {
       await navigator.clipboard.writeText(JSON.stringify(brief));
       setManual(false);
-      toast.success("Review brief copied", "Includes source references and check coverage.");
+      toast.success("Review brief copied", routesPending ? "HTTP routes were not checked." : "Includes source references and check coverage.");
     } catch {
       setManual(true);
     }
@@ -44,6 +45,9 @@ export function ReviewFocus({ brief }: { brief: ReviewBrief }) {
         </div>
       )}
       <p className="max-w-prose text-t1">{brief.next_action}</p>
+      {routesPending && (
+        <p className="text-t2">HTTP routes are unchecked. Choose <strong>Check HTTP routes</strong> before copying to include missing registrations.</p>
+      )}
       {manual && (
         <label className="block">
           Clipboard unavailable. Select and copy the review JSON.

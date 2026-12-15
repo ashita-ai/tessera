@@ -98,7 +98,9 @@ func TestReviewMissingSourceRoutes(t *testing.T) {
 	post := func(q string, status int) reviewReport {
 		t.Helper()
 		out := httptest.NewRecorder()
-		handler.ServeHTTP(out, httptest.NewRequest("POST", "http://127.0.0.1/api/v1/explore/review"+q, nil))
+		r := httptest.NewRequest("POST", "http://127.0.0.1/api/v1/explore/review"+q, nil)
+		r.Header.Set("X-Tessera-Session", "current")
+		handler.ServeHTTP(out, r)
 		var body reviewReport
 		if out.Code != status || json.Unmarshal(out.Body.Bytes(), &body) != nil {
 			t.Fatalf("local review: %d %s", out.Code, out.Body)

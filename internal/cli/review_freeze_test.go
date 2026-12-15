@@ -139,6 +139,7 @@ func TestExploreFreezePinsFirstWorkingTreeBaseline(t *testing.T) {
 	post := func(path string, status int) reviewBrief {
 		t.Helper()
 		req := httptest.NewRequest(http.MethodPost, path, nil)
+		req.Header.Set("X-Tessera-Session", "current")
 		out := httptest.NewRecorder()
 		h.ServeHTTP(out, req)
 		var result struct {

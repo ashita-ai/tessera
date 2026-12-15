@@ -19,12 +19,12 @@ type ReviewState = Result<ExploreReview> & { routes: boolean };
 // review when a new preview reuses the local server address.
 export function ExploreReviewAction({ session, graph }: { session: ExploreSession; graph?: ServiceGraph }) {
   const base = reviewBase(session);
-  if (!base) return null;
+  if (!base || !session.session_id) return null;
   const { session_id, name, review_head: head } = session;
-  return <ReviewDialog graph={graph} key={JSON.stringify([session_id, name, base, head])} project={name} base={base} head={head} />;
+  return <ReviewDialog sessionId={session_id} graph={graph} key={JSON.stringify([session_id, name, base, head])} project={name} base={base} head={head} />;
 }
 
-function ReviewDialog({ project, base, head, graph }: { project: string; base: string; head?: string; graph?: ServiceGraph }) {
+function ReviewDialog({ sessionId, project, base, head, graph }: { sessionId: string; project: string; base: string; head?: string; graph?: ServiceGraph }) {
   const [original, setOriginal] = useState<ReviewState>();
   const [history, setHistory] = useState<Result<ExploreHistory>>();
   const [selected, setSelected] = useState<{ entry: HistoryEntry; review: ReviewState }>();
@@ -63,7 +63,7 @@ function ReviewDialog({ project, base, head, graph }: { project: string; base: s
     entryButton.current = null;
   };
   const check = (routes: boolean, entry?: HistoryEntry) => run(async (signal) => {
-    const report = await api.exploreReview(signal, routes, entry?.head_commit);
+    const report = await api.exploreReview(signal, sessionId, routes, entry?.head_commit);
     if (!reviewMatchesSession(report, entry?.base_commit ?? base, entry?.head_commit ?? head)) {
       throw new Error("The review used a different Git revision. Reload the map before comparing again.");
     }
@@ -76,7 +76,7 @@ function ReviewDialog({ project, base, head, graph }: { project: string; base: s
   const showHistory = () => {
     entryButton.current = null;
     void run(async (signal) => {
-      const data = await api.exploreHistory(signal);
+      const data = await api.exploreHistory(signal, sessionId);
       if (!historyMatchesSession(data, head)) {
         throw new Error("History did not match this Git snapshot. Reload the map and try again.");
       }
@@ -240,7 +240,7 @@ export function Comparison({ state, base, head, graph, check, historyAction }: C
       )}
       {summary && report && (summary.rows.length ? (
         <ReviewFiles rows={summary.rows} report={report} callerError={!!summary.callerError} />
-      ) : !state.routes && (
+      ) : !state.routes && !report.brief && (
         <p>Changed a handler without editing its contract? Choose <strong>Check HTTP routes</strong> to find missing registrations.</p>
       ))}
     </>

@@ -13,6 +13,14 @@ import (
 	"testing"
 )
 
+func localRangeHandler(dir, base, head string) http.Handler {
+	return localSessionHandler(dir, base, head, "current")
+}
+
+func localSessionHandler(dir, base, head, session string) http.Handler {
+	return (&localProject{dir: dir, base: base, head: head, sourceOnly: base == ""}).sessionHandler(session)
+}
+
 func TestExploreReviewUsesLocalWorkingTree(t *testing.T) {
 	dir := t.TempDir()
 	git := func(args ...string) string {
@@ -50,6 +58,7 @@ func TestExploreReviewUsesLocalWorkingTree(t *testing.T) {
 	request := func(method, url, origin, body string, status int) []byte {
 		t.Helper()
 		req := httptest.NewRequest(method, url, strings.NewReader(body))
+		req.Header.Set("X-Tessera-Session", "current")
 		if origin != "" {
 			req.Header.Set("Origin", origin)
 		}
@@ -141,6 +150,7 @@ func TestExplorePagesHintsWithoutExpandingAgentBrief(t *testing.T) {
 	p.write(path, header+missingPointer)
 	recorder := httptest.NewRecorder()
 	req := httptest.NewRequest("POST", "http://127.0.0.1/api/v1/explore/review", nil)
+	req.Header.Set("X-Tessera-Session", "current")
 	localRangeHandler(p.dir, "HEAD", "").ServeHTTP(recorder, req)
 	var got struct {
 		reviewReport
@@ -152,5 +162,27 @@ func TestExplorePagesHintsWithoutExpandingAgentBrief(t *testing.T) {
 	shown, brief := got.Files[0].Partial, got.Brief.Findings[0].Partial
 	if shown == nil || len(shown.Hints) != 100 || shown.Omitted != 3 || brief == nil || len(brief.Hints) != 5 || brief.Next != 5 || brief.Omitted != 98 {
 		t.Fatalf("different paging expected %.300s", recorder.Body.String())
+	}
+}
+
+func TestExploreRejectsStaleReviewSessions(t *testing.T) {
+	// Reject stale sessions before checking Git, listing history or pinning a freeze.
+	p := newRangeFixture(t)
+	p.write("openapi.yaml", callerSpec)
+	p.save()
+	project := &localProject{dir: p.dir, base: "HEAD"}
+	h := project.sessionHandler("current")
+	for _, suffix := range []string{"history", "review", "review?routes=true", "review?freeze=true", "review?history=" + strings.Repeat("a", 40)} {
+		for _, headers := range [][]string{nil, {"previous"}, {"current", "current"}, {"previous", "current"}} {
+			req := httptest.NewRequest("POST", "/api/v1/explore/"+suffix, nil)
+			for _, v := range headers {
+				req.Header.Add("X-Tessera-Session", v)
+			}
+			out := httptest.NewRecorder()
+			h.ServeHTTP(out, req)
+			if out.Code != http.StatusConflict || !strings.Contains(out.Body.String(), "REVIEW_SESSION") || project.frozenBase != "" || len(project.listed) > 0 {
+				t.Fatalf("%s %v: %d %s", suffix, headers, out.Code, out.Body)
+			}
+		}
 	}
 }

@@ -23,7 +23,7 @@ tessera explore "$shop"
 1. Open the printed URL on the same computer. Choose **API map → Trace code**.
 2. Enter `services/storefront/client.ts:2` and choose **Trace impact**.
 3. Look for `GET /books/{id}` and its registration in `services/catalog/main.py:4`. Under **Possible callers**, follow the `title` read to `client.ts:4`. The route still matches the spec. Choose **Review changes** above the trace to see which part of the response disappeared.
-4. Choose **Copy brief for agent** to share the finding and its coverage. Press Escape to return to the trace. Use Ctrl+C in the terminal to stop the map.
+4. For the same coverage as the CLI brief below, choose **Check HTTP routes**. Then choose **Copy brief for agent** to share the finding and its coverage. Press Escape to return to the trace. Use Ctrl+C in the terminal to stop the map.
 
 ![Tessera identifies title as the removed field and the storefront as a caller to test](../assets/bookshop-review.png)
 

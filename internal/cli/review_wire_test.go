@@ -197,11 +197,17 @@ func TestExploreHistoricalMapAndReview(t *testing.T) {
 	if first != "Open" || !strings.HasPrefix(url, "http://127.0.0.1:") {
 		t.Fatal(url)
 	}
+	var health struct {
+		Explore config.ExploreInfo `json:"explore"`
+	}
 	request := func(method, path string, dst any) {
 		t.Helper()
 		req, err := http.NewRequestWithContext(ctx, method, url+path, nil)
 		if err != nil {
 			t.Fatal(err)
+		}
+		if method == "POST" {
+			req.Header.Set("X-Tessera-Session", health.Explore.SessionID)
 		}
 		resp, err := http.DefaultClient.Do(req)
 		if err != nil {
@@ -211,9 +217,6 @@ func TestExploreHistoricalMapAndReview(t *testing.T) {
 		if err := json.NewDecoder(resp.Body).Decode(dst); err != nil || resp.StatusCode != 200 {
 			t.Fatalf("%s %d %v", path, resp.StatusCode, err)
 		}
-	}
-	var health struct {
-		Explore config.ExploreInfo `json:"explore"`
 	}
 	request("GET", "healthz", &health)
 	if health.Explore.ReviewHead != head || health.Explore.ReviewBase != base {

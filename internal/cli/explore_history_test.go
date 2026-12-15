@@ -35,7 +35,9 @@ func TestHistoryPairsAreBoundToSession(t *testing.T) {
 	req := func(path string, want int, result any) {
 		t.Helper()
 		w := httptest.NewRecorder()
-		h.ServeHTTP(w, httptest.NewRequest("POST", "http://"+addr+"/api/v1/explore/"+path, nil))
+		r := httptest.NewRequest("POST", "http://"+addr+"/api/v1/explore/"+path, nil)
+		r.Header.Set("X-Tessera-Session", "current")
+		h.ServeHTTP(w, r)
 		if w.Code != want || result != nil && json.Unmarshal(w.Body.Bytes(), result) != nil {
 			t.Fatalf("%s: %d %.250s", path, w.Code, w.Body.Bytes())
 		}

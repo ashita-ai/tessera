@@ -11,14 +11,6 @@ import (
 
 // Only the local explore command supplies the project and revision. The
 // browser can select a listed pair, never supply a new ref or project path.
-func localRangeHandler(dir, base, head string) http.Handler {
-	return localSessionHandler(dir, base, head, "")
-}
-
-func localSessionHandler(dir, base, head, session string) http.Handler {
-	return (&localProject{dir: dir, base: base, head: head, sourceOnly: base == ""}).sessionHandler(session)
-}
-
 func (project *localProject) sessionHandler(session string) http.Handler {
 	var running sync.Mutex
 	// Only pinned commits retain the impact index. Like review and watch
@@ -38,12 +30,12 @@ func (project *localProject) sessionHandler(session string) http.Handler {
 			fail(http.StatusConflict, "REVIEW_RUNNING", "Another local review is running. Try again after it finishes.")
 			return false
 		}
-		validSession := func() bool {
-			values := r.Header.Values("X-Tessera-Session")
-			return session != "" && len(values) == 1 && values[0] == session && r.URL.RawQuery == "" && !r.URL.ForceQuery
-		}
+		// The next project can reuse this loopback port. Bind every local
+		// comparison to the same browser session as the initial map.
+		values := r.Header.Values("X-Tessera-Session")
+		current := session != "" && len(values) == 1 && values[0] == session
 		if r.URL.Path == "/api/v1/explore/impact" {
-			if !validSession() {
+			if !current || r.URL.RawQuery != "" || r.URL.ForceQuery {
 				fail(http.StatusConflict, "IMPACT_SESSION", "Reload the map to inspect this project.")
 				return
 			}
@@ -69,7 +61,7 @@ func (project *localProject) sessionHandler(session string) http.Handler {
 			return
 		}
 		if r.URL.Path == "/api/v1/explore/watches" {
-			if !validSession() {
+			if !current || r.URL.RawQuery != "" || r.URL.ForceQuery {
 				fail(http.StatusConflict, "WATCH_SESSION", "Reload the map to preview watches for this project.")
 				return
 			}
@@ -88,6 +80,10 @@ func (project *localProject) sessionHandler(session string) http.Handler {
 				return
 			}
 			_ = json.NewEncoder(w).Encode(preview)
+			return
+		}
+		if !current {
+			fail(http.StatusConflict, "REVIEW_SESSION", "This map belongs to a previous session. Reload the map before reviewing changes.")
 			return
 		}
 		history := r.URL.Path == "/api/v1/explore/history"

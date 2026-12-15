@@ -235,11 +235,12 @@ test("local review posts no arguments, treats findings as data and reads a fresh
     assert.equal(options.signal, signal);
     assert.equal(options.method, "POST");
     assert.equal(options.body, undefined);
+    assert.equal(options.headers["X-Tessera-Session"], "current");
     assert.equal(options.cache, "no-store");
     return Response.json(results.shift());
   });
-  assert.deepEqual(await api.exploreReview(signal), withGo);
-  assert.deepEqual(await api.exploreReview(signal), empty);
+  assert.deepEqual(await api.exploreReview(signal, "current"), withGo);
+  assert.deepEqual(await api.exploreReview(signal, "current"), empty);
 });
 
 test("local review propagates server errors and cancellation without retrying", async (t) => {
@@ -248,10 +249,10 @@ test("local review propagates server errors and cancellation without retrying", 
     if (signal.aborted) throw signal.reason;
     return Response.json({ code: "REVIEW_RUNNING", error: "Try again later." }, { status: 409 });
   });
-  await assert.rejects(api.exploreReview(controller.signal), (error) =>
+  await assert.rejects(api.exploreReview(controller.signal, "current"), (error) =>
     error instanceof ApiError && error.status === 409 && error.code === "REVIEW_RUNNING" && error.message === "Try again later.");
   controller.abort();
-  await assert.rejects(api.exploreReview(controller.signal), { name: "AbortError" });
+  await assert.rejects(api.exploreReview(controller.signal, "current"), { name: "AbortError" });
   assert.equal(fetch.mock.callCount(), 2);
 });
 
@@ -270,8 +271,8 @@ test("route review posts only the explicit opt-in and forwards request cancellat
     return Response.json({ ...empty, route_scan: routeScan });
   });
   const signal = controller.signal;
-  assert.deepEqual((await api.exploreReview(signal, true)).route_scan, routeScan);
-  const pending = api.exploreReview(signal, true);
+  assert.deepEqual((await api.exploreReview(signal, "current", true)).route_scan, routeScan);
+  const pending = api.exploreReview(signal, "current", true);
   controller.abort();
   await assert.rejects(pending, { name: "AbortError" });
   assert.deepEqual(requests, ["/api/v1/explore/review?routes=true", "/api/v1/explore/review?routes=true"]);
@@ -351,4 +352,17 @@ test("breaking rule selection and operation search keep full counts and exclude 
   }
   assert.deepEqual(filterReviewChanges(changes, "unrelated"), []);
   assert.equal(rows.length, 2);
+});
+
+test("a freeze carries the active preview session outside the URL", async (t) => {
+  const { signal } = new AbortController();
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    assert.equal(url, "/api/v1/explore/review?freeze=true");
+    assert.equal(options.method, "POST");
+    assert.equal(options.cache, "no-store");
+    assert.equal(options.signal, signal);
+    assert.equal(options.headers["X-Tessera-Session"], "active");
+    return Response.json(empty);
+  });
+  assert.deepEqual(await api.exploreFreeze(signal, "active"), empty);
 });
