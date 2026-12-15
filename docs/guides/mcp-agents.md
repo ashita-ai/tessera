@@ -63,6 +63,14 @@ The tool uses physical source coordinates. It recognizes direct call and registr
 
 Literal status codes in rejected documents are diagnostic clues. A repeated path can hide an entire method, shown by an absent `method_line`. Tessera keeps the contract invalid and withholds watch arguments for the conflicting operation. It never chooses a winning definition. A pinned `--head` reuses the source index in the same session. Working files are read again on every lookup.
 
+### Check a response key before deleting it
+
+A route match establishes the HTTP method and path. A caller may also use a field the contract never names. Trace the exact line of a Python dictionary assignment such as `result["progress"] = progress`. On a matched route with a supported OpenAPI success schema, `handler_write` compares the literal key with explicitly named top-level response properties.
+
+If `named_in_success_response` is false, follow the assigned object to the return statement and check the clients. When the schema allows extra keys, the spec can stay unchanged while a UI loses data. Try a complete fixture with the key present, omitted and null. An assignment alone proves neither return flow nor client usage. The same key may also occur in an unrelated dictionary.
+
+This optional check uses simple JSON success objects. It skips ambiguous ownership, unsupported response shapes and dynamic keys. A missing check means coverage is unknown. A named key can be optional or specific to one success variant.
+
 ### Review a file with duplicate paths
 
 An invalid OpenAPI file still fails the review. When the error involves duplicate path keys, look for `partial_review` on the `INVALID_CONTRACT` finding. Tessera can sometimes isolate another change by removing **every** copy of each repeated path from both temporary documents and comparing the remaining operations. It leaves the files untouched.

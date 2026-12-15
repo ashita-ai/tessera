@@ -37,6 +37,27 @@ info: {title: Catalog, version: "1.0.0"}
 paths:
   /books/{id}:
     get: {}
+  /progress:
+    get:
+      responses:
+        '200':
+          description: Current progress
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status: {type: string}
+                additionalProperties: true
+`);
+    writeFileSync(join(cwd, "services/catalog/main.py"), `from fastapi import FastAPI
+app = FastAPI()
+@app.get("/progress")
+def progress():
+    result = {}
+    result["percent"] = 50
+    result["status"] = "running"
+    return result
 `);
   };
   git("init", "-q", "-b", "fixture");

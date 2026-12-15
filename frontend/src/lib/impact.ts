@@ -21,6 +21,7 @@ export interface ImpactHit {
   call_sites: { consumer: string; location: string }[];
   omitted_sites?: number;
   watch_arguments?: WatchTarget;
+  handler_write?: { line: number; key: string; named_in_success_response: boolean; allows_additional_properties: boolean };
 }
 export interface ImpactReport {
   scope: "commit" | "working_tree";
