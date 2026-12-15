@@ -174,6 +174,18 @@ export function filterReviewFiles(rows: ReviewRow[], query: string) {
   });
 }
 
+export function filesWithBreakingRule(rows: ReviewRow[], rule: string) {
+  if (!rule) return rows;
+  return rows.filter(row => row.file.diff?.changes?.some(c => c.severity === "breaking" && c.code === rule));
+}
+
+export function filterReviewChanges(rows: DiffChange[], query: string) {
+  const term = query.trim().toLowerCase();
+  if (!term) return rows;
+  return rows.filter(c => [c.code, c.message, c.path, c.field_path, c.operation, c.direction, c.severity, ...(c.affected_operations ?? [])]
+    .some(value => value?.toLowerCase().includes(term)));
+}
+
 const severity = { breaking: 0, warning: 1, info: 2 };
 
 export function reviewChanges(changes: DiffChange[]) {

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { api, ApiError } from "../src/lib/api.ts";
 import {
-  filterReviewFiles, filterReviewRoutes, filterWireGroups, filterWireIssues, reviewBase, projectRoots, relatedProjects, mappedCall,
+  filesWithBreakingRule, filterReviewChanges, filterReviewFiles, filterReviewRoutes, filterWireGroups, filterWireIssues, reviewBase, projectRoots, relatedProjects, mappedCall,
   reviewChanges, reviewMatchesSession, reviewSubtitle, reviewSummary, routeResult, wireGuidance,
 } from "../src/lib/exploreReview.ts";
 
@@ -331,4 +331,24 @@ test("search changed test references without attributing new callers", () => {
   assert.deepEqual(filterReviewRoutes(rows, "RETIRED.test.ts:17"), [changed]);
   assert.equal(filterReviewRoutes(rows, "retired")[0].callers, route.callers);
   assert.deepEqual(filterReviewRoutes(rows, "not-found.spec.js"), []);
+});
+
+test("breaking rule selection and operation search keep full counts and exclude unrelated warnings", () => {
+  const change = { severity: "breaking", code: "RESPONSE_TYPE_CHANGED", field_path: "name", operation: "GET /books", affected_operations: ["GET /magazines"] };
+  const warning = { ...change, severity: "warning", operation: "GET /authors" };
+  const rows = [change, warning].map(c => ({ file: { diff: { changes: [c] } } }));
+  const files = filesWithBreakingRule(rows, change.code);
+  assert.deepEqual(files, [rows[0]]);
+  assert.equal(filesWithBreakingRule(rows, ""), rows);
+  assert.deepEqual(filesWithBreakingRule([{ file: { error: "invalid" } }], change.code), []);
+  const changes = [change, warning];
+  assert.equal(filterReviewChanges(changes, " "), changes);
+  for (const query of ["get /books", "BREAKING", "books "]) {
+    assert.deepEqual(filterReviewChanges(changes, query), [change]);
+  }
+  for (const query of ["name", "Response_type", "magazines"]) {
+    assert.deepEqual(filterReviewChanges(changes, query), changes);
+  }
+  assert.deepEqual(filterReviewChanges(changes, "unrelated"), []);
+  assert.equal(rows.length, 2);
 });

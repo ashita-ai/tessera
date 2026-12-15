@@ -21,22 +21,60 @@ type briefPage struct {
 }
 
 type reviewBrief struct {
-	page       briefPage
-	Version    int            `json:"version"`
-	Status     string         `json:"status"`
-	Gate       string         `json:"gate"`
-	Freeze     bool           `json:"freeze,omitempty"`
-	GateReason string         `json:"gate_reason,omitempty"`
-	Base       string         `json:"base_commit"`
-	Head       string         `json:"head_commit,omitempty"`
-	Scope      string         `json:"scope"`
-	Coverage   briefCoverage  `json:"coverage"`
-	Unknowns   []string       `json:"unknowns"`
-	Findings   []briefFinding `json:"findings"`
-	Total      int            `json:"total_findings"`
-	Omitted    int            `json:"omitted"`
-	Next       int            `json:"next_offset,omitempty"`
-	NextAction string         `json:"next_action"`
+	page          briefPage
+	Version       int            `json:"version"`
+	Status        string         `json:"status"`
+	Gate          string         `json:"gate"`
+	Freeze        bool           `json:"freeze,omitempty"`
+	GateReason    string         `json:"gate_reason,omitempty"`
+	Base          string         `json:"base_commit"`
+	Head          string         `json:"head_commit,omitempty"`
+	Scope         string         `json:"scope"`
+	Coverage      briefCoverage  `json:"coverage"`
+	Unknowns      []string       `json:"unknowns"`
+	Findings      []briefFinding `json:"findings"`
+	BreakingRules []briefRule    `json:"breaking_rules,omitempty"`
+	OtherRules    int            `json:"other_breaking_rules,omitempty"`
+	Total         int            `json:"total_findings"`
+	Omitted       int            `json:"omitted"`
+	Next          int            `json:"next_offset,omitempty"`
+	NextAction    string         `json:"next_action"`
+}
+
+// Counts describe the full comparison. The example points to the first
+// ranked finding for a rule, even when it falls outside the requested page.
+type briefRule struct {
+	Rule      string `json:"rule"`
+	Count     int    `json:"count"`
+	FindingID string `json:"finding_id"`
+}
+
+func (b *reviewBrief) summarizeRules() {
+	// Keep small reports and single-finding evidence requests compact.
+	const maxRules = 5
+	if b.page.id != "" || b.Coverage.Breaking <= maxRules {
+		return
+	}
+	byRule := make(map[string]int)
+	for _, f := range b.Findings {
+		if f.Kind != "breaking" || f.Rule == "" {
+			continue
+		}
+		i, ok := byRule[f.Rule]
+		if !ok {
+			i = len(b.BreakingRules)
+			byRule[f.Rule] = i
+			b.BreakingRules = append(b.BreakingRules, briefRule{Rule: f.Rule, FindingID: f.ID})
+		}
+		b.BreakingRules[i].Count++
+	}
+	slices.SortFunc(b.BreakingRules, func(a, z briefRule) int {
+		return cmp.Or(cmp.Compare(z.Count, a.Count), strings.Compare(a.Rule, z.Rule))
+	})
+	if len(b.BreakingRules) > maxRules {
+		b.OtherRules = len(b.BreakingRules) - maxRules
+		b.BreakingRules = b.BreakingRules[:maxRules]
+	}
 }
 
 type briefCoverage struct {
@@ -159,12 +197,24 @@ func (b *reviewBrief) routeCallers(f *briefFinding, calls []domain.InferredDepIn
 }
 
 func (b *reviewBrief) add(f briefFinding, key ...string) {
+	b.appendFinding(f, findingID(f.Kind, f.Rule, f.Path, f.Operation, key...))
+}
+
+func contractFindingID(path string, ch domain.DiffChange) string {
+	return findingID(string(ch.Severity), ch.Code, path, ch.Operation, ch.Direction, ch.Path, ch.Message)
+}
+
+func findingID(kind, rule, path, operation string, key ...string) string {
 	// Keep IDs stable across pages, independent of ranking and caller count.
 	hash := sha256.New()
-	for _, part := range append([]string{f.Kind, f.Rule, f.Path, f.Operation}, key...) {
+	for _, part := range append([]string{kind, rule, path, operation}, key...) {
 		fmt.Fprintf(hash, "%d:%s", len(part), part)
 	}
-	f.ID = fmt.Sprintf("%x", hash.Sum(nil)[:10])
+	return fmt.Sprintf("%x", hash.Sum(nil)[:10])
+}
+
+func (b *reviewBrief) appendFinding(f briefFinding, id string) {
+	f.ID = id
 	f.Summary, f.Action = briefText(f.Summary), briefText(f.Action)
 	f.Path, f.Operation = briefText(f.Path), briefText(f.Operation)
 	b.Findings = append(b.Findings, f)
@@ -318,7 +368,7 @@ func (b *reviewBrief) contracts(files []reviewFile) {
 					linked[op] = true
 				}
 			}
-			b.add(f, ch.Direction, ch.Path, ch.Message)
+			b.appendFinding(f, contractFindingID(file.Path, ch))
 		}
 	}
 }
@@ -542,6 +592,7 @@ func (r *reviewReport) brief(page briefPage, failWire bool) (reviewBrief, error)
 	incomplete := c.Invalid+c.WireGaps > 0 || c.Callers == "failed" || c.Callers == "partial" || c.Routes == "failed"
 	slices.SortStableFunc(b.Findings, func(a, d briefFinding) int { return cmp.Compare(a.priority, d.priority) })
 	b.Total = len(b.Findings)
+	b.summarizeRules()
 	switch {
 	case r.Breaking > 0:
 		b.Status = "breaking"

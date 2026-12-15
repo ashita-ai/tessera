@@ -4,7 +4,7 @@ import { ProtocolBadge } from "@/components/shared/Badges";
 import { GitBranchIcon, RefreshIcon } from "@/components/shared/Icons";
 import { Modal } from "@/components/shared/Modal";
 import { api, type ExploreHistory, type HistoryEntry, type ServiceGraph, type ExploreReview, type ExploreReviewCaller, type ExploreReviewFile, type ExploreReviewRoute } from "@/lib/api";
-import { freezeHeading, filterReviewFiles, filterReviewRoutes, reviewChanges, reviewMatchesSession, reviewSubtitle, reviewSummary, routeResult, type ReviewRow } from "@/lib/exploreReview";
+import { freezeHeading, filesWithBreakingRule, filterReviewChanges, filterReviewFiles, filterReviewRoutes, reviewChanges, reviewMatchesSession, reviewSubtitle, reviewSummary, routeResult, type ReviewRow } from "@/lib/exploreReview";
 import { historyMapContext, historyMatchesSession } from "@/lib/exploreHistory";
 import { cn, extractErrorMessage } from "@/lib/utils";
 import { pageSize, ReviewList, ReviewPage } from "./ExploreReviewList";
@@ -245,21 +245,47 @@ interface ReviewFilesProps {
 }
 
 function ReviewFiles({ rows, report, callerError }: ReviewFilesProps) {
+  const [selected, setSelected] = useState("");
+  const rules = report.brief?.breaking_rules ?? [];
+  const rule = rules.some(item => item.rule === selected) ? selected : "";
+  const files = filesWithBreakingRule(rows, rule);
   return (
-    <ReviewList rows={rows} label="files" placeholder="Search files or callers" filter={filterReviewFiles}
-      showSearch={rows.some(({ file }) => (file.callers?.length ?? 0) > pageSize)}>
-      {(visible) => <FileSelection rows={visible} report={report} callerError={callerError} />}
-    </ReviewList>
+    <>
+      {rules.length > 0 && (
+        <section aria-label="Breaking changes by rule" className="space-y-2">
+          <h3 className="font-semibold text-t1">Breaking changes by rule</h3>
+          <div className="flex flex-wrap gap-2">
+            {rules.map(item => (
+              <button key={item.rule} type="button" aria-pressed={rule === item.rule}
+                title={item.rule} onClick={() => setSelected(rule === item.rule ? "" : item.rule)}
+                className="rounded-md border border-line-strong bg-bg px-2 py-1.5 text-left text-t1 hover:border-accent aria-pressed:border-accent aria-pressed:bg-accent-dim">
+                <span className="inline-block first-letter:uppercase">{item.rule.toLowerCase().replaceAll("_", " ")}</span>{" "}
+                <span className="ml-1 rounded bg-bg-raised px-1.5 py-0.5 font-semibold tabular-nums text-accent">{item.count}</span>
+              </button>
+            ))}
+          </div>
+          {!!report.brief?.other_breaking_rules && <p>Showing the five most frequent rules. Search a file for other changes.</p>}
+          {rule && <p role="status">{files.length !== rows.length && <>Showing {files.length} of {rows.length} files. </>}Totals and callers cover each full file.{" "}
+            <button type="button" className="font-medium text-accent hover:underline" onClick={() => setSelected("")}>Show all changes</button>
+          </p>}
+        </section>
+      )}
+      <ReviewList key={rule} rows={files} label="files" placeholder="Search files or callers" filter={filterReviewFiles}
+        showSearch={files.some(({ file }) => (file.callers?.length ?? 0) > pageSize)}>
+        {(visible) => <FileSelection rows={visible} report={report} callerError={callerError} rule={rule} />}
+      </ReviewList>
+    </>
   );
 }
 
-function FileSelection({ rows, report, callerError }: ReviewFilesProps) {
+function FileSelection({ rows, report, callerError, rule }: ReviewFilesProps & { rule: string }) {
   const [index, setIndex] = useState(0);
   const selected = rows[index] ?? rows[0];
   const details = useRef<HTMLHeadingElement>(null);
   const id = useId();
   const { file, kind } = selected;
-  const changes = reviewChanges(file.diff?.changes ?? []);
+  const all = file.diff?.changes ?? [];
+  const changes = reviewChanges(rule ? all.filter(c => c.severity === "breaking" && c.code === rule) : all);
   const callers = kind === "breaking" && !callerError && <SourceCallers file={file} report={report} />;
   return (
     <>
@@ -328,11 +354,14 @@ function FileSelection({ rows, report, callerError }: ReviewFilesProps) {
           </div>
         ) : (
           <>
-            {changes.length !== 1 && file.diff.summary && <p>{file.diff.summary}</p>}
+            {rule ? <p>{changes.length} of {all.length} changes in this file match the selected rule.</p>
+              : changes.length !== 1 && file.diff.summary && <p>{file.diff.summary}</p>}
             {changes.length > 1 && callers}
-            <ReviewPage rows={changes} label="changes">
-              {(visible) => <DiffChangeList changes={visible} />}
-            </ReviewPage>
+            {changes.length ? (
+              <ReviewList rows={changes} label="changes" placeholder="Search operation, field or rule" filter={filterReviewChanges}>
+                {(visible) => <DiffChangeList changes={visible} />}
+              </ReviewList>
+            ) : <DiffChangeList changes={changes} />}
             {changes.length <= 1 && callers}
           </>
         )}
@@ -346,7 +375,7 @@ function SourceCallers({ file, report }: { file: ExploreReviewFile; report: Expl
   return (
     <section className="space-y-1 rounded-lg border border-line bg-bg p-3">
       <h4 className="font-semibold text-t1">
-        Possible callers ({callers.length}) · base <code>{report.base_commit?.slice(0, 12) || report.base}</code>
+        {callers.length ? `Possible callers (${callers.length})` : "No caller verified"} · base <code>{report.base_commit?.slice(0, 12) || report.base}</code>
       </h4>
       <p>{report.caller_scan?.summary || "These matches use source at the base commit. Other callers may exist."}</p>
       {file.caller_note && <p className="text-amber">{file.caller_note}</p>}

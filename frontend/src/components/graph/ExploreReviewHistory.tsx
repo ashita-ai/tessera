@@ -1,6 +1,6 @@
 import { useState } from "react";
 import type { ExploreHistory, HistoryEntry } from "@/lib/api";
-import { filterHistory, historyCounts, historyFindings } from "@/lib/exploreHistory";
+import { filterHistory, historyCounts, historyExample, historyFindings } from "@/lib/exploreHistory";
 import { cn } from "@/lib/utils";
 import { ReviewList } from "./ExploreReviewList";
 
@@ -54,8 +54,11 @@ export function ReviewHistory({ history, error, retry, select }: Props) {
                 <li key={entry.head_commit} className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 px-3 py-2">
                   <div className="min-w-0 flex-auto sm:flex-1">
                     <p id={`finding-${entry.head_commit}`} className="font-medium text-t1">{entry.summary || "Incomplete comparison"}</p>
+                    {entry.example && (
+                      <p className="text-t2" title={entry.example.rule}>Example · {historyExample(entry)}</p>
+                    )}
                     <p className={cn("text-[11px]", entry.breaking_count || entry.invalid_count ? "text-red"
-                      : entry.wire_count || entry.wire_issue_count || entry.error ? "text-amber" : "text-t2")}>
+                      : entry.warning_count || entry.wire_count || entry.wire_issue_count || entry.error ? "text-amber" : "text-t2")}>
                       {historyFindings(entry)}
                     </p>
                     {entry.error && <p className="text-amber">{entry.error}</p>}

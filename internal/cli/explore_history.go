@@ -10,6 +10,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/ashita-ai/tessera/internal/domain"
 )
 
 const recentLimit = 100
@@ -22,18 +24,29 @@ type reviewHistory struct {
 	Entries    []historyEntry `json:"entries"`
 }
 
+// Examples identify one concrete finding without including schema values,
+// commit subjects or parser diagnostics. A full review may rank callers first.
+type historyExample struct {
+	FindingID string `json:"finding_id"`
+	Rule      string `json:"rule"`
+	Operation string `json:"operation,omitempty"`
+	Field     string `json:"field_path,omitempty"`
+}
+
 type historyEntry struct {
-	Head         string    `json:"head_commit"`
-	Base         string    `json:"base_commit"`
-	At           time.Time `json:"committed_at"`
-	Breaking     int       `json:"breaking_count"`
-	Invalid      int       `json:"invalid_count"`
-	PartialHints int       `json:"partial_hint_count,omitempty"`
-	Contracts    int       `json:"contract_count"`
-	Groups       int       `json:"wire_count"`
-	Issues       int       `json:"wire_issue_count"`
-	Summary      string    `json:"summary"`
-	Error        string    `json:"error,omitempty"`
+	Warnings     int            `json:"warning_count,omitempty"`
+	Example      historyExample `json:"example,omitzero"`
+	Head         string         `json:"head_commit"`
+	Base         string         `json:"base_commit"`
+	At           time.Time      `json:"committed_at"`
+	Breaking     int            `json:"breaking_count"`
+	Invalid      int            `json:"invalid_count"`
+	PartialHints int            `json:"partial_hint_count,omitempty"`
+	Contracts    int            `json:"contract_count"`
+	Groups       int            `json:"wire_count"`
+	Issues       int            `json:"wire_issue_count"`
+	Summary      string         `json:"summary"`
+	Error        string         `json:"error,omitempty"`
 }
 
 // Enumerate once before reviewing. A moving branch must not mix revisions.
@@ -107,12 +120,41 @@ func recentHistory(ctx context.Context, dir, head string) (*reviewHistory, error
 	return h, nil
 }
 
+func (e *historyEntry) addContractExample(file reviewFile) {
+	if file.Error != "" || file.Diff == nil {
+		return
+	}
+	e.Warnings += file.Diff.WarningCount
+	if e.Example.FindingID != "" {
+		return
+	}
+	// In mixed commits, even a warning in an earlier file must yield to a break.
+	want := domain.SeverityWarning
+	if e.Breaking > 0 {
+		want = domain.SeverityBreaking
+	}
+	for _, ch := range file.Diff.Changes {
+		if ch.Severity != want {
+			continue
+		}
+		e.Example = historyExample{FindingID: contractFindingID(file.Path, ch), Rule: ch.Code}
+		if safeContextHit(contextHit{Producer: "local", Operation: ch.Operation}) {
+			e.Example.Operation = ch.Operation
+		}
+		if hintField.MatchString(ch.FieldPath) {
+			e.Example.Field = ch.FieldPath
+		}
+		return
+	}
+}
+
 func (e *historyEntry) summarize(r *reviewReport) {
 	e.Breaking, e.Invalid, e.Contracts = r.Breaking, r.Invalid, len(r.Files)
 	// Hints come only from unambiguous paths in an invalid file. Keep
 	// them separate from verified breaks, including in mixed commits.
 	var first *partialHint
 	for _, file := range r.Files {
+		e.addContractExample(file)
 		if e.Summary == "" && file.Diff != nil && file.Diff.IsBreaking {
 			e.Summary = "Breaking contract change in " + file.Path
 		}

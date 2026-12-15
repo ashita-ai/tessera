@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { api, ApiError } from "../src/lib/api.ts";
 import {
-  filterHistory, historyCounts, historyFindings, historyMapContext, historyMatchesSession,
+  filterHistory, historyCounts, historyExample, historyFindings, historyMapContext, historyMatchesSession,
 } from "../src/lib/exploreHistory.ts";
 import { reviewMatchesSession } from "../src/lib/exploreReview.ts";
 
@@ -101,4 +101,18 @@ test("search provisional hints separately from verified contract breaks", () => 
   }
   assert.deepEqual(filterHistory([partial, contract], "invalid"), [partial, contract]);
   assert.deepEqual(filterHistory([partial, contract], "breaking"), [contract]);
+});
+
+
+test("history exposes searchable warning examples separately from breaks", () => {
+  const warning = {
+    ...contract, breaking_count: 0, invalid_count: 0, warning_count: 1,
+    example: { finding_id: "abc", rule: "REQUEST_PATTERN_CHANGED", operation: "POST /orders", field_path: "currency" },
+  };
+  assert.equal(historyFindings(warning), "1 warning · 2 contract files");
+  assert.equal(historyExample(warning), "request pattern changed · POST /orders · currency");
+  assert.equal(historyExample(entry), "");
+  for (const term of ["warning", "request_pattern_changed", "PATTERN CHANGED", "/orders", "Currency"]) {
+    assert.deepEqual(filterHistory([entry, warning], term), [warning]);
+  }
 });

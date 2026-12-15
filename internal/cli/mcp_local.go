@@ -98,10 +98,12 @@ func historyPriority(e historyEntry) int {
 		return 2
 	case e.Error != "" || e.Invalid > 0:
 		return 3
-	case e.Contracts == 0 && e.Issues > 0:
-		return 5
-	default:
+	case e.Warnings > 0:
 		return 4
+	case e.Contracts == 0 && e.Issues > 0:
+		return 6
+	default:
+		return 5
 	}
 }
 

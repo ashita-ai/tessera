@@ -36,6 +36,7 @@ export function historyCounts(history: ExploreHistory) {
 export function historyFindings(row: HistoryEntry) {
   return [
     row.breaking_count && count(row.breaking_count, "breaking change"),
+    row.warning_count && count(row.warning_count, "warning"),
     row.partial_hint_count && count(row.partial_hint_count, "provisional hint"),
     row.invalid_count && count(row.invalid_count, "invalid file"),
     row.contract_count && count(row.contract_count, "contract file"),
@@ -45,10 +46,18 @@ export function historyFindings(row: HistoryEntry) {
   ].filter(Boolean).join(" · ");
 }
 
+export function historyExample(row: HistoryEntry) {
+  const example = row.example;
+  if (!example) return "";
+  return [example.rule.toLowerCase().replaceAll("_", " "), example.operation, example.field_path]
+    .filter(Boolean).join(" · ");
+}
+
 export function filterHistory(rows: HistoryEntry[], query: string) {
   const term = query.toLowerCase().trim();
   if (!term) return rows;
   return rows.filter((row) =>
-    [row.head_commit, row.base_commit, row.committed_at, row.summary, row.error, historyFindings(row)]
+    [row.head_commit, row.base_commit, row.committed_at, row.summary, row.error, historyFindings(row),
+      row.example?.rule, historyExample(row)]
       .some((text) => text?.toLowerCase().includes(term)));
 }
