@@ -16,10 +16,14 @@ func localRangeHandler(dir, base, head string) http.Handler {
 }
 
 func localSessionHandler(dir, base, head, session string) http.Handler {
+	return (&localProject{dir: dir, base: base, head: head, sourceOnly: base == ""}).sessionHandler(session)
+}
+
+func (project *localProject) sessionHandler(session string) http.Handler {
 	var running sync.Mutex
 	// Only pinned commits retain the impact index. Like review and watch
 	// evidence, it belongs to this project and is guarded by running.
-	project := localProject{dir: dir, base: base, head: head}
+	dir, base, head := project.dir, project.base, project.head
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("Content-Type", "application/json")
@@ -54,10 +58,14 @@ func localSessionHandler(dir, base, head, session string) http.Handler {
 			defer running.Unlock()
 			result, err := project.Impact(r.Context(), query.file, query.line, 5, query.offset)
 			if err != nil {
-				fail(http.StatusUnprocessableEntity, "IMPACT_UNAVAILABLE", "Cannot inspect the selected project. Check that the checkout and revision are available.")
+				fail(http.StatusUnprocessableEntity, "IMPACT_UNAVAILABLE", "Cannot inspect the selected files. Check that the inputs and any pinned revisions are still available.")
 				return
 			}
 			_ = json.NewEncoder(w).Encode(result)
+			return
+		}
+		if project.SourceOnly() {
+			fail(http.StatusNotFound, "GIT_UNAVAILABLE", "Comparisons require a single project with a Git baseline.")
 			return
 		}
 		if r.URL.Path == "/api/v1/explore/watches" {

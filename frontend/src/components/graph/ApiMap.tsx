@@ -3,8 +3,7 @@ import { Link, useSearchParams } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { api, type GraphNode } from "@/lib/api";
 import { TraceCode } from "./TraceCode";
-import { reviewBase } from "@/lib/exploreReview";
-import { parseLocation, traceSearch } from "@/lib/impact";
+import { parseLocation, traceExample, traceSearch } from "@/lib/impact";
 import { cachedHealthQuery, initialScanQuery } from "@/lib/explore";
 import { apiMap, filterApi, type ApiRow } from "@/lib/apiMap";
 import { LoadError } from "@/components/shared/EmptyState";
@@ -59,7 +58,7 @@ function ApiPath({ row, providers, canTrace }: { row: ApiRow; canTrace: boolean;
 export function ApiMap() {
   const scan = useQuery(initialScanQuery);
   const session = useQuery(cachedHealthQuery).data?.explore;
-  const traceSession = session && reviewBase(session) ? session.session_id : undefined;
+  const traceSession = session?.source === "repository" || session?.source === "workspace" ? session.session_id : undefined;
   const [params, setParams] = useSearchParams();
   const trace = params.get("trace");
   const tracing = traceSession && trace !== null;
@@ -73,7 +72,7 @@ export function ApiMap() {
   const { rows, services, providers } = map;
   const results = filterApi(rows, service, query, called);
   const setService = (name: string) => setParams(name ? { view: "api", service: name } : { view: "api" }, { replace: true });
-  const example = tracing ? rows.find(row => row.location && parseLocation(row.location))?.location : undefined;
+  const example = tracing ? traceExample(results) ?? traceExample(rows) : undefined;
   function setTrace(value?: string) {
     const next = new URLSearchParams(params);
     if (value === undefined) next.delete("trace");
@@ -89,9 +88,9 @@ export function ApiMap() {
           <button className="rounded-md px-3 py-1.5 font-medium aria-pressed:bg-accent-dim aria-pressed:text-accent" aria-pressed={!!tracing} onClick={() => setTrace(trace ?? "")}>Trace code</button>
         </div>}
       </div>
-      {tracing ? <TraceCode key={JSON.stringify([traceSession, trace])} session={traceSession} location={trace} example={example} onTrace={setTrace} /> : <>
+      {tracing ? <TraceCode key={JSON.stringify([traceSession, trace])} session={traceSession} workspace={session?.source === "workspace"} location={trace} example={example} onTrace={setTrace} /> : <>
         <p>Open an operation to inspect fields. The initial scan shows sample call sites and can miss callers and handlers.{" "}
-          {traceSession && (session?.review_head ? "Follow a file link to trace this snapshot." : "File links trace the current working tree, which may have changed since the scan.")}</p>
+          {traceSession && (session?.review_head ? "Follow a file link to trace this snapshot." : "File links trace the current files, which may have changed since the scan.")}</p>
         <OperationWatches />
         <section aria-label="API paths" className="rounded-xl border border-line bg-bg-raised">
           <div className="flex flex-wrap items-center gap-3 p-4">

@@ -9,6 +9,7 @@ import (
 // LocalProject is bound at process startup. No MCP request can select a
 // filesystem path, run a command, or substitute a Git ref for a listed pair.
 type LocalProject interface {
+	SourceOnly() bool
 	Context(ctx context.Context, query string, limit, offset int) (any, error)
 	Impact(ctx context.Context, file string, line, limit, offset int) (any, error)
 	Review(ctx context.Context, commit, findingID string, limit, offset int, freeze bool) (any, error)
@@ -35,6 +36,15 @@ func (s *Server) availableTools() []toolSpec {
 	if s.local == nil {
 		return tools
 	}
+	if s.local.SourceOnly() {
+		var source []toolSpec
+		for _, spec := range localTools {
+			if spec.Name == "tessera_context" || spec.Name == "tessera_impact" {
+				source = append(source, spec)
+			}
+		}
+		return source
+	}
 	return localTools
 }
 
@@ -45,7 +55,7 @@ func localSchema(properties map[string]any, required ...string) map[string]any {
 }
 
 var localTools = []toolSpec{
-	{Name: "tessera_context", Description: "Before editing, locate likely consumers, providers, registered handlers and API files in the selected checkout. Search by service, file or operation. Static evidence only.", InputSchema: localSchema(map[string]any{
+	{Name: "tessera_context", Description: "Before editing, locate likely consumers, providers, registered handlers and API files in the selected local inputs. Search by service, file or operation. Static evidence only.", InputSchema: localSchema(map[string]any{
 		"query": map[string]any{"type": "string", "description": "Case-insensitive substring, e.g. GET /books or services/catalog. Omit for a project overview."},
 	})},
 	{Name: "tessera_review", Description: "After editing, review tracked contract, Go JSON and HTTP route changes. Read the decision, evidence and coverage before advising a human. No untracked files or live traffic. Omit commit for the configured comparison.", InputSchema: localSchema(map[string]any{
@@ -64,7 +74,7 @@ var localTools = []toolSpec{
 		"commit":            textArg("Optional full head_commit previously returned by tessera_history. Defaults to the configured comparison."),
 	}, "service", "operation")},
 	{Name: "tessera_impact", Description: "Before editing a file or line, trace registered handlers, source calls and API definitions to operations and callers. Reports conflicting OpenAPI declarations and compares exact Python dictionary writes with documented JSON response keys. Static scope only. No match does not imply safety.", InputSchema: localSchema(map[string]any{
-		"file": textArg("Exact project-relative source or contract path from the selected checkout. Forward slashes only."),
+		"file": textArg("Exact project-relative source or contract path from tessera_context. Keep any workspace prefix. Forward slashes only."),
 		"line": map[string]any{"type": "integer", "minimum": 1, "maximum": 2147483647, "description": "Optional 1-based physical line. Matches direct registration and caller locations, supported Go and Python handler bodies and explicit OpenAPI, Protobuf RPC and GraphQL root field declarations."},
 	}, "file")},
 }

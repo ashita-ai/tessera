@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { QueryClient, QueryObserver } from "@tanstack/react-query";
-import { parseLocation, responseDifferences, impactHandoff, traceOptions, tracePage, traceSearch } from "../src/lib/impact.ts";
+import { traceExample, parseLocation, responseDifferences, impactHandoff, traceOptions, tracePage, traceSearch } from "../src/lib/impact.ts";
 
 test("source input is a checkout path and optional one-based line", () => {
   assert.deepEqual(parseLocation(" routes/books.go:12 "), { file: "routes/books.go", line: 12 });
@@ -58,4 +58,14 @@ test("handoff preserves the input page, commit and coverage", () => {
   const input = { file: "routes.go", line: 14, offset: 5 };
   const result = { commit: "abc", unknowns: ["traffic"] };
   assert.deepEqual(JSON.parse(impactHandoff(input, result)), { request: { name: "tessera_impact", arguments: input }, result });
+});
+
+test("trace suggestions use a real caller, registration or standalone API file in that order", () => {
+  const contract = { callers: [], target: { spec_path: "catalog/catalog.yaml" } };
+  const route = { callers: [], target: {}, location: "server/main.py:7" };
+  const caller = { callers: [{location: "../outside.ts"}, {location: "storefront/client.ts:2"}], target: {} };
+  assert.equal(traceExample([contract, route, caller]), "storefront/client.ts:2");
+  assert.equal(traceExample([contract, route]), "server/main.py:7");
+  assert.equal(traceExample([contract]), "catalog/catalog.yaml");
+  assert.equal(traceExample([]), undefined);
 });

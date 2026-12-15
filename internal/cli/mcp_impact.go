@@ -101,7 +101,12 @@ func (p *localProject) Impact(ctx context.Context, file string, line, limit, off
 		return nil, errors.New("use a project-relative file path and an optional one-based line")
 	}
 	result := impactReport{Commit: p.head, Scope: "working_tree", Results: []*impactHit{}, Unknowns: []string{"Direct static evidence only. Indirect calls, external consumers and live traffic are unknown."}}
-	if p.head != "" {
+	if p.workspace != nil {
+		result.Scope = "workspace"
+		result.Unknowns = append(result.Unknowns, workspaceScopeNote)
+	} else if p.SourceOnly() {
+		result.Unknowns = append(result.Unknowns, directoryScopeNote)
+	} else if p.head != "" {
 		result.Scope = "commit"
 	} else {
 		result.Unknowns = append(result.Unknowns, "Includes untracked source. Watches and reviews compare tracked files only.")
@@ -125,6 +130,13 @@ func (p *localProject) Impact(ctx context.Context, file string, line, limit, off
 		}
 	}
 	result.trace(index, impactQuery{file, line}, min(limit, 20), offset)
+	if p.SourceOnly() {
+		for _, hit := range result.Results {
+			hit.Watch = nil
+		}
+	} else if slices.ContainsFunc(result.Results, func(h *impactHit) bool { return h.Watch != nil }) && result.Status == "located" {
+		result.NextAction += " When present, pass watch_arguments to tessera_watch for a tracked comparison."
+	}
 	return result, nil
 }
 
@@ -475,7 +487,7 @@ func (r *impactReport) finish(limit, offset int) {
 	})
 	r.Total = len(r.Results)
 	r.Status = "located"
-	r.NextAction = "Inspect the cited source and test the operation. When present, pass watch_arguments to tessera_watch for a tracked comparison."
+	r.NextAction = "Inspect the cited source and test the operation."
 	switch {
 	case r.Total == 0:
 		r.Status = "unresolved"

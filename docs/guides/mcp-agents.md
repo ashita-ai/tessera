@@ -19,13 +19,35 @@ From the project root, run `command -v tessera` and `pwd -P` to find both absolu
 }
 ```
 
-The process reads one directory selected at startup. It works offline without importing a map, opening a database or starting the application. Git is required for comparisons. A directory of API files alone is enough for context. For a fixed comparison, add `"--base", "origin/main", "--head", "HEAD"` to the arguments. Tessera resolves explicit revisions at startup. Without `--head`, context and review reread local files on each call. Without either flag, the baseline follows local `HEAD`.
+This configuration reads one directory selected at startup. It works offline without importing a map, opening a database or starting the application. Git is required for comparisons. A directory without a local commit offers context and impact. Restart the client after creating the first commit to enable Git tools. For a fixed comparison, add `"--base", "origin/main", "--head", "HEAD"` to the arguments. Tessera resolves explicit revisions at startup. Without `--head`, context and review reread local files on each call. Without either flag, the baseline follows local `HEAD`.
 
 Try this prompt on a clean repository.
 
 > Find one operation where you can show both sides of the call. Cite the caller and registration. Look for a recent contract change, inspect the highest priority finding and propose one test that could disprove the risk. Tell me what you couldn't verify.
 
-### Tool sequence
+## Trace across projects
+
+Repeat `--local` to connect client and server checkouts, SDK directories or individual contracts. To try the bundled example from the Tessera checkout, start the following command through an MCP client.
+
+```sh
+tessera mcp --local testdata/storefront --local testdata/specs/catalog.yaml
+```
+
+For a client configuration, replace the `args` array above with the following array and use absolute paths.
+
+```json
+["mcp", "--local", "/path/to/storefront", "--local", "/path/to/specs/catalog.yaml"]
+```
+
+1. Ask `tessera_context` for `{"query":"GET /books"}`. Expect `storefront/client.ts:2` and `catalog/catalog.yaml`. The workspace puts each directory under its basename and a standalone file under its filename stem.
+2. Pass `{"file":"storefront/client.ts","line":2}` to `tessera_impact`. Expect one potential caller and `spec_only`. The inputs have no server implementation.
+3. Trace back from the contract with `{"file":"catalog/catalog.yaml","line":7}`. Both directions should identify the same operation. The service names and file paths are evidence from the selected files. Check ownership and deployment separately.
+
+A single API file also uses workspace paths. Each query scans current files. Use distinct directory names and file stems, and select a directory when a contract needs sibling files. [Workspace limits and browser instructions](../getting-started/quickstart.md#map-separate-projects-and-api-files) also apply here.
+
+Workspace sessions offer only `tessera_context` and `tessera_impact`. For history, watches or a change review, start a separate session with the producer checkout as the only input. Its review covers that checkout. Retain the cross-project trace when choosing which external callers to test.
+
+## Tool sequence
 
 | When | Tool | Arguments |
 |---|---|---|
@@ -52,7 +74,7 @@ An agent editing a handler can start from its cursor without knowing the service
 }
 ```
 
-Substitute the file and one-based line from your checkout. In a local Git preview, **API map → Trace code** accepts the same location as `services/catalog/routes.go:42`. Try the suggested location to see an example from your project. **Copy for agent** copies the request and one page of evidence. Keep the checkout and commit consistent when replaying it.
+Substitute the file and one-based line from your checkout. In a local source preview, **API map → Trace code** accepts the same location as `services/catalog/routes.go:42`. Try the suggested location to see an example from your project. **Copy for agent** copies the request and one page of evidence. Keep the checkout and commit consistent when replaying it.
 
 | Result | What to do |
 |---|---|

@@ -142,7 +142,7 @@ export function ExploreSummary({ session, navigation, onWatch, graph }: Props) {
         <p>Review changes from base <code title={base}>{base.slice(0, 12)}</code>.
           {" "}Local file edits are excluded. Map edits stay in memory.</p>
       ) : workspace ? (
-        <p>One-time scan. Edits stay in memory. Rerun <code>tessera explore</code> after file changes.</p>
+        <p>The map shows the initial scan. Trace code reads current files. Rerun <code>tessera explore</code> to refresh the map.</p>
       ) : (
         <p>Local preview. The map and edits stay in memory until Tessera stops. Your files stay unchanged.</p>
       )}

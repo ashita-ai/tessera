@@ -346,14 +346,33 @@ func newMapCmd() *cobra.Command {
 }
 
 func newMCPCmd() *cobra.Command {
-	var dbURL, local, base, head string
+	var dbURL, base, head string
+	var local []string
 	cmd := &cobra.Command{
 		Use:   "mcp",
 		Args:  cobra.NoArgs,
 		Short: "Run Tessera MCP server over stdio for AI coding agents",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if cmd.Flags().Changed("local") {
-				project, err := newLocalProject(cmd.Context(), local, base, head, cmd.Flags().Changed("base"), cmd.Flags().Changed("head"))
+				inputs, err := resolveScanInputs(local)
+				if err != nil {
+					return err
+				}
+				if inputs.gitURL != "" {
+					return fmt.Errorf("--local requires local paths. Clone the repository first")
+				}
+				if len(inputs.workspace) > 0 {
+					if cmd.Flags().Changed("base") || cmd.Flags().Changed("head") {
+						return fmt.Errorf("--base and --head require a single Git working directory")
+					}
+					workspace, err := discovery.OpenWorkspace(inputs.workspace)
+					if err != nil {
+						return err
+					}
+					defer workspace.Close()
+					return mcp.ServeLocal(cmd.Context(), cmd.InOrStdin(), cmd.OutOrStdout(), &localProject{workspace: workspace})
+				}
+				project, err := newLocalProject(cmd.Context(), inputs.directory, base, head, cmd.Flags().Changed("base"), cmd.Flags().Changed("head"))
 				if err != nil {
 					return err
 				}
@@ -378,7 +397,7 @@ func newMCPCmd() *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVar(&dbURL, "db", "", "Database URL (sqlite://./tessera.db or postgres://...)")
-	cmd.Flags().StringVar(&local, "local", "", "Expose checkout context, review and history for one directory without a database")
+	cmd.Flags().StringArrayVar(&local, "local", nil, "Local project directory or API file. Repeat for cross-project context and impact without Git comparisons")
 	cmd.Flags().StringVar(&base, "base", "HEAD", "Local review baseline (defaults to the first parent with --head)")
 	cmd.Flags().StringVar(&head, "head", "", "Pin local context and review to a Git commit instead of working files")
 	cmd.MarkFlagsMutuallyExclusive("local", "db")
