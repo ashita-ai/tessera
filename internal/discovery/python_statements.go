@@ -7,10 +7,14 @@ import (
 
 var rePyRegistration = regexp.MustCompile(`(?:@\w+\.(?:get|post|put|patch|delete|head|options|route|api_route)|\.include_router)\s*\(`)
 
-// Only collect registration statements. Reuse the scanner's simple token
-// representation and balanced argument splitter, with Python's own comments,
-// quoted strings and implicit line continuation inside delimiters.
 func pythonStatements(src string, emit func([]jsToken, int)) {
+	pythonStatementLines(src, func(ts []jsToken, indent, _ int) { emit(ts, indent) })
+}
+
+// Emit each bounded logical statement, its indentation and the inclusive
+// physical end line. Multiline literals are consumed here, before their
+// contents are discarded from the token stream.
+func pythonStatementLines(src string, emit func([]jsToken, int, int)) {
 	var tokens []jsToken
 	line, indent, depth := 1, 0, 0
 	for i := 0; i < len(src); {
@@ -20,7 +24,7 @@ func pythonStatements(src string, emit func([]jsToken, int)) {
 		case c == '\n':
 			if depth == 0 {
 				if len(tokens) > 0 && len(tokens) <= 1024 {
-					emit(tokens, indent)
+					emit(tokens, indent, line)
 				}
 				tokens, indent = tokens[:0], 0
 			}
@@ -80,7 +84,7 @@ func pythonStatements(src string, emit func([]jsToken, int)) {
 		}
 	}
 	if depth == 0 && len(tokens) > 0 && len(tokens) <= 1024 {
-		emit(tokens, indent)
+		emit(tokens, indent, line)
 	}
 }
 

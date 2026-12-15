@@ -113,7 +113,7 @@ export function ExploreSummary({ session, navigation, onWatch, graph }: Props) {
           </div>
         </div>
         <div className="flex max-w-full flex-wrap items-center gap-3">
-          {base && <ExploreReviewAction graph={graph} key={JSON.stringify([session.name, base, head])} project={session.name} base={base} head={head} />}
+          {base && <ExploreReviewAction graph={graph} key={JSON.stringify([session.session_id, session.name, base, head])} project={session.name} base={base} head={head} />}
           {target && (
             <Link to={target.path} className="inline-flex max-w-full items-center gap-1.5 rounded-md border border-accent/30 bg-accent-dim px-3 py-1.5 font-medium text-accent hover:border-accent">
               <span className="min-w-0">

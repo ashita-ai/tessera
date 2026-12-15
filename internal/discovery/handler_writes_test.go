@@ -80,6 +80,46 @@ def report():
 	}
 }
 
+func TestPythonKeyWritesBooleanValues(t *testing.T) {
+	const src = `@app.get("/inventory")
+def inventory():
+    row["in_stock"] = count >= 1
+    row["enabled"] = status == "enabled"
+    row["can_edit"] = role != "viewer"
+    row["ready"] = 0 < pending <= threshold
+    row["ignored"] == True
+    row["chained"] = second["also"] = "="
+`
+	tree := fstest.MapFS{"inventory.py": {Data: []byte(src)}}
+	got := PythonKeyWrites(tree, "inventory.py", []HandlerSpan{{"inventory.py", "inventory", 1, 8}})
+	want := map[int]string{3: "in_stock", 4: "enabled", 5: "can_edit", 6: "ready"}
+	if !maps.Equal(got, want) {
+		t.Fatalf("boolean writes: got %v, want %v", got, want)
+	}
+}
+
+func TestPythonKeyWritesNestedHandlers(t *testing.T) {
+	const src = `@app.get("/outer")
+def outer():
+    @app.get("/inner")
+    def inner():
+        row["ambiguous"] = 1
+    def helper() -> \
+        bool:
+        row["local"] = True
+    row["visible"] = 1
+`
+	tree := fstest.MapFS{"views.py": {Data: []byte(src)}}
+	spans := PythonRouteSpans(tree, []string{"views.py:1", "views.py:3"})
+	if len(spans) != 2 {
+		t.Fatalf("missing nested handler: %+v", spans)
+	}
+	got := PythonKeyWrites(tree, "views.py", []HandlerSpan{spans["views.py:1"], spans["views.py:3"]})
+	if !maps.Equal(got, map[int]string{9: "visible"}) {
+		t.Fatalf("wrong handler scope: %v", got)
+	}
+}
+
 func TestPythonKeyWritesBounds(t *testing.T) {
 	const view = "api/views.py"
 	src := "@app.get('/items')\ndef items():\n" + strings.Repeat("    result['count'] = 1\n", 300)

@@ -4,7 +4,7 @@ import { useQuery } from "@tanstack/react-query";
 import { api, type GraphNode } from "@/lib/api";
 import { TraceCode } from "./TraceCode";
 import { reviewBase } from "@/lib/exploreReview";
-import { parseLocation } from "@/lib/impact";
+import { parseLocation, traceSearch } from "@/lib/impact";
 import { cachedHealthQuery, initialScanQuery } from "@/lib/explore";
 import { apiMap, filterApi, type ApiRow } from "@/lib/apiMap";
 import { LoadError } from "@/components/shared/EmptyState";
@@ -15,10 +15,14 @@ const columns = "grid gap-2 md:grid-cols-[minmax(0,1fr)_minmax(0,1.6fr)_minmax(0
 const control = "min-w-0 max-w-full rounded-lg border border-line-strong bg-bg px-3 py-2 text-base text-t1 sm:text-xs";
 
 function ApiPath({ row, providers, canTrace }: { row: ApiRow; canTrace: boolean; providers: Map<string, GraphNode | undefined> }) {
+  const [params] = useSearchParams();
   const { provider, operation, interfaceId, callers, target, registration } = row;
   const id = providers.get(provider)?.id;
   const consumers = [...new Set(callers.map(c => c.consumer))];
   const inURL = operation.length <= 200 && !/[?#]/.test(operation);
+  const coordinate = (file: string) => canTrace && parseLocation(file)
+    ? <Link className="font-mono text-accent hover:underline" to={{ search: traceSearch(params, file) }}>{file}</Link>
+    : <code>{file}</code>;
   return (
     <div className={columns}>
       <div>
@@ -29,7 +33,7 @@ function ApiPath({ row, providers, canTrace }: { row: ApiRow; canTrace: boolean;
             </summary>
             <ul className="mt-1 max-h-40 space-y-1 overflow-auto">
               {callers.map(c => <li key={JSON.stringify(c)}>
-                {consumers.length > 1 && <strong>{c.consumer} · </strong>}<code>{c.location}</code>
+                {consumers.length > 1 && <strong>{c.consumer} · </strong>}{coordinate(c.location)}
               </li>)}
             </ul>
           </details>
@@ -40,14 +44,12 @@ function ApiPath({ row, providers, canTrace }: { row: ApiRow; canTrace: boolean;
           to={`/services/${encodeURIComponent(id)}` + (inURL ? "?operation=" + encodeURIComponent(operation) : "")}
           state={{ interfaceId, operationQuery: operation }}>{operation} →</Link> : <code>{operation}</code>}
         <p className={row.label === "Outside OpenAPI" ? "text-amber" : "text-t2"}>{row.label}
-          {target.spec_path && <> · <code>{target.spec_path}</code></>}</p>
+          {target.spec_path && <> · {coordinate(target.spec_path)}</>}</p>
         {registration && registration !== operation && <p>Registered as <code>{registration}</code></p>}
       </div>
       <div className="space-y-1">
         <Link className="font-semibold text-t1 hover:underline" to={"/contracts?service=" + encodeURIComponent(provider)}>{provider}</Link>
-        {row.location && <p>{canTrace && parseLocation(row.location)
-          ? <Link className="font-mono text-accent hover:underline" to={{ search: "?" + new URLSearchParams({ view: "api", trace: row.location }) }}>{row.location}</Link>
-          : <code>{row.location}</code>}</p>}
+        {row.location && <p>{coordinate(row.location)}</p>}
       </div>
       <div><WatchButton target={target} /></div>
     </div>
@@ -88,7 +90,8 @@ export function ApiMap() {
         </div>}
       </div>
       {tracing ? <TraceCode key={JSON.stringify([traceSession, trace])} session={traceSession} location={trace} example={example} onTrace={setTrace} /> : <>
-        <p>Follow a call from its source to a provider. Open an operation to inspect fields. The initial scan can miss callers and handlers.</p>
+        <p>Open an operation to inspect fields. The initial scan shows sample call sites and can miss callers and handlers.{" "}
+          {traceSession && (session?.review_head ? "Follow a file link to trace this snapshot." : "File links trace the current working tree, which may have changed since the scan.")}</p>
         <OperationWatches />
         <section aria-label="API paths" className="rounded-xl border border-line bg-bg-raised">
           <div className="flex flex-wrap items-center gap-3 p-4">

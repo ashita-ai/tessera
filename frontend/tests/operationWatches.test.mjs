@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   importWatches, matchesWatchPreview, saveWatch, serviceWatchTargets, slackVariable, validDestination, validTarget,
-  watchJSON, watchSizeLimit, watchTarget,
+  watchJSON, watchModeHelp, watchSizeLimit, watchTarget,
 } from "../src/lib/operationWatches.ts";
 
 const route = {
@@ -11,6 +11,15 @@ const route = {
 };
 const watch = { ...watchTarget(route), destination: "web-shop", mode: "any" };
 const rpc = { service: "users", operation: "Users/GetUser", spec_path: "users.proto" };
+
+test("watch descriptions distinguish source-only hints, specs and broad file edits", () => {
+  const source = { ...watch, spec_path: undefined };
+  assert.match(watchModeHelp("any", source), /caller line/);
+  assert.doesNotMatch(watchModeHelp("any", watch), /caller line/);
+  assert.match(watchModeHelp("any", watch), /undetected/);
+  assert.match(watchModeHelp("source", watch), /registration file/);
+  assert.doesNotMatch(watchModeHelp("any", rpc), /handler|registration|JSON/i);
+});
 
 test("catalog watches preserve matched contract keys, omitting unrelated and inferred spec paths", () => {
   assert.deepEqual(watchTarget(route), {

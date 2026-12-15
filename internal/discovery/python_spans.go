@@ -66,11 +66,11 @@ func indexPythonSpans(file, src string, locations map[int]string, out map[string
 	var pending endpoint
 	var active []endpoint
 	var last jsToken
+	var end int
 	lines := strings.Split(src, "\n")
 	imports := &pyScope{names: map[string]pyBinding{}}
 
 	advance := func(line, indent int) {
-		end := pythonTokenEnd(lines, last, line)
 		for i := end; i < line-1; i++ {
 			if s := strings.TrimSpace(lines[i]); s != "" && !strings.HasPrefix(s, "#") {
 				// The bounded lexer skipped a statement. Don't span unknown code.
@@ -90,14 +90,14 @@ func indexPythonSpans(file, src string, locations map[int]string, out map[string
 		}
 	}
 
-	pythonStatements(src, func(ts []jsToken, indent int) {
+	pythonStatementLines(src, func(ts []jsToken, indent, line int) {
 		first := ts[0]
 		if !last.literal && last.value == "\\" {
-			last = ts[len(ts)-1] // explicit line continuation in a body
+			last, end = ts[len(ts)-1], line // explicit line continuation in a body
 			return
 		}
 		advance(first.line, indent)
-		last = ts[len(ts)-1]
+		last, end = ts[len(ts)-1], line
 		if indent != pending.indent {
 			pending = endpoint{}
 		}
@@ -116,7 +116,7 @@ func indexPythonSpans(file, src string, locations map[int]string, out map[string
 		if len(pending.keys) > 0 {
 			if name, ok := pythonHandlerName(ts); ok {
 				pending.span.File, pending.span.Name = file, strings.Clone(name)
-				pending.span.End = last.line
+				pending.span.End = end
 				if !last.literal && last.value == ":" {
 					pending.span.End++ // the indented suite must contain a statement
 				}
@@ -126,26 +126,6 @@ func indexPythonSpans(file, src string, locations map[int]string, out map[string
 		pending = endpoint{}
 	})
 	advance(len(lines)+1, -1)
-}
-
-// The lexer reports the opening line of a multiline literal and replaces
-// triple-quoted contents with "?". Find its closing line before interpreting
-// trailing comments, which can themselves contain quotes.
-func pythonTokenEnd(lines []string, last jsToken, next int) int {
-	if !last.literal || last.value != "?" {
-		return last.line + strings.Count(last.value, "\n")
-	}
-	for _, quote := range []string{`"""`, "'''"} {
-		if strings.Count(lines[last.line-1], quote)%2 == 0 {
-			continue
-		}
-		for i := last.line; i < next-1; i++ {
-			if strings.Contains(lines[i], quote) {
-				return i + 1
-			}
-		}
-	}
-	return last.line
 }
 
 func pythonHTTPDecorator(ts []jsToken, imports *pyScope) bool {

@@ -39,6 +39,8 @@ Follow the URL printed by the demo. The server uses in-memory SQLite and chooses
 
 ## Run the checks
 
+Run `bash scripts/check-bookshop.sh` to exercise the public first review with a temporary installation. It needs Go, Make, Git, Bash and jq. It checks the CLI and MCP results, the unchanged control and a clean follow-up review. The test leaves your installed copy untouched.
+
 ```sh
 go vet ./...
 go test -race -count=1 ./...

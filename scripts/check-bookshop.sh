@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+# Run the public walkthrough from a disposable prefix with no server or credentials.
+set -euo pipefail
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+make install PREFIX="$work/user prefix"
+export PATH="$work/user prefix/bin:$PATH"
+test "$(command -v tessera)" = "$work/user prefix/bin/tessera"
+shop=$(TMPDIR="$work" sh docs/getting-started/bookshop.sh)
+cd "$shop"
+
+rc=0
+tessera review -f brief > "$work/report.json" || rc=$?
+test "$rc" = 1
+jq -e '.gate == "fail" and .status == "breaking" and .coverage.breaking_changes == 1 and
+       any(.findings[]; .operation == "GET /books/{id}" and .rule == "RESPONSE_FIELD_REMOVED" and
+           .field_path == "title" and any(.evidence[]; .call == "services/storefront/client.ts:2"))' \
+    "$work/report.json" > /dev/null
+
+tessera mcp --local . <<'EOF' > "$work/responses"
+{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"tessera_impact","arguments":{"file":"services/storefront/client.ts","line":2}}}
+{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"tessera_watch","arguments":{"service":"catalog","operation":"GET /books/{id}","control_operation":"GET /authors","mode":"breaking"}}}
+{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"tessera_review","arguments":{}}}
+EOF
+jq -se --slurpfile brief "$work/report.json" '
+    map(.result.structuredContent) as $r |
+    $r[0].results[0].registrations[0].location == "services/catalog/main.py:4" and
+    $r[1].target.signal == "breaking_contract" and $r[1].control.status == "unchanged" and
+    $r[2] == $brief[0]' "$work/responses" > /dev/null
+
+git restore services/catalog
+tessera review -f brief | jq -e '.gate == "pass" and .status == "no_findings"' > /dev/null
+echo "Bookshop passed the install, trace, review, watch and restore checks."

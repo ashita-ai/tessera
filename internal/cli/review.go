@@ -130,9 +130,9 @@ func newReviewCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&callers, "callers", false, "Scan base callers of breaking operations and link Go JSON decodes to HTTP calls")
 	cmd.Flags().BoolVar(&routes, "routes", false, "Also check for missing HTTP registrations in tracked source (advisory, includes --callers)")
 	cmd.Flags().StringVarP(&format, "format", "f", "table", "Output format (table|json|brief). Brief JSON includes callers and routes")
-	cmd.Flags().StringVar(&findingID, "finding", "", "Show one brief finding by ID and paginate its evidence")
-	cmd.Flags().IntVar(&limit, "limit", 5, "Findings per brief (1..20)")
-	cmd.Flags().IntVar(&offset, "offset", 0, "Skip this many ranked findings in brief output")
+	cmd.Flags().StringVar(&findingID, "finding", "", "Show one brief finding by ID and page through evidence or partial hints")
+	cmd.Flags().IntVar(&limit, "limit", 5, "Findings per brief, or items per finding with --finding (1..20)")
+	cmd.Flags().IntVar(&offset, "offset", 0, "Skip ranked findings, or items within --finding")
 	return cmd
 }
 

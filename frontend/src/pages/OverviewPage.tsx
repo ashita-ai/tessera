@@ -254,7 +254,7 @@ export function OverviewPage() {
           <Link className="ml-auto px-2 py-2 text-xs text-accent hover:underline" to="/contracts">Contracts →</Link>
         </nav>
       )}
-      {showApiMap ? <ApiMap /> : <>
+      {showApiMap ? <ApiMap key={explore.session_id} /> : <>
       {explore && <ExploreSummary graph={topoError ? undefined : topoData} session={explore} navigation={navigation} onWatch={setWatchTraces} />}
       {onboarding && topoData && !teamFilter && graph.nodes.length === 0 && !topoError && (
         <section className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-accent/30 bg-accent-dim p-5">

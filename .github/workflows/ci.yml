@@ -99,6 +99,8 @@ jobs:
         run: go test -race -count=1 ./...
       - name: Build static binary
         run: make build && bin/tessera --version
+      - name: Test user installation and the documented first review
+        run: bash scripts/check-bookshop.sh
       - name: Check that make clean preserves local data
         run: |
           work=$(mktemp -d)

@@ -1,5 +1,5 @@
 site_name: Tessera
-site_description: Service topology mapping & native service contract coordination in Go
+site_description: Trace calls across services and review API changes with a coding agent.
 site_url: https://ashita-ai.github.io/tessera
 repo_url: https://github.com/ashita-ai/tessera
 repo_name: ashita-ai/tessera
@@ -12,15 +12,15 @@ theme:
   palette:
     - media: "(prefers-color-scheme: dark)"
       scheme: slate
-      primary: teal
-      accent: teal
+      primary: indigo
+      accent: indigo
       toggle:
         icon: material/brightness-4
         name: Switch to light mode
     - media: "(prefers-color-scheme: light)"
       scheme: default
-      primary: teal
-      accent: teal
+      primary: indigo
+      accent: indigo
       toggle:
         icon: material/brightness-7
         name: Switch to dark mode
@@ -37,7 +37,19 @@ theme:
   icon:
     repo: fontawesome/brands/github
 
+# Keep links to historical decisions and proposals working without ranking
+# legacy API examples alongside current instructions in the search results.
+not_in_nav: |
+  /adrs/
+  /strategy/
+  /specs/
+
+validation:
+  links:
+    anchors: warn
+
 plugins:
+  - meta
   - search
 
 markdown_extensions:
@@ -69,6 +81,7 @@ nav:
   - Home: index.md
   - Getting Started:
     - Quickstart: getting-started/quickstart.md
+    - Find a breaking change: getting-started/first-review.md
     - Installation: getting-started/installation.md
     - Try Apache Airflow: getting-started/airflow.md
     - Configuration: getting-started/configuration.md

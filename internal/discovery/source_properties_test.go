@@ -13,6 +13,8 @@ func FuzzClientEvidence(f *testing.F) {
 	f.Add("api.get('/products/:sku', handler); request(token, '/products/' + id)")
 	f.Add("const base = process.env.API_URL; fetch(base + '/v1/users?sort=desc')")
 	f.Add("// fetch('/old')\naxios.get('/active')")
+	f.Add("fetch('/0\r0')")
+	f.Add("fetch('https://example.org/items%23draft')")
 	f.Add("fetch(`/items/${item.id}`, {method: verb})")
 	f.Fuzz(func(t *testing.T, src string) {
 		if len(src) > 8192 {
@@ -33,4 +35,16 @@ func FuzzClientEvidence(f *testing.F) {
 			}
 		}
 	})
+}
+
+func TestCallPathRejectsAmbiguousEvidence(t *testing.T) {
+	sig := newCodeSignals()
+	for _, raw := range []string{"/a\rb", "/a\x00b", "/a\x7fb", "https://example.org/a%0Db",
+		"https://example.org/a%3Fb", "https://example.org/a%23b"} {
+		sig.addCall("GET", raw, "", "client.ts:2")
+	}
+	sig.addCall("GET", "https://example.org/a?next=b#fragment", "", "client.ts:3")
+	if len(sig.calls) != 1 || sig.calls[0].key != "GET /a" || sig.calls[0].location != "client.ts:3" {
+		t.Fatalf("unexpected calls: %+v", sig.calls)
+	}
 }

@@ -47,6 +47,9 @@ func responseKeys(root map[string]any, ep *parsedEndpoint) ResponseKeySet {
 		return unknown
 	}
 	responses := responseMap(op["responses"])
+	if mixed, ok := op["responses"].(map[any]any); ok && len(mixed) != len(responses) {
+		return unknown // Distinct YAML keys normalized to the same status.
+	}
 	if _, fallback := responses["default"]; fallback && responses["2XX"] == nil {
 		// The default might describe other successes, or only errors.
 		return unknown
@@ -57,11 +60,11 @@ func responseKeys(root map[string]any, ep *parsedEndpoint) ResponseKeySet {
 	}
 	var result ResponseKeySet
 	for code, value := range responses {
+		if !strings.HasPrefix(code, "x-") && !literalStatus.MatchString(code) {
+			return unknown
+		}
 		if !strings.HasPrefix(code, "2") {
 			continue
-		}
-		if code != "2XX" && (len(code) != 3 || code[1] < '0' || code[1] > '9' || code[2] < '0' || code[2] > '9') {
-			return unknown
 		}
 		response := keyObject(root, value, prefix)
 		if response == nil {
@@ -136,6 +139,27 @@ func keyObject(root map[string]any, value any, prefix string) map[string]any {
 	return nil
 }
 
+// A value schema can forbid every extra key (e.g. not: {}). A bare type
+// or an unrestricted schema is sufficient evidence of an open map.
+func simpleExtraValues(value any) bool {
+	if _, ok := value.(bool); ok {
+		return true
+	}
+	extra := asMap(value)
+	for key, v := range extra {
+		switch key {
+		case "title", "description", "example", "examples", "default":
+		case "type":
+			if name, ok := v.(string); !ok || jsonTypes[name] == 0 {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return extra != nil
+}
+
 // Only the outer object has to be simple. Its individual property values
 // may be nullable, recursive or composed without changing the declared key.
 func simpleKeyObject(obj map[string]any) bool {
@@ -145,7 +169,11 @@ func simpleKeyObject(obj map[string]any) bool {
 	props := asMap(obj["properties"])
 	for key, value := range obj {
 		switch key {
-		case "type", "additionalProperties", "title", "description", "deprecated", "example", "examples", "default", "readOnly":
+		case "type", "title", "description", "deprecated", "example", "examples", "default", "readOnly":
+		case "additionalProperties":
+			if !simpleExtraValues(value) {
+				return false
+			}
 		case "nullable", "writeOnly":
 			if value != false {
 				return false

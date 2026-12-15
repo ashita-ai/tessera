@@ -1,10 +1,31 @@
 # Installation
 
-Tessera v2 ships as a single static Go binary (`CGO_ENABLED=0`) with the React + D3 UI embedded via `go:embed` and a pure-Go SQLite driver (`modernc.org/sqlite`) alongside PostgreSQL (`pgx/v5`). Install Git for repository sync and local revision reviews.
+Tessera is one executable with the browser UI and agent tools built in. You can [build from source](#build-from-source) or download a build for your platform. Git is required for history and comparisons. Local maps need no database setup.
+
+## Build from source
+
+With Git, Make and Go 1.26.12 or later on macOS or Linux, run the following commands. The checked-in UI is already built.
+
+```sh
+git clone https://github.com/ashita-ai/tessera.git
+cd tessera
+make install
+export PATH="$HOME/.local/bin:$PATH"
+command -v tessera
+tessera --version
+```
+
+`make install` builds `bin/tessera` and installs a copy at `~/.local/bin/tessera`. If you already have Tessera, check which copy your shell uses with `type -a tessera`. If the directory is missing from your PATH in a new terminal, add the `export` line to your shell profile, such as `~/.zshrc` for zsh. Rerun `make install` after updating your checkout.
+
+For a different location, use `make install PREFIX="$HOME/tools"` to install into `$HOME/tools/bin`. To build without installing, run `make build` and use `./bin/tessera`. With Go alone, run `CGO_ENABLED=0 go build -o bin/tessera ./cmd/tessera` from the source root.
+
+After changing the frontend, use Node.js 22 and npm to run `make all`, then `make install` to update the installed copy. See [contributing](../contributing.md) for the full verification steps.
+
+Next, [trace your own code](quickstart.md) or [review a broken client](first-review.md) in a temporary checkout.
 
 ## Run a downloaded binary
 
-Choose a successful run on the intended revision under [GitHub Actions](https://github.com/ashita-ai/tessera/actions/workflows/ci.yml). Download and extract the **tessera-downloads** artifact. The archive contains six executables and `SHA256SUMS`. You only need the executable for your operating system and CPU.
+Choose a successful **main** run for the intended revision under [GitHub Actions](https://github.com/ashita-ai/tessera/actions/workflows/ci.yml). Download and extract the **tessera-downloads** artifact. GitHub sign-in may be required. Use a recent run if the artifact has expired. The archive contains six executables and `SHA256SUMS`. You only need the executable for your operating system and CPU.
 
 | Operating system | Intel or AMD 64-bit | Arm64 |
 |---|---|---|
@@ -15,8 +36,10 @@ Choose a successful run on the intended revision under [GitHub Actions](https://
 On Linux and macOS, open a terminal in the extracted directory. With all six files present, run `sha256sum -c SHA256SUMS` on Linux or `shasum -a 256 -c SHA256SUMS` on macOS. After all checks pass, select the matching file from the table. For example, on Apple silicon run
 
 ```sh
-chmod +x tessera-darwin-arm64
-./tessera-darwin-arm64 explore /path/to/project
+mkdir -p "$HOME/.local/bin"
+install -m 755 tessera-darwin-arm64 "$HOME/.local/bin/tessera"
+export PATH="$HOME/.local/bin:$PATH"
+tessera --version
 ```
 
 On Windows, open PowerShell in the extracted directory. For an Intel or AMD processor, run
@@ -28,7 +51,9 @@ if ((Get-Content SHA256SUMS) -cnotcontains "$hash  $file") { throw "Checksum mis
 & ".\$file" explore C:\path\to\project
 ```
 
-Open the loopback URL printed by the command. For regular use, rename the selected file to `tessera` or `tessera.exe` and place it in a directory on your PATH. Try `tessera demo` for a seeded change review.
+For regular use on Windows, rename the selected executable to `tessera.exe` and place it in a directory on your PATH.
+
+Run `tessera explore .` from a project directory or `tessera demo` to review a sample change. Open the printed loopback URL on the computer running Tessera. Stop the temporary server with Ctrl+C.
 
 ## Upgrade a persistent server
 
@@ -40,37 +65,6 @@ Open the loopback URL printed by the command. For regular use, rename the select
 4. Start the remaining servers on the same version. Refresh pending reviews if the new checks identify additional breaking changes.
 
 If you need to roll back, stop the new servers and restore the backup before starting the previous binary. Account for any writes made since the backup.
-
-## Build from source
-
-### Prerequisites
-
-- **Go 1.26.12+** (matching `go.mod`)
-- **Node.js 22.6+ & npm** (only required when building the embedded web UI)
-
-```bash
-git clone https://github.com/ashita-ai/tessera.git
-cd tessera
-
-# Use the checked-in React bundle and compile the binary to ./bin/tessera
-make build
-
-# Optional: install into your PATH
-cp bin/tessera /usr/local/bin/tessera
-tessera --help
-```
-
-After editing the frontend, rebuild the embedded assets and the Go binary together.
-
-```bash
-make all
-```
-
-To build a fully static Linux binary (`CGO_ENABLED=0`):
-
-```bash
-CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags="-s -w" -o bin/tessera-linux-amd64 ./cmd/tessera
-```
 
 ## Docker with SQLite
 
