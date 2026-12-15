@@ -23,6 +23,7 @@ type localProject struct {
 	listed          map[string]string
 	callers         reviewCallerIndex
 	impact          *impactIndex
+	pinnedReview    *reviewReport
 }
 
 func (p *localProject) SourceOnly() bool { return p.workspace != nil || p.sourceOnly }
@@ -71,6 +72,17 @@ func (p *localProject) Review(ctx context.Context, commit, findingID string, lim
 	if selectionErr != nil {
 		return nil, selectionErr
 	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	page := briefPage{limit: limit, offset: offset, id: findingID}
+	// Local stdio requests are serialized. Only full Git object IDs can
+	// reuse the last comparison. Recompute the brief for each page and
+	// never reuse a working tree, even with a frozen baseline.
+	if last := p.pinnedReview; last != nil && last.HeadCommit == head && last.BaseCommit == base && last.freeze == freeze {
+		return last.brief(page, false)
+	}
+	p.pinnedReview = nil
 	var report *reviewReport
 	var err error
 	if freeze {
@@ -85,7 +97,18 @@ func (p *localProject) Review(ctx context.Context, commit, findingID string, lim
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	return report.brief(briefPage{limit: limit, offset: offset, id: findingID}, false)
+	if report.reusableForPages() {
+		p.pinnedReview = report
+	}
+	return report.brief(page, false)
+}
+
+// Broken contracts are reproducible for a fixed pair. A local read,
+// analysis or route scan failure may disappear after the user retries.
+func (r *reviewReport) reusableForPages() bool {
+	return r.HeadCommit != "" && r.RouteScan != nil && r.RouteScan.Error == "" &&
+		(r.CallerScan == nil || r.CallerScan.Error == "") &&
+		(r.WireScan == nil || r.WireScan.Error == "" && len(r.WireScan.Issues) == 0)
 }
 
 func historyPriority(e historyEntry) int {
