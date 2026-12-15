@@ -491,6 +491,12 @@ func (b *reviewBrief) routes(r *reviewReport) {
 			if route.Guidance != "" {
 				f.Action = route.Guidance
 			}
+			if len(route.TestReferences) > 0 {
+				for _, site := range route.TestReferences {
+					b.evidence(&f, briefEvidence{Kind: "test_reference", Target: site})
+				}
+				f.Action += " Inspect changed tests for the same method and path to verify service and intent."
+			}
 			b.add(f, route.ServiceName)
 		}
 		if s.skippedCallers {

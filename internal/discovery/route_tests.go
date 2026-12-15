@@ -1,0 +1,127 @@
+package discovery
+
+import (
+	"context"
+	"fmt"
+	"io/fs"
+	"path"
+	"slices"
+	"strings"
+)
+
+// AnnotateRouteTests adds sample candidate coordinates, never callers. A
+// matching literal in a changed test file can be an assertion, a fixture or
+// even a different service. It cannot establish that a removal is safe.
+func AnnotateRouteTests(ctx context.Context, tree fs.FS, removed []RouteRemoval, files []string) {
+	if len(removed) == 0 {
+		return
+	}
+	lookup := map[string]*RouteRemoval{}
+	for i := range removed {
+		r := &removed[i]
+		if _, exists := lookup[r.Route]; exists {
+			lookup[r.Route] = nil
+			continue
+		}
+		lookup[r.Route] = r
+	}
+	// This is optional discovery. Keep both reads and output bounded even
+	// when an entire generated suite is replaced.
+	const fileLimit = 256 << 10
+	remaining, attempts := 4<<20, 128
+	files = slices.Clone(files)
+	slices.Sort(files)
+	for _, file := range slices.Compact(files) {
+		if ctx.Err() != nil || remaining <= 0 || attempts == 0 {
+			return
+		}
+		base := strings.ToLower(path.Base(file))
+		if !fs.ValidPath(file) || !isTestFile(base) {
+			continue
+		}
+		ext := path.Ext(base)
+		switch ext {
+		case ".py", ".go", ".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs":
+		default:
+			continue
+		}
+		attempts--
+		if !testParentsAvailable(tree, file) {
+			continue
+		}
+		data, ok := readCandidate(tree, file, int64(min(fileLimit, remaining)))
+		if !ok {
+			continue
+		}
+		remaining -= len(data)
+		// Retain one location per changed test file and at most three files per
+		// route. No strings or surrounding source from tests leave this scan.
+		seen := map[string]bool{}
+		visit := func(ts []jsToken) {
+			for i, t := range ts {
+				if !t.literal || t.value == "" {
+					continue
+				}
+				key := testRouteLiteral(ts, i)
+				r := lookup[key]
+				if r == nil || seen[key] || len(r.TestReferences) >= 3 {
+					continue
+				}
+				seen[key] = true
+				r.TestReferences = append(r.TestReferences, fmt.Sprintf("%s:%d", file, t.line))
+			}
+		}
+		if ext == ".py" {
+			pythonStatements(string(data), func(ts []jsToken, _ int) { visit(ts) })
+		} else {
+			tokens, _ := jsTokens(string(data))
+			visit(tokens)
+		}
+	}
+}
+
+// Explicit reads must not bypass parent checks on tracked working files.
+func testParentsAvailable(tree fs.FS, file string) bool {
+	for dir := path.Dir(file); dir != "."; dir = path.Dir(dir) {
+		info, err := fs.Lstat(tree, dir)
+		if err != nil || !info.IsDir() {
+			return false
+		}
+	}
+	return true
+}
+
+// Require the complete literal route or an adjacent method and path. Do not
+// substitute path parameters or infer a method from a bare URL.
+func testRouteLiteral(ts []jsToken, i int) string {
+	// A string prefix used in a concatenation is not the route.
+	if i+1 < len(ts) && (ts[i+1].literal || ts[i+1].value == "+" || ts[i+1].value == "." || ts[i+1].value == "%") {
+		return ""
+	}
+	value := ts[i].value
+	if !strings.HasPrefix(value, "/") {
+		return value
+	}
+	if i < 2 || ts[i-1].literal {
+		return ""
+	}
+	before := ts[i-2]
+	var method string
+	switch ts[i-1].value {
+	case ",":
+		if before.literal {
+			method = before.value
+		} else if i >= 4 && ts[i-3].value == "." && ts[i-4].value == "http" && strings.HasPrefix(before.value, "Method") {
+			method = strings.TrimPrefix(before.value, "Method")
+		}
+	case "(":
+		if !before.literal && i >= 3 && ts[i-3].value == "." {
+			method = before.value
+		}
+	}
+	method = strings.ToUpper(method)
+	if !isHTTPMethod(method) {
+		return ""
+	}
+	return method + " " + value
+}

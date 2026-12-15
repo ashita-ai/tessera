@@ -158,7 +158,7 @@ export function filterReviewRoutes(routes: ExploreReviewRoute[], query: string) 
       return [{ ...route, probes, callers: callers ?? route.callers }];
     }
     if (callers) return [{ ...route, callers }];
-    return [route.service_name, route.route, route.location, route.operation, route.spec_path].some(matches) ? [route] : [];
+    return [route.service_name, route.route, route.location, route.operation, route.spec_path, ...(route.test_references ?? [])].some(matches) ? [route] : [];
   });
 }
 

@@ -120,3 +120,45 @@ func TestReviewMissingSourceRoutes(t *testing.T) {
 		t.Fatalf("incomplete tree: %+v", scan)
 	}
 }
+
+func TestRemovedRouteOffersChangedTestLocationsWithoutChangingGate(t *testing.T) {
+	p := newRangeFixture(t)
+	const server = "services/catalog/routes.ts"
+	const changed = "tests/test_routes.py"
+	const testLine = `    ("GET", "/books"),`
+	p.write(server, "router.get('/books', list)\nrouter.get('/authors', authors)\n")
+	p.write("tests/test_unchanged.py", "client.get('/books')\n")
+	p.save()
+	p.write(server, "router.get('/authors', authors)\n")
+	p.write(changed, "retired = [\n"+testLine+"\n]\n# hidden-test-data")
+	read := func(args ...string) reviewBrief {
+		t.Helper()
+		raw, err := runCLI(t, append([]string{"review", p.dir, "-f", "brief"}, args...)...)
+		var report reviewBrief
+		if err != nil || json.Unmarshal([]byte(raw), &report) != nil || report.Status != "needs_review" || report.Gate != "pass" || len(report.Findings) != 1 || report.Coverage.Breaking != 0 || strings.Contains(raw, "hidden-test-data") {
+			t.Fatalf("report %s %v", raw, err)
+		}
+		return report
+	}
+	before := read()
+	if len(before.Findings[0].Evidence) != 0 {
+		t.Fatal("untracked or unchanged test in evidence")
+	}
+	p.git("add", changed)
+	after := read()
+	hit := after.Findings[0]
+	if hit.ID != before.Findings[0].ID || hit.Rule != "REGISTRATION_MISSING" || len(hit.Evidence) != 1 || hit.Evidence[0].Kind != "test_reference" || hit.Evidence[0].Target != changed+":2" || hit.Evidence[0].Consumer != "" {
+		t.Fatalf("%+v", hit)
+	}
+	head := p.save()
+	p.write(changed, "client.post('/books')\n")
+	pinned := read("--head", head)
+	if len(pinned.Findings[0].Evidence) != 1 || pinned.Findings[0].Evidence[0].Target != changed+":2" {
+		t.Fatal(pinned.Findings)
+	}
+	got := localSession(t, p.dir, []string{`{"name":"tessera_review","arguments":{"freeze":true}}`}, "--head", head)
+	var frozen reviewBrief
+	if err := json.Unmarshal(got[0].Result.Structured, &frozen); err != nil || frozen.Gate != "fail" || len(frozen.Findings) != 1 || len(frozen.Findings[0].Evidence) != 1 || frozen.Findings[0].Evidence[0].Kind != "test_reference" {
+		t.Fatalf("freeze changed: %s", got[0].Result.Structured)
+	}
+}

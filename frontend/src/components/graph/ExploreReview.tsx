@@ -407,9 +407,9 @@ function ReviewRoutes({ report, sharedFailure }: { report: ExploreReview; shared
       )}
       <div id={id} hidden={!open} className="space-y-2">
         <p>Check the base handlers and callers below for moves, renames or dynamic routes.</p>
-        <ReviewList rows={scan.removed} label="routes" placeholder="Search routes, probes or callers" filter={filterReviewRoutes}
+        <ReviewList rows={scan.removed} label="routes" placeholder="Search routes, tests, probes or callers" filter={filterReviewRoutes}
           showSearch={scan.removed.some((route) =>
-            (route.callers?.length ?? 0) > pageSize || (route.probes?.length ?? 0) > pageSize)}>
+            !!route.test_references?.length || (route.callers?.length ?? 0) > pageSize || (route.probes?.length ?? 0) > pageSize)}>
           {(visible) => visible.map((route, index) => <RouteEvidence key={index} route={route} head={report.head_commit} />)}
         </ReviewList>
       </div>
@@ -440,6 +440,13 @@ function RouteEvidence({ route, head }: { route: ExploreReviewRoute; head?: stri
           </ReviewPage>
         </>
       ) : route.guidance && <p className="text-amber">{route.guidance}</p>}
+      {!!route.test_references?.length && (
+        <div className="space-y-1 rounded border border-line bg-bg-raised p-2">
+          <p className="font-medium text-t1">Changed tests mentioning this method and path</p>
+          {route.test_references.map(site => <p key={site}><code className="select-all">{site}</code></p>)}
+          <p>Check which service the test covers and what it expects. Tessera has not run it.</p>
+        </div>
+      )}
       {(route.spec_path || route.operation) && (
         <p>OpenAPI · <code>{[route.spec_path, route.operation !== route.route && route.operation].filter(Boolean).join(" · ")}</code></p>
       )}

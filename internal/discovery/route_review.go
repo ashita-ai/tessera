@@ -12,14 +12,15 @@ import (
 // scan. Service renames and dynamic registrations can also cause a disappearance.
 // This evidence is advisory and does not establish a breaking contract change.
 type RouteRemoval struct {
-	ServiceName string                   `json:"service_name"`
-	Route       string                   `json:"route"`
-	Location    string                   `json:"location"`
-	Operation   string                   `json:"operation,omitempty"`
-	SpecPath    string                   `json:"spec_path,omitempty"`
-	Guidance    string                   `json:"guidance,omitempty"`
-	Probes      []ProbeReference         `json:"probes,omitempty"`
-	Callers     []domain.InferredDepInfo `json:"callers,omitempty"`
+	ServiceName    string                   `json:"service_name"`
+	Route          string                   `json:"route"`
+	Location       string                   `json:"location"`
+	Operation      string                   `json:"operation,omitempty"`
+	SpecPath       string                   `json:"spec_path,omitempty"`
+	Guidance       string                   `json:"guidance,omitempty"`
+	TestReferences []string                 `json:"test_references,omitempty"`
+	Probes         []ProbeReference         `json:"probes,omitempty"`
+	Callers        []domain.InferredDepInfo `json:"callers,omitempty"`
 }
 
 // RouteIndex retains only source registrations and their base evidence.
