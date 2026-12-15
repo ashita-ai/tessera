@@ -20,6 +20,14 @@ Open the printed address. Choose **Follow edge3 → airflow-core** and look for 
 
 Under **Who depends on this operation?**, choose **Inspect link** beside the static evidence for `edge3`. This returns to that specific dependency, even if another service exposes the same path. **Show all links** restores the caller’s other dependencies. You can also start at the server by choosing **Inspect callers** in its operation catalog or selecting a route under **What it needs & ownership**.
 
+To see which field to test, open **Overview → API map → Trace code**. Enter the following location and choose **Trace impact**.
+
+```text
+providers/edge3/src/airflow/providers/edge3/plugins/www/src/layouts/NavTabs.tsx:47
+```
+
+The client calls the API at line 38. The query returns `res.data` at line 39 and passes `data.version` to a navigation helper at line 47. Click the source locations to follow the value back to the request. Both `version` and `git_version` appear in the contract. This particular read only points to `version`. Other consumers could use either field.
+
 A declaration covering all operations can appear here even without a recorded call. A general link from a repository scan cannot establish which operation the client uses. An empty list leaves caller coverage unknown.
 
 ![The version handler at line 28 returns git_version and version](../assets/airflow-operation.png)

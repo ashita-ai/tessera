@@ -14,19 +14,25 @@ tessera review -f brief > "$work/report.json" || rc=$?
 test "$rc" = 1
 jq -e '.gate == "fail" and .status == "breaking" and .coverage.breaking_changes == 1 and
        any(.findings[]; .operation == "GET /books/{id}" and .rule == "RESPONSE_FIELD_REMOVED" and
-           .field_path == "title" and any(.evidence[]; .call == "services/storefront/client.ts:2"))' \
+           .field_path == "title" and any(.evidence[]; .call == "services/storefront/client.ts:2" and
+               .possible_read.location == "services/storefront/client.ts:4" and .field_usage == "unverified"))' \
     "$work/report.json" > /dev/null
 
 tessera mcp --local . <<'EOF' > "$work/responses"
 {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"tessera_impact","arguments":{"file":"services/storefront/client.ts","line":2}}}
 {"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"tessera_watch","arguments":{"service":"catalog","operation":"GET /books/{id}","control_operation":"GET /authors","mode":"breaking"}}}
 {"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"tessera_review","arguments":{}}}
+{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"tessera_impact","arguments":{"file":"services/storefront/client.ts","line":4}}}
 EOF
 jq -se --slurpfile brief "$work/report.json" '
     map(.result.structuredContent) as $r |
     $r[0].results[0].registrations[0].location == "services/catalog/main.py:4" and
     $r[1].target.signal == "breaking_contract" and $r[1].control.status == "unchanged" and
-    $r[2] == $brief[0]' "$work/responses" > /dev/null
+    $r[2] == $brief[0] and
+    $r[3].results[0].operation == "GET /books/{id}" and
+    $r[3].results[0].call_sites[0].possible_read == {
+        "field":"title","body":"services/storefront/client.ts:3","location":"services/storefront/client.ts:4"
+    }' "$work/responses" > /dev/null
 
 git restore services/catalog
 tessera review -f brief | jq -e '.gate == "pass" and .status == "no_findings"' > /dev/null

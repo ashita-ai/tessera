@@ -274,6 +274,7 @@ type jsBinding struct {
 	segments     []string
 	forward      string
 	axios        jsAxiosSource
+	queryHook    bool
 }
 
 type jsAxiosSource uint8
@@ -730,6 +731,11 @@ func analyzeJSHTTP(sig *codeSignals, path, content string) string {
 		return content
 	}
 	tokens, content := jsTokens(content)
+	// Reject JavaScript line separators that cannot be represented by
+	// the file:line coordinates used for reviews.
+	readable := !strings.ContainsAny(content, "\u2028\u2029") && strings.Count(content, "\r") == strings.Count(content, "\r\n")
+	readJSON := readable && strings.Contains(content, "json") && directFetchOnly(tokens)
+	readAxios := readable && !strings.Contains(content, "interceptors") && !strings.Contains(content, ".defaults")
 	var overrides map[string]bool
 	if strings.Contains(content, "axios") && strings.Contains(content, "defaults") {
 		overrides = jsAxiosOverrides(tokens)
@@ -741,6 +747,9 @@ func analyzeJSHTTP(sig *codeSignals, path, content string) string {
 		}
 		switch t.value {
 		case "import":
+			if len(tokens)-i >= 6 && jsSequence(tokens[i:], "import", "{", "useQuery", "}", "from") && tokens[i+5].literal && tokens[i+5].value == "@tanstack/react-query" {
+				scope.bind("useQuery", jsBinding{queryHook: true})
+			}
 			if i+3 < len(tokens) && jsName.MatchString(tokens[i+1].value) && tokens[i+2].value == "from" &&
 				tokens[i+3].literal && tokens[i+3].value == "axios" {
 				scope.bind(tokens[i+1].value, jsBinding{axios: jsAxiosImport})
@@ -762,6 +771,7 @@ func analyzeJSHTTP(sig *codeSignals, path, content string) string {
 		var method string
 		callScope := scope
 		axiosClient := false
+		axiosRead := false
 		if i >= 2 && tokens[i-1].value == "." && isHTTPMethod(strings.ToUpper(t.value)) {
 			receiver := tokens[i-2].value
 			if i >= 4 && tokens[i-4].value == "=" && tokens[i-3].value == ">" {
@@ -769,10 +779,11 @@ func analyzeJSHTTP(sig *codeSignals, path, content string) string {
 				callScope.shadowParams(tokens[:i-2])
 			}
 			axios := callScope.lookup(receiver).axios
+			axiosRead = readAxios && axios == jsAxiosImport && !overrides[receiver]
 			switch {
-			case axios == jsAxiosUnknown:
+			case axios == jsAxiosUnknown || axios == jsAxiosImport && overrides[receiver]:
 				continue
-			case axios == jsAxiosClient:
+			case axios == jsAxiosClient || axios == jsAxiosImport:
 				if tokens[i-2].literal || i >= 3 && tokens[i-3].value == "." {
 					continue
 				}
@@ -800,7 +811,7 @@ func analyzeJSHTTP(sig *codeSignals, path, content string) string {
 			continue
 		}
 		firstOnly := method != "" || t.value == "fetch"
-		args, _ := jsArguments(tokens[i+1:])
+		args, rest := jsArguments(tokens[i+1:])
 		parts := jsCallParts(args)
 		if axiosClient {
 			config := 1
@@ -820,9 +831,19 @@ func analyzeJSHTTP(sig *codeSignals, path, content string) string {
 			callScope = &jsScope{parent: scope}
 			callScope.shadowParams(tokens[:i])
 		}
-		for _, u := range callScope.requestURLs(parts, firstOnly, t.value == "fetch") {
+		urls := callScope.requestURLs(parts, firstOnly, t.value == "fetch")
+		start := len(sig.calls)
+		for _, u := range urls {
 			raw, env := splitOrigin(u)
 			sig.addCall(method, raw, env, fmt.Sprintf("%s:%d", path, t.line))
+		}
+		if len(urls) == 1 && len(sig.calls) == start+1 {
+			switch {
+			case readJSON && t.value == "fetch":
+				sig.calls[start].read = jsFetchRead(path, tokens, i, args, rest)
+			case axiosRead && len(parts) == 1:
+				sig.calls[start].read = jsAxiosRead(path, tokens, i, args, rest, callScope.lookup("useQuery").queryHook)
+			}
 		}
 	}
 	return content

@@ -22,7 +22,7 @@ tessera explore "$shop"
 
 1. Open the printed URL on the same computer. Choose **API map → Trace code**.
 2. Enter `services/storefront/client.ts:2` and choose **Trace impact**.
-3. Follow `GET /books/{id}` to the registration in `services/catalog/main.py:4`. The route still matches the spec. Choose **Review changes** above the trace to see which part of the response disappeared.
+3. Look for `GET /books/{id}` and its registration in `services/catalog/main.py:4`. Under **Possible callers**, follow the `title` read to `client.ts:4`. The route still matches the spec. Choose **Review changes** above the trace to see which part of the response disappeared.
 4. Choose **Copy brief for agent** to share the finding and its coverage. Press Escape to return to the trace. Use Ctrl+C in the terminal to stop the map.
 
 ![Tessera identifies title as the removed field and the storefront as a caller to test](../assets/bookshop-review.png)
@@ -33,7 +33,7 @@ tessera explore "$shop"
 tessera review "$shop" -f brief
 ```
 
-Expect exit code `1`, `status: breaking` and `gate: fail`. Find `RESPONSE_FIELD_REMOVED` on `title`. The caller evidence says `field_usage: unverified`. Tessera found a call. You still need to check how the client uses the result.
+Expect exit code `1`, `status: breaking` and `gate: fail`. Find `RESPONSE_FIELD_REMOVED` on `title`. In `evidence`, `call` points to line 2. The `possible_read` object follows the response body on line 3 to the `title` access on line 4. Field usage is still `unverified` because the consumer has no explicit field declaration. Verify the access in the client.
 
 ```sh
 cat "$shop/services/storefront/client.ts"

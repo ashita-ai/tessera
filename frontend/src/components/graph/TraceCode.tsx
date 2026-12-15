@@ -3,7 +3,7 @@ import { Link, useSearchParams } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { api } from "@/lib/api";
 import { cn, extractErrorMessage } from "@/lib/utils";
-import { impactHandoff, parseLocation, responseDifferences, traceOptions, tracePage, traceSearch, type ImpactHit, type ImpactQuery, type ImpactReport } from "@/lib/impact";
+import { impactHandoff, lineLabel, parseLocation, responseDifferences, traceOptions, tracePage, traceSearch, type ImpactHit, type ImpactQuery, type ImpactReport } from "@/lib/impact";
 import { CopyIcon } from "@/components/shared/Icons";
 import { useToast } from "@/components/shared/Toast";
 import { WatchButton } from "./OperationWatches";
@@ -18,7 +18,7 @@ const eyebrow = "mb-2 text-2xs font-semibold uppercase tracking-widest text-t3";
 function Coordinate({ file, children }: { file: string; children: string }) {
   const [params] = useSearchParams();
   if (!parseLocation(file)) return <code>{children}</code>;
-  return <Link to={{ search: traceSearch(params, file) }}
+  return <Link to={{ search: traceSearch(params, file) }} title={file}
     className="font-mono text-accent hover:underline">{children}</Link>;
 }
 
@@ -92,6 +92,14 @@ function Evidence({ hit }: { hit: ImpactHit }) {
           <ul className="divide-y divide-line">
             {hit.call_sites.map(site => <li className="py-2 first:pt-0" key={JSON.stringify(site)}>
               <p className="font-semibold text-t1">{site.consumer}</p><Coordinate file={site.location}>{site.location}</Coordinate>
+              {site.possible_read && (
+                <div className="mt-2 space-y-1 border-l-2 border-accent/40 pl-3">
+                  <p>Response body · <Coordinate file={site.possible_read.body}>{lineLabel(site.location, site.possible_read.body)}</Coordinate></p>
+                  <p>Possible read of <code className="font-semibold text-t1">{site.possible_read.field}</code> ·{" "}
+                    <Coordinate file={site.possible_read.location}>{lineLabel(site.location, site.possible_read.location)}</Coordinate>
+                  </p>
+                </div>
+              )}
             </li>)}
           </ul>
           {!!hit.omitted_sites && <p className="mt-2 text-t3">{hit.omitted_sites} additional {hit.omitted_sites === 1 ? "location" : "locations"} omitted.</p>}

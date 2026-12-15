@@ -186,24 +186,18 @@ func buildImpactIndex(tree fs.FS, found *discovery.AutoDetectResult) *impactInde
 			hit.Omitted++
 			continue
 		}
-		hit.Calls = append(hit.Calls, agentCall{dep.Consumer, dep.Evidence})
+		call := agentCall{Consumer: dep.Consumer, Location: dep.Evidence}
+		if read, ok := found.ResponseReads[dep.Evidence]; ok && dep.Source == "code:http" {
+			call.Read = read
+		}
+		hit.Calls = append(hit.Calls, call)
 	}
 	index := &impactIndex{hits: hits}
 	reg := newEngineRegistry()
 	protos := map[string]map[string]grpcengine.OperationSite{}
 	writes := map[string]map[int]string{}
 	for _, spec := range found.Specs {
-		var keys []reviewOperation
-		var responses map[string]openapi.ResponseKeySet
-		var err error
-		if spec.Protocol == domain.ProtocolOpenAPI && len(python) > 0 {
-			responses, err = openapi.ResponseKeys(spec.Content)
-			for key := range responses {
-				keys = append(keys, reviewOperation{spec.ServiceName, key})
-			}
-		} else {
-			keys, err = reviewOperations(reg, spec)
-		}
+		keys, responses, err := reviewOperations(reg, spec, len(python) > 0)
 		index.invalid = index.invalid || err != nil
 		var sites map[string][]openapi.OperationSite
 		var fields map[string]graphqlengine.OperationSite
@@ -360,8 +354,13 @@ func (r *impactReport) trace(index *impactIndex, q impactQuery, limit, offset in
 				h.mark("contract")
 			}
 		}
-		if slices.ContainsFunc(h.Calls, func(c agentCall) bool { return q.matches(c.Location) }) {
-			h.mark("caller")
+		for _, call := range h.Calls {
+			if q.matches(call.Location) {
+				h.mark("caller")
+			}
+			if q.line > 0 && call.readMatches(q) {
+				h.mark("response_read")
+			}
 		}
 		if len(h.MatchedBy) == 0 {
 			continue
@@ -386,6 +385,14 @@ func (r *impactReport) trace(index *impactIndex, q impactQuery, limit, offset in
 		r.Unknowns = append(r.Unknowns, "Some contracts failed validation. Literal declarations in those files are unverified.")
 	}
 	r.finish(limit, offset)
+	if slices.ContainsFunc(r.Results, func(h *impactHit) bool {
+		return slices.ContainsFunc(h.Calls, func(c agentCall) bool { return c.Read.Location != "" })
+	}) {
+		r.Unknowns = append(r.Unknowns, "A possible JSON property read is a source hint. The response status, actual execution and handling of missing data are unknown.")
+		if r.Status == "located" && len(r.Results) == 1 && slices.Contains(r.Results[0].MatchedBy, "response_read") {
+			r.NextAction = "Test the caller with the property present, absent and null. Check the actual response status before relying on the result."
+		}
+	}
 	if slices.ContainsFunc(r.Results, func(h *impactHit) bool { return h.Write != nil }) {
 		r.Unknowns = append(r.Unknowns, "A dictionary assignment does not prove the key is returned or read. Response names cover explicit top-level properties in supported JSON successes.")
 		if r.Status == "located" && slices.ContainsFunc(r.Results, func(h *impactHit) bool { return h.Write != nil && !h.Write.Named }) {

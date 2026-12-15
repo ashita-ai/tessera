@@ -1,4 +1,4 @@
-import type { ImpactQuery, ImpactReport } from "./impact";
+import type { ImpactQuery, ImpactReport, ResponseRead } from "./impact";
 import type { WatchFile, WatchPreview } from "./operationWatches";
 
 export type Protocol = "openapi" | "grpc" | "graphql" | "asyncapi" | "json_schema";
@@ -122,7 +122,7 @@ export interface ReviewBrief {
     summary: string;
     operation?: string;
     path?: string;
-    evidence?: Array<{ operation?: string; consumer?: string; producer?: string; decode?: string; call?: string; registration?: string }>;
+    evidence?: Array<{ operation?: string; consumer?: string; producer?: string; decode?: string; call?: string; possible_read?: ResponseRead; registration?: string }>;
   }>;
 }
 

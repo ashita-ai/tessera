@@ -14,6 +14,7 @@ import (
 // include the request URL, body, or argument expressions in scan evidence.
 type httpCall struct {
 	key, host, env, location string
+	read                     *ResponseRead
 }
 
 func isProbe(key string) bool {
@@ -74,7 +75,7 @@ func (sig *codeSignals) addCall(method, raw, env, location string) {
 	// A bare root carries no identifying path. Only consider an explicit
 	// address, never a path-only match to whichever server has GET /.
 	if path := normalizeRoutePath(raw); path != "" && (path != "/" || host != "" || env != "") {
-		sig.calls = append(sig.calls, httpCall{method + " " + path, host, env, location})
+		sig.calls = append(sig.calls, httpCall{key: method + " " + path, host: host, env: env, location: location})
 	}
 }
 
@@ -224,7 +225,8 @@ func addHTTPDependencies(apps []*serviceRecord, svcs map[string]*serviceRecord, 
 		// Resolve all calls before adding edges so earlier calls cannot
 		// silently break ties on later ambiguous routes.
 		var edges []domain.InferredDepInfo
-		for _, call := range signals[rec.name].calls {
+		calls := signals[rec.name].calls
+		for i, call := range calls {
 			if signals[rec.name].opaqueOrigins[call.env] {
 				continue
 			}
@@ -233,6 +235,14 @@ func addHTTPDependencies(apps []*serviceRecord, svcs map[string]*serviceRecord, 
 				continue
 			}
 			if producer != "" && producer != rec.name {
+				// JS calls arrive in source order. The location has no column,
+				// so skip hints when several requests occupy the same line.
+				if call.read != nil && (i == 0 || calls[i-1].location != call.location) && (i+1 == len(calls) || calls[i+1].location != call.location) {
+					if res.ResponseReads == nil {
+						res.ResponseReads = map[string]ResponseRead{}
+					}
+					res.ResponseReads[call.location] = *call.read
+				}
 				edges = append(edges, domain.InferredDepInfo{
 					Consumer: rec.name, Producer: producer, OperationKey: op, Source: "code:http", Evidence: call.location,
 				})

@@ -66,7 +66,9 @@ check_project() {
             check_impact airflow-core/src/airflow/api_fastapi/core_api/routes/public/version.py 33 \
                 "GET /api/v2/version" handler \
                 '.contract_state == "matched" and .registrations[0].handler.name == "get_version" and
-                 any(.call_sites[]; .consumer == "edge3" and (.location | endswith("NavTabs.tsx:38")))'
+                 any(.call_sites[]; .consumer == "edge3" and (.location | endswith("NavTabs.tsx:38")) and
+                     .possible_read.field == "version" and (.possible_read.body | endswith("NavTabs.tsx:39")) and
+                     (.possible_read.location | endswith("NavTabs.tsx:47")))'
             ;;
         microservices-demo)
             check_impact protos/demo.proto 26 "hipstershop.CartService/EmptyCart" contract \

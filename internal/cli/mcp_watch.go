@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/ashita-ai/tessera/internal/discovery"
 	"github.com/ashita-ai/tessera/internal/mcp"
 )
 
@@ -35,9 +36,16 @@ type agentWatchCheck struct {
 	Unknown      string      `json:"unknown,omitempty"`
 }
 
+func (c agentCall) readMatches(q impactQuery) bool {
+	return c.Read.Location != "" && (q.matches(c.Read.Body) || q.matches(c.Read.Location))
+}
+
+func (c agentCall) matches(q impactQuery) bool { return q.matches(c.Location) || c.readMatches(q) }
+
 type agentCall struct {
-	Consumer string `json:"consumer"`
-	Location string `json:"location"`
+	Read     discovery.ResponseRead `json:"possible_read,omitzero"`
+	Consumer string                 `json:"consumer"`
+	Location string                 `json:"location"`
 }
 
 func (p *localProject) Watch(ctx context.Context, request mcp.WatchRequest) (any, error) {
@@ -191,7 +199,7 @@ func (idx *reviewCallerIndex) resolveWatch(rule *operationWatch, check *agentWat
 		if dep.Consumer == "" || dep.Evidence == "" || !safeContextHit(contextHit{Producer: key.service, Consumer: dep.Consumer, Call: dep.Evidence}) {
 			continue
 		}
-		check.Calls = append(check.Calls, agentCall{dep.Consumer, dep.Evidence})
+		check.Calls = append(check.Calls, agentCall{Consumer: dep.Consumer, Location: dep.Evidence})
 	}
 	check.Calls = sampleCalls(check.Calls, impactQuery{})
 	const limit = 5
@@ -209,8 +217,8 @@ func (idx *reviewCallerIndex) resolveWatch(rule *operationWatch, check *agentWat
 // before repeats. A busy client should not crowd out a second service.
 func sampleCalls(calls []agentCall, q impactQuery) []agentCall {
 	slices.SortFunc(calls, func(a, b agentCall) int {
-		if q.file != "" && q.matches(a.Location) != q.matches(b.Location) {
-			if q.matches(a.Location) {
+		if q.file != "" && a.matches(q) != b.matches(q) {
+			if a.matches(q) {
 				return -1
 			}
 			return 1

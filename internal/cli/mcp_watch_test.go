@@ -32,7 +32,7 @@ func TestLocalWatchBaselineCallerAndControl(t *testing.T) {
 	if report.BaseCommit != base || report.HeadCommit != "" || report.Target.Status != "changed" || report.Target.Signal != "missing_registration" || report.Control == nil || report.Control.Signal != "none" || report.Control.Status != "unchanged" || report.Target.Registration != routes+":1" || report.Target.SpecPath != spec {
 		t.Fatalf("expected a missing handler, despite an identical spec: %+v", report)
 	}
-	if len(report.Target.Calls) != 1 || report.Target.Calls[0] != (agentCall{"reader", "services/reader/api.ts:1"}) || len(report.Control.Calls) != 1 || report.Control.Calls[0].Location != "services/reader/api.ts:2" {
+	if len(report.Target.Calls) != 1 || report.Target.Calls[0] != (agentCall{Consumer: "reader", Location: "services/reader/api.ts:1"}) || len(report.Control.Calls) != 1 || report.Control.Calls[0].Location != "services/reader/api.ts:2" {
 		t.Fatalf("incorrect caller scope: %+v %+v", report.Target, report.Control)
 	}
 	if len(report.Preview) != 1 || report.Preview[0].Delivered || report.Preview[0].Destination != "book-team" || strings.Contains(report.Preview[0].Text, "bookmarks") {

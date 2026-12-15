@@ -95,6 +95,26 @@ The tool uses physical source coordinates. It recognizes direct call and registr
 
 Literal status codes in rejected documents are diagnostic clues. A repeated path can hide an entire method, shown by an absent `method_line`. Tessera keeps the contract invalid and withholds watch arguments for the conflicting operation. It never chooses a winning definition. A pinned `--head` reuses the source index in the same session. Working files are read again on every lookup.
 
+### Follow a client read back to the request
+
+In the [bookshop](../getting-started/first-review.md), call `tessera_impact` with `{"file":"services/storefront/client.ts","line":4}`. The match includes `response_read` in `matched_by`. A call site can now include a `possible_read` object.
+
+```json
+{
+  "consumer": "storefront",
+  "location": "services/storefront/client.ts:2",
+  "possible_read": {
+    "field": "title",
+    "body": "services/storefront/client.ts:3",
+    "location": "services/storefront/client.ts:4"
+  }
+}
+```
+
+The three locations identify the request, response body and property access. Trace any of them. Tessera recognizes a narrow set of JavaScript and TypeScript patterns, including an awaited `fetch` followed by `response.json()` and a direct return, or an imported Axios method with a direct `response.data` access. It can also follow an inline React Query function that returns that body. Aliases, transformations, dynamically selected keys and multiple calls on one line can leave gaps.
+
+In `tessera_review`, look for `possible_read` on the caller evidence for an affected top-level property of a documented JSON success response. These locations refer to the **base revision**. Check the caller with a complete response where the property is absent or null. The hint cannot establish runtime usage, change `field_usage` or narrow the gate.
+
 ### Check a response key before deleting it
 
 A route match establishes the HTTP method and path. A caller may also use a field the contract never names. Trace the exact line of a Python dictionary assignment such as `result["progress"] = progress`. On a matched route with a supported OpenAPI success schema, `handler_write` compares the literal key with explicitly named top-level response properties.

@@ -73,7 +73,7 @@ var localTools = []toolSpec{
 		"spec_path":         textArg("Exact scanned spec_path for the target if multiple interfaces expose the same key."),
 		"commit":            textArg("Optional full head_commit previously returned by tessera_history. Defaults to the configured comparison."),
 	}, "service", "operation")},
-	{Name: "tessera_impact", Description: "Before editing a file or line, trace registered handlers, source calls and API definitions to operations and callers. Reports conflicting OpenAPI declarations and compares exact Python dictionary writes with documented JSON response keys. Static scope only. No match does not imply safety.", InputSchema: localSchema(map[string]any{
+	{Name: "tessera_impact", Description: "Before editing a file or line, trace registered handlers, source calls and API definitions to operations and callers. Follow supported JavaScript fetch calls to JSON property reads. Check conflicting OpenAPI declarations and Python dictionary writes against documented response keys. Static scope only. No match does not imply safety.", InputSchema: localSchema(map[string]any{
 		"file": textArg("Exact project-relative source or contract path from tessera_context. Keep any workspace prefix. Forward slashes only."),
 		"line": map[string]any{"type": "integer", "minimum": 1, "maximum": 2147483647, "description": "Optional 1-based physical line. Matches direct registration and caller locations, supported Go and Python handler bodies and explicit OpenAPI, Protobuf RPC and GraphQL root field declarations."},
 	}, "file")},

@@ -12,6 +12,8 @@ interface Declaration {
   method_line?: number;
   responses?: string[];
 }
+export interface ResponseRead { field: string; body: string; location: string }
+
 export interface ImpactHit {
   service: string;
   operation: string;
@@ -19,7 +21,11 @@ export interface ImpactHit {
   contract_state: "matched" | "conflict" | "invalid" | "ambiguous" | "source_only" | "spec_only" | "unknown";
   registrations?: { location: string; handler?: { name: string; file: string; start: number; end: number } }[];
   contracts?: { path: string; valid: boolean; definition?: { start: number; end: number }; declarations?: Declaration[] }[];
-  call_sites: { consumer: string; location: string }[];
+  call_sites: {
+    consumer: string;
+    location: string;
+    possible_read?: ResponseRead;
+  }[];
   omitted_sites?: number;
   watch_arguments?: WatchTarget;
   handler_write?: { line: number; key: string; named_in_success_response: boolean; allows_additional_properties: boolean };
@@ -80,6 +86,13 @@ export function parseLocation(value: string): ImpactQuery | undefined {
   if (raw === undefined) return { file };
   if (!/^[1-9]\d*$/.test(raw) || Number(raw) > 2147483647) return;
   return { file, line: Number(raw) };
+}
+
+// Keep the path on the request. Use a shorter label only when both
+// coordinates unambiguously point to the same source file.
+export function lineLabel(request: string, location: string) {
+  const line = parseLocation(location);
+  return line?.line && parseLocation(request)?.file === line.file ? `Line ${line.line}` : location;
 }
 
 // Compare literal status keys, never infer runtime behavior from the spec.

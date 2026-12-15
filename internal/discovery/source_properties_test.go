@@ -1,7 +1,7 @@
 package discovery
 
 import (
-	"slices"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -16,6 +16,7 @@ func FuzzClientEvidence(f *testing.F) {
 	f.Add("fetch('/0\r0')")
 	f.Add("fetch('https://example.org/items%23draft')")
 	f.Add("fetch(`/items/${item.id}`, {method: verb})")
+	f.Add("async function load() { const res = await fetch('/orders/1'); const data = await res.json(); return data.total; }")
 	f.Fuzz(func(t *testing.T, src string) {
 		if len(src) > 8192 {
 			t.Skip()
@@ -26,10 +27,13 @@ func FuzzClientEvidence(f *testing.F) {
 			return sig.calls
 		}
 		calls := scan()
-		if !slices.Equal(calls, scan()) {
+		if !reflect.DeepEqual(calls, scan()) {
 			t.Fatal("inconsistent call evidence")
 		}
 		for _, call := range calls {
+			if read := call.read; read != nil && (!jsName.MatchString(read.Field) || !strings.HasPrefix(read.Location, "app.ts:") || !strings.HasPrefix(read.Body, "app.ts:")) {
+				t.Fatalf("invalid read: %+v", read)
+			}
 			if !strings.HasPrefix(call.location, "app.ts:") || strings.ContainsAny(call.key, "?#\r\n") {
 				t.Fatalf("invalid evidence: %+v", call)
 			}
