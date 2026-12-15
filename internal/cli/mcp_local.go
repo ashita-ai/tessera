@@ -15,6 +15,7 @@ import (
 // from history can be selected. Working files are read anew on each call.
 type localProject struct {
 	dir, base, head string
+	frozenBase      string
 	listed          map[string]string
 	callers         reviewCallerIndex
 }
@@ -49,7 +50,7 @@ func newLocalProject(ctx context.Context, dir, base, head string, baseSet, headS
 	return &localProject{dir: dir, base: base, head: head, listed: make(map[string]string)}, nil
 }
 
-func (p *localProject) Review(ctx context.Context, commit, findingID string, limit, offset int) (any, error) {
+func (p *localProject) Review(ctx context.Context, commit, findingID string, limit, offset int, freeze bool) (any, error) {
 	base, head := p.base, p.head
 	if commit != "" {
 		var ok bool
@@ -59,7 +60,13 @@ func (p *localProject) Review(ctx context.Context, commit, findingID string, lim
 		}
 		head = commit
 	}
-	report, err := reviewRange(ctx, p.dir, base, head)
+	var report *reviewReport
+	var err error
+	if freeze {
+		report, err = reviewFrozenRange(ctx, p.dir, base, head, &p.frozenBase)
+	} else {
+		report, err = reviewRange(ctx, p.dir, base, head)
+	}
 	if err != nil {
 		return nil, errors.New("cannot compare tracked files. Check for a local Git baseline or use tessera_context to inspect the directory")
 	}

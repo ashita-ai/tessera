@@ -12,6 +12,22 @@ tessera review --base origin/main --head HEAD -f brief --limit 3
 
 The [brief](mcp-agents.md#read-the-brief) includes caller and route checks by default. Pass `--routes=false` to omit route checks or also set `--callers=false` to skip both scans. Use `--offset` with the returned `next_offset`. For a single finding, pass `--finding ID` to page through its evidence. Gate status and coverage always apply to the full comparison. Keep the JSON on stdout when the command exits nonzero. Diagnostics use stderr.
 
+### Test a contract freeze
+
+Run `tessera explore . --head HEAD`, choose **Explore contracts** and select **Test contract freeze**. The catalog separates API files, inferred drafts and HTTP routes found in source. A route outside OpenAPI can be intentional. Filter to **With source callers** to see who depends on it.
+
+A freeze checks compatibility across the selected project. It allows compatible additions. In addition to the ordinary gate, it fails on missing HTTP registrations, Go JSON advisories and reported route or Go JSON comparison errors. Verify inferred changes with both versions of the reader and writer. The freeze can block a change even when `breaking_count` is zero.
+
+For a long-lived baseline, resolve a known good revision once and save the full commit ID as `BASELINE_SHA` in CI. Fetch that commit and run this in the same project directory on each candidate.
+
+```sh
+tessera review --freeze --base "${BASELINE_SHA:?Set the baseline commit}" --head HEAD -f brief
+```
+
+The browser leaves CI untouched. For a working tree, omit `--head` and choose **Freeze baseline and check**. The first freeze pins the resolved base until the local server stops. Recheck after edits or commits. Stage new files to include them. Ordinary review still follows its configured Git ref.
+
+A pass covers the supported checks. Keeping a route while changing pagination, ordering or transaction behavior can still break callers. A freeze brief can flag a changed caller line and an edit to the file registering the same route outside OpenAPI. This is a reason to test both versions together. It cannot establish that the handler changed behavior.
+
 ### Reproduce a change from Git
 
 ```sh

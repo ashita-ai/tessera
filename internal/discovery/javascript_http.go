@@ -610,8 +610,24 @@ func (s *jsScope) requestURLs(args []jsToken, firstOnly, fetch bool) []string {
 	return nil
 }
 
+// An awaited api.get(path, options) is a client request. A bare
+// api.get(path, handler) can register a route. Require the await and
+// an API receiver rather than inferring HTTP from arbitrary map lookups.
+func jsAwaitedAPI(before []jsToken) bool {
+	n := len(before)
+	if n < 3 || before[n-1].value != "." {
+		return false
+	}
+	i := n - 2
+	if i >= 3 && before[i-1].value == "." && jsName.MatchString(before[i].value) {
+		i -= 2
+	}
+	return !before[i].literal && before[i].value == "api" &&
+		!before[i-1].literal && before[i-1].value == "await"
+}
+
 func analyzeJSHTTP(sig *codeSignals, path, content string) string {
-	if !strings.Contains(content, "etch") && !strings.Contains(content, "equest") && !strings.Contains(content, "axios") && !strings.Contains(content, "://") && !strings.Contains(content, ".env") && !reJSRoute.MatchString(content) {
+	if !strings.Contains(content, "etch") && !strings.Contains(content, "equest") && !strings.Contains(content, "axios") && !(strings.Contains(content, "await") && strings.Contains(content, "api")) && !strings.Contains(content, "://") && !strings.Contains(content, ".env") && !reJSRoute.MatchString(content) {
 		return content
 	}
 	tokens, content := jsTokens(content)
@@ -634,9 +650,13 @@ func analyzeJSHTTP(sig *codeSignals, path, content string) string {
 			scope.declaration(tokens[i:])
 			continue
 		}
+		var method string
 		if i >= 2 && tokens[i-1].value == "." && isHTTPMethod(strings.ToUpper(t.value)) {
-			switch tokens[i-2].value {
-			case "app", "router", "server", "fastify", "hono", "api":
+			receiver := tokens[i-2].value
+			switch {
+			case receiver == "axios" || jsAwaitedAPI(tokens[:i]):
+				method = strings.ToUpper(t.value)
+			case receiver == "app" || receiver == "router" || receiver == "server" || receiver == "fastify" || receiver == "hono" || receiver == "api":
 				// A handler body can be long. Only the opening argument
 				// is necessary to recognize a literal route registration.
 				args := tokens[i+1:]
@@ -649,11 +669,8 @@ func analyzeJSHTTP(sig *codeSignals, path, content string) string {
 		if i+1 >= len(tokens) || (tokens[i+1].value != "(" && tokens[i+1].value != "<") {
 			continue
 		}
-		var method string
 		if i == 0 || tokens[i-1].value != "." {
 			method = scope.lookup(t.value).forward
-		} else if i >= 2 && tokens[i-2].value == "axios" && isHTTPMethod(strings.ToUpper(t.value)) {
-			method = strings.ToUpper(t.value)
 		}
 		if method == "" && !jsRequestName(t.value) {
 			continue

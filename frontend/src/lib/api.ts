@@ -18,6 +18,8 @@ export interface ExploreSession {
   review_base?: string;
   review_head?: string;
   route_match_count?: number;
+  unmatched_routes?: number;
+  called_unmatched_routes?: number;
   source: "repository" | "kubernetes" | "workspace";
   name: string;
   inputs?: string[];
@@ -93,6 +95,11 @@ export interface GoJSONScan {
 }
 
 export interface ReviewBrief {
+  freeze?: boolean;
+  gate: "pass" | "fail";
+  gate_reason?: string;
+  base_commit: string;
+  head_commit?: string;
   status: "breaking" | "incomplete" | "needs_review" | "no_findings";
   coverage: { route_check: string };
   next_action: string;
@@ -102,7 +109,7 @@ export interface ReviewBrief {
     summary: string;
     operation?: string;
     path?: string;
-    evidence?: Array<{ operation?: string; consumer?: string; producer?: string; decode?: string; call?: string }>;
+    evidence?: Array<{ operation?: string; consumer?: string; producer?: string; decode?: string; call?: string; registration?: string }>;
   }>;
 }
 
@@ -897,6 +904,8 @@ export const api = {
   // Health & Stats
   health: () => req<HealthResponse>("/healthz"),
   exploreScan: (signal?: AbortSignal) => req<DiscoverScanResult>("/api/v1/explore/scan", { signal, cache: "no-store" }),
+  exploreFreeze: (signal: AbortSignal) =>
+    req<ExploreReview>("/api/v1/explore/review?freeze=true", { method: "POST", signal, cache: "no-store" }),
   exploreHistory: (signal: AbortSignal) =>
     req<ExploreHistory>("/api/v1/explore/history", { method: "POST", signal, cache: "no-store" }),
   exploreReview: (signal: AbortSignal, routes = false, history?: string) =>

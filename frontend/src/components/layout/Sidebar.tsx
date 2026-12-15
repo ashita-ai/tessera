@@ -12,6 +12,7 @@ import {
   DriftIcon,
   ExternalLinkIcon,
   GraphIcon,
+  FolderScanIcon,
   ServiceIcon,
   TeamIcon,
 } from "@/components/shared/Icons";
@@ -20,6 +21,7 @@ interface NavItem {
   to: string;
   label: string;
   icon: typeof GraphIcon;
+  scanOnly?: boolean;
   badgeKey?: "changesets" | "drift";
 }
 
@@ -35,6 +37,7 @@ const groups: { title: string; links: NavItem[] }[] = [
   {
     title: "Contracts",
     links: [
+      { to: "/contracts", label: "Contract catalog", icon: FolderScanIcon, scanOnly: true },
       { to: "/changesets", label: "ChangeSets", icon: ChangeSetIcon, badgeKey: "changesets" },
       { to: "/drift", label: "Drift", icon: DriftIcon, badgeKey: "drift" },
       { to: "/diff", label: "Diff Sandbox", icon: DiffIcon },
@@ -76,7 +79,7 @@ export function Sidebar({ open, onClose }: Props) {
       {groups.map(({ title, links }) => (
         <div key={title} className="space-y-0.5">
           <h2 className="px-3 pb-1 text-2xs font-semibold uppercase tracking-widest text-t3">{title}</h2>
-          {links.map(({ to, label, icon: Icon, badgeKey }) => (
+          {links.filter((item) => !item.scanOnly || (health?.explore && health.explore.source !== "kubernetes")).map(({ to, label, icon: Icon, badgeKey }) => (
             <NavLink
               key={to}
               to={to}

@@ -7,6 +7,7 @@ import { ServicesPage } from "@/pages/ServicesPage";
 import { ChangeSetsPage } from "@/pages/ChangeSetsPage";
 import { DriftPage } from "@/pages/DriftPage";
 
+const ContractsPage = lazy(() => import("@/pages/ContractsPage").then((m) => ({ default: m.ContractsPage })));
 const ServiceDetailPage = lazy(() => import("@/pages/ServiceDetailPage").then((m) => ({ default: m.ServiceDetailPage })));
 const DiscoveryPage = lazy(() => import("@/pages/DiscoveryPage").then((m) => ({ default: m.DiscoveryPage })));
 const TeamsPage = lazy(() => import("@/pages/TeamsPage").then((m) => ({ default: m.TeamsPage })));
@@ -24,6 +25,7 @@ export default function App() {
             <Route path="/services" element={<ServicesPage />} />
             <Route path="/services/:id" element={<ServiceDetailPage />} />
             <Route path="/discovery" element={<DiscoveryPage />} />
+            <Route path="/contracts" element={<ContractsPage />} />
             <Route path="/changesets" element={<ChangeSetsPage />} />
             <Route path="/changesets/:id" element={<ChangeSetDetailPage />} />
             <Route path="/drift" element={<DriftPage />} />

@@ -24,7 +24,8 @@ type RouteRemoval struct {
 
 // RouteIndex retains only source registrations and their base evidence.
 type RouteIndex struct {
-	routes []RouteRemoval
+	routes    []RouteRemoval
+	unmatched []int
 }
 
 func reviewRouteShape(key string) string {
@@ -84,7 +85,12 @@ func NewRouteIndex(result *AutoDetectResult) *RouteIndex {
 				r.Guidance = "Check readiness, liveness, startup and monitoring configuration for this path before removing the handler."
 			}
 			claim(calledOperation{service, shape}, i)
-			m := matches[registration{service, route}]
+			m, matched := matches[registration{service, route}]
+			if !matched {
+				// A conflicting pair of possible spec matches is not
+				// evidence that a route lacks a matched contract.
+				index.unmatched = append(index.unmatched, i)
+			}
 			if m.Operation != "" && (m.Location == "" || m.Location == location) {
 				r.Operation, r.SpecPath = m.Operation, m.SpecPath
 				claim(calledOperation{service, reviewRouteShape(m.Operation)}, i)
@@ -113,6 +119,37 @@ func NewRouteIndex(result *AutoDetectResult) *RouteIndex {
 	return index
 }
 
+// RouteCallers identifies a source registration and the callers in its base revision.
+type RouteCallers struct {
+	ServiceName, Route, Location string
+	Callers                      []domain.InferredDepInfo
+}
+
+// UnmatchedRouteCallers returns registrations with known callers, no matching
+// base spec, and no removal in the completed route comparison.
+func (base *RouteIndex) UnmatchedRouteCallers(removed []RouteRemoval) []RouteCallers {
+	missing := make(map[calledOperation]bool, len(removed))
+	for _, r := range removed {
+		missing[calledOperation{r.ServiceName, r.Route}] = true
+	}
+	var out []RouteCallers
+	for _, i := range base.unmatched {
+		r := base.routes[i]
+		if len(r.Callers) != 0 && !missing[calledOperation{r.ServiceName, r.Route}] {
+			out = append(out, RouteCallers{r.ServiceName, r.Route, r.Location, cloneRouteCallers(r.Callers)})
+		}
+	}
+	return out
+}
+
+func cloneRouteCallers(callers []domain.InferredDepInfo) []domain.InferredDepInfo {
+	out := slices.Clone(callers)
+	for i := range out {
+		out[i].UsedFields = slices.Clone(out[i].UsedFields)
+	}
+	return out
+}
+
 // MissingFrom compares the same service, verb and registered path shape.
 // Handler locations, parameter spelling and current documentation may change.
 func (base *RouteIndex) MissingFrom(current *AutoDetectResult) []RouteRemoval {
@@ -130,10 +167,7 @@ func (base *RouteIndex) MissingFrom(current *AutoDetectResult) []RouteRemoval {
 		if present[calledOperation{r.ServiceName, reviewRouteShape(r.Route)}] {
 			continue
 		}
-		r.Callers = slices.Clone(r.Callers)
-		for i := range r.Callers {
-			r.Callers[i].UsedFields = slices.Clone(r.Callers[i].UsedFields)
-		}
+		r.Callers = cloneRouteCallers(r.Callers)
 		missing = append(missing, r)
 	}
 	return missing

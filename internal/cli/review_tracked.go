@@ -11,6 +11,38 @@ import (
 	"strings"
 )
 
+// Git diff can report a clean tree even after tracked files change when
+// the index asks Git to skip their contents. Check before the no-edits
+// shortcut as well as when unrelated files have visible modifications.
+func checkFreezeIndex(ctx context.Context, dir string) error {
+	return snapshotGit(ctx, dir, []string{"ls-files", "-v", "-z", "--", "."}, nil, func(r *bufio.Reader) error {
+		remaining := 64 << 20
+		for n := 0; ; n++ {
+			line, err := r.ReadSlice(0)
+			if err == io.EOF && len(line) == 0 {
+				return nil
+			}
+			if err != nil || len(line) < 4 || line[1] != ' ' {
+				return fmt.Errorf("invalid Git index entry")
+			}
+			remaining -= len(line)
+			if n >= reviewSnapshotFiles || remaining < 0 {
+				return fmt.Errorf("Git index exceeds the route review limit. Check a smaller directory")
+			}
+			switch line[0] {
+			case 'H':
+				// Tracked and visible to Git.
+			case 'S', 's':
+				return fmt.Errorf("Git marks %q as skip-worktree. Check a complete working tree or compare commits with --head", line[2:len(line)-1])
+			case 'h':
+				return fmt.Errorf("Git marks %q as assume-unchanged. Check a complete working tree or compare commits with --head", line[2:len(line)-1])
+			default:
+				return fmt.Errorf("resolve Git index conflicts before checking the working tree")
+			}
+		}
+	})
+}
+
 // Restrict source analysis to files in the index. The actual bytes come from
 // the working tree so unstaged edits and deletions are part of the review.
 // ReadDir filters the listing as well as Open. In particular an untracked

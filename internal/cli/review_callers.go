@@ -34,8 +34,15 @@ type reviewCallerIndex struct {
 }
 
 func (idx *reviewCallerIndex) annotate(ctx context.Context, dir string, r *reviewReport, routes bool) {
+	routes = routes || r.freeze
 	if routes {
 		r.RouteScan = newReviewRouteScan(r.BaseCommit)
+		if r.freeze && r.HeadCommit == "" {
+			if err := checkFreezeIndex(ctx, dir); err != nil {
+				r.RouteScan.Error = err.Error()
+				return
+			}
+		}
 	}
 	wire := r.WireScan.hasDecoders()
 	if r.Breaking > 0 || wire {
@@ -43,7 +50,7 @@ func (idx *reviewCallerIndex) annotate(ctx context.Context, dir string, r *revie
 			Commit:  r.BaseCommit,
 			Summary: "Possible callers from tracked source in the base revision. Missing matches do not establish that an operation is unused.",
 		}
-	} else if !routes || !r.hasEdits {
+	} else if !routes || len(r.edits) == 0 {
 		return
 	}
 	if idx.commit != r.BaseCommit || wire && idx.wire == nil {
@@ -84,6 +91,8 @@ func (idx *reviewCallerIndex) annotate(ctx context.Context, dir string, r *revie
 	if routes {
 		if err := r.RouteScan.compare(ctx, dir, r.HeadCommit, idx.routes); err != nil {
 			r.RouteScan.Error = err.Error()
+		} else if r.freeze {
+			r.compareRouteCallers(ctx, dir, idx.routes)
 		}
 	}
 }

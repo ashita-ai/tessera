@@ -225,3 +225,57 @@ def read(): pass`, svc))
 	}
 	t.Fatalf("missing mounted operation evidence: %+v", res.Dependencies)
 }
+
+func TestPythonStaticRouterFormat(t *testing.T) {
+	got := scanPythonRoutes(t, map[string]string{
+		"shop/main.py": `from shop import books as inventory
+app = FastAPI()
+base = "/api/v3"
+app.include_router(
+    inventory.router,
+    prefix=f"{base}/catalog",
+    tags=["public"],
+)`,
+		"shop/books.py": `collection = "/books"
+router = APIRouter(prefix=F'{collection}/editions')
+@router.get("/{isbn}")
+def detail(): pass
+@router.post("")
+def add(): pass`,
+	})
+	want := map[string]string{
+		"GET /api/v3/catalog/books/editions/{isbn}": "shop/books.py:3",
+		"POST /api/v3/catalog/books/editions":       "shop/books.py:5",
+	}
+	if !maps.Equal(got, want) {
+		t.Fatalf("registrations %v, want %v", got, want)
+	}
+}
+
+func TestPythonUnknownRouterFormat(t *testing.T) {
+	for _, tc := range []struct{ name, setup, expression string }{
+		{"attribute", "", "{settings.base}/items"},
+		{"call", "", "{base()}/items"},
+		{"conversion", "", "{base!r}/items"},
+		{"format spec", "", "{base:3}/items"},
+		{"second placeholder", "", "{base}/{dynamic}"},
+		{"dynamic input", "base = load_prefix()", "{base}/items"},
+		{"conditional", "if debug:\n    base = settings.base", "{base}/items"},
+		{"compound", "base += suffix", "{base}/items"},
+		{"import", "from settings import base", "{base}/items"},
+		{"too long", "", "{base}/" + strings.Repeat("x", 2048)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := scanPythonRoutes(t, map[string]string{"app.py": fmt.Sprintf(`app = FastAPI()
+base = "/v1"
+router = APIRouter()
+@router.get("/detail")
+def detail(): pass
+%s
+app.include_router(router,prefix=f"%s")`, tc.setup, tc.expression)})
+			if len(got) != 0 {
+				t.Fatalf("unverified route %v", got)
+			}
+		})
+	}
+}

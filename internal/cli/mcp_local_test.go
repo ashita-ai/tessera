@@ -189,3 +189,50 @@ func TestBriefCanOmitSourceScans(t *testing.T) {
 		t.Fatalf("unexpected scan %s %v", out, err)
 	}
 }
+
+func TestLocalFreeze(t *testing.T) {
+	p := newRangeFixture(t)
+	const route = "services/shop/router.ts"
+	p.write(route, "router.get('/books', list)\n")
+	base := p.save()
+	p.write(route, "router.get('/catalog', list)\n")
+	got := localSession(t, p.dir, []string{
+		`{"name":"tessera_review","arguments":{"freeze":true}}`,
+		`{"name":"tessera_review","arguments":{"freeze":"true"}}`,
+		`{"name":"tessera_review"}`,
+	})
+	out, err := runCLI(t, "review", p.dir, "--freeze", "-f", "brief")
+	if err == nil || got[0].Result.Failed || string(got[0].Result.Structured) != strings.TrimSpace(out) {
+		t.Fatalf("expected same freeze decision from CLI and MCP: %s %v %s", out, err, got[0].Result.Structured)
+	}
+	if !got[1].Result.Failed || got[2].Result.Failed || !bytes.Contains(got[2].Result.Structured, []byte(`"gate":"pass"`)) {
+		t.Fatalf("invalid or ordinary request got unexpected response: %+v", got)
+	}
+
+	project, err := newLocalProject(t.Context(), p.dir, "HEAD", "", false, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := func(commit string, freeze bool, wantBase, gate string) {
+		t.Helper()
+		result, err := project.Review(t.Context(), commit, "", 5, 0, freeze)
+		if err != nil {
+			t.Fatal(err)
+		}
+		brief := result.(reviewBrief)
+		if brief.Base != wantBase || brief.Gate != gate || brief.Freeze != freeze {
+			t.Fatalf("wrong baseline or decision: %+v", brief)
+		}
+	}
+	check("", true, base, "fail")
+	next := p.save()
+	p.write(route, "router.get('/catalog', list)\nrouter.get('/sale', sale)\n")
+	p.write("services/shop/openapi.yaml", callerSpec)
+	head := p.save()
+	check("", false, head, "pass")
+	if _, err := project.History(t.Context(), 5, 0); err != nil {
+		t.Fatal(err)
+	}
+	check(head, true, next, "pass")
+	check("", true, base, "fail")
+}

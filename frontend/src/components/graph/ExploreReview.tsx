@@ -4,7 +4,7 @@ import { ProtocolBadge } from "@/components/shared/Badges";
 import { GitBranchIcon, RefreshIcon } from "@/components/shared/Icons";
 import { Modal } from "@/components/shared/Modal";
 import { api, type ExploreHistory, type HistoryEntry, type ServiceGraph, type ExploreReview, type ExploreReviewCaller, type ExploreReviewFile, type ExploreReviewRoute } from "@/lib/api";
-import { filterReviewFiles, filterReviewRoutes, reviewChanges, reviewMatchesSession, reviewSubtitle, reviewSummary, routeResult, type ReviewRow } from "@/lib/exploreReview";
+import { freezeHeading, filterReviewFiles, filterReviewRoutes, reviewChanges, reviewMatchesSession, reviewSubtitle, reviewSummary, routeResult, type ReviewRow } from "@/lib/exploreReview";
 import { historyMapContext, historyMatchesSession } from "@/lib/exploreHistory";
 import { cn, extractErrorMessage } from "@/lib/utils";
 import { pageSize, ReviewList, ReviewPage } from "./ExploreReviewList";
@@ -161,7 +161,7 @@ interface ComparisonProps {
   historyAction: ReactNode;
 }
 
-function Comparison({ state, base, head, graph, check, historyAction }: ComparisonProps) {
+export function Comparison({ state, base, head, graph, check, historyAction }: ComparisonProps) {
   const again = useRef<HTMLButtonElement>(null);
   const report = state.status === "done" ? state.data : undefined;
   const summary = useMemo(() => report && reviewSummary(report), [report]);
@@ -169,14 +169,20 @@ function Comparison({ state, base, head, graph, check, historyAction }: Comparis
   const sharedFailure = state.routes && !!summary?.callerError && summary.callerError === report?.route_scan?.error;
   const routeOnly = state.routes && report && !summary?.rows.length ? routeResult(report).scan?.removed.length : 0;
   const contractRisk = !!(summary?.breaking || summary?.invalid);
-  const wireFirst = !!summary?.wire?.advisory && !contractRisk && !routeOnly;
+  const freeze = report?.brief?.freeze;
+  const wireFirst = !!summary?.wire?.advisory && !contractRisk && !routeOnly && !freeze;
+  const blocked = contractRisk || report?.brief?.gate === "fail";
+  const advisory = routeOnly || wireFirst || report?.brief?.status === "needs_review";
+  const heading = state.status === "pending" ? checking :
+    freeze ? freezeHeading(report) :
+    routeOnly ? routeAdvisory(routeOnly) : summary?.headline ?? "Review unavailable";
 
   return (
     <>
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div role="status" className="min-w-0">
-          <h3 className={cn("text-sm font-semibold", contractRisk ? "text-red" : routeOnly || wireFirst ? "text-amber" : "text-t1")}>
-            {state.status === "pending" ? checking : routeOnly ? routeAdvisory(routeOnly) : summary?.headline ?? "Review unavailable"}
+          <h3 className={cn("text-sm font-semibold", blocked ? "text-red" : advisory ? "text-amber" : "text-t1")}>
+            {heading}
           </h3>
           <p>
             {!!summary?.rows.length && `${summary.rows.length} contract ${summary.rows.length === 1 ? "file" : "files"} · `}
@@ -203,6 +209,18 @@ function Comparison({ state, base, head, graph, check, historyAction }: Comparis
         </div>
       </div>
       {state.status === "failed" && <p role="alert" className="rounded-md bg-amber-dim p-3 text-amber">{state.message}</p>}
+      {report?.brief?.freeze && (
+        <div className="space-y-2">
+          {report.brief.gate_reason && <p className="font-medium text-t1">{report.brief.gate_reason}</p>}
+          {!report.files.length && !routeOnly && <p>No tracked API specification changed. The catalog may include inferred drafts.</p>}
+          <p>Route checks look for missing handlers. They cannot verify behavior such as pagination or field use.</p>
+          <details>
+            <summary className="cursor-pointer font-medium text-accent">Use this baseline in CI</summary>
+            <p className="my-1">Run from the same project directory with both commits available. This compares the checked-out commit with the frozen base.</p>
+            <code className="block select-all rounded bg-bg p-2 text-t1">tessera review --freeze --base {report.base_commit} --head HEAD -f brief</code>
+          </details>
+        </div>
+      )}
       {report?.brief && <ReviewFocus brief={report.brief} />}
       {summary?.wire && <ReviewWire graph={graph} wire={summary.wire} lead={wireFirst} head={head} />}
       {report && state.routes && <ReviewRoutes report={report} sharedFailure={sharedFailure} />}

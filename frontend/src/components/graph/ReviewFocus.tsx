@@ -36,6 +36,7 @@ export function ReviewFocus({ brief }: { brief: ReviewBrief }) {
           {evidence?.consumer && <span>{evidence.consumer} → {evidence.producer}</span>}
           {operation && <code className="select-all text-t1">{operation}</code>}
           {site && <code className="select-all">{evidence?.decode ? "Base decoder · " : evidence?.call ? "Base caller · " : ""}{site}</code>}
+          {evidence?.registration && evidence.registration !== site && <code className="select-all">Base registration · {evidence.registration}</code>}
         </div>
       )}
       <p className="max-w-prose text-t1">{brief.next_action}</p>

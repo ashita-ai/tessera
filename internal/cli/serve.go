@@ -187,13 +187,7 @@ func runServer(cmd *cobra.Command, cfg config.Config, start serverStart) error {
 			if err != nil {
 				return fmt.Errorf("encode local scan: %w", err)
 			}
-			if n := len(scanResp.ImplementationFindings); n > 0 {
-				msg := "1 source and contract finding"
-				if n > 1 {
-					msg = fmt.Sprintf("%d source and contract findings", n)
-				}
-				info.Warnings = append(info.Warnings, msg+". Open the scan report for details.")
-			}
+			describeExploreCoverage(info, scanResp.ImplementationFindings)
 		}
 		logger.Info("startup scan imported",
 			"target", scanResp.Path,

@@ -10,16 +10,18 @@ import (
 // ExploreInfo describes a local snapshot. It contains no configuration values,
 // absolute paths or repository URLs.
 type ExploreInfo struct {
-	Inputs          []string `json:"inputs,omitempty"`
-	ReviewBase      string   `json:"review_base,omitempty"`
-	ReviewHead      string   `json:"review_head,omitempty"`
-	RouteMatchCount int      `json:"route_match_count,omitempty"`
-	Source          string   `json:"source"`
-	Name            string   `json:"name"`
-	Services        int      `json:"services"`
-	Contracts       int      `json:"contracts"`
-	Dependencies    int      `json:"dependencies"`
-	Warnings        []string `json:"warnings,omitempty"`
+	Inputs                []string `json:"inputs,omitempty"`
+	ReviewBase            string   `json:"review_base,omitempty"`
+	ReviewHead            string   `json:"review_head,omitempty"`
+	UnmatchedRoutes       int      `json:"unmatched_routes,omitempty"`
+	CalledUnmatchedRoutes int      `json:"called_unmatched_routes,omitempty"`
+	RouteMatchCount       int      `json:"route_match_count,omitempty"`
+	Source                string   `json:"source"`
+	Name                  string   `json:"name"`
+	Services              int      `json:"services"`
+	Contracts             int      `json:"contracts"`
+	Dependencies          int      `json:"dependencies"`
+	Warnings              []string `json:"warnings,omitempty"`
 }
 
 // Config holds runtime configuration for the Tessera server.

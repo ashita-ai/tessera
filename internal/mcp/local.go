@@ -10,7 +10,7 @@ import (
 // filesystem path, run a command, or substitute a Git ref for a listed pair.
 type LocalProject interface {
 	Context(ctx context.Context, query string, limit, offset int) (any, error)
-	Review(ctx context.Context, commit, findingID string, limit, offset int) (any, error)
+	Review(ctx context.Context, commit, findingID string, limit, offset int, freeze bool) (any, error)
 	History(ctx context.Context, limit, offset int) (any, error)
 }
 
@@ -41,6 +41,7 @@ var localTools = []toolSpec{
 		"query": map[string]any{"type": "string", "description": "Case-insensitive substring, e.g. GET /books or services/catalog. Omit for a project overview."},
 	})},
 	{Name: "tessera_review", Description: "After editing, review tracked contract, Go JSON and HTTP route changes. Read the decision, evidence and coverage before advising a human. No untracked files or live traffic. Omit commit for the configured comparison.", InputSchema: localSchema(map[string]any{
+		"freeze":     map[string]any{"type": "boolean", "description": "Use the compatibility freeze gate. Missing HTTP registrations, Go JSON advisories and incomplete comparisons also fail. Pins the working tree baseline on first use for this session. Listed commit pairs remain independent."},
 		"finding_id": textArg("From a finding with other_evidence. Returns that finding only, with limit and offset applied to its evidence. Repeat the original commit selection."),
 		"commit":     map[string]any{"type": "string", "description": "Optional full head_commit returned by tessera_history in this session. Compares that commit to its first parent."},
 	})},
@@ -60,7 +61,8 @@ func (s *Server) callLocal(ctx context.Context, name string, args map[string]any
 	case "tessera_review":
 		commit, _ := args["commit"].(string)
 		id, _ := args["finding_id"].(string)
-		return s.local.Review(ctx, commit, id, limit, int(offset))
+		freeze, _ := args["freeze"].(bool)
+		return s.local.Review(ctx, commit, id, limit, int(offset), freeze)
 	case "tessera_history":
 		return s.local.History(ctx, limit, int(offset))
 	}

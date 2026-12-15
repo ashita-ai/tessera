@@ -151,3 +151,37 @@ func TestRouteIndexAmbiguity(t *testing.T) {
 		t.Fatal("compared an unavailable scan")
 	}
 }
+
+func TestUnmatchedRouteCallers(t *testing.T) {
+	const service = "catalog"
+	locations := map[string]string{
+		"GET /items": "books.py:1", "GET /authors": "books.py:2", "GET /reviews": "books.py:3",
+		"GET /titles": "books.py:4", "GET /other": "books.py:5",
+	}
+	base := &discovery.AutoDetectResult{RouteLocations: map[string]map[string]string{service: locations}}
+	for route := range locations {
+		if route != "GET /other" {
+			base.Dependencies = append(base.Dependencies, domain.InferredDepInfo{
+				Producer: service, Consumer: "reader", OperationKey: route, Source: "code:http", Evidence: "main.go:1",
+			})
+		}
+	}
+	match := func(route, spec string) domain.RouteMatch {
+		return domain.RouteMatch{ServiceName: service, Route: route, Operation: route, SpecPath: spec}
+	}
+	base.RouteMatches = []domain.RouteMatch{
+		match("GET /items", "inferred:catalog/openapi.yaml"),
+		match("GET /authors", "api.yaml"),
+		match("GET /reviews", "first.yaml"), match("GET /reviews", "second.yaml"),
+	}
+	index := discovery.NewRouteIndex(base)
+	delete(locations, "GET /titles")
+	removed := index.MissingFrom(base)
+	for range 2 {
+		got := index.UnmatchedRouteCallers(removed)
+		if len(got) != 1 || got[0].Route != "GET /items" || len(got[0].Callers) != 1 || got[0].Callers[0].Consumer != "reader" {
+			t.Fatalf("expected one remaining route without matched spec: %+v", got)
+		}
+		got[0].Callers[0].Consumer = "modified"
+	}
+}
