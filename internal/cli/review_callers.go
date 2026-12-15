@@ -11,6 +11,7 @@ import (
 
 	"github.com/ashita-ai/tessera/internal/discovery"
 	"github.com/ashita-ai/tessera/internal/domain"
+	"github.com/ashita-ai/tessera/internal/engine"
 )
 
 // Caller evidence is advisory. It can never downgrade a breaking verdict.
@@ -107,6 +108,24 @@ type reviewOperation struct {
 	service, key string
 }
 
+// A physical file may be split into several service-specific contracts.
+// Resolve keys from each projection before grouping them by source path.
+func reviewOperations(reg *engine.Registry, spec discovery.AutoDetectSpec) ([]reviewOperation, error) {
+	eng, err := reg.Get(spec.Protocol)
+	if err != nil {
+		return nil, err
+	}
+	parsed, err := eng.Parse(spec.Content)
+	if err != nil {
+		return nil, err
+	}
+	keys := make([]reviewOperation, 0, len(parsed.Operations))
+	for _, op := range parsed.Operations {
+		keys = append(keys, reviewOperation{spec.ServiceName, op.Key})
+	}
+	return keys, nil
+}
+
 func indexReviewCallers(found *discovery.AutoDetectResult) reviewCallerIndex {
 	reg := newEngineRegistry()
 	// A dependency names a service and operation. If two documents on the
@@ -115,18 +134,12 @@ func indexReviewCallers(found *discovery.AutoDetectResult) reviewCallerIndex {
 	operations := map[string][]reviewOperation{}
 	unreadable := map[string]error{}
 	for _, spec := range found.Specs {
-		eng, err := reg.Get(spec.Protocol)
+		keys, err := reviewOperations(reg, spec)
 		if err != nil {
 			unreadable[spec.RelPath] = err
 			continue
 		}
-		parsed, err := eng.Parse(spec.Content)
-		if err != nil {
-			unreadable[spec.RelPath] = err
-			continue
-		}
-		for _, op := range parsed.Operations {
-			key := reviewOperation{spec.ServiceName, op.Key}
+		for _, key := range keys {
 			owners[key]++
 			operations[spec.RelPath] = append(operations[spec.RelPath], key)
 		}

@@ -4,12 +4,15 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"io"
 	"io/fs"
 	"slices"
 	"strings"
 
 	"github.com/ashita-ai/tessera/internal/discovery"
 	"github.com/ashita-ai/tessera/internal/domain"
+	graphqlengine "github.com/ashita-ai/tessera/internal/engine/graphql"
+	grpcengine "github.com/ashita-ai/tessera/internal/engine/grpc"
 	"github.com/ashita-ai/tessera/internal/engine/openapi"
 )
 
@@ -50,7 +53,13 @@ type impactRegistration struct {
 	Handler  *discovery.HandlerSpan `json:"handler,omitempty"`
 }
 
+type operationRange struct {
+	Start int `json:"start"`
+	End   int `json:"end"`
+}
+
 type impactSpec struct {
+	Definition   *operationRange         `json:"definition,omitempty"`
 	Path         string                  `json:"path"`
 	Valid        bool                    `json:"valid"`
 	Declarations []openapi.OperationSite `json:"declarations,omitempty"`
@@ -109,7 +118,6 @@ func (p *localProject) Impact(ctx context.Context, file string, line, limit, off
 }
 
 func buildImpactIndex(tree fs.FS, found *discovery.AutoDetectResult) *impactIndex {
-	idx := indexReviewCallers(found)
 	hits := map[reviewOperation]*impactHit{}
 	get := func(k reviewOperation) *impactHit {
 		if hits[k] == nil {
@@ -118,11 +126,11 @@ func buildImpactIndex(tree fs.FS, found *discovery.AutoDetectResult) *impactInde
 		return hits[k]
 	}
 	matches := map[reviewOperation]domain.RouteMatch{}
-	for _, m := range idx.matches {
+	for _, m := range found.RouteMatches {
 		matches[reviewOperation{m.ServiceName, m.Route}] = m
 	}
 	var locations []string
-	for _, routes := range idx.registrations {
+	for _, routes := range found.RouteLocations {
 		for _, loc := range routes {
 			locations = append(locations, loc)
 		}
@@ -131,7 +139,7 @@ func buildImpactIndex(tree fs.FS, found *discovery.AutoDetectResult) *impactInde
 	for loc, span := range discovery.PythonRouteSpans(tree, locations) {
 		spans[loc] = span
 	}
-	for service, routes := range idx.registrations {
+	for service, routes := range found.RouteLocations {
 		for route, loc := range routes {
 			k := reviewOperation{service, route}
 			if m, ok := matches[k]; ok && m.Location == loc {
@@ -146,40 +154,87 @@ func buildImpactIndex(tree fs.FS, found *discovery.AutoDetectResult) *impactInde
 			hit.Registrations = append(hit.Registrations, reg)
 		}
 	}
-	for k, deps := range idx.byOperation {
+	for _, dep := range found.SourceCalls() {
+		k := reviewOperation{dep.Producer, dep.OperationKey}
 		hit := get(k)
-		for _, dep := range deps {
-			if dep.Consumer == "" || dep.Evidence == "" || !safeContextHit(contextHit{Producer: k.service, Consumer: dep.Consumer, Call: dep.Evidence}) {
-				hit.Omitted++
-				continue
-			}
-			hit.Calls = append(hit.Calls, agentCall{dep.Consumer, dep.Evidence})
+		if dep.Consumer == "" || dep.Evidence == "" || !safeContextHit(contextHit{Producer: k.service, Consumer: dep.Consumer, Call: dep.Evidence}) {
+			hit.Omitted++
+			continue
 		}
+		hit.Calls = append(hit.Calls, agentCall{dep.Consumer, dep.Evidence})
 	}
+	index := &impactIndex{hits: hits}
+	reg := newEngineRegistry()
+	protos := map[string]map[string]grpcengine.OperationSite{}
 	for _, spec := range found.Specs {
-		valid := idx.unreadable[spec.RelPath] == nil
+		keys, err := reviewOperations(reg, spec)
+		index.invalid = index.invalid || err != nil
 		var sites map[string][]openapi.OperationSite
-		keys := idx.operations[spec.RelPath]
-		if spec.Protocol == domain.ProtocolOpenAPI {
+		var fields map[string]graphqlengine.OperationSite
+		switch spec.Protocol {
+		case domain.ProtocolOpenAPI:
 			sites = openapi.OperationSites(spec.Content)
 			// Literal declarations from a rejected document are diagnostic
 			// only. Never insert them into the scanner or the watch index.
-			if !valid {
+			if err != nil {
 				for key := range sites {
 					keys = append(keys, reviewOperation{spec.ServiceName, key})
 				}
 			}
+		case domain.ProtocolGRPC:
+			if _, ok := protos[spec.RelPath]; !ok && err == nil {
+				protos[spec.RelPath] = physicalRPCs(tree, spec.RelPath)
+			}
+		case domain.ProtocolGraphQL:
+			if err == nil {
+				fields = graphqlengine.OperationSites(spec.Content)
+			}
 		}
 		for _, k := range keys {
 			hit := get(k)
-			decls := sites[k.key]
-			hit.Specs = append(hit.Specs, impactSpec{spec.RelPath, valid, decls})
+			contract := impactSpec{Path: spec.RelPath, Valid: err == nil, Declarations: sites[k.key]}
+			if site, ok := protos[spec.RelPath][k.key]; ok {
+				contract.Definition = &operationRange{site.Start, site.End}
+			} else if field, ok := fields[k.key]; ok {
+				contract.Definition = &operationRange{field.Start, field.End}
+			}
+			hit.Specs = append(hit.Specs, contract)
 		}
 	}
-	if len(idx.unreadable) > 0 {
+	if index.invalid {
 		joinInvalidRoutes(hits)
 	}
-	return &impactIndex{hits: hits, invalid: len(idx.unreadable) > 0}
+	return index
+}
+
+// Compiled projections reformat a multi-service proto and remove sibling
+// declarations. Only the original file has usable physical line numbers.
+func physicalRPCs(tree fs.FS, path string) map[string]grpcengine.OperationSite {
+	if !validImpactFile(path) || !strings.HasSuffix(path, ".proto") {
+		return nil
+	}
+	f, err := tree.Open(path)
+	if err != nil {
+		return nil
+	}
+	defer f.Close()
+	raw, err := io.ReadAll(io.LimitReader(f, grpcengine.MaxBundleBytes+1))
+	if err != nil || len(raw) > grpcengine.MaxBundleBytes {
+		return nil
+	}
+	return grpcengine.OperationSites(string(raw))
+}
+
+func (s impactSpec) contains(line int) bool {
+	if line == 0 {
+		return true
+	}
+	if d := s.Definition; d != nil && line >= d.Start && line <= d.End {
+		return true
+	}
+	return slices.ContainsFunc(s.Declarations, func(site openapi.OperationSite) bool {
+		return line == site.PathLine || site.MethodLine > 0 && line >= site.MethodLine && line <= site.LastLine
+	})
 }
 
 // A rejected document cannot supply a verified route match. Join its
@@ -243,9 +298,7 @@ func (r *impactReport) trace(index *impactIndex, q impactQuery, limit, offset in
 			}
 		}
 		for _, spec := range h.Specs {
-			if spec.Path == q.file && (q.line == 0 || slices.ContainsFunc(spec.Declarations, func(site openapi.OperationSite) bool {
-				return q.line == site.PathLine || site.MethodLine > 0 && q.line >= site.MethodLine && q.line <= site.LastLine
-			})) {
+			if spec.Path == q.file && spec.contains(q.line) {
 				h.mark("contract")
 			}
 		}

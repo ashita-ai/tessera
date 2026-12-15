@@ -65,7 +65,7 @@ var localTools = []toolSpec{
 	}, "service", "operation")},
 	{Name: "tessera_impact", Description: "Before editing a file or line, trace registered handlers, source calls and API definitions to operations and callers. Reports conflicting OpenAPI declarations. Static scope only. No match does not imply safety.", InputSchema: localSchema(map[string]any{
 		"file": textArg("Exact project-relative source or contract path from the selected checkout. Forward slashes only."),
-		"line": map[string]any{"type": "integer", "minimum": 1, "maximum": 2147483647, "description": "Optional 1-based physical line. Matches direct registration and caller locations, supported Go and Python handler bodies and explicit OpenAPI operations."},
+		"line": map[string]any{"type": "integer", "minimum": 1, "maximum": 2147483647, "description": "Optional 1-based physical line. Matches direct registration and caller locations, supported Go and Python handler bodies and explicit OpenAPI, Protobuf RPC and GraphQL root field declarations."},
 	}, "file")},
 }
 

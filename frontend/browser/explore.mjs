@@ -60,6 +60,24 @@ export async function checkExplore(url, sendCall, checkReview) {
         assert.equal(await page.getByText("Operation unknown", { exact: true }).count(), 0);
         await page.getByRole("button", { name: "Show all links" }).click();
         await filter.waitFor();
+
+        // Cross the API map in both directions in the packaged UI. Run the
+        // two lookups sequentially since local reviews share a session lock.
+        await page.goto(new URL("?view=api", url).href);
+        await page.getByRole("link", { name: "services/catalog/routes.ts:1", exact: true }).click();
+        const trace = page.getByRole("region", { name: "Trace code" });
+        await trace.getByRole("heading", { name: "GET /books/{id}" }).waitFor();
+        await trace.getByRole("link", { name: "services/app/client.ts:1" }).click();
+        const input = trace.getByRole("textbox", { name: "Project file or file:line" });
+        await trace.getByRole("link", { name: "Method 5" }).waitFor();
+        await input.and(page.locator('input[value="services/app/client.ts:1"]')).waitFor();
+        await trace.getByRole("link", { name: "Method 5" }).click();
+        await trace.getByRole("heading", { name: "GET /books/{id}" }).waitFor();
+        await input.and(page.locator('input[value="services/catalog/openapi.yaml:5"]')).waitFor();
+        await input.fill("services/catalog/openapi.yaml:2");
+        await trace.getByRole("button", { name: "Trace impact" }).click();
+        await trace.getByText(/No direct operation/).waitFor();
+        assert.equal(await trace.getByRole("article").count(), 0);
       }
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth), 0);
       console.log("Explore report, search and live traffic passed at", page.viewportSize().width, "px");

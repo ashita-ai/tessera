@@ -17,7 +17,7 @@ export interface ImpactHit {
   matched_by: string[];
   contract_state: "matched" | "conflict" | "invalid" | "ambiguous" | "source_only" | "spec_only" | "unknown";
   registrations?: { location: string; handler?: { name: string; file: string; start: number; end: number } }[];
-  contracts?: { path: string; valid: boolean; declarations?: Declaration[] }[];
+  contracts?: { path: string; valid: boolean; definition?: { start: number; end: number }; declarations?: Declaration[] }[];
   call_sites: { consumer: string; location: string }[];
   omitted_sites?: number;
   watch_arguments?: WatchTarget;
