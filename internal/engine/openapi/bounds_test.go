@@ -1,6 +1,7 @@
 package openapi_test
 
 import (
+	"errors"
 	"strings"
 	"testing"
 
@@ -108,6 +109,86 @@ func TestRejectInvalidBounds(t *testing.T) {
 	} {
 		if _, err := openapi.New().Parse(composedDoc(schema, "{}")); err == nil {
 			t.Errorf("accepted %s", schema)
+		}
+	}
+}
+
+func TestFlatAndComposedBoundsRejectTheSameEmptyRanges(t *testing.T) {
+	for _, tc := range []struct{ kind, min, max, lower, upper string }{
+		{"integer", "minimum: 1.25", "maximum: 1.75", "minimum", "maximum"},
+		{"integer", "exclusiveMinimum: -1", "exclusiveMaximum: 0", "minimum", "maximum"},
+		{"integer", "minimum: 18446744073709551615", "maximum: 18446744073709551614", "minimum", "maximum"},
+		{"number", "minimum: 0", "exclusiveMaximum: 0", "minimum", "maximum"},
+		{"string", "minLength: 5", "maxLength: 3", "minLength", "maxLength"},
+		{"object", "minProperties: 10", "maxProperties: 9", "minProperties", "maxProperties"},
+		{"array", "minItems: 1", "maxItems: 0", "minItems", "maxItems"},
+	} {
+		for _, shape := range []string{
+			"{type: " + tc.kind + ", " + tc.min + ", " + tc.max + "}",
+			"{allOf: [{type: " + tc.kind + ", " + tc.min + "}, {" + tc.max + "}]}",
+		} {
+			for _, doc := range []string{composedDoc(shape, "{}"), composedDoc("{}", shape)} {
+				_, err := openapi.New().Parse(doc)
+				var empty *openapi.EmptyRangeError
+				if !errors.As(err, &empty) || empty.Lower != tc.lower || empty.Upper != tc.upper {
+					t.Errorf("expected empty range in %s: %v", shape, err)
+				}
+			}
+		}
+	}
+}
+
+func TestBoundsKeepSatisfiableSchemas(t *testing.T) {
+	for _, shape := range []string{
+		"{type: integer, minimum: -1.75, maximum: -1}",
+		"{type: number, minimum: 1.25, maximum: 1.75}",
+		"{type: number, minimum: -2, maximum: -2}",
+		"{type: string, minLength: 0, maxLength: 0}",
+		"{type: array, minItems: 4, maxItems: 4}",
+		"{type: object, minProperties: 0, maxProperties: 0}",
+		"{type: [string, 'null'], minLength: 5, maxLength: 3}",
+		"{type: [number, string], minimum: 2, maximum: 1}",
+		"{type: boolean, minLength: 5, maxLength: 3}",
+		"{minLength: 5, maxLength: 3}",
+	} {
+		if _, err := openapi.New().Parse(composedDoc(shape, shape)); err != nil {
+			t.Errorf("unexpected empty range in %s: %v", shape, err)
+		}
+	}
+}
+
+func TestBoundCardinalityAndExclusiveLimitVersions(t *testing.T) {
+	for _, bound := range []string{"minItems: -1", "maxItems: 1.2", "minLength: -1", "maxLength: 0.75", "minProperties: 1.9", "maxProperties: -4"} {
+		if _, err := openapi.New().Parse(composedDoc("{"+bound+"}", "{}")); err == nil || !strings.Contains(err.Error(), "nonnegative integer") {
+			t.Errorf("accepted %s: %v", bound, err)
+		}
+	}
+	raw := composedDoc("{type: number, minimum: 2, maximum: 2, exclusiveMinimum: true}", "{}")
+	doc := strings.Replace(raw, "openapi: 3.1.0", "openapi: 3.0.3", 1)
+	var empty *openapi.EmptyRangeError
+	if _, err := openapi.New().Parse(doc); !errors.As(err, &empty) {
+		t.Fatalf("accepted empty 3.0 range: %v", err)
+	}
+}
+
+func TestOnlyAdmissibleMultiplesSatisfyBounds(t *testing.T) {
+	for _, tc := range []struct {
+		shape string
+		empty bool
+	}{
+		{"{type: integer, minimum: 2, maximum: 2, multipleOf: 1.5}", true},
+		{"{type: number, exclusiveMinimum: -0.5, exclusiveMaximum: 0, multipleOf: 0.5}", true},
+		{"{type: integer, minimum: -11, maximum: -7, multipleOf: 6}", true},
+		{"{allOf: [{type: number, minimum: 2, maximum: 5, multipleOf: 2}, {multipleOf: 3}]}", true},
+		{"{type: integer, minimum: -12, maximum: -7, multipleOf: 6}", false},
+		{"{type: number, minimum: 1.2, maximum: 1.2, multipleOf: 0.3}", false},
+		{"{type: number, minimum: -0.1, maximum: 0.1, multipleOf: 99}", false},
+		{"{type: [integer, 'null'], minimum: 2, maximum: 2, multipleOf: 1.5}", false},
+	} {
+		_, err := openapi.New().Parse(composedDoc(tc.shape, "{}"))
+		var typed *openapi.EmptyRangeError
+		if tc.empty && (!errors.As(err, &typed) || !typed.Step) || !tc.empty && err != nil {
+			t.Errorf("%s: %v", tc.shape, err)
 		}
 	}
 }

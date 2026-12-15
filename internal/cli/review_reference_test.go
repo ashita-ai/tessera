@@ -96,3 +96,35 @@ func TestMissingSchemaSitesAreBounded(t *testing.T) {
 		t.Fatalf("reference sites: %s", raw)
 	}
 }
+
+func TestBriefIdentifiesConflictingBoundsWithoutSchemaText(t *testing.T) {
+	const path = "catalog/openapi.yaml"
+	for _, side := range []string{"baseline", "candidate"} {
+		t.Run(side, func(t *testing.T) {
+			p := newRangeFixture(t)
+			valid := strings.Replace(partialSpec, "name:", "internal-private-field:", 1)
+			conflict := strings.Replace(valid, "minLength: 1", "minLength: 2007, maxLength: 1001", 1)
+			before, after := valid, conflict
+			if side == "baseline" {
+				before, after = after, before
+			}
+			p.write(path, before)
+			p.save()
+			p.write(path, after)
+			head := p.save()
+			raw, err := runCLI(t, "review", p.dir, "--head", head, "-f", "brief")
+			var b reviewBrief
+			if err == nil || json.Unmarshal([]byte(raw), &b) != nil || b.Gate != "fail" || b.Status != "incomplete" || b.Coverage.Breaking != 0 || b.Coverage.Invalid != 1 || len(b.Findings) != 1 || b.Findings[0].Rule != "INVALID_CONTRACT" {
+				t.Fatalf("unexpected gate: %s", raw)
+			}
+			for _, key := range []string{"minLength", "maxLength", side} {
+				if !strings.Contains(b.Findings[0].Summary, key) || !strings.Contains(b.NextAction, key) {
+					t.Fatalf("missing %s in %s", key, raw)
+				}
+			}
+			if strings.Contains(raw, "internal-private-field") || strings.Contains(b.Findings[0].Summary, "2007") || strings.Contains(b.NextAction, "1001") {
+				t.Fatalf("raw schema leaked in %s", raw)
+			}
+		})
+	}
+}

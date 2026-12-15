@@ -83,6 +83,13 @@ func divisibleBy(value, step *big.Rat) bool {
 	return step == nil || new(big.Rat).Quo(value, step).IsInt()
 }
 
+// Return the integer indices of the first and last allowed multiples.
+func multipleLimits(low, high bound, step *big.Rat) (*big.Int, *big.Int) {
+	first := integerLimit(new(big.Rat).Quo(low.number(), step), true, low.Exclusive)
+	last := integerLimit(new(big.Rat).Quo(high.number(), step), false, high.Exclusive)
+	return first, last
+}
+
 // A new divisibility rule only matters if a previously allowed number can
 // violate it. Check both directions independently for partially overlapping
 // steps, e.g. 2 and 3.
@@ -120,8 +127,7 @@ func excludesMultiples(source *schema, before, after *big.Rat, types typeSet) bo
 	}
 	// Two consecutive multiples cannot both satisfy the new rule unless
 	// their difference (the old step) does too. Only a singleton needs a test.
-	first := integerLimit(new(big.Rat).Quo(low.number(), before), true, low.Exclusive)
-	last := integerLimit(new(big.Rat).Quo(high.number(), before), false, high.Exclusive)
+	first, last := multipleLimits(low, high, before)
 	if order := first.Cmp(last); order != 0 {
 		return order < 0
 	}

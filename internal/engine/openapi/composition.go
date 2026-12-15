@@ -3,7 +3,6 @@ package openapi
 import (
 	"fmt"
 	"maps"
-	"strings"
 )
 
 // In addition to bounding the raw expansion, bound repeated work combining
@@ -107,28 +106,9 @@ func (r *resolver) combine(parts []*schema, alternatives bool) *schema {
 		}
 	}
 	if !alternatives {
-		for _, lower := range boundKeys {
-			if !strings.HasPrefix(lower, "min") || out.types&^boundType(lower) != 0 {
-				continue
-			}
-			upper := "max" + lower[3:]
-			low, hasMin := out.bounds[lower]
-			high, hasMax := out.bounds[upper]
-			if !hasMin || !hasMax {
-				continue
-			}
-			if out.types == integerType {
-				low, high = low.integer(true), high.integer(false)
-			}
-			order := low.compare(high)
-			if order == 0 && (low.Exclusive || high.Exclusive) {
-				r.err = fmt.Errorf("allOf excludes the only value allowed by %s and %s", lower, upper)
-				return nil
-			}
-			if order > 0 {
-				r.err = fmt.Errorf("allOf requires %s %s above %s %s", lower, low, upper, high)
-				return nil
-			}
+		if err := out.checkBounds(); err != nil {
+			r.err = fmt.Errorf("allOf: %w", err)
+			return nil
 		}
 	}
 	if out.types&arrayType != 0 && len(items) > 0 {

@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"regexp"
@@ -20,6 +21,9 @@ type referenceSites struct {
 }
 
 func (f *reviewFile) diagnoseOpenAPI(err error, before, after string) {
+	if errors.As(err, &f.emptyRange) {
+		return
+	}
 	if before != "" && after != "" && duplicateLines.MatchString(err.Error()) {
 		f.Partial = diagnoseDuplicatePaths(before, after)
 		return
