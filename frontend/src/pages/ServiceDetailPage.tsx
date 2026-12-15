@@ -24,6 +24,9 @@ import { EmptyState, LoadError, Skeleton } from "@/components/shared/EmptyState"
 import { BlastRadiusDiagram } from "@/components/graph/BlastRadiusDiagram";
 import { InitialScan } from "@/components/graph/ExploreSummary";
 import { Relationships } from "@/components/graph/Relationships";
+import { WatchButton } from "@/components/graph/OperationWatches";
+import { serviceWatchTargets } from "@/lib/operationWatches";
+import { reviewBase } from "@/lib/exploreReview";
 import { OperationCallers } from "@/components/graph/OperationCallers";
 import { cachedHealthQuery, initialScanQuery, serviceContext } from "@/lib/explore";
 import { contractLocation, skippedContracts } from "@/lib/scanReport";
@@ -153,6 +156,17 @@ function ServiceDetails({ id }: { id: string }) {
     queryFn: () => api.getService(id),
   });
   const { reviews, partial, error: reviewError } = usePendingReviews(detail?.service.id);
+  const watchable = !!(activeTab === "interfaces" && detail?.interfaces?.length && explore?.session_id && reviewBase(explore));
+  const scan = useQuery({
+    ...initialScanQuery,
+    queryKey: [...initialScanQuery.queryKey, explore?.session_id],
+    enabled: watchable,
+  });
+  const provider = detail?.service.name;
+  const watchTargets = useMemo(() => {
+    if (!watchable || !provider || !scan.isFetchedAfterMount || !scan.data || scan.error) return;
+    return serviceWatchTargets(scan.data, provider);
+  }, [watchable, provider, scan.isFetchedAfterMount, scan.data, scan.error]);
 
   useEffect(() => {
     if ((linkedKey || activeTab !== "interfaces") && detail?.service.id) {
@@ -665,6 +679,9 @@ function ServiceDetails({ id }: { id: string }) {
                 detail={detail} operation={linkedKey} interfaceId={state?.interfaceId} />
             </div>
           )}
+          {watchable && scan.error && (
+            <LoadError resource="watchable operations" error={scan.error} retry={() => void scan.refetch()} />
+          )}
           {interfaces.length > 0 && (
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="relative w-full max-w-sm">
@@ -820,6 +837,7 @@ function ServiceDetails({ id }: { id: string }) {
                           <tbody className="divide-y divide-line/60 text-xs">
                             {ops.map((op) => {
                               const obs = observedByOp.get(op.key);
+                              const watch = watchTargets?.get(iface.id)?.get(op.key);
                               return (
                                 <tr key={op.key} className="hover:bg-bg-hover/40 max-lg:block max-lg:space-y-2 max-lg:px-4 max-lg:py-3">
                                   <td className="align-top max-lg:block lg:px-4 lg:py-3">
@@ -828,6 +846,7 @@ function ServiceDetails({ id }: { id: string }) {
                                       <span className="font-mono text-xs font-medium text-t1">
                                         {op.path || op.key}
                                       </span>
+                                      {watch && <WatchButton target={watch} />}
                                       {op.deprecated && (
                                         <span className="rounded bg-amber-dim px-1.5 py-px font-mono text-[9.5px] text-amber">
                                           deprecated

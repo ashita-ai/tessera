@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { api, type ExploreReview, type ExploreSession, type ServiceGraph } from "@/lib/api";
 import { initialScanQuery } from "@/lib/explore";
@@ -69,6 +69,8 @@ function Freeze({ base, head, graph }: { base: string; head?: string; graph?: Se
 }
 
 function Catalog({ session }: { session: ExploreSession }) {
+  const [params] = useSearchParams();
+  const provider = params.get("service") || undefined;
   const scan = useQuery(initialScanQuery);
   const topology = useQuery({ queryKey: ["topology", ""], queryFn: () => api.topology() });
   const graph = topology.error ? undefined : topology.data;
@@ -82,8 +84,16 @@ function Catalog({ session }: { session: ExploreSession }) {
         <p className="mt-1 text-sm text-t2">The initial scan shows what providers describe and which routes callers use in source. A public API file may cover only part of a service.</p>
       </div>
       {base && <Freeze key={JSON.stringify([session.name, base, head])} base={base} head={head} graph={graph} />}
+      {provider && (
+        <p className="flex flex-wrap items-baseline gap-x-3 gap-y-1 text-xs text-t2">
+          <span>Provider · <code className="text-t1">{provider}</code></span>
+          <Link className="py-1 font-medium text-accent hover:underline" to="/contracts">All providers</Link>
+        </p>
+      )}
       {scan.error ? <LoadError resource="contract catalog" error={scan.error} retry={() => void scan.refetch()} /> :
-        scan.isFetchedAfterMount && scan.data ? <ContractInventory scan={scan.data} graph={graph} /> :
+        scan.isFetchedAfterMount && scan.data ? (
+          <ContractInventory scan={scan.data} graph={graph} provider={provider} watchable={!!base && !!session.session_id} />
+        ) :
           <p role="status" className="text-sm text-t2">Loading contracts…</p>}
     </div>
   );
@@ -99,5 +109,5 @@ export function ContractsPage() {
       description="Run tessera explore with a project directory or API files. Published contracts are also available on each service."
       action={<Link className="text-sm text-accent" to="/services">View services</Link>} />;
   }
-  return <Catalog session={session} />;
+  return <Catalog key={session.session_id} session={session} />;
 }

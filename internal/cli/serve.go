@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -183,6 +184,9 @@ func runServer(cmd *cobra.Command, cfg config.Config, start serverStart) error {
 		if info := cfg.Explore; info != nil {
 			warnExploreImport(info, scanResp.Report)
 			info.RouteMatchCount = len(scanResp.RouteMatches)
+			if err := linkExploreOperations(ctx, st, scanResp); err != nil {
+				return fmt.Errorf("load local API map: %w", err)
+			}
 			initialScan, err = exploreSnapshot(info.Name, scanResp)
 			if err != nil {
 				return fmt.Errorf("encode local scan: %w", err)
@@ -252,6 +256,9 @@ func runServer(cmd *cobra.Command, cfg config.Config, start serverStart) error {
 	if cfg.Explore != nil || start.localDemo {
 		cfg.CORSAllowedOrigins = []string{"http://" + strings.TrimSuffix(addr, ":80")}
 	}
+	if cfg.Explore != nil {
+		cfg.Explore.SessionID = rand.Text()
+	}
 	apiSrv := api.NewServer(cfg, st, reg, coord, otlpRx, mcpSrv, syncer, logger)
 	httpSrv := &http.Server{
 		Addr:              cfg.HTTPAddr,
@@ -262,7 +269,7 @@ func runServer(cmd *cobra.Command, cfg config.Config, start serverStart) error {
 	if cfg.Explore != nil {
 		var review http.Handler
 		if cfg.Explore.ReviewBase != "" {
-			review = localRangeHandler(scanTarget, cfg.Explore.ReviewBase, cfg.Explore.ReviewHead)
+			review = localSessionHandler(scanTarget, cfg.Explore.ReviewBase, cfg.Explore.ReviewHead, cfg.Explore.SessionID)
 		}
 		httpSrv.Handler = localExploreHandler(addr, apiSrv, initialScan, review)
 	} else if start.localDemo {

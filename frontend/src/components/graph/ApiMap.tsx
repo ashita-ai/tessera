@@ -1,0 +1,97 @@
+import { useMemo, useState } from "react";
+import { Link, useSearchParams } from "react-router-dom";
+import { useQuery } from "@tanstack/react-query";
+import { api, type GraphNode } from "@/lib/api";
+import { initialScanQuery } from "@/lib/explore";
+import { apiMap, filterApi, type ApiRow } from "@/lib/apiMap";
+import { LoadError } from "@/components/shared/EmptyState";
+import { Results } from "./ContractInventory";
+import { OperationWatches, WatchButton } from "./OperationWatches";
+
+const columns = "grid gap-2 md:grid-cols-[minmax(0,1fr)_minmax(0,1.6fr)_minmax(0,1fr)_5rem] md:gap-4";
+const control = "min-w-0 max-w-full rounded-lg border border-line-strong bg-bg px-3 py-2 text-base text-t1 sm:text-xs";
+
+function ApiPath({ row, providers }: { row: ApiRow; providers: Map<string, GraphNode | undefined> }) {
+  const { provider, operation, interfaceId, callers, target, registration } = row;
+  const id = providers.get(provider)?.id;
+  const consumers = [...new Set(callers.map(c => c.consumer))];
+  const inURL = operation.length <= 200 && !/[?#]/.test(operation);
+  return (
+    <div className={columns}>
+      <div>
+        {consumers.length ? (
+          <details open={callers.length === 1}>
+            <summary className="cursor-pointer font-semibold text-t1">
+              {consumers.length === 1 ? consumers[0] : consumers.length + " callers"} →
+            </summary>
+            <ul className="mt-1 max-h-40 space-y-1 overflow-auto">
+              {callers.map(c => <li key={JSON.stringify(c)}>
+                {consumers.length > 1 && <strong>{c.consumer} · </strong>}<code>{c.location}</code>
+              </li>)}
+            </ul>
+          </details>
+        ) : <span className="text-t3">No source caller found</span>}
+      </div>
+      <div className="space-y-1">
+        {id ? <Link className="font-mono font-semibold text-accent hover:underline"
+          to={`/services/${encodeURIComponent(id)}` + (inURL ? "?operation=" + encodeURIComponent(operation) : "")}
+          state={{ interfaceId, operationQuery: operation }}>{operation} →</Link> : <code>{operation}</code>}
+        <p className={row.label === "Outside OpenAPI" ? "text-amber" : "text-t2"}>{row.label}
+          {target.spec_path && <> · <code>{target.spec_path}</code></>}</p>
+        {registration && registration !== operation && <p>Registered as <code>{registration}</code></p>}
+      </div>
+      <div className="space-y-1">
+        <Link className="font-semibold text-t1 hover:underline" to={"/contracts?service=" + encodeURIComponent(provider)}>{provider}</Link>
+        {row.location && <p><code>{row.location}</code></p>}
+      </div>
+      <div><WatchButton target={target} /></div>
+    </div>
+  );
+}
+
+export function ApiMap() {
+  const scan = useQuery(initialScanQuery);
+  const graph = useQuery({ queryKey: ["topology", ""], queryFn: () => api.topology() });
+  const map = useMemo(() => scan.data && apiMap(scan.data, graph.data), [scan.data, graph.data]);
+  const [params, setParams] = useSearchParams();
+  const service = params.get("service") || "";
+  const [query, setQuery] = useState(params.get("operation")?.slice(0, 500) ?? "");
+  const [called, setCalled] = useState(false);
+  if (scan.error) return <LoadError resource="API map" error={scan.error} retry={() => void scan.refetch()} />;
+  if (!scan.isFetchedAfterMount || !map) return <p role="status">Loading operations…</p>;
+  const { rows, services, providers } = map;
+  const results = filterApi(rows, service, query, called);
+  const setService = (name: string) => setParams(name ? { view: "api", service: name } : { view: "api" }, { replace: true });
+  return (
+    <div className="space-y-3 text-xs leading-relaxed text-t2 [overflow-wrap:anywhere]">
+      <div>
+        <h1 className="text-lg font-semibold text-t1">API map</h1>
+        <p>Follow a call from its source to a provider. Open an operation to inspect fields. The initial scan can miss callers and handlers.</p>
+      </div>
+      <OperationWatches />
+      <section aria-label="API paths" className="rounded-xl border border-line bg-bg-raised">
+        <div className="flex flex-wrap items-center gap-3 p-4">
+          <input type="search" aria-label="Search API map" placeholder="Operation, service or file" value={query}
+            onChange={e => setQuery(e.target.value)} className={control + " grow"} />
+          <select aria-label="Calls to or from service" value={service} onChange={e => setService(e.target.value)} className={control}>
+            <option value="">All services</option>
+            {service && !services.includes(service) && <option value={service}>{service}</option>}
+            {services.map(s => <option key={s} value={s}>{s}</option>)}
+          </select>
+          <label className="flex items-center gap-2"><input type="checkbox" checked={called} onChange={e => setCalled(e.target.checked)} />
+            With source callers</label>
+          <span role="status">{results.length} of {rows.length} entries</span>
+          {(query || called || service) && <button className="py-2 text-accent" onClick={() => { setQuery(""); setCalled(false); setService(""); }}>Clear filters</button>}
+        </div>
+        {!rows.length ? <p className="border-t border-line p-4">No HTTP handlers or imported spec operations found. A service link alone doesn't identify an operation. <Link to="/contracts" className="text-accent">Check contract coverage →</Link></p> :
+          <>
+            <div className={columns + " border-t border-line bg-bg px-4 py-2 font-semibold max-md:hidden"}>
+              <span>Caller →</span><span>Operation →</span><span>Provider</span>
+            </div>
+            <Results key={JSON.stringify([service, query, called])} label="API paths" rows={results}
+              render={row => <ApiPath row={row} providers={providers} />} />
+          </>}
+      </section>
+    </div>
+  );
+}

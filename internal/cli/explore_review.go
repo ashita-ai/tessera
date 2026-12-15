@@ -12,6 +12,10 @@ import (
 // Only the local explore command supplies the project and revision. The
 // browser can select a listed pair, never supply a new ref or project path.
 func localRangeHandler(dir, base, head string) http.Handler {
+	return localSessionHandler(dir, base, head, "")
+}
+
+func localSessionHandler(dir, base, head, session string) http.Handler {
 	var running sync.Mutex
 	var callers reviewCallerIndex
 	var listed map[string]string
@@ -22,6 +26,29 @@ func localRangeHandler(dir, base, head string) http.Handler {
 		fail := func(status int, code, message string) {
 			w.WriteHeader(status)
 			_ = json.NewEncoder(w).Encode(map[string]string{"code": code, "error": message})
+		}
+		if r.URL.Path == "/api/v1/explore/watches" {
+			if session == "" || r.Header.Get("X-Tessera-Session") != session || r.URL.RawQuery != "" {
+				fail(http.StatusConflict, "WATCH_SESSION", "Reload the map to preview watches for this project.")
+				return
+			}
+			rules, err := decodeWatches(r.Body)
+			if err != nil {
+				fail(http.StatusBadRequest, "WATCH_ARGUMENTS", err.Error())
+				return
+			}
+			if !running.TryLock() {
+				fail(http.StatusConflict, "REVIEW_RUNNING", "Another local review is running. Try again after it finishes.")
+				return
+			}
+			defer running.Unlock()
+			preview, err := callers.previewWatches(r.Context(), dir, base, head, rules)
+			if err != nil {
+				fail(http.StatusUnprocessableEntity, "WATCH_UNAVAILABLE", "Cannot compare tracked files. Check the selected revisions.")
+				return
+			}
+			_ = json.NewEncoder(w).Encode(preview)
+			return
 		}
 		history := r.URL.Path == "/api/v1/explore/history"
 		query := r.URL.RawQuery

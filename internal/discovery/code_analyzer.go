@@ -423,6 +423,7 @@ func classifyImageKind(image string) (domain.NodeKind, bool) {
 // requirements.txt, and Dockerfile to detect services and languages even with zero tessera.yaml/compose/openapi.
 func discoverCodeMarkerServices(root fs.FS, absRoot string, svcs map[string]*serviceRecord, ensureSvc func(name, rootPath, source string, kind domain.NodeKind) *serviceRecord, specDirs []string) map[string]bool {
 	entryDirs := map[string]bool{}
+	var rootMain, cmdMain bool
 	unclaimed := map[string]bool{}
 	markers := map[string]*projectMarker{}
 	getMarker := func(relDir string) *projectMarker {
@@ -500,8 +501,14 @@ func discoverCodeMarkerServices(root fs.FS, absRoot string, svcs map[string]*ser
 		case "dockerfile":
 			getMarker(relDir).docker = true
 		default:
-			if !entryDirs[relDir] && markerEntry(root, rel, lower) {
+			if (!entryDirs[relDir] || lower == "main.go") && markerEntry(root, rel, lower) {
 				entryDirs[relDir] = true
+				switch rel {
+				case "main.go":
+					rootMain = true
+				case "cmd/main.go":
+					cmdMain = true
+				}
 			}
 		}
 		return nil
@@ -613,8 +620,12 @@ func discoverCodeMarkerServices(root fs.FS, absRoot string, svcs map[string]*ser
 
 	// Infer a root service only when there is application evidence. A directory
 	// alone is not a service. Standalone specs are assigned in the next pass.
-	if appServiceCount == 0 || (!hasRoot && entryDirs[""] && markers[""] != nil) {
-		rootM := markers[""]
+	rootM := markers[""]
+	// A flat cmd/main.go belongs to the enclosing module unless cmd has
+	// its own project. Named cmd/<service> binaries remain independent.
+	rootGo := rootM != nil && rootM.hasGoMod && (rootMain ||
+		cmdMain && markers["cmd"] == nil && claimedRoots["cmd"] == nil)
+	if appServiceCount == 0 || (!hasRoot && rootM != nil && (entryDirs[""] || rootGo)) {
 		svcName := filepath.Base(absRoot)
 		lang := ""
 		if rootM != nil {
@@ -622,6 +633,12 @@ func discoverCodeMarkerServices(root fs.FS, absRoot string, svcs map[string]*ser
 				svcName = rootM.inferredSvc
 			}
 			lang = rootM.lang
+		}
+		if rootGo && rootM.inferredSvc != "" {
+			if rec := uniqueModuleImage(svcs, rootM.inferredSvc); rec != nil {
+				rec.imageOnly, rec.language = false, "go"
+				return unclaimed
+			}
 		}
 		if lang == "" {
 			lang = detectLanguageOutside(root, ".", unclaimed)
@@ -635,7 +652,7 @@ func discoverCodeMarkerServices(root fs.FS, absRoot string, svcs map[string]*ser
 				rec.language = lang
 			}
 		}
-	} else if rootM, ok := markers[""]; ok && rootM.hasGoMod {
+	} else if rootM != nil && rootM.hasGoMod {
 		// If root has go.mod and there is exactly 1 Go cmd/<name> service, ensure its language is "go"
 		for _, rec := range svcs {
 			if rec.kind == domain.NodeService && strings.HasPrefix(rec.rootPath, "cmd/") && rec.language == "" {
@@ -1720,13 +1737,14 @@ func detectLanguageOutside(root fs.FS, start string, unclaimed map[string]bool) 
 }
 
 func isTestFile(lowerBase string) bool {
+	switch ext := filepath.Ext(lowerBase); ext {
+	case ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs":
+		stem := strings.TrimSuffix(lowerBase, ext)
+		if strings.HasSuffix(stem, ".test") || strings.HasSuffix(stem, ".spec") || strings.HasSuffix(stem, ".cy") {
+			return true
+		}
+	}
 	return strings.HasSuffix(lowerBase, "_test.go") ||
-		strings.HasSuffix(lowerBase, ".test.ts") ||
-		strings.HasSuffix(lowerBase, ".spec.ts") ||
-		strings.HasSuffix(lowerBase, ".test.tsx") ||
-		strings.HasSuffix(lowerBase, ".spec.tsx") ||
-		strings.HasSuffix(lowerBase, ".test.js") ||
-		strings.HasSuffix(lowerBase, ".spec.js") ||
 		strings.HasSuffix(lowerBase, "_test.py") ||
 		strings.HasPrefix(lowerBase, "test_")
 }

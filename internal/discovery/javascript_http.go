@@ -272,6 +272,62 @@ type jsBinding struct {
 	parameter bool
 	segments  []string
 	forward   string
+	axios     jsAxiosSource
+}
+
+type jsAxiosSource uint8
+
+const (
+	jsAxiosImport jsAxiosSource = iota + 1
+	jsAxiosClient
+	jsAxiosUnknown
+)
+
+// An Axios baseURL can redirect even a leading-slash path to another
+// service. Require plain options with no base URL, spreads or computed keys.
+func jsAxiosOptions(options []jsToken) bool {
+	if len(options) < 2 || options[0].value != "{" || options[len(options)-1].value != "}" {
+		return false
+	}
+	for _, field := range jsCallParts(options[1 : len(options)-1]) {
+		if len(field) == 0 || !jsName.MatchString(field[0].value) || len(field) > 1 && field[1].value != ":" {
+			return false
+		}
+		switch field[0].value {
+		case "baseURL", "adapter", "__proto__":
+			return false
+		}
+	}
+	return true
+}
+
+func jsAxiosInstance(call []jsToken) jsAxiosSource {
+	args, rest := jsArguments(call)
+	if args == nil || !jsEnd(call[1+len(args):]) || len(rest) > 0 && rest[0].value == "." {
+		return jsAxiosUnknown
+	}
+	options := jsCallParts(args)
+	if len(options) > 1 || len(options) == 1 && !jsAxiosOptions(options[0]) {
+		return jsAxiosUnknown
+	}
+	return jsAxiosClient
+}
+
+// Defaults may be set after a function using the client is declared.
+// Exclude those names file-wide rather than assuming source order.
+func jsAxiosOverrides(tokens []jsToken) map[string]bool {
+	overrides := map[string]bool{}
+	for i := 2; i+1 < len(tokens); i++ {
+		if tokens[i].value != "defaults" || tokens[i-1].value != "." {
+			continue
+		}
+		next := tokens[i+1].value
+		if next == "=" || next == "[" || next == "." && i+2 < len(tokens) &&
+			(tokens[i+2].value == "baseURL" || tokens[i+2].value == "adapter") {
+			overrides[tokens[i-2].value] = true
+		}
+	}
+	return overrides
 }
 
 type jsScope struct {
@@ -401,7 +457,7 @@ func jsEnvOrigin(tokens []jsToken) string {
 	return ""
 }
 
-func (s *jsScope) declaration(tokens []jsToken) {
+func (s *jsScope) declaration(tokens []jsToken, overrides map[string]bool) {
 	if len(tokens) < 4 || !jsName.MatchString(tokens[1].value) {
 		return
 	}
@@ -427,6 +483,14 @@ func (s *jsScope) declaration(tokens []jsToken) {
 		}
 		init = init[1:]
 		switch env := jsEnvOrigin(init); {
+		case len(init) >= 4 && !init[0].literal && init[1].value == "." && init[2].value == "create" &&
+			init[3].value == "(" && s.lookup(init[0].value).axios == jsAxiosImport:
+			// Keep unresolved clients distinct from similarly named routers.
+			client := jsAxiosUnknown
+			if !overrides[name] && !overrides[init[0].value] {
+				client = jsAxiosInstance(init[3:])
+			}
+			s.bind(name, jsBinding{axios: client})
 		case init[0].literal && jsEnd(init):
 			s.bind(name, jsBinding{urls: s.expand(init[0].value, "")})
 		case env != "":
@@ -589,8 +653,7 @@ func (s *jsScope) argumentURLs(arg []jsToken) []string {
 	return nil
 }
 
-func (s *jsScope) requestURLs(args []jsToken, firstOnly, fetch bool) []string {
-	parts := jsCallParts(args)
+func (s *jsScope) requestURLs(parts [][]jsToken, firstOnly, fetch bool) []string {
 	if fetch && !jsKnownFetchOptions(parts) {
 		return nil
 	}
@@ -631,12 +694,22 @@ func analyzeJSHTTP(sig *codeSignals, path, content string) string {
 		return content
 	}
 	tokens, content := jsTokens(content)
+	var overrides map[string]bool
+	if strings.Contains(content, "axios") && strings.Contains(content, "defaults") {
+		overrides = jsAxiosOverrides(tokens)
+	}
 	scope := &jsScope{}
 	for i, t := range tokens {
 		if t.literal {
 			continue
 		}
 		switch t.value {
+		case "import":
+			if i+3 < len(tokens) && jsName.MatchString(tokens[i+1].value) && tokens[i+2].value == "from" &&
+				tokens[i+3].literal && tokens[i+3].value == "axios" {
+				scope.bind(tokens[i+1].value, jsBinding{axios: jsAxiosImport})
+			}
+			continue
 		case "{":
 			scope = &jsScope{parent: scope}
 			scope.shadowParams(tokens[:i])
@@ -647,13 +720,28 @@ func analyzeJSHTTP(sig *codeSignals, path, content string) string {
 			}
 			continue
 		case "const", "let", "var", "function":
-			scope.declaration(tokens[i:])
+			scope.declaration(tokens[i:], overrides)
 			continue
 		}
 		var method string
+		callScope := scope
+		axiosClient := false
 		if i >= 2 && tokens[i-1].value == "." && isHTTPMethod(strings.ToUpper(t.value)) {
 			receiver := tokens[i-2].value
+			if i >= 4 && tokens[i-4].value == "=" && tokens[i-3].value == ">" {
+				callScope = &jsScope{parent: scope}
+				callScope.shadowParams(tokens[:i-2])
+			}
+			axios := callScope.lookup(receiver).axios
 			switch {
+			case axios == jsAxiosUnknown:
+				continue
+			case axios == jsAxiosClient:
+				if tokens[i-2].literal || i >= 3 && tokens[i-3].value == "." {
+					continue
+				}
+				method = strings.ToUpper(t.value)
+				axiosClient = true
 			case receiver == "axios" || jsAwaitedAPI(tokens[:i]):
 				method = strings.ToUpper(t.value)
 			case receiver == "app" || receiver == "router" || receiver == "server" || receiver == "fastify" || receiver == "hono" || receiver == "api":
@@ -677,17 +765,26 @@ func analyzeJSHTTP(sig *codeSignals, path, content string) string {
 		}
 		firstOnly := method != "" || t.value == "fetch"
 		args, _ := jsArguments(tokens[i+1:])
+		parts := jsCallParts(args)
+		if axiosClient {
+			config := 1
+			if method == "POST" || method == "PUT" || method == "PATCH" {
+				config = 2 // The second argument is data, not options.
+			}
+			if len(parts) > config && !jsAxiosOptions(parts[config]) {
+				continue
+			}
+		}
 		method = jsRequestMethod(args, method)
 		if method == "" {
 			continue
 		}
-		callScope := scope
 		if i >= 2 && tokens[i-2].value == "=" && tokens[i-1].value == ">" {
 			// An expression-bodied arrow function has no opening brace.
 			callScope = &jsScope{parent: scope}
 			callScope.shadowParams(tokens[:i])
 		}
-		for _, u := range callScope.requestURLs(args, firstOnly, t.value == "fetch") {
+		for _, u := range callScope.requestURLs(parts, firstOnly, t.value == "fetch") {
 			raw, env := splitOrigin(u)
 			sig.addCall(method, raw, env, fmt.Sprintf("%s:%d", path, t.line))
 		}

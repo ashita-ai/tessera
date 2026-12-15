@@ -167,6 +167,15 @@ func SignPayload(payload []byte, secret string) string {
 
 // FormatSlackPayload builds a Slack Block Kit message for a Tessera coordination event.
 func FormatSlackPayload(ev Event) map[string]any {
+	if ev.Type == "operation.changed" {
+		return map[string]any{
+			"text": "Tessera detected changes to watched operations.",
+			"blocks": []map[string]any{{
+				"type": "section",
+				"text": map[string]any{"type": "plain_text", "text": ev.Summary},
+			}},
+		}
+	}
 	emoji := ":information_source:"
 	switch ev.Type {
 	case "changeset.created":

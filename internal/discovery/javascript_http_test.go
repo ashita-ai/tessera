@@ -149,6 +149,56 @@ func TestJSScopedRequests(t *testing.T) {
 	}
 }
 
+func TestJSAxiosInstance(t *testing.T) {
+	sig := newCodeSignals()
+	analyzeJSHTTP(sig, "client.ts", `import transport from 'axios'
+const api = transport.create({
+  timeout: 10000,
+  responseType: 'json'
+})
+const read = () => api.get<Item>('/items', { params })
+api.post('/items', { baseURL: data }, { headers: { 'X-Trace': id } })
+const client = transport.create()
+client.delete('/items/42')
+client.defaults.headers.common = headers
+`)
+	if len(sig.routes) != 0 || len(sig.calls) != 3 || sig.calls[0].key != "GET /items" ||
+		sig.calls[0].location != "client.ts:6" || sig.calls[1].key != "POST /items" || sig.calls[2].key != "DELETE /items/42" {
+		t.Fatalf("routes %v, calls %+v", sig.routes, sig.calls)
+	}
+}
+
+func TestJSAxiosInstanceNeedsKnownOriginAndBinding(t *testing.T) {
+	const imported = "import axios from 'axios'\n"
+	const client = imported + "const http = axios.create()\n"
+	for _, source := range []string{
+		`import axios from './other'; const http = axios.create(); http.get('/bad')`,
+		imported + `function build(axios) { const http = axios.create(); http.get('/bad') }`,
+		imported + `const http = axios.create().other; http.get('/bad')`,
+		imported + `let http = axios.create(); http.get('/bad')`,
+		imported + `const http = axios.create(options); http.get('/bad')`,
+		imported + `const http = axios.create({ ...options }); http.get('/bad')`,
+		imported + `const http = axios.create({ [field]: url }); http.get('/bad')`,
+		imported + `const api = axios.create({ baseURL: '/v2' }); await api.get('/bad', {}); api.post('/bad', data)`,
+		imported + `axios.defaults.baseURL = url; const http = axios.create(); http.get('/bad')`,
+		client + `const read = () => http.get('/bad'); http.defaults.baseURL = url`,
+		client + `http.defaults['baseURL'] = url; http.get('/bad')`,
+		client + `http.get('/bad', options)`,
+		client + `http.put('/bad', data, { baseURL: url })`,
+		client + `http.get('/bad', { ...options })`,
+		client + `other.http.get('/bad')`,
+		client + `function local(http) { http.get('/bad') }`,
+		client + `const read = http => http.get('/bad')`,
+		client + `{ const http = new Map(); http.get('/bad') }`,
+	} {
+		sig := newCodeSignals()
+		analyzeJSHTTP(sig, "client.ts", source)
+		if len(sig.routes) != 0 || len(sig.calls) != 0 {
+			t.Errorf("%s: unexpected routes %v, calls %+v", source, sig.routes, sig.calls)
+		}
+	}
+}
+
 func TestAwaitedAPIClientMethods(t *testing.T) {
 	for _, tc := range []struct{ src, key string }{
 		{"const r = await api.backend.get<{items: Array<Item>}>(`/books/${id}?q=abc`)", "GET /books/{}"},

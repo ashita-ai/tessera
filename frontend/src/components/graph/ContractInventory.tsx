@@ -5,6 +5,8 @@ import { contractInventory, filterInventoryRoutes, type Coverage, type Inventory
 import { snapshotChanged, snapshotComparison } from "@/lib/scanReport";
 import { cn } from "@/lib/utils";
 import { ProtocolBadge } from "@/components/shared/Badges";
+import { watchTarget } from "@/lib/operationWatches";
+import { OperationWatches, WatchButton } from "./OperationWatches";
 import { ScanFinding } from "@/components/discovery/ScanFinding";
 
 type Inventory = ReturnType<typeof contractInventory>;
@@ -18,7 +20,7 @@ function servicePath(node: GraphNode) {
   return `/services/${encodeURIComponent(node.id)}`;
 }
 
-function Results<T>({ rows, label, render, size = 10 }: {
+export function Results<T>({ rows, label, render, size = 10 }: {
   rows: T[]; label: string; render: (row: T) => ReactNode; size?: number;
 }) {
   const [page, setPage] = useState(0);
@@ -127,7 +129,7 @@ function ServerContracts({ inventory, imported }: { inventory: Inventory; import
   );
 }
 
-function RouteRow({ route, provider }: { route: InventoryRoute; provider?: GraphNode }) {
+function RouteRow({ route, provider, watchable }: { route: InventoryRoute; provider?: GraphNode; watchable: boolean }) {
   const { operation, registration, location, spec, coverage, callers } = route;
   const consumers = [...new Set(callers.map(c => c.consumer))];
   // Keep unusually long keys and query strings out of URLs and referrers.
@@ -146,6 +148,7 @@ function RouteRow({ route, provider }: { route: InventoryRoute; provider?: Graph
               {operation}<span className="sr-only"> on {route.provider}</span> →
             </Link>
           ) : <code className="text-t1">{operation}</code>}
+          {watchable && <WatchButton target={watchTarget(route)} />}
         </div>
         <p>{route.provider}{location && <> · <code className="select-all">{location}</code></>}</p>
         {registration !== operation && <p>Registered as <code>{registration}</code></p>}
@@ -169,10 +172,9 @@ function RouteRow({ route, provider }: { route: InventoryRoute; provider?: Graph
   );
 }
 
-function SourceRoutes({ inventory }: { inventory: Inventory }) {
+function SourceRoutes({ inventory, watchable, operation }: { inventory: Inventory; watchable: boolean; operation: string }) {
   const { counts, routes, providers } = inventory;
-  const [params] = useSearchParams();
-  const [query, setQuery] = useState(() => params.get("operation")?.slice(0, 200) ?? "");
+  const [query, setQuery] = useState(operation);
   const [coverage, setCoverage] = useState<Coverage | "all">("all");
   const [withCallers, setWithCallers] = useState(false);
   const rows = filterInventoryRoutes(routes, query, coverage, withCallers);
@@ -226,17 +228,38 @@ function SourceRoutes({ inventory }: { inventory: Inventory }) {
         )}
       </div>
       <Results key={JSON.stringify([query, coverage, withCallers])} rows={rows} label="routes"
-        render={route => <RouteRow route={route} provider={providers.get(route.provider)} />} />
+        render={route => <RouteRow route={route} provider={providers.get(route.provider)} watchable={watchable} />} />
     </section>
   );
 }
 
-export function ContractInventory({ scan, graph }: { scan: DiscoverScanResult; graph?: ServiceGraph }) {
-  const inventory = useMemo(() => contractInventory(scan, graph), [scan, graph]);
+interface Props {
+  scan: DiscoverScanResult;
+  graph?: ServiceGraph;
+  watchable?: boolean;
+  provider?: string;
+}
+
+export function ContractInventory({ scan, graph, watchable = false, provider }: Props) {
+  const [params] = useSearchParams();
+  const operation = params.get("operation")?.slice(0, 500) ?? "";
+  // Scope the source material before computing counts. Keep dependencies
+  // from other services so that inbound callers remain visible.
+  const inventory = useMemo(() => contractInventory(provider ? {
+    ...scan,
+    services: scan.services?.filter(service => service.name === provider),
+    specs: scan.specs?.filter(spec => spec.service_name === provider),
+    route_matches: scan.route_matches?.filter(route => route.service_name === provider),
+    implementation_findings: scan.implementation_findings?.filter(check => check.service_name === provider),
+  } : scan, graph), [scan, graph, provider]);
   return (
     <div className="space-y-4 text-xs text-t2 [overflow-wrap:anywhere]">
-      <ServerContracts inventory={inventory} imported={scan.imported} />
-      {inventory.routes.length > 0 && <SourceRoutes inventory={inventory} />}
+      {watchable && <OperationWatches />}
+      <ServerContracts key={provider} inventory={inventory} imported={scan.imported} />
+      {inventory.routes.length > 0 && (
+        <SourceRoutes key={JSON.stringify([provider, operation])}
+          inventory={inventory} watchable={watchable} operation={operation} />
+      )}
     </div>
   );
 }

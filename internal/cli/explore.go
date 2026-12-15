@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/ashita-ai/tessera/internal/config"
 	"github.com/ashita-ai/tessera/internal/domain"
+	"github.com/ashita-ai/tessera/internal/store"
 )
 
 func newExploreCmd() *cobra.Command {
@@ -107,6 +109,65 @@ func newExploreCmd() *cobra.Command {
 	return cmd
 }
 
+// Read the operations that were actually imported. A skipped spec or a
+// duplicate interface name must never acquire another file’s operations.
+// This runs once against explore's private in-memory store, before serving.
+func linkExploreOperations(ctx context.Context, st store.Store, scan *domain.ScanResponse) error {
+	if len(scan.Specs) == 0 {
+		return nil
+	}
+	type key struct{ service, name string }
+	specs := map[key]*domain.DiscoveredSpecInfo{}
+	providers := map[string]bool{}
+	for i := range scan.Specs {
+		spec := &scan.Specs[i]
+		providers[spec.ServiceName] = true
+		k := key{spec.ServiceName, spec.InterfaceName}
+		if _, exists := specs[k]; exists {
+			specs[k] = nil
+		} else {
+			specs[k] = spec
+		}
+	}
+	services, err := st.ListServices(ctx, store.ServiceFilter{Limit: len(scan.Services) + 1})
+	if err != nil {
+		return err
+	}
+	byName := map[string]string{}
+	for _, svc := range services {
+		if _, exists := byName[svc.Name]; exists {
+			byName[svc.Name] = ""
+		} else {
+			byName[svc.Name] = svc.ID
+		}
+	}
+	for service := range providers {
+		id := byName[service]
+		if id == "" {
+			continue
+		}
+		interfaces, err := st.ListInterfacesByService(ctx, id)
+		if err != nil {
+			return err
+		}
+		for _, iface := range interfaces {
+			spec := specs[key{service, iface.Name}]
+			if spec == nil || iface.ActiveContractID == "" || spec.Protocol != iface.Protocol {
+				continue
+			}
+			contract, err := st.GetContract(ctx, iface.ActiveContractID)
+			if err != nil {
+				return err
+			}
+			spec.InterfaceID = iface.ID
+			for _, op := range contract.Operations {
+				spec.OperationKeys = append(spec.OperationKeys, op.Key)
+			}
+		}
+	}
+	return nil
+}
+
 // Capture the startup result once. Keep the absolute scan root, sync errors
 // and repository metadata out of the local report and the health response.
 func exploreSnapshot(name string, scan *domain.ScanResponse) ([]byte, error) {
@@ -131,6 +192,7 @@ func localExploreHandler(addr string, next http.Handler, scan []byte, review htt
 		if review != nil {
 			mux.Handle("POST /api/v1/explore/review", review)
 			mux.Handle("POST /api/v1/explore/history", review)
+			mux.Handle("POST /api/v1/explore/watches", review)
 		}
 		mux.HandleFunc("GET /api/v1/explore/scan", func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Cache-Control", "no-store")

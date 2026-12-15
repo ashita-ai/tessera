@@ -30,15 +30,18 @@ func newReviewRouteScan(commit string) *reviewRouteScan {
 	}
 }
 
-func (scan *reviewRouteScan) compare(ctx context.Context, dir, head string, base *discovery.RouteIndex) error {
+func (scan *reviewRouteScan) compare(ctx context.Context, dir, head string, base *discovery.RouteIndex, candidate *reviewCallerIndex) error {
 	project, err := filepath.Abs(dir)
 	if err != nil {
 		return err
 	}
 	compare := func(tree fs.FS) error {
-		removed, err := base.MissingFromFS(project, tree)
+		removed, current, err := base.CompareRoutesFS(project, tree)
 		if err != nil {
 			return err
+		}
+		if candidate != nil {
+			*candidate = indexReviewCallers(current)
 		}
 		scan.Removed = append(scan.Removed, removed...)
 		return ctx.Err()

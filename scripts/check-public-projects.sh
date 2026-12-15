@@ -188,4 +188,14 @@ check_project apache/superset 57f28f3e5f6355eb502dfd22113bf7546dcdf67f \
         any(.[]; .operation == "DELETE /api/v1/theme/{pk}" and .location == "superset/themes/api.py:209")) and
      (any(.dependencies[]; .consumer == "mcp_service" and .source == "code:database" and
       (.producer == "db" or .producer == "db-light")) | not)'
+check_project abhinavxd/libredesk 554b77bd6125e83a8262c7ad49a5ab506b0b7b3a \
+    'edge("frontend"; "app"; "GET /api/v1/teams") and
+     any(.services[]; .name == "app" and .runtime_needs.route_locations["GET /api/v1/teams"] == "cmd/handlers.go:175") and
+     ([.dependencies[] | select(.consumer == "frontend" and .producer == "app" and .source == "code:http"
+        and .operation_key != "*") | .operation_key] | unique | length >= 269) and
+     all(.dependencies[]; ((.evidence // "") | contains(".cy.js:") | not))'
+check_project immich-app/immich b701b6fa06a7dd39a974f09ba10617e336378f07 \
+    'edge("cli"; "immich"; "POST /assets") and
+     any(.specs[]; .service_name == "immich" and .rel_path == "open-api/immich-openapi-specs.json") and
+     edge("immich"; "immich-machine-learning"; "*")'
 echo "Public project checks passed."

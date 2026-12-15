@@ -1,3 +1,5 @@
+import type { WatchFile, WatchPreview } from "./operationWatches";
+
 export type Protocol = "openapi" | "grpc" | "graphql" | "asyncapi" | "json_schema";
 export type NodeKind = "service" | "database" | "queue" | "external";
 export type CompatibilityMode = "backward" | "forward" | "full" | "none";
@@ -15,6 +17,7 @@ export type DriftFindingKind =
   | "slo_breach";
 
 export interface ExploreSession {
+  session_id?: string;
   review_base?: string;
   review_head?: string;
   route_match_count?: number;
@@ -704,6 +707,8 @@ export interface InfraDiscoveryResponse {
 }
 
 export interface DiscoveredSpecInfo {
+  interface_id?: string;
+  operation_keys?: string[];
   service_name: string;
   interface_name: string;
   rel_path: string;
@@ -904,6 +909,11 @@ export const api = {
   // Health & Stats
   health: () => req<HealthResponse>("/healthz"),
   exploreScan: (signal?: AbortSignal) => req<DiscoverScanResult>("/api/v1/explore/scan", { signal, cache: "no-store" }),
+  exploreWatches: (input: WatchFile, signal: AbortSignal, sessionId: string) =>
+    req<WatchPreview>("/api/v1/explore/watches", {
+      method: "POST", signal, cache: "no-store", body: JSON.stringify(input),
+      headers: { "X-Tessera-Session": sessionId },
+    }),
   exploreFreeze: (signal: AbortSignal) =>
     req<ExploreReview>("/api/v1/explore/review?freeze=true", { method: "POST", signal, cache: "no-store" }),
   exploreHistory: (signal: AbortSignal) =>

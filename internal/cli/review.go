@@ -24,6 +24,7 @@ import (
 var ErrBreaking = errors.New("breaking changes detected")
 
 type reviewReport struct {
+	candidate  *reviewCallerIndex
 	edits      gitEdits
 	freeze     bool
 	HeadCommit string            `json:"head_commit,omitempty"`
