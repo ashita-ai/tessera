@@ -70,10 +70,10 @@ export async function checkExplore(url, sendCall, checkReview) {
         await trace.getByRole("link", { name: "services/app/client.ts:1" }).click();
         const input = trace.getByRole("textbox", { name: "Project file or file:line" });
         await trace.getByRole("link", { name: "Method 5" }).waitFor();
-        assert.equal(await input.inputValue(), "services/app/client.ts:1");
+        await input.and(page.locator('input[value="services/app/client.ts:1"]')).waitFor();
         await trace.getByRole("link", { name: "Method 5" }).click();
         await trace.getByRole("heading", { name: "GET /books/{id}" }).waitFor();
-        assert.equal(await input.inputValue(), "services/catalog/openapi.yaml:5");
+        await input.and(page.locator('input[value="services/catalog/openapi.yaml:5"]')).waitFor();
         await input.fill("services/catalog/openapi.yaml:2");
         await trace.getByRole("button", { name: "Trace impact" }).click();
         await trace.getByText(/No direct operation/).waitFor();
