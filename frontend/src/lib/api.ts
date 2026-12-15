@@ -42,6 +42,11 @@ export interface ExploreReviewCaller {
 }
 
 export interface ExploreReviewFile {
+  partial_review?: {
+    excluded_paths: number;
+    hints: { rule: string; operation: string; field_path?: string; summary: string; suggested_test?: string }[];
+    omitted_hints?: number;
+  };
   path: string;
   diff?: DiffResult;
   error?: string;
@@ -110,6 +115,7 @@ export interface ReviewBrief {
   findings: Array<{
     id: string;
     kind: string;
+    partial_review?: ExploreReviewFile["partial_review"];
     summary: string;
     operation?: string;
     path?: string;

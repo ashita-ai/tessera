@@ -173,7 +173,7 @@ func (b *historyBatch) compare(ctx context.Context, root *os.Root, e historyEntr
 		}
 		result.WireScan = scan
 	}
-	err := result.reviewSpecs(ctx, root, edits, func(id string) (string, error) {
+	err := result.reviewSpecs(ctx, root, edits, false, func(id string) (string, error) {
 		data, ok := b.blobs[id]
 		if !ok {
 			return "", errHistoryBatch

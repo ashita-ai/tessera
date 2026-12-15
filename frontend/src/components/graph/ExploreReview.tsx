@@ -309,6 +309,22 @@ function FileSelection({ rows, report, callerError }: ReviewFilesProps) {
             <p>Check the contract and its imports in both versions. {report.head_commit
               ? "Start a new comparison to review a corrected commit."
               : "Save your corrections, then choose Check again."}</p>
+            {file.partial_review && (
+              <section className="mt-3 space-y-2 rounded-lg border border-amber/30 bg-bg-raised p-3">
+                <h4 className="font-semibold text-amber">Possible changes outside the duplicate paths</h4>
+                <p>Tessera excluded all copies of {file.partial_review.excluded_paths} repeated {file.partial_review.excluded_paths === 1 ? "path" : "paths"} from both versions. Confirm these hints after repairing the contract.</p>
+                <ul className="divide-y divide-line">
+                  {file.partial_review.hints.map((hint, index) =>
+                    <li key={index} className="flex flex-wrap items-baseline gap-x-3 py-1.5">
+                      <code className="font-semibold text-t1">{hint.operation}</code>
+                      {hint.field_path && <code>{hint.field_path}</code>}
+                      <span className="text-amber">{hint.summary}</span>
+                      {hint.suggested_test && <p className="w-full text-t1">{hint.suggested_test}</p>}
+                    </li>)}
+                </ul>
+                {!!file.partial_review.omitted_hints && <p>{file.partial_review.omitted_hints} more hints omitted.</p>}
+              </section>
+            )}
           </div>
         ) : (
           <>

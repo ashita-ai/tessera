@@ -77,6 +77,27 @@ paths:
     restore();
     await dialog.getByRole("button", { name: "Check again" }).click();
     await dialog.getByText(/No missing HTTP route registrations/).waitFor();
+    // An unrelated duplicate must block the comparison without hiding the
+    // removed books operation. Restoring the file clears the advisory too.
+    writeFileSync(join(cwd, "services/catalog/openapi.yaml"), `openapi: 3.0.3
+info: {title: Catalog, version: "1.0.0"}
+paths:
+  /other:
+    post: {}
+  /duplicate:
+    get: {}
+  /duplicate:
+    delete: {}
+`);
+    await dialog.getByRole("button", { name: "Check again" }).click();
+    const partial = dialog.getByRole("heading", { name: "Possible changes outside the duplicate paths" });
+    await partial.waitFor();
+    await dialog.getByText("GET /books/{id}", { exact: true }).first().waitFor();
+    assert.equal(await dialog.evaluate(el => el.scrollWidth - el.clientWidth), 0);
+    restore();
+    await dialog.getByRole("button", { name: "Check again" }).click();
+    await dialog.getByText(/No tracked contract changes/).first().waitFor();
+    await partial.waitFor({ state: "hidden" });
     await page.keyboard.press("Escape");
     await open.and(page.locator(":focus")).waitFor();
     assert.equal(git("status", "--porcelain"), "");

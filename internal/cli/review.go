@@ -39,6 +39,7 @@ type reviewReport struct {
 }
 
 type reviewFile struct {
+	Partial          *partialReview `json:"partial_review,omitempty"`
 	declarations     []domain.InferredDepInfo
 	callerIncomplete bool
 	beforeName       string
@@ -192,6 +193,7 @@ func (r reviewReport) print(w io.Writer) {
 	for _, file := range r.Files {
 		if file.Error != "" {
 			fmt.Fprintf(w, "%s  [ERROR] %s\n", file.Path, file.Error)
+			file.Partial.print(w)
 			continue
 		}
 		fmt.Fprintf(w, "%s  %s  %s\n", file.Path, file.Diff.Protocol, file.Diff.Summary)
@@ -309,7 +311,7 @@ func reviewResolved(ctx context.Context, dir, base, commit, target string, evide
 	}
 	report := &reviewReport{Base: base, BaseCommit: commit, HeadCommit: target, edits: edits}
 	blob := func(id string) (string, error) { return git("cat-file", "blob", id) }
-	if err := report.reviewSpecs(ctx, root, edits, blob); err != nil {
+	if err := report.reviewSpecs(ctx, root, edits, evidence, blob); err != nil {
 		return nil, err
 	}
 	if dirs := edits.goDirs(); len(dirs) > 0 {
@@ -369,7 +371,7 @@ func (edits gitEdits) goDirs() map[string]bool {
 	return dirs
 }
 
-func (report *reviewReport) reviewSpecs(ctx context.Context, root *os.Root, edits gitEdits, blob func(string) (string, error)) error {
+func (report *reviewReport) reviewSpecs(ctx context.Context, root *os.Root, edits gitEdits, evidence bool, blob func(string) (string, error)) error {
 	reg := newEngineRegistry()
 	report.Files = []reviewFile{}
 	var protoEdits []protoEdit
@@ -408,7 +410,11 @@ func (report *reviewReport) reviewSpecs(ctx context.Context, root *os.Root, edit
 				return
 			}
 			diff, err := reviewSpec(reg, proto, before, after, existed, exists)
-			report.record(reviewFile{Path: newName, beforeName: oldName, Diff: diff}, err)
+			file := reviewFile{Path: newName, beforeName: oldName, Diff: diff}
+			if evidence && err != nil && existed && exists && proto == domain.ProtocolOpenAPI && duplicateLines.MatchString(err.Error()) {
+				file.Partial = diagnoseDuplicatePaths(before, after)
+			}
+			report.record(file, err)
 		}
 		oldProtocol, wasSpec := discovery.DetectSpec(oldPath, before)
 		if oldFile && wasSpec {
