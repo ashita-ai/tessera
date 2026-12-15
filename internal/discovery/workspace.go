@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/ashita-ai/tessera/internal/domain"
+	"github.com/ashita-ai/tessera/internal/sourcefs"
 )
 
 // Each input retains one confined directory handle until the last source
@@ -62,9 +63,12 @@ func (w *Workspace) Close() {
 // Scan runs visit against the same confined virtual paths used by discovery.
 // The filesystem is only valid for the duration of visit.
 func (w *Workspace) Scan(ctx context.Context, opts AutoDetectOptions, visit func(fs.FS, *AutoDetectResult)) (*AutoDetectResult, error) {
+	cursor := sourcefs.NewCursor(ctx)
+	defer cursor.Close()
 	tree := workspaceFS{}
 	for name, original := range w.roots {
 		m := *original
+		m.cursor = cursor
 		// Editors often save by atomic replacement. Refresh only the selected
 		// filename, never its siblings or a link, then pin it for this scan.
 		if m.file != nil {
@@ -184,6 +188,7 @@ func (p *scanPlan) addProject(mount string, local *scanPlan, owners map[string]s
 }
 
 type workspaceMount struct {
+	cursor          *sourcefs.Cursor
 	root            *os.Root
 	dir             fs.FileInfo
 	file            fs.FileInfo // if set, the only readable file in this mount
@@ -342,37 +347,25 @@ func (w workspaceFS) Open(name string) (fs.File, error) {
 			return nil, fs.ErrNotExist
 		}
 	}
-	if rel == "" {
-		return m.root.Open(".")
-	}
-	local, err := filepath.Localize(rel)
-	if err != nil {
-		return nil, fs.ErrInvalid
-	}
-	// Walks skip links, but explicit manifest reads bypass WalkDir.
-	var info fs.FileInfo
-	for part := local; part != "."; part = filepath.Dir(part) {
-		item, err := m.root.Lstat(part)
-		if err != nil || !item.IsDir() && !item.Mode().IsRegular() {
-			return nil, fs.ErrNotExist
+	if m.file == nil {
+		if rel == "" {
+			rel = "."
 		}
-		if part == local {
-			info = item
-		}
+		return m.cursor.Open(m.root, rel)
 	}
-	if m.file != nil && !os.SameFile(info, m.file) {
+	// The standalone input has exactly one permitted basename. Pin each
+	// open to the regular file selected for this scan.
+	info, err := m.root.Lstat(rel)
+	if err != nil || !info.Mode().IsRegular() || !os.SameFile(info, m.file) {
 		return nil, fs.ErrNotExist
 	}
-	f, err := m.root.Open(local)
+	f, err := m.root.Open(rel)
 	if err != nil {
 		return nil, err
 	}
-	if m.file != nil {
-		opened, err := f.Stat()
-		if err != nil || !opened.Mode().IsRegular() || !os.SameFile(opened, m.file) {
-			_ = f.Close()
-			return nil, fs.ErrNotExist
-		}
+	if opened, err := f.Stat(); err != nil || !opened.Mode().IsRegular() || !os.SameFile(opened, m.file) {
+		_ = f.Close()
+		return nil, fs.ErrNotExist
 	}
 	return f, nil
 }

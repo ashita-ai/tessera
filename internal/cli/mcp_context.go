@@ -6,7 +6,7 @@ import (
 	"errors"
 	"io/fs"
 	"os"
-	"path/filepath"
+
 	"regexp"
 	"slices"
 	"strings"
@@ -14,6 +14,7 @@ import (
 
 	"github.com/ashita-ai/tessera/internal/discovery"
 	"github.com/ashita-ai/tessera/internal/domain"
+	"github.com/ashita-ai/tessera/internal/sourcefs"
 )
 
 const directoryScopeNote = "Current files only. Reviews and watches require a Git baseline. Restart after the first commit."
@@ -65,73 +66,26 @@ type contextTree struct {
 	ctx      context.Context
 	root     *os.Root
 	snapshot fs.FS
-	dir      string
-	parent   *os.Root
+	cursor   *sourcefs.Cursor
 }
 
 func (t *contextTree) Open(name string) (fs.File, error) {
-	if err := t.ctx.Err(); err != nil {
-		return nil, err
-	}
 	if t.snapshot != nil {
+		if err := t.ctx.Err(); err != nil {
+			return nil, err
+		}
 		return t.snapshot.Open(name)
 	}
-	local, err := filepath.Localize(name)
-	if err != nil || name == ".git" || strings.HasPrefix(name, ".git/") {
-		return nil, fs.ErrInvalid
+	if t.cursor == nil {
+		t.cursor = sourcefs.NewCursor(t.ctx)
 	}
-	parent, err := t.directory(filepath.Dir(local))
-	if err != nil {
-		return nil, err
-	}
-	leaf := filepath.Base(local)
-	info, err := parent.Lstat(leaf)
-	if err != nil {
-		return nil, err
-	}
-	if !info.IsDir() && !info.Mode().IsRegular() {
-		return nil, fs.ErrNotExist
-	}
-	file, err := parent.Open(leaf)
-	if err != nil {
-		return nil, err
-	}
-	if opened, err := file.Stat(); err != nil || !os.SameFile(info, opened) {
-		file.Close()
-		return nil, fs.ErrNotExist
-	}
-	return file, nil
+	return t.cursor.Open(t.root, name)
 }
 
 func (t *contextTree) close() {
-	if t.parent != nil {
-		t.parent.Close()
-		t.parent = nil
+	if t.cursor != nil {
+		t.cursor.Close()
 	}
-}
-
-// Reuse a single verified directory handle for runs of sibling files.
-func (t *contextTree) directory(dir string) (*os.Root, error) {
-	if dir == "." {
-		return t.root, nil
-	}
-	if t.parent != nil && dir == t.dir {
-		return t.parent, nil
-	}
-	var prefix string
-	for part := range strings.SplitSeq(dir, string(filepath.Separator)) {
-		prefix = filepath.Join(prefix, part)
-		if info, err := t.root.Lstat(prefix); err != nil || !info.IsDir() {
-			return nil, fs.ErrNotExist
-		}
-	}
-	next, err := t.root.OpenRoot(dir)
-	if err != nil {
-		return nil, err
-	}
-	t.close()
-	t.dir, t.parent = dir, next
-	return next, nil
 }
 
 func (p *localProject) Context(ctx context.Context, query string, limit, offset int) (any, error) {
