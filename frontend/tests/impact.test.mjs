@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { QueryClient, QueryObserver } from "@tanstack/react-query";
-import { traceExample, parseLocation, responseDifferences, impactHandoff, traceOptions, tracePage, traceSearch } from "../src/lib/impact.ts";
+import { traceExample, lineLabel, parseLocation, responseDifferences, impactHandoff, traceOptions, tracePage, traceSearch } from "../src/lib/impact.ts";
 
 test("source input is a checkout path and optional one-based line", () => {
   assert.deepEqual(parseLocation(" routes/books.go:12 "), { file: "routes/books.go", line: 12 });
@@ -68,4 +68,12 @@ test("trace suggestions use a real caller, registration or standalone API file i
   assert.equal(traceExample([contract, route]), "server/main.py:7");
   assert.equal(traceExample([contract]), "catalog/catalog.yaml");
   assert.equal(traceExample([]), undefined);
+});
+
+test("response links abbreviate only lines in the caller's own file", () => {
+  const origin = "client/api.ts:12";
+  assert.equal(lineLabel(origin, "client/api.ts:31"), "Line 31");
+  assert.equal(lineLabel(origin, "other/api.ts:31"), "other/api.ts:31");
+  assert.equal(lineLabel(origin, "client/api.ts"), "client/api.ts");
+  assert.equal(lineLabel(origin, "client/api.ts:0"), "client/api.ts:0");
 });

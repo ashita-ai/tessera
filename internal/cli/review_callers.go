@@ -12,6 +12,7 @@ import (
 	"github.com/ashita-ai/tessera/internal/discovery"
 	"github.com/ashita-ai/tessera/internal/domain"
 	"github.com/ashita-ai/tessera/internal/engine"
+	"github.com/ashita-ai/tessera/internal/engine/openapi"
 )
 
 // Caller evidence is advisory. It can never downgrade a breaking verdict.
@@ -24,6 +25,7 @@ type reviewCallerScan struct {
 // Each explore session owns one index for its fixed project directory.
 // Only the base commit is reusable. Parse the working tree on every request.
 type reviewCallerIndex struct {
+	reads         map[string]discovery.ResponseRead
 	registrations map[string]map[string]string
 	matches       []domain.RouteMatch
 	declarations  map[reviewOperation][]domain.InferredDepInfo
@@ -110,20 +112,31 @@ type reviewOperation struct {
 
 // A physical file may be split into several service-specific contracts.
 // Resolve keys from each projection before grouping them by source path.
-func reviewOperations(reg *engine.Registry, spec discovery.AutoDetectSpec) ([]reviewOperation, error) {
+func reviewOperations(reg *engine.Registry, spec discovery.AutoDetectSpec, includeFields bool) ([]reviewOperation, map[string]openapi.ResponseKeySet, error) {
+	// ResponseKeys uses the same parser and operation keys. Avoid a second
+	// parse of large documents when a caller or handler needs field evidence.
+	if includeFields && spec.Protocol == domain.ProtocolOpenAPI {
+		shapes, err := openapi.ResponseKeys(spec.Content)
+		keys := make([]reviewOperation, 0, len(shapes))
+		for key := range shapes {
+			keys = append(keys, reviewOperation{spec.ServiceName, key})
+		}
+		slices.SortFunc(keys, func(a, b reviewOperation) int { return cmp.Compare(a.key, b.key) })
+		return keys, shapes, err
+	}
 	eng, err := reg.Get(spec.Protocol)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	parsed, err := eng.Parse(spec.Content)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	keys := make([]reviewOperation, 0, len(parsed.Operations))
 	for _, op := range parsed.Operations {
 		keys = append(keys, reviewOperation{spec.ServiceName, op.Key})
 	}
-	return keys, nil
+	return keys, nil, nil
 }
 
 func indexReviewCallers(found *discovery.AutoDetectResult) reviewCallerIndex {
@@ -133,14 +146,18 @@ func indexReviewCallers(found *discovery.AutoDetectResult) reviewCallerIndex {
 	owners := map[reviewOperation]int{}
 	operations := map[string][]reviewOperation{}
 	unreadable := map[string]error{}
+	shapes := map[reviewOperation]openapi.ResponseKeySet{}
 	for _, spec := range found.Specs {
-		keys, err := reviewOperations(reg, spec)
+		keys, responses, err := reviewOperations(reg, spec, len(found.ResponseReads) > 0)
 		if err != nil {
 			unreadable[spec.RelPath] = err
 			continue
 		}
 		for _, key := range keys {
 			owners[key]++
+			if shape, ok := responses[key.key]; ok {
+				shapes[key] = shape
+			}
 			operations[spec.RelPath] = append(operations[spec.RelPath], key)
 		}
 	}
@@ -152,12 +169,18 @@ func indexReviewCallers(found *discovery.AutoDetectResult) reviewCallerIndex {
 			declarations[key] = append(declarations[key], d)
 		}
 	}
+	reads := map[string]discovery.ResponseRead{}
 	for _, d := range found.SourceCalls() {
 		key := reviewOperation{d.Producer, d.OperationKey}
 		byOperation[key] = append(byOperation[key], d)
+		// A possible source read never narrows a consumer's declared projection.
+		read, ok := found.ResponseReads[d.Evidence]
+		if ok && d.Source == "code:http" && owners[key] == 1 && shapes[key].Fields[read.Field] && safeContextHit(contextHit{Producer: key.service, Call: read.Location, Operation: key.key}) {
+			reads[d.Evidence] = read
+		}
 	}
 	return reviewCallerIndex{
-		registrations: found.RouteLocations, matches: found.RouteMatches,
+		reads: reads, registrations: found.RouteLocations, matches: found.RouteMatches,
 		routes: discovery.NewRouteIndex(found), declarations: declarations,
 		owners: owners, operations: operations, unreadable: unreadable, byOperation: byOperation,
 	}
@@ -169,6 +192,7 @@ func (r *reviewReport) matchCallers(idx *reviewCallerIndex) {
 		if f.Diff == nil || !f.Diff.IsBreaking {
 			continue
 		}
+		f.reads = idx.reads
 		path := filepath.ToSlash(f.beforeName)
 		if err := idx.unreadable[path]; err != nil {
 			f.callerIncomplete = true

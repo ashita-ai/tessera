@@ -9,6 +9,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/ashita-ai/tessera/internal/discovery"
 	"github.com/ashita-ai/tessera/internal/domain"
 	"github.com/ashita-ai/tessera/internal/wire"
 )
@@ -127,19 +128,20 @@ type briefFinding struct {
 // Target refers to the candidate (including its deployment probes).
 // Registration, call and decode locations refer to the base revision.
 type briefEvidence struct {
-	FieldUsage   string `json:"field_usage,omitempty"`
-	Declaration  string `json:"declaration,omitempty"`
-	Kind         string `json:"kind"`
-	Base         string `json:"base,omitempty"`
-	Target       string `json:"target,omitempty"`
-	Symbol       string `json:"symbol,omitempty"`
-	Operation    string `json:"operation,omitempty"`
-	Producer     string `json:"producer,omitempty"`
-	Consumer     string `json:"consumer,omitempty"`
-	Call         string `json:"call,omitempty"`
-	Registration string `json:"registration,omitempty"`
-	Decode       string `json:"decode,omitempty"`
-	Encode       string `json:"encode,omitempty"`
+	PossibleRead discovery.ResponseRead `json:"possible_read,omitzero"`
+	FieldUsage   string                 `json:"field_usage,omitempty"`
+	Declaration  string                 `json:"declaration,omitempty"`
+	Kind         string                 `json:"kind"`
+	Base         string                 `json:"base,omitempty"`
+	Target       string                 `json:"target,omitempty"`
+	Symbol       string                 `json:"symbol,omitempty"`
+	Operation    string                 `json:"operation,omitempty"`
+	Producer     string                 `json:"producer,omitempty"`
+	Consumer     string                 `json:"consumer,omitempty"`
+	Call         string                 `json:"call,omitempty"`
+	Registration string                 `json:"registration,omitempty"`
+	Decode       string                 `json:"decode,omitempty"`
+	Encode       string                 `json:"encode,omitempty"`
 }
 
 func briefText(s string) string {
@@ -276,7 +278,9 @@ func (b *reviewBrief) contractEvidence(file reviewFile, ch domain.DiffChange, f 
 		row := rows[k]
 		if !declared && row.Kind == "caller" {
 			repeated = true
-			return
+			if row.PossibleRead.Location != "" || file.possibleRead(d, ch).Location == "" {
+				return
+			}
 		}
 		row.Operation, row.Consumer, row.Producer = d.OperationKey, d.Consumer, d.Producer
 		if row.FieldUsage == "" {
@@ -289,6 +293,7 @@ func (b *reviewBrief) contractEvidence(file reviewFile, ch domain.DiffChange, f 
 			}
 		} else {
 			row.Kind, row.Call = "caller", d.Evidence
+			row.PossibleRead = file.possibleRead(d, ch)
 		}
 		rows[k] = row
 		linked[d.OperationKey] = true
@@ -304,6 +309,12 @@ func (b *reviewBrief) contractEvidence(file reviewFile, ch domain.DiffChange, f 
 		ordered = append(ordered, row)
 	}
 	slices.SortFunc(ordered, func(a, d briefEvidence) int {
+		if a.FieldUsage == d.FieldUsage && (a.PossibleRead.Location == "") != (d.PossibleRead.Location == "") {
+			if a.PossibleRead.Location != "" {
+				return -1
+			}
+			return 1
+		}
 		return cmp.Or(cmp.Compare(a.FieldUsage, d.FieldUsage), cmp.Compare(a.Operation, d.Operation), cmp.Compare(a.Consumer, d.Consumer), cmp.Compare(a.Producer, d.Producer))
 	})
 	f.priority = unlinkedBreak
@@ -322,11 +333,16 @@ func (b *reviewBrief) contractEvidence(file reviewFile, ch domain.DiffChange, f 
 			row, ok := rows[key{d.Consumer, d.Producer, d.OperationKey}]
 			if ok && row.Call != d.Evidence {
 				row.Call, row.Declaration, row.FieldUsage = d.Evidence, "", usage
+				row.PossibleRead = file.possibleRead(d, ch)
 				b.evidence(f, row)
 			}
 		}
 	}
 	if len(ordered) > 0 && ch.Code == "RESPONSE_FIELD_REMOVED" && ch.FieldPath != "" {
+		if ordered[0].PossibleRead.Location != "" {
+			f.Action = fmt.Sprintf("Omit %q from an otherwise complete response. Verify that %s handles the missing value before removing the field.", ch.FieldPath, ordered[0].Consumer)
+			return
+		}
 		f.Action = fmt.Sprintf("Check whether %s reads %q. Test the consumer with a complete response missing that field and verify the result.", ordered[0].Consumer, ch.FieldPath)
 	}
 }

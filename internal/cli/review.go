@@ -39,6 +39,7 @@ type reviewReport struct {
 }
 
 type reviewFile struct {
+	reads            map[string]discovery.ResponseRead
 	Partial          *partialReview `json:"partial_review,omitempty"`
 	declarations     []domain.InferredDepInfo
 	callerIncomplete bool

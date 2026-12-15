@@ -1,5 +1,6 @@
 import { useState } from "react";
 import type { ReviewBrief } from "@/lib/api";
+import { lineLabel } from "@/lib/impact";
 import { CopyIcon } from "@/components/shared/Icons";
 import { useToast } from "@/components/shared/Toast";
 
@@ -36,6 +37,9 @@ export function ReviewFocus({ brief }: { brief: ReviewBrief }) {
           {evidence?.consumer && <span>{evidence.consumer} → {evidence.producer}</span>}
           {operation && <code className="select-all text-t1">{operation}</code>}
           {site && <code className="select-all">{evidence?.decode ? "Base decoder · " : evidence?.call ? "Base caller · " : ""}{site}</code>}
+          {evidence?.possible_read && <span>Possible read in base · <code title={evidence.possible_read.location} className="select-all">
+            {lineLabel(evidence.call ?? "", evidence.possible_read.location)}
+          </code></span>}
           {evidence?.registration && evidence.registration !== site && <code className="select-all">Base registration · {evidence.registration}</code>}
         </div>
       )}

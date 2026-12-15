@@ -26,11 +26,11 @@ api.patch(
 )
 `)
 	want := []httpCall{
-		{"POST /users/{}", "", "USERS_ADDR", "src/shop.py:7"},
-		{"GET /users/{}", "", "USERS_ADDR", "src/shop.py:8"},
-		{"PUT /items/{}", "catalog", "", "src/shop.py:9"},
-		{"DELETE /sessions", "", "BASE", "src/shop.py:10"},
-		{"PATCH /settings", "client", "", "src/shop.py:14"},
+		{key: "POST /users/{}", env: "USERS_ADDR", location: "src/shop.py:7"},
+		{key: "GET /users/{}", env: "USERS_ADDR", location: "src/shop.py:8"},
+		{key: "PUT /items/{}", host: "catalog", location: "src/shop.py:9"},
+		{key: "DELETE /sessions", env: "BASE", location: "src/shop.py:10"},
+		{key: "PATCH /settings", host: "client", location: "src/shop.py:14"},
 	}
 	if !slices.Equal(s.calls, want) {
 		t.Fatalf("got %+v, want %+v", s.calls, want)
