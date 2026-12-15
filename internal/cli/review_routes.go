@@ -14,10 +14,12 @@ import (
 // Source discovery can miss dynamic registrations. Keep these findings
 // separate from verified compatibility changes and the breaking exit code.
 type reviewRouteScan struct {
-	Commit  string                   `json:"commit"`
-	Summary string                   `json:"summary"`
-	Removed []discovery.RouteRemoval `json:"removed"`
-	Error   string                   `json:"error,omitempty"`
+	editedCallers  []discovery.RouteCallers
+	skippedCallers bool
+	Commit         string                   `json:"commit"`
+	Summary        string                   `json:"summary"`
+	Removed        []discovery.RouteRemoval `json:"removed"`
+	Error          string                   `json:"error,omitempty"`
 }
 
 func newReviewRouteScan(commit string) *reviewRouteScan {

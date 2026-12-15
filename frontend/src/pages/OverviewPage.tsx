@@ -210,9 +210,9 @@ export function OverviewPage() {
     <div className="stagger grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
       <StatCard label={explore ? "Nodes" : "Services"} value={kpis.services} href="/services" />
       <StatCard
-        label="Active Contracts"
-        value={kpis.activeContracts}
-        href="/services"
+        label={explore && explore.source !== "kubernetes" ? "Scanned contracts" : "Active Contracts"}
+        value={explore && explore.source !== "kubernetes" ? explore.contracts : kpis.activeContracts}
+        href={explore && explore.source !== "kubernetes" ? "/contracts" : "/services"}
       />
       <StatCard
         label="Pending ChangeSets"

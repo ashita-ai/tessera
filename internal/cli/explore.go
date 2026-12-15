@@ -150,6 +150,23 @@ func localExploreHandler(addr string, next http.Handler, scan []byte, review htt
 	}))
 }
 
+// A route outside a partial API description is a coverage boundary.
+// Keep that separate from diagnostics such as an unreadable document.
+func describeExploreCoverage(info *config.ExploreInfo, findings []domain.ImplementationFinding) {
+	for _, finding := range findings {
+		switch finding.Code {
+		case "CALLED_ROUTE_UNDOCUMENTED":
+			info.CalledUnmatchedRoutes++
+			info.UnmatchedRoutes++
+		case "UNDOCUMENTED_ROUTE":
+			info.UnmatchedRoutes++
+		}
+	}
+	if n := len(findings) - info.UnmatchedRoutes; n > 0 {
+		info.Warnings = append(info.Warnings, fmt.Sprintf("Other source and contract findings in the scan report · %d", n))
+	}
+}
+
 func warnExploreImport(info *config.ExploreInfo, report *domain.SyncReport) {
 	if report == nil {
 		return
@@ -163,6 +180,9 @@ func warnExploreImport(info *config.ExploreInfo, report *domain.SyncReport) {
 func printExplore(cmd *cobra.Command, addr string, info *config.ExploreInfo) {
 	out := cmd.OutOrStdout()
 	fmt.Fprintf(out, "%s · %d nodes · %d contracts · %d dependencies\n", info.Name, info.Services, info.Contracts, info.Dependencies)
+	if info.UnmatchedRoutes > 0 {
+		fmt.Fprintf(out, "%d routes outside OpenAPI · %d with callers in source. Open Contracts to inspect.\n", info.UnmatchedRoutes, info.CalledUnmatchedRoutes)
+	}
 	for _, warning := range info.Warnings {
 		fmt.Fprintln(out, strings.TrimSpace(warning))
 	}

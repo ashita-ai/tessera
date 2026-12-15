@@ -70,7 +70,7 @@ var (
 	reJSRoute       = regexp.MustCompile(`\b(?:app|router|server|fastify|hono|api)\.(get|post|put|patch|delete)\(\s*['"\x60](/[^'"\x60\s]*)['"\x60]`)
 	reNextJSHandler = regexp.MustCompile(`export\s+(?:async\s+)?(?:function|const)\s+(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\b`)
 
-	reColonParam = regexp.MustCompile(`:([A-Za-z_][A-Za-z0-9_]*)`)
+	reColonParam = regexp.MustCompile(`/:([A-Za-z_][A-Za-z0-9_]*)`)
 	reFlaskParam = regexp.MustCompile(`<(?:[a-zA-Z_]+:)?([A-Za-z_][A-Za-z0-9_]*)>`)
 	reNextParam  = regexp.MustCompile(`\[(?:\.\.\.)?([A-Za-z_][A-Za-z0-9_]*)\]`)
 	reBraceParam = regexp.MustCompile(`\{([A-Za-z_][A-Za-z0-9_]*)\}`)
@@ -1564,7 +1564,7 @@ func normalizeRoutePath(p string) string {
 	if !strings.HasPrefix(p, "/") {
 		return ""
 	}
-	p = reColonParam.ReplaceAllString(p, "{$1}")
+	p = reColonParam.ReplaceAllString(p, "/{$1}")
 	p = reFlaskParam.ReplaceAllString(p, "{$1}")
 	p = reNextParam.ReplaceAllString(p, "{$1}")
 	// Collapse duplicate slashes

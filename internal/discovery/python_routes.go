@@ -225,6 +225,11 @@ func pyArg(args [][]jsToken, name string, positional bool) []jsToken {
 	return nil
 }
 
+// A single leading interpolation of a known path is equivalent to
+// prefix + "/suffix". Reject expressions, conversions and additional
+// braces, which might otherwise look like framework path parameters.
+var pyMountFormat = regexp.MustCompile(`^\{([A-Za-z_]\w*)\}(/[^{}]*)?$`)
+
 func (s *pyScope) prefix(args [][]jsToken, keyword string) (string, bool) {
 	for _, arg := range args {
 		if len(arg) > 0 && !arg[0].literal && arg[0].value == "*" {
@@ -232,6 +237,13 @@ func (s *pyScope) prefix(args [][]jsToken, keyword string) (string, bool) {
 		}
 	}
 	if arg := pyArg(args, keyword, false); arg != nil {
+		if len(arg) == 2 && !arg[0].literal && (arg[0].value == "f" || arg[0].value == "F") && arg[1].literal && arg[0].line == arg[1].line {
+			m := pyMountFormat.FindStringSubmatch(arg[1].value)
+			if m == nil || s.names[m[1]].literal == "" {
+				return "", false
+			}
+			arg = []jsToken{{value: m[1]}, {value: "+"}, {literal: true, value: m[2]}}
+		}
 		return s.path(arg)
 	}
 	return "", true

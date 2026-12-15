@@ -148,3 +148,40 @@ func TestJSScopedRequests(t *testing.T) {
 		})
 	}
 }
+
+func TestAwaitedAPIClientMethods(t *testing.T) {
+	for _, tc := range []struct{ src, key string }{
+		{"const r = await api.backend.get<{items: Array<Item>}>(`/books/${id}?q=abc`)", "GET /books/{}"},
+		{"await api.delete('/items', { id, method: 'POST' })", "DELETE /items"},
+		{"await api.shop.post('/books', payload)", "POST /books"},
+		{"await cache.get('/ignored')", ""},
+		{"await state.api.get('/ignored')", ""},
+		{"await api.get(dynamic, '/not-a-path')", ""},
+		{"// await api.get('/gone')", ""},
+	} {
+		sig := newCodeSignals()
+		analyzeJSHTTP(sig, "client.ts", tc.src)
+		if len(sig.routes) != 0 || (tc.key == "" && len(sig.calls) != 0) ||
+			(tc.key != "" && (len(sig.calls) != 1 || sig.calls[0].key != tc.key)) {
+			t.Errorf("%s: routes %v calls %+v, want %q", tc.src, sig.routes, sig.calls, tc.key)
+		}
+	}
+	sig := newCodeSignals()
+	analyzeJSHTTP(sig, "routes.ts", "api.delete('/books', handler)")
+	if !sig.routes["DELETE /books"] || len(sig.calls) != 0 {
+		t.Fatalf("lost registration %+v", sig)
+	}
+}
+
+func TestRouteActionSuffix(t *testing.T) {
+	for path, want := range map[string]string{
+		"/books/:id":          "/books/{id}",
+		"/books:publish":      "/books:publish",
+		"/books/{id}:publish": "/books/{id}:publish",
+		"/books/<int:id>":     "/books/{id}",
+	} {
+		if got := normalizeRoutePath(path); got != want {
+			t.Errorf("normalizeRoutePath(%q) = %q, want %q", path, got, want)
+		}
+	}
+}

@@ -24,7 +24,8 @@ import (
 var ErrBreaking = errors.New("breaking changes detected")
 
 type reviewReport struct {
-	hasEdits   bool
+	edits      gitEdits
+	freeze     bool
 	HeadCommit string            `json:"head_commit,omitempty"`
 	WireScan   *reviewWireScan   `json:"wire_scan,omitempty"`
 	RouteScan  *reviewRouteScan  `json:"route_scan,omitempty"`
@@ -50,13 +51,21 @@ type reviewFile struct {
 func newReviewCmd() *cobra.Command {
 	var base, head, format, findingID string
 	var limit, offset int
-	var callers, routes, failWire bool
+	var callers, routes, failWire, freeze bool
 	cmd := &cobra.Command{
 		Use:     "review [directory]",
 		Short:   "Check changed contracts against a local Git revision without a server",
-		Example: "  tessera review --format brief\n  tessera review --head HEAD --routes\n  tessera review --base origin/main --callers --format json",
+		Example: "  tessera review --format brief\n  tessera review --base origin/main --freeze --format brief\n  tessera review --head HEAD --routes\n  tessera review --base origin/main --callers --format json",
 		Args:    cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if freeze {
+				if cmd.Flags().Changed("routes") && !routes ||
+					cmd.Flags().Changed("callers") && !callers ||
+					cmd.Flags().Changed("fail-on-wire") && !failWire {
+					return errors.New("--freeze requires route, caller and Go JSON checks. Remove the conflicting false flag")
+				}
+				routes, callers = true, true
+			}
 			if format == "brief" {
 				if limit < 1 || limit > 20 || offset < 0 {
 					return errors.New("brief requires --limit 1..20 and a nonnegative --offset")
@@ -89,6 +98,7 @@ func newReviewCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			report.freeze = freeze
 			if callers || routes {
 				var index reviewCallerIndex
 				index.annotate(cmd.Context(), dir, report, routes)
@@ -113,6 +123,7 @@ func newReviewCmd() *cobra.Command {
 	}
 	cmd.Flags().StringVar(&base, "base", "HEAD", "Local Git baseline (defaults to the first parent with --head)")
 	cmd.Flags().StringVar(&head, "head", "", "Compare a local Git revision instead of the tracked working tree, without checking it out")
+	cmd.Flags().BoolVar(&freeze, "freeze", false, "Enforce a compatibility freeze. Also block Go JSON findings, missing HTTP registrations and incomplete checks (includes --fail-on-wire, --routes and --callers)")
 	cmd.Flags().BoolVar(&failWire, "fail-on-wire", false, "Fail on Go JSON field advisories or incomplete Go JSON comparison")
 	cmd.Flags().BoolVar(&callers, "callers", false, "Scan base callers of breaking operations and link Go JSON decodes to HTTP calls")
 	cmd.Flags().BoolVar(&routes, "routes", false, "Also check for missing HTTP registrations in tracked source (advisory, includes --callers)")
@@ -130,10 +141,13 @@ func (report *reviewReport) gateError(failWire bool) error {
 	if report.Breaking > 0 {
 		return ErrBreaking
 	}
+	if report.freeze && report.RouteScan == nil {
+		return errors.New("compatibility freeze requires an HTTP route comparison")
+	}
 	if report.RouteScan != nil && report.RouteScan.Error != "" {
 		return errors.New("could not compare HTTP routes")
 	}
-	if scan := report.WireScan; failWire && scan != nil {
+	if scan := report.WireScan; (failWire || report.freeze) && scan != nil {
 		if scan.Error != "" || len(scan.Issues) > 0 {
 			return errors.New("Go JSON review incomplete")
 		}
@@ -141,10 +155,16 @@ func (report *reviewReport) gateError(failWire bool) error {
 			return errors.New("Go JSON changes require review")
 		}
 	}
+	if report.freeze && len(report.RouteScan.Removed) > 0 {
+		return errors.New("compatibility freeze blocks missing HTTP registrations")
+	}
 	return nil
 }
 
 func (r reviewReport) print(w io.Writer) {
+	if r.freeze {
+		fmt.Fprintln(w, "Compatibility freeze active. Go JSON advisories, missing HTTP registrations and incomplete comparisons also block this check.")
+	}
 	if r.HeadCommit != "" {
 		fmt.Fprintf(w, "Comparing %.12s → %.12s\n", r.BaseCommit, r.HeadCommit)
 	}
@@ -229,6 +249,29 @@ func reviewRange(ctx context.Context, dir, base, head string) (*reviewReport, er
 	return reviewResolved(ctx, dir, base, commit, target, true)
 }
 
+// A local session keeps the first successfully resolved working-tree
+// baseline even if the comparison fails or the branch subsequently moves.
+// Historical sessions already supply a pinned pair. The caller serializes
+// access to frozenBase.
+func reviewFrozenRange(ctx context.Context, dir, base, head string, frozenBase *string) (*reviewReport, error) {
+	if head == "" {
+		if *frozenBase == "" {
+			commit, err := resolveReviewBase(ctx, dir, base)
+			if err != nil {
+				return nil, err
+			}
+			*frozenBase = commit
+		}
+		base = *frozenBase
+	}
+	report, err := reviewRange(ctx, dir, base, head)
+	if err != nil {
+		return nil, err
+	}
+	report.freeze = true
+	return report, nil
+}
+
 // Summaries defer the full-tree reference search until a user opens a row.
 func reviewResolved(ctx context.Context, dir, base, commit, target string, evidence bool) (*reviewReport, error) {
 	git := func(args ...string) (string, error) {
@@ -263,7 +306,7 @@ func reviewResolved(ctx context.Context, dir, base, commit, target string, evide
 	if err != nil || rest != "" {
 		return nil, errors.New("invalid Git diff")
 	}
-	report := &reviewReport{Base: base, BaseCommit: commit, HeadCommit: target, hasEdits: raw != ""}
+	report := &reviewReport{Base: base, BaseCommit: commit, HeadCommit: target, edits: edits}
 	blob := func(id string) (string, error) { return git("cat-file", "blob", id) }
 	if err := report.reviewSpecs(ctx, root, edits, blob); err != nil {
 		return nil, err

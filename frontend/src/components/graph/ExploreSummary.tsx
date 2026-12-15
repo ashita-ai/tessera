@@ -125,6 +125,19 @@ export function ExploreSummary({ session, navigation, onWatch, graph }: Props) {
           )}
         </div>
       </div>
+      {!manifests && (
+        <Link to="/contracts" className="!my-3 flex flex-wrap items-center justify-between gap-x-4 gap-y-1 rounded-lg border border-accent/30 bg-accent-dim px-3 py-2 hover:border-accent">
+          <span className="inline-flex items-center gap-1.5 text-sm font-semibold text-accent">
+            Explore contracts <ArrowRightIcon className="h-3.5 w-3.5" />
+          </span>
+          <span className="text-t1">
+            {session.unmatched_routes
+              ? <>{session.unmatched_routes} {session.unmatched_routes === 1 ? "route" : "routes"} outside OpenAPI · {session.called_unmatched_routes ?? 0} with callers in source</>
+              : "Inspect API files and source routes"}
+            {base && <span className="text-t2"> · Test a contract freeze</span>}
+          </span>
+        </Link>
+      )}
       {head && base ? (
         <p>Review changes from base <code title={base}>{base.slice(0, 12)}</code>.
           {" "}Local file edits are excluded. Map edits stay in memory.</p>

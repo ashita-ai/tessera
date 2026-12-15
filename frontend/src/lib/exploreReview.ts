@@ -222,3 +222,23 @@ export function mappedCall(call: GoJSONCall, graph?: ServiceGraph) {
   if (candidates.length !== 1) return;
   return `/services/${encodeURIComponent(candidates[0].consumer_id)}?tab=dependencies&operation=${encodeURIComponent(call.operation)}`;
 }
+
+// A normal review can pass on a finding that a freeze must block.
+// Verify the effective policy, scope and full SHA before offering a CI command.
+export function freezeMatchesSession(report: ExploreReview, base: string, head?: string, pinned?: string) {
+  const brief = report.brief;
+  const sha = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
+  return !!brief?.freeze && (brief.gate === "pass" || brief.gate === "fail") &&
+    sha.test(report.base_commit) && (!head || sha.test(head)) &&
+    reviewMatchesSession(report, base, head) && (!pinned || report.base_commit === pinned) &&
+    brief.base_commit === report.base_commit && brief.head_commit === report.head_commit &&
+    report.route_scan?.commit === report.base_commit &&
+    (brief.gate === "fail" || (!report.route_scan.error && ["compared", "no_edits"].includes(brief.coverage.route_check)));
+}
+
+export function freezeHeading(report: ExploreReview) {
+  if (report.brief?.gate === "fail") return "Freeze would block this change";
+  if (report.brief?.status === "needs_review") return "Freeze passes · Review the evidence";
+  if (report.brief?.coverage.route_check === "no_edits") return "No tracked edits against the baseline";
+  return "Freeze passes within the checks below";
+}

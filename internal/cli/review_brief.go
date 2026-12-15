@@ -25,6 +25,7 @@ type reviewBrief struct {
 	Version    int            `json:"version"`
 	Status     string         `json:"status"`
 	Gate       string         `json:"gate"`
+	Freeze     bool           `json:"freeze,omitempty"`
 	GateReason string         `json:"gate_reason,omitempty"`
 	Base       string         `json:"base_commit"`
 	Head       string         `json:"head_commit,omitempty"`
@@ -65,6 +66,7 @@ const (
 	advisory
 	unlinkedField
 	skippedPackage
+	routeEditHint
 )
 
 type briefFinding struct {
@@ -408,15 +410,21 @@ func (b *reviewBrief) callerCoverage(r *reviewReport) {
 func (b *reviewBrief) routes(r *reviewReport) {
 	c := &b.Coverage
 	c.Routes = "not_requested"
+	if r.freeze && r.RouteScan == nil {
+		c.Routes = "failed"
+		b.Unknowns = append(b.Unknowns, "The required HTTP route comparison did not run.")
+	}
 	if s := r.RouteScan; s != nil {
 		c.Routes = "compared"
-		if !r.hasEdits {
+		if len(r.edits) == 0 {
 			c.Routes = "no_edits"
 		}
 		if s.Error != "" {
 			c.Routes = "failed"
 			if strings.HasPrefix(s.Error, "review snapshot exceeds") {
 				b.Unknowns = append(b.Unknowns, "Git snapshot exceeds the review size limit. Retry on a smaller directory and check dependencies outside it separately.")
+			} else if r.freeze && strings.HasPrefix(s.Error, "git ls-files: Git marks ") {
+				b.Unknowns = append(b.Unknowns, "Git may hide tracked changes. Check a complete working tree without skip-worktree or assume-unchanged entries, or compare commits with --head.")
 			} else {
 				b.Unknowns = append(b.Unknowns, "HTTP route comparison failed. Check the registrations manually.")
 			}
@@ -439,11 +447,26 @@ func (b *reviewBrief) routes(r *reviewReport) {
 			}
 			b.add(f, route.ServiceName)
 		}
+		if s.skippedCallers {
+			b.Unknowns = append(b.Unknowns, "Could not check which base caller lines changed alongside route files. This optional check does not affect the freeze gate.")
+		}
+		if len(s.editedCallers) > 0 && c.Callers == "not_applicable" {
+			c.Callers = "base_revision"
+		}
+		for _, route := range s.editedCallers {
+			f := briefFinding{priority: routeEditHint, Kind: "http_route", Rule: "CALLER_AND_ROUTE_FILE_EDITED", Path: route.Location, Operation: route.Route,
+				Summary: "A caller line changed or was deleted and the file containing the base route registration changed. No base spec matched this route.",
+				Action:  "Test the old caller against the updated service. A registration still appears in source. File edits alone do not establish a change in handler behavior."}
+			for _, d := range route.Callers {
+				b.evidence(&f, briefEvidence{Kind: "caller", Operation: d.OperationKey, Consumer: d.Consumer, Producer: d.Producer, Call: d.Evidence, Registration: route.Location})
+			}
+			b.add(f, route.ServiceName)
+		}
 	}
 }
 
 func (r *reviewReport) brief(page briefPage, failWire bool) (reviewBrief, error) {
-	b := reviewBrief{page: page, Version: 1, Base: r.BaseCommit, Head: r.HeadCommit, Scope: "tracked working tree (excludes untracked files)", Gate: "pass", Findings: []briefFinding{},
+	b := reviewBrief{page: page, Version: 1, Base: r.BaseCommit, Head: r.HeadCommit, Scope: "tracked working tree (excludes untracked files)", Gate: "pass", Freeze: r.freeze, Findings: []briefFinding{},
 		Unknowns: []string{"Static evidence only. External callers, deployed versions and live usage are unknown."}}
 	if r.HeadCommit != "" {
 		b.Scope = "committed files only"
@@ -453,7 +476,7 @@ func (r *reviewReport) brief(page briefPage, failWire bool) (reviewBrief, error)
 		b.GateReason = err.Error()
 	}
 	c := &b.Coverage
-	c.TrackedEdits, c.Contracts, c.Breaking, c.Invalid = r.hasEdits, len(r.Files), r.Breaking, r.Invalid
+	c.TrackedEdits, c.Contracts, c.Breaking, c.Invalid = len(r.edits) > 0, len(r.Files), r.Breaking, r.Invalid
 	b.contracts(r.Files)
 	if c.Invalid > 0 {
 		for _, f := range b.Findings {
@@ -499,7 +522,7 @@ func (r *reviewReport) brief(page briefPage, failWire bool) (reviewBrief, error)
 		b.NextAction = "The requested page has no findings. Retry from offset zero."
 	case incomplete:
 		b.NextAction = "Resolve the coverage gaps before relying on this review."
-	case !r.hasEdits && r.HeadCommit == "":
+	case !c.TrackedEdits && r.HeadCommit == "":
 		b.NextAction = "Stage new files for review, or inspect recent Git history for a committed change."
 	default:
 		b.NextAction = "Run the affected integration tests. Dynamic behavior and unobserved consumers can still break."

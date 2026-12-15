@@ -97,6 +97,18 @@ func (p *pythonRoutes) read(sig *codeSignals, file, src string) {
 	var function string
 	var mainBlock, nestedDef, decorator bool
 	pythonStatements(src, func(ts []jsToken, indent int) {
+		// A conditional or compound write can invalidate a path binding
+		// even when the assignment itself is outside our parser's subset.
+		target := scope
+		if indent == 0 {
+			target = module
+		}
+		if len(ts) >= 2 && target.names[ts[0].value].literal != "" {
+			conditional := indent > 0 && (scope == module || bodyIndent > 0 && indent != bodyIndent)
+			if conditional && ts[1].value == "=" || ts[1].value == ":" || len(ts) > 2 && ts[2].value == "=" {
+				target.names[ts[0].value] = pyBinding{}
+			}
+		}
 		if indent == 0 {
 			decorated := decorator
 			decorator = ts[0].value == "@"

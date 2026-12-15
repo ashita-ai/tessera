@@ -15,6 +15,7 @@ func localRangeHandler(dir, base, head string) http.Handler {
 	var running sync.Mutex
 	var callers reviewCallerIndex
 	var listed map[string]string
+	var frozenBase string
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("Content-Type", "application/json")
@@ -24,10 +25,11 @@ func localRangeHandler(dir, base, head string) http.Handler {
 		}
 		history := r.URL.Path == "/api/v1/explore/history"
 		query := r.URL.RawQuery
-		routes := query == "routes=true" || strings.HasSuffix(query, "&routes=true")
+		freeze := query == "freeze=true"
+		routes := freeze || query == "routes=true" || strings.HasSuffix(query, "&routes=true")
 		key, selected := strings.CutPrefix(strings.TrimSuffix(query, "&routes=true"), "history=")
 		if r.ContentLength != 0 || (history && query != "") ||
-			(query != "" && query != "routes=true" && !(selected && reviewObjectID.MatchString(key))) {
+			(query != "" && query != "routes=true" && !freeze && !(selected && reviewObjectID.MatchString(key))) {
 			fail(http.StatusBadRequest, "REVIEW_ARGUMENTS", "Review uses the project and Git revision selected when explore started.")
 			return
 		}
@@ -63,7 +65,13 @@ func localRangeHandler(dir, base, head string) http.Handler {
 			}
 			from, to = parent, key
 		}
-		report, err := reviewRange(r.Context(), dir, from, to)
+		var report *reviewReport
+		var err error
+		if freeze {
+			report, err = reviewFrozenRange(r.Context(), dir, from, to, &frozenBase)
+		} else {
+			report, err = reviewRange(r.Context(), dir, from, to)
+		}
 		if err != nil {
 			// Git errors may contain absolute paths or local configuration.
 			fail(http.StatusUnprocessableEntity, "REVIEW_UNAVAILABLE", "Cannot compare tracked files. Check the local Git revision and run tessera review in the project directory for details.")

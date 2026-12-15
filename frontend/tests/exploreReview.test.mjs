@@ -301,3 +301,26 @@ test("base decoder links need an exact static match in the visible map", () => {
   const changes = [{ package: "api", type: "Result", field: "Values", calls: [{ ...call, operation: "GET /other" }, call] }];
   assert.equal(filterWireGroups([{ kind: "removed", before: "items", changes }], "/jobs")[0].changes[0].calls[0], call);
 });
+
+test("freeze verifies the pin, effective policy and route comparison before offering a CI command", async () => {
+  const { freezeMatchesSession, freezeHeading } = await import("../src/lib/exploreReview.ts");
+  const base = "a".repeat(40), head = "b".repeat(40);
+  const report = {
+    ...empty, base_commit: base, head_commit: head,
+    route_scan: { ...routeScan, removed: [], commit: base },
+    brief: { freeze: true, gate: "pass", status: "no_findings", base_commit: base, head_commit: head, coverage: { route_check: "compared" } },
+  };
+  assert.ok(freezeMatchesSession(report, base, head));
+  assert.match(freezeHeading(report), /passes/);
+  assert.equal(freezeMatchesSession(report, base), false);
+  assert.equal(freezeMatchesSession(report, head, base), false);
+  for (const invalid of [{ freeze: false }, { gate: undefined }, { base_commit: head }, { head_commit: base }, { coverage: { route_check: "failed" } }]) {
+    assert.ok(!freezeMatchesSession({ ...report, brief: { ...report.brief, ...invalid } }, base, head));
+  }
+  const working = { ...report, head_commit: undefined, brief: { ...report.brief, head_commit: undefined } };
+  assert.ok(freezeMatchesSession(working, "HEAD", undefined, base));
+  assert.ok(!freezeMatchesSession(working, "HEAD", undefined, head));
+  assert.ok(!freezeMatchesSession({ ...working, base_commit: "HEAD; unexpected" }, "HEAD"));
+  assert.ok(!freezeMatchesSession({ ...report, route_scan: routeScan }, base, head));
+  assert.match(freezeHeading({ ...report, brief: { ...report.brief, gate: "fail" } }), /block/);
+});

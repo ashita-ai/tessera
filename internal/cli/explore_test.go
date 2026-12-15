@@ -196,3 +196,20 @@ func TestExploreSnapshotUsesRelativeEvidence(t *testing.T) {
 		t.Fatal("changed the import result")
 	}
 }
+
+func TestExploreCoverageIsSeparateFromScanWarnings(t *testing.T) {
+	info := &config.ExploreInfo{}
+	describeExploreCoverage(info, []domain.ImplementationFinding{
+		{Code: "UNDOCUMENTED_ROUTE"}, {Code: "CALLED_ROUTE_UNDOCUMENTED"},
+	})
+	if info.UnmatchedRoutes != 2 || info.CalledUnmatchedRoutes != 1 || len(info.Warnings) > 0 {
+		t.Fatalf("unexpected route summary %+v", info)
+	}
+	info = &config.ExploreInfo{}
+	describeExploreCoverage(info, []domain.ImplementationFinding{
+		{Code: "INVALID_OPENAPI", Message: "private diagnostic"}, {Code: "CALLED_ROUTE_UNDOCUMENTED"},
+	})
+	if len(info.Warnings) != 1 || !strings.HasSuffix(info.Warnings[0], "· 1") {
+		t.Fatalf("lost diagnostic or disclosed details %+v", info)
+	}
+}
