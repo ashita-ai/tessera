@@ -40,6 +40,7 @@ export function historyFindings(row: HistoryEntry) {
     row.partial_hint_count && count(row.partial_hint_count, "provisional hint"),
     row.invalid_count && count(row.invalid_count, "invalid file"),
     row.contract_count && count(row.contract_count, "contract file"),
+    row.missing_registrations && count(row.missing_registrations, "missing registration"),
     row.wire_count && count(row.wire_count, "Go JSON group"),
     row.wire_issue_count && count(row.wire_issue_count, "Go scan issue"),
     row.error && "Review incomplete",
@@ -49,6 +50,7 @@ export function historyFindings(row: HistoryEntry) {
 export function historyExample(row: HistoryEntry) {
   const example = row.example;
   if (!example) return "";
+  if (example.rule === "REGISTRATION_MISSING" && example.operation) return example.operation;
   return [example.rule.toLowerCase().replaceAll("_", " "), example.operation, example.field_path]
     .filter(Boolean).join(" · ");
 }

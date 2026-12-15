@@ -17,11 +17,12 @@ import (
 const recentLimit = 100
 
 type reviewHistory struct {
-	Head       string         `json:"head_commit"`
-	Compared   int            `json:"compared_count"`
-	Incomplete int            `json:"incomplete_count"`
-	Truncated  bool           `json:"truncated"`
-	Entries    []historyEntry `json:"entries"`
+	Routes     historyRouteSearch `json:"route_search"`
+	Head       string             `json:"head_commit"`
+	Compared   int                `json:"compared_count"`
+	Incomplete int                `json:"incomplete_count"`
+	Truncated  bool               `json:"truncated"`
+	Entries    []historyEntry     `json:"entries"`
 }
 
 // Examples identify one concrete finding without including schema values,
@@ -34,6 +35,7 @@ type historyExample struct {
 }
 
 type historyEntry struct {
+	Missing      int            `json:"missing_registrations,omitempty"`
 	Warnings     int            `json:"warning_count,omitempty"`
 	Example      historyExample `json:"example,omitzero"`
 	Head         string         `json:"head_commit"`
@@ -89,6 +91,7 @@ func recentHistory(ctx context.Context, dir, head string) (*reviewHistory, error
 	}
 	defer root.Close()
 	window := commits[:min(len(commits), recentLimit+1)]
+	var compared []historyEntry
 	batch, batchErr := loadHistoryBatch(ctx, dir, window)
 	for i := 0; i < len(window)-1; i++ {
 		e := commits[i]
@@ -113,6 +116,12 @@ func recentHistory(ctx context.Context, dir, head string) (*reviewHistory, error
 		if e.Error != "" || e.Invalid > 0 || e.Issues > 0 {
 			h.Incomplete++
 		}
+		compared = append(compared, e)
+	}
+	if len(compared) > 0 {
+		h.Routes = reviewHistoryRoutes(ctx, dir, batch, compared)
+	}
+	for _, e := range compared {
 		if e.Summary != "" {
 			h.Entries = append(h.Entries, e)
 		}

@@ -117,3 +117,18 @@ test("history exposes searchable warning examples separately from breaks", () =>
     assert.deepEqual(filterHistory([entry, warning], term), [warning]);
   }
 });
+
+test("missing HTTP registrations are searchable independently of contract changes", () => {
+  const route = {
+    ...entry, wire_count: 0, wire_issue_count: 0, missing_registrations: 1,
+    summary: "HTTP registration missing from tracked source",
+    example: { rule: "REGISTRATION_MISSING", operation: "GET /health" },
+  };
+  assert.equal(historyExample(route), "GET /health");
+  assert.equal(historyFindings(route), "1 missing registration");
+  assert.equal(historyFindings({ ...contract, missing_registrations: 2 }),
+    "3 breaking changes · 1 invalid file · 2 contract files · 2 missing registrations");
+  for (const term of ["missing registration", "REGISTRATION_MISSING", "/health"]) {
+    assert.deepEqual(filterHistory([contract, route], term), [route]);
+  }
+});

@@ -143,6 +143,7 @@ export interface ExploreReview {
 }
 
 export interface HistoryEntry {
+  missing_registrations?: number;
   head_commit: string;
   base_commit: string;
   committed_at: string;
@@ -159,6 +160,7 @@ export interface HistoryEntry {
 }
 
 export interface ExploreHistory {
+  route_search?: { candidate_pairs: number; checked_pairs: number; limited: boolean };
   head_commit: string;
   compared_count: number;
   incomplete_count: number;

@@ -109,6 +109,7 @@ const (
 )
 
 type briefFinding struct {
+	Watch     *watchArguments `json:"watch_arguments,omitempty"`
 	Reference *referenceSites `json:"unresolved_reference,omitempty"`
 	Partial   *partialReview  `json:"partial_review,omitempty"`
 	FieldTest *wire.Witness   `json:"field_test,omitempty"`
@@ -382,6 +383,7 @@ func (b *reviewBrief) contracts(files []reviewFile) {
 			switch ch.Severity {
 			case domain.SeverityBreaking:
 				f.Kind = "breaking"
+				f.Watch = file.watches[watchOperation(ch)]
 				b.contractEvidence(file, ch, &f, linked)
 				if test := boundaryTest(ch); test != "" {
 					f.Action = test
@@ -541,6 +543,10 @@ func (b *reviewBrief) callerCoverage(r *reviewReport) {
 	}
 }
 
+func registrationFindingID(route discovery.RouteRemoval) string {
+	return findingID("http_route", "REGISTRATION_MISSING", route.Location, route.Route, route.ServiceName)
+}
+
 func (b *reviewBrief) routes(r *reviewReport) {
 	c := &b.Coverage
 	c.Routes = "not_requested"
@@ -567,6 +573,7 @@ func (b *reviewBrief) routes(r *reviewReport) {
 		for _, route := range s.Removed {
 			f := briefFinding{priority: advisory, Kind: "http_route", Rule: "REGISTRATION_MISSING", Path: route.Location, Operation: route.Route, Summary: "Registration missing from tracked source for " + route.ServiceName + " · " + route.Route,
 				Action: "Verify the route moved or is registered dynamically. Restore an alias before removing a route still in use."}
+			f.Watch = s.watches[reviewOperation{route.ServiceName, route.Route}]
 			if len(route.Probes)+len(route.Callers) > 0 {
 				f.priority = linkedOperation
 			}
@@ -583,7 +590,7 @@ func (b *reviewBrief) routes(r *reviewReport) {
 				}
 				f.Action += " Inspect changed tests for the same method and path to verify service and intent."
 			}
-			b.add(f, route.ServiceName)
+			b.appendFinding(f, registrationFindingID(route))
 		}
 		if s.skippedCallers {
 			b.Unknowns = append(b.Unknowns, "Could not check which base caller lines changed alongside route files. This optional check does not affect the freeze gate.")

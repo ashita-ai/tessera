@@ -100,30 +100,7 @@ func loadHistoryBatch(ctx context.Context, dir string, commits []historyEntry) (
 	}
 	if len(ids) > 0 {
 		keys := slices.Sorted(maps.Keys(ids))
-		err = snapshotGit(ctx, dir, []string{"cat-file", "--batch"}, strings.NewReader(strings.Join(keys, "\n")+"\n"), func(r *bufio.Reader) error {
-			remaining := int64(64 << 20)
-			for _, id := range keys {
-				header, err := r.ReadSlice('\n')
-				if err != nil {
-					return err
-				}
-				sizeText, ok := strings.CutPrefix(strings.TrimSuffix(string(header), "\n"), id+" blob ")
-				size, err := strconv.ParseInt(sizeText, 10, 64)
-				if !ok || err != nil || size < 0 || size > remaining {
-					return errHistoryBatch
-				}
-				remaining -= size
-				body := make([]byte, size)
-				if _, err := io.ReadFull(r, body); err != nil {
-					return err
-				}
-				if b, err := r.ReadByte(); err != nil || b != '\n' {
-					return errHistoryBatch
-				}
-				batch.blobs[id] = body
-			}
-			return nil
-		})
+		err = readHistoryBlobs(ctx, dir, keys, func(id string, body []byte) { batch.blobs[id] = body })
 		if err != nil {
 			return nil, err
 		}
@@ -195,4 +172,31 @@ func packageFits(files map[string][]byte) bool {
 		}
 	}
 	return true
+}
+
+func readHistoryBlobs(ctx context.Context, dir string, keys []string, visit func(string, []byte)) error {
+	return snapshotGit(ctx, dir, []string{"cat-file", "--batch"}, strings.NewReader(strings.Join(keys, "\n")+"\n"), func(r *bufio.Reader) error {
+		remaining := int64(64 << 20)
+		for _, id := range keys {
+			header, err := r.ReadSlice('\n')
+			if err != nil {
+				return err
+			}
+			sizeText, ok := strings.CutPrefix(strings.TrimSuffix(string(header), "\n"), id+" blob ")
+			size, err := strconv.ParseInt(sizeText, 10, 64)
+			if !ok || err != nil || size < 0 || size > remaining {
+				return errHistoryBatch
+			}
+			remaining -= size
+			body := make([]byte, size)
+			if _, err := io.ReadFull(r, body); err != nil {
+				return err
+			}
+			if b, err := r.ReadByte(); err != nil || b != '\n' {
+				return errHistoryBatch
+			}
+			visit(id, body)
+		}
+		return nil
+	})
 }

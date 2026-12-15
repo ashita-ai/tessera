@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -64,8 +65,61 @@ func alertReason(reason string) string {
 	return title + " · " + detail
 }
 
+// A destination can have a hundred watches but only one short message.
+// Keep the report in rule order and rank a separate list for each recipient.
+func alertPriority(signal string) int {
+	switch signal {
+	case "breaking_contract":
+		return 0
+	case "missing_registration":
+		return 1
+	case "contract_change", "new_registration":
+		return 2
+	default:
+		return 3
+	}
+}
+
+func alertItem(r watchResult) string {
+	item := alertLine(r.Watch.Service+" · "+r.Watch.Operation, 240)
+	if len(r.Reasons) > 0 {
+		prefix := ""
+		switch r.Signal {
+		case "breaking_contract":
+			prefix = "Contract break · "
+		case "source_hint":
+			prefix = "Source hint · "
+		}
+		item += "\n" + prefix + alertLine(alertReason(r.Reasons[0]), 260)
+	}
+	if len(r.Reasons) > 1 {
+		item += fmt.Sprintf(" (+%d more)", len(r.Reasons)-1)
+	}
+	if len(r.Callers) > 0 {
+		item += "\nCallers in source · " + alertLine(strings.Join(r.Callers, ", "), 180)
+	}
+	return item
+}
+
+func omittedAlerts(rest []watchResult) string {
+	breaks, missing := 0, 0
+	for _, r := range rest {
+		switch r.Signal {
+		case "breaking_contract":
+			breaks++
+		case "missing_registration":
+			missing++
+		}
+	}
+	summary := fmt.Sprintf("\n%d more in the watch report", len(rest))
+	if breaks > 0 || missing > 0 {
+		summary += fmt.Sprintf(" · Remaining contract breaks %d · Missing registrations %d", breaks, missing)
+	}
+	return summary
+}
+
 func watchMessages(p watchPreview) []watchNotification {
-	groups := map[string][]string{}
+	groups := map[string][]watchResult{}
 	var destinations []string
 	for _, r := range p.Results {
 		if r.Status != "changed" {
@@ -75,17 +129,7 @@ func watchMessages(p watchPreview) []watchNotification {
 		if len(groups[dst]) == 0 {
 			destinations = append(destinations, dst)
 		}
-		item := alertLine(r.Watch.Service+" · "+r.Watch.Operation, 240)
-		if len(r.Reasons) > 0 {
-			item += "\n" + alertLine(alertReason(r.Reasons[0]), 260)
-		}
-		if len(r.Reasons) > 1 {
-			item += fmt.Sprintf(" (+%d more)", len(r.Reasons)-1)
-		}
-		if len(r.Callers) > 0 {
-			item += "\nCallers in source · " + alertLine(strings.Join(r.Callers, ", "), 180)
-		}
-		groups[dst] = append(groups[dst], item)
+		groups[dst] = append(groups[dst], r)
 	}
 	slices.Sort(destinations)
 	alerts := make([]watchNotification, 0, len(destinations))
@@ -95,14 +139,18 @@ func watchMessages(p watchPreview) []watchNotification {
 	}
 	for _, dst := range destinations {
 		items := groups[dst]
+		slices.SortStableFunc(items, func(a, b watchResult) int {
+			return cmp.Compare(alertPriority(a.Signal), alertPriority(b.Signal))
+		})
 		heading := "1 watched operation flagged"
 		if len(items) > 1 {
 			heading = fmt.Sprintf("%d watched operations flagged", len(items))
 		}
 		text := fmt.Sprintf("Tessera · %s\n%.12s → %s", heading, p.BaseCommit, target)
-		for i, item := range items {
+		for i, result := range items {
+			item := alertItem(result)
 			if len(text)+len(item) > 2800 {
-				text += fmt.Sprintf("\n%d more in the watch report", len(items)-i)
+				text += omittedAlerts(items[i:])
 				break
 			}
 			text += "\n\n" + item

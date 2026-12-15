@@ -61,7 +61,20 @@ func (p *localProject) Watch(ctx context.Context, request mcp.WatchRequest) (any
 		strings.ContainsAny(request.Operation+request.ControlOperation, "*") {
 		return nil, errors.New("use exact producer and operation names from tessera_context and a lowercase destination name")
 	}
-	report, err := p.callers.watchComparison(ctx, p.dir, base, head)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	// Reuse both source indexes when checking multiple operations in the
+	// same committed range. A review has no candidate index. The policy,
+	// control, destination and preview are evaluated for every request.
+	report := p.pinnedReview
+	if report == nil || report.candidate == nil || report.HeadCommit != head || report.BaseCommit != base {
+		p.pinnedReview = nil
+		report, err = p.callers.watchComparison(ctx, p.dir, base, head)
+		if err == nil && report.reusableForPages() && p.callers.commit == report.BaseCommit {
+			p.pinnedReview = report
+		}
+	}
 	if err != nil || report.RouteScan == nil || report.RouteScan.Error != "" || p.callers.commit != report.BaseCommit {
 		return nil, errors.New("could not verify tracked files. Check the Git comparison with tessera_review")
 	}

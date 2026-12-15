@@ -48,6 +48,8 @@ tessera watch
 tessera watch --base "$BASE_SHA" --head "$HEAD_SHA" --baseline-rules
 ```
 
+Each notification lists confirmed contract breaks first, then missing registrations, other API changes and source hints. Within each group the watch file determines the order. If the message fills up, the last line counts omitted watches and flags any remaining breaks or missing registrations. Read `results` for every rule in its original order. A source hint alone cannot establish a contract break.
+
 For Slack, configure a separate incoming webhook for each destination. Put it in a protected CI secret named `TESSERA_SLACK_BOOK_TEAM` for `book-team`. Uppercase the name and replace hyphens with underscores. Only `https://hooks.slack.com/services/…` URLs are accepted. Choose a channel allowed to see the service, file, field and operation names in the report.
 
 In a trusted push job, pass the previous and current commit IDs as `BASE_SHA` and `HEAD_SHA`. Use a trusted Tessera binary and workflow. Keep the secret out of jobs running pull request code. Run this step only after the rules have landed in the baseline.
@@ -91,7 +93,7 @@ tessera explore . --base origin/main --head HEAD
 
 Both commits must be available locally. Fetch enough history in your CI checkout. For a PR, pass the exact base and candidate SHAs for a reproducible result. Tessera records them as `base_commit` and `head_commit`. Without `--head`, the candidate is the tracked working tree.
 
-Open **Recent changes** on the map in a single repository. The list starts at the pinned head or the local `HEAD` at request time. It compares each commit to its first parent and shows contract edits, Go JSON findings and incomplete checks. A merge appears once. Each request stops at 100 comparisons or the time limit. A shallow checkout can end sooner. Select a row to inspect its source references and optionally check HTTP routes. The map stays on the original snapshot. Use `--head` to move the map too.
+Open **Recent changes** on the map in a single repository. The list starts at the pinned head or the local `HEAD` at request time. It compares each commit to its first parent and shows contract edits, Go JSON findings, missing HTTP registrations and incomplete checks. A merge appears once. Each request stops at 100 comparisons or the time limit. A shallow checkout can end sooner. Select a row to inspect its source references. A row with missing registrations automatically checks routes again. Other rows offer **Check HTTP routes**. The map stays on the original snapshot. Use `--head` to move the map too.
 
 ### Check JSON compatibility in Go
 
