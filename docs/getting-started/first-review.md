@@ -22,8 +22,8 @@ tessera explore "$shop"
 
 1. Open the printed URL on the same computer. Choose **API map → Trace code**.
 2. Enter `services/storefront/client.ts:2` and choose **Trace impact**.
-3. Follow `GET /books/{id}` to the registration in `services/catalog/main.py:4`. The route still matches the spec. Switch back to **Service map** and choose **Review changes** to see which part of the response disappeared.
-4. Choose **Copy brief for agent** to share the finding and its coverage. Press Ctrl+C in the terminal to stop the map.
+3. Follow `GET /books/{id}` to the registration in `services/catalog/main.py:4`. The route still matches the spec. Choose **Review changes** above the trace to see which part of the response disappeared.
+4. Choose **Copy brief for agent** to share the finding and its coverage. Press Escape to return to the trace. Use Ctrl+C in the terminal to stop the map.
 
 ![Tessera identifies title as the removed field and the storefront as a caller to test](../assets/bookshop-review.png)
 

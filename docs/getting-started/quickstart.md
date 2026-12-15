@@ -26,7 +26,7 @@ If there’s no suggested call, open **View scan report** to see the source file
 
 Press Ctrl+C to discard the in-memory session. The checkout and your configured database stay untouched. The service map is a snapshot. Restart the preview to refresh it. A new working-tree trace reads current files.
 
-Back on **Service map** in a Git checkout, choose **Review changes** to compare tracked contract edits with `HEAD`. Stage new files first. To include commits on your branch, start with `tessera explore . --base origin/main`. After fixing an issue, choose **Check again**. Reviews read the working tree and leave the initial map and incoming traces untouched.
+In a Git checkout, choose **Review changes** from either map to compare tracked contract edits with `HEAD`. The review covers the repository even when you start from a single trace. Press Escape to return to your trace. Stage new files first. To include commits on your branch, start with `tessera explore . --base origin/main`. After fixing an issue, choose **Check again**. Reviews read the working tree and leave the initial map and incoming traces untouched.
 
 **Starting with a clean checkout?** Choose **Recent changes** on the map to look back through up to 100 first-parent commits. Open a result to see what changed and which code to check. To explore the architecture at that exact revision, run `tessera explore . --head <commit>` and open **Review changes**. The map uses the selected commit. Your checkout stays untouched.
 

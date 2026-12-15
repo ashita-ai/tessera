@@ -71,6 +71,17 @@ export async function checkExplore(url, sendCall, checkReview) {
         const input = trace.getByRole("textbox", { name: "Project file or file:line" });
         await trace.getByRole("link", { name: "Method 5" }).waitFor();
         await input.and(page.locator('input[value="services/app/client.ts:1"]')).waitFor();
+        // Reviewing repository edits from a trace must preserve the location
+        // and restore keyboard focus without reopening the map.
+        const review = page.getByRole("button", { name: "Review changes", exact: true });
+        const traced = page.url();
+        await review.click();
+        const comparison = page.getByRole("dialog", { name: "Review changes" });
+        await comparison.getByText(/No tracked contract changes/).first().waitFor();
+        await page.keyboard.press("Escape");
+        await review.and(page.locator(":focus")).waitFor();
+        assert.equal(page.url(), traced);
+        assert.equal(await input.inputValue(), "services/app/client.ts:1");
         await trace.getByRole("link", { name: "Method 5" }).click();
         await trace.getByRole("heading", { name: "GET /books/{id}" }).waitFor();
         await input.and(page.locator('input[value="services/catalog/openapi.yaml:5"]')).waitFor();

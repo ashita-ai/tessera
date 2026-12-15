@@ -2,6 +2,7 @@ import { useMemo, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { api, type GraphNode } from "@/lib/api";
+import { ExploreReviewAction } from "./ExploreReview";
 import { TraceCode } from "./TraceCode";
 import { parseLocation, traceExample, traceSearch } from "@/lib/impact";
 import { cachedHealthQuery, initialScanQuery } from "@/lib/explore";
@@ -82,11 +83,18 @@ export function ApiMap() {
   return (
     <div className="space-y-3 text-xs leading-relaxed text-t2 [overflow-wrap:anywhere]">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <h1 className="text-lg font-semibold text-t1">API map</h1>
-        {traceSession && <div className="flex gap-1 rounded-lg border border-line bg-bg p-1">
-          <button className="rounded-md px-3 py-1.5 font-medium aria-pressed:bg-accent-dim aria-pressed:text-accent" aria-pressed={!tracing} onClick={() => setTrace()}>Operations</button>
-          <button className="rounded-md px-3 py-1.5 font-medium aria-pressed:bg-accent-dim aria-pressed:text-accent" aria-pressed={!!tracing} onClick={() => setTrace(trace ?? "")}>Trace code</button>
-        </div>}
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+          <h1 className="text-lg font-semibold text-t1">API map</h1>
+          {traceSession && <div className="flex gap-1 rounded-lg border border-line bg-bg p-1">
+            <button className="rounded-md px-3 py-1.5 font-medium aria-pressed:bg-accent-dim aria-pressed:text-accent" aria-pressed={!tracing} onClick={() => setTrace()}>Operations</button>
+            <button className="rounded-md px-3 py-1.5 font-medium aria-pressed:bg-accent-dim aria-pressed:text-accent" aria-pressed={!!tracing} onClick={() => setTrace(trace ?? "")}>Trace code</button>
+          </div>}
+        </div>
+        {session?.review_base && (
+          <div role="group" aria-label="Repository changes" className="flex flex-wrap items-center gap-3">
+            <ExploreReviewAction session={session} graph={graph.error ? undefined : graph.data} />
+          </div>
+        )}
       </div>
       {tracing ? <TraceCode key={JSON.stringify([traceSession, trace])} session={traceSession} workspace={session?.source === "workspace"} location={trace} example={example} onTrace={setTrace} /> : <>
         <p>Open an operation to inspect fields. The initial scan shows sample call sites and can miss callers and handlers.{" "}
