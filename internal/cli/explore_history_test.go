@@ -9,6 +9,8 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/ashita-ai/tessera/internal/domain"
 )
 
 func TestHistoryPairsAreBoundToSession(t *testing.T) {
@@ -150,5 +152,53 @@ func TestHistoryBatchMatchesIndividualReviews(t *testing.T) {
 				t.Fatalf("batch disagrees for %s at %s: %+v != %+v", dir, entry.Head, a, b)
 			}
 		}
+	}
+}
+
+func TestHistoryContractExampleOpensSameFinding(t *testing.T) {
+	warning := domain.DiffChange{Severity: domain.SeverityWarning, Code: "REQUEST_PATTERN_CHANGED", Operation: "POST /orders", FieldPath: "amount", Message: "private-pattern"}
+	broken := domain.DiffChange{Severity: domain.SeverityBreaking, Code: "RESPONSE_FIELD_REMOVED", Operation: "GET /orders", FieldPath: "currency", Message: "private-message"}
+	r := reviewReport{Files: []reviewFile{
+		{Path: "input.yaml", Diff: &domain.DiffResult{WarningCount: 1, Changes: []domain.DiffChange{warning}}},
+	}}
+	verify := func(want domain.DiffChange, warnings int, gate string) historyEntry {
+		t.Helper()
+		var e historyEntry
+		e.summarize(&r)
+		ex := e.Example
+		if ex.FindingID == "" || ex.Field != want.FieldPath || ex.Operation != want.Operation || ex.Rule != want.Code || e.Warnings != warnings || e.Breaking != r.Breaking {
+			t.Fatalf("unexpected example or totals: %+v", e)
+		}
+		b, err := r.brief(briefPage{id: ex.FindingID, limit: 1}, false)
+		if err != nil || b.Gate != gate || len(b.Findings) != 1 || b.Findings[0].Rule != ex.Rule || b.Findings[0].ID != ex.FindingID {
+			t.Fatalf("cannot open history example: %+v, %v", b, err)
+		}
+		raw, err := json.Marshal(e)
+		if err != nil || strings.Contains(string(raw), "private-") {
+			t.Fatalf("history should only include coordinates: %s, %v", raw, err)
+		}
+		return e
+	}
+	e := verify(warning, 1, "pass")
+	if historyPriority(e) >= historyPriority(historyEntry{Contracts: 1}) || historyPriority(e) <= historyPriority(historyEntry{Invalid: 1}) {
+		t.Fatal("warnings must follow invalid files and precede routine edits")
+	}
+	r.Breaking = 1
+	r.Files = append(r.Files, reviewFile{Path: "output.yaml", Diff: &domain.DiffResult{IsBreaking: true, BreakingCount: 1, WarningCount: 1, Changes: []domain.DiffChange{warning, broken}}})
+	verify(broken, 2, "fail")
+}
+
+func TestHistoryOnlyExposesSafeExampleCoordinates(t *testing.T) {
+	var e historyEntry
+	e.summarize(&reviewReport{Files: []reviewFile{{Path: "schema.json", Diff: &domain.DiffResult{
+		WarningCount: 1, Changes: []domain.DiffChange{{Severity: domain.SeverityWarning, Code: "REQUEST_PATTERN_CHANGED", Operation: "GET /orders?key=private-value", FieldPath: "private-value@example.org"}},
+	}}}})
+	raw, err := json.Marshal(e)
+	if err != nil || e.Example.FindingID == "" || strings.Contains(string(raw), "private-value") {
+		t.Fatalf("unsafe history: %s, %v", raw, err)
+	}
+	raw, err = json.Marshal(historyEntry{Contracts: 1})
+	if err != nil || strings.Contains(string(raw), "example") || strings.Contains(string(raw), "warning_count") {
+		t.Fatalf("empty example: %s, %v", raw, err)
 	}
 }

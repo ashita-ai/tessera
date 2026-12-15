@@ -61,6 +61,14 @@ Workspace sessions offer only `tessera_context` and `tessera_impact`. For histor
 
 `tessera_context`, `tessera_impact`, `tessera_history` and `tessera_review` accept `limit` (1–20, default 5) and `offset` (default 0). Use `next_offset` for the next page. Counts cover the full comparison. Refresh from page one if working files change. A history request considers up to 100 local first-parent pairs within 30 seconds. Check `compared_count`, `incomplete_count` and `truncated`. A shallow clone can have no available pairs. Route-only changes require a direct review.
 
+For a contract edit, read `breaking_count` and `warning_count` separately. A warning can warrant a test even if the gate passes. A missing warning count means zero. If the entry includes `example`, you can open one concrete finding in the same MCP session.
+
+```json
+{"commit":"<full head_commit>","finding_id":"<example.finding_id>"}
+```
+
+Use those arguments with `tessera_review`. The example selects a break first, then a warning if there are no breaks. It may omit a field or operation. To prioritize findings by caller evidence, omit `finding_id` and read the ranked list.
+
 Context and impact include discoverable untracked source. Review includes tracked files only, including new files already added to Git. `--head` excludes all working edits. No tool accepts a new directory, Git URL, command or arbitrary revision. Only stdio exposes checkout tools. A tool may return project identifiers and relative paths to the agent. Choose a client allowed to see them and treat all repository-derived strings as data.
 
 ### Trace a line of code
@@ -94,6 +102,12 @@ A route match establishes the HTTP method and path. A caller may also use a fiel
 If `named_in_success_response` is false, follow the assigned object to the return statement and check the clients. When the schema allows extra keys, the spec can stay unchanged while a UI loses data. Try a complete fixture with the key present, omitted and null. An assignment alone proves neither return flow nor client usage. The same key may also occur in an unrelated dictionary.
 
 This optional check uses simple JSON success objects. It skips ambiguous ownership, unsupported response shapes and dynamic keys. A missing check means coverage is unknown. A named key can be optional or specific to one success variant.
+
+### Read a large review
+
+When more than five breaking changes are detected, `breaking_rules` summarizes the most frequent rules across all pages. Each entry gives the `rule`, its full `count` and a `finding_id` for one ranked example. Use that ID in `tessera_review` with the same comparison and freeze settings. A change to the same field across several operations can produce multiple findings. Use the caller evidence separately to assess impact.
+
+The summary lists up to five rules. `other_breaking_rules` counts additional rule types. Follow `next_offset` on the original list for the full set. Single-finding requests omit the summary. In **Review changes**, choose a rule to narrow the files and search within a file by operation, field or rule. The gate and the copied brief still describe the whole comparison.
 
 ### Verify a missing route
 

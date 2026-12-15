@@ -1,9 +1,11 @@
 package cli
 
 import (
+	"encoding/json"
 	"github.com/ashita-ai/tessera/internal/domain"
 	"github.com/ashita-ai/tessera/internal/wire"
 	"github.com/ashita-ai/tessera/internal/wireuse"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -149,5 +151,72 @@ paths:
 				t.Fatalf("%s: %+v", field, e)
 			}
 		}
+	}
+}
+
+func TestBreakingRuleSummaryUsesWholeReviewAndRetrievableIDs(t *testing.T) {
+	p := newRangeFixture(t)
+	const file = "services/catalog/openapi.yaml"
+	const header = "openapi: 3.0.3\ninfo: {title: Catalog, version: '1'}\npaths:\n"
+	before := header
+	for _, path := range []string{"a", "b", "c", "d", "e", "f", "g"} {
+		before += "  /" + path + ": {get: {responses: {'200': {description: ok}}}}\n"
+	}
+	p.write(file, before+`  /last:
+    get:
+      responses:
+        '200':
+          description: ok
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  title: {type: string}
+`)
+	p.save()
+	p.write(file, header+`  /last:
+    get:
+      responses:
+        '200':
+          description: ok
+          content:
+            application/json:
+              schema:
+                type: object
+                properties: {}
+`)
+	head := p.save()
+	first := localSession(t, p.dir, []string{
+		`{"name":"tessera_review","arguments":{"limit":1}}`,
+		`{"name":"tessera_review","arguments":{"limit":1,"offset":5}}`,
+	}, "--head", head)
+	var a, z reviewBrief
+	if json.Unmarshal(first[0].Result.Structured, &a) != nil || json.Unmarshal(first[1].Result.Structured, &z) != nil || len(a.BreakingRules) != 2 || a.BreakingRules[0].Count != 7 || a.BreakingRules[1].Count != 1 || a.BreakingRules[1].Rule != "RESPONSE_FIELD_REMOVED" || a.Next != 1 || a.Coverage.Breaking != 8 || a.Gate != "fail" || !slices.Equal(a.BreakingRules, z.BreakingRules) {
+		t.Fatalf("unexpected rule summary %s %s", first[0].Result.Structured, first[1].Result.Structured)
+	}
+	for _, rule := range a.BreakingRules {
+		detail := localSession(t, p.dir, []string{`{"name":"tessera_review","arguments":{"finding_id":"` + rule.FindingID + `"}}`}, "--head", head)
+		var r reviewBrief
+		if json.Unmarshal(detail[0].Result.Structured, &r) != nil || len(r.Findings) != 1 || r.Findings[0].ID != rule.FindingID || r.Findings[0].Rule != rule.Rule || len(r.BreakingRules) > 0 || r.Total != a.Total || r.Gate != a.Gate {
+			t.Fatalf("bad detail %s", detail[0].Result.Structured)
+		}
+	}
+}
+
+func TestBreakingRuleSummaryExcludesUnverifiedEvidenceAndBoundsTies(t *testing.T) {
+	b := reviewBrief{Coverage: briefCoverage{Breaking: 7}}
+	for _, code := range []string{"G", "F", "C", "A", "D", "B", "E"} {
+		b.Findings = append(b.Findings, briefFinding{Kind: "breaking", Rule: code, ID: code})
+	}
+	b.Findings = append(b.Findings, briefFinding{Kind: "incomplete", Rule: "INVALID_CONTRACT"}, briefFinding{Kind: "warning", Rule: "A"}, briefFinding{Kind: "http_route", Rule: "REGISTRATION_MISSING"})
+	b.summarizeRules()
+	if len(b.BreakingRules) != 5 || b.OtherRules != 2 || b.BreakingRules[0].Rule != "A" || b.BreakingRules[0].Count != 1 || b.BreakingRules[4].Rule != "E" {
+		t.Fatal(b.BreakingRules)
+	}
+	small := reviewBrief{Coverage: briefCoverage{Breaking: 5}, Findings: b.Findings[:5]}
+	small.summarizeRules()
+	if len(small.BreakingRules) != 0 {
+		t.Fatal(small.BreakingRules)
 	}
 }

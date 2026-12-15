@@ -60,10 +60,10 @@ var localTools = []toolSpec{
 	})},
 	{Name: "tessera_review", Description: "After editing, review tracked contract, Go JSON and HTTP route changes. Read the decision, evidence and coverage before advising a human. No untracked files or live traffic. Omit commit for the configured comparison.", InputSchema: localSchema(map[string]any{
 		"freeze":     map[string]any{"type": "boolean", "description": "Use the compatibility freeze gate. Missing HTTP registrations, Go JSON advisories and incomplete comparisons also fail. Pins the working tree baseline on first use for this session. Listed commit pairs remain independent."},
-		"finding_id": textArg("Use findings[].id from the previous review to page through its evidence or partial_review hints with limit and offset. Repeat the original commit selection."),
+		"finding_id": textArg("Use findings[].id or breaking_rules[].finding_id from the previous review to page through its evidence or partial_review hints with limit and offset. Repeat the original commit selection."),
 		"commit":     map[string]any{"type": "string", "description": "Optional full head_commit returned by tessera_history in this session. Compares that commit to its first parent."},
 	})},
-	{Name: "tessera_history", Description: "Find recent contract edits and risks on a clean checkout. Reads up to 100 local first-parent comparisons. partial_hint_count flags provisional leads in invalid files. Use a returned head_commit with tessera_review to inspect a change.", InputSchema: localSchema(map[string]any{})},
+	{Name: "tessera_history", Description: "Find recent contract edits and risks on a clean checkout. Reads up to 100 local first-parent comparisons. partial_hint_count flags provisional leads in invalid files. Pass head_commit as commit to tessera_review. Add example.finding_id as finding_id to open one break or warning directly.", InputSchema: localSchema(map[string]any{})},
 	{Name: "tessera_watch", Description: "Check one exact operation against tracked changes. Returns static caller locations, a suggested check, a reusable rule and a simulated notification. Optional control_operation tests an expected unaffected neighbor. Never writes files, subscribes or delivers.", InputSchema: schema(map[string]any{
 		"service":           textArg("Exact producer from tessera_context."),
 		"operation":         textArg("Exact operation key, for example GET /books or shop.Cart/GetCart."),

@@ -102,8 +102,11 @@ func TestLocalAgentFlow(t *testing.T) {
 	if !strings.Contains(string(got[0].Result.Structured), "services/reader/calls.ts:1") {
 		t.Fatalf("missing context: %s", got[0].Result.Structured)
 	}
-	if !strings.Contains(string(got[3].Result.Structured), head) {
-		t.Fatal("history omitted breaking pair")
+	var list struct {
+		History reviewHistory `json:"history"`
+	}
+	if err := json.Unmarshal(got[3].Result.Structured, &list); err != nil || len(list.History.Entries) != 1 || list.History.Entries[0].Head != head {
+		t.Fatalf("history omitted breaking pair: %+v, %v", list, err)
 	}
 	var working, review reviewBrief
 	if err := json.Unmarshal(got[1].Result.Structured, &working); err != nil || working.Base != head || working.Status != "no_findings" {
@@ -111,6 +114,10 @@ func TestLocalAgentFlow(t *testing.T) {
 	}
 	if err := json.Unmarshal(got[4].Result.Structured, &review); err != nil || review.Base != base || review.Head != head || review.Status != "breaking" || review.Gate != "fail" || len(review.Findings) != 1 {
 		t.Fatalf("history: %+v %v", review, err)
+	}
+	example := list.History.Entries[0].Example
+	if first := review.Findings[0]; example.FindingID == "" || example.FindingID != first.ID || example.Rule != first.Rule || example.Operation != first.Operation {
+		t.Fatalf("history example does not match full review: %+v, %+v", example, first)
 	}
 	evidence := review.Findings[0].Evidence
 	if len(evidence) != 1 || evidence[0].Consumer != "reader" {

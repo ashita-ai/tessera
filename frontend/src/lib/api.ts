@@ -105,6 +105,8 @@ export interface GoJSONScan {
 }
 
 export interface ReviewBrief {
+  breaking_rules?: Array<{ rule: string; count: number; finding_id: string }>;
+  other_breaking_rules?: number;
   freeze?: boolean;
   gate: "pass" | "fail";
   gate_reason?: string;
@@ -143,6 +145,8 @@ export interface HistoryEntry {
   committed_at: string;
   breaking_count: number;
   invalid_count: number;
+  warning_count?: number;
+  example?: { finding_id: string; rule: string; operation?: string; field_path?: string };
   partial_hint_count?: number;
   contract_count: number;
   wire_count: number;
