@@ -1,3 +1,4 @@
+import { useState } from "react";
 import type { ExploreHistory, HistoryEntry } from "@/lib/api";
 import { filterHistory, historyCounts, historyFindings } from "@/lib/exploreHistory";
 import { cn } from "@/lib/utils";
@@ -11,6 +12,7 @@ interface Props {
 }
 
 export function ReviewHistory({ history, error, retry, select }: Props) {
+  const [onlyHints, setOnlyHints] = useState(false);
   if (error) {
     return (
       <div className="rounded-lg bg-amber-dim p-3">
@@ -24,6 +26,8 @@ export function ReviewHistory({ history, error, retry, select }: Props) {
   if (!history) {
     return <p role="status">Checking up to 100 local commits… This can take several seconds.</p>;
   }
+  const hinted = history.entries.filter(entry => entry.partial_hint_count);
+  const filtered = onlyHints && hinted.length > 0;
   return (
     <section className="space-y-2" aria-label="Recent changes">
       <div role="status">
@@ -32,11 +36,18 @@ export function ReviewHistory({ history, error, retry, select }: Props) {
           compared with its first parent. Only contract edits, Go JSON findings and incomplete checks appear here.</p>
         {history.truncated && <p className="text-amber">The scan reached its time or commit limit. Older commits may be missing.</p>}
         {history.incomplete_count > 0 && <p className="text-amber">Incomplete checks may miss changes.</p>}
+        {hinted.length > 0 && <p>Provisional hints come from operations outside duplicate paths. Repair the contract and compare again to verify them.</p>}
       </div>
+      {hinted.length > 0 && hinted.length < history.entries.length && (
+        <label className="flex cursor-pointer items-center gap-2 py-1 font-medium text-t1">
+          <input type="checkbox" checked={filtered} onChange={event => setOnlyHints(event.target.checked)} />
+          Only commits with provisional hints ({hinted.length} of {history.entries.length})
+        </label>
+      )}
       {!history.entries.length ? (
         <p>{history.compared_count ? "No contract edits or Go JSON findings in the commits checked." : "No commits were compared."}</p>
       ) : (
-        <ReviewList rows={history.entries} label="commits" placeholder="Search commits or findings" filter={filterHistory}>
+        <ReviewList key={filtered ? "hints" : "all"} rows={filtered ? hinted : history.entries} label="commits" placeholder="Search commits or findings" filter={filterHistory}>
           {(rows) => (
             <ol className="divide-y divide-line rounded-lg border border-line bg-bg">
               {rows.map((entry) => (

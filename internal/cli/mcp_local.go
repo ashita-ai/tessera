@@ -94,12 +94,14 @@ func historyPriority(e historyEntry) int {
 		return 0
 	case e.Groups > 0:
 		return 1
-	case e.Error != "" || e.Invalid > 0:
+	case e.PartialHints > 0:
 		return 2
-	case e.Contracts == 0 && e.Issues > 0:
-		return 4
-	default:
+	case e.Error != "" || e.Invalid > 0:
 		return 3
+	case e.Contracts == 0 && e.Issues > 0:
+		return 5
+	default:
+		return 4
 	}
 }
 
@@ -120,6 +122,9 @@ func (p *localProject) History(ctx context.Context, limit, offset int) (any, err
 	result := map[string]any{
 		"history": h, "total_matches": total, "omitted": total - len(h.Entries),
 		"scope": "Local first-parent pairs, contract and Go JSON edits only. Breaking changes first, newest first within each priority. Use tessera_review for routes and callers.",
+	}
+	if slices.ContainsFunc(h.Entries, func(e historyEntry) bool { return e.PartialHints > 0 }) {
+		result["note"] = "Partial hints are provisional. Use tessera_review with commit set to the listed head_commit. Repair duplicate paths and repeat the comparison before judging compatibility."
 	}
 	if next > 0 {
 		result["next_offset"] = next

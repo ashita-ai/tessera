@@ -36,6 +36,7 @@ export function historyCounts(history: ExploreHistory) {
 export function historyFindings(row: HistoryEntry) {
   return [
     row.breaking_count && count(row.breaking_count, "breaking change"),
+    row.partial_hint_count && count(row.partial_hint_count, "provisional hint"),
     row.invalid_count && count(row.invalid_count, "invalid file"),
     row.contract_count && count(row.contract_count, "contract file"),
     row.wire_count && count(row.wire_count, "Go JSON group"),
