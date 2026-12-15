@@ -46,57 +46,57 @@ func (idx *reviewCallerIndex) watchAdditions(candidate *reviewCallerIndex) map[r
 }
 
 func (idx *reviewCallerIndex) previewWatches(ctx context.Context, dir, base, head string, rules []operationWatch) (watchPreview, error) {
-	report, err := reviewRange(ctx, dir, base, head)
+	report, err := idx.watchComparison(ctx, dir, base, head)
 	if err != nil {
 		return watchPreview{}, err
+	}
+	return idx.watchResults(report, rules), nil
+}
+
+// Resolve and scan once. In particular, a watch and its negative control
+// must be assessed against exactly the same revisions and source evidence.
+func (idx *reviewCallerIndex) watchComparison(ctx context.Context, dir, base, head string) (*reviewReport, error) {
+	report, err := reviewRange(ctx, dir, base, head)
+	if err != nil {
+		return nil, err
 	}
 	report.freeze = true
 	report.candidate = &reviewCallerIndex{}
 	idx.annotate(ctx, dir, report, true)
 	if err := ctx.Err(); err != nil {
-		return watchPreview{}, err
+		return nil, err
 	}
 
-	checked := slices.Clone(rules)
-	verified := make([]bool, len(rules))
+	return report, nil
+}
+
+func (idx *reviewCallerIndex) watchResults(report *reviewReport, rules []operationWatch) watchPreview {
+	results := make([]watchResult, len(rules))
 	var additions map[reviewOperation]bool
 	for i, rule := range rules {
+		results[i] = watchResult{Watch: rule, Status: "incomplete", Signal: "incomplete", Callers: []string{}, Reasons: []string{"Could not verify this operation and its files against the Git comparison. Check the provider, tracked files and scan coverage."}}
 		if idx.commit != report.BaseCommit || report.RouteScan == nil || report.RouteScan.Error != "" {
 			continue
 		}
 		before, oldOK := idx.watchScope(rule)
 		after, newOK := report.candidate.watchScope(rule)
-		checked[i].ambiguousWire = rule.SpecPath != "" && idx.owners[reviewOperation{rule.Service, rule.Operation}] > 1
-		checked[i].registrationOperation = before
-		if !oldOK && newOK {
-			checked[i].registrationOperation = after
+		if !oldOK && !newOK {
+			continue
+		}
+		key := reviewOperation{rule.Service, rule.Operation}
+		rule.ambiguousWire = rule.SpecPath != "" && idx.owners[key] > 1
+		rule.registrationOperation = before
+		if !oldOK {
+			rule.registrationOperation = after
 			if after != "" && idx.registrations[rule.Service][after] == "" {
 				if additions == nil {
 					additions = idx.watchAdditions(report.candidate)
 				}
-				checked[i].registrationAdded = additions[reviewOperation{rule.Service, after}]
+				rule.registrationAdded = additions[reviewOperation{rule.Service, after}]
 			}
 		}
-		verified[i] = oldOK || newOK
-	}
-	results := evaluateWatches(report, checked)
-	for i, result := range results {
-		if !verified[i] {
-			results[i] = watchResult{Watch: rules[i], Status: "incomplete", Reasons: []string{"Could not verify this operation and its files against the Git comparison. Check the provider, tracked files and scan coverage."}}
-		} else if result.Status == "changed" && len(result.Callers) == 0 {
-			key := reviewOperation{result.Watch.Service, result.Watch.Operation}
-			if result.Watch.SpecPath == "" || idx.owners[key] == 1 {
-				for _, dep := range idx.byOperation[key] {
-					if dep.Consumer != "" && !slices.Contains(results[i].Callers, dep.Consumer) {
-						results[i].Callers = append(results[i].Callers, dep.Consumer)
-					}
-					if len(results[i].Callers) == 10 {
-						break
-					}
-				}
-				slices.Sort(results[i].Callers)
-			}
-		}
+		baseEvidence := oldOK || idx.ownsBaseOperation(report, rule)
+		results[i] = evaluateWatch(report, rule, baseEvidence, idx.byOperation[key])
 		if results[i].Callers == nil {
 			results[i].Callers = []string{}
 		}
@@ -106,5 +106,22 @@ func (idx *reviewCallerIndex) previewWatches(ctx context.Context, dir, base, hea
 	}
 	out := watchPreview{BaseCommit: report.BaseCommit, HeadCommit: report.HeadCommit, Results: results}
 	out.Notifications = watchMessages(out)
-	return out, nil
+	return out
+}
+
+// A new version can reuse an existing service and operation key without
+// inheriting its callers. Check the exact original file, following only
+// renames recorded by Git. Registration files can move independently.
+func (idx *reviewCallerIndex) ownsBaseOperation(report *reviewReport, rule operationWatch) bool {
+	if rule.SpecPath == "" {
+		file, _ := routeLocation(idx.registrations[rule.Service][rule.Operation])
+		return watchPathMatches(report, file, rule.RegistrationFile)
+	}
+	key := reviewOperation{rule.Service, rule.Operation}
+	if slices.Contains(idx.operations[rule.SpecPath], key) {
+		return true
+	}
+	return slices.ContainsFunc(report.edits, func(e gitEdit) bool {
+		return e.name == rule.SpecPath && e.name != e.oldName && slices.Contains(idx.operations[e.oldName], key)
+	})
 }

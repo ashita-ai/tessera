@@ -16,26 +16,24 @@ import (
 // Evaluate the full report, independent of its aggregate gate and any brief
 // pagination. Discovery has already checked the owner and operation of each
 // watched file. A gap in an unrelated contract must not trip this watch.
-func evaluateWatches(report *reviewReport, rules []operationWatch) []watchResult {
-	out := make([]watchResult, len(rules))
-	for i, rule := range rules {
-		w := watchEvaluation{watchResult: watchResult{Watch: rule}}
-		if report == nil {
-			w.gap("Review unavailable")
-		} else {
-			w.contract(report)
-			w.registration(report)
-			if rule.Mode != "breaking" && strings.Contains(rule.Operation, " /") {
-				w.wire(report)
-			}
-		}
-		out[i] = w.result()
+func evaluateWatch(report *reviewReport, rule operationWatch, baseEvidence bool, callers []domain.InferredDepInfo) watchResult {
+	w := watchEvaluation{watchResult: watchResult{Watch: rule}, baseEvidence: baseEvidence}
+	if report == nil {
+		w.gap("Review unavailable")
+		return w.result(nil)
 	}
-	return out
+	w.contract(report)
+	w.registration(report)
+	if baseEvidence && rule.Mode != "breaking" && strings.Contains(rule.Operation, " /") {
+		w.wire(report)
+	}
+	return w.result(callers)
 }
 
 type watchEvaluation struct {
 	watchResult
+	baseEvidence        bool
+	missing             bool
 	breaks, hints, gaps []string
 }
 
@@ -43,7 +41,27 @@ func (w *watchEvaluation) gap(reason string) {
 	w.gaps = append(w.gaps, briefText(reason))
 }
 
-func (w *watchEvaluation) result() watchResult {
+func (w *watchEvaluation) result(callers []domain.InferredDepInfo) watchResult {
+	// Keep a structured distinction between engine verdicts and static
+	// hints. Agents should not need to parse a display string to tell.
+	switch {
+	case len(w.breaks) > 0:
+		w.Signal = "breaking_contract"
+		if w.missing && len(w.breaks) == 1 {
+			w.Signal = "missing_registration"
+		}
+	case len(w.Reasons) > 0:
+		w.Signal = "contract_change"
+		if w.Watch.registrationAdded && len(w.Reasons) == 1 {
+			w.Signal = "new_registration"
+		}
+	case len(w.hints) > 0:
+		w.Signal = "source_hint"
+	case len(w.gaps) > 0:
+		w.Signal = "incomplete"
+	default:
+		w.Signal = "none"
+	}
 	// Notifications show the first reason. Lead with a concrete break or
 	// missing registration before compatible changes and source hints.
 	distinct := func(values []string) []string {
@@ -56,6 +74,11 @@ func (w *watchEvaluation) result() watchResult {
 	switch {
 	case len(w.Reasons) != 0:
 		w.Status = "changed"
+		if w.baseEvidence && !w.Watch.ambiguousWire && len(w.Callers) == 0 {
+			for _, d := range callers {
+				w.caller(d.Consumer)
+			}
+		}
 	case len(w.gaps) != 0:
 		w.Status = "incomplete"
 	default:
@@ -135,7 +158,7 @@ func (w *watchEvaluation) contract(r *reviewReport) {
 				w.Reasons = append(w.Reasons, reason)
 			}
 		}
-		if matched {
+		if matched && w.baseEvidence {
 			for _, d := range f.Callers {
 				if d.Producer == rule.Service && d.OperationKey == rule.Operation {
 					w.caller(d.Consumer)
@@ -184,6 +207,9 @@ func (w *watchEvaluation) registration(r *reviewReport) {
 		w.gap("Cannot compare HTTP registrations")
 		return
 	}
+	if !w.baseEvidence {
+		return
+	}
 	key := cmp.Or(rule.registrationOperation, rule.Operation)
 	for _, route := range scan.Removed {
 		if route.ServiceName != rule.Service {
@@ -204,6 +230,7 @@ func (w *watchEvaluation) registration(r *reviewReport) {
 		if route.SpecPath != "" && rule.SpecPath != "" && !watchPathMatches(r, route.SpecPath, rule.SpecPath) {
 			continue
 		}
+		w.missing = true
 		w.breaks = append(w.breaks, watchReason("REGISTRATION_MISSING", "", route.Location))
 		for _, d := range route.Callers {
 			if d.Producer == rule.Service {

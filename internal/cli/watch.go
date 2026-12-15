@@ -40,6 +40,7 @@ type operationWatch struct {
 }
 
 type watchResult struct {
+	Signal  string         `json:"signal"`
 	Watch   operationWatch `json:"watch"`
 	Status  string         `json:"status"`
 	Reasons []string       `json:"reasons"`
@@ -80,8 +81,12 @@ func decodeWatches(input io.Reader) ([]operationWatch, error) {
 	if decoder.Decode(&file) != nil || decoder.Decode(new(any)) != io.EOF || file.Version != 1 || len(file.Watches) < 1 || len(file.Watches) > 100 {
 		return nil, errors.New("expected a version 1 watch file with 1 to 100 watches and no unknown fields")
 	}
+	return validateWatches(file.Watches)
+}
+
+func validateWatches(rules []operationWatch) ([]operationWatch, error) {
 	seen := make(map[[4]string]bool)
-	for i, w := range file.Watches {
+	for i, w := range rules {
 		if !watchLabel(w.Service, 200) || !watchLabel(w.Operation, 500) || strings.ContainsAny(w.Operation, "*?#") ||
 			!watchDestination.MatchString(w.Destination) {
 			return nil, fmt.Errorf("watch %d needs an exact service, operation and lowercase destination name", i+1)
@@ -98,7 +103,7 @@ func decodeWatches(input io.Reader) ([]operationWatch, error) {
 		}
 		seen[key] = true
 	}
-	return file.Watches, nil
+	return rules, nil
 }
 
 func readWatchFile(ctx context.Context, dir, filename, commit string) ([]operationWatch, error) {
@@ -177,21 +182,19 @@ func newWatchCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if send {
+			for _, result := range preview.Results {
+				if result.Status == "incomplete" {
+					err = errors.New("could not verify all watched operations. No notifications sent")
+					break
+				}
+			}
+			if send && err == nil {
 				err = sendWatchAlerts(ctx, preview.Notifications, os.LookupEnv, deliverWatchSlack)
 			}
 			if writeErr := json.NewEncoder(cmd.OutOrStdout()).Encode(preview); writeErr != nil {
 				return writeErr
 			}
-			if err != nil {
-				return err
-			}
-			for _, result := range preview.Results {
-				if result.Status == "incomplete" {
-					return errors.New("could not verify all watched operations")
-				}
-			}
-			return nil
+			return err
 		},
 	}
 	cmd.Flags().StringVar(&base, "base", "HEAD", "Local Git baseline (defaults to the first parent with --head)")

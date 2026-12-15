@@ -29,7 +29,7 @@ Use `./bin/tessera scan /path/to/project --format json` for a terminal report. R
 
 To replay a single commit, run `./bin/tessera explore . --head HEAD` and choose **Review changes**. Compare the same range with `./bin/tessera review --head HEAD --routes`. Keep the checkout untouched and advisory findings separate from contract verdicts.
 
-For operation alerts, switch to **API map**, find the caller and provider, and preview a watch. Verify a breaking case, a compatible case and an unrelated operation. `./bin/tessera watch --base origin/main --head HEAD --baseline-rules` previews committed rules as JSON without sending anything. Treat incomplete results as coverage gaps. See [watch an operation](docs/guides/ci-cd.md#watch-an-operation).
+For operation alerts, call `tessera_watch` with `service` set to the exact producer, `operation` set to its API key and an optional `control_operation` on the same service. Use `signal` to separate a contract break from a source hint. The control stays out of the exported rule. The browser equivalent is **API map → Watch**. Verify a breaking case, a compatible case and an unrelated operation. `./bin/tessera watch --base origin/main --head HEAD --baseline-rules` previews committed rules as JSON without sending anything. Treat incomplete results as coverage gaps. See [watch an operation](docs/guides/ci-cd.md#watch-an-operation).
 
 For an offline workspace, run `./bin/tessera explore testdata/storefront testdata/specs/catalog.yaml`. Follow `GET /books` to the catalog contract. For discovery changes, keep the rules independent of project names and releases. Use pinned revisions only in fixtures and checks. Verify that a generated SDK matching a server adds no operation-specific calls on its own.
 

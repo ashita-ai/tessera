@@ -51,14 +51,9 @@ func newLocalProject(ctx context.Context, dir, base, head string, baseSet, headS
 }
 
 func (p *localProject) Review(ctx context.Context, commit, findingID string, limit, offset int, freeze bool) (any, error) {
-	base, head := p.base, p.head
-	if commit != "" {
-		var ok bool
-		base, ok = p.listed[commit]
-		if !ok {
-			return nil, errors.New("call tessera_history first and use a listed full head_commit from this session")
-		}
-		head = commit
+	base, head, selectionErr := p.comparison(commit)
+	if selectionErr != nil {
+		return nil, selectionErr
 	}
 	var report *reviewReport
 	var err error
@@ -126,4 +121,15 @@ func reviewPage[T any](items []T, limit, offset int) ([]T, int) {
 		return items[start:end], end
 	}
 	return items[start:end], 0
+}
+
+func (p *localProject) comparison(commit string) (string, string, error) {
+	if commit == "" {
+		return p.base, p.head, nil
+	}
+	base, ok := p.listed[commit]
+	if !ok {
+		return "", "", errors.New("call tessera_history first and use a listed full head_commit from this session")
+	}
+	return base, commit, nil
 }
