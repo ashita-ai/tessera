@@ -121,10 +121,24 @@ paths:
     await partial.waitFor();
     await dialog.getByText("GET /books/{id}", { exact: true }).first().waitFor();
     assert.equal(await dialog.evaluate(el => el.scrollWidth - el.clientWidth), 0);
+    writeFileSync(join(cwd, "services/catalog/openapi.yaml"), `openapi: 3.0.3
+paths:
+  /other:
+    get:
+      responses:
+        "200":
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Missing'}
+`);
+    await dialog.getByRole("button", { name: "Check again" }).click();
+    await dialog.getByText(/Unresolved schema reference in the candidate on line 9/).waitFor();
+    await partial.waitFor({ state: "hidden" });
+    await dialog.getByRole("heading", { name: /Possible changes outside paths using this reference/ }).waitFor();
+    assert.equal(await dialog.evaluate(el => el.scrollWidth - el.clientWidth), 0);
     restore();
     await dialog.getByRole("button", { name: "Check again" }).click();
     await dialog.getByText(/No tracked contract changes/).first().waitFor();
-    await partial.waitFor({ state: "hidden" });
     await page.keyboard.press("Escape");
     await open.and(page.locator(":focus")).waitFor();
     assert.equal(git("status", "--porcelain"), "");

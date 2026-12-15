@@ -9,6 +9,7 @@ import (
 // Scanning an incomplete source buffer is normal while a developer is
 // typing. A second scan of the same text must preserve the evidence.
 func FuzzClientEvidence(f *testing.F) {
+	f.Add(queryClient)
 	f.Add("const url = '/books'; fetch(url, { method: 'POST' })")
 	f.Add("api.get('/products/:sku', handler); request(token, '/products/' + id)")
 	f.Add("const base = process.env.API_URL; fetch(base + '/v1/users?sort=desc')")

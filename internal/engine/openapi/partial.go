@@ -16,12 +16,26 @@ const partialDocumentLimit = 8 << 20
 // comparison. It never chooses a duplicate or establishes compatibility.
 // An omitted count of zero means no partial comparison was available.
 func CompareUnambiguousPaths(before, after string) (changes []domain.DiffChange, omitted int) {
+	return comparePartialPaths(before, after, "")
+}
+
+// When a schema is missing, exclude paths using the pointer in either
+// document. Its use may have moved between versions. In that mode
+// reject duplicates and aliases even inside the paths being excluded.
+func comparePartialPaths(before, after, ref string) (changes []domain.DiffChange, omitted int) {
 	var docs [2]yaml.Node
 	var paths [2]*yaml.Node
+	duplicates := ref == ""
 	exclude := map[string]bool{}
 	for i, raw := range []string{before, after} {
 		if len(raw) > partialDocumentLimit || UnmarshalDocument(raw, &docs[i]) != nil || len(docs[i].Content) != 1 {
 			return nil, 0
+		}
+		if !duplicates {
+			comparisons := int64(16 << 20)
+			if prepareMerge(&docs[i], 0) != nil || !independentPaths(&docs[i], &comparisons) {
+				return nil, 0
+			}
 		}
 		for key, section := range literalEntries(docs[i].Content[0]) {
 			if key.Value == "paths" {
@@ -44,7 +58,15 @@ func CompareUnambiguousPaths(before, after string) (changes []domain.DiffChange,
 			if !partialPathItem(body) {
 				return nil, 0
 			}
-			if seen[key.Value] {
+			if !duplicates {
+				var sites []int
+				if !referenceLines(body, ref, "", 0, &sites) {
+					return nil, 0
+				}
+				if len(sites) > 0 {
+					exclude[key.Value] = true
+				}
+			} else if seen[key.Value] {
 				exclude[key.Value] = true
 			}
 			seen[key.Value] = true
@@ -59,6 +81,9 @@ func CompareUnambiguousPaths(before, after string) (changes []domain.DiffChange,
 		var keep, removed []*yaml.Node
 		for key, body := range literalEntries(section) {
 			if exclude[key.Value] {
+				if !duplicates {
+					continue
+				}
 				// Give each excluded copy its own validation slot. No copy
 				// can mask a second parse error or enter the actual diff.
 				slot := *key
@@ -68,7 +93,7 @@ func CompareUnambiguousPaths(before, after string) (changes []domain.DiffChange,
 				keep = append(keep, key, body)
 			}
 		}
-		if len(removed) > 0 {
+		if duplicates && len(removed) > 0 {
 			section.Content = removed
 			if _, err := parseOpenAPI(partialDocument(&docs[i])); err != nil {
 				return nil, 0

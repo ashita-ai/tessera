@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -124,5 +125,32 @@ func TestExploreRejectsUnavailableBase(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), "--base") {
 			t.Fatalf("expected base error for %v, got %v", args, err)
 		}
+	}
+}
+
+func TestExplorePagesHintsWithoutExpandingAgentBrief(t *testing.T) {
+	p := newRangeFixture(t)
+	const path = "catalog/openapi.yaml"
+	const header = "openapi: 3.0.3\npaths:\n"
+	before := header
+	for i := 0; i < 103; i++ {
+		before += fmt.Sprintf("  /operation%03d: {get: {}}\n", i)
+	}
+	p.write(path, before)
+	p.save()
+	p.write(path, header+missingPointer)
+	recorder := httptest.NewRecorder()
+	req := httptest.NewRequest("POST", "http://127.0.0.1/api/v1/explore/review", nil)
+	localRangeHandler(p.dir, "HEAD", "").ServeHTTP(recorder, req)
+	var got struct {
+		reviewReport
+		Brief reviewBrief `json:"brief"`
+	}
+	if err := json.Unmarshal(recorder.Body.Bytes(), &got); err != nil || len(got.Files) != 1 || len(got.Brief.Findings) != 1 || got.Brief.Gate != "fail" {
+		t.Fatalf("response %v %.300s", err, recorder.Body.String())
+	}
+	shown, brief := got.Files[0].Partial, got.Brief.Findings[0].Partial
+	if shown == nil || len(shown.Hints) != 100 || shown.Omitted != 3 || brief == nil || len(brief.Hints) != 5 || brief.Next != 5 || brief.Omitted != 98 {
+		t.Fatalf("different paging expected %.300s", recorder.Body.String())
 	}
 }

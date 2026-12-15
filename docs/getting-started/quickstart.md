@@ -32,7 +32,7 @@ In a Git checkout, choose **Review changes** from either map to compare tracked 
 
 **Recent changes** shows warning counts separately from breaking changes. Where available, each entry shows one example. Search by the displayed rule, operation or field, then open **Review** for the complete comparison. A change can affect other operations beyond the example.
 
-If the same OpenAPI file keeps failing validation, look for **Only commits with provisional hints** in **Recent changes**. When available, the filter isolates commits with possible changes outside duplicate paths. The comparison stays incomplete until you repair the file and check again. [Review a file with duplicate paths](../guides/mcp-agents.md#review-a-file-with-duplicate-paths).
+If the same OpenAPI file keeps failing validation, look for **Only commits with provisional hints** in **Recent changes**. It isolates commits with possible changes outside duplicate paths or paths with a missing schema. In the review, search up to 100 hints per file by operation, rule or field. The comparison stays incomplete until you repair the file and check again. [Investigate an invalid contract](../guides/mcp-agents.md#review-a-file-with-duplicate-paths).
 
 For a rendered Kubernetes chart, try `helm template shop ./chart | tessera explore --k8s - -n shop`. This previews the workloads locally without contacting a cluster.
 

@@ -42,7 +42,9 @@ export interface ExploreReviewCaller {
 }
 
 export interface ExploreReviewFile {
+  unresolved_reference?: { side: "baseline" | "candidate"; lines: number[]; omitted?: number };
   partial_review?: {
+    reason?: "unresolved_schema";
     excluded_paths: number;
     hints: { rule: string; operation: string; field_path?: string; summary: string; suggested_test?: string }[];
     omitted_hints?: number;
@@ -118,6 +120,7 @@ export interface ReviewBrief {
   findings: Array<{
     id: string;
     kind: string;
+    unresolved_reference?: ExploreReviewFile["unresolved_reference"];
     partial_review?: ExploreReviewFile["partial_review"];
     summary: string;
     operation?: string;

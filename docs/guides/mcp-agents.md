@@ -133,19 +133,20 @@ The summary lists up to five rules. `other_breaking_rules` counts additional rul
 
 On a `REGISTRATION_MISSING` finding, look for `test_reference` in `evidence`. Its `target` names a line in a changed test file on the candidate side. Read the assertion before deciding whether the removal was intentional. For example, a test might explicitly expect 404. A test mention is separate from a caller, and it cannot make a freeze pass. [See how test references are sampled](ci-cd.md#review-changes-in-http-handlers).
 
-### Review a file with duplicate paths
+### Review a file with duplicate paths or missing schemas {#review-a-file-with-duplicate-paths}
 
-If a contract keeps failing validation, start with `tessera_history`. Check each entry's `partial_hint_count` for possible changes elsewhere in the same file. This count covers all displayable hints, including later pages. A missing count means there are no displayable hints. The comparison still counts as incomplete.
+An `INVALID_CONTRACT` finding fails the gate. When the same file keeps failing, use `tessera_history` to find entries with `partial_hint_count`. This counts displayable leads across all pages. Pass the entry’s `head_commit` as `commit` to `tessera_review`.
 
-1. Choose an entry with a provisional hint. Pass its `head_commit` as `commit` to `tessera_review` in the same session.
-2. For more evidence on one finding, repeat that request with `finding_id` set to the value of `findings[i].id`. Use the returned `next_offset` for another page. Keep the same commit and freeze mode.
-3. Verify the affected field and test both sides of the suspected boundary. Resolve the duplicate and rerun the full comparison before making a decision.
+Check the finding for two kinds of evidence.
 
-An invalid OpenAPI file still fails the review. When the error involves duplicate path keys, look for `partial_review` on the `INVALID_CONTRACT` finding. Tessera can sometimes isolate another change by removing **every** copy of each repeated path from both temporary documents and comparing the remaining operations. It leaves the files untouched.
+- **Missing local schema**. For a simple unresolved `#/components/schemas/…` pointer used directly under `paths`, `unresolved_reference.side` identifies the failing baseline or candidate. Read `lines` in that revision to locate up to five literal references. `omitted` counts additional lines. Check the spelling and the schema definition there. The brief leaves out raw reference values.
+- **Possible changes elsewhere**. Look for `partial_review`. Tessera can compare copies that exclude every occurrence of a duplicate path, or every path using the same unresolved pointer in either version (`reason: unresolved_schema`). It removes those paths from both copies and leaves your files untouched. If the remaining comparison fails, it returns no hints.
 
-For example, a duplicate path in a billing API could mask a new 128-character name limit on a separate endpoint. The partial review reports the number of excluded paths and previews up to five hints. When `partial_review.next_offset` is present, repeat `tessera_review` with the same comparison, the finding’s `id` as `finding_id` and that offset. Keep paging using `next_offset`. Filtered coordinates stay hidden. Search `tessera_context` with the reported `operation` as the query to find callers. For common string and array bounds, `suggested_test` gives adjacent sizes to compare locally. Here, test a 129-character name from the older client, with 128 as a control. Repair the duplicate and rerun the complete comparison before shipping.
+Use `partial_review.next_offset` to retrieve more than the first five hints. Repeat `tessera_review` with the original revision and freeze mode, the finding’s `id` as `finding_id` and the returned offset as `offset`. Continue while `next_offset` is present. Filtered coordinates stay hidden.
 
-These hints never count as confirmed breaks or change the gate. The comparison can be unavailable when either file has other errors or references that prevent isolation. Missing hints establish no compatibility.
+For example, a broken reference in billing could hide a new 128-character name limit on another endpoint. Search `tessera_context` for the hinted operation. For common string and array bounds, `suggested_test` gives adjacent sizes to compare locally. Here, try a 129-character name from the older client with 128 as a control.
+
+Hints never count as confirmed breaks. Their absence gives no assurance of compatibility. Repair the contract and rerun the complete comparison before shipping.
 
 ### Check one operation
 

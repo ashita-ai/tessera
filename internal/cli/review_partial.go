@@ -13,7 +13,36 @@ import (
 
 // Keep diagnostics separate from Diff. A reduced document can never supply
 // a verdict, count as a verified break, or authorize a watch notification.
+type referenceSites struct {
+	Side    string `json:"side"`
+	Lines   []int  `json:"lines"`
+	Omitted int    `json:"omitted,omitempty"`
+}
+
+func (f *reviewFile) diagnoseOpenAPI(err error, before, after string) {
+	if before != "" && after != "" && duplicateLines.MatchString(err.Error()) {
+		f.Partial = diagnoseDuplicatePaths(before, after)
+		return
+	}
+	baseline := strings.HasPrefix(err.Error(), "parse old ")
+	lines, changes, n := openapi.DiagnoseMissingSchema(before, after, err, baseline)
+	if len(lines) == 0 {
+		return
+	}
+	side := "candidate"
+	if baseline {
+		side = "baseline"
+	}
+	const limit = 5
+	f.Reference = &referenceSites{Side: side, Lines: lines[:min(len(lines), limit)], Omitted: max(0, len(lines)-limit)}
+	f.Partial = partialChanges(changes, n)
+	if f.Partial != nil {
+		f.Partial.Reason = "unresolved_schema"
+	}
+}
+
 type partialReview struct {
+	Reason   string `json:"reason,omitempty"`
 	all      []partialHint
 	Excluded int           `json:"excluded_paths"`
 	Hints    []partialHint `json:"hints"`
@@ -37,7 +66,10 @@ var hintBound = regexp.MustCompile(`^(unbounded|-?[0-9]{1,16}(\.[0-9]{1,12})?)$`
 var hintField = regexp.MustCompile(`^[[:alnum:]_.$\[\]-]{1,128}$`)
 
 func diagnoseDuplicatePaths(before, after string) *partialReview {
-	changes, n := openapi.CompareUnambiguousPaths(before, after)
+	return partialChanges(openapi.CompareUnambiguousPaths(before, after))
+}
+
+func partialChanges(changes []domain.DiffChange, n int) *partialReview {
 	if n == 0 || len(changes) == 0 {
 		return nil
 	}
@@ -112,7 +144,11 @@ func (p *partialReview) print(w io.Writer) {
 	if p == nil {
 		return
 	}
-	fmt.Fprintf(w, "  Possible changes outside duplicate paths (%d excluded). Repair the contract and compare again.\n", p.Excluded)
+	cause := "duplicate paths"
+	if p.Reason == "unresolved_schema" {
+		cause = "paths with unresolved references"
+	}
+	fmt.Fprintf(w, "  Possible changes outside %s (%d excluded). Repair the contract and compare again.\n", cause, p.Excluded)
 	for _, h := range p.Hints {
 		fmt.Fprintf(w, "    %s  %s  %s\n", h.Operation, h.Field, h.Summary)
 		if h.Test != "" {

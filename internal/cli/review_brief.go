@@ -109,8 +109,9 @@ const (
 )
 
 type briefFinding struct {
-	Partial   *partialReview `json:"partial_review,omitempty"`
-	FieldTest *wire.Witness  `json:"field_test,omitempty"`
+	Reference *referenceSites `json:"unresolved_reference,omitempty"`
+	Partial   *partialReview  `json:"partial_review,omitempty"`
+	FieldTest *wire.Witness   `json:"field_test,omitempty"`
 	priority  int
 	ID        string          `json:"id"`
 	Kind      string          `json:"kind"`
@@ -250,10 +251,18 @@ func invalidContract(file reviewFile) briefFinding {
 	case strings.Contains(msg, "cannot resolve ") && strings.Contains(msg, "Bundle references into a single OpenAPI document"):
 		problem = "unresolved OpenAPI reference"
 	}
+	if ref := file.Reference; ref != nil {
+		f.Reference = ref
+		phase = ref.Side
+		problem = fmt.Sprintf("unresolved schema reference at line %d", ref.Lines[0])
+		f.Action = fmt.Sprintf("Check the $ref at line %d of the %s against components.schemas. Restore the missing definition or repair the pointer, then repeat the comparison.", ref.Lines[0], ref.Side)
+	}
 	f.Summary = fmt.Sprintf("Cannot compare %s · %s · %s", phase, problem, f.Path)
 	if file.Partial != nil {
 		f.Partial = file.Partial
-		f.Action = "Resolve the duplicate paths and rerun the full comparison. Check existing clients for the possible changes below."
+		if file.Reference == nil {
+			f.Action = "Resolve the duplicate paths and rerun the full comparison. Check existing clients for the possible changes below."
+		}
 	}
 	return f
 }

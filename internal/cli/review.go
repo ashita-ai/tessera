@@ -39,6 +39,7 @@ type reviewReport struct {
 }
 
 type reviewFile struct {
+	Reference        *referenceSites `json:"unresolved_reference,omitempty"`
 	reads            map[string]discovery.ResponseRead
 	Partial          *partialReview `json:"partial_review,omitempty"`
 	declarations     []domain.InferredDepInfo
@@ -194,6 +195,9 @@ func (r reviewReport) print(w io.Writer) {
 	for _, file := range r.Files {
 		if file.Error != "" {
 			fmt.Fprintf(w, "%s  [ERROR] %s\n", file.Path, file.Error)
+			if ref := file.Reference; ref != nil {
+				fmt.Fprintf(w, "  Check the local schema reference in the %s at line %d.\n", ref.Side, ref.Lines[0])
+			}
 			file.Partial.print(w)
 			continue
 		}
@@ -412,8 +416,8 @@ func (report *reviewReport) reviewSpecs(ctx context.Context, root *os.Root, edit
 			}
 			diff, err := reviewSpec(reg, proto, before, after, existed, exists)
 			file := reviewFile{Path: newName, beforeName: oldName, Diff: diff}
-			if err != nil && existed && exists && proto == domain.ProtocolOpenAPI && duplicateLines.MatchString(err.Error()) {
-				file.Partial = diagnoseDuplicatePaths(before, after)
+			if err != nil && exists && proto == domain.ProtocolOpenAPI {
+				file.diagnoseOpenAPI(err, before, after)
 			}
 			report.record(file, err)
 		}
