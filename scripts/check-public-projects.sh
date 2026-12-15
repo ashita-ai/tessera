@@ -9,6 +9,23 @@ test -x "$bin" || { echo "Run make build first." >&2; exit 1; }
 command -v jq >/dev/null || { echo "Install jq to check the JSON maps." >&2; exit 1; }
 command -v helm >/dev/null || { echo "Install Helm to render the Airflow chart." >&2; exit 1; }
 
+# Cross-check the agent's answer against a physical line in the pinned source.
+# A graph edge by itself cannot verify a handler range or spec ownership.
+check_impact() {
+    jq -nc --arg file "$1" --argjson line "$2" \
+        '{jsonrpc:"2.0",id:1,method:"tools/call",params:{name:"tessera_impact",arguments:{$file,$line}}}' \
+        > "$work/question.json"
+    "$bin" mcp --local "$dir" < "$work/question.json" > "$work/answer.json"
+    jq -e --arg op "$3" --arg kind "$4" '
+        .result.structuredContent |
+        .status == "located" and .total_matches == 1 and
+        (.results[0] | .operation == $op and .watch_arguments.operation == $op and
+         (.matched_by | index($kind) != null) and ('"$5"'))' "$work/answer.json" > /dev/null || {
+        echo "Incorrect impact for $name $1:$2" >&2
+        exit 1
+    }
+}
+
 check_project() {
     repo=$1
     sha=$2
@@ -44,6 +61,35 @@ check_project() {
         }' "$work/map.json" > "$work/scan-$pass.json"
     done
     diff -u "$work/scan-1.json" "$work/scan-2.json"
+    case "$name" in
+        airflow)
+            check_impact airflow-core/src/airflow/api_fastapi/core_api/routes/public/version.py 33 \
+                "GET /api/v2/version" handler \
+                '.contract_state == "matched" and .registrations[0].handler.name == "get_version" and
+                 any(.call_sites[]; .consumer == "edge3" and (.location | endswith("NavTabs.tsx:38")))'
+            ;;
+        microservices-demo)
+            check_impact protos/demo.proto 26 "hipstershop.CartService/EmptyCart" contract \
+                '.service == "cartservice" and (.contracts | length) == 1 and .contracts[0].definition.start == 26 and
+                 ([.call_sites[].consumer] | unique) == ["checkoutservice", "frontend"]'
+            ;;
+        bank-of-anthos)
+            check_impact src/frontend/frontend.py 374 "POST /contacts/{username}" caller \
+                '.service == "contacts" and .registrations[0].handler.name == "add_contact"'
+            ;;
+        superset)
+            check_impact superset/charts/api.py 490 "GET /api/v1/chart/{id_or_uuid}" handler \
+                '.registrations[0].handler.start == 481 and .contract_state == "matched"'
+            ;;
+        libredesk)
+            check_impact cmd/teams.go 17 "GET /api/v1/teams" handler \
+                '.registrations[0].location == "cmd/handlers.go:175" and any(.call_sites[]; .consumer == "frontend")'
+            ;;
+        immich)
+            check_impact open-api/immich-openapi-specs.json 4148 "POST /assets" contract \
+                '.service == "immich" and any(.call_sites[]; .consumer == "cli")'
+            ;;
+    esac
     if [ "$name" = airflow ]; then
         # Raising the polling interval rejects previously valid requests.
         spec="$dir/airflow-core/src/airflow/api_fastapi/core_api/openapi/v2-rest-api-generated.yaml"

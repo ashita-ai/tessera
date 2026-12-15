@@ -48,11 +48,13 @@ function Evidence({ hit }: { hit: ImpactHit }) {
               <p>Registered at <Coordinate file={location}>{location}</Coordinate></p>
             </div>)}
           </div>}
-          {hit.contracts?.map(({ path, declarations, valid }) => {
+          {hit.contracts?.map(({ path, declarations, definition, valid }) => {
             const differences = responseDifferences(declarations ?? []);
             return <div key={path}>
               <h3 className={eyebrow}>Contract{!valid && <span className="text-amber"> · failed validation</span>}</h3>
-              <code className="text-t1">{path}</code>
+              {definition ? <Coordinate file={path + ":" + definition.start}>
+                {path + ":" + definition.start + (definition.end !== definition.start ? "–" + definition.end : "")}
+              </Coordinate> : <code className="text-t1">{path}</code>}
               {declarations?.map((site, i) => (
                 <div key={i} className="mt-2 flex flex-wrap items-center gap-1">
                   <span className="mr-2">
@@ -160,7 +162,7 @@ export function TraceCode({ session, location, example, onTrace }: {
       {text && !input && <p role="alert" className="text-amber">Enter a project-relative path and an optional positive line number.</p>}
       {input && text.trim() === location ? <TraceResults key={revision} input={input} session={session} /> :
         <div className="space-y-2">
-          <p>Find operations from a caller, registration, Go or Python handler, or OpenAPI declaration. Omit the line to scan the file.</p>
+          <p>Find operations from a caller, registration, Go or Python handler, or an OpenAPI, Protobuf or GraphQL operation. Omit the line to scan the file.</p>
           {example && <button className="text-left text-accent hover:underline" onClick={() => { setText(example); onTrace(example); }}>Try <code>{example}</code> →</button>}
         </div>}
     </section>

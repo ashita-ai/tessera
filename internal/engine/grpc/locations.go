@@ -1,11 +1,84 @@
 package grpcengine
 
 import (
+	"maps"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/bufbuild/protocompile/ast"
+	"github.com/bufbuild/protocompile/parser"
+	"github.com/bufbuild/protocompile/reporter"
 	"google.golang.org/protobuf/reflect/protoreflect"
 
 	"github.com/ashita-ai/tessera/internal/domain"
 	"github.com/ashita-ai/tessera/internal/engine"
 )
+
+// OperationSite spans a literal rpc declaration, including its options block.
+// Both endpoints are one-based, inclusive lines in the original .proto file.
+type OperationSite struct {
+	Start, End int
+}
+
+// OperationSites indexes raw source before bundling or service projection
+// changes its line numbers. Parsing alone never resolves imports. Validation
+// and ownership of each operation remain the caller's responsibility.
+func OperationSites(raw string) map[string]OperationSite {
+	if len(raw) > MaxBundleBytes || !utf8.ValidString(raw) || strings.IndexByte(raw, 0) >= 0 {
+		return nil
+	}
+	file, err := parser.Parse("source.proto", strings.NewReader(raw), reporter.NewHandler(nil))
+	if err != nil {
+		return nil
+	}
+	// The package applies to the whole file, even if declared after a service.
+	var prefix string
+	for _, decl := range file.Decls {
+		if pkg, ok := decl.(*ast.PackageNode); ok {
+			if prefix != "" {
+				return nil
+			}
+			prefix = string(pkg.Name.AsIdentifier()) + "."
+		}
+	}
+	sites := map[string]OperationSite{}
+	// A long package or service name may be shared by thousands of RPCs.
+	keyBudget := MaxBundleBytes
+	// protocompile computes each column by walking from the start of its
+	// line. Bound repeated scans of one very long line of declarations.
+	columnBudget := 16 * MaxBundleBytes
+	for _, decl := range file.Decls {
+		svc, ok := decl.(*ast.ServiceNode)
+		if !ok {
+			continue
+		}
+		for _, child := range svc.Decls {
+			rpc, ok := child.(*ast.RPCNode)
+			if !ok {
+				continue
+			}
+			keyBudget -= len(prefix) + len(svc.Name.Val) + 1 + len(rpc.Name.Val)
+			if keyBudget < 0 {
+				return nil
+			}
+			key := prefix + svc.Name.Val + "/" + rpc.Name.Val
+			if _, seen := sites[key]; seen {
+				// Leave a marker so a third declaration cannot restore this key.
+				sites[key] = OperationSite{}
+				continue
+			}
+			info := file.NodeInfo(rpc)
+			start, end := info.Start(), info.End()
+			columnBudget -= start.Col + end.Col
+			if columnBudget < 0 {
+				return nil
+			}
+			sites[key] = OperationSite{Start: start.Line, End: end.Line}
+		}
+	}
+	maps.DeleteFunc(sites, func(_ string, site OperationSite) bool { return site.Start == 0 })
+	return sites
+}
 
 // A projection is usable only if every baseline use of the type agrees on
 // both direction and path. The zero value represents ambiguous usage.

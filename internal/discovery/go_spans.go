@@ -26,12 +26,17 @@ type goSpanRef struct {
 	symbol      goSpanSymbol
 	constructor string
 	factory     bool
+	wrapped     string
+	arity       int
 }
 
 type goSpanDecl struct {
 	span        HandlerSpan
 	firstResult string
 	factory     bool
+	request     string
+	forwards    string
+	arity       int
 }
 
 // GoRouteSpans resolves existing registration locations without loading Go
@@ -161,6 +166,11 @@ func goSpanDirectory(tree fs.FS, dir string, requested map[string]map[int]string
 			decl := goSpanDecl{span: goFunctionSpan(set, fn, name, symbol), factory: goHandlerFactory(fn, imports)}
 			if fn.Recv == nil && fn.Type.Results.NumFields() > 0 {
 				decl.firstResult = localTypeName(fn.Type.Results.List[0].Type)
+				if fn.Type.TypeParams == nil && imports["."] == "" {
+					decl.request = goSpanRequest(fn.Type, imports)
+					decl.forwards = goSpanForwarding(fn, imports)
+					decl.arity = fn.Type.Params.NumFields()
+				}
 			}
 			decls[key] = decl
 		}
@@ -177,7 +187,13 @@ func goSpanDirectory(tree fs.FS, dir string, requested map[string]map[int]string
 			}
 			ref.symbol.name = typ + "." + ref.symbol.name
 		}
-		if decl := decls[ref.symbol]; decl.span.File != "" && decl.factory == ref.factory {
+		decl := decls[ref.symbol]
+		if ref.wrapped != "" && decl.forwards != "" && ref.arity == decl.arity {
+			target := decls[goSpanSymbol{ref.symbol.pkg, ref.wrapped}]
+			if target.request == decl.forwards {
+				out[loc] = target.span
+			}
+		} else if decl.span.File != "" && decl.factory == ref.factory {
 			out[loc] = decl.span
 		}
 	}
@@ -188,7 +204,7 @@ func goFunctionSpan(set *token.FileSet, fn ast.Node, file, name string) HandlerS
 }
 
 // A handler-producing function owns its returned closure. A middleware
-// taking another handler does not establish which handler serves the route.
+// taking another handler needs separate evidence of forwarding.
 func goHandlerFactory(fn *ast.FuncDecl, imports map[string]string) bool {
 	handler := func(t ast.Expr) bool {
 		return fromPackage(t, imports, "net/http", "Handler") || fromPackage(t, imports, "net/http", "HandlerFunc")
@@ -310,7 +326,8 @@ func goSpanRegistrations(set *token.FileSet, file *ast.File, name string, lines 
 		}
 		if call, ok := h.(*ast.CallExpr); ok {
 			if id, ok := call.Fun.(*ast.Ident); ok && localFunction(id) {
-				refs[loc] = goSpanRef{symbol: goSpanSymbol{file.Name.Name, id.Name}, factory: true}
+				refs[loc] = goSpanRef{symbol: goSpanSymbol{file.Name.Name, id.Name}, factory: true,
+					wrapped: goSpanWrapped(call), arity: len(call.Args)}
 			}
 			continue
 		}

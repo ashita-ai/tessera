@@ -168,3 +168,75 @@ func register(){
 		t.Fatal(h)
 	}
 }
+
+func TestImpactPhysicalDeclarations(t *testing.T) {
+	p := newRangeFixture(t)
+	p.write("compose.yml", `services:
+  orders:
+    build: ./services/orders
+  catalog:
+    build: ./services/catalog
+  reader:
+    build: ./services/reader
+`)
+	p.write("services/catalog/graph.graphql", `type Query {
+  product(
+    id: ID!
+  ): Product
+  products: [Product!]!
+}
+type Product { id: ID! }
+`)
+	p.write("protos/services.proto", `syntax = "proto3";
+package bookshop;
+message Shared { string id = 1; }
+service Orders {
+  rpc Lookup(Shared) returns (Shared);
+}
+
+// Two providers share a physical file and a method name.
+service Catalog {
+  rpc Lookup(Shared)
+    returns (Shared);
+}
+`)
+	p.write("services/reader/caller.go", `package reader
+func lookup(){
+ pb.NewCatalogClient(conn).Lookup(ctx,query)
+}`)
+	p.save()
+	p.write("services/reader/other.go", "package reader")
+	head := p.save()
+	// Move every line in the mutable file. A pinned query must read the original.
+	p.write("protos/services.proto", "// edited")
+	got := localSession(t, p.dir, []string{
+		`{"name":"tessera_impact","arguments":{"file":"protos/services.proto","line":11}}`,
+		`{"name":"tessera_impact","arguments":{"file":"protos/services.proto","line":5}}`,
+		`{"name":"tessera_impact","arguments":{"file":"protos/services.proto","line":3}}`,
+		`{"name":"tessera_impact","arguments":{"file":"services/reader/caller.go","line":3}}`,
+		`{"name":"tessera_impact","arguments":{"file":"services/catalog/graph.graphql","line":3}}`,
+		`{"name":"tessera_impact","arguments":{"file":"services/catalog/graph.graphql","line":7}}`,
+	}, "--head", head)
+	for _, tc := range []struct {
+		index             int
+		op                string
+		start, end, calls int
+	}{
+		{0, "bookshop.Catalog/Lookup", 10, 11, 1}, {1, "bookshop.Orders/Lookup", 5, 5, 0},
+		{3, "bookshop.Catalog/Lookup", 10, 11, 1}, {4, "Query.product", 2, 4, 0},
+	} {
+		r := impactReply(t, got[tc.index])
+		if r.Status != "located" || r.Total != 1 || r.Commit != head {
+			t.Fatalf("%d: %s", tc.index, got[tc.index].Result.Structured)
+		}
+		h := r.Results[0]
+		if h.Operation != tc.op || len(h.Specs) != 1 || h.Watch == nil || h.Specs[0].Definition == nil || *h.Specs[0].Definition != (operationRange{tc.start, tc.end}) || len(h.Calls) != tc.calls {
+			t.Fatalf("%d: %s", tc.index, got[tc.index].Result.Structured)
+		}
+	}
+	for _, i := range []int{2, 5} {
+		if report := impactReply(t, got[i]); report.Status != "unresolved" {
+			t.Fatalf("claimed shared type: %s", got[i].Result.Structured)
+		}
+	}
+}
