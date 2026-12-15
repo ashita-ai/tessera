@@ -3,8 +3,8 @@ import { DiffChangeList } from "@/components/diff/DiffViewer";
 import { ProtocolBadge } from "@/components/shared/Badges";
 import { GitBranchIcon, RefreshIcon } from "@/components/shared/Icons";
 import { Modal } from "@/components/shared/Modal";
-import { api, type ExploreHistory, type HistoryEntry, type ServiceGraph, type ExploreReview, type ExploreReviewCaller, type ExploreReviewFile, type ExploreReviewRoute } from "@/lib/api";
-import { freezeHeading, filesWithBreakingRule, filterReviewChanges, filterReviewFiles, filterReviewRoutes, reviewChanges, reviewMatchesSession, reviewSubtitle, reviewSummary, routeResult, type ReviewRow } from "@/lib/exploreReview";
+import { api, type ExploreSession, type ExploreHistory, type HistoryEntry, type ServiceGraph, type ExploreReview, type ExploreReviewCaller, type ExploreReviewFile, type ExploreReviewRoute } from "@/lib/api";
+import { freezeHeading, filesWithBreakingRule, filterReviewChanges, filterReviewFiles, filterReviewRoutes, reviewBase, reviewChanges, reviewMatchesSession, reviewSubtitle, reviewSummary, routeResult, type ReviewRow } from "@/lib/exploreReview";
 import { historyMapContext, historyMatchesSession } from "@/lib/exploreHistory";
 import { cn, extractErrorMessage } from "@/lib/utils";
 import { pageSize, ReviewList, ReviewPage } from "./ExploreReviewList";
@@ -15,7 +15,16 @@ import { ReviewWire } from "./ExploreReviewWire";
 type Result<T> = { status: "pending" } | { status: "failed"; message: string } | { status: "done"; data: T };
 type ReviewState = Result<ExploreReview> & { routes: boolean };
 
-export function ExploreReviewAction({ project, base, head, graph }: { project: string; base: string; head?: string; graph?: ServiceGraph }) {
+// Both maps open the same repository-wide comparison. Reset any pending
+// review when a new preview reuses the local server address.
+export function ExploreReviewAction({ session, graph }: { session: ExploreSession; graph?: ServiceGraph }) {
+  const base = reviewBase(session);
+  if (!base) return null;
+  const { session_id, name, review_head: head } = session;
+  return <ReviewDialog graph={graph} key={JSON.stringify([session_id, name, base, head])} project={name} base={base} head={head} />;
+}
+
+function ReviewDialog({ project, base, head, graph }: { project: string; base: string; head?: string; graph?: ServiceGraph }) {
   const [original, setOriginal] = useState<ReviewState>();
   const [history, setHistory] = useState<Result<ExploreHistory>>();
   const [selected, setSelected] = useState<{ entry: HistoryEntry; review: ReviewState }>();

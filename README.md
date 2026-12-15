@@ -74,7 +74,7 @@ For shared deployments, use `POST /mcp`. Inspect a service and its current contr
 
 ## Start with your repository
 
-Run `tessera explore .` in a Git checkout. In **API map → Trace code**, paste a relative path with a line number or try the suggested location. **Copy for agent** includes the request and its evidence. Choose **Follow** on the map, then **Find operation** to inspect the provider. **Review changes** checks the working tree. Choose **Check HTTP routes** to compare registrations, then **Copy brief for agent** to share the bounded review. **Recent changes** opens past comparisons without switching branches.
+Run `tessera explore .` in a Git checkout. In **API map → Trace code**, paste a relative path with a line number or try the suggested location. **Copy for agent** includes the request and its evidence. Choose **Follow** on the map, then **Find operation** to inspect the provider. Open **Review changes** or **Recent changes** directly from either map. The comparison covers the repository. Closing the dialog returns you to your trace. Choose **Check HTTP routes** to compare registrations, then **Copy brief for agent** to share the bounded review. **Recent changes** opens past comparisons without switching branches.
 
 The [Airflow walkthrough](docs/getting-started/airflow.md) follows `GET /api/v2/version` from a TypeScript client to its Python handler and response fields.
 
