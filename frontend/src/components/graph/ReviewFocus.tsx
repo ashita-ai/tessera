@@ -10,7 +10,7 @@ export function ReviewFocus({ brief }: { brief: ReviewBrief }) {
   const lead = brief.findings[0];
   const evidence = lead?.evidence?.[0];
   const operation = evidence?.operation || lead?.operation;
-  const site = evidence?.decode || evidence?.call || lead?.path;
+  const site = evidence?.decode || evidence?.call || (lead?.path && !lead.summary.includes(lead.path) ? lead.path : undefined);
   const copy = async () => {
     try {
       await navigator.clipboard.writeText(JSON.stringify(brief));

@@ -63,6 +63,14 @@ The tool uses physical source coordinates. It recognizes direct call and registr
 
 Literal status codes in rejected documents are diagnostic clues. A repeated path can hide an entire method, shown by an absent `method_line`. Tessera keeps the contract invalid and withholds watch arguments for the conflicting operation. It never chooses a winning definition. A pinned `--head` reuses the source index in the same session. Working files are read again on every lookup.
 
+### Review a file with duplicate paths
+
+An invalid OpenAPI file still fails the review. When the error involves duplicate path keys, look for `partial_review` on the `INVALID_CONTRACT` finding. Tessera can sometimes isolate another change by removing **every** copy of each repeated path from both temporary documents and comparing the remaining operations. It leaves the files untouched.
+
+For example, a duplicate path in a billing API could mask a new 128-character name limit on a separate endpoint. The partial review reports the number of excluded paths and up to five hints. Search `tessera_context` with the reported `operation` as the query to find callers. For common string and array bounds, `suggested_test` gives adjacent sizes to compare locally. Here, test a 129-character name from the older client, with 128 as a control. Repair the duplicate and rerun the complete comparison before shipping.
+
+These hints never count as confirmed breaks or change the gate. The comparison can be unavailable when either file has other errors or references that prevent isolation. Missing hints establish no compatibility.
+
 ### Check one operation
 
 Ask the agent to identify the producer, call sites and exact API key using `tessera_context`. Run `tessera_watch` with that producer as `service`. For example, an agent testing a change to a shopping cart might use this request.

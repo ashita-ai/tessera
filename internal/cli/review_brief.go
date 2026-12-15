@@ -70,7 +70,8 @@ const (
 )
 
 type briefFinding struct {
-	FieldTest *wire.Witness `json:"field_test,omitempty"`
+	Partial   *partialReview `json:"partial_review,omitempty"`
+	FieldTest *wire.Witness  `json:"field_test,omitempty"`
 	priority  int
 	ID        string          `json:"id"`
 	Kind      string          `json:"kind"`
@@ -198,6 +199,10 @@ func invalidContract(file reviewFile) briefFinding {
 		problem = "unresolved OpenAPI reference"
 	}
 	f.Summary = fmt.Sprintf("Cannot compare %s · %s · %s", phase, problem, f.Path)
+	if file.Partial != nil {
+		f.Partial = file.Partial
+		f.Action = "Resolve the duplicate paths and rerun the full comparison. Check existing clients for the possible changes below."
+	}
 	return f
 }
 
@@ -292,6 +297,9 @@ func (b *reviewBrief) contracts(files []reviewFile) {
 			case domain.SeverityBreaking:
 				f.Kind = "breaking"
 				b.contractEvidence(file, ch, &f, linked)
+				if test := boundaryTest(ch); test != "" {
+					f.Action = test
+				}
 				if f.Action == "" {
 					f.Action = "Keep the previous contract available until affected consumers have migrated."
 				}
