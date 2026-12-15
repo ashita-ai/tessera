@@ -328,26 +328,33 @@ func (h contextHit) rank(query string) int {
 
 var contextName = regexp.MustCompile(`^[[:alnum:]_.-]+$`)
 
-func (r *checkoutContext) add(hit contextHit, query string) {
+func safeContextHit(hit contextHit) bool {
 	if !contextName.MatchString(hit.Producer) || hit.Consumer != "" && !contextName.MatchString(hit.Consumer) {
-		r.Coverage.FilteredEntries++
-		return
+		return false
 	}
 	for _, name := range []string{hit.Call, hit.Registration, hit.SpecPath, hit.ServiceRoot, hit.Declaration} {
 		if name != "" && (!fs.ValidPath(name) || strings.Contains(name, "\\")) {
-			r.Coverage.FilteredEntries++
-			return
+			return false
 		}
 	}
-	match := query == ""
 	for _, v := range []string{hit.Producer, hit.Consumer, hit.Operation, hit.Route, hit.Call, hit.Registration, hit.Handler, hit.SpecPath, hit.ServiceRoot, hit.Declaration} {
 		// /@me is a common route segment. Reject URL authorities,
 		// credentials, query strings and addresses elsewhere.
 		if len(v) > 256 || strings.ContainsAny(v, "?#=") || strings.Contains(v, "://") ||
 			strings.Contains(strings.ReplaceAll(v, "/@", "/"), "@") || strings.IndexFunc(v, unicode.IsControl) >= 0 {
-			r.Coverage.FilteredEntries++
-			return
+			return false
 		}
+	}
+	return true
+}
+
+func (r *checkoutContext) add(hit contextHit, query string) {
+	if !safeContextHit(hit) {
+		r.Coverage.FilteredEntries++
+		return
+	}
+	match := query == ""
+	for _, v := range []string{hit.Producer, hit.Consumer, hit.Operation, hit.Route, hit.Call, hit.Registration, hit.Handler, hit.SpecPath, hit.ServiceRoot, hit.Declaration} {
 		if !match && strings.Contains(strings.ToLower(v), query) {
 			match = true
 		}

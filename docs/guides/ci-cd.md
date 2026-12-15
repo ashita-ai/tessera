@@ -56,7 +56,7 @@ In a trusted push job, pass the previous and current commit IDs as `BASE_SHA` an
 tessera watch --base "${BASE_SHA:?}" --head "${HEAD_SHA:?}" --notify
 ```
 
-Delivery always reads rules from the base commit. Proposed edits cannot redirect that comparison. Changes appear in JSON on stdout and return success. Unverifiable targets, invalid input and delivery failures return nonzero. Inspect `results` and `notifications[].delivered` before retrying, since other destinations may already have received messages. Replaying the command can send the same alert again.
+Delivery always reads rules from the base commit. Proposed edits cannot redirect that comparison. Changes appear in JSON on stdout and return success. Unverifiable targets, invalid input and delivery failures return nonzero. An incomplete target stops the entire batch before any delivery. Inspect `results` and `notifications[].delivered` before retrying, since other destinations may already have received messages. Replaying the command can send the same alert again.
 
 The watch covers one Git project per comparison, with up to 100 watches per file. A name or path change may require updating the rule. An unchanged result only covers supported evidence. A change to pagination or authorization inside a handler may leave the API description and registration intact. Use a freeze for an independent compatibility gate.
 

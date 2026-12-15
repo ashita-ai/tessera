@@ -53,7 +53,8 @@ Try asking your agent this question.
 
 1. **Before editing**, `tessera_context` searches by service, operation or file. A link from Compose and a call in source carry different evidence.
 2. **On a clean checkout**, `tessera_history` searches recent first-parent pairs for contract and Go JSON edits. Pass a returned `head_commit` to `tessera_review` as `commit`.
-3. **After editing**, `tessera_review` returns a short JSON brief. Read `status`, `coverage` and `unknowns` alongside `gate`. Page through findings or request the evidence for one `finding_id`.
+3. **For a single operation**, [`tessera_watch`](docs/guides/mcp-agents.md#check-one-operation) takes the producer and operation key. Add an expected unaffected neighbor as `control_operation`. Get the source locations for both, a proposed rule and a message preview. The tool cannot send it.
+4. **After editing**, `tessera_review` returns a short JSON brief. Read `status`, `coverage` and `unknowns` alongside `gate`. Page through findings or request the evidence for one `finding_id`.
 
 For shared deployments, use `POST /mcp`. Inspect a service and its current contract before checking a candidate. With a pending proposal, `tessera_get_changeset` accepts `action_only: true`. The result names one next action, its owner when known and what to verify. A stale baseline takes precedence over a request for approval. [Agent guide and examples](docs/guides/mcp-agents.md)
 

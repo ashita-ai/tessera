@@ -12,6 +12,13 @@ type LocalProject interface {
 	Context(ctx context.Context, query string, limit, offset int) (any, error)
 	Review(ctx context.Context, commit, findingID string, limit, offset int, freeze bool) (any, error)
 	History(ctx context.Context, limit, offset int) (any, error)
+	Watch(ctx context.Context, request WatchRequest) (any, error)
+}
+
+// WatchRequest identifies operations within a startup-bound project.
+// SpecPath can only disambiguate files already present in the scan.
+type WatchRequest struct {
+	Service, Operation, ControlOperation, Mode, Destination, SpecPath, Commit string
 }
 
 // ServeLocal exposes only repository tools over the initiating process's
@@ -46,6 +53,15 @@ var localTools = []toolSpec{
 		"commit":     map[string]any{"type": "string", "description": "Optional full head_commit returned by tessera_history in this session. Compares that commit to its first parent."},
 	})},
 	{Name: "tessera_history", Description: "Find recent contract edits and risks on a clean checkout. Reads up to 100 local first-parent comparisons. Use a returned head_commit with tessera_review to inspect a change.", InputSchema: localSchema(map[string]any{})},
+	{Name: "tessera_watch", Description: "Check one exact operation against tracked changes. Returns static caller locations, a suggested check, a reusable rule and a simulated notification. Optional control_operation tests an expected unaffected neighbor. Never writes files, subscribes or delivers.", InputSchema: schema(map[string]any{
+		"service":           textArg("Exact producer from tessera_context."),
+		"operation":         textArg("Exact operation key, for example GET /books or shop.Cart/GetCart."),
+		"control_operation": textArg("A different operation on the same provider expected to remain unaffected. Excluded from the exported rule and message."),
+		"mode":              map[string]any{"type": "string", "enum": []string{"any", "breaking", "source"}, "default": "any", "description": "any covers detected changes and hints, breaking covers spec breaks and missing registrations, source also includes all edits to the registration file."},
+		"destination":       textArg("Optional team name for the draft, e.g. checkout. Defaults to preview. Never pass a URL."),
+		"spec_path":         textArg("Exact scanned spec_path for the target if multiple interfaces expose the same key."),
+		"commit":            textArg("Optional full head_commit previously returned by tessera_history. Defaults to the configured comparison."),
+	}, "service", "operation")},
 }
 
 func (s *Server) callLocal(ctx context.Context, name string, args map[string]any) (any, error) {
@@ -63,6 +79,9 @@ func (s *Server) callLocal(ctx context.Context, name string, args map[string]any
 		id, _ := args["finding_id"].(string)
 		freeze, _ := args["freeze"].(bool)
 		return s.local.Review(ctx, commit, id, limit, int(offset), freeze)
+	case "tessera_watch":
+		str := func(key string) string { v, _ := args[key].(string); return v }
+		return s.local.Watch(ctx, WatchRequest{Service: str("service"), Operation: str("operation"), ControlOperation: str("control_operation"), Mode: str("mode"), Destination: str("destination"), SpecPath: str("spec_path"), Commit: str("commit")})
 	case "tessera_history":
 		return s.local.History(ctx, limit, int(offset))
 	}

@@ -171,7 +171,7 @@ func (s *Server) Handle(ctx context.Context, req rpcRequest) *rpcResponse {
 		}
 		instructions := "Read-only. Start with tessera_service_map or tessera_inspect_service. Use exact IDs and operation keys. Check active baselines, coverage gaps and evidence before judging compatibility."
 		if s.local != nil {
-			instructions = "Read-only local project. Start with tessera_context, then tessera_review for tracked changes or tessera_history for recent comparisons. Static evidence cannot establish live traffic."
+			instructions = "Read-only local project. Start with tessera_context, then tessera_watch to check an exact operation, tessera_review for tracked changes or tessera_history for recent comparisons. Static evidence cannot establish live traffic."
 		}
 		return &rpcResponse{
 			JSONRPC: "2.0",

@@ -55,6 +55,7 @@ func alertReason(reason string) string {
 		title = strings.ReplaceAll(strings.ToLower(code), "_", " ")
 		title = strings.ReplaceAll(title, "json", "JSON")
 		title = strings.ToUpper(title[:1]) + title[1:]
+		title = strings.ReplaceAll(title, "Grpc ", "gRPC ")
 	}
 	detail = strings.TrimPrefix(detail, "at ")
 	if detail == "" {

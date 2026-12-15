@@ -11,6 +11,16 @@ import (
 	"github.com/ashita-ai/tessera/internal/wire"
 )
 
+// These unit fixtures supply pre-scoped baseline evidence. Git integration
+// tests below also exercise ownership validation in previewWatches.
+func evaluateWatches(report *reviewReport, rules []operationWatch) []watchResult {
+	results := make([]watchResult, len(rules))
+	for i, rule := range rules {
+		results[i] = evaluateWatch(report, rule, true, nil)
+	}
+	return results
+}
+
 func checkWatch(t *testing.T, got watchResult, status string, reasons ...string) {
 	t.Helper()
 	if got.Status != status || len(got.Reasons) == 0 && status != "unchanged" ||
@@ -260,14 +270,13 @@ func TestWatchEvalRegistrationAdditionsRespectShape(t *testing.T) {
 	checkWatch(t, preview.Results[3], "changed", "REGISTRATION_ADDED")
 }
 
-func TestWatchEvalAmbiguousWireScope(t *testing.T) {
-	p := newRangeFixture(t)
-	const model = "package model\ntype Book struct { Cost int `json:\"cost\"` }"
-	const api = "services/catalog/api.yaml"
+const watchBookModel = "package model\ntype Book struct { Cost int `json:\"cost\"` }"
+const watchBookAPI = "services/catalog/api.yaml"
+
+func writeWatchDecoder(p rangeFixture) {
 	p.write("go.mod", "module example.test/books\n")
-	p.write("model/book.go", model)
-	p.write(api, callerSpec)
-	p.write("services/catalog/other.yaml", strings.Replace(callerSpec, "1.0.0", "2.0.0", 1))
+	p.write("model/book.go", watchBookModel)
+	p.write(watchBookAPI, callerSpec)
 	p.write("services/reader/client.go", `package reader
 import "net/http"
 import "encoding/json"
@@ -281,8 +290,15 @@ func get(c *http.Client) {
  var book model.Book
  json.NewDecoder(resp.Body).Decode(&book)
 }`)
+}
+
+func TestWatchEvalAmbiguousWireScope(t *testing.T) {
+	p := newRangeFixture(t)
+	writeWatchDecoder(p)
+	const api = watchBookAPI
+	p.write("services/catalog/other.yaml", strings.Replace(callerSpec, "1.0.0", "2.0.0", 1))
 	base := p.save()
-	p.write("model/book.go", strings.Replace(model, "cost", "price", 1))
+	p.write("model/book.go", strings.Replace(watchBookModel, "cost", "price", 1))
 	head := p.save()
 	var index reviewCallerIndex
 	preview, err := index.previewWatches(t.Context(), p.dir, base, head, []operationWatch{
@@ -298,5 +314,45 @@ func get(c *http.Client) {
 	checkWatch(t, preview.Results[2], "unchanged")
 	if len(preview.Notifications) != 0 {
 		t.Fatal("ambiguous operation would send an alert")
+	}
+}
+
+func TestWatchEvalBaselineContractOwnership(t *testing.T) {
+	const next = "services/catalog/next.yaml"
+	for _, scenario := range []string{"added", "added with unrelated decoder edit", "renamed with decoder edit"} {
+		t.Run(scenario, func(t *testing.T) {
+			p := newRangeFixture(t)
+			writeWatchDecoder(p)
+			base := p.save()
+			renamed := strings.HasPrefix(scenario, "renamed")
+			if renamed {
+				p.git("mv", watchBookAPI, next)
+			} else {
+				p.write(next, strings.Replace(callerSpec, "1.0.0", "2.0.0", 1))
+			}
+			if scenario != "added" {
+				p.write("model/book.go", strings.Replace(watchBookModel, "cost", "price", 1))
+			}
+			head := p.save()
+			var index reviewCallerIndex
+			preview, err := index.previewWatches(t.Context(), p.dir, base, head, []operationWatch{
+				{Service: "catalog", Operation: "GET /bookmarks", SpecPath: next, Mode: "any", Destination: "sales"},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := preview.Results[0]
+			if renamed {
+				checkWatch(t, got, "changed", "JSON_RENAMED")
+				if !slices.Equal(got.Callers, []string{"reader"}) {
+					t.Fatalf("rename lost baseline caller: %+v", got)
+				}
+				return
+			}
+			checkWatch(t, got, "changed", "CONTRACT_ADDED")
+			if len(got.Reasons) != 1 || len(got.Callers) != 0 || len(preview.Notifications) != 1 || strings.Contains(preview.Notifications[0].Text, "reader") {
+				t.Fatalf("new contract inherited evidence from another version: %+v", preview)
+			}
+		})
 	}
 }

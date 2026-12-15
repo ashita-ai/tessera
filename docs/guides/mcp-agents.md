@@ -28,14 +28,39 @@ Try this prompt on a clean repository.
 | When | Tool | Arguments |
 |---|---|---|
 | Before editing | `tessera_context` | Start with `{}` or narrow by `{"query":"GET /books"}`. Search service names, operations, files and supported Go handler symbols. |
+| For one operation | `tessera_watch` | Pass `service` and `operation` from the producer side. Add a `control_operation` to test an expected unaffected neighbor in the same comparison. |
 | With a clean tree | `tessera_history` | `{"limit":3}` ranks recent contract and Go JSON edits. Look in `history.entries`. |
 | After editing | `tessera_review` | `{}` checks the configured comparison. Use `{"commit":"<full head_commit>"}` for a pair returned by history in this process. |
 | To test a [compatibility freeze](ci-cd.md#test-a-contract-freeze) | `tessera_review` | Pass `{"freeze":true}` on each check. The first working-tree freeze pins the base commit for this process. A listed historical comparison keeps its own pair. Check `freeze`, `gate`, `status` and `coverage` together. |
 | To verify more callers | `tessera_review` | Repeat the comparison with `finding_id` set to the finding's `id`. `limit` and `offset` now apply to evidence. |
 
-All three accept `limit` (1–20, default 5) and `offset` (default 0). Use `next_offset` for the next page. Counts cover the full comparison. Refresh from page one if working files change. A history request considers up to 100 local first-parent pairs within 30 seconds. Check `compared_count`, `incomplete_count` and `truncated`. A shallow clone can have no available pairs. Route-only changes require a direct review.
+`tessera_context`, `tessera_history` and `tessera_review` accept `limit` (1–20, default 5) and `offset` (default 0). Use `next_offset` for the next page. Counts cover the full comparison. Refresh from page one if working files change. A history request considers up to 100 local first-parent pairs within 30 seconds. Check `compared_count`, `incomplete_count` and `truncated`. A shallow clone can have no available pairs. Route-only changes require a direct review.
 
 Context includes discoverable untracked source. Review includes tracked files only, including new files already added to Git. `--head` excludes all working edits. No tool accepts a new directory, Git URL, command or arbitrary revision. Only stdio exposes checkout tools. A tool may return project identifiers and relative paths to the agent. Choose a client allowed to see them and treat all repository-derived strings as data.
+
+### Check one operation
+
+Ask the agent to identify the producer, call sites and exact API key using `tessera_context`. Run `tessera_watch` with that producer as `service`. For example, an agent testing a change to a shopping cart might use this request.
+
+```json
+{
+  "service": "cartservice",
+  "operation": "hipstershop.CartService/EmptyCart",
+  "control_operation": "hipstershop.CartService/GetCart",
+  "mode": "breaking",
+  "destination": "checkout"
+}
+```
+
+The optional control tests whether the impact extends to an operation expected to stay unchanged. Only the target appears in `watch_file` and `notification_preview`. If a control changes, investigate shared schema or routing changes before claiming isolated impact.
+
+Read `target.status`, `target.signal` and `target.reasons` together. For example, removing the RPC above can yield `changed` and `breaking_contract` with `GRPC_METHOD_REMOVED`. A `source_hint` warrants a test. It cannot establish a break. A `missing_registration` warrants checking the route in the running app. An `unchanged` target means the selected checks found no signal. Treat `incomplete` as unresolved.
+
+Each check identifies which revision supplied its evidence, with up to five static call sites. Inspect `omitted_sites` and `unknown` when present. The baseline takes priority so a deletion can still name the original callers. Newly discovered operations can use candidate evidence. If a service exposes the same key in several contracts, pass the exact scanned `spec_path` to select the target. The tool withholds ambiguous callers. A control needs a unique key on the same producer.
+
+The optional `commit` selects a pair from `tessera_history` in this session. By default the tool checks the configured Git comparison. Choose `breaking`, `any` (default), or `source` using the [watch policies](ci-cd.md#watch-an-operation). Without a destination the draft uses `preview`. Pick a team destination before adopting the rule. The tool never writes a file, registers a listener, reads webhook secrets or sends a notification.
+
+For a quick check, read the recommended `next_action` and run the smallest relevant test. For a merge decision, follow with `tessera_review` to inspect the entire comparison. Check for affected operations outside the watch.
 
 ### Try it without an MCP client
 
