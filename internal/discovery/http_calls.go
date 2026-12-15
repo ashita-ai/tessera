@@ -60,8 +60,16 @@ func (sig *codeSignals) addCall(method, raw, env, location string) {
 		}
 		host, raw = strings.ToLower(u.Hostname()), u.Path
 	}
-	if strings.HasPrefix(raw, "//") || strings.ContainsAny(raw, "\n\t ") {
+	// An absolute URL's decoded Path may contain delimiters that were
+	// escaped in the original text. Don't turn those into a different
+	// operation or include control characters in a source location report.
+	if strings.HasPrefix(raw, "//") || strings.ContainsAny(raw, "?#") {
 		return
+	}
+	for _, r := range raw {
+		if r <= ' ' || r == '\x7f' {
+			return
+		}
 	}
 	// A bare root carries no identifying path. Only consider an explicit
 	// address, never a path-only match to whichever server has GET /.

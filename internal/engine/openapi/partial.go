@@ -41,11 +41,8 @@ func CompareUnambiguousPaths(before, after string) (changes []domain.DiffChange,
 				strings.ContainsAny(key.Value, "?#\r\n\t ") || body.Kind != yaml.MappingNode {
 				return nil, 0
 			}
-			// A malformed method must not look like an endpoint removal.
-			for method, op := range literalEntries(body) {
-				if slices.Contains(httpMethods, method.Value) && op.Kind != yaml.MappingNode {
-					return nil, 0
-				}
+			if !partialPathItem(body) {
+				return nil, 0
 			}
 			if seen[key.Value] {
 				exclude[key.Value] = true
@@ -90,6 +87,64 @@ func CompareUnambiguousPaths(before, after string) (changes []domain.DiffChange,
 		}
 	}
 	return changes, len(exclude)
+}
+
+// The ordinary parser skips unrecognized methods and some malformed
+// response containers. In an already rejected document those omissions
+// would produce spurious endpoint, status, media or schema removals.
+func partialPathItem(body *yaml.Node) bool {
+	for method, op := range literalEntries(body) {
+		switch method.Value {
+		case "$ref", "summary", "description", "parameters", "servers":
+			continue
+		}
+		if strings.HasPrefix(method.Value, "x-") {
+			continue
+		}
+		if !slices.Contains(httpMethods, method.Value) || op.Kind != yaml.MappingNode {
+			return false
+		}
+		for key, value := range literalEntries(op) {
+			if key.ShortTag() != "!!str" || key.Value == "$ref" || key.Value == "responses" && !partialResponses(value) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func partialResponses(responses *yaml.Node) bool {
+	if responses.Kind != yaml.MappingNode {
+		return false
+	}
+	for code, response := range literalEntries(responses) {
+		if strings.HasPrefix(code.Value, "x-") {
+			continue
+		}
+		if !literalStatus.MatchString(code.Value) || response.Kind != yaml.MappingNode {
+			return false
+		}
+		for key, value := range literalEntries(response) {
+			if key.ShortTag() != "!!str" {
+				return false
+			}
+			if key.Value != "content" {
+				continue
+			}
+			if value.Kind != yaml.MappingNode {
+				return false
+			}
+			for name, media := range literalEntries(value) {
+				if strings.HasPrefix(name.Value, "x-") && !strings.Contains(name.Value, "/") {
+					continue
+				}
+				if name.ShortTag() != "!!str" || media.Kind != yaml.MappingNode {
+					return false
+				}
+			}
+		}
+	}
+	return true
 }
 
 // Reuse the merge safeguards against anchors, ambiguous keys, deep nesting

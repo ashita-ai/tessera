@@ -2,25 +2,25 @@
 
 ## General
 
-### How is Tessera v2 different from a generic schema registry?
+### What should I run first?
 
-Traditional schema registries (like Confluent Schema Registry or Apicurio) focus on single-topic message schemas in isolation. They don't know **which services actually call which endpoints in production**, don't coordinate multi-interface PRs atomically, and don't track operational SLO guarantees.
+[Install Tessera](getting-started/installation.md) and run `tessera explore .` from the project root. Open the printed URL. For a working example, [try a client that will break](getting-started/first-review.md) or run `tessera demo` to see a pending team review.
 
-Tessera v2 combines:
+### Why doesn't a link to the local map work?
 
-1. **Live Service Topology** via an embedded OpenTelemetry OTLP gRPC/HTTP receiver and Git repo scanner.
-2. **Protocol-Native Diff Engines** for OpenAPI 3.x, gRPC/Protobuf (`protocompile`), GraphQL (`gqlparser`), and SLO guarantees — never lossy JSON Schema flattening.
-3. **Consumer-Aware Atomic ChangeSets** with `used_fields` filtering so breaking changes only block affected consumers.
+The printed address belongs to a temporary process on one machine. Keep its terminal open and use that address on the same machine. A restart can change the port. A URL beginning with `127.0.0.1` in another person's message points at your own computer. Start your own map or ask for the review brief.
 
-### Why is Tessera v2 written in Go as a single binary?
+### Why does my review say there are no findings?
 
-Shipping a single static Go binary (`CGO_ENABLED=0`, ~24 MB) with an embedded React + D3 UI (`go:embed`) and embedded pure-Go SQLite (`modernc.org/sqlite`) means:
+Check the Git range and the `coverage` object. A plain `tessera review` checks tracked edits against `HEAD`. Add new files to Git before reviewing them. To inspect the last commit, run `tessera review --head HEAD -f brief`. This needs the first parent in the local clone. For a pull request, [choose an explicit base](guides/ci-cd.md#reproduce-a-change-from-git).
 
-- Zero runtime dependencies — run `tessera serve --seed-demo` in seconds on any laptop or CI runner.
-- Native, battle-tested protocol compilers in-process (`bufbuild/protocompile`, `vektah/gqlparser/v2`, official OpenTelemetry OTLP proto definitions).
-- Tiny container images (~25–30 MB) with low memory overhead when ingesting high-volume OTLP traces.
+### Why does the map still show a route I just edited?
 
----
+The map shows the initial scan. Restart `explore` to rescan the graph. In a single Git checkout, **Check again** rereads tracked edits and **Trace impact** reads current source. If you started with `--head`, both use that committed snapshot.
+
+### Why does my agent have different tools from the browser?
+
+[Local MCP](guides/mcp-agents.md#connect-a-checkout) uses `tessera mcp --local /absolute/path/to/project` over stdio. It reads a checkout. [Shared MCP](guides/mcp-agents.md#connect-a-shared-tessera-server) reads the server’s map, published contracts and pending reviews. Starting `tessera mcp` without `--local` can create or migrate a database.
 
 ## Discovery & OpenTelemetry
 
@@ -38,7 +38,7 @@ Tessera flags it as a `shadow_operation` in `GET /api/v1/topology/drift` (and in
 
 ### What is a "zombie operation"?
 
-An operation declared in an active contract that has received **zero observed OTLP traffic** for longer than `TESSERA_ZOMBIE_DAYS` (default `30` days) on an instrumented service. Zombie operations are safe candidates for deprecation and deletion.
+An operation declared in an active contract that has received **zero observed OTLP traffic** for longer than `TESSERA_ZOMBIE_DAYS` (default `30` days) on an instrumented service. The [drift check](concepts/drift-detection.md) requires observations spanning the window. Verify sampling, occasional callers and external consumers before deprecating anything.
 
 ---
 
@@ -54,7 +54,7 @@ Consumers can declare `used_fields` on a dependency edge (in `tessera.yaml` or `
 
 ### Can an admin bypass a pending ChangeSet during an incident?
 
-Yes. Use `POST /api/v1/changesets/{id}/force-publish` (or `tessera publish --force --force-reason "..."`). A written reason is required, recorded in the append-only audit log (`GET /api/v1/audit`), and broadcast via Slack/webhooks to every affected team.
+An administrator can [force publication](concepts/changesets.md#admin-escape-hatch-force-publish) of an eligible pending ChangeSet with a written reason. The audit log records the actor and reason. A stale or invalid draft still requires correction. A new `tessera publish --force` submission is a separate operation.
 
 ---
 

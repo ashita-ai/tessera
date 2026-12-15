@@ -34,6 +34,22 @@ export const watchFileName = "tessera-watches.json";
 export const watchSizeLimit = 512 * 1024;
 export const watchModes = { any: "Any API change", breaking: "Breaking changes", source: "Any change + file edits" };
 
+export function watchModeHelp(mode: OperationWatch["mode"], target: WatchTarget) {
+  if (mode === "source") return "Includes Any API change plus every edit to the registration file, even unrelated edits. Separate handler files are outside this file check.";
+  if (mode === "breaking") {
+    if (!target.spec_path) return "Only flag a missing route registration.";
+    return target.registration_file ? "Only specification breaks and removed routes." : "Only breaking changes to the specification.";
+  }
+  const details = [];
+  if (target.spec_path) details.push("Compatible and breaking changes detected in the specification.");
+  if (target.registration_file) {
+    details.push("Added or missing registrations.");
+    if (!target.spec_path) details.push("Edits to a caller line alongside an edit to the route file.");
+  }
+  if (target.operation.includes(" /")) details.push("Linked Go JSON changes. Handler behavior can still change undetected.");
+  return details.join(" ");
+}
+
 export function watchTarget(route: Pick<InventoryRoute, "provider" | "operation" | "location" | "coverage" | "spec">): WatchTarget {
   const target: WatchTarget = { service: route.provider, operation: route.operation };
   if (route.coverage === "matched" && route.spec && !route.spec.startsWith("inferred:")) target.spec_path = route.spec;

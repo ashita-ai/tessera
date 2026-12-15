@@ -34,10 +34,36 @@ export interface ImpactReport {
   next_action: string;
 }
 
+// Explicit traces must reread the current tree even when remounting the
+// same query before the query cache has had a chance to discard it.
+export const traceOptions = {
+  gcTime: 0, staleTime: 0, retry: false, refetchOnMount: "always" as const,
+  refetchOnWindowFocus: false, refetchOnReconnect: false,
+};
+
+export function tracePage(report: ImpactReport, offset: number) {
+  // The working tree can change between requests. An empty later page
+  // carries neither usable coordinates nor evidence for a handoff.
+  if (offset && !report.results.length) return;
+  return {
+    previous: Math.max(0, offset - 5),
+    next: report.next_offset,
+    start: report.results.length ? offset + 1 : 0,
+    end: offset + report.results.length,
+  };
+}
+
+export function traceSearch(params: URLSearchParams, file: string) {
+  const next = new URLSearchParams(params);
+  next.set("view", "api");
+  next.set("trace", file);
+  return "?" + next;
+}
+
 export function parseLocation(value: string): ImpactQuery | undefined {
   const text = value.trim();
   const [file, raw, ...extra] = text.split(":");
-  if (!file || extra.length || /[?#=@\\\p{Cc}]/u.test(file) || new TextEncoder().encode(file).length > 256 ||
+  if (!file || file !== file.trim() || extra.length || /[?#=@\\\p{Cc}]/u.test(file.replaceAll("/@", "/")) || new TextEncoder().encode(file).length > 256 ||
     file.split("/").some(s => ["", ".", "..", ".git"].includes(s))) return;
   if (raw === undefined) return { file };
   if (!/^[1-9]\d*$/.test(raw) || Number(raw) > 2147483647) return;

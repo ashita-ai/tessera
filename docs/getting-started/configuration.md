@@ -7,7 +7,7 @@ Tessera v2 is configured via environment variables and CLI flags. CLI flags on `
 | Variable | Description | Default |
 |---|---|---|
 | `TESSERA_HTTP_ADDR` | HTTP listen address for the REST v1 API, embedded Web UI, OTLP/HTTP (`/v1/traces`), MCP (`/mcp`), `/docs`, and `/openapi.yaml`. | `:9440` |
-| `TESSERA_OTLP_GRPC_ADDR` | Embedded OTLP/gRPC trace receiver address. Set to `off` or empty to disable gRPC ingestion and use HTTP `/v1/traces` only. | `:4317` |
+| `TESSERA_OTLP_GRPC_ADDR` | Embedded OTLP/gRPC trace receiver address. Set to `off` to disable gRPC ingestion and use HTTP `/v1/traces` only. An empty environment value uses the default. | `:4317` |
 | `DATABASE_URL` | Database connection URI. Supports embedded SQLite (`sqlite://./tessera.db`, `sqlite://:memory:`) or PostgreSQL (`postgres://user:pass@host:5432/tessera?sslmode=disable`). | `sqlite://./tessera.db` |
 | `AUTH_DISABLED` | When `true`, `/api/*` endpoints accept unauthenticated requests (ideal for local dev). Set to `false` in production to enforce API keys and scopes. | `true` |
 | `ENVIRONMENT` | Deployment environment label (`development` or `production`). | `development` |

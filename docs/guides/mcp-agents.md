@@ -2,9 +2,11 @@
 
 Start with the question “If I change this field, who could break?” An agent can trace the local call before editing, check the actual diff afterwards, and bring a person a review with evidence. [Install Tessera](../getting-started/installation.md) once on the machine that runs your agent.
 
+[Try a complete example](../getting-started/first-review.md) with one broken caller and an unchanged operation for comparison.
+
 ## Connect a checkout
 
-Put this entry in your client's MCP server configuration. Substitute the absolute paths to the executable and the project. The client starts a local process and uses its standard input and output for JSON-RPC.
+From the project root, run `command -v tessera` and `pwd -P` to find both absolute paths on macOS or Linux. Use these in the MCP client configuration. The example uses a client that accepts `mcpServers`. The client starts a local process and uses its standard input and output for JSON-RPC.
 
 ```json
 {

@@ -68,6 +68,23 @@ paths: {}`
 	}
 }
 
+func TestCompareUnambiguousPathsMalformedRemovals(t *testing.T) {
+	const start = "openapi: 3.1.0\npaths:\n  /dup: {get: {}}\n  /dup: {post: {}}\n  /live: "
+	const old = start + "{get: {responses: {200: {content: {application/json: {schema: {type: string}}}}}}}"
+	for _, item := range []string{
+		"{GET: {}}",
+		"{get: {responses: []}}",
+		"{get: {responses: {200: null}}}",
+		"{get: {responses: {' 200': {}}}}",
+		"{get: {responses: {200: {content: []}}}}",
+		"{get: {responses: {200: {content: {application/json: null}}}}}",
+	} {
+		if changes, omitted := CompareUnambiguousPaths(old, start+item); omitted != 0 || len(changes) > 0 {
+			t.Errorf("malformed %s produced removal hints: %+v", item, changes)
+		}
+	}
+}
+
 func TestCompareUnambiguousPathsRejectsUnsafeInputs(t *testing.T) {
 	const old = "openapi: 3.0.3\npaths:\n  /items: {get: {}}\n  /items: {post: {}}\n  /live: {get: {}}\n"
 	const next = "openapi: 3.0.3\npaths:\n  /items: {delete: {}}\n"

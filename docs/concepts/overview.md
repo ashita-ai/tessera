@@ -1,10 +1,12 @@
 # Architecture Overview
 
-Tessera v2 is designed around three core ideas:
+## From a source line to a rollout
 
-1. **Services are first-class topology nodes** — not metadata wrappers around generic tables. Every service exposes protocol-typed interfaces (`openapi`, `grpc`, `graphql`) with versioned contracts and operational SLO guarantees.
-2. **Protocol-native accuracy beats lossy normalization** — OpenAPI, Protobuf, and GraphQL each have distinct compatibility rules (directional variance, binary wire tags, SDL nullability). Flattening them into a lowest-common-denominator JSON Schema silently misses catastrophic wire bugs and produces false positives.
-3. **Simplicity wins** — one static Go binary (`CGO_ENABLED=0`) embeds the REST API, React + D3 UI, OTLP gRPC/HTTP receiver, Git repo scanner, MCP server, and pure-Go SQLite driver (with PostgreSQL support for scale).
+1. **Local discovery** indexes evidence from code, manifests and contracts. The CLI, browser and [local MCP tools](../guides/mcp-agents.md) use it to trace calls. A service can appear on the map without a declared contract.
+2. **Local review** compares tracked files against a Git baseline. Each protocol has its own compatibility rules. Additional checks look for missing registrations and Go JSON changes.
+3. **Shared coordination** uses persisted contracts, consumer declarations and observed calls. Teams can review a proposal, resolve conflicting changes and approve publication. [ChangeSets](changesets.md) keep updates to multiple interfaces of one service atomic.
+
+The local reviewer can work offline. The optional server provides the shared state described below.
 
 ## Domain Model
 
@@ -35,7 +37,7 @@ erDiagram
 
 | Package | Responsibility |
 |---|---|
-| `cmd/tessera` / `internal/cli` | Cobra CLI (`serve`, `diff`, `check`, `publish`, `map`, `mcp`) |
+| `cmd/tessera` / `internal/cli` | CLI entry point, checkout scanning, local review, watches, server and MCP commands |
 | `internal/engine` | `ContractEngine` plugin interface + `openapi`, `grpc` (`protocompile`), `graphql` (`gqlparser`), and `slo` diff engines |
 | `internal/topology` | Embedded OTLP gRPC/HTTP receiver, `GraphBuilder` (service map + transitive BFS blast radius), and `DriftAnalyzer` |
 | `internal/coordinator` | Dry-run `Check`, field-aware impact filtering, atomic `ChangeSet` lifecycle, and semver computation |

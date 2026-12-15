@@ -93,7 +93,7 @@ curl -s -X POST http://localhost:9440/api/v1/changesets/<changeset-id>/force-pub
   }' | jq
 ```
 
-A non-empty `reason` is **mandatory**. Tessera marks `force_published: true`, records the actor and reason in the append-only audit log (`changeset.force_published`), and broadcasts a `:warning:` alert to every affected team's Slack channel and webhook.
+A non-empty `reason` is **mandatory**. Tessera marks `force_published: true`, records the actor and reason in the append-only audit log (`changeset.force_published`), and sends the event to matching configured webhooks and Slack destinations.
 
 ## Semantic Versioning Modes
 

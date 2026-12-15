@@ -1,12 +1,48 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { parseLocation, responseDifferences, impactHandoff } from "../src/lib/impact.ts";
+import { QueryClient, QueryObserver } from "@tanstack/react-query";
+import { parseLocation, responseDifferences, impactHandoff, traceOptions, tracePage, traceSearch } from "../src/lib/impact.ts";
 
 test("source input is a checkout path and optional one-based line", () => {
   assert.deepEqual(parseLocation(" routes/books.go:12 "), { file: "routes/books.go", line: 12 });
   assert.deepEqual(parseLocation("public api/spec.yaml"), { file: "public api/spec.yaml" });
-  for (const bad of ["", "../dir", "absolute/../dir", "//example.org", "/tmp", "a/.git/config", "a:0", "a:-3", "a:", "a:2147483648", "a:22:4", "x?key=token", "é".repeat(129)]) {
+  assert.deepEqual(parseLocation("packages/@shop/client.ts:3"), { file: "packages/@shop/client.ts", line: 3 });
+  for (const bad of ["", "../dir", "absolute/../dir", "//example.org", "/tmp", "a/.git/config", "a:0", "a:-3", "a:", "a:2147483648", "a:22:4", "x?key=token", "é".repeat(129), "user@host/x", "x :1"]) {
     assert.equal(parseLocation(bad), undefined, bad);
+  }
+});
+
+test("trace links preserve API map filters through calls, registrations and contracts", () => {
+  const initial = new URLSearchParams({ view: "api", service: "books", operation: "GET /books/{id}" });
+  const caller = new URLSearchParams(traceSearch(initial, "src/app.ts:9"));
+  const contract = new URLSearchParams(traceSearch(caller, "public api.yaml:14"));
+  assert.equal(caller.get("trace"), "src/app.ts:9");
+  assert.equal(contract.get("trace"), "public api.yaml:14");
+  contract.delete("trace");
+  assert.equal(contract.toString(), initial.toString());
+});
+
+test("a later page disappearing after edits cannot produce an inverted range or stale handoff", () => {
+  const report = { results: [{}], total_matches: 11 };
+  assert.deepEqual(tracePage(report, 10), { start: 11, end: 11, previous: 5, next: undefined });
+  assert.equal(tracePage({ results: [], total_matches: 3 }, 5), undefined);
+  assert.equal(tracePage({ results: [], total_matches: 0 }, 0).end, 0);
+});
+
+test("resubmitting an unchanged coordinate always rereads its current source", async () => {
+  const client = new QueryClient({ defaultOptions: { queries: { staleTime: 25_000 } } });
+  const queryKey = ["explore", "impact", "session", { file: "api.py", line: 7 }];
+  client.setQueryData(queryKey, "old");
+  const observer = new QueryObserver(client, { queryKey, queryFn: async () => "new", ...traceOptions });
+  const stop = observer.subscribe(() => {});
+  try {
+    assert.equal(observer.getCurrentResult().isFetching, true);
+    await observer.getCurrentQuery().promise;
+    assert.equal(observer.getCurrentResult().data, "new");
+    assert.equal(observer.getCurrentResult().isFetchedAfterMount, true);
+  } finally {
+    stop();
+    client.clear();
   }
 });
 

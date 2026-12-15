@@ -37,17 +37,19 @@ func PythonKeyWrites(tree fs.FS, file string, spans []HandlerSpan) map[int]strin
 	var fn HandlerSpan
 	var header, continued bool
 	var base, nested int
-	pythonStatements(string(data), func(ts []jsToken, indent int) {
+	pythonStatementLines(string(data), func(ts []jsToken, indent, end int) {
 		first, last := ts[0], ts[len(ts)-1]
 		skip := continued
 		continued = !last.literal && last.value == "\\"
-		if skip || continued || len(writes) >= 256 {
+		if skip || len(writes) >= 256 {
 			return
 		}
-		if span, ok := starts[first.line]; ok {
+		// A line inside nested registered handlers would be attributed to
+		// both. Keep the outer scope and skip the nested function as usual.
+		if span, ok := starts[first.line]; ok && first.line > fn.End {
 			fn, base, nested, header = span, indent, 0, true
 		}
-		if last.line > fn.End {
+		if end > fn.End {
 			return
 		}
 		if header {
@@ -72,6 +74,9 @@ func PythonKeyWrites(tree fs.FS, file string, spans []HandlerSpan) map[int]strin
 			nested = indent
 			return
 		}
+		if continued {
+			return
+		}
 		if key := pythonWriteKey(ts); key != "" {
 			writes[first.line] = strings.Clone(key)
 		}
@@ -86,7 +91,8 @@ func pythonWriteKey(ts []jsToken) string {
 		return ""
 	}
 	depth := 0
-	for _, t := range ts[5:] {
+	for i := 5; i < len(ts); i++ {
+		t := ts[i]
 		if t.literal {
 			continue
 		}
@@ -94,8 +100,19 @@ func pythonWriteKey(ts []jsToken) string {
 		case ";":
 			return ""
 		case "=":
-			if depth == 0 {
-				return "" // comparison or chained assignment
+			if depth != 0 {
+				continue
+			}
+			if i == 5 {
+				return "" // receiver[key] == value
+			}
+			// A comparison on the right still assigns a boolean value.
+			if i+1 < len(ts) && !ts[i+1].literal && ts[i+1].value == "=" {
+				i++
+				continue
+			}
+			if prev := ts[i-1]; prev.literal || (prev.value != "!" && prev.value != "<" && prev.value != ">") {
+				return "" // chained assignment
 			}
 		case "(", "[", "{":
 			depth++

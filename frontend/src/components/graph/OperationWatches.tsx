@@ -6,7 +6,7 @@ import { cachedHealthQuery } from "@/lib/explore";
 import { reviewBase } from "@/lib/exploreReview";
 import {
   importWatches, matchesWatchPreview, sameOperation, saveWatch, slackVariable, validDestination, validTarget,
-  watchFileName, watchJSON, watchModes, watchSizeLimit,
+  watchFileName, watchJSON, watchModes, watchModeHelp, watchSizeLimit,
   type OperationWatch, type WatchPreview, type WatchTarget,
 } from "@/lib/operationWatches";
 import { cn, extractErrorMessage } from "@/lib/utils";
@@ -14,19 +14,6 @@ import { cn, extractErrorMessage } from "@/lib/utils";
 const primary = "rounded-lg bg-accent px-3 py-2 text-xs font-semibold text-bg hover:opacity-90 disabled:opacity-50";
 const secondary = "rounded-lg border border-line-strong px-3 py-2 text-xs font-medium text-t1 hover:bg-bg-hover disabled:opacity-50";
 const action = "py-1.5 text-xs font-medium text-accent hover:underline";
-function modeHelp(mode: OperationWatch["mode"], target: WatchTarget) {
-  if (mode === "source") return "Includes Any API change plus every edit to the registration file, even unrelated edits.";
-  if (mode === "breaking") {
-    if (!target.spec_path) return "Only flag a missing route registration.";
-    return target.registration_file ? "Only specification breaks and removed routes." : "Only breaking changes to the specification.";
-  }
-  const details = [];
-  if (target.spec_path) details.push("Compatible and breaking changes to the specification.");
-  if (target.registration_file) details.push("Added or missing registrations and joint edits to caller and route files.");
-  if (target.operation.includes(" /")) details.push("Linked Go JSON changes.");
-  return details.join(" ");
-}
-
 interface Edit {
   target: WatchTarget;
   existing?: OperationWatch;
@@ -71,7 +58,7 @@ function Editor({ edit, watches, onSave, onCancel }: {
             <label key={value} className={cn("flex cursor-pointer items-start gap-2 rounded-lg border p-2.5",
               mode === value ? "border-accent/40 bg-accent-dim" : "border-line hover:bg-bg-hover")}>
               <input type="radio" name="mode" value={value} checked={value === mode} onChange={() => setMode(value)} className="mt-0.5" />
-              <span><strong className="block text-t1">{watchModes[value]}</strong>{modeHelp(value, target)}</span>
+              <span><strong className="block text-t1">{watchModes[value]}</strong>{watchModeHelp(value, target)}</span>
             </label>
           ))}
       </fieldset>
@@ -291,13 +278,13 @@ function Launcher({ session, target, className }: { session: WatchSession; targe
   const [dialog, setDialog] = useState<Edit | "manage">();
   const update = (next: OperationWatch[]) => client.setQueryData(key, next);
   const current = target && watches.filter(w => sameOperation(w, target));
-  const label = current?.length ? "Watching" : "Watch";
+  const label = current?.length ? "Draft" : "Watch";
   const close = () => setDialog(undefined);
   return (
     <>
       {target ? (
         <button type="button" aria-haspopup="dialog" onClick={() => setDialog({ target })}
-          aria-label={`${label} ${target.operation} on ${target.service}`}
+          aria-label={`${current?.length ? "Draft watch for" : "Watch"} ${target.operation} on ${target.service}`}
           className={cn("rounded-md border border-line-strong px-2 py-1 text-2xs font-semibold hover:border-accent",
             current?.length ? "bg-accent-dim text-accent" : "text-t2", className)}>
           {label}
@@ -322,7 +309,7 @@ function Launcher({ session, target, className }: { session: WatchSession; targe
               <>
                 {!dialog.existing && !!current?.length && (
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <p>Already watched by {current.map(w => w.destination).join(", ")}. Add another destination or edit the list.</p>
+                    <p>Draft destinations · {current.map(w => w.destination).join(", ")}. Add another destination or edit the list.</p>
                     <button type="button" className={action} onClick={() => setDialog("manage")}>Manage watches</button>
                   </div>
                 )}

@@ -95,6 +95,26 @@ def make():
 	}
 }
 
+func TestPythonRouteSpansEscapedTripleQuote(t *testing.T) {
+	const src = `@app.get("/items")
+def items():
+    """Sample
+    escaped \""" quote
+    more text
+    """
+    row["count"] = 1
+    return """first line
+    escaped \""" quote
+    last line"""
+# separate comment
+`
+	tree := fstest.MapFS{"views.py": {Data: []byte(src)}}
+	got := PythonRouteSpans(tree, []string{"views.py:1"})
+	if got["views.py:1"] != (HandlerSpan{"views.py", "items", 1, 10}) {
+		t.Fatalf("wrong physical end after escaped delimiter: %+v", got)
+	}
+}
+
 func TestPythonRouteSpansOnlyMatchingRegistrations(t *testing.T) {
 	const src = `# @app.get("/comment")
 """Example:

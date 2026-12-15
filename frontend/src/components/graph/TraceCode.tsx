@@ -1,9 +1,9 @@
 import { useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { api } from "@/lib/api";
 import { cn, extractErrorMessage } from "@/lib/utils";
-import { impactHandoff, parseLocation, responseDifferences, type ImpactHit, type ImpactQuery, type ImpactReport } from "@/lib/impact";
+import { impactHandoff, parseLocation, responseDifferences, traceOptions, tracePage, traceSearch, type ImpactHit, type ImpactQuery, type ImpactReport } from "@/lib/impact";
 import { CopyIcon } from "@/components/shared/Icons";
 import { useToast } from "@/components/shared/Toast";
 import { WatchButton } from "./OperationWatches";
@@ -16,8 +16,9 @@ const labels = {
 const eyebrow = "mb-2 text-2xs font-semibold uppercase tracking-widest text-t3";
 
 function Coordinate({ file, children }: { file: string; children: string }) {
+  const [params] = useSearchParams();
   if (!parseLocation(file)) return <code>{children}</code>;
-  return <Link to={{ search: "?" + new URLSearchParams({ view: "api", trace: file }) }}
+  return <Link to={{ search: traceSearch(params, file) }}
     className="font-mono text-accent hover:underline">{children}</Link>;
 }
 
@@ -116,7 +117,9 @@ function Handoff({ input, report }: { input: ImpactQuery; report: ImpactReport }
     <button onClick={copy} className="inline-flex items-center gap-1.5 py-1.5 font-medium text-accent hover:underline">
       <CopyIcon className="h-3.5 w-3.5" /> Copy for agent
     </button>
-    {manual && <textarea className="w-full bg-bg p-2 font-mono" aria-label="Agent evidence" readOnly value={impactHandoff(input, report)} onFocus={e => e.target.select()} />}
+      {manual && <label className="w-full">Clipboard unavailable. Select and copy the request and evidence on this page.
+        <textarea autoFocus rows={6} className="w-full bg-bg p-2 font-mono" aria-label="Agent evidence" readOnly value={impactHandoff(input, report)} onFocus={e => e.target.select()} />
+      </label>}
   </>;
 }
 
@@ -126,27 +129,35 @@ function TraceResults({ input, session }: { input: ImpactQuery; session: string 
   const result = useQuery({
     queryKey: ["explore", "impact", session, page],
     queryFn: ({ signal }) => api.exploreImpact(page, signal, session),
-    gcTime: 0, retry: false, refetchOnWindowFocus: false, refetchOnReconnect: false,
+    ...traceOptions,
   });
-  if (result.isError) return <p role="alert" className="text-amber">{extractErrorMessage(result.error)}</p>;
-  if (!result.data || result.isFetching) return <p role="status">Tracing the selected source…</p>;
+  if (!result.isFetchedAfterMount || result.isFetching) return <p role="status">Tracing the selected source…</p>;
+  if (result.isError || !result.data) return <div role="alert" className="space-y-2">
+    <p className="text-amber">{extractErrorMessage(result.error)}</p>
+    <button className={action} onClick={() => void result.refetch()}>Retry trace</button>
+  </div>;
   const report = result.data;
+  const range = tracePage(report, offset);
+  if (!range) return <div className="space-y-2">
+    <p role="status">The results changed. This page is now empty.</p>
+    <button className={action} onClick={() => setOffset(0)}>Return to first page</button>
+  </div>;
   return (
     <div className="space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <p role="status">{input.line && <>Line {input.line} · </>}{report.total_matches} {report.total_matches === 1 ? "operation" : "operations"} · Static evidence · {report.commit ? <code>{report.commit.slice(0, 12)}</code> : "Working tree"}</p>
         <Handoff key={offset} input={page} report={report} />
       </div>
+      {(offset > 0 || !!range.next) && <div className="flex flex-wrap items-center gap-3">
+        <button className={action} disabled={!offset} onClick={() => setOffset(range.previous)}>Previous</button>
+        <span role="status">{range.start}–{range.end} of {report.total_matches}</span>
+        <button className={action} disabled={!range.next} onClick={() => setOffset(range.next ?? 0)}>Next</button>
+      </div>}
       {report.results.map(hit => <Evidence key={JSON.stringify([hit.service, hit.operation])} hit={hit} />)}
       <p className="font-medium text-t1">{report.status === "located" && !report.results.some(hit => hit.handler_write && !hit.handler_write.named_in_success_response)
         ? "Check the listed callers against the proposed change. A call alone cannot prove which fields the client needs."
         : report.next_action}</p>
       <ul>{report.unknowns.map(note => <li key={note}>{note}</li>)}</ul>
-      {(offset > 0 || report.next_offset) && <div className="flex items-center gap-3">
-        <button className={action} disabled={!offset} onClick={() => setOffset(Math.max(0, offset - 5))}>Previous</button>
-        <span>{offset + 1}–{offset + report.results.length} of {report.total_matches}</span>
-        <button className={action} disabled={!report.next_offset} onClick={() => setOffset(report.next_offset ?? 0)}>Next</button>
-      </div>}
     </div>
   );
 }
