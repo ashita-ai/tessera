@@ -13,7 +13,7 @@ import { GitBranchIcon } from "@/components/shared/Icons";
 
 type FreezeResult = { status: "pending" } | { status: "failed"; message: string } | { status: "done"; data: ExploreReview };
 
-function Freeze({ base, head, graph }: { base: string; head?: string; graph?: ServiceGraph }) {
+function Freeze({ sessionId, base, head, graph }: { sessionId: string; base: string; head?: string; graph?: ServiceGraph }) {
   const [result, setResult] = useState<FreezeResult>();
   const [pinned, setPinned] = useState<string>();
   const request = useRef<AbortController | null>(null);
@@ -29,7 +29,7 @@ function Freeze({ base, head, graph }: { base: string; head?: string; graph?: Se
     request.current = controller;
     setResult({ status: "pending" });
     try {
-      const data = await api.exploreFreeze(controller.signal);
+      const data = await api.exploreFreeze(controller.signal, sessionId);
       if (controller.signal.aborted) return;
       if (!freezeMatchesSession(data, base, head, pinned)) {
         throw new Error("Could not verify the freeze policy or Git comparison. Reload the map before checking again.");
@@ -83,7 +83,7 @@ function Catalog({ session }: { session: ExploreSession }) {
         <h1 className="mt-1 text-xl font-semibold text-t1">Contract catalog</h1>
         <p className="mt-1 text-sm text-t2">The initial scan shows what providers describe and which routes callers use in source. A public API file may cover only part of a service.</p>
       </div>
-      {base && <Freeze key={JSON.stringify([session.name, base, head])} base={base} head={head} graph={graph} />}
+      {base && session.session_id && <Freeze sessionId={session.session_id} key={JSON.stringify([session.session_id, session.name, base, head])} base={base} head={head} graph={graph} />}
       {provider && (
         <p className="flex flex-wrap items-baseline gap-x-3 gap-y-1 text-xs text-t2">
           <span>Provider · <code className="text-t1">{provider}</code></span>

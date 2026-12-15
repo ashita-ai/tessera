@@ -24,9 +24,11 @@ If there’s a **Follow** link on the service map, try it. The caller’s depend
 
 If there’s no suggested call, open **View scan report** to see the source files, service names and warnings behind the map. An unknown operation means the scan found a dependency without enough evidence to name an operation. [Try the same flow with Apache Airflow](airflow.md) for a known example.
 
-Press Ctrl+C to discard the in-memory session. The checkout and your configured database stay untouched. The service map is a snapshot. Restart the preview to refresh it. A new working-tree trace reads current files.
+Press Ctrl+C to discard the in-memory session. The checkout and your configured database stay untouched. The service map is a snapshot. Restart the preview to refresh it. If the new preview reuses the same address, reload the tab before reviewing changes. A new working-tree trace reads current files.
 
 In a Git checkout, choose **Review changes** from either map to compare tracked contract edits with `HEAD`. The review covers the repository even when you start from a single trace. Press Escape to return to your trace. Stage new files first. To include commits on your branch, start with `tessera explore . --base origin/main`. After fixing an issue, choose **Check again**. Reviews read the working tree and leave the initial map and incoming traces untouched.
+
+To hand off a review, choose **Check HTTP routes** and then **Copy brief for agent**. This includes the same route check as `tessera review -f brief` and `tessera_review`. Copying before that check leaves `coverage.route_check` set to `not_requested`.
 
 **Starting with a clean checkout?** Choose **Recent changes** on the map to look back through up to 100 first-parent commits. Open a result to see what changed and which code to check. To explore the architecture at that exact revision, run `tessera explore . --head <commit>` and open **Review changes**. The map uses the selected commit. Your checkout stays untouched.
 

@@ -134,6 +134,7 @@ func TestExploreImpactSharesReviewLock(t *testing.T) {
 	during := httptest.NewRecorder()
 	w := impactWriter{httptest.NewRecorder(), func() {
 		r := httptest.NewRequest(http.MethodPost, "http://"+impactHost+"/api/v1/explore/review", nil)
+		r.Header.Set("X-Tessera-Session", "current")
 		h.ServeHTTP(during, r)
 	}}
 	h.ServeHTTP(w, impactRequest(`{"file":"a.go"}`))

@@ -75,6 +75,7 @@ def progress():
     assert.match(await dialog.innerText(), /GET \/books\/\{id\}/);
     assert.equal(await dialog.evaluate(el => el.scrollWidth - el.clientWidth), 0);
     const focus = dialog.getByRole("region", { name: "Review brief" });
+    await focus.getByText(/HTTP routes are unchecked/).waitFor();
     const copy = focus.getByRole("button", { name: "Copy brief for agent" });
     await copy.click();
     const confirmation = page.getByText("Review brief copied", { exact: true });
@@ -96,6 +97,7 @@ def progress():
     writeFileSync(handler, "");
     await dialog.getByRole("button", { name: "Check HTTP routes" }).click();
     await dialog.getByRole("heading", { name: /2 possible route removals/ }).waitFor();
+    assert.doesNotMatch(await dialog.innerText(), /HTTP routes are unchecked/);
     assert.equal(await dialog.getByText(/2 possible route removals/).count(), 1);
     assert.match(await dialog.innerText(), /No tracked contract changes/);
     assert.match(await dialog.innerText(), /routes\.ts:1/);

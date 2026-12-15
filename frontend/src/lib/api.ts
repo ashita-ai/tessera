@@ -921,28 +921,28 @@ function buildQuery(params: Record<string, string | number | boolean | undefined
   return s ? `?${s}` : "";
 }
 
+function localPost(signal: AbortSignal, sessionId: string): RequestInit {
+  return { method: "POST", signal, cache: "no-store", headers: { "X-Tessera-Session": sessionId } };
+}
+
 export const api = {
   // Health & Stats
   health: () => req<HealthResponse>("/healthz"),
   exploreScan: (signal?: AbortSignal) => req<DiscoverScanResult>("/api/v1/explore/scan", { signal, cache: "no-store" }),
   exploreImpact: (input: ImpactQuery, signal: AbortSignal, sessionId: string) =>
     req<ImpactReport>("/api/v1/explore/impact", {
-      method: "POST", signal, cache: "no-store", body: JSON.stringify(input),
-      headers: { "X-Tessera-Session": sessionId },
+      ...localPost(signal, sessionId), body: JSON.stringify(input),
     }),
   exploreWatches: (input: WatchFile, signal: AbortSignal, sessionId: string) =>
     req<WatchPreview>("/api/v1/explore/watches", {
-      method: "POST", signal, cache: "no-store", body: JSON.stringify(input),
-      headers: { "X-Tessera-Session": sessionId },
+      ...localPost(signal, sessionId), body: JSON.stringify(input),
     }),
-  exploreFreeze: (signal: AbortSignal) =>
-    req<ExploreReview>("/api/v1/explore/review?freeze=true", { method: "POST", signal, cache: "no-store" }),
-  exploreHistory: (signal: AbortSignal) =>
-    req<ExploreHistory>("/api/v1/explore/history", { method: "POST", signal, cache: "no-store" }),
-  exploreReview: (signal: AbortSignal, routes = false, history?: string) =>
-    req<ExploreReview>(`/api/v1/explore/review${buildQuery({ history, routes: routes || undefined })}`, {
-      method: "POST", signal, cache: "no-store",
-    }),
+  exploreFreeze: (signal: AbortSignal, sessionId: string) =>
+    req<ExploreReview>("/api/v1/explore/review?freeze=true", localPost(signal, sessionId)),
+  exploreHistory: (signal: AbortSignal, sessionId: string) =>
+    req<ExploreHistory>("/api/v1/explore/history", localPost(signal, sessionId)),
+  exploreReview: (signal: AbortSignal, sessionId: string, routes = false, history?: string) =>
+    req<ExploreReview>(`/api/v1/explore/review${buildQuery({ history, routes: routes || undefined })}`, localPost(signal, sessionId)),
   stats: () => req<StatsResponse>("/api/v1/stats"),
 
   // Teams

@@ -66,11 +66,12 @@ test("history sends no arguments and a selected review keeps the full SHA when c
     assert.equal(options.cache, "no-store");
     assert.equal(options.signal, signal);
     assert.equal(options.body, undefined);
+    assert.equal(options.headers["X-Tessera-Session"], "current");
     return Response.json(requests.length === 1 ? history : { head_commit: entry.head_commit, base_commit: entry.base_commit });
   });
-  assert.deepEqual(await api.exploreHistory(signal), history);
+  assert.deepEqual(await api.exploreHistory(signal, "current"), history);
   for (const routes of [false, true, true]) {
-    const report = await api.exploreReview(signal, routes, entry.head_commit);
+    const report = await api.exploreReview(signal, "current", routes, entry.head_commit);
     assert.ok(reviewMatchesSession(report, entry.base_commit, entry.head_commit));
   }
   const selected = "/api/v1/explore/review?history=" + entry.head_commit;
@@ -85,8 +86,8 @@ test("history exposes cancellation and server failures without retries", async (
     }
     return Response.json({ code: "HISTORY_UNAVAILABLE", error: "No local history." }, { status: 422 });
   });
-  await assert.rejects(api.exploreHistory(new AbortController().signal), (error) => error instanceof ApiError && error.status === 422);
-  const pending = api.exploreHistory(controller.signal);
+  await assert.rejects(api.exploreHistory(new AbortController().signal, "current"), (error) => error instanceof ApiError && error.status === 422);
+  const pending = api.exploreHistory(controller.signal, "current");
   controller.abort();
   await assert.rejects(pending, { name: "AbortError" });
   assert.equal(fetch.mock.callCount(), 2);
