@@ -149,6 +149,44 @@ func TestJSScopedRequests(t *testing.T) {
 	}
 }
 
+func TestJSQueryVariant(t *testing.T) {
+	sig := newCodeSignals()
+	analyzeJSHTTP(sig, "client.ts", "const target = force\n"+
+		"  ? `/v2/books/${book.id}?force=true`\n"+
+		"  : `/v2/books/${book.id}`;\n"+
+		"const result = await api.delete<DeleteResult>(target);\n"+
+		"const list: string = newest ? '/v2/books?sort=desc' : '/v2/books?sort=asc'\n"+
+		"fetch(list)")
+	want := []httpCall{
+		{key: "DELETE /v2/books/{}", location: "client.ts:4"},
+		{key: "GET /v2/books", location: "client.ts:6"},
+	}
+	if !slices.Equal(sig.calls, want) {
+		t.Fatalf("expected the common paths at the call sites, got %+v", sig.calls)
+	}
+}
+
+func TestJSQueryVariantRejectsAmbiguousPaths(t *testing.T) {
+	for _, src := range []string{
+		`const path = flag ? "/books?d=1" : "/orders"; fetch(path)`,
+		`const path = flag ? "/books?d=1" : external; fetch(path)`,
+		`const path = flag ? "/books?d=1" : "https://other.example/books"; fetch(path)`,
+		`const path = flag ? "//other.example/books?d=1" : "//other.example/books"; fetch(path)`,
+		`const path = flag ? "/books?d=1" : "/books" + id; fetch(path)`,
+		"const path = flag ? '/books?d=1' : '/books'\n  .replace('books', 'orders'); fetch(path)",
+		`const path = flag ? "/books?d=1" : "/books"; fetch(path + "/other")`,
+		"const path = flag ? '/books?d=1' : '/books'; fetch(`${path}/other`)",
+		`const path = flag ? "/books?d=1" : "/books"; function read(path) { fetch(path) }`,
+		`let path = flag ? "/books?d=1" : "/books"; path = dynamic(); fetch(path)`,
+	} {
+		sig := newCodeSignals()
+		analyzeJSHTTP(sig, "client.ts", src)
+		if len(sig.calls) != 0 {
+			t.Errorf("%s: unexpected calls %+v", src, sig.calls)
+		}
+	}
+}
+
 func TestJSAxiosInstance(t *testing.T) {
 	sig := newCodeSignals()
 	analyzeJSHTTP(sig, "client.ts", `import transport from 'axios'

@@ -56,10 +56,10 @@ func localSession(t *testing.T, dir string, calls []string, flags ...string) []l
 		t.Fatal("unexpected output on stdio")
 	}
 	tools := replies[0].Result.Tools
-	if len(tools) != 4 {
+	if len(tools) != 5 {
 		t.Fatalf("unexpected tool count %v", tools)
 	}
-	for i, name := range []string{"tessera_context", "tessera_review", "tessera_history", "tessera_watch"} {
+	for i, name := range []string{"tessera_context", "tessera_review", "tessera_history", "tessera_watch", "tessera_impact"} {
 		if name != tools[i].Name || !tools[i].Annotations["readOnlyHint"] {
 			t.Fatalf("wrong tool %+v", tools[i])
 		}

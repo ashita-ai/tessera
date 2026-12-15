@@ -1,0 +1,168 @@
+import { useState } from "react";
+import { Link } from "react-router-dom";
+import { useQuery } from "@tanstack/react-query";
+import { api } from "@/lib/api";
+import { cn, extractErrorMessage } from "@/lib/utils";
+import { impactHandoff, parseLocation, responseDifferences, type ImpactHit, type ImpactQuery, type ImpactReport } from "@/lib/impact";
+import { CopyIcon } from "@/components/shared/Icons";
+import { useToast } from "@/components/shared/Toast";
+import { WatchButton } from "./OperationWatches";
+
+const action = "rounded-lg border border-line-strong px-3 py-2 font-medium text-t1 hover:bg-bg-hover disabled:opacity-50";
+const labels = {
+  matched: "Route + spec", source_only: "Source route", spec_only: "Spec only", unknown: "Caller only",
+  ambiguous: "Check ownership", invalid: "Invalid contract", conflict: "Conflicting declarations",
+};
+const eyebrow = "mb-2 text-2xs font-semibold uppercase tracking-widest text-t3";
+
+function Coordinate({ file, children }: { file: string; children: string }) {
+  if (!parseLocation(file)) return <code>{children}</code>;
+  return <Link to={{ search: "?" + new URLSearchParams({ view: "api", trace: file }) }}
+    className="font-mono text-accent hover:underline">{children}</Link>;
+}
+
+function Evidence({ hit }: { hit: ImpactHit }) {
+  const problem = ["conflict", "invalid", "ambiguous"].includes(hit.contract_state);
+  const registration = hit.registrations?.[0]?.location;
+  return (
+    <article className={cn("rounded-xl border bg-bg-raised", problem ? "border-amber/50" : "border-line-strong")}>
+      <header className="flex flex-wrap items-center justify-between gap-3 border-b border-line p-4">
+        <div className="min-w-0 space-y-2">
+          <p className="flex flex-wrap items-center gap-2">
+            <span className={cn("rounded-md px-2 py-1 text-2xs font-semibold", problem ? "bg-amber-dim text-amber" : "bg-accent-dim text-accent")}>
+              {labels[hit.contract_state]}
+            </span>
+            <span className="font-medium">{hit.service}</span>
+          </p>
+          <h2 className="select-all font-mono text-sm font-semibold text-t1 sm:text-base">{hit.operation}</h2>
+        </div>
+        {hit.watch_arguments && <WatchButton target={{ ...hit.watch_arguments, registration_file: registration?.replace(/:\d+$/, "") }} />}
+      </header>
+      <div className="grid gap-5 p-4 lg:grid-cols-2">
+        <div className="min-w-0 space-y-4">
+          {!!hit.registrations?.length && <div>
+            <h3 className={eyebrow}>Implementation</h3>
+            {hit.registrations.map(({ location, handler }) => <div key={location} className="space-y-1">
+              {handler && <><code className="font-semibold text-t1">{handler.name}</code>
+                <p><code>{handler.file}:{handler.start}–{handler.end}</code></p></>}
+              <p>Registered at <Coordinate file={location}>{location}</Coordinate></p>
+            </div>)}
+          </div>}
+          {hit.contracts?.map(({ path, declarations, valid }) => {
+            const differences = responseDifferences(declarations ?? []);
+            return <div key={path}>
+              <h3 className={eyebrow}>Contract{!valid && <span className="text-amber"> · failed validation</span>}</h3>
+              <code className="text-t1">{path}</code>
+              {declarations?.map((site, i) => (
+                <div key={i} className="mt-2 flex flex-wrap items-center gap-1">
+                  <span className="mr-2">
+                    <Coordinate file={path + ":" + (site.method_line ?? site.path_line)}>
+                      {site.method_line ? "Method " + site.method_line : "Path " + site.path_line}
+                    </Coordinate>
+                    {site.method_line && site.method_line !== site.path_line ? " · Path " + site.path_line : ""}
+                  </span>
+                  {!site.method_line ? <span className="text-amber">Method absent</span> :
+                    site.responses?.map(code => <code key={code} className={cn("rounded px-1.5 py-0.5", differences.includes(code) ? "bg-amber-dim font-bold text-amber" : "bg-bg text-t2")}>{code}</code>)}
+                </div>
+              ))}
+              {differences.length > 0 && <p className="mt-2 font-medium text-amber">Only some declarations list {differences.join(", ")}.</p>}
+            </div>;
+          })}
+        </div>
+        <div className="min-w-0">
+          <h3 className={eyebrow}>Possible callers</h3>
+          {!hit.call_sites.length && <p>No direct caller found. Check other repositories and live traffic.</p>}
+          <ul className="divide-y divide-line">
+            {hit.call_sites.map(site => <li className="py-2 first:pt-0" key={JSON.stringify(site)}>
+              <p className="font-semibold text-t1">{site.consumer}</p><Coordinate file={site.location}>{site.location}</Coordinate>
+            </li>)}
+          </ul>
+          {!!hit.omitted_sites && <p className="mt-2 text-t3">{hit.omitted_sites} additional {hit.omitted_sites === 1 ? "location" : "locations"} omitted.</p>}
+        </div>
+      </div>
+    </article>
+  );
+}
+
+function Handoff({ input, report }: { input: ImpactQuery; report: ImpactReport }) {
+  const [manual, setManual] = useState(false);
+  const toast = useToast();
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(impactHandoff(input, report));
+      setManual(false);
+      toast.success("Impact copied", "Includes the MCP request and evidence on this page.");
+    } catch {
+      setManual(true);
+    }
+  }
+  return <>
+    <button onClick={copy} className="inline-flex items-center gap-1.5 py-1.5 font-medium text-accent hover:underline">
+      <CopyIcon className="h-3.5 w-3.5" /> Copy for agent
+    </button>
+    {manual && <textarea className="w-full bg-bg p-2 font-mono" aria-label="Agent evidence" readOnly value={impactHandoff(input, report)} onFocus={e => e.target.select()} />}
+  </>;
+}
+
+function TraceResults({ input, session }: { input: ImpactQuery; session: string }) {
+  const [offset, setOffset] = useState(0);
+  const page = offset ? { ...input, offset } : input;
+  const result = useQuery({
+    queryKey: ["explore", "impact", session, page],
+    queryFn: ({ signal }) => api.exploreImpact(page, signal, session),
+    gcTime: 0, retry: false, refetchOnWindowFocus: false, refetchOnReconnect: false,
+  });
+  if (result.isError) return <p role="alert" className="text-amber">{extractErrorMessage(result.error)}</p>;
+  if (!result.data || result.isFetching) return <p role="status">Tracing the selected source…</p>;
+  const report = result.data;
+  return (
+    <div className="space-y-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <p role="status">{input.line && <>Line {input.line} · </>}{report.total_matches} {report.total_matches === 1 ? "operation" : "operations"} · Static evidence · {report.commit ? <code>{report.commit.slice(0, 12)}</code> : "Working tree"}</p>
+        <Handoff key={offset} input={page} report={report} />
+      </div>
+      {report.results.map(hit => <Evidence key={JSON.stringify([hit.service, hit.operation])} hit={hit} />)}
+      <p className="font-medium text-t1">{report.status === "located"
+        ? "Check the listed callers against the proposed change. A call alone cannot prove which fields the client needs."
+        : report.next_action}</p>
+      <ul>{report.unknowns.map(note => <li key={note}>{note}</li>)}</ul>
+      {(offset > 0 || report.next_offset) && <div className="flex items-center gap-3">
+        <button className={action} disabled={!offset} onClick={() => setOffset(Math.max(0, offset - 5))}>Previous</button>
+        <span>{offset + 1}–{offset + report.results.length} of {report.total_matches}</span>
+        <button className={action} disabled={!report.next_offset} onClick={() => setOffset(report.next_offset ?? 0)}>Next</button>
+      </div>}
+    </div>
+  );
+}
+
+export function TraceCode({ session, location, example, onTrace }: {
+  session: string; location: string; example?: string; onTrace: (value: string) => void;
+}) {
+  const [text, setText] = useState(location);
+  const [revision, setRevision] = useState(0);
+  const input = parseLocation(text);
+  return (
+    <section aria-label="Trace code" className="space-y-3">
+      <form className="flex flex-wrap items-end gap-2" onSubmit={e => {
+        e.preventDefault();
+        if (!input) return;
+        onTrace(text.trim());
+        setRevision(n => n + 1);
+      }}>
+        <label className="min-w-0 grow basis-64 space-y-2">
+          <span className="font-semibold text-t1">Project file or file:line</span>
+          <input className="block w-full rounded-lg border border-line-strong bg-bg-raised px-3 py-2 font-mono text-base text-t1 sm:text-sm"
+            required autoComplete="off" autoCapitalize="none" spellCheck={false} placeholder="services/catalog/routes.go:42"
+            value={text} onChange={e => setText(e.target.value)} />
+        </label>
+        <button disabled={!input} className="rounded-lg bg-accent px-4 py-2 font-semibold text-bg hover:opacity-90 disabled:opacity-50">Trace impact</button>
+      </form>
+      {text && !input && <p role="alert" className="text-amber">Enter a project-relative path and an optional positive line number.</p>}
+      {input && text.trim() === location ? <TraceResults key={revision} input={input} session={session} /> :
+        <div className="space-y-2">
+          <p>Find operations from a caller, registration, Go or Python handler, or OpenAPI declaration. Omit the line to scan the file.</p>
+          {example && <button className="text-left text-accent hover:underline" onClick={() => { setText(example); onTrace(example); }}>Try <code>{example}</code> →</button>}
+        </div>}
+    </section>
+  );
+}

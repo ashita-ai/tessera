@@ -193,6 +193,7 @@ func localExploreHandler(addr string, next http.Handler, scan []byte, review htt
 			mux.Handle("POST /api/v1/explore/review", review)
 			mux.Handle("POST /api/v1/explore/history", review)
 			mux.Handle("POST /api/v1/explore/watches", review)
+			mux.Handle("POST /api/v1/explore/impact", review)
 		}
 		mux.HandleFunc("GET /api/v1/explore/scan", func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Cache-Control", "no-store")

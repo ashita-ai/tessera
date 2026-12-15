@@ -1,12 +1,14 @@
 package discovery
 
 import (
+	"cmp"
 	"fmt"
 	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 
@@ -53,6 +55,29 @@ type AutoDetectResult struct {
 	CodeOwners             map[string]string
 	ServiceTeams           map[string]string
 	ServiceMeta            map[string]Manifest // optional extra metadata from tessera.yaml
+
+	// CallSites retains every distinct HTTP and gRPC operation location for
+	// source review. Dependencies and the public scan keep one edge per key.
+	CallSites []domain.InferredDepInfo `json:"-"`
+}
+
+func namedSourceCall(d domain.InferredDepInfo) bool {
+	return (d.Source == "code:http" || d.Source == "code:grpc") && d.OperationKey != "" && d.OperationKey != "*"
+}
+
+// SourceCalls returns distinct physical calls. Older scans and hand-built
+// indexes can supply only the representative evidence on each edge.
+func (r *AutoDetectResult) SourceCalls() []domain.InferredDepInfo {
+	if r.CallSites != nil {
+		return r.CallSites
+	}
+	var calls []domain.InferredDepInfo
+	for _, d := range r.Dependencies {
+		if namedSourceCall(d) {
+			calls = append(calls, d)
+		}
+	}
+	return calls
 }
 
 type serviceRecord struct {
@@ -632,7 +657,13 @@ func (p *scanPlan) analyze(root fs.FS, readOwners func(string) ([]string, error)
 
 	// 4b. Deep source-code & config analysis (routes, env vars, DBs, queues, external APIs, git owners, draft OpenAPI)
 	// A spec allowlist also excludes inferred contracts from unrelated routes.
-	analyzeCodebase(root, svcs, ensureSvc, addDep, res, p.synthesize, p.unclaimed, readOwners)
+	addSourceDep := func(d domain.InferredDepInfo) {
+		if namedSourceCall(d) && d.Evidence != "" {
+			res.CallSites = append(res.CallSites, d)
+		}
+		addDep(d)
+	}
+	analyzeCodebase(root, svcs, ensureSvc, addSourceDep, res, p.synthesize, p.unclaimed, readOwners)
 
 	// Refresh knownNames after code analysis (which may have added database/queue/external nodes)
 	knownNames = make([]string, 0, len(svcs))
@@ -684,6 +715,7 @@ func (p *scanPlan) analyze(root fs.FS, readOwners func(string) ([]string, error)
 		return res.Specs[i].RelPath < res.Specs[j].RelPath
 	})
 	matches, findings := compareImplementations(res)
+	linkRouteCallers(res.CallSites, matches)
 	if linkRouteCallers(res.Dependencies, matches) {
 		// A prefixed and an unprefixed call may now share an operation.
 		deps := res.Dependencies
@@ -693,17 +725,16 @@ func (p *scanPlan) analyze(root fs.FS, readOwners func(string) ([]string, error)
 			addDep(d)
 		}
 	}
-	sort.Slice(res.Dependencies, func(i, j int) bool {
-		if res.Dependencies[i].Consumer != res.Dependencies[j].Consumer {
-			return res.Dependencies[i].Consumer < res.Dependencies[j].Consumer
-		}
-		if res.Dependencies[i].Producer != res.Dependencies[j].Producer {
-			return res.Dependencies[i].Producer < res.Dependencies[j].Producer
-		}
-		if res.Dependencies[i].OperationKey != res.Dependencies[j].OperationKey {
-			return res.Dependencies[i].OperationKey < res.Dependencies[j].OperationKey
-		}
-		return res.Dependencies[i].Source < res.Dependencies[j].Source
+	compare := func(a, b domain.InferredDepInfo) int {
+		return cmp.Or(cmp.Compare(a.Consumer, b.Consumer), cmp.Compare(a.Producer, b.Producer),
+			cmp.Compare(a.OperationKey, b.OperationKey), cmp.Compare(a.Source, b.Source), cmp.Compare(a.Evidence, b.Evidence))
+	}
+	slices.SortFunc(res.Dependencies, compare)
+	// Deduplicate only after canonicalizing operation keys. The same line
+	// may call two operations, or use aliases for a single operation.
+	slices.SortFunc(res.CallSites, compare)
+	res.CallSites = slices.CompactFunc(res.CallSites, func(a, b domain.InferredDepInfo) bool {
+		return compare(a, b) == 0
 	})
 
 	markUsedGaps(res)

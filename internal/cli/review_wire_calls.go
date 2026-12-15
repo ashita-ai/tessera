@@ -48,14 +48,24 @@ type wireCallIndex struct {
 
 func indexWireCalls(tree fs.FS, found *discovery.AutoDetectResult) *wireCallIndex {
 	idx := &wireCallIndex{requests: map[string]wireCall{}, handlers: map[handlerKey][]wireCall{}}
-	callers := map[reviewOperation][]wireCall{}
-	for _, d := range found.Dependencies {
-		if d.Source != "code:http" || d.Evidence == "" || d.OperationKey == "" || d.OperationKey == "*" {
+	// A response decoder can identify an exact request. A handler decoder
+	// can only name a caller or location when that attribution is unique.
+	type origin struct{ consumer, location string }
+	callers := map[reviewOperation]origin{}
+	for _, d := range found.SourceCalls() {
+		if d.Source != "code:http" || d.Evidence == "" {
 			continue
 		}
 		op := reviewOperation{d.Producer, d.OperationKey}
 		call := wireCall{Role: "response", Operation: d.OperationKey, Producer: d.Producer, Consumer: d.Consumer, Call: d.Evidence, Registration: found.RouteLocations[d.Producer][d.OperationKey]}
-		callers[op] = append(callers[op], call)
+		from := origin{d.Consumer, d.Evidence}
+		if prev, seen := callers[op]; seen && prev != from {
+			from.location = ""
+			if prev.consumer != from.consumer {
+				from.consumer = ""
+			}
+		}
+		callers[op] = from
 		if prev, seen := idx.requests[d.Evidence]; seen && prev != call {
 			// Multiple URL candidates from a loop or from two calls on one line.
 			idx.requests[d.Evidence] = wireCall{}
@@ -70,9 +80,8 @@ func indexWireCalls(tree fs.FS, found *discovery.AutoDetectResult) *wireCallInde
 				continue
 			}
 			item := wireCall{Role: "handler", Operation: op, Producer: service, Registration: loc}
-			if deps := callers[reviewOperation{service, op}]; len(deps) == 1 {
-				item.Consumer, item.Call = deps[0].Consumer, deps[0].Call
-			}
+			from := callers[reviewOperation{service, op}]
+			item.Consumer, item.Call = from.consumer, from.location
 			registrations[loc] = append(registrations[loc], item)
 		}
 	}

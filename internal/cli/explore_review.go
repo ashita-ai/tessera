@@ -17,9 +17,9 @@ func localRangeHandler(dir, base, head string) http.Handler {
 
 func localSessionHandler(dir, base, head, session string) http.Handler {
 	var running sync.Mutex
-	var callers reviewCallerIndex
-	var listed map[string]string
-	var frozenBase string
+	// Only pinned commits retain the impact index. Like review and watch
+	// evidence, it belongs to this project and is guarded by running.
+	project := localProject{dir: dir, base: base, head: head}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("Content-Type", "application/json")
@@ -27,8 +27,41 @@ func localSessionHandler(dir, base, head, session string) http.Handler {
 			w.WriteHeader(status)
 			_ = json.NewEncoder(w).Encode(map[string]string{"code": code, "error": message})
 		}
+		tryReview := func() bool {
+			if running.TryLock() {
+				return true
+			}
+			fail(http.StatusConflict, "REVIEW_RUNNING", "Another local review is running. Try again after it finishes.")
+			return false
+		}
+		validSession := func() bool {
+			values := r.Header.Values("X-Tessera-Session")
+			return session != "" && len(values) == 1 && values[0] == session && r.URL.RawQuery == "" && !r.URL.ForceQuery
+		}
+		if r.URL.Path == "/api/v1/explore/impact" {
+			if !validSession() {
+				fail(http.StatusConflict, "IMPACT_SESSION", "Reload the map to inspect this project.")
+				return
+			}
+			query, ok := decodeExploreImpact(r.Body)
+			if !ok {
+				fail(http.StatusBadRequest, "IMPACT_ARGUMENTS", "Use a project-relative file, an optional positive line number and a nonnegative offset.")
+				return
+			}
+			if !tryReview() {
+				return
+			}
+			defer running.Unlock()
+			result, err := project.Impact(r.Context(), query.file, query.line, 5, query.offset)
+			if err != nil {
+				fail(http.StatusUnprocessableEntity, "IMPACT_UNAVAILABLE", "Cannot inspect the selected project. Check that the checkout and revision are available.")
+				return
+			}
+			_ = json.NewEncoder(w).Encode(result)
+			return
+		}
 		if r.URL.Path == "/api/v1/explore/watches" {
-			if session == "" || r.Header.Get("X-Tessera-Session") != session || r.URL.RawQuery != "" {
+			if !validSession() {
 				fail(http.StatusConflict, "WATCH_SESSION", "Reload the map to preview watches for this project.")
 				return
 			}
@@ -37,12 +70,11 @@ func localSessionHandler(dir, base, head, session string) http.Handler {
 				fail(http.StatusBadRequest, "WATCH_ARGUMENTS", err.Error())
 				return
 			}
-			if !running.TryLock() {
-				fail(http.StatusConflict, "REVIEW_RUNNING", "Another local review is running. Try again after it finishes.")
+			if !tryReview() {
 				return
 			}
 			defer running.Unlock()
-			preview, err := callers.previewWatches(r.Context(), dir, base, head, rules)
+			preview, err := project.callers.previewWatches(r.Context(), dir, base, head, rules)
 			if err != nil {
 				fail(http.StatusUnprocessableEntity, "WATCH_UNAVAILABLE", "Cannot compare tracked files. Check the selected revisions.")
 				return
@@ -60,8 +92,7 @@ func localSessionHandler(dir, base, head, session string) http.Handler {
 			fail(http.StatusBadRequest, "REVIEW_ARGUMENTS", "Review uses the project and Git revision selected when explore started.")
 			return
 		}
-		if !running.TryLock() {
-			fail(http.StatusConflict, "REVIEW_RUNNING", "Another local review is running. Try again after it finishes.")
+		if !tryReview() {
 			return
 		}
 		defer running.Unlock()
@@ -76,16 +107,16 @@ func localSessionHandler(dir, base, head, session string) http.Handler {
 			if r.Context().Err() != nil {
 				return
 			}
-			listed = make(map[string]string, len(result.Entries))
+			project.listed = make(map[string]string, len(result.Entries))
 			for _, entry := range result.Entries {
-				listed[entry.Head] = entry.Base
+				project.listed[entry.Head] = entry.Base
 			}
 			_ = json.NewEncoder(w).Encode(result)
 			return
 		}
 		from, to := base, head
 		if selected {
-			parent, ok := listed[key]
+			parent, ok := project.listed[key]
 			if !ok {
 				fail(http.StatusConflict, "HISTORY_EXPIRED", "This comparison is no longer listed. Load recent changes again.")
 				return
@@ -95,7 +126,7 @@ func localSessionHandler(dir, base, head, session string) http.Handler {
 		var report *reviewReport
 		var err error
 		if freeze {
-			report, err = reviewFrozenRange(r.Context(), dir, from, to, &frozenBase)
+			report, err = reviewFrozenRange(r.Context(), dir, from, to, &project.frozenBase)
 		} else {
 			report, err = reviewRange(r.Context(), dir, from, to)
 		}
@@ -104,7 +135,7 @@ func localSessionHandler(dir, base, head, session string) http.Handler {
 			fail(http.StatusUnprocessableEntity, "REVIEW_UNAVAILABLE", "Cannot compare tracked files. Check the local Git revision and run tessera review in the project directory for details.")
 			return
 		}
-		callers.annotate(r.Context(), dir, report, routes)
+		project.callers.annotate(r.Context(), dir, report, routes)
 		brief, _ := report.brief(briefPage{limit: 5}, false)
 		_ = json.NewEncoder(w).Encode(struct {
 			*reviewReport

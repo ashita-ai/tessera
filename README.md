@@ -12,7 +12,7 @@
   <a href="https://ashita-ai.github.io/tessera">Documentation</a>
 </p>
 
-**Tessera traces dependencies from architecture down to the line of code.** Give it a checkout to find callers, handlers and contracts. Give it a diff to see what changed and how to test it. Connect live traffic and teams to coordinate a rollout.
+**Tessera gives coding agents architectural context for the line they’re editing.** Give it a checkout to find callers, handlers and contracts. Give it a diff to see what changed and how to test it. Connect live traffic and teams to coordinate a rollout.
 
 Suppose Orders drops `currency` from `GET /orders/{id}`. Two services call it. Checkout declares that it reads other fields. Billing reads `currency`. Tessera gives Payments a specific question and a test to run before approving.
 
@@ -51,7 +51,7 @@ Try asking your agent this question.
 
 > Find a recent change that could break a consumer. Show the call site, what the reader expects, and the smallest test that would settle it. Tell me which part still needs a decision.
 
-1. **Before editing**, `tessera_context` searches by service, operation or file. A link from Compose and a call in source carry different evidence.
+1. **Before editing**, give [`tessera_impact`](docs/guides/mcp-agents.md#trace-a-line-of-code) a project-relative `file` and optional `line`. See the handler, contract, possible callers and conflicting declarations. If you only know a service or operation, search with `tessera_context`.
 2. **On a clean checkout**, `tessera_history` searches recent first-parent pairs for contract and Go JSON edits. Pass a returned `head_commit` to `tessera_review` as `commit`.
 3. **For a single operation**, [`tessera_watch`](docs/guides/mcp-agents.md#check-one-operation) takes the producer and operation key. Add an expected unaffected neighbor as `control_operation`. Get the source locations for both, a proposed rule and a message preview. The tool cannot send it.
 4. **After editing**, `tessera_review` returns a short JSON brief. Read `status`, `coverage` and `unknowns` alongside `gate`. Page through findings or request the evidence for one `finding_id`.
@@ -60,7 +60,7 @@ For shared deployments, use `POST /mcp`. Inspect a service and its current contr
 
 ### Start with your repository
 
-Run `tessera explore .`. Choose **Follow** on the map, then **Find operation** to inspect the provider. **Review changes** checks the working tree. Choose **Check HTTP routes** to compare registrations, then **Copy brief for agent** to share the bounded review. **Recent changes** opens past comparisons without switching branches.
+Run `tessera explore .` in a Git checkout. In **API map → Trace code**, paste a relative path with a line number or try the suggested location. **Copy for agent** includes the request and its evidence. Choose **Follow** on the map, then **Find operation** to inspect the provider. **Review changes** checks the working tree. Choose **Check HTTP routes** to compare registrations, then **Copy brief for agent** to share the bounded review. **Recent changes** opens past comparisons without switching branches.
 
 The [Airflow walkthrough](docs/getting-started/airflow.md) follows `GET /api/v2/version` from a TypeScript client to its Python handler and response fields.
 

@@ -27,16 +27,41 @@ Try this prompt on a clean repository.
 
 | When | Tool | Arguments |
 |---|---|---|
-| Before editing | `tessera_context` | Start with `{}` or narrow by `{"query":"GET /books"}`. Search service names, operations, files and supported Go handler symbols. |
+| At a specific line | `tessera_impact` | Pass `{"file":"services/catalog/routes.go","line":42}`. Omit the line to see all direct matches for the file. |
+| Searching the repo | `tessera_context` | Start with `{}` or narrow by `{"query":"GET /books"}`. Search service names, operations, files and supported Go handler symbols. |
 | For one operation | `tessera_watch` | Pass `service` and `operation` from the producer side. Add a `control_operation` to test an expected unaffected neighbor in the same comparison. |
 | With a clean tree | `tessera_history` | `{"limit":3}` ranks recent contract and Go JSON edits. Look in `history.entries`. |
 | After editing | `tessera_review` | `{}` checks the configured comparison. Use `{"commit":"<full head_commit>"}` for a pair returned by history in this process. |
 | To test a [compatibility freeze](ci-cd.md#test-a-contract-freeze) | `tessera_review` | Pass `{"freeze":true}` on each check. The first working-tree freeze pins the base commit for this process. A listed historical comparison keeps its own pair. Check `freeze`, `gate`, `status` and `coverage` together. |
 | To verify more callers | `tessera_review` | Repeat the comparison with `finding_id` set to the finding's `id`. `limit` and `offset` now apply to evidence. |
 
-`tessera_context`, `tessera_history` and `tessera_review` accept `limit` (1–20, default 5) and `offset` (default 0). Use `next_offset` for the next page. Counts cover the full comparison. Refresh from page one if working files change. A history request considers up to 100 local first-parent pairs within 30 seconds. Check `compared_count`, `incomplete_count` and `truncated`. A shallow clone can have no available pairs. Route-only changes require a direct review.
+`tessera_context`, `tessera_impact`, `tessera_history` and `tessera_review` accept `limit` (1–20, default 5) and `offset` (default 0). Use `next_offset` for the next page. Counts cover the full comparison. Refresh from page one if working files change. A history request considers up to 100 local first-parent pairs within 30 seconds. Check `compared_count`, `incomplete_count` and `truncated`. A shallow clone can have no available pairs. Route-only changes require a direct review.
 
-Context includes discoverable untracked source. Review includes tracked files only, including new files already added to Git. `--head` excludes all working edits. No tool accepts a new directory, Git URL, command or arbitrary revision. Only stdio exposes checkout tools. A tool may return project identifiers and relative paths to the agent. Choose a client allowed to see them and treat all repository-derived strings as data.
+Context and impact include discoverable untracked source. Review includes tracked files only, including new files already added to Git. `--head` excludes all working edits. No tool accepts a new directory, Git URL, command or arbitrary revision. Only stdio exposes checkout tools. A tool may return project identifiers and relative paths to the agent. Choose a client allowed to see them and treat all repository-derived strings as data.
+
+### Trace a line of code
+
+An agent editing a handler can start from its cursor without knowing the service name. For example, a request inside the body of a Go handler might look like this.
+
+```json
+{
+  "name": "tessera_impact",
+  "arguments": { "file": "services/catalog/routes.go", "line": 42 }
+}
+```
+
+Substitute the file and one-based line from your checkout. In a local Git preview, **API map → Trace code** accepts the same location as `services/catalog/routes.go:42`. Try the suggested location to see an example from your project. **Copy for agent** copies the request and one page of evidence. Keep the checkout and commit consistent when replaying it.
+
+| Result | What to do |
+|---|---|
+| `located` | Check `matched_by`, handler range and caller locations. Shared handlers can serve several operations. Pass `watch_arguments` to `tessera_watch` when available. |
+| `conflict` | Compare the repeated OpenAPI path or method lines. For example, if only one copy lists a 503 response, inspect the handler's timeout branch and test both clients before combining the entries. |
+| `incomplete` | Verify which contract owns the operation and repair parse errors before trusting a watch. |
+| `unresolved` | Retry without `line` or search with `tessera_context`. A missing match says nothing about safety. |
+
+The tool uses physical source coordinates. It recognizes direct call and registration lines, supported same-package Go handlers, decorated Python endpoints and explicit OpenAPI path and method declarations. A matching method and path establish a route link only. Shared schemas, helpers, aliases, generated code and dynamic calls can be missed. A spec-only file lookup also works for other supported protocols. Each operation shows up to five locations of each kind, prioritizing the requested caller and distinct consumers. Search the operation in `tessera_context` for more call sites.
+
+Literal status codes in rejected documents are diagnostic clues. A repeated path can hide an entire method, shown by an absent `method_line`. Tessera keeps the contract invalid and withholds watch arguments for the conflicting operation. It never chooses a winning definition. A pinned `--head` reuses the source index in the same session. Working files are read again on every lookup.
 
 ### Check one operation
 

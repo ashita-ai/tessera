@@ -131,8 +131,30 @@ func (b *reviewBrief) evidence(f *briefFinding, e briefEvidence) {
 	f.Evidence = append(f.Evidence, e)
 }
 
-func (b *reviewBrief) caller(f *briefFinding, d domain.InferredDepInfo) {
-	b.evidence(f, briefEvidence{Kind: "caller", Operation: d.OperationKey, Consumer: d.Consumer, Producer: d.Producer, Call: d.Evidence})
+// Show one example per consumer before repeating a consumer in the short
+// preview. Keep the same order when paging through all the evidence.
+func consumerFirst[T any](rows []T, name func(T) string, emit func(T)) {
+	first := map[string]int{}
+	for i, row := range rows {
+		consumer := name(row)
+		if _, seen := first[consumer]; !seen {
+			first[consumer] = i
+			emit(row)
+		}
+	}
+	if len(first) < len(rows) {
+		for i, row := range rows {
+			if first[name(row)] != i {
+				emit(row)
+			}
+		}
+	}
+}
+
+func (b *reviewBrief) routeCallers(f *briefFinding, calls []domain.InferredDepInfo, registration string) {
+	consumerFirst(calls, func(d domain.InferredDepInfo) string { return d.Consumer }, func(d domain.InferredDepInfo) {
+		b.evidence(f, briefEvidence{Kind: "caller", Operation: d.OperationKey, Consumer: d.Consumer, Producer: d.Producer, Call: d.Evidence, Registration: registration})
+	})
 }
 
 func (b *reviewBrief) add(f briefFinding, key ...string) {
@@ -186,25 +208,32 @@ func invalidContract(file reviewFile) briefFinding {
 func (b *reviewBrief) contractEvidence(file reviewFile, ch domain.DiffChange, f *briefFinding, linked map[string]bool) {
 	type key struct{ consumer, producer, operation string }
 	rows := map[key]briefEvidence{}
+	usage := ""
+	if ch.Direction == "response" && ch.FieldPath != "" && ch.Path != ch.Operation {
+		usage = "unverified"
+	}
+	repeated := false
 	add := func(d domain.InferredDepInfo, declared bool) {
 		if ch.Code != "CONTRACT_REMOVED" && ch.Operation != d.OperationKey && !slices.Contains(ch.AffectedOperations, d.OperationKey) {
 			return
 		}
 		k := key{d.Consumer, d.Producer, d.OperationKey}
 		row := rows[k]
+		if !declared && row.Kind == "caller" {
+			repeated = true
+			return
+		}
 		row.Operation, row.Consumer, row.Producer = d.OperationKey, d.Consumer, d.Producer
+		if row.FieldUsage == "" {
+			row.FieldUsage = usage
+		}
 		if declared {
 			row.Kind, row.Declaration = "declaration", briefText(d.Evidence)
-		} else {
-			row.Kind, row.Call = "caller", d.Evidence
-		}
-		if ch.Direction == "response" && ch.FieldPath != "" && ch.Path != ch.Operation {
-			if row.FieldUsage == "" {
-				row.FieldUsage = "unverified"
-			}
-			if declared && slices.Contains(d.UsedFields, ch.FieldPath) {
+			if usage != "" && slices.Contains(d.UsedFields, ch.FieldPath) {
 				row.FieldUsage = "declared"
 			}
+		} else {
+			row.Kind, row.Call = "caller", d.Evidence
 		}
 		rows[k] = row
 		linked[d.OperationKey] = true
@@ -223,13 +252,24 @@ func (b *reviewBrief) contractEvidence(file reviewFile, ch domain.DiffChange, f 
 		return cmp.Or(cmp.Compare(a.FieldUsage, d.FieldUsage), cmp.Compare(a.Operation, d.Operation), cmp.Compare(a.Consumer, d.Consumer), cmp.Compare(a.Producer, d.Producer))
 	})
 	f.priority = unlinkedBreak
-	for _, row := range ordered {
+	consumerFirst(ordered, func(row briefEvidence) string { return row.Consumer }, func(row briefEvidence) {
 		if row.FieldUsage == "declared" {
 			f.priority = declaredFieldBreak
 		} else if f.priority == unlinkedBreak {
 			f.priority = knownCallerBreak
 		}
 		b.evidence(f, row)
+	})
+	// Join the declaration once. Additional locations are evidence of a
+	// call, without proving field access at that specific line.
+	if repeated {
+		for _, d := range file.Callers {
+			row, ok := rows[key{d.Consumer, d.Producer, d.OperationKey}]
+			if ok && row.Call != d.Evidence {
+				row.Call, row.Declaration, row.FieldUsage = d.Evidence, "", usage
+				b.evidence(f, row)
+			}
+		}
 	}
 	if len(ordered) > 0 && ch.Code == "RESPONSE_FIELD_REMOVED" && ch.FieldPath != "" {
 		f.Action = fmt.Sprintf("Check whether %s reads %q. Test the consumer with a complete response missing that field and verify the result.", ordered[0].Consumer, ch.FieldPath)
@@ -439,9 +479,7 @@ func (b *reviewBrief) routes(r *reviewReport) {
 			for _, p := range route.Probes {
 				b.evidence(&f, briefEvidence{Kind: p.Kind, Target: p.Location, Symbol: cmp.Or(p.Workload, p.Chart)})
 			}
-			for _, d := range route.Callers {
-				b.caller(&f, d)
-			}
+			b.routeCallers(&f, route.Callers, "")
 			if route.Guidance != "" {
 				f.Action = route.Guidance
 			}
@@ -457,9 +495,7 @@ func (b *reviewBrief) routes(r *reviewReport) {
 			f := briefFinding{priority: routeEditHint, Kind: "http_route", Rule: "CALLER_AND_ROUTE_FILE_EDITED", Path: route.Location, Operation: route.Route,
 				Summary: "A caller line changed or was deleted and the file containing the base route registration changed. No base spec matched this route.",
 				Action:  "Test the old caller against the updated service. A registration still appears in source. File edits alone do not establish a change in handler behavior."}
-			for _, d := range route.Callers {
-				b.evidence(&f, briefEvidence{Kind: "caller", Operation: d.OperationKey, Consumer: d.Consumer, Producer: d.Producer, Call: d.Evidence, Registration: route.Location})
-			}
+			b.routeCallers(&f, route.Callers, route.Location)
 			b.add(f, route.ServiceName)
 		}
 	}

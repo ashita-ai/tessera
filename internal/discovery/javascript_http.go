@@ -267,12 +267,13 @@ func jsConcat(prefix string, args []jsToken) string {
 // declarations still shadow outer values. Only immutable simple constants,
 // single-return path builders and direct request forwarders are evaluated.
 type jsBinding struct {
-	urls      []string
-	builder   bool
-	parameter bool
-	segments  []string
-	forward   string
-	axios     jsAxiosSource
+	urls         []string
+	builder      bool
+	parameter    bool
+	queryVariant bool
+	segments     []string
+	forward      string
+	axios        jsAxiosSource
 }
 
 type jsAxiosSource uint8
@@ -423,6 +424,9 @@ func (s *jsScope) expand(value, parameter string) []string {
 	if strings.HasPrefix(value, "{=") {
 		name, suffix, _ := strings.Cut(value[2:], "}")
 		b := s.lookup(name)
+		if b.queryVariant {
+			return nil // A suffix could extend the path in only one branch.
+		}
 		if len(b.urls) == 1 && !b.builder && len(b.urls[0])+len(suffix) <= 4096 {
 			return []string{b.urls[0] + suffix}
 		}
@@ -439,6 +443,31 @@ func jsRequestName(name string) bool {
 
 func jsEnd(tokens []jsToken) bool {
 	return len(tokens) == 1 || tokens[1].value == ";" || tokens[1].value == "}" || tokens[1].line > tokens[0].line && tokens[1].value != "+"
+}
+
+// A flag may add query parameters without changing the operation. Accept
+// only two complete root-relative literals with the same path, and use
+// that path only when the constant is the entire request argument.
+func jsQueryVariant(init []jsToken) string {
+	if len(init) < 5 || init[1].value != "?" || init[3].value != ":" ||
+		init[0].literal || !jsName.MatchString(init[0].value) || !init[2].literal || !init[4].literal {
+		return ""
+	}
+	if len(init) > 5 && init[5].value != ";" && init[5].value != "}" {
+		// A newline alone need not end the second arm, e.g. .replace(...).
+		next := init[5]
+		if next.line == init[4].line || next.literal || !jsName.MatchString(next.value) ||
+			next.value == "in" || next.value == "instanceof" {
+			return ""
+		}
+	}
+	a, _, qa := strings.Cut(init[2].value, "?")
+	b, _, qb := strings.Cut(init[4].value, "?")
+	if (!qa && !qb) || a != b || !strings.HasPrefix(a, "/") || strings.HasPrefix(a, "//") ||
+		strings.ContainsAny(a, "#\\") || strings.Contains(a, "{@") {
+		return ""
+	}
+	return a
 }
 
 // Keep an explicit environment origin even if no local service matches it.
@@ -482,6 +511,10 @@ func (s *jsScope) declaration(tokens []jsToken, overrides map[string]bool) {
 			return
 		}
 		init = init[1:]
+		if path := jsQueryVariant(init); path != "" {
+			s.bind(name, jsBinding{urls: []string{path}, queryVariant: true})
+			return
+		}
 		switch env := jsEnvOrigin(init); {
 		case len(init) >= 4 && !init[0].literal && init[1].value == "." && init[2].value == "create" &&
 			init[3].value == "(" && s.lookup(init[0].value).axios == jsAxiosImport:
@@ -640,6 +673,9 @@ func (s *jsScope) argumentURLs(arg []jsToken) []string {
 	}
 	if len(arg) == 1 {
 		return urls
+	}
+	if !t.literal && b.queryVariant {
+		return nil
 	}
 	if len(arg) < 3 || arg[1].value != "+" {
 		return nil

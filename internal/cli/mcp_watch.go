@@ -193,10 +193,7 @@ func (idx *reviewCallerIndex) resolveWatch(rule *operationWatch, check *agentWat
 		}
 		check.Calls = append(check.Calls, agentCall{dep.Consumer, dep.Evidence})
 	}
-	slices.SortFunc(check.Calls, func(a, b agentCall) int {
-		return cmp.Or(strings.Compare(a.Consumer, b.Consumer), strings.Compare(a.Location, b.Location))
-	})
-	check.Calls = slices.Compact(check.Calls)
+	check.Calls = sampleCalls(check.Calls, impactQuery{})
 	const limit = 5
 	if len(check.Calls) > limit {
 		check.Omitted = len(check.Calls) - limit
@@ -206,4 +203,22 @@ func (idx *reviewCallerIndex) resolveWatch(rule *operationWatch, check *agentWat
 		check.Unknown = "No static caller located. This does not establish that the operation is unused."
 	}
 	return true, nil
+}
+
+// Start with the requested location, then show a site from each consumer
+// before repeats. A busy client should not crowd out a second service.
+func sampleCalls(calls []agentCall, q impactQuery) []agentCall {
+	slices.SortFunc(calls, func(a, b agentCall) int {
+		if q.file != "" && q.matches(a.Location) != q.matches(b.Location) {
+			if q.matches(a.Location) {
+				return -1
+			}
+			return 1
+		}
+		return cmp.Or(strings.Compare(a.Consumer, b.Consumer), strings.Compare(a.Location, b.Location))
+	})
+	calls = slices.Compact(calls)
+	result := make([]agentCall, 0, len(calls))
+	consumerFirst(calls, func(c agentCall) string { return c.Consumer }, func(c agentCall) { result = append(result, c) })
+	return result
 }
