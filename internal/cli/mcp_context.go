@@ -16,6 +16,10 @@ import (
 	"github.com/ashita-ai/tessera/internal/domain"
 )
 
+const directoryScopeNote = "Current files only. Reviews and watches require a Git baseline. Restart after the first commit."
+
+const workspaceScopeNote = "Current files across the selected inputs, including untracked source. Use the exact returned paths. Git comparisons require a single checkout."
+
 type checkoutContext struct {
 	Scope        string          `json:"scope"`
 	Commit       string          `json:"commit,omitempty"`
@@ -143,13 +147,18 @@ func (p *localProject) Context(ctx context.Context, query string, limit, offset 
 	limit = min(limit, 20)
 	result := checkoutContext{Scope: "working_tree", Commit: p.head, Results: []contextHit{},
 		Unknowns: []string{"Static evidence only. Dynamic routes, external callers and live traffic may be missing."}}
-	if p.head != "" {
+	if p.workspace != nil {
+		result.Scope = "workspace"
+		result.Unknowns = append(result.Unknowns, workspaceScopeNote)
+	} else if p.SourceOnly() {
+		result.Unknowns = append(result.Unknowns, directoryScopeNote)
+	} else if p.head != "" {
 		result.Scope = "commit"
 	} else {
 		result.Unknowns = append(result.Unknowns, "Includes untracked source. Review compares tracked files only.")
 	}
 	err := p.scanProject(ctx, func(tree fs.FS, found *discovery.AutoDetectResult) {
-		result.search(tree, found, strings.ToLower(strings.TrimSpace(query)), limit, offset)
+		result.search(tree, found, strings.ToLower(strings.TrimSpace(query)), limit, offset, p.SourceOnly())
 	})
 	if err != nil {
 		return nil, err
@@ -162,6 +171,16 @@ func (p *localProject) Context(ctx context.Context, query string, limit, offset 
 func (p *localProject) scanProject(ctx context.Context, visit func(fs.FS, *discovery.AutoDetectResult)) error {
 	if err := ctx.Err(); err != nil {
 		return err
+	}
+	if p.workspace != nil {
+		_, err := p.workspace.Scan(ctx, discovery.AutoDetectOptions{}, visit)
+		if err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			return errors.New("cannot scan the selected workspace. Check the local inputs and service names with tessera scan")
+		}
+		return nil
 	}
 	scan := func(tree fs.FS) error {
 		found, err := discovery.AutoDetectFS(p.dir, tree, discovery.AutoDetectOptions{})
@@ -200,7 +219,7 @@ func (p *localProject) scanProject(ctx context.Context, visit func(fs.FS, *disco
 	return nil
 }
 
-func (r *checkoutContext) search(tree fs.FS, found *discovery.AutoDetectResult, query string, limit, offset int) {
+func (r *checkoutContext) search(tree fs.FS, found *discovery.AutoDetectResult, query string, limit, offset int, sourceOnly bool) {
 	idx := indexReviewCallers(found)
 	r.Coverage = contextCoverage{Specs: len(found.Specs), InvalidSpecs: len(idx.unreadable), MatchedOperations: len(found.RouteMatches)}
 	matches := map[reviewOperation]domain.RouteMatch{}
@@ -299,7 +318,10 @@ func (r *checkoutContext) search(tree fs.FS, found *discovery.AutoDetectResult, 
 	r.TotalMatches = len(r.Results)
 	r.Results, r.NextOffset = reviewPage(r.Results, limit, offset)
 	r.Omitted = r.TotalMatches - len(r.Results)
-	r.NextAction = "Inspect the cited source before editing. Use tessera_impact for an exact file and line or tessera_watch for an operation."
+	r.NextAction = "Inspect the cited source before editing. Use tessera_impact for an exact file and line."
+	if !sourceOnly {
+		r.NextAction += " Use tessera_watch for an operation."
+	}
 	if r.Coverage.InvalidSpecs > 0 {
 		r.Unknowns = append(r.Unknowns, "Some API files could not be parsed. Their operations may be missing.")
 	}

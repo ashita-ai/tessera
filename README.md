@@ -68,6 +68,8 @@ Try asking your agent this question.
 3. **For a single operation**, [`tessera_watch`](docs/guides/mcp-agents.md#check-one-operation) takes the producer and operation key. Add an expected unaffected neighbor as `control_operation`. Get the source locations for both, a proposed rule and a message preview. The tool cannot send it.
 4. **After editing**, `tessera_review` returns a short JSON brief. Read `status`, `coverage` and `unknowns` alongside `gate`. Page through findings or request the evidence for one `finding_id`. A duplicate OpenAPI path blocks the gate. Check [partial review hints](docs/guides/mcp-agents.md#review-a-file-with-duplicate-paths) for changes elsewhere in the same file.
 
+**Separate checkouts or API files?** Repeat `--local` for each input. [Trace across projects](docs/guides/mcp-agents.md#trace-across-projects) with `tessera_context` and `tessera_impact`. These two tools also work on a folder before the first commit. Start a new session with one Git checkout for comparisons.
+
 For shared deployments, use `POST /mcp`. Inspect a service and its current contract before checking a candidate. With a pending proposal, `tessera_get_changeset` accepts `action_only: true`. The result names one next action, its owner when known and what to verify. A stale baseline takes precedence over a request for approval. [Agent guide and examples](docs/guides/mcp-agents.md)
 
 ## Start with your repository
@@ -84,7 +86,7 @@ You can also pass several checkouts or individual API files. This offline exampl
 tessera explore testdata/storefront testdata/specs/catalog.yaml
 ```
 
-Follow `GET /books` from the TypeScript client to the catalog schema. The local map stays in memory until you press Ctrl+C. Rerun `explore` to rescan the map after edits. [Workspace guide](docs/getting-started/quickstart.md)
+In **API map → Trace code**, try `storefront/client.ts:2` and follow `GET /books` to `catalog/catalog.yaml`. An agent can repeat the trace with `tessera mcp --local testdata/storefront --local testdata/specs/catalog.yaml`. The local map stays in memory until you press Ctrl+C. Rerun `explore` to rescan the map after edits. [Workspace guide](docs/getting-started/quickstart.md)
 
 ## Work from the terminal
 

@@ -294,12 +294,12 @@ func (g *GitSyncer) ExploreRevision(ctx context.Context, root, commit string, tr
 
 // ExploreWorkspace populates a temporary local map without registering a
 // repository or attributing the combined evidence to any one Git revision.
-func (g *GitSyncer) ExploreWorkspace(ctx context.Context, inputs []string) (*domain.ScanResponse, error) {
-	detected, err := AutoDetectWorkspace(inputs, AutoDetectOptions{SynthesizeContracts: true})
+func (g *GitSyncer) ExploreWorkspace(ctx context.Context, workspace *Workspace) (*domain.ScanResponse, error) {
+	detected, err := workspace.Scan(ctx, AutoDetectOptions{SynthesizeContracts: true}, nil)
 	if err != nil {
 		return nil, err
 	}
-	origin := fmt.Sprintf("workspace:%x", sha256.Sum256([]byte(strings.Join(inputs, "\x00"))))
+	origin := fmt.Sprintf("workspace:%x", sha256.Sum256([]byte(strings.Join(workspace.inputs, "\x00"))))
 	report, err := g.importDetected(ctx, detected, "", "", "", "local-scan", origin)
 	if err != nil {
 		return nil, err

@@ -1,3 +1,4 @@
+import type { ApiRow } from "./apiMap";
 import type { WatchTarget } from "./operationWatches";
 
 export interface ImpactQuery {
@@ -24,7 +25,7 @@ export interface ImpactHit {
   handler_write?: { line: number; key: string; named_in_success_response: boolean; allows_additional_properties: boolean };
 }
 export interface ImpactReport {
-  scope: "commit" | "working_tree";
+  scope: "commit" | "working_tree" | "workspace";
   commit?: string;
   status: "located" | "conflict" | "incomplete" | "unresolved";
   total_matches: number;
@@ -58,6 +59,17 @@ export function traceSearch(params: URLSearchParams, file: string) {
   next.set("view", "api");
   next.set("trace", file);
   return "?" + next;
+}
+
+// Start from a real call when possible. A spec-only workspace can still
+// demonstrate tracing by file even without a registered handler.
+export function traceExample(rows: ApiRow[]) {
+  for (const row of rows) {
+    const caller = row.callers.find(c => parseLocation(c.location));
+    if (caller) return caller.location;
+  }
+  return rows.find(row => row.location && parseLocation(row.location))?.location
+    ?? rows.find(row => row.target.spec_path && parseLocation(row.target.spec_path))?.target.spec_path;
 }
 
 export function parseLocation(value: string): ImpactQuery | undefined {

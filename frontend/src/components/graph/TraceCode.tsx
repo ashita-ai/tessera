@@ -145,7 +145,7 @@ function TraceResults({ input, session }: { input: ImpactQuery; session: string 
   return (
     <div className="space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <p role="status">{input.line && <>Line {input.line} · </>}{report.total_matches} {report.total_matches === 1 ? "operation" : "operations"} · Static evidence · {report.commit ? <code>{report.commit.slice(0, 12)}</code> : "Working tree"}</p>
+        <p role="status">{input.line && <>Line {input.line} · </>}{report.total_matches} {report.total_matches === 1 ? "operation" : "operations"} · Static evidence · {report.commit ? <code>{report.commit.slice(0, 12)}</code> : report.scope === "workspace" ? "Workspace files" : "Working tree"}</p>
         <Handoff key={offset} input={page} report={report} />
       </div>
       {(offset > 0 || !!range.next) && <div className="flex flex-wrap items-center gap-3">
@@ -162,8 +162,8 @@ function TraceResults({ input, session }: { input: ImpactQuery; session: string 
   );
 }
 
-export function TraceCode({ session, location, example, onTrace }: {
-  session: string; location: string; example?: string; onTrace: (value: string) => void;
+export function TraceCode({ session, location, example, onTrace, workspace }: {
+  session: string; workspace: boolean; location: string; example?: string; onTrace: (value: string) => void;
 }) {
   const [text, setText] = useState(location);
   const [revision, setRevision] = useState(0);
@@ -179,11 +179,12 @@ export function TraceCode({ session, location, example, onTrace }: {
         <label className="min-w-0 grow basis-64 space-y-2">
           <span className="font-semibold text-t1">Project file or file:line</span>
           <input className="block w-full rounded-lg border border-line-strong bg-bg-raised px-3 py-2 font-mono text-base text-t1 sm:text-sm"
-            required autoComplete="off" autoCapitalize="none" spellCheck={false} placeholder="services/catalog/routes.go:42"
+            required autoComplete="off" autoCapitalize="none" spellCheck={false} placeholder={example ?? "services/catalog/routes.go:42"}
             value={text} onChange={e => setText(e.target.value)} />
         </label>
         <button disabled={!input} className="rounded-lg bg-accent px-4 py-2 font-semibold text-bg hover:opacity-90 disabled:opacity-50">Trace impact</button>
       </form>
+      {workspace && <p>Keep the folder prefix shown on the map. A standalone file like <code>catalog.yaml</code> appears as <code>catalog/catalog.yaml</code>.</p>}
       {text && !input && <p role="alert" className="text-amber">Enter a project-relative path and an optional positive line number.</p>}
       {input && text.trim() === location ? <TraceResults key={revision} input={input} session={session} /> :
         <div className="space-y-2">

@@ -159,10 +159,16 @@ func runServer(cmd *cobra.Command, cfg config.Config, start serverStart) error {
 	syncer := discovery.NewGitSyncer(st, coord, "", logger)
 
 	var initialScan []byte
+	var workspace *discovery.Workspace
 	if scanTarget != "" || len(start.workspace) > 0 {
 		var scanResp *domain.ScanResponse
 		if len(start.workspace) > 0 {
-			scanResp, err = syncer.ExploreWorkspace(ctx, start.workspace)
+			workspace, err = discovery.OpenWorkspace(start.workspace)
+			if err != nil {
+				return fmt.Errorf("startup scan failed: %w", err)
+			}
+			defer workspace.Close()
+			scanResp, err = syncer.ExploreWorkspace(ctx, workspace)
 		} else if info := cfg.Explore; info != nil && info.ReviewHead != "" {
 			err = withReviewSnapshot(ctx, scanTarget, info.ReviewHead, func(tree fs.FS) error {
 				var scanErr error
@@ -268,8 +274,9 @@ func runServer(cmd *cobra.Command, cfg config.Config, start serverStart) error {
 
 	if cfg.Explore != nil {
 		var review http.Handler
-		if cfg.Explore.ReviewBase != "" {
-			review = localSessionHandler(scanTarget, cfg.Explore.ReviewBase, cfg.Explore.ReviewHead, cfg.Explore.SessionID)
+		if workspace != nil || scanTarget != "" {
+			project := &localProject{dir: scanTarget, base: cfg.Explore.ReviewBase, head: cfg.Explore.ReviewHead, workspace: workspace, sourceOnly: cfg.Explore.ReviewBase == ""}
+			review = project.sessionHandler(cfg.Explore.SessionID)
 		}
 		httpSrv.Handler = localExploreHandler(addr, apiSrv, initialScan, review)
 	} else if start.localDemo {

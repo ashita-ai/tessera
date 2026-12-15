@@ -29,6 +29,11 @@ type localReply struct {
 
 func localSession(t *testing.T, dir string, calls []string, flags ...string) []localReply {
 	t.Helper()
+	return sessionWithTools(t, []string{"tessera_context", "tessera_review", "tessera_history", "tessera_watch", "tessera_impact"}, dir, calls, flags...)
+}
+
+func sessionWithTools(t *testing.T, expected []string, dir string, calls []string, flags ...string) []localReply {
+	t.Helper()
 	cmd := NewRootCmd()
 	var in, out bytes.Buffer
 	fmt.Fprintln(&in, `{"jsonrpc":"2.0","id":0,"method":"tools/list"}`)
@@ -56,10 +61,10 @@ func localSession(t *testing.T, dir string, calls []string, flags ...string) []l
 		t.Fatal("unexpected output on stdio")
 	}
 	tools := replies[0].Result.Tools
-	if len(tools) != 5 {
+	if len(tools) != len(expected) {
 		t.Fatalf("unexpected tool count %v", tools)
 	}
-	for i, name := range []string{"tessera_context", "tessera_review", "tessera_history", "tessera_watch", "tessera_impact"} {
+	for i, name := range expected {
 		if name != tools[i].Name || !tools[i].Annotations["readOnlyHint"] {
 			t.Fatalf("wrong tool %+v", tools[i])
 		}
@@ -130,11 +135,12 @@ func TestLocalMCPDirectoryOnly(t *testing.T) {
 	if err := os.WriteFile(file, []byte("type Query { product: ID }"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	got := localSession(t, dir, []string{`{"name":"tessera_context"}`, `{"name":"tessera_review"}`, `{"name":"tessera_history"}`})
-	if got[0].Result.Failed || !got[1].Result.Failed || !got[2].Result.Failed {
+	got := sessionWithTools(t, []string{"tessera_context", "tessera_impact"}, dir, []string{`{"name":"tessera_context"}`, `{"name":"tessera_impact","arguments":{"file":"shop.graphql"}}`})
+	r := impactReply(t, got[1])
+	if got[0].Result.Failed || r.Total != 1 || r.Results[0].Watch != nil || strings.Contains(r.NextAction, "tessera_watch") {
 		t.Fatalf("no git %+v", got)
 	}
-	for _, args := range [][]string{{"--local", ""}, {"--local", file}, {"--local", dir, "--db", "sqlite://ignored"}, {"--head", "HEAD"}, {"--base", "HEAD"}, {"--local", dir, "--head", ""}, {"--local", dir, "--base", ""}} {
+	for _, args := range [][]string{{"--local", ""}, {"--local", file, "--head", "HEAD"}, {"--local", dir, "--db", "sqlite://ignored"}, {"--head", "HEAD"}, {"--base", "HEAD"}, {"--local", dir, "--head", ""}, {"--local", dir, "--base", ""}} {
 		if _, err := runCLI(t, append([]string{"mcp"}, args...)...); err == nil {
 			t.Errorf("accepted %v", args)
 		}

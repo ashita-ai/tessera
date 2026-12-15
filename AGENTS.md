@@ -33,7 +33,7 @@ For operation alerts, call `tessera_watch` with `service` set to the exact produ
 
 Run `bash scripts/check-bookshop.sh` to verify the [first review](docs/getting-started/first-review.md) end to end with a temporary user installation and a disposable Git repository.
 
-For an offline workspace, run `./bin/tessera explore testdata/storefront testdata/specs/catalog.yaml`. Follow `GET /books` to the catalog contract. For discovery changes, keep the rules independent of project names and releases. Use pinned revisions only in fixtures and checks. Verify that a generated SDK matching a server adds no operation-specific calls on its own.
+For an offline workspace, run `./bin/tessera explore testdata/storefront testdata/specs/catalog.yaml`. With `./bin/tessera mcp --local testdata/storefront --local testdata/specs/catalog.yaml`, trace `storefront/client.ts:2` through `GET /books` to `catalog/catalog.yaml`. Compare the browser and agent evidence. Limit claims about changed contracts to a single Git comparison. For discovery changes, keep the rules independent of project names and releases. Use pinned revisions only in fixtures and checks. Verify that a generated SDK matching a server adds no operation-specific calls on its own.
 
 ## Find the right code
 

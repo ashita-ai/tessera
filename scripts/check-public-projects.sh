@@ -187,6 +187,21 @@ for api in "$airflow" "$airflow/airflow-core/src/airflow/api_fastapi/core_api/op
     }
 done
 
+# The generated Python client is a snapshot. Only the observed source call
+# from the UI belongs in the trace, even with both projects selected.
+"$bin" mcp --local "$airflow" --local "$sdk" <<'EOF' > "$work/trace.json"
+{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"tessera_impact","arguments":{"file":"airflow/airflow-core/src/airflow/api_fastapi/core_api/routes/public/version.py","line":28}}}
+EOF
+jq -e '.result.structuredContent |
+    .scope == "workspace" and .status == "located" and .total_matches == 1 and
+    (.results[0] | .operation == "GET /api/v2/version" and .contract_state == "matched" and
+     (.contracts[0].path | endswith("/v2-rest-api-generated.yaml")) and
+     [.call_sites[].consumer] == ["edge3"] and (.call_sites[0].location | endswith("/NavTabs.tsx:38")) and
+     (has("watch_arguments") | not))' "$work/trace.json" > /dev/null || {
+    echo "Incorrect Airflow workspace trace" >&2
+    exit 1
+}
+
 check_project GoogleCloudPlatform/microservices-demo d2e4dbdd50def1eb3afd8a73e0900628fd95fa53 \
     'edge("checkoutservice"; "cartservice"; "hipstershop.CartService/EmptyCart") and
      any(.services[]; .name == "frontend" and .service_aliases == ["frontend-external"]) and

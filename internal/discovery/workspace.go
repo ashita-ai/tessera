@@ -1,6 +1,7 @@
 package discovery
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"io/fs"
@@ -22,19 +23,58 @@ const maxWorkspaceInputs = 64
 // are virtual: a directory mounts at its basename, a file at stem/filename.
 // No Git commands are run, including for ownership.
 func AutoDetectWorkspace(inputs []string, opts AutoDetectOptions) (*AutoDetectResult, error) {
+	w, err := OpenWorkspace(inputs)
+	if err != nil {
+		return nil, err
+	}
+	defer w.Close()
+	return w.Scan(context.Background(), opts, nil)
+}
+
+// Workspace holds the directories selected at startup. Individual scans have
+// independent inventories so a new request can see edits without retaining
+// service ownership or contracts from an earlier scan.
+type Workspace struct {
+	roots  workspaceFS
+	inputs []string
+}
+
+func OpenWorkspace(inputs []string) (*Workspace, error) {
 	if len(inputs) == 0 || len(inputs) > maxWorkspaceInputs {
 		return nil, domain.InvalidInput(fmt.Sprintf("select between 1 and %d local directories or API files", maxWorkspaceInputs))
 	}
-	tree := workspaceFS{}
-	defer func() {
-		for _, m := range tree {
-			_ = m.root.Close()
-		}
-	}()
+	w := &Workspace{roots: workspaceFS{}, inputs: append([]string(nil), inputs...)}
 	for i, input := range inputs {
-		if err := tree.mount(input); err != nil {
+		if err := w.roots.mount(input); err != nil {
+			w.Close()
 			return nil, domain.InvalidInput(fmt.Sprintf("workspace input %d: %v", i+1, err))
 		}
+	}
+	return w, nil
+}
+
+func (w *Workspace) Close() {
+	for _, m := range w.roots {
+		_ = m.root.Close()
+	}
+}
+
+// Scan runs visit against the same confined virtual paths used by discovery.
+// The filesystem is only valid for the duration of visit.
+func (w *Workspace) Scan(ctx context.Context, opts AutoDetectOptions, visit func(fs.FS, *AutoDetectResult)) (*AutoDetectResult, error) {
+	tree := workspaceFS{}
+	for name, original := range w.roots {
+		m := *original
+		// Editors often save by atomic replacement. Refresh only the selected
+		// filename, never its siblings or a link, then pin it for this scan.
+		if m.file != nil {
+			info, err := m.root.Lstat(m.file.Name())
+			if err != nil || !info.Mode().IsRegular() || info.Size() == 0 || info.Size() > 2<<20 {
+				return nil, domain.InvalidInput(fmt.Sprintf("cannot read selected API file %q", m.file.Name()))
+			}
+			m.file = info
+		}
+		tree[name] = &m
 	}
 
 	combined := newScanPlan("workspace")
@@ -43,6 +83,9 @@ func AutoDetectWorkspace(inputs []string, opts AutoDetectOptions) (*AutoDetectRe
 	combined.synthesize = opts.SynthesizeContracts && len(opts.SpecPaths) == 0
 	owners := map[string]string{}
 	for _, name := range sortedKeys(tree) {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		project, err := fs.Sub(tree, name)
 		if err != nil {
 			return nil, err
@@ -76,7 +119,17 @@ func AutoDetectWorkspace(inputs []string, opts AutoDetectOptions) (*AutoDetectRe
 			return nil, err
 		}
 	}
-	return combined.analyze(tree, nil)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	result, err := combined.analyze(tree, nil)
+	if err != nil {
+		return nil, err
+	}
+	if visit != nil && ctx.Err() == nil {
+		visit(tree, result)
+	}
+	return result, ctx.Err()
 }
 
 // Only real declarations participate in collision detection. In particular,

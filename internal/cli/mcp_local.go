@@ -9,17 +9,23 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/ashita-ai/tessera/internal/discovery"
 )
 
 // Owned by one sequential stdio session. Only comparisons actually returned
 // from history can be selected. Working files are read anew on each call.
 type localProject struct {
 	dir, base, head string
+	workspace       *discovery.Workspace
+	sourceOnly      bool
 	frozenBase      string
 	listed          map[string]string
 	callers         reviewCallerIndex
 	impact          *impactIndex
 }
+
+func (p *localProject) SourceOnly() bool { return p.workspace != nil || p.sourceOnly }
 
 func newLocalProject(ctx context.Context, dir, base, head string, baseSet, headSet bool) (*localProject, error) {
 	info, err := os.Stat(dir)
@@ -42,13 +48,22 @@ func newLocalProject(ctx context.Context, dir, base, head string, baseSet, headS
 	}
 	// The ordinary working tree follows HEAD across edits and commits.
 	// Explicit comparisons stay pinned, like the local explorer.
+	sourceOnly := false
 	if headSet || baseSet {
 		base, head, err = resolveReviewPair(ctx, dir, base, head)
 		if err != nil {
 			return nil, err
 		}
+	} else {
+		// Tool availability stays fixed for the lifetime of an MCP session.
+		// A folder without a commit still offers context and impact.
+		_, err = resolveReviewBase(ctx, dir, base)
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		sourceOnly = err != nil
 	}
-	return &localProject{dir: dir, base: base, head: head, listed: make(map[string]string)}, nil
+	return &localProject{dir: dir, base: base, head: head, sourceOnly: sourceOnly, listed: make(map[string]string)}, nil
 }
 
 func (p *localProject) Review(ctx context.Context, commit, findingID string, limit, offset int, freeze bool) (any, error) {
