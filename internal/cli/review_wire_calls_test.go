@@ -74,7 +74,7 @@ func TestWireIndexRejectsAmbiguousRequestLocations(t *testing.T) {
 		{Kind: "JSON decode", Location: "app.go:9", Request: "app.go:6"},
 	}}
 	scan := &reviewWireScan{Groups: []wireGroup{{Changes: []wireSite{site}}}}
-	idx.match(scan)
+	idx.match(scan, false)
 	if len(scan.Groups[0].Changes[0].Calls) != 0 {
 		t.Fatal("ambiguous request produced a mapped call")
 	}

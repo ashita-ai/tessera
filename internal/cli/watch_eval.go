@@ -1,0 +1,281 @@
+package cli
+
+import (
+	"cmp"
+	"fmt"
+	"io/fs"
+	"path"
+	"regexp"
+	"slices"
+	"strings"
+	"unicode"
+
+	"github.com/ashita-ai/tessera/internal/domain"
+)
+
+// Evaluate the full report, independent of its aggregate gate and any brief
+// pagination. Discovery has already checked the owner and operation of each
+// watched file. A gap in an unrelated contract must not trip this watch.
+func evaluateWatches(report *reviewReport, rules []operationWatch) []watchResult {
+	out := make([]watchResult, len(rules))
+	for i, rule := range rules {
+		w := watchEvaluation{watchResult: watchResult{Watch: rule}}
+		if report == nil {
+			w.gap("Review unavailable")
+		} else {
+			w.contract(report)
+			w.registration(report)
+			if rule.Mode != "breaking" && strings.Contains(rule.Operation, " /") {
+				w.wire(report)
+			}
+		}
+		out[i] = w.result()
+	}
+	return out
+}
+
+type watchEvaluation struct {
+	watchResult
+	breaks, hints, gaps []string
+}
+
+func (w *watchEvaluation) gap(reason string) {
+	w.gaps = append(w.gaps, briefText(reason))
+}
+
+func (w *watchEvaluation) result() watchResult {
+	// Notifications show the first reason. Lead with a concrete break or
+	// missing registration before compatible changes and source hints.
+	distinct := func(values []string) []string {
+		slices.Sort(values)
+		return slices.Compact(values)
+	}
+	w.Reasons = append(distinct(w.breaks), distinct(w.Reasons)...)
+	w.Reasons = append(w.Reasons, distinct(w.hints)...)
+	// A definite change remains actionable even if another check failed.
+	switch {
+	case len(w.Reasons) != 0:
+		w.Status = "changed"
+	case len(w.gaps) != 0:
+		w.Status = "incomplete"
+	default:
+		w.Status = "unchanged"
+	}
+	w.Reasons = append(w.Reasons, distinct(w.gaps)...)
+	w.Callers = distinct(w.Callers)
+	const limit = 10
+	if len(w.Reasons) > limit || len(w.Callers) > limit {
+		n := min(len(w.Reasons), limit-1)
+		summary := fmt.Sprintf("Omitted %d additional reasons and %d additional callers", len(w.Reasons)-n, max(0, len(w.Callers)-limit))
+		w.Reasons = append(w.Reasons[:n], summary)
+		w.Callers = w.Callers[:min(len(w.Callers), limit)]
+	}
+	return w.watchResult
+}
+
+// Never forward raw diagnostics, messages, schema values or patch text.
+// Use only engine codes, simple field identifiers and relative evidence.
+var watchField = regexp.MustCompile(`^[A-Za-z0-9_.*\[\]-]{1,100}$`)
+
+func watchReason(code, field, location string) string {
+	if watchField.MatchString(field) {
+		code += " " + field
+	}
+	if fs.ValidPath(location) && location != "." && !strings.ContainsAny(location, "?#@") && strings.IndexFunc(location, unicode.IsControl) < 0 {
+		code += " at " + location
+	}
+	return briefText(code)
+}
+
+func (w *watchEvaluation) caller(name string) {
+	if name != w.Watch.Service && watchLabel(name, 200) {
+		w.Callers = append(w.Callers, name)
+	}
+}
+
+func (w *watchEvaluation) contract(r *reviewReport) {
+	rule := w.Watch
+	if rule.SpecPath == "" {
+		return
+	}
+	found := false
+	for _, f := range r.Files {
+		if f.beforeName != rule.SpecPath && f.Path != rule.SpecPath {
+			continue
+		}
+		found = true
+		if f.Error != "" || f.Diff == nil {
+			w.gap("Cannot compare the watched contract")
+			continue
+		}
+		matched := false
+		for _, ch := range f.Diff.Changes {
+			if rule.Mode == "breaking" && ch.Severity != domain.SeverityBreaking {
+				continue
+			}
+			switch ch.Code {
+			case "CONTRACT_ADDED", "CONTRACT_REMOVED", "GRPC_PACKAGE_CHANGED":
+				// The entire file is new, gone, or served under new RPC paths.
+			default:
+				if ch.Operation != rule.Operation && !slices.Contains(ch.AffectedOperations, rule.Operation) &&
+					!slices.ContainsFunc(ch.Locations, func(l domain.DiffLocation) bool { return l.Operation == rule.Operation }) {
+					// Unused declarations can be added without changing any
+					// existing operation. Unknown breaking scope needs review.
+					if ch.Operation == "" && len(ch.AffectedOperations)+len(ch.Locations) == 0 && ch.Severity != domain.SeverityInfo {
+						w.gap(ch.Code + " has unknown operation scope in the watched contract")
+					}
+					continue
+				}
+			}
+			matched = true
+			reason := watchReason(ch.Code, ch.FieldPath, f.Path)
+			if ch.Severity == domain.SeverityBreaking {
+				w.breaks = append(w.breaks, reason)
+			} else {
+				w.Reasons = append(w.Reasons, reason)
+			}
+		}
+		if matched {
+			for _, d := range f.Callers {
+				if d.Producer == rule.Service && d.OperationKey == rule.Operation {
+					w.caller(d.Consumer)
+				}
+			}
+		}
+	}
+	if !found && watchFileEdited(r, rule.SpecPath) {
+		w.gap("Tracked contract edit could not be compared")
+	}
+}
+
+func watchFileEdited(r *reviewReport, file string) bool {
+	return slices.ContainsFunc(r.edits, func(e gitEdit) bool { return e.oldName == file || e.name == file })
+}
+
+// Evidence locations refer to the base. The watch may have been created
+// from the candidate, so also accept the exact rename recorded by Git.
+func watchPathMatches(r *reviewReport, file, watched string) bool {
+	return file != "" && (file == watched || slices.ContainsFunc(r.edits, func(e gitEdit) bool {
+		return e.oldName == file && e.name == watched
+	}))
+}
+
+func (w *watchEvaluation) registrationMatches(r *reviewReport, location string) bool {
+	file, _ := routeLocation(location)
+	return watchPathMatches(r, file, w.Watch.RegistrationFile)
+}
+
+func (w *watchEvaluation) registration(r *reviewReport) {
+	rule, scan := w.Watch, r.RouteScan
+	if scan != nil && strings.HasPrefix(scan.Error, "git ls-files:") {
+		// Hidden tracked changes can also omit spec edits from Git diff.
+		w.gap("Cannot verify the tracked working tree")
+	}
+	if rule.RegistrationFile == "" {
+		return
+	}
+	edited := watchFileEdited(r, rule.RegistrationFile)
+	if rule.registrationAdded && rule.Mode != "breaking" {
+		w.Reasons = append(w.Reasons, watchReason("REGISTRATION_ADDED", "", rule.RegistrationFile))
+	} else if edited && rule.Mode == "source" {
+		w.hints = append(w.hints, watchReason("REGISTRATION_FILE_EDITED", "", rule.RegistrationFile))
+	}
+	if scan == nil || scan.Error != "" {
+		w.gap("Cannot compare HTTP registrations")
+		return
+	}
+	key := cmp.Or(rule.registrationOperation, rule.Operation)
+	for _, route := range scan.Removed {
+		if route.ServiceName != rule.Service {
+			continue
+		}
+		// With no authored spec the rule names the registration itself.
+		// Its mounted path may differ from a newly matched operation.
+		if rule.SpecPath != "" && route.Operation != "" {
+			if route.Operation != rule.Operation || rule.registrationOperation != "" && route.Route != key {
+				continue
+			}
+		} else if route.Route != key {
+			continue
+		}
+		if !w.registrationMatches(r, route.Location) {
+			continue
+		}
+		if route.SpecPath != "" && rule.SpecPath != "" && !watchPathMatches(r, route.SpecPath, rule.SpecPath) {
+			continue
+		}
+		w.breaks = append(w.breaks, watchReason("REGISTRATION_MISSING", "", route.Location))
+		for _, d := range route.Callers {
+			if d.Producer == rule.Service {
+				w.caller(d.Consumer)
+			}
+		}
+	}
+	if rule.Mode == "breaking" {
+		return
+	}
+	if scan.skippedCallers && edited && rule.SpecPath == "" {
+		w.gap("Cannot check changes to caller lines alongside the registration file")
+	}
+	for _, route := range scan.editedCallers {
+		if route.ServiceName != rule.Service || route.Route != key || !w.registrationMatches(r, route.Location) {
+			continue
+		}
+		for _, d := range route.Callers {
+			if d.Producer == rule.Service {
+				w.hints = append(w.hints, watchReason("CALLER_AND_ROUTE_FILE_EDITED", "", d.Evidence))
+				w.caller(d.Consumer)
+			}
+		}
+	}
+}
+
+func (w *watchEvaluation) wire(r *reviewReport) {
+	rule, scan := w.Watch, r.WireScan
+	if scan == nil {
+		return // No tracked Go packages changed.
+	}
+	if scan.Error != "" || r.CallerScan != nil && r.CallerScan.Error != "" && scan.hasDecoders() {
+		w.gap("Cannot verify Go JSON links to HTTP operations")
+	}
+	for _, issue := range scan.Issues {
+		dir := issue.Location
+		if file, _ := routeLocation(dir); file != "" {
+			dir = path.Dir(file)
+		}
+		if issue.Location == "." || strings.HasSuffix(rule.RegistrationFile, ".go") && dir == path.Dir(rule.RegistrationFile) {
+			w.gap("Go JSON comparison incomplete for the registration package or its references")
+		}
+	}
+	for _, group := range scan.Groups {
+		for _, site := range group.Changes {
+			for _, call := range site.Calls {
+				if call.Producer != rule.Service || call.Operation == "" || call.Operation != rule.Operation && call.Operation != rule.registrationOperation {
+					continue
+				}
+				if call.Registration != "" && rule.RegistrationFile != "" && !w.registrationMatches(r, call.Registration) {
+					continue
+				}
+				// Only a decoder inside a verified handler can disambiguate
+				// versions. A response link gets its registration by key alone.
+				if rule.ambiguousWire && (call.Role != "handler" || call.Registration == "" || rule.RegistrationFile == "" || call.Operation != rule.registrationOperation) {
+					w.gap("Cannot link a Go JSON decoder to one of several contracts for this operation")
+					continue
+				}
+				code := "JSON_" + strings.ToUpper(group.Kind)
+				if site.Candidate {
+					code = "POSSIBLE_" + code
+				}
+				if call.Role == "handler" {
+					code += " in handler decoder"
+				} else if call.Role == "response" {
+					code += " in response decoder"
+				}
+				w.hints = append(w.hints, watchReason(code, cmp.Or(group.Before, site.Field), call.Decode))
+				if !rule.ambiguousWire {
+					w.caller(call.Consumer)
+				}
+			}
+		}
+	}
+}

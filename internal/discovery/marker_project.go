@@ -3,8 +3,11 @@ package discovery
 import (
 	"encoding/json"
 	"io/fs"
+	"path"
 	"regexp"
 	"strings"
+
+	"github.com/ashita-ai/tessera/internal/domain"
 )
 
 // A package boundary tells us which files belong together. Launch evidence
@@ -13,6 +16,27 @@ type projectMarker struct {
 	lang, inferredSvc             string
 	hasGoMod, docker, launch      bool
 	workspace, template, contract bool
+}
+
+// A standalone Go executable may be deployed as an image under a different
+// Compose service name. Require its exact module basename and one candidate.
+func uniqueModuleImage(svcs map[string]*serviceRecord, module string) *serviceRecord {
+	var match *serviceRecord
+	for _, rec := range svcs {
+		if rec.source != "docker-compose" || rec.kind != domain.NodeService || rec.image == "" {
+			continue
+		}
+		image, _, _ := strings.Cut(path.Base(rec.image), ":")
+		image, _, _ = strings.Cut(image, "@")
+		if image != module {
+			continue
+		}
+		if !rec.imageOnly || match != nil || svcs[module] != nil && rec != svcs[module] {
+			return nil
+		}
+		match = rec
+	}
+	return match
 }
 
 // Development commands and SDK build utilities can have valid entry points

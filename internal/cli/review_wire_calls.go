@@ -86,7 +86,7 @@ func indexWireCalls(tree fs.FS, found *discovery.AutoDetectResult) *wireCallInde
 	return idx
 }
 
-func (idx *wireCallIndex) match(scan *reviewWireScan) {
+func (idx *wireCallIndex) match(scan *reviewWireScan, full bool) {
 	for i := range scan.Groups {
 		for j := range scan.Groups[i].Changes {
 			site := &scan.Groups[i].Changes[j]
@@ -111,7 +111,10 @@ func (idx *wireCallIndex) match(scan *reviewWireScan) {
 				return cmp.Or(strings.Compare(a.Decode, b.Decode), strings.Compare(a.Operation, b.Operation), strings.Compare(a.Producer, b.Producer), strings.Compare(a.Registration, b.Registration))
 			})
 			calls = slices.Compact(calls)
-			site.Calls = calls[:min(len(calls), 12)]
+			if !full {
+				calls = calls[:min(len(calls), 12)]
+			}
+			site.Calls = calls
 		}
 	}
 }

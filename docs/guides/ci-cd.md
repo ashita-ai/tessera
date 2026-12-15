@@ -12,6 +12,54 @@ tessera review --base origin/main --head HEAD -f brief --limit 3
 
 The [brief](mcp-agents.md#read-the-brief) includes caller and route checks by default. Pass `--routes=false` to omit route checks or also set `--callers=false` to skip both scans. Use `--offset` with the returned `next_offset`. For a single finding, pass `--finding ID` to page through its evidence. Gate status and coverage always apply to the full comparison. Keep the JSON on stdout when the command exits nonzero. Diagnostics use stderr.
 
+### Watch an operation
+
+Run `tessera explore .` in a Git checkout. Switch from **Service map** to **API map**. Select a service to see both its incoming and outgoing calls, or search by operation or file. The map shows the initial scan. A source reference identifies a potential caller. Only traces establish actual traffic. **Spec only** means there was no conclusive match to an HTTP handler in the scan.
+
+1. Choose **Watch** beside the operation. Give the notification destination a name, such as `book-team`. Keep the webhook URL out of the file.
+2. Choose **Breaking changes** for specification breaks or missing registrations. **Any API change** also covers compatible changes detected by the engine, new registrations, linked Go JSON changes and some joint edits to callers and route files. **Any change + file edits** also catches unrelated edits anywhere in the registration file. It requires a known file.
+3. Choose **Add watch → Preview watches**. A preview compares tracked changes against the configured base. To replay an existing commit, start with `tessera explore . --head HEAD`. The browser never sends alerts.
+4. Download `tessera-watches.json` into the project root and commit it. Drafts last until the tab reloads or the preview ends. Use **Manage watches → Import JSON** to resume editing.
+
+For example, an agent can write this file for a catalog API with a matching source route. Use the exact operation key and repository-relative paths from your scan. Omit `registration_file` for a standalone contract, or omit `spec_path` for an undocumented registration.
+
+```json
+{
+  "version": 1,
+  "watches": [
+    {
+      "service": "catalog",
+      "operation": "GET /books/{id}",
+      "spec_path": "services/catalog/openapi.yaml",
+      "registration_file": "services/catalog/routes.ts",
+      "mode": "any",
+      "destination": "book-team"
+    }
+  ]
+}
+```
+
+Run once per comparison. The following previews contain the same grouped messages that CI could send.
+
+```sh
+# Use local rules and tracked edits, including staged files.
+tessera watch
+# Use rules from the trusted base. Fetch both commits first.
+tessera watch --base "$BASE_SHA" --head "$HEAD_SHA" --baseline-rules
+```
+
+For Slack, configure a separate incoming webhook for each destination. Put it in a protected CI secret named `TESSERA_SLACK_BOOK_TEAM` for `book-team`. Uppercase the name and replace hyphens with underscores. Only `https://hooks.slack.com/services/…` URLs are accepted. Choose a channel allowed to see the service, file, field and operation names in the report.
+
+In a trusted push job, pass the previous and current commit IDs as `BASE_SHA` and `HEAD_SHA`. Use a trusted Tessera binary and workflow. Keep the secret out of jobs running pull request code. Run this step only after the rules have landed in the baseline.
+
+```sh
+tessera watch --base "${BASE_SHA:?}" --head "${HEAD_SHA:?}" --notify
+```
+
+Delivery always reads rules from the base commit. Proposed edits cannot redirect that comparison. Changes appear in JSON on stdout and return success. Unverifiable targets, invalid input and delivery failures return nonzero. Inspect `results` and `notifications[].delivered` before retrying, since other destinations may already have received messages. Replaying the command can send the same alert again.
+
+The watch covers one Git project per comparison, with up to 100 watches per file. A name or path change may require updating the rule. An unchanged result only covers supported evidence. A change to pagination or authorization inside a handler may leave the API description and registration intact. Use a freeze for an independent compatibility gate.
+
 ### Test a contract freeze
 
 Run `tessera explore . --head HEAD`, choose **Explore contracts** and select **Test contract freeze**. The catalog separates API files, inferred drafts and HTTP routes found in source. A route outside OpenAPI can be intentional. Filter to **With source callers** to see who depends on it.
@@ -354,15 +402,15 @@ tessera check \
 
 ## How Tessera itself ships
 
-To verify application discovery locally, run `make test-projects` with Git, Go, jq and Helm installed. The command downloads nine pinned revisions into a temporary directory, scans each twice and checks selected relationships and repeatability. It never starts the applications or contacts a cluster. For offline use, set `TESSERA_SAMPLES_DIR` to a directory containing clean checkouts at the revisions listed in `scripts/check-public-projects.sh`. Name each checkout after the repository.
+To verify application discovery locally, run `make test-projects` with Git, Go, jq and Helm installed. The command downloads eleven pinned revisions into a temporary directory, scans each twice and checks selected relationships and repeatability. It never starts the applications or contacts a cluster. For offline use, set `TESSERA_SAMPLES_DIR` to a directory containing clean checkouts at the revisions listed in `scripts/check-public-projects.sh`. Name each checkout after the repository.
 
-The tests check the version call in Airflow, Superset's theme endpoint, 255 Flask-AppBuilder route matches and ambiguous database instances, the cart calls in Online Boutique and the OpenTelemetry Demo, the voting app's emoji client, eShop's event bus reference and etcd's gRPC interfaces. The Airflow check also matches 139 public routes and 38 separately documented UI routes to source registrations. The [Python SDK check](../getting-started/airflow.md#add-a-separately-released-sdk) compares a second checkout against both the full server and a standalone API file. It verifies that the 134 shared operations produce one general link and zero inferred calls from generated methods. The suite tightens the polling interval in a copy of Airflow's API and checks the exact query parameter. It removes the pattern on eShop catalog IDs and checks that all seven affected responses are flagged while both requests remain compatible. It also deletes a shared response field from a copy of etcd's Swagger file and checks both affected operations.
+The checks cover LibreDesk’s frontend calls to its Go service and Immich’s CLI upload operation. The tests check the version call in Airflow, Superset's theme endpoint, 255 Flask-AppBuilder route matches and ambiguous database instances, the cart calls in Online Boutique and the OpenTelemetry Demo, the voting app's emoji client, eShop's event bus reference and etcd's gRPC interfaces. The Airflow check also matches 139 public routes and 38 separately documented UI routes to source registrations. The [Python SDK check](../getting-started/airflow.md#add-a-separately-released-sdk) compares a second checkout against both the full server and a standalone API file. It verifies that the 134 shared operations produce one general link and zero inferred calls from generated methods. The suite tightens the polling interval in a copy of Airflow's API and checks the exact query parameter. It removes the pattern on eShop catalog IDs and checks that all seven affected responses are flagged while both requests remain compatible. It also deletes a shared response field from a copy of etcd's Swagger file and checks both affected operations.
 
 In Bank of Anthos, the tests check four Python HTTP calls against Flask and Spring routes. They also check that five clients resolve to the right database using source references and checked-in Kubernetes configuration. A dependency can identify a service without identifying an operation. Calls through custom wrappers need stronger evidence, such as matching traces.
 
 For Kubernetes, the suite verifies Online Boutique's workload count, Service alias and checkout connection. It renders the pinned Airflow chart locally with the bundled PostgreSQL dependency. Expect eight workloads and 51 Secret references. The headless PostgreSQL Service belongs to the database workload. Secret references alone establish no calls, so this map has zero edges. Send traces to see which workloads actually communicate.
 
-To run the same checks on GitHub, open the CI workflow, select **Run workflow** and enable **Check discovery against nine pinned open-source projects**. Ordinary pushes and pull requests skip the external downloads.
+To run the same checks on GitHub, open the CI workflow, select **Run workflow** and enable **Check discovery against pinned open-source projects**. Ordinary pushes and pull requests skip the external downloads.
 
 The [CI workflow](https://github.com/ashita-ai/tessera/actions/workflows/ci.yml) exercises the Go race suite against SQLite and PostgreSQL, verifies frontend tests and builds the Dockerfile from source. Native Linux runners for AMD64 and Arm64 build and start the release containers, check the embedded UI and inspect a seeded pending review. Linux, macOS and Windows runners each launch the matching AMD64 and Arm64 binaries on native hardware. The test opens a map from a fresh project and verifies the embedded UI. It exports a client span and server span separately, then checks that the graph records one call to the correct route, the initial scan stays unchanged and the project contains no unexpected files.
 

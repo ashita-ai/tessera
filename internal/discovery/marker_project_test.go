@@ -184,6 +184,55 @@ def create(): pass`,
 	}
 }
 
+func TestComposeRootGoCommandAndNestedClient(t *testing.T) {
+	files := map[string]string{
+		"go.mod":          "module example.org/inventory/v2\n",
+		"cmd/main.go":     "package main\nfunc main() {}",
+		"cmd/http.go":     "package main\nfunc register() { http.HandleFunc(\"GET /items/{id}\", read) }",
+		"ui/package.json": `{"scripts":{"dev":"vite"}}`,
+		"ui/client.ts":    "import lib from 'axios'\nconst client = lib.create({timeout: 500})\nclient.get('/items/1')",
+		"ui/a.cy.js":      "cy.request('/items/2')",
+		"ui/b.cy.ts":      "cy.request('/items/3')",
+	}
+	const route = "GET /items/{id}"
+	for _, tc := range []struct {
+		name, services, owner string
+		apps                  []string
+	}{
+		{"exact image basename", "  api: {image: 'host:5432/registry/inventory:stable'}", "api", []string{"api", "ui"}},
+		{"other image", "  api: {image: 'org/inventory-helper'}", "inventory", []string{"api", "inventory", "ui"}},
+		{"ambiguous image", "  api: {image: 'org/inventory'}\n  worker: {image: 'org/inventory'}", "inventory", []string{"api", "inventory", "ui", "worker"}},
+		{"explicit root", "  api: {image: 'org/inventory'}\n  store: {build: .}", "store", []string{"api", "store", "ui"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			files["compose.yaml"] = "services:\n" + tc.services + "\n"
+			r := markerApps(t, files)
+			checkMarkerNames(t, r, tc.apps...)
+			if r.RouteLocations[tc.owner][route] != "cmd/http.go:2" || len(r.RouteLocations["ui"]) != 0 {
+				t.Fatalf("wrong route ownership: %v", r.RouteLocations)
+			}
+			if len(r.Dependencies) != 1 || r.Dependencies[0].Consumer != "ui" ||
+				r.Dependencies[0].Producer != tc.owner || r.Dependencies[0].Source != "code:http" ||
+				r.Dependencies[0].OperationKey != route || r.Dependencies[0].Evidence != "ui/client.ts:3" {
+				t.Fatalf("wrong client attribution: %+v", r.Dependencies)
+			}
+		})
+	}
+}
+
+func TestComposeRootImageDoesNotClaimNestedGoModule(t *testing.T) {
+	r := markerApps(t, map[string]string{
+		"go.mod":       "module example.org/inventory\n",
+		"compose.yaml": "services:\n  api: {image: org/inventory}\n",
+		"cmd/go.mod":   "module example.org/indexer\n",
+		"cmd/main.go":  "package main\nfunc main() { http.HandleFunc(\"POST /index\", run) }",
+	})
+	checkMarkerNames(t, r, "api", "cmd")
+	if len(r.RouteLocations["api"]) > 0 || r.RouteLocations["cmd"]["POST /index"] != "cmd/main.go:2" {
+		t.Fatalf("root stole the nested command: %v", r.RouteLocations)
+	}
+}
+
 func TestMarkerOwnershipWithLocalContracts(t *testing.T) {
 	root := t.TempDir()
 	write := func(f, s string) { mustWriteFile(t, filepath.Join(root, f), s) }

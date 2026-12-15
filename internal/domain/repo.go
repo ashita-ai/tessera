@@ -53,6 +53,9 @@ type DiscoveredService struct {
 
 // DiscoveredSpecInfo describes an API specification file assigned to a discovered service.
 type DiscoveredSpecInfo struct {
+	// Local explore snapshots link only unambiguous, imported interfaces.
+	InterfaceID   string   `json:"interface_id,omitempty"`
+	OperationKeys []string `json:"operation_keys,omitempty"`
 	ServiceName   string   `json:"service_name"`
 	InterfaceName string   `json:"interface_name"`
 	RelPath       string   `json:"rel_path"`

@@ -126,6 +126,9 @@ data: {token: private-test-value}
 					t.Fatal(err)
 				}
 				scan := checkWorkspace(t, get(scanPath, "", 200))
+				if spec := scan.Specs[0]; spec.InterfaceID == "" || len(spec.OperationKeys) != 1 || spec.OperationKeys[0] != "GET /books" {
+					t.Fatalf("missing imported API map: %+v", spec)
+				}
 				if !scan.Imported || scan.Report == nil || len(scan.Report.ServicesDiscovered) != 2 {
 					t.Fatalf("unexpected workspace import: %+v", scan)
 				}

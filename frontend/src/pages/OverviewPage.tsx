@@ -1,7 +1,8 @@
 import { useMemo, useState } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, type AuditEvent, type ChangeSet } from "@/lib/api";
+import { ApiMap } from "@/components/graph/ApiMap";
 import { ReviewPrompt } from "@/components/diff/ReviewPrompt";
 import { usePendingReviews } from "@/lib/useChangeSets";
 import { pendingReviewsPath } from "@/lib/reviewSearch";
@@ -131,6 +132,9 @@ export function OverviewPage() {
 
   const { data: health, isPending: healthPending } = useQuery(cachedHealthQuery);
   const explore = health?.explore;
+  const [params] = useSearchParams();
+  const hasApiMap = explore && explore.source !== "kubernetes";
+  const showApiMap = hasApiMap && params.get("view") === "api";
   const scanLabel = explore?.source === "kubernetes" ? "Manifest scan"
     : explore?.source === "workspace" ? "Workspace scan" : "Code scan";
   const linkHint = explore?.source === "workspace" ? "Caller → provider · Links may come from bundled specs."
@@ -239,6 +243,18 @@ export function OverviewPage() {
 
   return (
     <div className="space-y-5 animate-enter">
+      {hasApiMap && (
+        <nav aria-label="Map view" className="flex flex-wrap items-center gap-1 text-sm font-medium">
+          {([["Service map", "/", !showApiMap], ["API map", "/?view=api", showApiMap]] as const).map(([name, href, active]) => (
+            <Link key={name} to={href} aria-current={active ? "page" : undefined}
+              className={cn("rounded-lg px-3 py-2", active ? "bg-accent-dim text-accent" : "text-t2 hover:bg-bg-hover")}>
+              {name}
+            </Link>
+          ))}
+          <Link className="ml-auto px-2 py-2 text-xs text-accent hover:underline" to="/contracts">Contracts →</Link>
+        </nav>
+      )}
+      {showApiMap ? <ApiMap /> : <>
       {explore && <ExploreSummary graph={topoError ? undefined : topoData} session={explore} navigation={navigation} onWatch={setWatchTraces} />}
       {onboarding && topoData && !teamFilter && graph.nodes.length === 0 && !topoError && (
         <section className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-accent/30 bg-accent-dim p-5">
@@ -712,7 +728,13 @@ export function OverviewPage() {
                     )}
                   </div>
 
-                  <div className="border-t border-line p-3">
+                  <div className="space-y-2 border-t border-line p-3">
+                    {hasApiMap && nodeKind === "service" && (
+                      <Link to={"/?view=api&service=" + encodeURIComponent(selectedNode.name)}
+                        className="block rounded-md border border-line-strong px-3 py-2 text-center text-xs font-medium text-accent">
+                        View calls in API map →
+                      </Link>
+                    )}
                     <Link
                       to={`/services/${selectedNode.id}`}
                       className="flex w-full items-center justify-center gap-1.5 rounded-md bg-accent px-3 py-2 text-xs font-semibold text-bg transition-opacity hover:opacity-90"
@@ -852,6 +874,7 @@ export function OverviewPage() {
         </div>
       </div>
       {(explore || singleReview) && metrics}
+      </>}
     </div>
   );
 }

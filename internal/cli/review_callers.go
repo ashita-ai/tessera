@@ -23,14 +23,16 @@ type reviewCallerScan struct {
 // Each explore session owns one index for its fixed project directory.
 // Only the base commit is reusable. Parse the working tree on every request.
 type reviewCallerIndex struct {
-	declarations map[reviewOperation][]domain.InferredDepInfo
-	wire         *wireCallIndex
-	routes       *discovery.RouteIndex
-	commit       string
-	owners       map[reviewOperation]int
-	operations   map[string][]reviewOperation
-	unreadable   map[string]error
-	byOperation  map[reviewOperation][]domain.InferredDepInfo
+	registrations map[string]map[string]string
+	matches       []domain.RouteMatch
+	declarations  map[reviewOperation][]domain.InferredDepInfo
+	wire          *wireCallIndex
+	routes        *discovery.RouteIndex
+	commit        string
+	owners        map[reviewOperation]int
+	operations    map[string][]reviewOperation
+	unreadable    map[string]error
+	byOperation   map[reviewOperation][]domain.InferredDepInfo
 }
 
 func (idx *reviewCallerIndex) annotate(ctx context.Context, dir string, r *reviewReport, routes bool) {
@@ -50,7 +52,7 @@ func (idx *reviewCallerIndex) annotate(ctx context.Context, dir string, r *revie
 			Commit:  r.BaseCommit,
 			Summary: "Possible callers from tracked source in the base revision. Missing matches do not establish that an operation is unused.",
 		}
-	} else if !routes || len(r.edits) == 0 {
+	} else if !routes || (len(r.edits) == 0 && r.candidate == nil) {
 		return
 	}
 	if idx.commit != r.BaseCommit || wire && idx.wire == nil {
@@ -83,13 +85,17 @@ func (idx *reviewCallerIndex) annotate(ctx context.Context, dir string, r *revie
 		*idx = next
 	}
 	if wire {
-		idx.wire.match(r.WireScan)
+		idx.wire.match(r.WireScan, r.candidate != nil)
 	}
 	if r.Breaking > 0 {
 		r.matchCallers(idx)
 	}
 	if routes {
-		if err := r.RouteScan.compare(ctx, dir, r.HeadCommit, idx.routes); err != nil {
+		if len(r.edits) == 0 && r.candidate != nil {
+			*r.candidate = *idx
+			return
+		}
+		if err := r.RouteScan.compare(ctx, dir, r.HeadCommit, idx.routes, r.candidate); err != nil {
 			r.RouteScan.Error = err.Error()
 		} else if r.freeze {
 			r.compareRouteCallers(ctx, dir, idx.routes)
@@ -140,6 +146,7 @@ func indexReviewCallers(found *discovery.AutoDetectResult) reviewCallerIndex {
 		}
 	}
 	return reviewCallerIndex{
+		registrations: found.RouteLocations, matches: found.RouteMatches,
 		routes: discovery.NewRouteIndex(found), declarations: declarations,
 		owners: owners, operations: operations, unreadable: unreadable, byOperation: byOperation,
 	}

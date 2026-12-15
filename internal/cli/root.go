@@ -42,6 +42,7 @@ func NewRootCmd() *cobra.Command {
 		newServeCmd(),
 		newScanCmd(),
 		newReviewCmd(),
+		newWatchCmd(),
 		newDiscoverCmd(),
 		newDiffCmd(),
 		newCheckCmd(),

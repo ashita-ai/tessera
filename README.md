@@ -28,6 +28,7 @@ Suppose Orders drops `currency` from `GET /orders/{id}`. Two services call it. C
 | A Git checkout | `tessera review --head HEAD -f brief` | The latest commit compared with its first parent |
 | Uncommitted edits | `tessera review -f brief` | Tracked changes against `HEAD`. New files must be staged to be included. |
 | A service map | `tessera explore .` | Open **Explore contracts** to see API files, routes outside OpenAPI and callers |
+| A team alert | `tessera explore .` | Open **API map → Watch**, preview a message and [export a rule for CI](docs/guides/ci-cd.md#watch-an-operation) |
 | A compatibility freeze | `tessera explore . --head HEAD` | Choose **Explore contracts → Test contract freeze** to replay the last commit |
 | An empty machine | `tessera demo` | A pending review, sample traffic and two consumers of the same endpoint |
 

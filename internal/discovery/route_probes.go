@@ -25,6 +25,13 @@ type probeIndex map[calledOperation][]ProbeReference
 // MissingFromFS compares registrations and checks whether current deployment
 // files still refer to a removed path. Never promote probes to service calls.
 func (base *RouteIndex) MissingFromFS(project string, tree fs.FS) ([]RouteRemoval, error) {
+	removed, _, err := base.CompareRoutesFS(project, tree)
+	return removed, err
+}
+
+// CompareRoutesFS returns the candidate evidence used for the comparison
+// so operation watches can validate both revisions without rescanning.
+func (base *RouteIndex) CompareRoutesFS(project string, tree fs.FS) ([]RouteRemoval, *AutoDetectResult, error) {
 	probes := probeIndex{}
 	for _, r := range base.routes {
 		if strings.HasPrefix(r.Route, "GET /") && !strings.ContainsAny(r.Route, "{}*") {
@@ -33,7 +40,7 @@ func (base *RouteIndex) MissingFromFS(project string, tree fs.FS) ([]RouteRemova
 	}
 	current, err := AutoDetectFS(project, tree, AutoDetectOptions{reviewProbes: probes})
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	removed := base.MissingFrom(current)
 	for i, r := range removed {
@@ -43,7 +50,7 @@ func (base *RouteIndex) MissingFromFS(project string, tree fs.FS) ([]RouteRemova
 		})
 		removed[i].Probes = slices.Compact(refs)
 	}
-	return removed, nil
+	return removed, current, nil
 }
 
 // Limit the decoded fields to the probe target. Paths are used for matching
