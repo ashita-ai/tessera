@@ -272,6 +272,10 @@ func runServer(cmd *cobra.Command, cfg config.Config, start serverStart) error {
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 
+	var waiting previewConnections
+	if cfg.Explore != nil || start.localDemo {
+		httpSrv.ConnState = waiting.track
+	}
 	if cfg.Explore != nil {
 		var review http.Handler
 		if workspace != nil || scanTarget != "" {
@@ -329,6 +333,9 @@ func runServer(cmd *cobra.Command, cfg config.Config, start serverStart) error {
 				stop := time.AfterFunc(5*time.Second, grpcSrv.Stop)
 				defer stop.Stop()
 				grpcSrv.GracefulStop()
+			}
+			if httpSrv.ConnState != nil {
+				waiting.stop()
 			}
 			shutdownErr := httpSrv.Shutdown(shutCtx)
 			return errors.Join(shutdownErr, otlpRx.FlushPeerHints(shutCtx, true))
