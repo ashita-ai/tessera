@@ -6,7 +6,13 @@ Start with the question “If I change this field, who could break?” An agent 
 
 ## Connect a checkout
 
-From the project root, run `command -v tessera` and `pwd -P` to find both absolute paths on macOS or Linux. Use these in the MCP client configuration. The example uses a client that accepts `mcpServers`. The client starts a local process and uses its standard input and output for JSON-RPC.
+In the checkout the agent should read, run the following command with the installed binary.
+
+```sh
+tessera mcp --local . --print-config
+```
+
+The command prints JSON with absolute paths and exits. Review the paths before sharing the output. The example below uses placeholders for your installation and project.
 
 ```json
 {
@@ -19,11 +25,15 @@ From the project root, run `command -v tessera` and `pwd -P` to find both absolu
 }
 ```
 
+If the client accepts `mcpServers`, merge just the `tessera` entry into its settings. Keep existing servers. Otherwise enter `command` and each `args` item separately in its stdio settings. Restart the client connection and look for `tessera_context`. The client runs the process and sends JSON-RPC over standard input. Running the command without `--print-config` in a terminal waits for those messages.
+
 This configuration reads one directory selected at startup. It works offline without importing a map, opening a database or starting the application. Git is required for comparisons. A directory without a local commit offers context and impact. Restart the client after creating the first commit to enable Git tools. For a fixed comparison, add `"--base", "origin/main", "--head", "HEAD"` to the arguments. Tessera resolves explicit revisions at startup. Without `--head`, context and review reread local files on each call. Without either flag, the baseline follows local `HEAD`.
 
 Try this prompt on a clean repository.
 
 > Find one operation where you can show both sides of the call. Cite the caller and registration. Look for a recent contract change, inspect the highest priority finding and propose one test that could disprove the risk. Tell me what you couldn't verify.
+
+To pin the configuration to a pair of commits, add `--head HEAD` and optionally `--base <revision>` when printing it. Explicit revisions are saved as full Git object IDs and remain fixed across client restarts. Omit both flags for day-to-day work so each review follows the checkout.
 
 ## Trace across projects
 
@@ -33,7 +43,7 @@ Repeat `--local` to connect client and server checkouts, SDK directories or indi
 tessera mcp --local testdata/storefront --local testdata/specs/catalog.yaml
 ```
 
-For a client configuration, replace the `args` array above with the following array and use absolute paths.
+Add `--print-config` to the command to generate a client entry with both inputs. The `args` array will look like this.
 
 ```json
 ["mcp", "--local", "/path/to/storefront", "--local", "/path/to/specs/catalog.yaml"]

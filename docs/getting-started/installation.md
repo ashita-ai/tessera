@@ -21,6 +21,8 @@ For a different location, use `make install PREFIX="$HOME/tools"` to install int
 
 After changing the frontend, use Node.js 22 and npm to run `make all`, then `make install` to update the installed copy. See [contributing](../contributing.md) for the full verification steps.
 
+For a coding agent, run `tessera mcp --local . --print-config` from the project it should inspect. [Connect the generated entry](../guides/mcp-agents.md#connect-a-checkout) to your client.
+
 Next, [trace your own code](quickstart.md) or [review a broken client](first-review.md) in a temporary checkout.
 
 ## Run a downloaded binary

@@ -4,7 +4,7 @@ import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
 import { chmodSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, join, resolve } from "node:path";
+import { basename, isAbsolute, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 
 const [, , directory, version, option] = process.argv;
@@ -46,8 +46,15 @@ try {
   app: {image: app, depends_on: [catalog]}
   catalog: {image: catalog}
 `);
-  const agent = execFileSync(binary, ["mcp", "--local", "."], {
+  const config = JSON.parse(execFileSync(binary, ["mcp", "--local", ".", "--print-config"], {
     cwd, encoding: "utf8", timeout: 15000,
+  }));
+  const { command, args } = config.mcpServers.tessera;
+  assert(isAbsolute(command) && isAbsolute(args[2]));
+  assert.deepEqual(args.slice(0, 2), ["mcp", "--local"]);
+  // A desktop client need not use the working directory of the checkout.
+  const agent = execFileSync(command, args, {
+    cwd: directory, encoding: "utf8", timeout: 15000,
     input: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "tessera_context" } }) + "\n",
   });
   const { result } = JSON.parse(agent);

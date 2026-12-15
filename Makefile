@@ -1,4 +1,6 @@
-PREFIX ?= $(HOME)/.local
+ifeq ($(origin PREFIX),undefined)
+PREFIX := $(value HOME)/.local
+endif
 
 .PHONY: all ui build install test test-projects vet demo clean
 
@@ -12,9 +14,11 @@ ui:
 build:
 	CGO_ENABLED=0 go build -ldflags="-s -w" -o bin/tessera ./cmd/tessera
 
+# Preserve literal dollar signs and quotes in user-supplied install paths.
+install: export TESSERA_BINDIR := $(value DESTDIR)$(value PREFIX)/bin
 install: build
-	mkdir -p "$(DESTDIR)$(PREFIX)/bin"
-	install -m 755 bin/tessera "$(DESTDIR)$(PREFIX)/bin/tessera"
+	mkdir -p "$$TESSERA_BINDIR"
+	install -m 755 bin/tessera "$$TESSERA_BINDIR/tessera"
 
 test:
 	go test -race -v ./cmd/... ./internal/...

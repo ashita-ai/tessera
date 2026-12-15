@@ -3,9 +3,10 @@
 set -euo pipefail
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-make install PREFIX="$work/user prefix"
-export PATH="$work/user prefix/bin:$PATH"
-test "$(command -v tessera)" = "$work/user prefix/bin/tessera"
+prefix="$work/"'user prefix $5'
+make install PREFIX="$prefix"
+export PATH="$prefix/bin:$PATH"
+test "$(command -v tessera)" = "$prefix/bin/tessera"
 shop=$(TMPDIR="$work" sh docs/getting-started/bookshop.sh)
 cd "$shop"
 

@@ -36,7 +36,7 @@ func NewRootCmd() *cobra.Command {
 		Long:          "Trace calls from code to API contracts and check what a change could break.\nStart in a checkout with tessera explore . or connect an agent with tessera mcp --local .",
 	}
 	root.Example = `  tessera explore .               # Inspect a local map in your browser
-  tessera mcp --local .           # Give a coding agent read-only checkout tools
+  tessera mcp --local . --print-config  # Get JSON for your agent’s MCP client
   tessera review -f brief         # Review tracked edits against HEAD
   tessera review --head HEAD      # Compare the latest commit with its first parent
   tessera scan .                  # List services and dependencies in the terminal
@@ -347,11 +347,16 @@ func newMapCmd() *cobra.Command {
 
 func newMCPCmd() *cobra.Command {
 	var dbURL, base, head string
+	var printConfig bool
 	var local []string
 	cmd := &cobra.Command{
 		Use:   "mcp",
 		Args:  cobra.NoArgs,
 		Short: "Run Tessera MCP server over stdio for AI coding agents",
+		Long:  "Generate a local client configuration with --local . --print-config. Without --print-config, the server waits for JSON-RPC messages on stdin. Omit --local only for a database-backed session.",
+		Example: `  tessera mcp --local . --print-config
+  tessera mcp --local ./storefront --local ./catalog.yaml --print-config
+  tessera mcp --local . --head HEAD`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if cmd.Flags().Changed("local") {
 				inputs, err := resolveScanInputs(local)
@@ -370,13 +375,28 @@ func newMCPCmd() *cobra.Command {
 						return err
 					}
 					defer workspace.Close()
+					if printConfig {
+						return writeMCPConfig(cmd.OutOrStdout(), inputs.workspace, "", "")
+					}
 					return mcp.ServeLocal(cmd.Context(), cmd.InOrStdin(), cmd.OutOrStdout(), &localProject{workspace: workspace})
 				}
 				project, err := newLocalProject(cmd.Context(), inputs.directory, base, head, cmd.Flags().Changed("base"), cmd.Flags().Changed("head"))
 				if err != nil {
 					return err
 				}
+				if printConfig {
+					// Explicit comparisons stay pinned across restarts. The default
+					// working tree must still follow HEAD on every comparison.
+					var pinned string
+					if cmd.Flags().Changed("base") || cmd.Flags().Changed("head") {
+						pinned = project.base
+					}
+					return writeMCPConfig(cmd.OutOrStdout(), []string{project.dir}, pinned, project.head)
+				}
 				return mcp.ServeLocal(cmd.Context(), cmd.InOrStdin(), cmd.OutOrStdout(), project)
+			}
+			if printConfig {
+				return fmt.Errorf("--print-config requires --local. Try tessera mcp --local . --print-config")
 			}
 			if cmd.Flags().Changed("base") || cmd.Flags().Changed("head") {
 				return fmt.Errorf("--base and --head require --local")
@@ -397,6 +417,7 @@ func newMCPCmd() *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVar(&dbURL, "db", "", "Database URL (sqlite://./tessera.db or postgres://...)")
+	cmd.Flags().BoolVar(&printConfig, "print-config", false, "Print local mcpServers JSON with absolute paths and exit without starting the server")
 	cmd.Flags().StringArrayVar(&local, "local", nil, "Local project directory or API file. Repeat for cross-project context and impact without Git comparisons")
 	cmd.Flags().StringVar(&base, "base", "HEAD", "Local review baseline (defaults to the first parent with --head)")
 	cmd.Flags().StringVar(&head, "head", "", "Pin local context and review to a Git commit instead of working files")
