@@ -181,3 +181,73 @@ func TestRebaseOverlap(t *testing.T) {
 		t.Fatal("applied decision to a new version")
 	}
 }
+
+// Edits to independent keys can still contradict one another. Only a
+// valid combined document should result in a replacement token.
+func TestRebaseCombinedConstraints(t *testing.T) {
+	limit := func(doc, rule string) string {
+		return strings.Replace(doc, "type: string", "type: string\n                    "+rule, 1)
+	}
+	const definition = "\ncomponents: {schemas: {Code: {type: string}}}\n"
+	cases := []struct {
+		name, base, active, proposed string
+		want                         []string
+	}{
+		{"empty range", ordersHTTPv1, limit(ordersHTTPv1, "minLength: 5"), limit(ordersHTTPv2BreakCurrency, "maxLength: 3"), []string{"minLength", "maxLength", "id"}},
+		{"single length", ordersHTTPv1, limit(ordersHTTPv1, "minLength: 5"), limit(ordersHTTPv2BreakCurrency, "maxLength: 5"), nil},
+		{"deleted target", ordersHTTPv1 + definition, ordersHTTPv1, strings.Replace(ordersHTTPv2BreakCurrency, "type: string", "$ref: '#/components/schemas/Code'", 1) + definition, []string{"cannot resolve", "Code"}},
+	}
+	for name, dsn := range testDatabases(t) {
+		t.Run(name, func(t *testing.T) {
+			ctx := t.Context()
+			st, err := sqlstore.Open(ctx, dsn)
+			requireOK(t, err)
+			defer st.Close()
+			c := coordinator.New(st, engine.NewRegistry(openapi.New()), nil, false)
+			for _, tc := range cases {
+				t.Run(tc.name, func(t *testing.T) {
+					svc := &domain.Service{Name: uuid.NewString()}
+					requireOK(t, st.CreateService(ctx, svc))
+					_, err := c.Publish(ctx, submission(svc.ID, tc.base))
+					requireOK(t, err)
+					proposal, err := c.Publish(ctx, submission(svc.ID, tc.proposed))
+					requireOK(t, err)
+					if proposal.ChangeSet == nil {
+						t.Fatal("no proposal")
+					}
+					id := proposal.ChangeSet.ID
+					active, err := c.Publish(ctx, submission(svc.ID, tc.active))
+					requireOK(t, err)
+					if len(active.Contracts) != 1 {
+						t.Fatal("could not publish active constraint")
+					}
+					plan, err := c.PreviewRebase(ctx, id, nil)
+					requireOK(t, err)
+					if tc.want == nil {
+						if plan.Status != "ready" || plan.Token == "" || plan.Check == nil || len(plan.Conflicts) > 0 {
+							t.Fatalf("blocked compatible bounds: %+v", plan)
+						}
+						return
+					}
+					if plan.Status != "conflict" || plan.Token != "" || plan.Check != nil || len(plan.Conflicts) != 1 {
+						t.Fatalf("incompatible merge was offered: %s, token=%t, plan=%t", plan.Status, plan.Token != "", plan.Check != nil)
+					}
+					issue := plan.Conflicts[0]
+					for _, key := range tc.want {
+						if !strings.Contains(issue.Message, key) {
+							t.Errorf("missing %s in %q", key, issue.Message)
+						}
+					}
+					if _, err = c.RebaseChangeSet(ctx, id, "stale", "owner", nil); !errors.Is(err, domain.ErrConflict) {
+						t.Fatal("applied a blocked rebase")
+					}
+					current, err := st.GetChangeSet(ctx, id)
+					requireOK(t, err)
+					if current.Status != proposal.ChangeSet.Status {
+						t.Fatalf("changed the old review: %v", current.Status)
+					}
+				})
+			}
+		})
+	}
+}

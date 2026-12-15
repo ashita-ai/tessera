@@ -251,6 +251,17 @@ func invalidContract(file reviewFile) briefFinding {
 	case strings.Contains(msg, "cannot resolve ") && strings.Contains(msg, "Bundle references into a single OpenAPI document"):
 		problem = "unresolved OpenAPI reference"
 	}
+	if limits := file.emptyRange; limits != nil {
+		if phase == "contract" {
+			phase = "candidate"
+		}
+		keys := limits.Lower + " and " + limits.Upper
+		if limits.Step {
+			keys = limits.Lower + ", " + limits.Upper + " and multipleOf"
+		}
+		problem = "empty range for " + keys
+		f.Action = fmt.Sprintf("Check %s in the %s. Choose a range that admits at least one value of the declared type, then repeat the comparison.", keys, phase)
+	}
 	if ref := file.Reference; ref != nil {
 		f.Reference = ref
 		phase = ref.Side

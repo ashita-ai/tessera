@@ -18,6 +18,7 @@ import (
 	"github.com/ashita-ai/tessera/internal/discovery"
 	"github.com/ashita-ai/tessera/internal/domain"
 	"github.com/ashita-ai/tessera/internal/engine"
+	"github.com/ashita-ai/tessera/internal/engine/openapi"
 )
 
 // ErrBreaking lets main set a failing exit status without polluting JSON output.
@@ -39,6 +40,7 @@ type reviewReport struct {
 }
 
 type reviewFile struct {
+	emptyRange       *openapi.EmptyRangeError
 	Reference        *referenceSites `json:"unresolved_reference,omitempty"`
 	reads            map[string]discovery.ResponseRead
 	Partial          *partialReview `json:"partial_review,omitempty"`

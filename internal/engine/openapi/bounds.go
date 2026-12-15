@@ -87,6 +87,10 @@ func (r *resolver) parseBounds(raw map[string]any) map[string]bound {
 		var b bound
 		if present {
 			b.Value = r.boundValue(key, value)
+			if boundType(key) != numberType && strings.ContainsAny(b.Value, "-.") {
+				r.err = fmt.Errorf("%s must be a nonnegative integer", key)
+				return nil
+			}
 		}
 		if boundType(key) == numberType {
 			name := "exclusiveMinimum"
@@ -173,4 +177,56 @@ func combineBounds(parts []*schema, alternatives bool) map[string]bound {
 		}
 	}
 	return out
+}
+
+// EmptyRangeError identifies a pair of constraints whose intersection
+// cannot admit a value. The exported keywords are safe for agent briefs.
+type EmptyRangeError struct {
+	Step         bool
+	Lower, Upper string
+	low, high    bound
+}
+
+func (e *EmptyRangeError) Error() string {
+	if e.Step {
+		return fmt.Sprintf("no value satisfies multipleOf between %s %s and %s %s", e.Lower, e.low, e.Upper, e.high)
+	}
+	if e.low.compare(e.high) == 0 {
+		return fmt.Sprintf("exclusive bound excludes the only value allowed by %s and %s", e.Lower, e.Upper)
+	}
+	return fmt.Sprintf("%s %s is above %s %s, leaving no possible value", e.Lower, e.low, e.Upper, e.high)
+}
+
+// checkBounds applies equally to adjacent keywords and intersections.
+// If a second type is allowed (including null), a value of that type
+// might still satisfy the schema. Avoid claiming the range is empty.
+func (s *schema) checkBounds() error {
+	if len(s.bounds) < 2 || s.types == 0 {
+		return nil
+	}
+	for _, lower := range []string{"minimum", "minLength", "minItems", "minProperties"} {
+		if s.types&^boundType(lower) != 0 {
+			continue
+		}
+		upper := "max" + lower[3:]
+		low, hasMin := s.bounds[lower]
+		high, hasMax := s.bounds[upper]
+		if !hasMin || !hasMax {
+			continue
+		}
+		if s.types == integerType {
+			low, high = low.integer(true), high.integer(false)
+		}
+		order := low.compare(high)
+		if order > 0 || order == 0 && (low.Exclusive || high.Exclusive) {
+			return &EmptyRangeError{Lower: lower, Upper: upper, low: low, high: high}
+		}
+		if lower == "minimum" && s.multipleOf != nil {
+			first, last := multipleLimits(low, high, s.multipleOf)
+			if first.Cmp(last) > 0 {
+				return &EmptyRangeError{Lower: lower, Upper: upper, low: low, high: high, Step: true}
+			}
+		}
+	}
+	return nil
 }

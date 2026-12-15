@@ -139,7 +139,9 @@ On a `REGISTRATION_MISSING` finding, look for `test_reference` in `evidence`. It
 
 An `INVALID_CONTRACT` finding fails the gate. When the same file keeps failing, use `tessera_history` to find entries with `partial_hint_count`. This counts displayable leads across all pages. Pass the entry’s `head_commit` as `commit` to `tessera_review`.
 
-Check the finding for two kinds of evidence.
+For an empty range, the brief names the conflicting keywords. Check that at least one value of the declared type fits the combined limits. Include exclusive endpoints and `multipleOf` in that check.
+
+For unresolved references and duplicate paths, look for two kinds of evidence.
 
 - **Missing local schema**. For a simple unresolved `#/components/schemas/…` pointer used directly under `paths`, `unresolved_reference.side` identifies the failing baseline or candidate. Read `lines` in that revision to locate up to five literal references. `omitted` counts additional lines. Check the spelling and the schema definition there. The brief leaves out raw reference values.
 - **Possible changes elsewhere**. Look for `partial_review`. Tessera can compare copies that exclude every occurrence of a duplicate path, or every path using the same unresolved pointer in either version (`reason: unresolved_schema`). It removes those paths from both copies and leaves your files untouched. If the remaining comparison fails, it returns no hints.

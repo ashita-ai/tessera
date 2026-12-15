@@ -296,6 +296,10 @@ func (r *resolver) localSchema(raw map[string]any, depth, level int, request boo
 		}
 		s.multipleOf = effectiveStep(step, s.types)
 	}
+	if err := s.checkBounds(); err != nil {
+		r.err = err
+		return nil
+	}
 	if props != nil {
 		s.properties = make(map[string]*schema, len(props))
 		for _, name := range sortedKeys(props) {

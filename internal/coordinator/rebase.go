@@ -85,7 +85,7 @@ func (c *Coordinator) previewRebase(ctx context.Context, cs *domain.ChangeSet, c
 	}
 	if len(preview.Conflicts) != 0 {
 		preview.Status = "conflict"
-		preview.Summary = "Resolve the overlapping edits before resubmitting. The current review is unchanged."
+		preview.Summary = "Reconcile the conflicting edits before resubmitting. The current review is unchanged."
 		return preview, nil
 	}
 	check, err := c.Check(ctx, in)
@@ -160,6 +160,16 @@ func (c *Coordinator) mergeSubmission(ctx context.Context, b baselineChange, sub
 			conflict.Overlaps = overlaps
 			conflict.ActiveContractID = active.ID
 			return conflict, nil
+		}
+		// Independent pointers can still contradict one another or leave
+		// a dangling reference. Return a conflict with the interface and
+		// field before computing a replacement review or issuing a token.
+		eng, err := c.engines.Get(ch.Protocol)
+		if err != nil {
+			return nil, err
+		}
+		if _, err := eng.Parse(merged); err != nil {
+			return issue("Combined edits on " + err.Error()), nil
 		}
 		sub.RawSpec = merged
 	default:

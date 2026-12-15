@@ -69,6 +69,8 @@ Breaking changes on requests:
 
 An endpoint accepting a polling interval of zero seconds breaks existing callers if it starts requiring a positive number. OpenAPI 3.1 expresses that limit as `exclusiveMinimum: 0`. Swagger 2.0 and OpenAPI 3.0 use `minimum: 0` with `exclusiveMinimum: true`. For integers, a positive value is equivalent to `minimum: 1`. Tessera compares the effective limits so that equivalent rewrites do not require approval.
 
+Tessera reports an incomplete comparison if a typed field’s bounds leave no value of that type. This applies to adjacent keywords and `allOf`. For example, `minimum: 1.2` and `maximum: 1.8` allow numbers but exclude every integer. A `multipleOf` rule can also leave no permitted value. Length, item and property counts must be nonnegative integers. A nullable field can still admit null, so conflicting length limits alone do not establish an empty schema. These checks cover supported constraints. They do not prove arbitrary schemas satisfiable.
+
 For a payment amount, changing `multipleOf: 0.01` to `multipleOf: 0.05` rejects requests for 1.02. Reversing the change can break response readers that expect five-cent increments. Changing a step from 2 to 3 can break both deployment orders because each rule permits values the other rejects. During migration, values divisible by 6 satisfy both rules.
 
 Tessera requires positive finite steps and compares them as fractions after parsing the document. For integers, `multipleOf: 1.5` and `multipleOf: 3` are equivalent. An `allOf` requires the least common multiple of its steps. Tessera rejects combined steps above 4096 bits to bound computation. For untagged alternatives, Tessera checks the divisor guaranteed by every numeric branch and flags changed alternatives for review.

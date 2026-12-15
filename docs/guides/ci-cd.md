@@ -193,7 +193,10 @@ jq '{status, summary, conflicts, changes: .check.changes, consumers: .check.affe
 
 Tessera compares the reviewed baseline, the active contract and the proposed contract. It merges independent OpenAPI mapping edits and treats arrays as whole values. For example, a new published endpoint can coexist with a proposed response field removal. Verify the full merged specification, including references, descriptions and formatting, before replacing the review. Formatting and comments can change.
 
-If `status` is `conflict`, inspect each interface. Each overlap lists its JSON pointer, the old value, the active value and the proposed value as YAML fragments. A JSON null means that the key is absent. To keep the proposed version string and the active tags, create a file named `choices.json` with the interface name, the active contract ID from the preview and the relevant paths.
+If `status` is `conflict`, inspect `conflicts[].message` for each interface.
+
+- **No overlaps to choose from**. Two edits to different keys can still be incompatible. For example, the active contract sets `minLength: 5` on a string ID while the proposal adds `maxLength: 3`. The combined field cannot accept any string. Tessera withholds the replacement token. Reconcile the limits in the source, then check a new submission against the active contract. The pending review stays in place.
+- **Overlapping keys**. Each overlap lists its JSON pointer, the old value, the active value and the proposed value as YAML fragments. A JSON null means that the key is absent. To keep the proposed version string and the active tags, create a file named `choices.json` with the interface name, the active contract ID from the preview and the relevant paths.
 
 ```json
 {
