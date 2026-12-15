@@ -34,7 +34,18 @@ type impactReport struct {
 	NextAction string       `json:"next_action"`
 }
 
+// A write may be to local state. Never infer that the key reaches the
+// response, that a particular caller reads it or that a change will break.
+type handlerWrite struct {
+	Line  int    `json:"line"`
+	Key   string `json:"key"`
+	Named bool   `json:"named_in_success_response"`
+	Open  bool   `json:"allows_additional_properties"`
+}
+
 type impactHit struct {
+	writes        map[int]handlerWrite
+	Write         *handlerWrite `json:"handler_write,omitempty"`
 	linked        bool
 	ambiguous     bool
 	Service       string               `json:"service"`
@@ -136,8 +147,10 @@ func buildImpactIndex(tree fs.FS, found *discovery.AutoDetectResult) *impactInde
 		}
 	}
 	spans := discovery.GoRouteSpans(tree, locations)
+	python := map[string][]discovery.HandlerSpan{}
 	for loc, span := range discovery.PythonRouteSpans(tree, locations) {
 		spans[loc] = span
+		python[span.File] = append(python[span.File], span)
 	}
 	for service, routes := range found.RouteLocations {
 		for route, loc := range routes {
@@ -166,8 +179,19 @@ func buildImpactIndex(tree fs.FS, found *discovery.AutoDetectResult) *impactInde
 	index := &impactIndex{hits: hits}
 	reg := newEngineRegistry()
 	protos := map[string]map[string]grpcengine.OperationSite{}
+	writes := map[string]map[int]string{}
 	for _, spec := range found.Specs {
-		keys, err := reviewOperations(reg, spec)
+		var keys []reviewOperation
+		var responses map[string]openapi.ResponseKeySet
+		var err error
+		if spec.Protocol == domain.ProtocolOpenAPI && len(python) > 0 {
+			responses, err = openapi.ResponseKeys(spec.Content)
+			for key := range responses {
+				keys = append(keys, reviewOperation{spec.ServiceName, key})
+			}
+		} else {
+			keys, err = reviewOperations(reg, spec)
+		}
 		index.invalid = index.invalid || err != nil
 		var sites map[string][]openapi.OperationSite
 		var fields map[string]graphqlengine.OperationSite
@@ -198,6 +222,14 @@ func buildImpactIndex(tree fs.FS, found *discovery.AutoDetectResult) *impactInde
 			} else if field, ok := fields[k.key]; ok {
 				contract.Definition = &operationRange{field.Start, field.End}
 			}
+			if shape := responses[k.key]; shape.Fields != nil && hit.linked && len(hit.Registrations) == 1 {
+				if span := hit.Registrations[0].Handler; span != nil && len(python[span.File]) > 0 {
+					if _, ok := writes[span.File]; !ok {
+						writes[span.File] = discovery.PythonKeyWrites(tree, span.File, python[span.File])
+					}
+					hit.indexWrites(*span, writes[span.File], shape)
+				}
+			}
 			hit.Specs = append(hit.Specs, contract)
 		}
 	}
@@ -205,6 +237,20 @@ func buildImpactIndex(tree fs.FS, found *discovery.AutoDetectResult) *impactInde
 		joinInvalidRoutes(hits)
 	}
 	return index
+}
+
+// Only keep the comparison for each supported assignment. The full schema
+// and dictionaries in unrelated handlers stay out of the cached index.
+func (h *impactHit) indexWrites(span discovery.HandlerSpan, writes map[int]string, shape openapi.ResponseKeySet) {
+	for line, key := range writes {
+		if line < span.Start || line > span.End {
+			continue
+		}
+		if h.writes == nil {
+			h.writes = map[int]handlerWrite{}
+		}
+		h.writes[line] = handlerWrite{Line: line, Key: key, Named: shape.Fields[key], Open: shape.Open}
+	}
 }
 
 // Compiled projections reformat a multi-service proto and remove sibling
@@ -313,6 +359,9 @@ func (r *impactReport) trace(index *impactIndex, q impactQuery, limit, offset in
 			continue
 		}
 		h.prepare(q)
+		if write, ok := h.writes[q.line]; ok && h.Contract == "matched" && slices.Contains(h.MatchedBy, "handler") {
+			h.Write = &write
+		}
 		r.Results = append(r.Results, &h)
 	}
 	if filtered {
@@ -325,6 +374,12 @@ func (r *impactReport) trace(index *impactIndex, q impactQuery, limit, offset in
 		r.Unknowns = append(r.Unknowns, "Some contracts failed validation. Literal declarations in those files are unverified.")
 	}
 	r.finish(limit, offset)
+	if slices.ContainsFunc(r.Results, func(h *impactHit) bool { return h.Write != nil }) {
+		r.Unknowns = append(r.Unknowns, "A dictionary assignment does not prove the key is returned or read. Response names cover explicit top-level properties in supported JSON successes.")
+		if r.Status == "located" && slices.ContainsFunc(r.Results, func(h *impactHit) bool { return h.Write != nil && !h.Write.Named }) {
+			r.NextAction = "Check whether the assigned key reaches the response. If so, test callers with the key present, absent and null. A spec watch alone cannot track an unnamed key."
+		}
+	}
 }
 
 func (h *impactHit) mark(kind string) {

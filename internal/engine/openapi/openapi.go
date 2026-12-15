@@ -606,6 +606,10 @@ func parseOpenAPI(rawSpec string) (*parsedDoc, error) {
 	if err := UnmarshalDocument(rawSpec, &root); err != nil {
 		return nil, fmt.Errorf("invalid OpenAPI YAML/JSON: %w", err)
 	}
+	return parseOpenAPIRoot(root)
+}
+
+func parseOpenAPIRoot(root map[string]any) (*parsedDoc, error) {
 	if root == nil {
 		return nil, fmt.Errorf("empty OpenAPI specification")
 	}

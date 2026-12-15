@@ -24,6 +24,7 @@ function Coordinate({ file, children }: { file: string; children: string }) {
 function Evidence({ hit }: { hit: ImpactHit }) {
   const problem = ["conflict", "invalid", "ambiguous"].includes(hit.contract_state);
   const registration = hit.registrations?.[0]?.location;
+  const write = hit.handler_write;
   return (
     <article className={cn("rounded-xl border bg-bg-raised", problem ? "border-amber/50" : "border-line-strong")}>
       <header className="flex flex-wrap items-center justify-between gap-3 border-b border-line p-4">
@@ -38,6 +39,19 @@ function Evidence({ hit }: { hit: ImpactHit }) {
         </div>
         {hit.watch_arguments && <WatchButton target={{ ...hit.watch_arguments, registration_file: registration?.replace(/:\d+$/, "") }} />}
       </header>
+      {write && (
+        <section aria-label="Response field check" className={cn("space-y-1 border-b border-line p-4",
+          write.named_in_success_response ? "bg-bg" : "bg-amber-dim")}>
+          <h3 className={cn("font-semibold", write.named_in_success_response ? "text-t1" : "text-amber")}>
+            <code className="select-all">{write.key}</code>
+            {write.named_in_success_response ? " is named in a success response" : " is missing from the documented response fields"}
+          </h3>
+          <p>Line {write.line} assigns this key. Check whether the handler returns it.</p>
+          {!write.named_in_success_response && <p>{write.allows_additional_properties
+            ? "The schema allows extra keys. Removing this one could affect clients without changing the spec."
+            : "The schema forbids extra keys. Check the actual response against the contract."}</p>}
+        </section>
+      )}
       <div className="grid gap-5 p-4 lg:grid-cols-2">
         <div className="min-w-0 space-y-4">
           {!!hit.registrations?.length && <div>
@@ -124,7 +138,7 @@ function TraceResults({ input, session }: { input: ImpactQuery; session: string 
         <Handoff key={offset} input={page} report={report} />
       </div>
       {report.results.map(hit => <Evidence key={JSON.stringify([hit.service, hit.operation])} hit={hit} />)}
-      <p className="font-medium text-t1">{report.status === "located"
+      <p className="font-medium text-t1">{report.status === "located" && !report.results.some(hit => hit.handler_write && !hit.handler_write.named_in_success_response)
         ? "Check the listed callers against the proposed change. A call alone cannot prove which fields the client needs."
         : report.next_action}</p>
       <ul>{report.unknowns.map(note => <li key={note}>{note}</li>)}</ul>

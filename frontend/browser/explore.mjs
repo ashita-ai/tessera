@@ -78,6 +78,21 @@ export async function checkExplore(url, sendCall, checkReview) {
         await trace.getByRole("button", { name: "Trace impact" }).click();
         await trace.getByText(/No direct operation/).waitFor();
         assert.equal(await trace.getByRole("article").count(), 0);
+
+        const field = trace.getByRole("region", { name: "Response field check" });
+        const submit = trace.getByRole("button", { name: "Trace impact" });
+        await input.fill("services/catalog/main.py:6");
+        await submit.click();
+        await field.getByText(/percent is missing from the documented response fields/).waitFor();
+        assert.match(await field.innerText(), /allows extra keys/);
+        await input.fill("services/catalog/main.py:7");
+        await submit.click();
+        await field.getByText(/status is named in a success response/).waitFor();
+        assert.doesNotMatch(await field.innerText(), /percent/);
+        await input.fill("services/catalog/main.py:8");
+        await submit.click();
+        await trace.getByText(/Line 8 · 1 operation/).waitFor();
+        assert.equal(await field.count(), 0);
       }
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth), 0);
       console.log("Explore report, search and live traffic passed at", page.viewportSize().width, "px");
