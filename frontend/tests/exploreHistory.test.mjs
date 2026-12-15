@@ -91,3 +91,14 @@ test("history exposes cancellation and server failures without retries", async (
   await assert.rejects(pending, { name: "AbortError" });
   assert.equal(fetch.mock.callCount(), 2);
 });
+
+test("search provisional hints separately from verified contract breaks", () => {
+  const partial = { ...entry, invalid_count: 1, partial_hint_count: 2, wire_count: 0,
+    wire_issue_count: 0, summary: "Provisional hint · POST /books · name · maxLength unbounded → 128" };
+  assert.equal(historyFindings(partial), "2 provisional hints · 1 invalid file");
+  for (const term of ["hint", "post /books", "maxLength", "128"]) {
+    assert.deepEqual(filterHistory([partial, contract], term), [partial]);
+  }
+  assert.deepEqual(filterHistory([partial, contract], "invalid"), [partial, contract]);
+  assert.deepEqual(filterHistory([partial, contract], "breaking"), [contract]);
+});

@@ -30,6 +30,8 @@ Back on **Service map** in a Git checkout, choose **Review changes** to compare 
 
 **Starting with a clean checkout?** Choose **Recent changes** on the map to look back through up to 100 first-parent commits. Open a result to see what changed and which code to check. To explore the architecture at that exact revision, run `tessera explore . --head <commit>` and open **Review changes**. The map uses the selected commit. Your checkout stays untouched.
 
+If the same OpenAPI file keeps failing validation, look for **Only commits with provisional hints** in **Recent changes**. When available, the filter isolates commits with possible changes outside duplicate paths. The comparison stays incomplete until you repair the file and check again. [Review a file with duplicate paths](../guides/mcp-agents.md#review-a-file-with-duplicate-paths).
+
 For a rendered Kubernetes chart, try `helm template shop ./chart | tessera explore --k8s - -n shop`. This previews the workloads locally without contacting a cluster.
 
 ## Map separate projects and API files

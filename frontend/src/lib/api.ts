@@ -142,6 +142,7 @@ export interface HistoryEntry {
   committed_at: string;
   breaking_count: number;
   invalid_count: number;
+  partial_hint_count?: number;
   contract_count: number;
   wire_count: number;
   wire_issue_count: number;

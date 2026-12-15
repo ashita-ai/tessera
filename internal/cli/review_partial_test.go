@@ -176,3 +176,69 @@ func TestPartialReviewPagesByFindingID(t *testing.T) {
 		}
 	}
 }
+
+func TestHistoryDistinguishesPartialHintsFromRepeatedErrors(t *testing.T) {
+	p := newRangeFixture(t)
+	const file = "catalog/openapi.yaml"
+	const duplicate = "  /conflicting:\n    get: {description: hidden-duplicate}\n"
+	original := partialSpec + duplicate
+	p.write(file, original)
+	p.save()
+	changed := strings.Replace(original, "minLength: 1", "minLength: 1, maxLength: 128", 1)
+	p.write(file, changed)
+	hint := p.save()
+	p.write(file, strings.Replace(changed, "hidden-duplicate", "hidden-new-text", 1))
+	newest := p.save()
+	h, err := recentHistory(t.Context(), p.dir, newest)
+	if err != nil || h.Compared != 2 || h.Incomplete != 2 || len(h.Entries) != 2 {
+		t.Fatalf("bad history %+v %v", h, err)
+	}
+	if recent := h.Entries[0]; recent.Head != newest || recent.Invalid != 1 || recent.PartialHints != 0 || recent.Summary != "Contract validation failed" {
+		t.Fatalf("plain invalid %+v", recent)
+	}
+	e := h.Entries[1]
+	if e.Head != hint || e.Invalid != 1 || e.PartialHints != 1 || e.Breaking != 0 || e.Summary != "Provisional hint · POST /books · name · maxLength unbounded → 128" {
+		t.Fatalf("hint %+v", e)
+	}
+	got := localSession(t, p.dir, []string{
+		`{"name":"tessera_history","arguments":{"limit":1}}`,
+		`{"name":"tessera_review","arguments":{"commit":"` + hint + `"}}`,
+	})
+	var page struct {
+		History reviewHistory `json:"history"`
+		Next    int           `json:"next_offset"`
+		Note    string        `json:"note"`
+	}
+	if json.Unmarshal(got[0].Result.Structured, &page) != nil || page.Next != 1 || len(page.History.Entries) != 1 || page.History.Entries[0].Head != hint || !strings.Contains(page.Note, "provisional") || strings.Contains(string(got[0].Result.Structured), "hidden-") {
+		t.Fatalf("bad page %s", got[0].Result.Structured)
+	}
+	var review reviewBrief
+	if json.Unmarshal(got[1].Result.Structured, &review) != nil || review.Gate != "fail" || review.Status != "incomplete" || review.Coverage.Breaking != 0 || len(review.Findings) != 1 || review.Findings[0].Partial == nil {
+		t.Fatalf("bad verdict %s", got[1].Result.Structured)
+	}
+}
+
+func TestHistoryCountsDisplayableHintsAcrossMixedFiles(t *testing.T) {
+	const header = "openapi: 3.0.3\npaths:\n  /duplicate: {}\n  /duplicate: {}\n"
+	before := header
+	for _, route := range []string{"a", "b", "c", "d", "e", "f", "@private@example.invalid"} {
+		before += "  /" + route + ": {get: {}}\n"
+	}
+	p := newRangeFixture(t)
+	p.write("a/openapi.yaml", partialSpec)
+	p.write("b/openapi.yaml", before)
+	p.write("c/openapi.yaml", before)
+	p.save()
+	p.write("a/openapi.yaml", "openapi: 3.0.3\ninfo: {title: Catalog, version: '2'}\npaths: {}\n")
+	p.write("b/openapi.yaml", header)
+	p.write("c/openapi.yaml", header)
+	head := p.save()
+	h, err := recentHistory(t.Context(), p.dir, head)
+	if err != nil || len(h.Entries) != 1 {
+		t.Fatalf("history %+v %v", h, err)
+	}
+	e := h.Entries[0]
+	if e.Breaking == 0 || e.PartialHints != 12 || e.Invalid != 2 || e.Summary != "Breaking contract change in a/openapi.yaml" {
+		t.Fatalf("mixed %+v", e)
+	}
+}

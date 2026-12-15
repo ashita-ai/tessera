@@ -23,16 +23,17 @@ type reviewHistory struct {
 }
 
 type historyEntry struct {
-	Head      string    `json:"head_commit"`
-	Base      string    `json:"base_commit"`
-	At        time.Time `json:"committed_at"`
-	Breaking  int       `json:"breaking_count"`
-	Invalid   int       `json:"invalid_count"`
-	Contracts int       `json:"contract_count"`
-	Groups    int       `json:"wire_count"`
-	Issues    int       `json:"wire_issue_count"`
-	Summary   string    `json:"summary"`
-	Error     string    `json:"error,omitempty"`
+	Head         string    `json:"head_commit"`
+	Base         string    `json:"base_commit"`
+	At           time.Time `json:"committed_at"`
+	Breaking     int       `json:"breaking_count"`
+	Invalid      int       `json:"invalid_count"`
+	PartialHints int       `json:"partial_hint_count,omitempty"`
+	Contracts    int       `json:"contract_count"`
+	Groups       int       `json:"wire_count"`
+	Issues       int       `json:"wire_issue_count"`
+	Summary      string    `json:"summary"`
+	Error        string    `json:"error,omitempty"`
 }
 
 // Enumerate once before reviewing. A moving branch must not mix revisions.
@@ -108,10 +109,18 @@ func recentHistory(ctx context.Context, dir, head string) (*reviewHistory, error
 
 func (e *historyEntry) summarize(r *reviewReport) {
 	e.Breaking, e.Invalid, e.Contracts = r.Breaking, r.Invalid, len(r.Files)
+	// Hints come only from unambiguous paths in an invalid file. Keep
+	// them separate from verified breaks, including in mixed commits.
+	var first *partialHint
 	for _, file := range r.Files {
-		if file.Diff != nil && file.Diff.IsBreaking {
+		if e.Summary == "" && file.Diff != nil && file.Diff.IsBreaking {
 			e.Summary = "Breaking contract change in " + file.Path
-			break
+		}
+		if partial := file.Partial; partial != nil && len(partial.Hints) > 0 {
+			e.PartialHints += len(partial.all)
+			if first == nil {
+				first = &partial.Hints[0]
+			}
 		}
 	}
 	if w := r.WireScan; w != nil {
@@ -136,6 +145,12 @@ func (e *historyEntry) summarize(r *reviewReport) {
 	}
 	if e.Summary == "" {
 		switch {
+		case first != nil:
+			e.Summary = "Provisional hint · " + first.Operation
+			if first.Field != "" {
+				e.Summary += " · " + first.Field
+			}
+			e.Summary += " · " + first.Summary
 		case e.Invalid > 0:
 			e.Summary = "Contract validation failed"
 		case e.Issues > 0:
