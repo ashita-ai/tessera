@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/ashita-ai/tessera/internal/domain"
+	"github.com/ashita-ai/tessera/internal/engine/openapi"
 )
 
 // AutoDetectOptions controls how AutoDetect scans a repository or directory.
@@ -42,6 +43,8 @@ type codeSignals struct {
 	externalAPIs     map[string]bool
 	calledHosts      map[string]string // host -> evidence
 	calledEnvRef     map[string]string // envKey -> evidence
+	corsEnvVars      map[string]bool   // env keys referenced inside CORS middleware / allow_origins
+	nonCorsEnvVars   map[string]bool   // env keys referenced outside CORS contexts
 	callsLocalAPI    bool
 }
 
@@ -76,7 +79,19 @@ func (sig *codeSignals) setPyResponseModel(routeKey string, rt *pyType) {
 var (
 	reGoFramework = regexp.MustCompile(`\.(GET|POST|PUT|PATCH|DELETE|Get|Post|Put|Patch|Delete)\(\s*"(/[^"\s]*)"`)
 	reGoGRPCReg   = regexp.MustCompile(`Register([A-Z][A-Za-z0-9_]+)Server\(`)
+	reGoGenerated = regexp.MustCompile(`(?m)^// Code generated\b`)
 )
+
+func isGeneratedGoFile(relPath, content string) bool {
+	if strings.HasSuffix(strings.ToLower(relPath), ".pb.go") {
+		return true
+	}
+	header := content
+	if len(header) > 1024 {
+		header = header[:1024]
+	}
+	return reGoGenerated.MatchString(header)
+}
 
 // Env var and import extraction patterns
 var (
@@ -111,13 +126,29 @@ func analyzeCodebase(
 	byDir := map[string][]string{}
 
 	goRoutes := &goRouteIndex{root: root}
+	rootBase := filepath.Base(absRoot)
+	hasNonKubeRoot := false
+	for _, rec := range svcs {
+		if rec.kind == domain.NodeService && !rec.imageOnly && rec.rootPath == "" && (rec.source != "kubernetes" || rec.hasExplicitR) {
+			hasNonKubeRoot = true
+			break
+		}
+	}
 	for _, rec := range svcs {
 		if rec.kind == domain.NodeService && !rec.imageOnly {
-			signalsBySvc[rec.name] = newCodeSignals()
-			signalsBySvc[rec.name].goRoutes = goRoutes
+			sig := newCodeSignals()
+			sig.goRoutes = goRoutes
+			for _, kr := range rec.kubeRoutes {
+				sig.routes[kr] = true
+			}
+			signalsBySvc[rec.name] = sig
 			appServices = append(appServices, rec)
 			if rec.language == "go" || strings.HasPrefix(rec.rootPath, "cmd/") {
 				goServices = append(goServices, rec)
+			}
+			if rec.rootPath == "" && rec.source == "kubernetes" && !rec.hasExplicitR &&
+				(hasNonKubeRoot || !strings.EqualFold(rec.name, rootBase)) {
+				continue
 			}
 			byDir[rec.rootPath] = append(byDir[rec.rootPath], rec.name)
 		}
@@ -161,6 +192,9 @@ func analyzeCodebase(
 				continue
 			}
 			sig.envVars[key] = true
+			if isCORSEnvVar(key) {
+				continue
+			}
 			upper := strings.ToUpper(key)
 			if _, explicit := rec.destinations[upper]; !explicit {
 				checkEnvKeyAndValue(sig, key, ev.value)
@@ -185,29 +219,45 @@ func analyzeCodebase(
 		}
 	}
 
-	// Assign a file path to its owning application service
-	assignFileToService := func(relPath string) *serviceRecord {
+	goModOwners := buildGoModuleOwnership(root, absRoot, goRoutes, svcs, goServices, ownerByDir, signalsBySvc, &appServices, ensureSvc)
+
+	// Assign a file path to its owning application service(s)
+	assignFileToServices := func(relPath string) []*serviceRecord {
 		for dir := normalizeRelPath(filepath.Dir(relPath)); dir != ""; dir = normalizeRelPath(filepath.Dir(dir)) {
 			if owner, ok := ownerByDir[dir]; ok {
-				return owner
+				if owner == nil {
+					return nil
+				}
+				return []*serviceRecord{owner}
 			}
 			if unclaimed[dir] {
 				return nil
 			}
 		}
 		if owner, ok := ownerByDir[""]; ok {
-			return owner
-		}
-		if workspace, ok := root.(workspaceFS); ok {
-			return workspace.fallbackOwner(relPath)
+			if owner == nil {
+				return nil
+			}
+			return []*serviceRecord{owner}
 		}
 		ext := strings.ToLower(filepath.Ext(relPath))
 		base := strings.ToLower(filepath.Base(relPath))
+		if ext == ".go" || base == "go.mod" {
+			if owners := goModOwners.ownersFor(relPath); len(owners) > 0 {
+				return owners
+			}
+		}
+		if workspace, ok := root.(workspaceFS); ok {
+			if owner := workspace.fallbackOwner(relPath); owner != nil {
+				return []*serviceRecord{owner}
+			}
+			return nil
+		}
 		if (ext == ".go" || base == "go.mod") && len(goServices) == 1 {
-			return goServices[0]
+			return []*serviceRecord{goServices[0]}
 		}
 		if len(appServices) == 1 {
-			return appServices[0]
+			return []*serviceRecord{appServices[0]}
 		}
 		return nil
 	}
@@ -250,73 +300,114 @@ func analyzeCodebase(
 			return nil
 		}
 
-		rec := assignFileToService(rel)
-		if rec == nil {
+		recs := assignFileToServices(rel)
+		if len(recs) == 0 {
 			return nil
 		}
-		sig := signalsBySvc[rec.name]
 
 		rawBytes, ok := readCandidate(root, rel, 1<<20)
 		if !ok {
 			return nil
 		}
 		content := string(rawBytes)
-		if isCode {
-			grpcCalls.observe(rec.name, rel, content)
-		}
+		for _, rec := range recs {
+			sig := signalsBySvc[rec.name]
+			if isCode {
+				grpcCalls.observe(rec.name, rel, content)
+			}
 
-		switch {
-		case lowerBase == "go.mod":
-			if rec.language == "" {
-				rec.language = "go"
-			}
-			analyzeGoMod(sig, content)
-			sig.responses.module(rel, content)
-		case lowerBase == "package.json":
-			analyzePackageJSON(sig, rec, rawBytes)
-		case lowerBase == "pyproject.toml" || lowerBase == "requirements.txt":
-			if rec.language == "" {
-				rec.language = "python"
-			}
-			analyzePythonManifest(sig, content)
-		case isDotEnv:
-			analyzeDotEnv(sig, content)
-		case ext == ".go":
-			if rec.language == "" {
-				rec.language = "go"
-			}
-			analyzeGoSource(sig, rel, content)
-		case ext == ".ts" || ext == ".tsx" || ext == ".js" || ext == ".jsx" || ext == ".mjs" || ext == ".cjs":
-			if rec.language == "" {
-				if ext == ".ts" || ext == ".tsx" {
-					rec.language = "typescript"
-				} else {
-					rec.language = "javascript"
+			switch {
+			case lowerBase == "go.mod":
+				if rec.language == "" {
+					rec.language = "go"
 				}
+				analyzeGoMod(sig, content)
+				sig.responses.module(rel, content)
+			case lowerBase == "package.json":
+				analyzePackageJSON(sig, rec, rawBytes)
+			case lowerBase == "pyproject.toml" || lowerBase == "requirements.txt":
+				if rec.language == "" {
+					rec.language = "python"
+				}
+				analyzePythonManifest(sig, content)
+			case isDotEnv:
+				analyzeDotEnv(sig, content)
+			case ext == ".go":
+				if rec.language == "" {
+					rec.language = "go"
+				}
+				analyzeGoSource(sig, rel, content)
+			case ext == ".ts" || ext == ".tsx" || ext == ".js" || ext == ".jsx" || ext == ".mjs" || ext == ".cjs":
+				if rec.language == "" {
+					if ext == ".ts" || ext == ".tsx" {
+						rec.language = "typescript"
+					} else {
+						rec.language = "javascript"
+					}
+				}
+				analyzeJSSource(sig, rel, content)
+			case ext == ".py":
+				if rec.language == "" {
+					rec.language = "python"
+				}
+				observePythonSDK(sig, rel, content)
+				analyzePythonSource(sig, rel, content)
+			case ext == ".java":
+				if rec.language == "" {
+					rec.language = "java"
+				}
+				analyzeJavaRoutes(sig, rel, content)
 			}
-			analyzeJSSource(sig, rel, content)
-		case ext == ".py":
-			if rec.language == "" {
-				rec.language = "python"
+			if isCode && len(rec.configs) > 0 {
+				rec.readConfiguredTargets(sig, res.serviceBindings, rel, content)
 			}
-			observePythonSDK(sig, rel, content)
-			analyzePythonSource(sig, rel, content)
-		case ext == ".java":
-			if rec.language == "" {
-				rec.language = "java"
-			}
-			analyzeJavaRoutes(sig, rel, content)
-		}
-		if isCode && len(rec.configs) > 0 {
-			rec.readConfiguredTargets(sig, res.serviceBindings, rel, content)
 		}
 		return nil
 	})
 
+	sort.Slice(appServices, func(i, j int) bool { return appServices[i].name < appServices[j].name })
 	for _, rec := range appServices {
 		sig := signalsBySvc[rec.name]
 		sig.python.resolve(sig, rec.name, res.Specs)
 		sig.js.resolve(sig)
+	}
+	reconcileKubeCodeMarkerServices(svcs, &appServices, signalsBySvc, res)
+
+	// Suppress dependency edges from env vars referenced exclusively inside CORS middleware / allow_origins
+	corsOnlyEnvs := map[string]map[string]bool{}
+	for _, rec := range appServices {
+		sig := signalsBySvc[rec.name]
+		for _, call := range sig.calls {
+			if call.env != "" {
+				if sig.nonCorsEnvVars == nil {
+					sig.nonCorsEnvVars = map[string]bool{}
+				}
+				sig.nonCorsEnvVars[strings.ToUpper(strings.TrimSpace(call.env))] = true
+			}
+		}
+		for key := range sig.corsEnvVars {
+			if sig.nonCorsEnvVars[key] {
+				continue
+			}
+			delete(sig.calledEnvRef, key)
+			if corsOnlyEnvs[rec.name] == nil {
+				corsOnlyEnvs[rec.name] = map[string]bool{}
+			}
+			corsOnlyEnvs[rec.name][key] = true
+		}
+	}
+	if len(corsOnlyEnvs) > 0 {
+		keptDeps := res.Dependencies[:0]
+		for _, d := range res.Dependencies {
+			if (d.Source == "docker-compose:env" || d.Source == "kubernetes:env") && strings.HasPrefix(d.Evidence, "env:") {
+				key := strings.ToUpper(strings.TrimPrefix(d.Evidence, "env:"))
+				if corsOnlyEnvs[d.Consumer][key] {
+					continue
+				}
+			}
+			keptDeps = append(keptDeps, d)
+		}
+		res.Dependencies = keptDeps
 	}
 	grpcCalls.addDependencies(addDep)
 	// Use the configured database instance before generic driver signals.
@@ -376,11 +467,13 @@ func analyzeCodebase(
 		addDep(domain.InferredDepInfo{Consumer: snapshot.Consumer, Producer: snapshot.Producer, OperationKey: "*", Source: "code:client-snapshot", Evidence: snapshot.RelPath + " → " + snapshot.ProducerPath})
 	}
 
-	// Track which services already have an explicit OpenAPI spec
+	// Track which services already have a valid (parseable) explicit OpenAPI spec
 	hasOpenAPI := map[string]bool{}
 	for _, sp := range res.Specs {
 		if sp.Protocol == domain.ProtocolOpenAPI {
-			hasOpenAPI[sp.ServiceName] = true
+			if _, err := openapi.New().Parse(sp.Content); err == nil {
+				hasOpenAPI[sp.ServiceName] = true
+			}
 		}
 	}
 
@@ -585,16 +678,23 @@ func analyzeCodebase(
 			}
 		}
 
-		// Infer real owners from CODEOWNERS + git log
+		// Infer real owners from CODEOWNERS + git log (deduplicating normalized whitespace/case)
 		owners := []string{}
-		ownerSeen := map[string]bool{}
+		ownerIdx := map[string]int{}
 		addOwner := func(o string) {
-			o = strings.TrimSpace(o)
-			if o == "" || ownerSeen[o] {
+			display := normalizeGitOwnerDisplay(o)
+			key := gitOwnerKey(display)
+			if key == "" {
 				return
 			}
-			ownerSeen[o] = true
-			owners = append(owners, o)
+			if idx, exists := ownerIdx[key]; exists {
+				if preferOwnerDisplay(display, 1, owners[idx], 1) {
+					owners[idx] = display
+				}
+				return
+			}
+			ownerIdx[key] = len(owners)
+			owners = append(owners, display)
 		}
 		if len(res.CodeOwners) > 0 {
 			if co := matchCodeOwner(rec.rootPath, rec.name, res.Specs, res.CodeOwners); co != "" {
@@ -656,10 +756,13 @@ func analyzeCodebase(
 }
 
 func analyzeGoSource(sig *codeSignals, relPath, content string) {
+	generated := isGeneratedGoFile(relPath, content)
 	content = analyzeGoHTTP(sig, relPath, content)
-	for _, m := range reGoGRPCReg.FindAllStringSubmatch(content, -1) {
-		if len(m) > 1 && m[1] != "" {
-			sig.routes["GRPC "+m[1]] = true
+	if !generated {
+		for _, m := range reGoGRPCReg.FindAllStringSubmatch(content, -1) {
+			if len(m) > 1 && m[1] != "" {
+				sig.routes["GRPC "+m[1]] = true
+			}
 		}
 	}
 
@@ -719,6 +822,12 @@ func analyzePythonSource(sig *codeSignals, relPath, content string) {
 }
 
 func isTestFile(lowerBase string) bool {
+	if strings.HasPrefix(lowerBase, "playwright.config.") ||
+		strings.HasPrefix(lowerBase, "cypress.config.") ||
+		strings.HasPrefix(lowerBase, "vitest.config.") ||
+		strings.HasPrefix(lowerBase, "jest.config.") {
+		return true
+	}
 	switch ext := filepath.Ext(lowerBase); ext {
 	case ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs":
 		stem := strings.TrimSuffix(lowerBase, ext)

@@ -66,3 +66,21 @@ func TestGitOwnerDirectoryIsLiteral(t *testing.T) {
 		t.Fatalf("literal directory history = %v, err = %v", got, err)
 	}
 }
+
+func TestGitOwnerNormalization(t *testing.T) {
+	got := rankGitOwners([]string{
+		"JaneDoe",
+		"JaneDoe",
+		"JaneDoe",
+		"Jane Doe",
+		"jane  doe",
+		"Bob Smith",
+		"Bob Smith",
+		"bobsmith",
+		"Alice",
+	}, 3)
+	want := []string{"Jane Doe", "Bob Smith", "Alice"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("rankGitOwners = %v, want %v", got, want)
+	}
+}

@@ -18,6 +18,9 @@ import (
 
 	"github.com/ashita-ai/tessera/internal/coordinator"
 	"github.com/ashita-ai/tessera/internal/domain"
+	"github.com/ashita-ai/tessera/internal/engine"
+	graphqlengine "github.com/ashita-ai/tessera/internal/engine/graphql"
+	grpcengine "github.com/ashita-ai/tessera/internal/engine/grpc"
 	"github.com/ashita-ai/tessera/internal/engine/openapi"
 	"github.com/ashita-ai/tessera/internal/store"
 )
@@ -681,6 +684,7 @@ func (g *GitSyncer) importDetected(
 	}
 	sort.Strings(svcNames)
 
+	var reg *engine.Registry
 	for _, svcName := range svcNames {
 		svc := svcByName[svcName]
 		if svc == nil {
@@ -697,8 +701,50 @@ func (g *GitSyncer) importDetected(
 			Interfaces: subs,
 		})
 		if err != nil {
-			report.Errors = append(report.Errors, fmt.Sprintf("publish %s: %v", svc.Name, err))
-			continue
+			if len(subs) <= 1 {
+				report.Errors = append(report.Errors, fmt.Sprintf("publish %s: %v", svc.Name, err))
+				continue
+			}
+			// Isolate unparseable explicit specs so valid fallback interfaces (e.g. inferred-http)
+			// still register while keeping the explicit spec parse error visible in Report.Errors.
+			if reg == nil {
+				reg = engine.NewRegistry(openapi.New(), grpcengine.New(), graphqlengine.New())
+			}
+			var validSubs []coordinator.InterfaceSubmission
+			var parseErrs []string
+			for _, sub := range subs {
+				eng, engErr := reg.Get(sub.Protocol)
+				if engErr != nil {
+					parseErrs = append(parseErrs, fmt.Sprintf("publish %s: %s (%s): %v", svc.Name, sub.InterfaceName, sub.Protocol, engErr))
+					continue
+				}
+				if _, parseErr := eng.Parse(sub.RawSpec); parseErr != nil {
+					parseErrs = append(parseErrs, fmt.Sprintf("publish %s: parse %s (%s): %v", svc.Name, sub.InterfaceName, sub.Protocol, parseErr))
+					continue
+				}
+				validSubs = append(validSubs, sub)
+			}
+			if len(parseErrs) == 0 {
+				report.Errors = append(report.Errors, fmt.Sprintf("publish %s: %v", svc.Name, err))
+				continue
+			}
+			report.Errors = append(report.Errors, parseErrs...)
+			if len(validSubs) == 0 {
+				continue
+			}
+			res, err = g.coord.Publish(ctx, coordinator.PublishInput{
+				ServiceID:  svc.ID,
+				Title:      fmt.Sprintf("Repo sync update for %s", svc.Name),
+				SourceRef:  commitSHA,
+				CommitSHA:  commitSHA,
+				Actor:      actor,
+				ActorType:  "system",
+				Interfaces: validSubs,
+			})
+			if err != nil {
+				report.Errors = append(report.Errors, fmt.Sprintf("publish %s: %v", svc.Name, err))
+				continue
+			}
 		}
 		report.ContractsPublished += len(res.Contracts)
 		if res.Action == "proposal_created" && res.ChangeSet != nil {

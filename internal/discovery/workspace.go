@@ -210,6 +210,7 @@ func (p *scanPlan) addProject(mount string, local *scanPlan, owners map[string]s
 		}
 		p.explicit = append(p.explicit, dep)
 	}
+	p.kubeDeps = append(p.kubeDeps, local.kubeDeps...)
 	p.compose = append(p.compose, local.compose...)
 
 	dst, src := p.result, local.result

@@ -111,6 +111,9 @@ type serviceRecord struct {
 	declaredBasePaths []string
 	declaredEndpoints []DiscoveredEndpoint
 	envTargets        map[string]string
+	kubeArgs          []string
+	kubeManifestDirs  []string
+	kubeRoutes        []string
 	name              string
 	aliases           map[string]string // Service name to Kubernetes namespace
 	kind              domain.NodeKind
@@ -259,6 +262,7 @@ type scanPlan struct {
 	register   registerService
 	unclaimed  map[string]bool
 	explicit   []domain.InferredDepInfo
+	kubeDeps   []domain.InferredDepInfo
 	compose    []composeDependency
 	synthesize bool
 }
@@ -331,13 +335,14 @@ func inventoryProject(absRoot string, root fs.FS, opts AutoDetectOptions) (*scan
 		}
 	}
 
-	// 1. Parse CODEOWNERS if present
+	// 1. Parse CODEOWNERS and optional repo-root .env if present
 	for _, candidate := range []string{"CODEOWNERS", ".github/CODEOWNERS", "docs/CODEOWNERS"} {
 		if data, err := fs.ReadFile(root, candidate); err == nil {
 			res.CodeOwners = ParseCodeOwners(string(data))
 			break
 		}
 	}
+	dotEnv := loadRepoDotEnv(root)
 
 	var compose composeEvidence
 	var testCompose []string
@@ -511,7 +516,7 @@ func inventoryProject(absRoot string, root fs.FS, opts AutoDetectOptions) (*scan
 				return nil
 			}
 			dir := filepath.Dir(rel)
-			if parseDockerCompose(data, dir, ensureSvc, &compose) && composeFileNames[lowerBase] {
+			if parseDockerCompose(root, data, dir, dotEnv, ensureSvc, &compose) && composeFileNames[lowerBase] {
 				composeRoots[dir] = true
 			}
 			return nil
@@ -520,6 +525,9 @@ func inventoryProject(absRoot string, root fs.FS, opts AutoDetectOptions) (*scan
 		ext := strings.ToLower(filepath.Ext(base))
 		switch ext {
 		case ".proto", ".graphql", ".graphqls", ".gql", ".yaml", ".yml", ".json":
+			if isTemplateSpecFile(lowerBase) {
+				return nil
+			}
 			data, ok := readCandidate(root, rel, 2<<20)
 			if !ok {
 				return nil
@@ -527,15 +535,17 @@ func inventoryProject(absRoot string, root fs.FS, opts AutoDetectOptions) (*scan
 			content := string(data)
 
 			// Check for contract spec first
-			if proto, ok := DetectSpec(base, content); ok {
-				rawSpecs = append(rawSpecs, DiscoveredSpec{
-					Path:     filepath.Join(absRoot, filepath.FromSlash(rel)),
-					RelPath:  normalizeRelPath(rel),
-					Name:     strings.TrimSuffix(base, ext),
-					Protocol: proto,
-					Content:  content,
-				})
-				return nil
+			if !shouldSkipSpecPath(rel) {
+				if proto, ok := DetectSpec(base, content); ok {
+					rawSpecs = append(rawSpecs, DiscoveredSpec{
+						Path:     filepath.Join(absRoot, filepath.FromSlash(rel)),
+						RelPath:  normalizeRelPath(rel),
+						Name:     strings.TrimSuffix(base, ext),
+						Protocol: proto,
+						Content:  content,
+					})
+					return nil
+				}
 			}
 
 			// Check for Kubernetes manifests in YAML files
@@ -565,7 +575,7 @@ func inventoryProject(absRoot string, root fs.FS, opts AutoDetectOptions) (*scan
 		}
 		if !composeRoots[ancestor] {
 			if data, err := fs.ReadFile(root, rel); err == nil {
-				parseDockerCompose(data, dir, ensureSvc, &compose)
+				parseDockerCompose(root, data, dir, dotEnv, ensureSvc, &compose)
 			}
 		}
 	}
@@ -582,8 +592,10 @@ func inventoryProject(absRoot string, root fs.FS, opts AutoDetectOptions) (*scan
 		}
 	}
 	unclaimed := discoverCodeMarkerServices(root, absRoot, svcs, ensureSvc, specDirs)
+	reconcileComposeDirectoryDuplicates(svcs, &compose, explicitDeps, res)
 	compose.classifyDatabases(svcs)
-	res.serviceBindings = kube.resolve(svcs, explicitDeps, ensureSvc)
+	var kubeDeps []domain.InferredDepInfo
+	res.serviceBindings, kubeDeps = kube.resolve(svcs, explicitDeps, ensureSvc)
 	rawSpecs = bundleGRPCSpecs(rawSpecs, res, manifestSpecPaths, normSpecPaths)
 	rawSpecs = assignGRPCSpecs(root, rawSpecs, svcs, res, manifestSpecPaths, normSpecPaths)
 
@@ -618,7 +630,7 @@ func inventoryProject(absRoot string, root fs.FS, opts AutoDetectOptions) (*scan
 		})
 	}
 
-	plan.unclaimed, plan.explicit, plan.compose = unclaimed, explicitDeps, compose.depends
+	plan.unclaimed, plan.explicit, plan.kubeDeps, plan.compose = unclaimed, explicitDeps, kubeDeps, compose.depends
 	plan.synthesize = opts.SynthesizeContracts && len(normSpecPaths) == 0
 	return plan, nil
 }
@@ -664,6 +676,11 @@ func (p *scanPlan) analyze(root fs.FS, readOwners func(string) ([]string, error)
 		}
 		addDep(d)
 	}
+	for _, d := range p.kubeDeps {
+		if svcs[d.Consumer] != nil && svcs[d.Producer] != nil {
+			addDep(d)
+		}
+	}
 	for _, cd := range p.compose {
 		if _, exists := svcs[cd.producer]; exists {
 			addDep(domain.InferredDepInfo{
@@ -687,6 +704,9 @@ func (p *scanPlan) analyze(root fs.FS, readOwners func(string) ([]string, error)
 	for _, svcName := range knownNames {
 		rec := svcs[svcName]
 		for _, env := range rec.envVars {
+			if isCORSEnvVar(env.key) {
+				continue
+			}
 			targets := extractReferencedServices(env, hosts, res.serviceBindings)
 			// Named endpoints can differ from the provider name. Even an
 			// external literal must take precedence over a key-based guess.
@@ -784,6 +804,7 @@ func (p *scanPlan) analyze(root fs.FS, readOwners func(string) ([]string, error)
 			addDep(d)
 		}
 	}
+	res.Dependencies = suppressRedundantWildcardDeps(res.Dependencies)
 	compare := func(a, b domain.InferredDepInfo) int {
 		return cmp.Or(cmp.Compare(a.Consumer, b.Consumer), cmp.Compare(a.Producer, b.Producer),
 			cmp.Compare(a.OperationKey, b.OperationKey), cmp.Compare(a.Source, b.Source), cmp.Compare(a.Evidence, b.Evidence))
@@ -944,9 +965,261 @@ func testComposeFile(name string) bool {
 	return false
 }
 
+func loadRepoDotEnv(root fs.FS) map[string]string {
+	data, ok := readCandidate(root, ".env", 256<<10)
+	if !ok {
+		return nil
+	}
+	env := map[string]string{}
+	for line := range strings.SplitSeq(string(data), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		line = strings.TrimPrefix(line, "export ")
+		k, v, ok := strings.Cut(line, "=")
+		if !ok {
+			continue
+		}
+		k = strings.TrimSpace(k)
+		v = strings.TrimSpace(v)
+		if len(v) >= 2 && ((v[0] == '"' && v[len(v)-1] == '"') || (v[0] == '\'' && v[len(v)-1] == '\'')) {
+			v = v[1 : len(v)-1]
+		}
+		if k != "" {
+			env[k] = v
+		}
+	}
+	return env
+}
+
+// expandComposeEnv performs simple Docker Compose ${VAR}, ${VAR:-default}, and ${VAR-default} substitution.
+func expandComposeEnv(raw string, env map[string]string) string {
+	if !strings.Contains(raw, "${") {
+		return raw
+	}
+	var b strings.Builder
+	b.Grow(len(raw))
+	for i := 0; i < len(raw); {
+		idx := strings.Index(raw[i:], "${")
+		if idx < 0 {
+			b.WriteString(raw[i:])
+			break
+		}
+		b.WriteString(raw[i : i+idx])
+		exprStart := i + idx + 2
+		closeIdx := strings.IndexByte(raw[exprStart:], '}')
+		if closeIdx < 0 {
+			b.WriteString(raw[i+idx:])
+			break
+		}
+		expr := raw[exprStart : exprStart+closeIdx]
+		i = exprStart + closeIdx + 1
+
+		var name, def string
+		var hasColonDash, hasDash bool
+		if n, d, ok := strings.Cut(expr, ":-"); ok {
+			name, def, hasColonDash = strings.TrimSpace(n), d, true
+		} else if n, d, ok := strings.Cut(expr, "-"); ok {
+			name, def, hasDash = strings.TrimSpace(n), d, true
+		} else {
+			name = strings.TrimSpace(expr)
+		}
+		val, exists := env[name]
+		switch {
+		case hasColonDash:
+			if exists && val != "" {
+				b.WriteString(val)
+			} else {
+				b.WriteString(def)
+			}
+		case hasDash:
+			if exists {
+				b.WriteString(val)
+			} else {
+				b.WriteString(def)
+			}
+		default:
+			if exists {
+				b.WriteString(val)
+			}
+		}
+	}
+	return b.String()
+}
+
+// reconcileComposeDirectoryDuplicates merges directory or code-marker services
+// that resolve to the exact same directory as a single docker-compose service.
+func reconcileComposeDirectoryDuplicates(
+	svcs map[string]*serviceRecord,
+	compose *composeEvidence,
+	explicitDeps []domain.InferredDepInfo,
+	res *AutoDetectResult,
+) {
+	composeByDir := map[string][]*serviceRecord{}
+	for _, name := range sortedKeys(svcs) {
+		rec := svcs[name]
+		if rec.kind == domain.NodeService && rec.source == "docker-compose" && !rec.imageOnly && rec.rootPath != "" {
+			composeByDir[rec.rootPath] = append(composeByDir[rec.rootPath], rec)
+		}
+	}
+	if len(composeByDir) == 0 {
+		return
+	}
+	rewrites := map[string]string{}
+	for _, name := range sortedKeys(svcs) {
+		rec := svcs[name]
+		if rec == nil || rec.kind != domain.NodeService || rec.rootPath == "" {
+			continue
+		}
+		if rec.source != "directory" && rec.source != "code-marker" {
+			continue
+		}
+		owners := composeByDir[rec.rootPath]
+		if len(owners) != 1 || owners[0].name == rec.name {
+			continue
+		}
+		dst := owners[0]
+		mergeServiceRecords(dst, rec)
+		rewrites[rec.name] = dst.name
+		delete(svcs, rec.name)
+	}
+	if len(rewrites) == 0 {
+		return
+	}
+	for i := range compose.depends {
+		if to, ok := rewrites[compose.depends[i].consumer]; ok {
+			compose.depends[i].consumer = to
+		}
+		if to, ok := rewrites[compose.depends[i].producer]; ok {
+			compose.depends[i].producer = to
+		}
+	}
+	for i := range explicitDeps {
+		if to, ok := rewrites[explicitDeps[i].Consumer]; ok {
+			explicitDeps[i].Consumer = to
+		}
+		if to, ok := rewrites[explicitDeps[i].Producer]; ok {
+			explicitDeps[i].Producer = to
+		}
+	}
+	for i := range res.Specs {
+		if to, ok := rewrites[res.Specs[i].ServiceName]; ok {
+			res.Specs[i].ServiceName = to
+		}
+	}
+}
+
+func mergeServiceRecords(dst, src *serviceRecord) {
+	if dst.language == "" && src.language != "" {
+		dst.language = src.language
+	}
+	if dst.image == "" && src.image != "" {
+		dst.image = src.image
+	}
+	for k := range src.ifaces {
+		dst.ifaces[k] = true
+	}
+	for k := range src.deps {
+		if k != dst.name {
+			dst.deps[k] = true
+		}
+	}
+	delete(dst.deps, dst.name)
+	if len(src.aliases) > 0 {
+		if dst.aliases == nil {
+			dst.aliases = map[string]string{}
+		}
+		for k, v := range src.aliases {
+			if k != dst.name {
+				if _, exists := dst.aliases[k]; !exists {
+					dst.aliases[k] = v
+				}
+			}
+		}
+	}
+	if len(src.kubeNamespaces) > 0 {
+		if dst.kubeNamespaces == nil {
+			dst.kubeNamespaces = map[string]bool{}
+		}
+		for ns := range src.kubeNamespaces {
+			dst.kubeNamespaces[ns] = true
+		}
+	}
+	if len(src.declaredHosts) > 0 {
+		if dst.declaredHosts == nil {
+			dst.declaredHosts = map[string]bool{}
+		}
+		for h := range src.declaredHosts {
+			dst.declaredHosts[h] = true
+		}
+	}
+	for _, bp := range src.declaredBasePaths {
+		if bp != "" && !containsString(dst.declaredBasePaths, bp) {
+			dst.declaredBasePaths = append(dst.declaredBasePaths, bp)
+		}
+	}
+	for _, ep := range src.declaredEndpoints {
+		ep.ServiceName = dst.name
+		dst.declaredEndpoints = append(dst.declaredEndpoints, ep)
+	}
+	if len(src.destinations) > 0 {
+		if dst.destinations == nil {
+			dst.destinations = map[string][]string{}
+		}
+		for k, v := range src.destinations {
+			dst.destinations[k] = uniqueSorted(append(dst.destinations[k], v...))
+		}
+	}
+	if len(src.envTargets) > 0 {
+		if dst.envTargets == nil {
+			dst.envTargets = map[string]string{}
+		}
+		for k, v := range src.envTargets {
+			if _, exists := dst.envTargets[k]; !exists {
+				dst.envTargets[k] = v
+			}
+		}
+	}
+	dst.envVars = append(dst.envVars, src.envVars...)
+	dst.configs = append(dst.configs, src.configs...)
+	dst.kubeArgs = append(dst.kubeArgs, src.kubeArgs...)
+	dst.kubeManifestDirs = append(dst.kubeManifestDirs, src.kubeManifestDirs...)
+	for _, r := range src.kubeRoutes {
+		if !containsString(dst.kubeRoutes, r) {
+			dst.kubeRoutes = append(dst.kubeRoutes, r)
+		}
+	}
+}
+
+func suppressRedundantWildcardDeps(deps []domain.InferredDepInfo) []domain.InferredDepInfo {
+	type edgePair struct{ consumer, producer string }
+	hasExplicitOp := map[edgePair]bool{}
+	for _, d := range deps {
+		if d.OperationKey != "" && d.OperationKey != "*" {
+			hasExplicitOp[edgePair{d.Consumer, d.Producer}] = true
+		}
+	}
+	if len(hasExplicitOp) == 0 {
+		return deps
+	}
+	out := deps[:0]
+	for _, d := range deps {
+		if (d.OperationKey == "" || d.OperationKey == "*") &&
+			(d.Source == "code:env" || d.Source == "code:client-snapshot") &&
+			hasExplicitOp[edgePair{d.Consumer, d.Producer}] {
+			continue
+		}
+		out = append(out, d)
+	}
+	return out
+}
+
 func parseDockerCompose(
+	root fs.FS,
 	data []byte,
 	composeDir string,
+	dotEnv map[string]string,
 	ensureSvc func(name, rootPath, source string, kind domain.NodeKind) *serviceRecord,
 	compose *composeEvidence,
 ) bool {
@@ -965,12 +1238,13 @@ func parseDockerCompose(
 
 	databases := map[string]bool{}
 	for svcName, svcDef := range doc.Services {
-		if svcDef.Build == nil && isOneShotComposeHelper(svcDef.Image, svcDef.Restart) {
+		image := expandComposeEnv(svcDef.Image, dotEnv)
+		if svcDef.Build == nil && isOneShotComposeHelper(image, svcDef.Restart) {
 			continue
 		}
 		kind := domain.NodeService
 		if svcDef.Build == nil {
-			imgKind, skip := classifyImageKind(svcDef.Image)
+			imgKind, skip := classifyImageKind(image)
 			if skip {
 				continue
 			}
@@ -980,26 +1254,39 @@ func parseDockerCompose(
 		hasBuild := false
 		switch b := svcDef.Build.(type) {
 		case string:
-			rootPath = joinRel(composeDir, b)
+			rootPath = joinRel(composeDir, expandComposeEnv(b, dotEnv))
 			hasBuild = true
 		case map[string]any:
-			if ctxPath, ok := b["context"].(string); ok {
-				rootPath = joinRel(composeDir, ctxPath)
+			if rawCtx, ok := b["context"].(string); ok {
+				rootPath = joinRel(composeDir, expandComposeEnv(rawCtx, dotEnv))
 				hasBuild = true
+			}
+			dockerfilePath := ""
+			if rawDF, ok := b["dockerfile"].(string); ok {
+				dockerfilePath = expandComposeEnv(rawDF, dotEnv)
+				hasBuild = true
+			}
+			if rootPath == "" && dockerfilePath != "" {
+				dfDir := normalizeRelPath(path.Dir(joinRel(rootPath, dockerfilePath)))
+				if dfDir != "" && fs.ValidPath(dfDir) {
+					if info, err := fs.Stat(root, dfDir); err == nil && info.IsDir() {
+						rootPath = dfDir
+					}
+				}
 			}
 		}
 		rec := ensureSvc(svcName, rootPath, "docker-compose", kind)
 		if rec == nil {
 			continue
 		}
-		if svcDef.Image != "" && rec.image == "" {
-			rec.image = svcDef.Image
+		if image != "" && rec.image == "" {
+			rec.image = image
 		}
 		// Only a build context establishes source ownership. An image
 		// declaration alone must not displace an existing local project.
 		if hasBuild && !rec.hasExplicitR {
 			rec.rootPath, rec.hasExplicitR, rec.imageOnly = rootPath, true, false
-		} else if svcDef.Image != "" && rec.rootPath == "" && !rec.hasExplicitR {
+		} else if image != "" && rec.rootPath == "" && !rec.hasExplicitR {
 			rec.imageOnly = true
 		}
 
@@ -1041,8 +1328,9 @@ func parseDockerCompose(
 		collectComposeDatabaseHints(databases, svcName, rec.envVars[start:])
 	}
 	for name, service := range doc.Services {
-		if service.Image != "" || service.Build != nil {
-			compose.recordDatabase(name, service.Image, service.Build == nil && databases[name])
+		image := expandComposeEnv(service.Image, dotEnv)
+		if image != "" || service.Build != nil {
+			compose.recordDatabase(name, image, service.Build == nil && databases[name])
 		}
 	}
 	return true

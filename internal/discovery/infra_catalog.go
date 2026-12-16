@@ -287,26 +287,77 @@ func isComposeFile(lowerBase string) bool {
 		strings.HasPrefix(lowerBase, "compose-")
 }
 
-// classifyImageKind determines whether a container image represents a database, queue, or application service.
-// Returns (kind, skip): skip=true only for local observability/dev sidecars (jaeger, prometheus, grafana, mailhog).
-func classifyImageKind(image string) (domain.NodeKind, bool) {
-	if strings.TrimSpace(image) == "" {
-		return domain.NodeService, false
-	}
-	lower := strings.ToLower(strings.TrimSpace(image))
+func normalizeImageRef(image string) (lower, base string) {
+	lower = strings.ToLower(strings.TrimSpace(image))
 	// Strip registry prefixes
-	for _, pref := range []string{"docker.io/library/", "docker.io/", "ghcr.io/", "public.ecr.aws/", "gcr.io/", "quay.io/"} {
+	for _, pref := range []string{
+		"docker.io/library/", "docker.io/", "ghcr.io/", "public.ecr.aws/",
+		"gcr.io/", "k8s.gcr.io/", "registry.k8s.io/", "quay.io/",
+	} {
 		lower = strings.TrimPrefix(lower, pref)
 	}
 	// Strip tag or digest
 	if idx := strings.IndexAny(lower, ":@"); idx > 0 {
 		lower = lower[:idx]
 	}
-	// Match against final image segment as well as full repo path
-	base := lower
+	base = lower
 	if idx := strings.LastIndexByte(lower, '/'); idx >= 0 {
 		base = lower[idx+1:]
 	}
+	return lower, base
+}
+
+// isKubeExternalAddonImage reports whether a container image is a well-known
+// off-the-shelf third-party cluster monitoring, collector, or operator add-on.
+func isKubeExternalAddonImage(image string) bool {
+	if strings.TrimSpace(image) == "" {
+		return false
+	}
+	lower, base := normalizeImageRef(image)
+	if base == "kube-state-metrics" || strings.Contains(lower, "kube-state-metrics") {
+		return true
+	}
+	if base == "node-exporter" || strings.Contains(lower, "prometheus/node-exporter") {
+		return true
+	}
+	if base == "opentelemetry-collector" || strings.HasPrefix(base, "opentelemetry-collector-") ||
+		base == "otel-collector" || strings.Contains(lower, "otel/opentelemetry-collector") {
+		return true
+	}
+	if base == "fluent-bit" || strings.Contains(lower, "fluent/fluent-bit") {
+		return true
+	}
+	if strings.Contains(lower, "timberio/vector") {
+		return true
+	}
+	if base == "cert-manager" || strings.HasPrefix(base, "cert-manager-") || strings.Contains(lower, "cert-manager/") {
+		return true
+	}
+	return false
+}
+
+// classifyKubeImageKind classifies a Kubernetes container image, distinguishing
+// databases, queues, third-party cluster infrastructure add-ons, and services.
+func classifyKubeImageKind(image string) domain.NodeKind {
+	if strings.TrimSpace(image) == "" {
+		return domain.NodeService
+	}
+	if isKubeExternalAddonImage(image) {
+		return domain.NodeExternal
+	}
+	if kind, skip := classifyImageKind(image); !skip && kind != "" {
+		return kind
+	}
+	return domain.NodeService
+}
+
+// classifyImageKind determines whether a container image represents a database, queue, or application service.
+// Returns (kind, skip): skip=true only for local observability/dev sidecars (jaeger, prometheus, grafana, mailhog).
+func classifyImageKind(image string) (domain.NodeKind, bool) {
+	if strings.TrimSpace(image) == "" {
+		return domain.NodeService, false
+	}
+	lower, base := normalizeImageRef(image)
 
 	// Skip pure local dev/observability plumbing sidecars
 	for _, skip := range []string{"jaeger", "all-in-one", "otel-collector", "prometheus", "grafana", "mailhog", "zookeeper"} {
@@ -328,13 +379,70 @@ func classifyImageKind(image string) (domain.NodeKind, bool) {
 	return domain.NodeService, false
 }
 
+var (
+	reCORSContext = regexp.MustCompile(`(?i)\b(?:CORSMiddleware|allow_origins|allowed_origins|AllowedOrigins|allowOrigins|Access-Control-Allow-Origin|cors\s*\()`)
+	reHTTPClient  = regexp.MustCompile(`(?i)\b(?:fetch\s*\(|axios|httpx\.|requests\.|http\.(?:Get|Post|NewRequest)|client\.(?:get|post|put|patch|delete)\s*\()`)
+)
+
+func isCORSEnvVar(key string) bool {
+	upper := strings.ToUpper(strings.TrimSpace(key))
+	if upper == "" {
+		return false
+	}
+	return strings.Contains(upper, "CORS") ||
+		strings.Contains(upper, "ALLOW_ORIGIN") ||
+		strings.Contains(upper, "ALLOWED_ORIGIN")
+}
+
+func isEnvMatchInCORSContext(content string, start, end int) bool {
+	// Find enclosing line boundaries
+	lineStart := strings.LastIndexByte(content[:start], '\n') + 1
+	lineEnd := len(content)
+	if nl := strings.IndexByte(content[end:], '\n'); nl >= 0 {
+		lineEnd = end + nl
+	}
+	line := content[lineStart:lineEnd]
+	if reHTTPClient.MatchString(line) {
+		return false
+	}
+	if reCORSContext.MatchString(line) {
+		return true
+	}
+	// Look back up to 240 chars within the same call/block (stopping at blank line or statement break)
+	winStart := max(0, start-240)
+	prefix := content[winStart:start]
+	if idx := strings.LastIndex(prefix, "\n\n"); idx >= 0 {
+		prefix = prefix[idx+2:]
+	}
+	if idx := strings.LastIndexByte(prefix, ';'); idx >= 0 {
+		prefix = prefix[idx+1:]
+	}
+	return reCORSContext.MatchString(prefix)
+}
+
 func scanEnvKeys(sig *codeSignals, content string, patterns ...*regexp.Regexp) {
 	for _, pattern := range patterns {
-		for _, match := range pattern.FindAllStringSubmatch(content, -1) {
-			if key := match[1]; !ignoredEnvVars[key] {
-				sig.envVars[key] = true
-				checkEnvKeyAndValue(sig, key, "")
+		for _, loc := range pattern.FindAllStringSubmatchIndex(content, -1) {
+			if len(loc) < 4 || loc[2] < 0 || loc[3] < 0 {
+				continue
 			}
+			key := content[loc[2]:loc[3]]
+			if ignoredEnvVars[key] {
+				continue
+			}
+			sig.envVars[key] = true
+			if isCORSEnvVar(key) || isEnvMatchInCORSContext(content, loc[0], loc[1]) {
+				if sig.corsEnvVars == nil {
+					sig.corsEnvVars = map[string]bool{}
+				}
+				sig.corsEnvVars[strings.ToUpper(key)] = true
+				continue
+			}
+			if sig.nonCorsEnvVars == nil {
+				sig.nonCorsEnvVars = map[string]bool{}
+			}
+			sig.nonCorsEnvVars[strings.ToUpper(key)] = true
+			checkEnvKeyAndValue(sig, key, "")
 		}
 	}
 }
@@ -371,6 +479,9 @@ func stripFrontendEnvPrefix(upperKey string) string {
 
 func checkEnvKeyAndValue(sig *codeSignals, key, value string) {
 	upperKey := strings.ToUpper(strings.TrimSpace(key))
+	if isCORSEnvVar(upperKey) {
+		return
+	}
 	strippedKey := stripFrontendEnvPrefix(upperKey)
 	lowerVal := strings.ToLower(strings.TrimSpace(value))
 
@@ -491,6 +602,9 @@ func recordSourceHost(sig *codeSignals, host string) {
 }
 
 func (rec *serviceRecord) envServices(envKey string, svcs map[string]*serviceRecord) []string {
+	if isCORSEnvVar(envKey) {
+		return nil
+	}
 	if rec != nil {
 		if targets, ok := rec.destinations[strings.ToUpper(envKey)]; ok {
 			return targets

@@ -184,7 +184,7 @@ func TestStaticHTTPInferencePreservesWildcardAndAvoidsGuessing(t *testing.T) {
 	for _, d := range r.Dependencies {
 		got = append(got, d.Consumer+" -> "+d.Producer+" "+d.OperationKey)
 	}
-	want := []string{"billing -> pricing *", "billing -> pricing GET /v1/prices/{id}"}
+	want := []string{"billing -> pricing GET /v1/prices/{id}"}
 	if !slices.Equal(got, want) {
 		t.Fatalf("unexpected evidence: %v", got)
 	}
@@ -246,10 +246,21 @@ paths:
 				return
 			}
 			expect := domain.ClientSnapshot{MatchedOperations: 1, Consumer: "tool", Producer: "warehouse", RelPath: "services/tool/api.yaml", ProducerPath: "services/warehouse/api.yaml", MissingOperations: []string{"GET /v2/warehouse"}, ExtraOperations: []string{"POST /v2/old"}}
-			if !reflect.DeepEqual(scan.ClientSnapshots, []domain.ClientSnapshot{expect}) || len(scan.Specs) != 1 || scan.Specs[0].ServiceName != "warehouse" {
+			wantSpecs := 1
+			if tc.invalid {
+				// Invalid explicit OpenAPI spec stays visible while inferred-http fallback is synthesized from source routes.
+				wantSpecs = 2
+			}
+			if !reflect.DeepEqual(scan.ClientSnapshots, []domain.ClientSnapshot{expect}) || len(scan.Specs) != wantSpecs {
 				t.Fatalf("snapshot assignment: %+v, specs=%+v", scan.ClientSnapshots, scan.Specs)
 			}
-			if tc.invalid && scan.Report.ContractsPublished != 0 || !tc.invalid && scan.Report.ContractsPublished != 1 {
+			for _, sp := range scan.Specs {
+				if sp.ServiceName != "warehouse" {
+					t.Fatalf("unexpected spec owner: %+v", scan.Specs)
+				}
+			}
+			// Both valid explicit spec and degraded inferred-http fallback publish 1 working contract.
+			if scan.Report.ContractsPublished != 1 {
 				t.Fatalf("incorrectly published: %+v", scan.Report)
 			}
 			svc, err := st.GetServiceByName(t.Context(), "tool", "production")
@@ -261,12 +272,8 @@ paths:
 				t.Fatalf("client became a producer: %+v %v", ifaces, err)
 			}
 			deps, err := st.ListDependencies(t.Context(), svc.ID, "")
-			if err != nil || len(deps) != 2 {
-				t.Fatalf("missing dependencies: %+v %v", deps, err)
-			}
-			got := []string{deps[0].OperationKey, deps[1].OperationKey}
-			if !slices.Contains(got, "*") || !slices.Contains(got, "GET /v2/items") {
-				t.Fatalf("lost operation evidence or conservative fallback: %+v", deps)
+			if err != nil || len(deps) != 1 || deps[0].OperationKey != "GET /v2/items" {
+				t.Fatalf("expected operation-level dependency without redundant wildcard: %+v %v", deps, err)
 			}
 		})
 	}

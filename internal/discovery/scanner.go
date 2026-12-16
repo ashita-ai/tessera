@@ -78,6 +78,10 @@ var skipDirs = map[string]bool{
 // manifests often sit alongside server contracts. Explicit submissions use
 // engine.DetectProtocol and the full engine parser instead.
 func DetectSpec(filename, content string) (domain.Protocol, bool) {
+	lower := strings.ToLower(filename)
+	if isTemplateSpecFile(lower) {
+		return "", false
+	}
 	switch strings.ToLower(filepath.Ext(filename)) {
 	case ".proto":
 		return domain.ProtocolGRPC, true
@@ -104,7 +108,51 @@ func DetectSpec(filename, content string) (domain.Protocol, bool) {
 
 // Keep a malformed document visible to scan and review when its root
 // version marker is intact. A dependency named openapi is not evidence.
-var apiVersionLine = regexp.MustCompile(`(?m)^["']?(?:openapi|swagger)["']?[ \t]*:[ \t]*["']?[23]\.\d+\b`)
+var (
+	apiVersionLine      = regexp.MustCompile(`(?m)^["']?(?:openapi|swagger)["']?[ \t]*:[ \t]*["']?[23]\.\d+\b`)
+	reDocsVersionMajor  = regexp.MustCompile(`^v[0-9]+(?:[._-].*)?$`)
+	reDocsVersionMinor  = regexp.MustCompile(`^v[0-9]+\.[0-9]+`)
+)
+
+func isTemplateSpecFile(lowerPath string) bool {
+	return strings.HasSuffix(lowerPath, ".ytt.yaml") || strings.HasSuffix(lowerPath, ".ytt.yml")
+}
+
+// shouldSkipSpecPath reports whether a repository-relative path points to a
+// template or a versioned documentation archive that should not pollute live
+// contracts.
+func shouldSkipSpecPath(rel string) bool {
+	lower := strings.ToLower(normalizeRelPath(rel))
+	if lower == "" {
+		return false
+	}
+	if isTemplateSpecFile(lower) {
+		return true
+	}
+	parts := strings.Split(lower, "/")
+	if len(parts) < 3 {
+		return false
+	}
+	inDocs := false
+	base := parts[len(parts)-1]
+	isOpenAPIFile := strings.HasPrefix(base, "openapi.") || strings.HasPrefix(base, "swagger.")
+	for _, seg := range parts[:len(parts)-1] {
+		if seg == "docs" || seg == "doc" {
+			inDocs = true
+			continue
+		}
+		if !inDocs {
+			continue
+		}
+		if reDocsVersionMinor.MatchString(seg) {
+			return true
+		}
+		if isOpenAPIFile && reDocsVersionMajor.MatchString(seg) {
+			return true
+		}
+	}
+	return false
+}
 
 func hasAPIVersion(content string) bool {
 	content = strings.TrimSpace(strings.TrimPrefix(content, "\uFEFF"))
@@ -192,6 +240,9 @@ func ScanDirectory(rootDir string) (*ScanResult, error) {
 		ext := strings.ToLower(filepath.Ext(base))
 		switch ext {
 		case ".proto", ".graphql", ".graphqls", ".gql", ".yaml", ".yml", ".json":
+			if shouldSkipSpecPath(rel) {
+				return nil
+			}
 			info, err := d.Info()
 			if err != nil || info.Size() > 2*1024*1024 {
 				return nil

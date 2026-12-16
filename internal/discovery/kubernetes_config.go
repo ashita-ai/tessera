@@ -23,8 +23,9 @@ type configEndpoint struct {
 }
 
 type configEndpoints struct {
-	seen    bool
-	targets map[string]configEndpoint
+	seen          bool
+	targets       map[string]configEndpoint
+	volumeTargets []kubeID
 }
 
 func (r *repoKubernetes) config(dir, ns, name string) *configEndpoints {
@@ -87,6 +88,7 @@ func (r *repoKubernetes) readEndpoints(dir string, meta kubeMetadata, node *yaml
 	// A duplicate object leaves the effective configuration ambiguous.
 	if m.seen {
 		m.targets = nil
+		m.volumeTargets = nil
 		return
 	}
 	m.seen = true
@@ -98,6 +100,7 @@ func (r *repoKubernetes) readEndpoints(dir string, meta kubeMetadata, node *yaml
 	for key, raw := range doc.Data {
 		m.targets[key] = configDestination(key, raw, ns)
 	}
+	m.volumeTargets = extractConfigMapTextTargets(doc.Data, ns)
 }
 
 type configSource struct {
