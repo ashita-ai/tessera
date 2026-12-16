@@ -384,9 +384,14 @@ paths:
 		t.Fatalf("GET /api/v1/topology status = %d", resp.StatusCode)
 	}
 	var graph struct {
+		Nodes []struct {
+			Name    string `json:"name"`
+			RepoURL string `json:"repo_url"`
+		} `json:"nodes"`
 		Edges []struct {
 			ConsumerName string `json:"consumer_name"`
 			ProducerName string `json:"producer_name"`
+			CrossRepo    bool   `json:"cross_repo"`
 			Operations   []struct {
 				OperationKey string `json:"operation_key"`
 				CallSite     string `json:"call_site"`
@@ -398,9 +403,23 @@ paths:
 		<-errCh
 		t.Fatalf("decode topology: %v", err)
 	}
+	nodeRepos := map[string]string{}
+	for _, node := range graph.Nodes {
+		nodeRepos[node.Name] = node.RepoURL
+	}
+	if nodeRepos["checkout"] == "" || nodeRepos["orders"] == "" || nodeRepos["checkout"] == nodeRepos["orders"] {
+		cancel()
+		<-errCh
+		t.Fatalf("expected distinct non-empty repo_url on local --scan nodes, got %+v", nodeRepos)
+	}
 	linked := false
 	for _, edge := range graph.Edges {
 		if edge.ConsumerName == "checkout" && edge.ProducerName == "orders" {
+			if !edge.CrossRepo {
+				cancel()
+				<-errCh
+				t.Fatalf("expected cross_repo=true on checkout -> orders edge, got %+v", edge)
+			}
 			for _, op := range edge.Operations {
 				if op.OperationKey == "GET /orders/{id}" && op.CallSite == "client.ts:1" {
 					linked = true

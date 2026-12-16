@@ -446,3 +446,267 @@ func Trigger(c client.Client) {
 		})
 	}
 }
+
+func TestWorkflowContractsCrossServiceFanOutSuppression(t *testing.T) {
+	root := t.TempDir()
+
+	// Service A defines AND calls generic unqueued ExampleWorkflow locally (split files).
+	mustWriteFile(t, filepath.Join(root, "services/sample-a/go.mod"), "module example.org/sample-a\n\ngo 1.24\n")
+	mustWriteFile(t, filepath.Join(root, "services/sample-a/worker.go"), `package main
+
+import (
+	"go.temporal.io/sdk/client"
+	"go.temporal.io/sdk/worker"
+	"go.temporal.io/sdk/workflow"
+)
+
+func ExampleWorkflow(ctx workflow.Context) error { return nil }
+
+func runWorker(c client.Client) {
+	w := worker.New(c, "sample-a-tq", worker.Options{})
+	w.RegisterWorkflow(ExampleWorkflow)
+}
+`)
+	mustWriteFile(t, filepath.Join(root, "services/sample-a/main.go"), `package main
+
+import (
+	"context"
+	"go.temporal.io/sdk/client"
+)
+
+func main() {
+	var c client.Client
+	_, _ = c.ExecuteWorkflow(context.Background(), client.StartWorkflowOptions{ID: "a-1"}, "ExampleWorkflow")
+}
+`)
+
+	// Service B also defines ExampleWorkflow on queue "sample-b-tq".
+	mustWriteFile(t, filepath.Join(root, "services/sample-b/go.mod"), "module example.org/sample-b\n\ngo 1.24\n")
+	mustWriteFile(t, filepath.Join(root, "services/sample-b/main.go"), `package main
+
+import (
+	"go.temporal.io/sdk/client"
+	"go.temporal.io/sdk/worker"
+	"go.temporal.io/sdk/workflow"
+)
+
+func ExampleWorkflow(ctx workflow.Context) error { return nil }
+
+func main() {
+	var c client.Client
+	w := worker.New(c, "sample-b-tq", worker.Options{})
+	w.RegisterWorkflow(ExampleWorkflow)
+}
+`)
+
+	// Service C calls ExampleWorkflow with NO queue -> ambiguous across sample-a & sample-b -> must NOT emit cross-service edges!
+	mustWriteFile(t, filepath.Join(root, "services/caller-ambig/go.mod"), "module example.org/caller-ambig\n\ngo 1.24\n")
+	mustWriteFile(t, filepath.Join(root, "services/caller-ambig/main.go"), `package main
+
+import (
+	"context"
+	"go.temporal.io/sdk/client"
+)
+
+func main() {
+	var c client.Client
+	_, _ = c.ExecuteWorkflow(context.Background(), client.StartWorkflowOptions{ID: "c-1"}, "ExampleWorkflow")
+}
+`)
+
+	// Service D calls ExampleWorkflow WITH explicit matching queue "sample-b-tq" -> MUST bind to sample-b!
+	mustWriteFile(t, filepath.Join(root, "services/caller-queued/go.mod"), "module example.org/caller-queued\n\ngo 1.24\n")
+	mustWriteFile(t, filepath.Join(root, "services/caller-queued/main.go"), `package main
+
+import (
+	"context"
+	"go.temporal.io/sdk/client"
+)
+
+func main() {
+	var c client.Client
+	_, _ = c.ExecuteWorkflow(context.Background(), client.StartWorkflowOptions{
+		ID:        "d-1",
+		TaskQueue: "sample-b-tq",
+	}, "ExampleWorkflow")
+}
+`)
+
+	res, err := discovery.AutoDetect(root, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var queuedBound bool
+	for _, d := range res.Dependencies {
+		if d.Source != "code:workflow" {
+			continue
+		}
+		if d.Consumer == "sample-a" {
+			t.Fatalf("service defining ExampleWorkflow locally must not fan out cross-service edge: %+v", d)
+		}
+		if d.Consumer == "caller-ambig" {
+			t.Fatalf("ambiguous unqueued workflow call must not fan out to multiple producers: %+v", d)
+		}
+		if d.Consumer == "caller-queued" && d.Producer == "sample-b" && d.OperationKey == "WORKFLOW ExampleWorkflow" {
+			queuedBound = true
+		}
+	}
+	if !queuedBound {
+		t.Fatalf("expected explicit queue match caller-queued -> sample-b WORKFLOW ExampleWorkflow, got %+v", res.Dependencies)
+	}
+}
+
+func TestWorkflowContractsJavaDBOSIgnoresWorkflowClassName(t *testing.T) {
+	root := t.TempDir()
+
+	mustWriteFile(t, filepath.Join(root, "services/java-dbos/Dockerfile"), "FROM eclipse-temurin:21\n")
+	mustWriteFile(t, filepath.Join(root, "services/java-dbos/src/main/java/InteropService.java"), `import dev.dbos.transact.workflow.Workflow;
+import dev.dbos.transact.workflow.WorkflowClassName;
+
+@WorkflowClassName("interop")
+public class InteropService {
+    @Workflow(name = "sync_ledger")
+    public String syncLedger(String id) {
+        return id;
+    }
+
+    @Workflow
+    public void runCleanup() {}
+}
+`)
+
+	res, err := discovery.AutoDetect(root, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	routes := res.RouteLocations["java-dbos"]
+	if _, bad := routes["WORKFLOW ClassName"]; bad {
+		t.Fatalf("@WorkflowClassName must not emit bogus WORKFLOW ClassName, got %+v", routes)
+	}
+	if routes["WORKFLOW sync_ledger"] == "" {
+		t.Fatalf("expected WORKFLOW sync_ledger, got %+v", routes)
+	}
+	if routes["WORKFLOW runCleanup"] == "" {
+		t.Fatalf("expected WORKFLOW runCleanup, got %+v", routes)
+	}
+}
+
+func TestWorkflowContractsGoDBOSWrapperAndSiblingConsts(t *testing.T) {
+	root := t.TempDir()
+
+	// Worker service with generic DBOS registration wrapper, sibling const file (no dbos import), and wrapper call.
+	mustWriteFile(t, filepath.Join(root, "services/storage-worker/go.mod"), "module example.org/storage-worker\n\ngo 1.24\n")
+	mustWriteFile(t, filepath.Join(root, "services/storage-worker/main.go"), "package main\nfunc main() {}\n")
+	mustWriteFile(t, filepath.Join(root, "services/storage-worker/workflows/register.go"), `package workflows
+
+import "github.com/dbos-inc/dbos-transact-golang/dbos"
+
+func RegisterWorkflow[P, R any](ctx dbos.DBOSContext, name string, fn dbos.Workflow[P, R]) {
+	dbos.RegisterWorkflow(ctx, fn, dbos.WithWorkflowName(name))
+}
+`)
+	mustWriteFile(t, filepath.Join(root, "services/storage-worker/workflows/names.go"), `package workflows
+
+const (
+	StorageResizeWorkflowName = "resizeStorageVolumes"
+	BackupWorkflowName        = "runSnapshotBackup"
+)
+`)
+	mustWriteFile(t, filepath.Join(root, "services/storage-worker/workflows/storage.go"), `package workflows
+
+import "github.com/dbos-inc/dbos-transact-golang/dbos"
+
+func resizeVolumes(ctx dbos.DBOSContext, req string) (string, error) { return req, nil }
+func runBackup(ctx dbos.DBOSContext, req string) (string, error)     { return req, nil }
+
+func RegisterAll(ctx dbos.DBOSContext) {
+	RegisterWorkflow(ctx, StorageResizeWorkflowName, resizeVolumes)
+	dbos.RegisterWorkflow(ctx, runBackup, dbos.WithWorkflowName(BackupWorkflowName))
+}
+`)
+
+	// Caller service using generic dbos.Enqueue[T](..., dbos.WithWorkflowName(ConstName)) and sibling const file.
+	mustWriteFile(t, filepath.Join(root, "services/storage-api/go.mod"), "module example.org/storage-api\n\ngo 1.24\n")
+	mustWriteFile(t, filepath.Join(root, "services/storage-api/consts.go"), `package main
+
+const (
+	StorageResizeWorkflowName = "resizeStorageVolumes"
+	BackupWorkflowName        = "runSnapshotBackup"
+)
+`)
+	mustWriteFile(t, filepath.Join(root, "services/storage-api/main.go"), `package main
+
+import "github.com/dbos-inc/dbos-transact-golang/dbos"
+
+func main() {
+	var ctx dbos.DBOSContext
+	q := dbos.NewWorkflowQueue(ctx, "storage-q")
+	_, _ = dbos.Enqueue[string](ctx, q, nil, "vol-1", dbos.WithWorkflowName(StorageResizeWorkflowName))
+	_, _ = dbos.Enqueue[string](ctx, q, BackupWorkflowName, "vol-1")
+}
+`)
+
+	res, err := discovery.AutoDetect(root, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	workerRoutes := res.RouteLocations["storage-worker"]
+	if _, bogus := workerRoutes["WORKFLOW fn"]; bogus {
+		t.Fatalf("generic wrapper declaration must not emit bogus WORKFLOW fn, got %+v", workerRoutes)
+	}
+	for _, wantOp := range []string{"WORKFLOW resizeStorageVolumes", "WORKFLOW runSnapshotBackup"} {
+		if workerRoutes[wantOp] == "" {
+			t.Fatalf("expected %s on storage-worker, got %+v", wantOp, workerRoutes)
+		}
+		foundDep := false
+		for _, d := range res.Dependencies {
+			if d.Source == "code:workflow" && d.Consumer == "storage-api" && d.Producer == "storage-worker" && d.OperationKey == wantOp {
+				foundDep = true
+			}
+		}
+		if !foundDep {
+			t.Fatalf("expected dependency storage-api -> storage-worker %s, got %+v", wantOp, res.Dependencies)
+		}
+	}
+}
+
+func TestWorkflowContractsTemporalTSImportedActivities(t *testing.T) {
+	root := t.TempDir()
+
+	mustWriteFile(t, filepath.Join(root, "services/media-worker/package.json"), `{"name":"media-worker","scripts":{"start":"node worker.ts"},"dependencies":{"@temporalio/worker":"^1.10.0","typescript":"^5.0.0"}}`)
+	mustWriteFile(t, filepath.Join(root, "services/media-worker/worker.ts"), `import { Worker } from "@temporalio/worker";
+import * as activities from "./activities";
+
+async function run() {
+  const worker = await Worker.create({
+    taskQueue: "media-tq",
+    workflowsPath: require.resolve("./workflows"),
+    activities,
+  });
+  await worker.run();
+}
+`)
+	// Pure TS activities file with NO @temporalio/activity import.
+	mustWriteFile(t, filepath.Join(root, "services/media-worker/activities.ts"), `export async function transcodeVideo(id: string): Promise<string> {
+  return id;
+}
+
+export const uploadThumbnail = async (id: string): Promise<void> => {};
+`)
+
+	res, err := discovery.AutoDetect(root, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	routes := res.RouteLocations["media-worker"]
+	if routes["ACTIVITY transcodeVideo"] != "services/media-worker/activities.ts:1" {
+		t.Fatalf("expected ACTIVITY transcodeVideo at activities.ts:1, got %+v", routes)
+	}
+	if routes["ACTIVITY uploadThumbnail"] != "services/media-worker/activities.ts:5" {
+		t.Fatalf("expected ACTIVITY uploadThumbnail at activities.ts:5, got %+v", routes)
+	}
+}

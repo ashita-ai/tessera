@@ -1,6 +1,7 @@
 package localreview
 
 import (
+	"bytes"
 	"cmp"
 	"go/ast"
 	"go/parser"
@@ -42,10 +43,12 @@ type goFileOps struct {
 }
 
 const (
-	wireImpactFileLimit  = 1 << 20
-	wireImpactTotalLimit = 16 << 20
-	wireImpactMaxFiles   = 256
-	wireImpactMaxDirs    = 128
+	wireImpactFileLimit      = 1 << 20
+	wireImpactTotalLimit     = 64 << 20
+	wireImpactMaxKnownFiles  = 2048
+	wireImpactMaxDirFiles    = 512
+	wireImpactMaxDirs        = 1024
+	wireTransitiveMaxDepth   = 3
 )
 
 const (
@@ -55,11 +58,181 @@ const (
 
 // indexGoWireDefs traces exported Go struct types and string constants
 // referenced by already-discovered Go handlers, registrations, and call sites.
-// It inspects only those known Go files and the local packages they import.
-func indexGoWireDefs(tree fs.FS, hits map[reviewOperation]*ImpactHit) map[string][]wireDefHit {
+// It inspects only those known Go files and the local packages they import,
+// avoiding cross-package file-budget starvation and propagating through
+// same-package struct fields up to wireTransitiveMaxDepth hops.
+func indexGoWireDefs(tree fs.FS, hits map[reviewOperation]*ImpactHit) (map[string][]wireDefHit, bool) {
 	if tree == nil || len(hits) == 0 {
+		return nil, false
+	}
+	byFile := collectGoFileOps(hits)
+	if len(byFile) == 0 {
+		return nil, false
+	}
+
+	remaining := wireImpactTotalLimit
+	modules := collectWireModules(tree, byFile, "", &remaining)
+
+	typeOps := map[wireSymKey][]reviewOperation{}
+	constOps := map[wireSymKey][]reviewOperation{}
+	addOp := func(dst map[wireSymKey][]reviewOperation, k wireSymKey, op reviewOperation) {
+		if !slices.Contains(dst[k], op) {
+			dst[k] = append(dst[k], op)
+		}
+	}
+
+	knownFiles := make([]string, 0, len(byFile))
+	for f := range byFile {
+		knownFiles = append(knownFiles, f)
+	}
+	slices.Sort(knownFiles)
+	truncated := false
+	if len(knownFiles) > wireImpactMaxKnownFiles {
+		knownFiles = knownFiles[:wireImpactMaxKnownFiles]
+		truncated = true
+	}
+
+	for _, filePath := range knownFiles {
+		if remaining <= 0 {
+			truncated = true
+			break
+		}
+		scanKnownWireFile(tree, modules, filePath, byFile[filePath], &remaining, func(k wireSymKey, op reviewOperation) {
+			addOp(typeOps, k, op)
+		}, func(k wireSymKey, op reviewOperation) {
+			addOp(constOps, k, op)
+		})
+	}
+
+	if len(typeOps) == 0 && len(constOps) == 0 {
+		return nil, truncated
+	}
+
+	refDirs := map[string]bool{}
+	for k := range typeOps {
+		refDirs[k.dir] = true
+	}
+	for k := range constOps {
+		refDirs[k.dir] = true
+	}
+	sortedDirs := make([]string, 0, len(refDirs))
+	for d := range refDirs {
+		sortedDirs = append(sortedDirs, d)
+	}
+	slices.Sort(sortedDirs)
+	if len(sortedDirs) > wireImpactMaxDirs {
+		sortedDirs = sortedDirs[:wireImpactMaxDirs]
+		truncated = true
+	}
+
+	wireDefs := map[string][]wireDefHit{}
+	for _, dir := range sortedDirs {
+		if remaining <= 0 {
+			truncated = true
+			break
+		}
+		scanWireDefDir(tree, dir, typeOps, constOps, &remaining, wireDefs, false)
+	}
+	if len(wireDefs) == 0 {
+		return nil, truncated
+	}
+	return wireDefs, truncated
+}
+
+// indexGoWireDefsForFile resolves Go wire definitions specifically for targetFile.
+// It prioritizes all files in targetFile's own package directory first, and uses
+// a fast import-block pre-filter over known handler/caller files so unrelated
+// packages never starve cross-package or cross-module resolution.
+func indexGoWireDefsForFile(tree fs.FS, hits map[reviewOperation]*ImpactHit, targetFile string) map[string][]wireDefHit {
+	if tree == nil || len(hits) == 0 || !isWireImpactGoFile(targetFile) {
 		return nil
 	}
+	byFile := collectGoFileOps(hits)
+	if len(byFile) == 0 {
+		return nil
+	}
+	targetDir := path.Dir(targetFile)
+	remaining := wireImpactTotalLimit
+	modules := collectWireModules(tree, byFile, targetFile, &remaining)
+	targetImportPath := wireTargetImportPath(modules, targetDir)
+	targetPkgName := readWirePackageName(tree, targetFile, &remaining)
+	targetDirBase := path.Base(targetDir)
+	if targetDir == "." {
+		targetDirBase = ""
+	}
+
+	// Partition known files: same-package files FIRST (no starvation), then cross-package files.
+	var sameDirFiles []string
+	var otherFiles []string
+	for f := range byFile {
+		if path.Dir(f) == targetDir {
+			sameDirFiles = append(sameDirFiles, f)
+		} else {
+			otherFiles = append(otherFiles, f)
+		}
+	}
+	slices.Sort(sameDirFiles)
+	slices.Sort(otherFiles)
+
+	typeOps := map[wireSymKey][]reviewOperation{}
+	constOps := map[wireSymKey][]reviewOperation{}
+	addOp := func(dst map[wireSymKey][]reviewOperation, k wireSymKey, op reviewOperation) {
+		if k.dir != targetDir {
+			return
+		}
+		if !slices.Contains(dst[k], op) {
+			dst[k] = append(dst[k], op)
+		}
+	}
+
+	// 1. Always parse ALL known files in targetFile's own package directory first.
+	for _, filePath := range sameDirFiles {
+		if remaining <= 0 {
+			break
+		}
+		scanKnownWireFile(tree, modules, filePath, byFile[filePath], &remaining, func(k wireSymKey, op reviewOperation) {
+			addOp(typeOps, k, op)
+		}, func(k wireSymKey, op reviewOperation) {
+			addOp(constOps, k, op)
+		})
+	}
+
+	// 2. Fast-path import scan over cross-package files: only full-parse files
+	// whose import block actually resolves to targetDir.
+	for _, filePath := range otherFiles {
+		if remaining <= 0 {
+			break
+		}
+		data, ok := readWireImpactFile(tree, filePath, &remaining)
+		if !ok {
+			continue
+		}
+		if !mayImportWireTarget(data, targetImportPath, targetDir, targetDirBase, targetPkgName) {
+			continue
+		}
+		if !fileImportsWireDir(tree, modules, filePath, data, targetDir) {
+			continue
+		}
+		scanKnownWireFileData(tree, modules, filePath, data, byFile[filePath], func(k wireSymKey, op reviewOperation) {
+			addOp(typeOps, k, op)
+		}, func(k wireSymKey, op reviewOperation) {
+			addOp(constOps, k, op)
+		})
+	}
+
+	if len(typeOps) == 0 && len(constOps) == 0 {
+		return nil
+	}
+
+	wireDefs := map[string][]wireDefHit{}
+	scanWireDefDir(tree, targetDir, typeOps, constOps, &remaining, wireDefs, true)
+	if len(wireDefs) == 0 {
+		return nil
+	}
+	return wireDefs
+}
+
+func collectGoFileOps(hits map[reviewOperation]*ImpactHit) map[string]*goFileOps {
 	byFile := map[string]*goFileOps{}
 	ensure := func(file string) *goFileOps {
 		if !isWireImpactGoFile(file) {
@@ -92,15 +265,16 @@ func indexGoWireDefs(tree fs.FS, hits map[reviewOperation]*ImpactHit) map[string
 			}
 		}
 	}
-	if len(byFile) == 0 {
-		return nil
-	}
+	return byFile
+}
 
-	// Collect go.mod manifests along ancestor directories of known Go files.
+func collectWireModules(tree fs.FS, byFile map[string]*goFileOps, extraFile string, remaining *int) gosource.Modules {
 	modules := gosource.Modules{}
 	checkedMod := map[string]bool{}
-	remaining := wireImpactTotalLimit
-	for file := range byFile {
+	collectAncestors := func(file string) {
+		if file == "" {
+			return
+		}
 		for dir := path.Dir(file); ; {
 			if checkedMod[dir] {
 				break
@@ -110,7 +284,7 @@ func indexGoWireDefs(tree fs.FS, hits map[reviewOperation]*ImpactHit) map[string
 			if dir != "." {
 				modPath = path.Join(dir, "go.mod")
 			}
-			if data, ok := readWireImpactFile(tree, modPath, &remaining); ok {
+			if data, ok := readWireImpactFile(tree, modPath, remaining); ok {
 				modules[dir] = gosource.ModuleAt(dir, string(data))
 			}
 			if dir == "." || dir == "/" {
@@ -119,187 +293,464 @@ func indexGoWireDefs(tree fs.FS, hits map[reviewOperation]*ImpactHit) map[string
 			dir = path.Dir(dir)
 		}
 	}
+	collectAncestors(extraFile)
+	for file := range byFile {
+		collectAncestors(file)
+	}
+	return modules
+}
 
-	typeOps := map[wireSymKey][]reviewOperation{}
-	constOps := map[wireSymKey][]reviewOperation{}
-	addOp := func(dst map[wireSymKey][]reviewOperation, k wireSymKey, op reviewOperation) {
-		if !slices.Contains(dst[k], op) {
-			dst[k] = append(dst[k], op)
+func wireTargetImportPath(modules gosource.Modules, targetDir string) string {
+	bestDir := ""
+	bestMod := ""
+	for modDir, mod := range modules {
+		if mod.Name == "" {
+			continue
+		}
+		if modDir == "." || targetDir == modDir || strings.HasPrefix(targetDir, modDir+"/") {
+			if bestMod == "" || len(modDir) > len(bestDir) {
+				bestDir = modDir
+				bestMod = mod.Name
+			}
 		}
 	}
-
-	knownFiles := make([]string, 0, len(byFile))
-	for f := range byFile {
-		knownFiles = append(knownFiles, f)
+	if bestMod == "" {
+		return ""
 	}
-	slices.Sort(knownFiles)
-	if len(knownFiles) > wireImpactMaxFiles {
-		knownFiles = knownFiles[:wireImpactMaxFiles]
+	if targetDir == bestDir {
+		return bestMod
 	}
+	rel := targetDir
+	if bestDir != "." {
+		rel = strings.TrimPrefix(targetDir, bestDir+"/")
+	}
+	if rel == "" || rel == "." {
+		return bestMod
+	}
+	return bestMod + "/" + rel
+}
 
-	for _, filePath := range knownFiles {
-		if remaining <= 0 {
-			break
+func readWirePackageName(tree fs.FS, filePath string, remaining *int) string {
+	data, ok := readWireImpactFile(tree, filePath, remaining)
+	if !ok {
+		return ""
+	}
+	set := token.NewFileSet()
+	file, err := parser.ParseFile(set, filePath, data, parser.PackageClauseOnly)
+	if err != nil || file == nil || file.Name == nil {
+		return ""
+	}
+	return file.Name.Name
+}
+
+func mayImportWireTarget(data []byte, targetImportPath, targetDir, targetDirBase, targetPkgName string) bool {
+	if !bytes.Contains(data, []byte("import")) {
+		return false
+	}
+	if targetImportPath != "" && bytes.Contains(data, []byte(targetImportPath)) {
+		return true
+	}
+	if targetDir != "" && targetDir != "." && bytes.Contains(data, []byte(targetDir)) {
+		return true
+	}
+	if targetDirBase != "" && bytes.Contains(data, []byte("/"+targetDirBase+`"`)) {
+		return true
+	}
+	if targetPkgName != "" && bytes.Contains(data, []byte("/"+targetPkgName+`"`)) {
+		return true
+	}
+	return false
+}
+
+func fileImportsWireDir(tree fs.FS, modules gosource.Modules, filePath string, data []byte, targetDir string) bool {
+	set := token.NewFileSet()
+	file, err := parser.ParseFile(set, filePath, data, parser.ImportsOnly)
+	if err != nil || file == nil {
+		return false
+	}
+	for _, imp := range file.Imports {
+		if imp.Path == nil {
+			continue
 		}
-		data, ok := readWireImpactFile(tree, filePath, &remaining)
+		rawPath := strings.Trim(imp.Path.Value, `"`)
+		if rawPath == "" {
+			continue
+		}
+		if resolveWireImportDir(tree, modules, filePath, rawPath) == targetDir {
+			return true
+		}
+	}
+	return false
+}
+
+func scanKnownWireFile(
+	tree fs.FS,
+	modules gosource.Modules,
+	filePath string,
+	fo *goFileOps,
+	remaining *int,
+	addTypeOp func(wireSymKey, reviewOperation),
+	addConstOp func(wireSymKey, reviewOperation),
+) {
+	data, ok := readWireImpactFile(tree, filePath, remaining)
+	if !ok {
+		return
+	}
+	scanKnownWireFileData(tree, modules, filePath, data, fo, addTypeOp, addConstOp)
+}
+
+func scanKnownWireFileData(
+	tree fs.FS,
+	modules gosource.Modules,
+	filePath string,
+	data []byte,
+	fo *goFileOps,
+	addTypeOp func(wireSymKey, reviewOperation),
+	addConstOp func(wireSymKey, reviewOperation),
+) {
+	set := token.NewFileSet()
+	file, err := parser.ParseFile(set, filePath, data, 0)
+	if err != nil {
+		return
+	}
+	importDirs := map[string]string{}
+	for _, imp := range file.Imports {
+		if imp.Path == nil {
+			continue
+		}
+		rawPath := strings.Trim(imp.Path.Value, `"`)
+		if rawPath == "" {
+			continue
+		}
+		alias := path.Base(rawPath)
+		if imp.Name != nil {
+			alias = imp.Name.Name
+		}
+		if alias == "" || alias == "." || alias == "_" {
+			continue
+		}
+		if dir := resolveWireImportDir(tree, modules, filePath, rawPath); dir != "" {
+			importDirs[alias] = dir
+		}
+	}
+	scanGoFileWireRefs(set, file, path.Dir(filePath), importDirs, fo, addTypeOp, addConstOp)
+}
+
+type wireStructDef struct {
+	file   string
+	name   string
+	start  int
+	end    int
+	structDef bool
+	fieldTypes []string
+}
+
+type wireConstDef struct {
+	file  string
+	name  string
+	start int
+	end   int
+}
+
+// scanWireDefDir scans a single package directory for matching exported structs
+// and string constants, propagating operations transitively across same-package
+// struct fields up to wireTransitiveMaxDepth hops.
+func scanWireDefDir(
+	tree fs.FS,
+	dir string,
+	typeOps map[wireSymKey][]reviewOperation,
+	constOps map[wireSymKey][]reviewOperation,
+	remaining *int,
+	wireDefs map[string][]wireDefHit,
+	unboundedDir bool,
+) {
+	if !wireImpactValidDir(tree, dir) {
+		return
+	}
+	entries, err := fs.ReadDir(tree, dir)
+	if err != nil {
+		return
+	}
+
+	// Collect initial needed type and const names for this directory.
+	dirTypeOps := map[string][]reviewOperation{}
+	for k, ops := range typeOps {
+		if k.dir == dir && len(ops) > 0 {
+			dirTypeOps[k.name] = slices.Clone(ops)
+		}
+	}
+	dirConstOps := map[string][]reviewOperation{}
+	for k, ops := range constOps {
+		if k.dir == dir && len(ops) > 0 {
+			dirConstOps[k.name] = slices.Clone(ops)
+		}
+	}
+	if len(dirTypeOps) == 0 && len(dirConstOps) == 0 {
+		return
+	}
+
+	var goFiles []string
+	for _, entry := range entries {
+		if !entry.Type().IsRegular() {
+			continue
+		}
+		defFile := entry.Name()
+		if dir != "." {
+			defFile = path.Join(dir, entry.Name())
+		}
+		if isWireImpactGoFile(defFile) {
+			goFiles = append(goFiles, defFile)
+		}
+	}
+	if len(goFiles) == 0 {
+		return
+	}
+
+	// Lazy file cache so we only read bytes when needed and only AST-parse files
+	// whose bytes actually mention at least one symbol in our active frontier.
+	fileBytes := map[string][]byte{}
+	parsed := map[string]bool{}
+	typeDefsByName := map[string][]wireStructDef{}
+	var constDefs []wireConstDef
+	parsedCount := 0
+
+	readOnce := func(defFile string) ([]byte, bool) {
+		if data, ok := fileBytes[defFile]; ok {
+			return data, data != nil
+		}
+		data, ok := readWireImpactFile(tree, defFile, remaining)
 		if !ok {
-			continue
+			fileBytes[defFile] = nil
+			return nil, false
 		}
+		fileBytes[defFile] = data
+		return data, true
+	}
+
+	parseDefFile := func(defFile string, data []byte) {
+		if parsed[defFile] {
+			return
+		}
+		parsed[defFile] = true
+		parsedCount++
 		set := token.NewFileSet()
-		file, err := parser.ParseFile(set, filePath, data, 0)
+		file, err := parser.ParseFile(set, defFile, data, parser.SkipObjectResolution)
 		if err != nil {
-			continue
+			return
 		}
-		importDirs := map[string]string{}
-		for _, imp := range file.Imports {
-			if imp.Path == nil {
-				continue
-			}
-			rawPath := strings.Trim(imp.Path.Value, `"`)
-			if rawPath == "" {
-				continue
-			}
-			alias := path.Base(rawPath)
-			if imp.Name != nil {
-				alias = imp.Name.Name
-			}
-			if alias == "" || alias == "." || alias == "_" {
-				continue
-			}
-			if dir := resolveWireImportDir(tree, modules, filePath, rawPath); dir != "" {
-				importDirs[alias] = dir
-			}
-		}
-		scanGoFileWireRefs(set, file, path.Dir(filePath), importDirs, byFile[filePath], func(k wireSymKey, op reviewOperation) {
-			addOp(typeOps, k, op)
-		}, func(k wireSymKey, op reviewOperation) {
-			addOp(constOps, k, op)
-		})
-	}
-
-	if len(typeOps) == 0 && len(constOps) == 0 {
-		return nil
-	}
-
-	refDirs := map[string]bool{}
-	for k := range typeOps {
-		refDirs[k.dir] = true
-	}
-	for k := range constOps {
-		refDirs[k.dir] = true
-	}
-	sortedDirs := make([]string, 0, len(refDirs))
-	for d := range refDirs {
-		sortedDirs = append(sortedDirs, d)
-	}
-	slices.Sort(sortedDirs)
-	if len(sortedDirs) > wireImpactMaxDirs {
-		sortedDirs = sortedDirs[:wireImpactMaxDirs]
-	}
-
-	wireDefs := map[string][]wireDefHit{}
-	scannedFiles := 0
-	for _, dir := range sortedDirs {
-		if remaining <= 0 || scannedFiles >= wireImpactMaxFiles {
-			break
-		}
-		if !wireImpactValidDir(tree, dir) {
-			continue
-		}
-		entries, err := fs.ReadDir(tree, dir)
-		if err != nil {
-			continue
-		}
-		for _, entry := range entries {
-			if remaining <= 0 || scannedFiles >= wireImpactMaxFiles {
-				break
-			}
-			if !entry.Type().IsRegular() {
-				continue
-			}
-			defFile := entry.Name()
-			if dir != "." {
-				defFile = path.Join(dir, entry.Name())
-			}
-			if !isWireImpactGoFile(defFile) {
-				continue
-			}
-			scannedFiles++
-			data, ok := readWireImpactFile(tree, defFile, &remaining)
+		for _, decl := range file.Decls {
+			gen, ok := decl.(*ast.GenDecl)
 			if !ok {
 				continue
 			}
-			set := token.NewFileSet()
-			file, err := parser.ParseFile(set, defFile, data, parser.SkipObjectResolution)
-			if err != nil {
-				continue
-			}
-			for _, decl := range file.Decls {
-				gen, ok := decl.(*ast.GenDecl)
-				if !ok {
-					continue
+			switch gen.Tok {
+			case token.TYPE:
+				for _, spec := range gen.Specs {
+					ts, ok := spec.(*ast.TypeSpec)
+					if !ok || !ts.Name.IsExported() {
+						continue
+					}
+					_, isStruct := ast.Unparen(ts.Type).(*ast.StructType)
+					typeParams := map[string]bool{}
+					if ts.TypeParams != nil {
+						for _, fl := range ts.TypeParams.List {
+							for _, id := range fl.Names {
+								typeParams[id.Name] = true
+							}
+						}
+					}
+					var fieldTypes []string
+					seenField := map[string]bool{}
+					collectSamePkgFieldTypes(ts.Type, typeParams, func(name string) {
+						if name != ts.Name.Name && !seenField[name] {
+							seenField[name] = true
+							fieldTypes = append(fieldTypes, name)
+						}
+					})
+					start := set.PositionFor(ts.Pos(), false).Line
+					if len(gen.Specs) == 1 {
+						start = min(start, set.PositionFor(gen.TokPos, false).Line)
+					}
+					end := set.PositionFor(ts.End(), false).Line
+					typeDefsByName[ts.Name.Name] = append(typeDefsByName[ts.Name.Name], wireStructDef{
+						file:       defFile,
+						name:       ts.Name.Name,
+						start:      start,
+						end:        end,
+						structDef:  isStruct,
+						fieldTypes: fieldTypes,
+					})
 				}
-				switch gen.Tok {
-				case token.TYPE:
-					for _, spec := range gen.Specs {
-						ts, ok := spec.(*ast.TypeSpec)
-						if !ok || !ts.Name.IsExported() {
+			case token.CONST:
+				for _, spec := range gen.Specs {
+					vs, ok := spec.(*ast.ValueSpec)
+					if !ok {
+						continue
+					}
+					for idx, id := range vs.Names {
+						if !id.IsExported() || !isGoStringConst(vs, idx) {
 							continue
 						}
-						if _, isStruct := ast.Unparen(ts.Type).(*ast.StructType); !isStruct {
-							continue
-						}
-						ops := typeOps[wireSymKey{dir: dir, name: ts.Name.Name}]
-						if len(ops) == 0 {
-							continue
-						}
-						start := set.PositionFor(ts.Pos(), false).Line
-						if len(gen.Specs) == 1 {
+						start := set.PositionFor(id.Pos(), false).Line
+						if len(gen.Specs) == 1 && len(vs.Names) == 1 {
 							start = min(start, set.PositionFor(gen.TokPos, false).Line)
 						}
-						end := set.PositionFor(ts.End(), false).Line
-						wireDefs[defFile] = append(wireDefs[defFile], wireDefHit{
-							Start: start,
-							End:   end,
-							Kind:  "wire_type",
-							Ops:   sortReviewOps(ops),
+						end := set.PositionFor(vs.End(), false).Line
+						constDefs = append(constDefs, wireConstDef{
+							file:  defFile,
+							name:  id.Name,
+							start: start,
+							end:   end,
 						})
-					}
-				case token.CONST:
-					for _, spec := range gen.Specs {
-						vs, ok := spec.(*ast.ValueSpec)
-						if !ok {
-							continue
-						}
-						for idx, id := range vs.Names {
-							if !id.IsExported() || !isGoStringConst(vs, idx) {
-								continue
-							}
-							ops := constOps[wireSymKey{dir: dir, name: id.Name}]
-							if len(ops) == 0 {
-								continue
-							}
-							start := set.PositionFor(id.Pos(), false).Line
-							if len(gen.Specs) == 1 && len(vs.Names) == 1 {
-								start = min(start, set.PositionFor(gen.TokPos, false).Line)
-							}
-							end := set.PositionFor(vs.End(), false).Line
-							wireDefs[defFile] = append(wireDefs[defFile], wireDefHit{
-								Start: start,
-								End:   end,
-								Kind:  "wire_const",
-								Ops:   sortReviewOps(ops),
-							})
-						}
 					}
 				}
 			}
 		}
 	}
-	if len(wireDefs) == 0 {
-		return nil
+
+	parseMatchingFiles := func(wantedNames map[string]bool, includeConsts bool) {
+		if len(wantedNames) == 0 && (!includeConsts || len(dirConstOps) == 0) {
+			return
+		}
+		for _, defFile := range goFiles {
+			if parsed[defFile] {
+				continue
+			}
+			if !unboundedDir && parsedCount >= wireImpactMaxDirFiles {
+				break
+			}
+			if *remaining <= 0 {
+				break
+			}
+			data, ok := readOnce(defFile)
+			if !ok {
+				continue
+			}
+			matched := false
+			if len(wantedNames) > 0 && bytes.Contains(data, []byte("type")) {
+				for name := range wantedNames {
+					if bytes.Contains(data, []byte(name)) {
+						matched = true
+						break
+					}
+				}
+			}
+			if !matched && includeConsts && len(dirConstOps) > 0 && bytes.Contains(data, []byte("const")) {
+				for name := range dirConstOps {
+					if bytes.Contains(data, []byte(name)) {
+						matched = true
+						break
+					}
+				}
+			}
+			if matched {
+				parseDefFile(defFile, data)
+			}
+		}
 	}
-	return wireDefs
+
+	// Bounded transitive same-package struct-field propagation (depth 0..wireTransitiveMaxDepth).
+	frontier := map[string]bool{}
+	for name := range dirTypeOps {
+		frontier[name] = true
+	}
+	for depth := 0; depth <= wireTransitiveMaxDepth; depth++ {
+		parseMatchingFiles(frontier, depth == 0)
+		if depth == wireTransitiveMaxDepth || len(frontier) == 0 {
+			break
+		}
+		nextFrontier := map[string]bool{}
+		for typeName := range frontier {
+			parentOps := dirTypeOps[typeName]
+			if len(parentOps) == 0 {
+				continue
+			}
+			for _, def := range typeDefsByName[typeName] {
+				for _, fieldType := range def.fieldTypes {
+					prevLen := len(dirTypeOps[fieldType])
+					for _, op := range parentOps {
+						if !slices.Contains(dirTypeOps[fieldType], op) {
+							dirTypeOps[fieldType] = append(dirTypeOps[fieldType], op)
+						}
+					}
+					if len(dirTypeOps[fieldType]) > prevLen {
+						nextFrontier[fieldType] = true
+					}
+				}
+			}
+		}
+		frontier = nextFrontier
+	}
+
+	// Emit wire_type hits for all matched structs (direct + transitively reached).
+	for typeName, ops := range dirTypeOps {
+		if len(ops) == 0 {
+			continue
+		}
+		sorted := sortReviewOps(ops)
+		for _, def := range typeDefsByName[typeName] {
+			if !def.structDef {
+				continue
+			}
+			wireDefs[def.file] = append(wireDefs[def.file], wireDefHit{
+				Start: def.start,
+				End:   def.end,
+				Kind:  "wire_type",
+				Ops:   sorted,
+			})
+		}
+	}
+
+	// Emit wire_const hits for all matched exported string constants.
+	for _, def := range constDefs {
+		ops := dirConstOps[def.name]
+		if len(ops) == 0 {
+			continue
+		}
+		wireDefs[def.file] = append(wireDefs[def.file], wireDefHit{
+			Start: def.start,
+			End:   def.end,
+			Kind:  "wire_const",
+			Ops:   sortReviewOps(ops),
+		})
+	}
+}
+
+func collectSamePkgFieldTypes(expr ast.Expr, typeParams map[string]bool, emit func(string)) {
+	if expr == nil {
+		return
+	}
+	switch e := ast.Unparen(expr).(type) {
+	case *ast.Ident:
+		if e.IsExported() && !typeParams[e.Name] {
+			emit(e.Name)
+		}
+	case *ast.StarExpr:
+		collectSamePkgFieldTypes(e.X, typeParams, emit)
+	case *ast.ArrayType:
+		collectSamePkgFieldTypes(e.Elt, typeParams, emit)
+	case *ast.MapType:
+		collectSamePkgFieldTypes(e.Key, typeParams, emit)
+		collectSamePkgFieldTypes(e.Value, typeParams, emit)
+	case *ast.IndexExpr:
+		collectSamePkgFieldTypes(e.X, typeParams, emit)
+		collectSamePkgFieldTypes(e.Index, typeParams, emit)
+	case *ast.IndexListExpr:
+		collectSamePkgFieldTypes(e.X, typeParams, emit)
+		for _, idx := range e.Indices {
+			collectSamePkgFieldTypes(idx, typeParams, emit)
+		}
+	case *ast.StructType:
+		if e.Fields == nil {
+			return
+		}
+		for _, f := range e.Fields.List {
+			collectSamePkgFieldTypes(f.Type, typeParams, emit)
+		}
+	case *ast.SelectorExpr:
+		// Cross-package type reference; same-package propagation does not cross packages.
+		return
+	}
 }
 
 func scanGoFileWireRefs(
@@ -394,16 +845,27 @@ func scanGoFileWireRefs(
 		}
 		startLine := set.PositionFor(call.Pos(), false).Line
 		endLine := set.PositionFor(call.End(), false).Line
-		if ops := regLineSet[startLine]; len(ops) > 0 {
-			for _, op := range ops {
-				regSpans = append(regSpans, lineSpanOp{op: op, start: startLine, end: endLine})
+		lparenLine := set.PositionFor(call.Lparen, false).Line
+		selLine := 0
+		if sel, ok := call.Fun.(*ast.SelectorExpr); ok {
+			selLine = set.PositionFor(sel.Sel.Pos(), false).Line
+		}
+		matchLines := func(lineSet map[int][]reviewOperation, dst *[]lineSpanOp) {
+			seen := map[reviewOperation]bool{}
+			for _, l := range []int{startLine, selLine, lparenLine} {
+				if l <= 0 {
+					continue
+				}
+				for _, op := range lineSet[l] {
+					if !seen[op] {
+						seen[op] = true
+						*dst = append(*dst, lineSpanOp{op: op, start: startLine, end: endLine})
+					}
+				}
 			}
 		}
-		if ops := callLineSet[startLine]; len(ops) > 0 {
-			for _, op := range ops {
-				callSpans = append(callSpans, lineSpanOp{op: op, start: startLine, end: endLine})
-			}
-		}
+		matchLines(regLineSet, &regSpans)
+		matchLines(callLineSet, &callSpans)
 		return true
 	})
 
@@ -454,7 +916,64 @@ func scanGoFileWireRefs(
 		}
 	}
 
+	collectExprWireSyms := func(expr ast.Expr) []wireSymKey {
+		var syms []wireSymKey
+		skip := map[*ast.Ident]bool{}
+		ast.Inspect(expr, func(n ast.Node) bool {
+			switch x := n.(type) {
+			case *ast.SelectorExpr:
+				skip[x.Sel] = true
+				if id, ok := x.X.(*ast.Ident); ok && id.Obj == nil {
+					if dir := importDirs[id.Name]; dir != "" && x.Sel.IsExported() {
+						k := wireSymKey{dir: dir, name: x.Sel.Name}
+						if !slices.Contains(syms, k) {
+							syms = append(syms, k)
+						}
+					}
+				}
+			case *ast.Ident:
+				if skip[x] || !x.IsExported() {
+					return true
+				}
+				if x.Obj == nil || x.Obj.Kind == ast.Typ || x.Obj.Kind == ast.Con {
+					k := wireSymKey{dir: fileDir, name: x.Name}
+					if !slices.Contains(syms, k) {
+						syms = append(syms, k)
+					}
+				}
+			}
+			return true
+		})
+		return syms
+	}
+
 	inspectNode := func(root ast.Node, enclosing *funcInfo) {
+		// Track local variables initialized from exported wire constants (e.g. `p := "GET " + wire.SpecPath`).
+		localVarSyms := map[string][]wireSymKey{}
+		if enclosing != nil && enclosing.decl.Body != nil {
+			ast.Inspect(enclosing.decl.Body, func(n ast.Node) bool {
+				switch st := n.(type) {
+				case *ast.AssignStmt:
+					if len(st.Lhs) == 1 && len(st.Rhs) == 1 {
+						if id, ok := st.Lhs[0].(*ast.Ident); ok {
+							if syms := collectExprWireSyms(st.Rhs[0]); len(syms) > 0 {
+								localVarSyms[id.Name] = syms
+							}
+						}
+					}
+				case *ast.ValueSpec:
+					for i, id := range st.Names {
+						if i < len(st.Values) {
+							if syms := collectExprWireSyms(st.Values[i]); len(syms) > 0 {
+								localVarSyms[id.Name] = syms
+							}
+						}
+					}
+				}
+				return true
+			})
+		}
+
 		skipIdent := map[*ast.Ident]bool{}
 		ast.Inspect(root, func(n ast.Node) bool {
 			switch x := n.(type) {
@@ -482,7 +1001,27 @@ func scanGoFileWireRefs(
 			case *ast.FuncDecl:
 				skipIdent[x.Name] = true
 			case *ast.Ident:
-				if skipIdent[x] || !x.IsExported() {
+				if skipIdent[x] {
+					return true
+				}
+				if syms := localVarSyms[x.Name]; len(syms) > 0 {
+					line := set.PositionFor(x.Pos(), false).Line
+					for _, rs := range regSpans {
+						if line >= rs.start && line <= rs.end {
+							for _, k := range syms {
+								addConstOp(k, rs.op)
+							}
+						}
+					}
+					for _, cs := range callSpans {
+						if line >= cs.start && line <= cs.end {
+							for _, k := range syms {
+								addConstOp(k, cs.op)
+							}
+						}
+					}
+				}
+				if !x.IsExported() {
 					return true
 				}
 				if x.Obj == nil || x.Obj.Kind == ast.Typ || x.Obj.Kind == ast.Con {

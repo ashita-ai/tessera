@@ -1215,6 +1215,35 @@ func suppressRedundantWildcardDeps(deps []domain.InferredDepInfo) []domain.Infer
 	return out
 }
 
+func isComposeTestRunner(svcName, dockerfilePath, image string) bool {
+	lowerName := strings.ToLower(strings.TrimSpace(svcName))
+	for _, needle := range []string{"playwright", "cypress", "selenium", "integration-test", "integration_test"} {
+		if strings.Contains(lowerName, needle) {
+			return true
+		}
+	}
+	for _, tok := range strings.FieldsFunc(lowerName, func(r rune) bool { return r == '-' || r == '_' || r == '.' }) {
+		if tok == "e2e" {
+			return true
+		}
+	}
+	if dockerfilePath != "" {
+		base := strings.ToLower(path.Base(filepath.ToSlash(strings.TrimSpace(dockerfilePath))))
+		for _, suf := range []string{".playwright", ".test", ".e2e", ".cypress"} {
+			if strings.HasSuffix(base, suf) {
+				return true
+			}
+		}
+	}
+	lowerImg := strings.ToLower(strings.TrimSpace(image))
+	for _, needle := range []string{"playwright", "cypress/included", "selenium/"} {
+		if strings.Contains(lowerImg, needle) {
+			return true
+		}
+	}
+	return false
+}
+
 func parseDockerCompose(
 	root fs.FS,
 	data []byte,
@@ -1251,6 +1280,7 @@ func parseDockerCompose(
 			kind = imgKind
 		}
 		rootPath := ""
+		dockerfilePath := ""
 		hasBuild := false
 		switch b := svcDef.Build.(type) {
 		case string:
@@ -1261,7 +1291,6 @@ func parseDockerCompose(
 				rootPath = joinRel(composeDir, expandComposeEnv(rawCtx, dotEnv))
 				hasBuild = true
 			}
-			dockerfilePath := ""
 			if rawDF, ok := b["dockerfile"].(string); ok {
 				dockerfilePath = expandComposeEnv(rawDF, dotEnv)
 				hasBuild = true
@@ -1274,6 +1303,9 @@ func parseDockerCompose(
 					}
 				}
 			}
+		}
+		if isComposeTestRunner(svcName, dockerfilePath, image) {
+			continue
 		}
 		rec := ensureSvc(svcName, rootPath, "docker-compose", kind)
 		if rec == nil {

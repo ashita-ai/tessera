@@ -19,9 +19,10 @@ import (
 // Only immutable, pinned projects reuse an impact index. Hold coordinates
 // and identifiers, never the source tree, documents or parser diagnostics.
 type impactIndex struct {
-	hits     map[reviewOperation]*ImpactHit
-	wireDefs map[string][]wireDefHit
-	invalid  bool
+	hits          map[reviewOperation]*ImpactHit
+	wireDefs      map[string][]wireDefHit
+	wireTruncated bool
+	invalid       bool
 }
 
 type ImpactReport struct {
@@ -131,7 +132,7 @@ func (p *Project) impactAt(ctx context.Context, targetCommit, file string, line,
 	}
 	if index == nil {
 		err := p.scanAt(ctx, targetCommit, func(tree fs.FS, found *discovery.AutoDetectResult) {
-			index = buildImpactIndex(tree, found)
+			index = buildImpactIndex(tree, found, file)
 		})
 		if err != nil {
 			return ImpactReport{}, err
@@ -154,7 +155,7 @@ func (p *Project) impactAt(ctx context.Context, targetCommit, file string, line,
 	return result, nil
 }
 
-func buildImpactIndex(tree fs.FS, found *discovery.AutoDetectResult) *impactIndex {
+func buildImpactIndex(tree fs.FS, found *discovery.AutoDetectResult, targetFile string) *impactIndex {
 	hits := map[reviewOperation]*ImpactHit{}
 	get := func(k reviewOperation) *ImpactHit {
 		if hits[k] == nil {
@@ -182,6 +183,9 @@ func buildImpactIndex(tree fs.FS, found *discovery.AutoDetectResult) *impactInde
 		spans[loc] = span
 	}
 	for loc, span := range discovery.JSRouteSpans(tree, locations) {
+		spans[loc] = span
+	}
+	for loc, span := range discovery.RustRouteSpans(tree, locations) {
 		spans[loc] = span
 	}
 	for service, routes := range found.RouteLocations {
@@ -279,7 +283,17 @@ func buildImpactIndex(tree fs.FS, found *discovery.AutoDetectResult) *impactInde
 	if index.invalid {
 		joinInvalidRoutes(hits)
 	}
-	index.wireDefs = indexGoWireDefs(tree, hits)
+	index.wireDefs, index.wireTruncated = indexGoWireDefs(tree, hits)
+	if index.wireTruncated && isWireImpactGoFile(targetFile) && len(index.wireDefs[targetFile]) == 0 {
+		if targeted := indexGoWireDefsForFile(tree, hits, targetFile); len(targeted) > 0 {
+			if index.wireDefs == nil {
+				index.wireDefs = map[string][]wireDefHit{}
+			}
+			for f, defs := range targeted {
+				index.wireDefs[f] = defs
+			}
+		}
+	}
 	return index
 }
 

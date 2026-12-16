@@ -7,6 +7,7 @@ import (
 	"go/parser"
 	"go/token"
 	"net/url"
+	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -55,14 +56,42 @@ type queueBinding struct {
 	dynamic bool
 }
 
+type goQueueDirKey struct {
+	service string
+	dir     string
+	name    string
+}
+
+type goQueuePkgKey struct {
+	service string
+	pkg     string
+	name    string
+}
+
+type pendingGoQueueFile struct {
+	service string
+	relPath string
+	content string
+	svcEnvs map[string]string
+}
+
 type queueContractIndex struct {
-	events       []queueEvent
-	serviceEnvs  map[string]map[string]string // service -> UPPER_ENV -> literal value from compose/k8s
+	events        []queueEvent
+	serviceEnvs   map[string]map[string]string // service -> UPPER_ENV -> literal value from compose/k8s
+	goDirBindings map[goQueueDirKey]queueBinding
+	goPkgBindings map[goQueuePkgKey]queueBinding
+	goDirFuncs    map[goQueueDirKey]queueBinding
+	goPkgFuncs    map[goQueuePkgKey]queueBinding
+	pendingGo     []pendingGoQueueFile
 }
 
 func newQueueContractIndex(svcs map[string]*serviceRecord) *queueContractIndex {
 	idx := &queueContractIndex{
-		serviceEnvs: map[string]map[string]string{},
+		serviceEnvs:   map[string]map[string]string{},
+		goDirBindings: map[goQueueDirKey]queueBinding{},
+		goPkgBindings: map[goQueuePkgKey]queueBinding{},
+		goDirFuncs:    map[goQueueDirKey]queueBinding{},
+		goPkgFuncs:    map[goQueuePkgKey]queueBinding{},
 	}
 	for name, rec := range svcs {
 		if rec == nil || len(rec.envVars) == 0 {
@@ -120,6 +149,7 @@ func (idx *queueContractIndex) observe(svcName, relPath, content string) {
 }
 
 func (idx *queueContractIndex) resolve(signalsBySvc map[string]*codeSignals, res *AutoDetectResult, addDep func(domain.InferredDepInfo)) {
+	idx.flushPendingGo()
 	if len(idx.events) == 0 {
 		return
 	}
@@ -355,16 +385,121 @@ func rabbitCanonical(exchange, key queueBinding, svcEnvs map[string]string) (kin
 // ---------------------------------------------------------------------------
 
 func (idx *queueContractIndex) observeGo(svcName, relPath, content string, svcEnvs map[string]string) {
-	// Quick pre-check before parsing AST.
-	if !strings.Contains(content, "sarama") &&
-		!strings.Contains(content, "franz-go") &&
-		!strings.Contains(content, "kafka-go") &&
-		!strings.Contains(content, "confluent-kafka-go") &&
-		!strings.Contains(content, "amqp") &&
-		!strings.Contains(content, "nats.go") &&
-		!strings.Contains(content, "service/sqs") {
+	// Collect same-service package-level var/const topic bindings and zero-arg
+	// env-default helper functions across sibling files/packages (e.g. `package kafka; var Topic = "orders"`).
+	hasQueueSDKHint := strings.Contains(content, "sarama") ||
+		strings.Contains(content, "franz-go") ||
+		strings.Contains(content, "kafka-go") ||
+		strings.Contains(content, "confluent-kafka-go") ||
+		strings.Contains(content, "amqp") ||
+		strings.Contains(content, "nats.go") ||
+		strings.Contains(content, "service/sqs")
+
+	if hasQueueSDKHint || ((strings.Contains(content, `"`) || strings.Contains(content, "`")) &&
+		(strings.Contains(content, "var ") || strings.Contains(content, "var\t") || strings.Contains(content, "var(") ||
+			strings.Contains(content, "const ") || strings.Contains(content, "const\t") || strings.Contains(content, "const(") ||
+			strings.Contains(content, "os.Getenv") || strings.Contains(content, "os.LookupEnv"))) {
+		fset := token.NewFileSet()
+		if file, err := parser.ParseFile(fset, relPath, content, parser.SkipObjectResolution); err == nil {
+			idx.recordGoQueueDecls(svcName, relPath, file)
+		}
+	}
+
+	if !hasQueueSDKHint {
 		return
 	}
+	idx.pendingGo = append(idx.pendingGo, pendingGoQueueFile{
+		service: svcName,
+		relPath: relPath,
+		content: content,
+		svcEnvs: svcEnvs,
+	})
+}
+
+func mergeQueueBinding(dst map[goQueueDirKey]queueBinding, k goQueueDirKey, b queueBinding) {
+	if b.dynamic || (b.literal == "" && b.envVar == "") {
+		return
+	}
+	if prev, exists := dst[k]; exists && prev != b {
+		dst[k] = queueBinding{dynamic: true}
+		return
+	}
+	dst[k] = b
+}
+
+func mergePkgQueueBinding(dst map[goQueuePkgKey]queueBinding, k goQueuePkgKey, b queueBinding) {
+	if b.dynamic || (b.literal == "" && b.envVar == "") {
+		return
+	}
+	if prev, exists := dst[k]; exists && prev != b {
+		dst[k] = queueBinding{dynamic: true}
+		return
+	}
+	dst[k] = b
+}
+
+func (idx *queueContractIndex) recordGoQueueDecls(svcName, relPath string, file *ast.File) {
+	dir := normalizeRelPath(filepath.Dir(relPath))
+	pkgName := ""
+	if file.Name != nil {
+		pkgName = file.Name.Name
+	}
+
+	// 1. Collect top-level var/const bindings first (pass 1).
+	pkgDecls := map[string]queueBinding{}
+	collectTopLevel := func(helpers map[string]queueBinding) {
+		for _, decl := range file.Decls {
+			gen, ok := decl.(*ast.GenDecl)
+			if !ok || (gen.Tok != token.CONST && gen.Tok != token.VAR) {
+				continue
+			}
+			for _, spec := range gen.Specs {
+				vs, ok := spec.(*ast.ValueSpec)
+				if !ok {
+					continue
+				}
+				for i, ident := range vs.Names {
+					if i >= len(vs.Values) || ident.Name == "_" {
+						continue
+					}
+					b := resolveGoQueueExprWithHelpers(vs.Values[i], pkgDecls, helpers)
+					if !b.dynamic && (b.literal != "" || b.envVar != "") {
+						pkgDecls[ident.Name] = b
+					}
+				}
+			}
+		}
+	}
+	collectTopLevel(nil)
+
+	// 2. Collect simple zero-arg string-returning helper functions (e.g. getTopic() string).
+	helpers := collectGoZeroArgStringHelpers(file, pkgDecls)
+	if len(helpers) > 0 {
+		// Pass 2: resolve package-level `var Topic = getTopic()` using discovered helpers.
+		collectTopLevel(helpers)
+		for fnName, b := range helpers {
+			mergeQueueBinding(idx.goDirFuncs, goQueueDirKey{service: svcName, dir: dir, name: fnName}, b)
+			if pkgName != "" && ast.IsExported(fnName) {
+				mergePkgQueueBinding(idx.goPkgFuncs, goQueuePkgKey{service: svcName, pkg: pkgName, name: fnName}, b)
+			}
+		}
+	}
+
+	for name, b := range pkgDecls {
+		mergeQueueBinding(idx.goDirBindings, goQueueDirKey{service: svcName, dir: dir, name: name}, b)
+		if pkgName != "" && ast.IsExported(name) {
+			mergePkgQueueBinding(idx.goPkgBindings, goQueuePkgKey{service: svcName, pkg: pkgName, name: name}, b)
+		}
+	}
+}
+
+func (idx *queueContractIndex) flushPendingGo() {
+	for _, pf := range idx.pendingGo {
+		idx.analyzeGoQueueFile(pf.service, pf.relPath, pf.content, pf.svcEnvs)
+	}
+}
+
+func (idx *queueContractIndex) analyzeGoQueueFile(svcName, relPath, content string, svcEnvs map[string]string) {
 	fset := token.NewFileSet()
 	file, err := parser.ParseFile(fset, relPath, content, 0)
 	if err != nil {
@@ -372,8 +507,17 @@ func (idx *queueContractIndex) observeGo(svcName, relPath, content string, svcEn
 	}
 
 	var hasSarama, hasKgo, hasKafkaGo, hasConfluent, hasAMQP, hasNATS, hasSQS bool
+	importAliasToPkg := map[string]string{}
 	for _, imp := range file.Imports {
 		p := strings.Trim(imp.Path.Value, `"`)
+		base := path.Base(p)
+		alias := base
+		if imp.Name != nil && imp.Name.Name != "" && imp.Name.Name != "." && imp.Name.Name != "_" {
+			alias = imp.Name.Name
+		}
+		if alias != "" {
+			importAliasToPkg[alias] = base
+		}
 		switch {
 		case strings.Contains(p, "/sarama"):
 			hasSarama = true
@@ -395,9 +539,60 @@ func (idx *queueContractIndex) observeGo(svcName, relPath, content string, svcEn
 		return
 	}
 
-	bindings := collectGoQueueBindings(file)
+	dir := normalizeRelPath(filepath.Dir(relPath))
+	// Seed local helpers and sibling-dir helpers + bindings.
+	localHelpers := collectGoZeroArgStringHelpers(file, nil)
+	for k, b := range idx.goDirFuncs {
+		if k.service == svcName && k.dir == dir && !b.dynamic {
+			if _, exists := localHelpers[k.name]; !exists {
+				localHelpers[k.name] = b
+			}
+		}
+	}
+	seedBindings := map[string]queueBinding{}
+	for k, b := range idx.goDirBindings {
+		if k.service == svcName && k.dir == dir && !b.dynamic {
+			seedBindings[k.name] = b
+		}
+	}
+	// Resolve cross-package refs like `kafka.Topic` or `kafka.GetTopic()` in assignments too.
+	resolveCrossPkg := func(e ast.Expr) (queueBinding, bool) {
+		e = ast.Unparen(e)
+		switch x := e.(type) {
+		case *ast.SelectorExpr:
+			if pkgIdent, ok := x.X.(*ast.Ident); ok {
+				pkgName := importAliasToPkg[pkgIdent.Name]
+				if pkgName == "" {
+					pkgName = pkgIdent.Name
+				}
+				if b, ok := idx.goPkgBindings[goQueuePkgKey{service: svcName, pkg: pkgName, name: x.Sel.Name}]; ok && !b.dynamic {
+					return b, true
+				}
+			}
+		case *ast.CallExpr:
+			if len(x.Args) == 0 {
+				if sel, ok := x.Fun.(*ast.SelectorExpr); ok {
+					if pkgIdent, ok := sel.X.(*ast.Ident); ok {
+						pkgName := importAliasToPkg[pkgIdent.Name]
+						if pkgName == "" {
+							pkgName = pkgIdent.Name
+						}
+						if b, ok := idx.goPkgFuncs[goQueuePkgKey{service: svcName, pkg: pkgName, name: sel.Sel.Name}]; ok && !b.dynamic {
+							return b, true
+						}
+					}
+				}
+			}
+		}
+		return queueBinding{}, false
+	}
+
+	bindings := collectGoQueueBindingsWithContext(file, seedBindings, localHelpers, resolveCrossPkg)
 	resolveExpr := func(e ast.Expr) queueBinding {
-		return resolveGoQueueExpr(e, bindings)
+		if b, ok := resolveCrossPkg(e); ok {
+			return b
+		}
+		return resolveGoQueueExprWithHelpers(e, bindings, localHelpers)
 	}
 	emit := func(broker, kind, role string, b queueBinding, pos token.Pos) {
 		if name, env, tier, ok := resolveQueueBinding(broker, b, svcEnvs); ok {
@@ -577,7 +772,27 @@ func (idx *queueContractIndex) observeGo(svcName, relPath, content string, svcEn
 }
 
 func collectGoQueueBindings(file *ast.File) map[string]queueBinding {
+	return collectGoQueueBindingsWithContext(file, nil, nil, nil)
+}
+
+func collectGoQueueBindingsWithContext(
+	file *ast.File,
+	seed map[string]queueBinding,
+	helpers map[string]queueBinding,
+	resolveCrossPkg func(ast.Expr) (queueBinding, bool),
+) map[string]queueBinding {
 	bindings := map[string]queueBinding{}
+	for k, v := range seed {
+		bindings[k] = v
+	}
+	resolve := func(e ast.Expr) queueBinding {
+		if resolveCrossPkg != nil {
+			if b, ok := resolveCrossPkg(e); ok {
+				return b
+			}
+		}
+		return resolveGoQueueExprWithHelpers(e, bindings, helpers)
+	}
 	bind := func(name string, b queueBinding) {
 		if name == "" || name == "_" {
 			return
@@ -603,13 +818,20 @@ func collectGoQueueBindings(file *ast.File) map[string]queueBinding {
 		case *ast.ValueSpec:
 			for i, ident := range node.Names {
 				if i < len(node.Values) {
-					bind(ident.Name, resolveGoQueueExpr(node.Values[i], bindings))
+					bind(ident.Name, resolve(node.Values[i]))
 				}
 			}
 		case *ast.AssignStmt:
 			if len(node.Lhs) == 1 && len(node.Rhs) == 1 {
 				if ident, ok := node.Lhs[0].(*ast.Ident); ok {
-					bind(ident.Name, resolveGoQueueExpr(node.Rhs[0], bindings))
+					bind(ident.Name, resolve(node.Rhs[0]))
+				}
+			} else if len(node.Lhs) == 2 && len(node.Rhs) == 1 {
+				// Handle `v, ok := os.LookupEnv("KEY")`
+				if ident, ok := node.Lhs[0].(*ast.Ident); ok {
+					if b := resolveGoLookupEnv(node.Rhs[0]); b.envVar != "" {
+						bind(ident.Name, b)
+					}
 				}
 			}
 		case *ast.IfStmt:
@@ -637,7 +859,166 @@ func collectGoQueueBindings(file *ast.File) map[string]queueBinding {
 	return bindings
 }
 
+func resolveGoLookupEnv(e ast.Expr) queueBinding {
+	call, ok := ast.Unparen(e).(*ast.CallExpr)
+	if !ok || goCallName(call) != "LookupEnv" || len(call.Args) != 1 {
+		return queueBinding{}
+	}
+	if k, ok := goStringLitOK(call.Args[0]); ok && k != "" {
+		return queueBinding{envVar: k}
+	}
+	return queueBinding{}
+}
+
+// collectGoZeroArgStringHelpers finds simple zero-argument functions returning a single string,
+// such as `func getTopic() string { if v := os.Getenv("KAFKA_TOPIC"); v != "" { return v }; return "orders" }`.
+func collectGoZeroArgStringHelpers(file *ast.File, pkgDecls map[string]queueBinding) map[string]queueBinding {
+	out := map[string]queueBinding{}
+	for _, decl := range file.Decls {
+		fn, ok := decl.(*ast.FuncDecl)
+		if !ok || fn.Recv != nil || fn.Body == nil || fn.Type == nil {
+			continue
+		}
+		if fn.Type.Params != nil && fn.Type.Params.NumFields() > 0 {
+			continue
+		}
+		if fn.Type.Results == nil || len(fn.Type.Results.List) != 1 {
+			continue
+		}
+		retIdent, ok := ast.Unparen(fn.Type.Results.List[0].Type).(*ast.Ident)
+		if !ok || retIdent.Name != "string" {
+			continue
+		}
+		if b, ok := extractGoZeroArgStringHelper(fn, pkgDecls); ok {
+			out[fn.Name.Name] = b
+		}
+	}
+	return out
+}
+
+func extractGoZeroArgStringHelper(fn *ast.FuncDecl, pkgDecls map[string]queueBinding) (queueBinding, bool) {
+	local := map[string]queueBinding{}
+	for k, v := range pkgDecls {
+		local[k] = v
+	}
+	bind := func(name string, b queueBinding) {
+		if name == "" || name == "_" {
+			return
+		}
+		if prev, exists := local[name]; exists {
+			if prev.envVar != "" && prev.literal == "" && !prev.dynamic && b.literal != "" && !b.dynamic {
+				prev.literal = b.literal
+				local[name] = prev
+				return
+			}
+			if prev != b {
+				local[name] = queueBinding{dynamic: true}
+			}
+			return
+		}
+		local[name] = b
+	}
+
+	var returns []ast.Expr
+	ast.Inspect(fn.Body, func(n ast.Node) bool {
+		switch node := n.(type) {
+		case *ast.FuncLit:
+			return false
+		case *ast.ValueSpec:
+			for i, ident := range node.Names {
+				if i < len(node.Values) {
+					bind(ident.Name, resolveGoQueueExpr(node.Values[i], local))
+				}
+			}
+		case *ast.AssignStmt:
+			if len(node.Lhs) == 1 && len(node.Rhs) == 1 {
+				if ident, ok := node.Lhs[0].(*ast.Ident); ok {
+					bind(ident.Name, resolveGoQueueExpr(node.Rhs[0], local))
+				}
+			} else if len(node.Lhs) == 2 && len(node.Rhs) == 1 {
+				if ident, ok := node.Lhs[0].(*ast.Ident); ok {
+					if b := resolveGoLookupEnv(node.Rhs[0]); b.envVar != "" {
+						bind(ident.Name, b)
+					}
+				}
+			}
+		case *ast.IfStmt:
+			if node.Init != nil {
+				if assign, ok := node.Init.(*ast.AssignStmt); ok {
+					if len(assign.Lhs) == 1 && len(assign.Rhs) == 1 {
+						if ident, ok := assign.Lhs[0].(*ast.Ident); ok {
+							bind(ident.Name, resolveGoQueueExpr(assign.Rhs[0], local))
+						}
+					} else if len(assign.Lhs) == 2 && len(assign.Rhs) == 1 {
+						if ident, ok := assign.Lhs[0].(*ast.Ident); ok {
+							if b := resolveGoLookupEnv(assign.Rhs[0]); b.envVar != "" {
+								bind(ident.Name, b)
+							}
+						}
+					}
+				}
+			}
+			// Handle `if v == "" { v = "default" }`
+			if bin, ok := node.Cond.(*ast.BinaryExpr); ok && bin.Op == token.EQL {
+				if ident, ok := bin.X.(*ast.Ident); ok && goStringLit(bin.Y) == "" && isGoStringLit(bin.Y) {
+					if node.Body != nil && len(node.Body.List) == 1 {
+						if assign, ok := node.Body.List[0].(*ast.AssignStmt); ok && len(assign.Lhs) == 1 && len(assign.Rhs) == 1 {
+							if lhs, ok := assign.Lhs[0].(*ast.Ident); ok && lhs.Name == ident.Name {
+								if lit, ok := goStringLitOK(assign.Rhs[0]); ok && lit != "" {
+									if prev, exists := local[ident.Name]; exists && prev.envVar != "" && prev.literal == "" {
+										prev.literal = lit
+										local[ident.Name] = prev
+										return false
+									}
+								}
+							}
+						}
+					}
+				}
+			}
+		case *ast.ReturnStmt:
+			if len(node.Results) == 1 {
+				returns = append(returns, node.Results[0])
+			} else {
+				returns = append(returns, nil)
+			}
+		}
+		return true
+	})
+
+	if len(returns) == 0 {
+		return queueBinding{}, false
+	}
+	var combined queueBinding
+	for _, expr := range returns {
+		b := resolveGoQueueExpr(expr, local)
+		if b.dynamic || (b.literal == "" && b.envVar == "") {
+			return queueBinding{}, false
+		}
+		if b.literal != "" {
+			if combined.literal != "" && combined.literal != b.literal {
+				return queueBinding{}, false
+			}
+			combined.literal = b.literal
+		}
+		if b.envVar != "" {
+			if combined.envVar != "" && combined.envVar != b.envVar {
+				return queueBinding{}, false
+			}
+			combined.envVar = b.envVar
+		}
+	}
+	if combined.literal == "" && combined.envVar == "" {
+		return queueBinding{}, false
+	}
+	return combined, true
+}
+
 func resolveGoQueueExpr(e ast.Expr, bindings map[string]queueBinding) queueBinding {
+	return resolveGoQueueExprWithHelpers(e, bindings, nil)
+}
+
+func resolveGoQueueExprWithHelpers(e ast.Expr, bindings map[string]queueBinding, helpers map[string]queueBinding) queueBinding {
 	if e == nil {
 		return queueBinding{dynamic: true}
 	}
@@ -652,7 +1033,7 @@ func resolveGoQueueExpr(e ast.Expr, bindings map[string]queueBinding) queueBindi
 		}
 	case *ast.UnaryExpr:
 		if x.Op == token.AND {
-			return resolveGoQueueExpr(x.X, bindings)
+			return resolveGoQueueExprWithHelpers(x.X, bindings, helpers)
 		}
 	case *ast.Ident:
 		if b, ok := bindings[x.Name]; ok {
@@ -665,10 +1046,17 @@ func resolveGoQueueExpr(e ast.Expr, bindings map[string]queueBinding) queueBindi
 		}
 		return queueBinding{dynamic: true}
 	case *ast.CallExpr:
+		if len(x.Args) == 0 && len(helpers) > 0 {
+			if id, ok := ast.Unparen(x.Fun).(*ast.Ident); ok {
+				if b, exists := helpers[id.Name]; exists && !b.dynamic {
+					return b
+				}
+			}
+		}
 		name := goCallName(x)
 		// Unwrap pointer/string helpers like aws.String(x), ptr(x), string(x).
 		if (name == "String" || name == "StringPtr" || name == "Ptr" || name == "ptr" || name == "string") && len(x.Args) == 1 {
-			return resolveGoQueueExpr(x.Args[0], bindings)
+			return resolveGoQueueExprWithHelpers(x.Args[0], bindings, helpers)
 		}
 		// os.Getenv("KEY")
 		if name == "Getenv" && len(x.Args) == 1 {
@@ -681,6 +1069,11 @@ func resolveGoQueueExpr(e ast.Expr, bindings map[string]queueBinding) queueBindi
 		if (lower == "envor" || lower == "getenv" || lower == "getenvdefault" || lower == "envordefault" || lower == "getenvelse") && len(x.Args) == 2 {
 			k, kOK := goStringLitOK(x.Args[0])
 			def, defOK := goStringLitOK(x.Args[1])
+			if !defOK {
+				if defB := resolveGoQueueExprWithHelpers(x.Args[1], bindings, helpers); defB.literal != "" && !defB.dynamic {
+					def, defOK = defB.literal, true
+				}
+			}
 			if kOK && k != "" {
 				if defOK && def != "" {
 					return queueBinding{literal: def, envVar: k}
@@ -1513,17 +1906,19 @@ func readTopLevelValue(s string) string {
 
 var (
 	reJVMImport         = regexp.MustCompile(`(?m)^\s*import\s+([A-Za-z0-9_.*]+)`)
-	reJavaStringDecl    = regexp.MustCompile(`(?m)\bString\s+([A-Za-z_][A-Za-z0-9_]*)\s*=\s*([^;\n]+);`)
+	reJavaStringDecl    = regexp.MustCompile(`(?m)\bString\s+([A-Za-z_][A-Za-z0-9_]*)\s*=\s*([^;]{1,300});`)
 	reKotlinValDecl     = regexp.MustCompile(`(?m)\b(?:const\s+)?(?:val|var)\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?::\s*String\??)?\s*=\s*([^\n]+)`)
 	reJVMValueAnnot     = regexp.MustCompile(`@Value\(\s*"\\?\$\{([A-Z][A-Z0-9_]+)(?::([^}]*))?\}"\s*\)\s*(?:(?:private|protected|public|final|val|var)\s+)*(?:String\s+)?([A-Za-z_][A-Za-z0-9_]*)`)
-	reJVMEnvElvis       = regexp.MustCompile(`^System\.getenv\(\s*"([A-Z][A-Z0-9_]+)"\s*\)\s*\?:\s*"([^"]+)"$`)
-	reJVMEnvOptOrElse   = regexp.MustCompile(`^Optional\.ofNullable\(\s*System\.getenv\(\s*"([A-Z][A-Z0-9_]+)"\s*\)\s*\)\.orElse\(\s*"([^"]+)"\s*\)$`)
+	reJVMEnvElvis       = regexp.MustCompile(`^System\.getenv\(\s*"([A-Z][A-Z0-9_]+)"\s*\)(?:\?\.(?:ifBlank|ifEmpty)\s*\{\s*([^}]+?)\s*\})?\s*\?:\s*(.+)$`)
+	reJVMEnvIfEmpty     = regexp.MustCompile(`^System\.getenv\(\s*"([A-Z][A-Z0-9_]+)"\s*\)\s*\?\.\s*(?:ifBlank|ifEmpty)\s*\{\s*([^}]+?)\s*\}$`)
+	reJVMEnvGetOrDef    = regexp.MustCompile(`^(?:System\.getenv\(\s*\)|[A-Za-z_][A-Za-z0-9_]*)\.getOrDefault\(\s*"([A-Z][A-Z0-9_]+)"\s*,\s*([^)]+)\s*\)$`)
+	reJVMEnvOptOrElse   = regexp.MustCompile(`^Optional\.ofNullable\(\s*System\.getenv\(\s*"([A-Z][A-Z0-9_]+)"\s*\)\s*\)\.orElse\(\s*([^)]+)\s*\)$`)
 	reJVMEnvOnly        = regexp.MustCompile(`^System\.getenv\(\s*"([A-Z][A-Z0-9_]+)"\s*\)$`)
 	reJVMSpringPlace    = regexp.MustCompile(`^\\?\$\{([A-Z][A-Z0-9_]+)(?::([^}]*))?\}$`)
 	reKafkaListener     = regexp.MustCompile(`@KafkaListener\s*\(`)
 	reKafkaTemplateVar  = regexp.MustCompile(`\bKafkaTemplate\s*(?:<[^>]+>)?\s+([A-Za-z_][A-Za-z0-9_]*)|\b([A-Za-z_][A-Za-z0-9_]*)\s*:\s*KafkaTemplate\b`)
-	reJVMQueueCall      = regexp.MustCompile(`(?:\bnew\s+ProducerRecord(?:\s*<[^>]*>)?|\bProducerRecord(?:\s*<[^>]*>)?|\b([A-Za-z_][A-Za-z0-9_]*)\.(send|subscribe))\s*\(`)
-	reJVMListWrapper    = regexp.MustCompile(`^(?:Arrays\.asList|Collections\.singletonList|List\.of|listOf|mutableListOf|setOf)\s*\((.*)\)$`)
+	reJVMQueueCall      = regexp.MustCompile(`(?:\bnew\s+ProducerRecord(?:\s*<[^>]*>)?|\bProducerRecord(?:\s*<[^>]*>)?|\b([A-Za-z_][A-Za-z0-9_]*)\.(send|subscribe)|(?:^|[\s{;])(subscribe))\s*\(`)
+	reJVMListWrapper    = regexp.MustCompile(`^(?:(?:java\.util\.)?Arrays\.asList|(?:java\.util\.)?Collections\.singletonList|(?:java\.util\.)?Collections\.singleton|List\.of|listOf|mutableListOf|setOf)\s*\((.*)\)$`)
 )
 
 func (idx *queueContractIndex) observeJVM(svcName, relPath, content string, isKotlin bool, svcEnvs map[string]string) {
@@ -1541,26 +1936,34 @@ func (idx *queueContractIndex) observeJVM(svcName, relPath, content string, isKo
 	}
 
 	bindings := map[string]queueBinding{}
-	bind := func(name string, b queueBinding) {
+	bind := func(name string, b queueBinding, pass int) {
 		if name == "" {
 			return
 		}
-		if prev, exists := bindings[name]; exists && prev != b {
-			bindings[name] = queueBinding{dynamic: true}
-		} else {
+		if pass == 0 {
+			if prev, exists := bindings[name]; exists && prev != b {
+				bindings[name] = queueBinding{dynamic: true}
+			} else {
+				bindings[name] = b
+			}
+			return
+		}
+		if !b.dynamic && (bindings[name].dynamic || (bindings[name].literal == "" && bindings[name].envVar == "")) {
 			bindings[name] = b
 		}
 	}
 	for _, m := range reJVMValueAnnot.FindAllStringSubmatch(masked, -1) {
-		bind(m[3], queueBinding{literal: m[2], envVar: m[1]})
+		bind(m[3], queueBinding{literal: m[2], envVar: m[1]}, 0)
 	}
-	if isKotlin {
-		for _, m := range reKotlinValDecl.FindAllStringSubmatch(masked, -1) {
-			bind(m[1], parseJVMQueueExpr(m[2], bindings))
-		}
-	} else {
-		for _, m := range reJavaStringDecl.FindAllStringSubmatch(masked, -1) {
-			bind(m[1], parseJVMQueueExpr(m[2], bindings))
+	for pass := range 2 {
+		if isKotlin {
+			for _, m := range reKotlinValDecl.FindAllStringSubmatch(masked, -1) {
+				bind(m[1], parseJVMQueueExpr(m[2], bindings), pass)
+			}
+		} else {
+			for _, m := range reJavaStringDecl.FindAllStringSubmatch(masked, -1) {
+				bind(m[1], parseJVMQueueExpr(m[2], bindings), pass)
+			}
 		}
 	}
 
@@ -1635,6 +2038,8 @@ func (idx *queueContractIndex) observeJVM(svcName, relPath, content string, isKo
 		method := ""
 		if loc[4] >= 0 {
 			method = masked[loc[4]:loc[5]]
+		} else if len(loc) >= 8 && loc[6] >= 0 {
+			method = masked[loc[6]:loc[7]]
 		}
 		switch method {
 		case "send":
@@ -1657,7 +2062,14 @@ func (idx *queueContractIndex) observeJVM(svcName, relPath, content string, isKo
 }
 
 func parseJVMQueueExpr(expr string, bindings map[string]queueBinding) queueBinding {
-	s := strings.TrimSpace(expr)
+	s := strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(expr), ";"))
+	for len(s) >= 2 && s[0] == '(' && s[len(s)-1] == ')' {
+		if inner, closeIdx := extractBalancedParens(s, 0); closeIdx == len(s)-1 {
+			s = strings.TrimSpace(inner)
+		} else {
+			break
+		}
+	}
 	if s == "" {
 		return queueBinding{dynamic: true}
 	}
@@ -1667,11 +2079,31 @@ func parseJVMQueueExpr(expr string, bindings map[string]queueBinding) queueBindi
 		}
 		return queueBinding{literal: lit}
 	}
+	resolveDefault := func(raw string) string {
+		raw = strings.TrimSpace(raw)
+		if lit, ok := parsePlainStringLit(raw); ok {
+			return lit
+		}
+		if b, ok := resolveIdentOrMember(raw, bindings); ok && !b.dynamic && b.literal != "" {
+			return b.literal
+		}
+		return ""
+	}
 	if m := reJVMEnvElvis.FindStringSubmatch(s); m != nil {
-		return queueBinding{literal: m[2], envVar: m[1]}
+		def := resolveDefault(m[3])
+		if def == "" && m[2] != "" {
+			def = resolveDefault(m[2])
+		}
+		return queueBinding{literal: def, envVar: m[1]}
+	}
+	if m := reJVMEnvIfEmpty.FindStringSubmatch(s); m != nil {
+		return queueBinding{literal: resolveDefault(m[2]), envVar: m[1]}
+	}
+	if m := reJVMEnvGetOrDef.FindStringSubmatch(s); m != nil {
+		return queueBinding{literal: resolveDefault(m[2]), envVar: m[1]}
 	}
 	if m := reJVMEnvOptOrElse.FindStringSubmatch(s); m != nil {
-		return queueBinding{literal: m[2], envVar: m[1]}
+		return queueBinding{literal: resolveDefault(m[2]), envVar: m[1]}
 	}
 	if m := reJVMEnvOnly.FindStringSubmatch(s); m != nil {
 		return queueBinding{envVar: m[1]}
@@ -1687,12 +2119,15 @@ func parseJVMQueueExpr(expr string, bindings map[string]queueBinding) queueBindi
 // ---------------------------------------------------------------------------
 
 var (
-	reCSharpUsingKafka = regexp.MustCompile(`(?m)^\s*using\s+Confluent\.Kafka\b`)
-	reCSharpStringDecl = regexp.MustCompile(`(?m)\b(?:const\s+string|readonly\s+string|string|var)\s+([A-Za-z_][A-Za-z0-9_]*)\s*=\s*([^;\n]+);`)
-	reCSharpEnvNullish = regexp.MustCompile(`^(?:System\.)?Environment\.GetEnvironmentVariable\(\s*"([A-Z][A-Z0-9_]+)"\s*\)\s*\?\?\s*"([^"]+)"$`)
-	reCSharpEnvOnly    = regexp.MustCompile(`^(?:System\.)?Environment\.GetEnvironmentVariable\(\s*"([A-Z][A-Z0-9_]+)"\s*\)$`)
-	reCSharpKafkaCall  = regexp.MustCompile(`\.(Subscribe|ProduceAsync|Produce)\s*\(`)
-	reCSharpNewArray   = regexp.MustCompile(`^new(?:\s+string)?\s*\[\s*\]\s*\{(.*)\}$|^new\s+List<\s*string\s*>\s*\{(.*)\}$`)
+	reCSharpUsingKafka    = regexp.MustCompile(`(?m)^\s*using\s+Confluent\.Kafka\b`)
+	reCSharpStringDecl    = regexp.MustCompile(`(?m)\b(?:const\s+string\??|readonly\s+string\??|string\??|var)\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?:=|=>)\s*([^;]{1,300});`)
+	reCSharpEnvNullish    = regexp.MustCompile(`^(?:(?:System\.)?Environment\.)?GetEnvironmentVariable\(\s*"([A-Z][A-Z0-9_]+)"\s*\)\s*\?\?\s*(.+)$`)
+	reCSharpEnvOnly       = regexp.MustCompile(`^(?:(?:System\.)?Environment\.)?GetEnvironmentVariable\(\s*"([A-Z][A-Z0-9_]+)"\s*\)$`)
+	reCSharpConfigNullish = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_.]*\[\s*"([A-Z][A-Z0-9_]+)"\s*\]\s*\?\?\s*(.+)$`)
+	reCSharpGetValueDef   = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_.]*\.GetValue\s*<\s*string\s*>\s*\(\s*"([A-Z][A-Z0-9_]+)"\s*,\s*([^)]+)\s*\)$`)
+	reCSharpEmptyFallback = regexp.MustCompile(`if\s*\(\s*string\.IsNullOr(?:Empty|WhiteSpace)\s*\(\s*([A-Za-z_][A-Za-z0-9_]*)\s*\)\s*\)\s*\{?\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*"([^"]+)"\s*;`)
+	reCSharpKafkaCall     = regexp.MustCompile(`\.(Subscribe|ProduceAsync|Produce)\s*\(`)
+	reCSharpNewArray      = regexp.MustCompile(`^new(?:\s+string)?\s*\[\s*\]\s*\{(.*)\}$|^new\s+List<\s*string\s*>(?:\(\s*\))?\s*\{(.*)\}$`)
 )
 
 func (idx *queueContractIndex) observeCSharp(svcName, relPath, content string, svcEnvs map[string]string) {
@@ -1702,14 +2137,28 @@ func (idx *queueContractIndex) observeCSharp(svcName, relPath, content string, s
 	}
 
 	bindings := map[string]queueBinding{}
-	for _, m := range reCSharpStringDecl.FindAllStringSubmatch(masked, -1) {
-		name := m[1]
-		rhs := strings.TrimSpace(m[2])
-		b := parseCSharpQueueExpr(rhs, bindings)
-		if prev, exists := bindings[name]; exists && prev != b {
-			bindings[name] = queueBinding{dynamic: true}
-		} else {
-			bindings[name] = b
+	for pass := range 2 {
+		for _, m := range reCSharpStringDecl.FindAllStringSubmatch(masked, -1) {
+			name := m[1]
+			rhs := strings.TrimSpace(m[2])
+			b := parseCSharpQueueExpr(rhs, bindings)
+			if pass == 0 {
+				if prev, exists := bindings[name]; exists && prev != b {
+					bindings[name] = queueBinding{dynamic: true}
+				} else {
+					bindings[name] = b
+				}
+			} else if !b.dynamic && (bindings[name].dynamic || (bindings[name].literal == "" && bindings[name].envVar == "")) {
+				bindings[name] = b
+			}
+		}
+	}
+	for _, m := range reCSharpEmptyFallback.FindAllStringSubmatch(masked, -1) {
+		if m[1] == m[2] {
+			if prev, exists := bindings[m[1]]; exists && prev.envVar != "" && prev.literal == "" && !prev.dynamic {
+				prev.literal = m[3]
+				bindings[m[1]] = prev
+			}
 		}
 	}
 
@@ -1763,15 +2212,39 @@ func (idx *queueContractIndex) observeCSharp(svcName, relPath, content string, s
 }
 
 func parseCSharpQueueExpr(expr string, bindings map[string]queueBinding) queueBinding {
-	s := strings.TrimSpace(expr)
+	// Normalize multi-line whitespace inside expression.
+	s := strings.Join(strings.Fields(strings.TrimSpace(expr)), " ")
+	for len(s) >= 2 && s[0] == '(' && s[len(s)-1] == ')' {
+		if inner, closeIdx := extractBalancedParens(s, 0); closeIdx == len(s)-1 {
+			s = strings.TrimSpace(inner)
+		} else {
+			break
+		}
+	}
 	if s == "" {
 		return queueBinding{dynamic: true}
 	}
 	if lit, ok := parsePlainStringLit(s); ok {
 		return queueBinding{literal: lit}
 	}
+	resolveDefault := func(raw string) string {
+		raw = strings.TrimSpace(raw)
+		if lit, ok := parsePlainStringLit(raw); ok {
+			return lit
+		}
+		if b, ok := resolveIdentOrMember(raw, bindings); ok && !b.dynamic && b.literal != "" {
+			return b.literal
+		}
+		return ""
+	}
 	if m := reCSharpEnvNullish.FindStringSubmatch(s); m != nil {
-		return queueBinding{literal: m[2], envVar: m[1]}
+		return queueBinding{literal: resolveDefault(m[2]), envVar: m[1]}
+	}
+	if m := reCSharpConfigNullish.FindStringSubmatch(s); m != nil {
+		return queueBinding{literal: resolveDefault(m[2]), envVar: m[1]}
+	}
+	if m := reCSharpGetValueDef.FindStringSubmatch(s); m != nil {
+		return queueBinding{literal: resolveDefault(m[2]), envVar: m[1]}
 	}
 	if m := reCSharpEnvOnly.FindStringSubmatch(s); m != nil {
 		return queueBinding{envVar: m[1]}

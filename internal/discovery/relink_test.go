@@ -650,3 +650,211 @@ func TestWorkspaceMergesSharedInfraNodesWithoutCrashing(t *testing.T) {
 		}
 	}
 }
+
+func TestRelinkPrunesRedundantWildcardEdges(t *testing.T) {
+	ctx := t.Context()
+	st, _, syncer, _ := setupDiscoveryTest(t)
+
+	root := t.TempDir()
+	repoA := filepath.Join(root, "orders")
+	repoB := filepath.Join(root, "checkout")
+	repoC := filepath.Join(root, "notifier")
+
+	mustWriteFile(t, filepath.Join(repoA, "openapi.yaml"), relinkOrdersOpenAPI)
+	mustWriteFile(t, filepath.Join(repoA, "server.ts"), "app.get('/v1/orders/:id', handler)\napp.post('/v1/orders', handler)\n")
+
+	// Consumer B calls an exact operation via host and env.
+	mustWriteFile(t, filepath.Join(repoB, "client.ts"), "const base = process.env.ORDERS_URL;\nfetch(base + '/v1/orders/' + id);\nfetch('https://api.orders.example/v1/orders', { method: 'POST' });\n")
+
+	// Consumer C only references ORDERS_URL without an exact HTTP route.
+	mustWriteFile(t, filepath.Join(repoC, "client.ts"), "export const endpoint = process.env.ORDERS_URL;\n")
+
+	if _, err := syncer.ScanAndImportDir(ctx, repoB, "", true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := syncer.ScanAndImportDir(ctx, repoC, "", true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := syncer.ScanAndImportDir(ctx, repoA, "", true); err != nil {
+		t.Fatal(err)
+	}
+
+	ordersSvc, err := st.GetServiceByName(ctx, "orders", "production")
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkoutSvc, err := st.GetServiceByName(ctx, "checkout", "production")
+	if err != nil {
+		t.Fatal(err)
+	}
+	notifierSvc, err := st.GetServiceByName(ctx, "notifier", "production")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Checkout has exact edges to orders -> must NOT also have a redundant static "*".
+	bDeps, err := st.ListDependencies(ctx, checkoutSvc.ID, ordersSvc.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var bOps []string
+	for _, d := range bDeps {
+		if d.Source == domain.SourceStatic {
+			bOps = append(bOps, d.OperationKey)
+		}
+	}
+	slices.Sort(bOps)
+	wantBOps := []string{"GET /orders/{id}", "POST /orders"}
+	if !slices.Equal(bOps, wantBOps) {
+		t.Fatalf("checkout -> orders static ops = %v, want %v (no redundant '*')", bOps, wantBOps)
+	}
+
+	// Inject a stale static "*" edge between checkout and orders; RelinkStore must prune it.
+	if err := st.UpsertDependency(ctx, &domain.ServiceDependency{
+		ConsumerServiceID: checkoutSvc.ID,
+		ProducerServiceID: ordersSvc.ID,
+		OperationKey:      "*",
+		Source:            domain.SourceStatic,
+		Status:            domain.DepActive,
+		Confidence:        0.8,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := discovery.RelinkStore(ctx, st); err != nil {
+		t.Fatal(err)
+	}
+	bDeps, err = st.ListDependencies(ctx, checkoutSvc.ID, ordersSvc.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range bDeps {
+		if d.Source == domain.SourceStatic && d.OperationKey == "*" {
+			t.Fatalf("expected RelinkStore to prune existing static '*' edge, still found %+v", d)
+		}
+	}
+
+	// Notifier has NO exact operation edges -> must retain its "*" edge.
+	cDeps, err := st.ListDependencies(ctx, notifierSvc.ID, ordersSvc.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cDeps) != 1 || cDeps[0].OperationKey != "*" || cDeps[0].Source != domain.SourceStatic {
+		t.Fatalf("expected notifier -> orders to keep single '*' edge, got %+v", cDeps)
+	}
+}
+
+func TestOrderIndependentClientOpenAPISnapshotProtection(t *testing.T) {
+	t.Run("client-path heuristic skips publishing before producer imports", func(t *testing.T) {
+		ctx := t.Context()
+		st, _, syncer, _ := setupDiscoveryTest(t)
+
+		root := t.TempDir()
+		repoA := filepath.Join(root, "orders")
+		repoB := filepath.Join(root, "checkout")
+
+		mustWriteFile(t, filepath.Join(repoA, "openapi.yaml"), relinkOrdersOpenAPI)
+		mustWriteFile(t, filepath.Join(repoA, "server.ts"), "app.get('/v1/orders/:id', handler)\napp.post('/v1/orders', handler)\n")
+
+		// Consumer Repo B bundles a copy under clients/orders/openapi.yaml and is imported FIRST.
+		mustWriteFile(t, filepath.Join(repoB, "clients", "orders", "openapi.yaml"), relinkOrdersOpenAPI)
+		mustWriteFile(t, filepath.Join(repoB, "client.ts"), "fetch('https://api.orders.example/v1/orders/42')\n")
+
+		scanB, err := syncer.ScanAndImportDir(ctx, repoB, "", true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(scanB.ClientSnapshots) != 1 || scanB.ClientSnapshots[0].RelPath != "clients/orders/openapi.yaml" {
+			t.Fatalf("expected client snapshot detection on consumer-first scan, got %+v", scanB.ClientSnapshots)
+		}
+
+		checkoutSvc, err := st.GetServiceByName(ctx, "checkout", "production")
+		if err != nil {
+			t.Fatal(err)
+		}
+		ifacesB, err := st.ListInterfacesByService(ctx, checkoutSvc.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(ifacesB) != 0 {
+			t.Fatalf("expected checkout to publish 0 producer interfaces, got %+v", ifacesB)
+		}
+
+		// Now import Producer Repo A.
+		if _, err := syncer.ScanAndImportDir(ctx, repoA, "", true); err != nil {
+			t.Fatal(err)
+		}
+		ordersSvc, err := st.GetServiceByName(ctx, "orders", "production")
+		if err != nil {
+			t.Fatal(err)
+		}
+		deps, err := st.ListDependencies(ctx, checkoutSvc.ID, ordersSvc.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(deps) != 1 || deps[0].OperationKey != "GET /orders/{id}" {
+			t.Fatalf("expected single relinked GET /orders/{id} edge, got %+v", deps)
+		}
+	})
+
+	t.Run("RelinkStore retracts misattributed snapshot after consumer-first import", func(t *testing.T) {
+		ctx := t.Context()
+		st, _, syncer, _ := setupDiscoveryTest(t)
+
+		root := t.TempDir()
+		repoA := filepath.Join(root, "orders")
+		repoB := filepath.Join(root, "checkout")
+
+		mustWriteFile(t, filepath.Join(repoA, "openapi.yaml"), relinkOrdersOpenAPI)
+		mustWriteFile(t, filepath.Join(repoA, "server.ts"), "app.get('/v1/orders/:id', handler)\napp.post('/v1/orders', handler)\n")
+
+		// Consumer Repo B puts the copy in a neutral specs/ directory and imports BEFORE Repo A.
+		mustWriteFile(t, filepath.Join(repoB, "specs", "orders.yaml"), relinkOrdersOpenAPI)
+		mustWriteFile(t, filepath.Join(repoB, "client.ts"), "fetch('https://api.orders.example/v1/orders/42')\n")
+
+		if _, err := syncer.ScanAndImportDir(ctx, repoB, "", true); err != nil {
+			t.Fatal(err)
+		}
+		checkoutSvc, err := st.GetServiceByName(ctx, "checkout", "production")
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Before Repo A imports, Repo B published its spec.
+		beforeSummaries, err := st.ActiveContractSummaries(ctx, []string{checkoutSvc.ID})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(beforeSummaries[checkoutSvc.ID]) != 1 {
+			t.Fatalf("expected 1 active contract on checkout before producer import, got %+v", beforeSummaries)
+		}
+
+		// Now import Producer Repo A (which has real server-route implementations).
+		if _, err := syncer.ScanAndImportDir(ctx, repoA, "", true); err != nil {
+			t.Fatal(err)
+		}
+		ordersSvc, err := st.GetServiceByName(ctx, "orders", "production")
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		// RelinkStore must have retracted checkout's misattributed interface!
+		afterSummaries, err := st.ActiveContractSummaries(ctx, []string{checkoutSvc.ID, ordersSvc.ID})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(afterSummaries[checkoutSvc.ID]) != 0 {
+			t.Fatalf("expected checkout's misattributed snapshot interface to be retracted, got %+v", afterSummaries[checkoutSvc.ID])
+		}
+		if len(afterSummaries[ordersSvc.ID]) != 1 {
+			t.Fatalf("expected orders to own 1 active contract, got %+v", afterSummaries[ordersSvc.ID])
+		}
+
+		// And checkout -> orders must now be linked on GET /orders/{id} without a redundant '*'.
+		deps, err := st.ListDependencies(ctx, checkoutSvc.ID, ordersSvc.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(deps) != 1 || deps[0].OperationKey != "GET /orders/{id}" {
+			t.Fatalf("expected single relinked GET /orders/{id} edge after retraction, got %+v", deps)
+		}
+	})
+}

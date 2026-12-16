@@ -2,6 +2,7 @@ package discovery
 
 import (
 	"net/url"
+	"path"
 	"regexp"
 	"slices"
 	"strings"
@@ -310,6 +311,47 @@ func (s specInventory) snapshotOverlap(producer specInventory, sig *codeSignals,
 	return 0
 }
 
+// isClientSnapshotPath reports whether relPath (relative to the owning service's
+// root when known) sits under a conventional client/third-party/SDK directory.
+func isClientSnapshotPath(relPath string, svc *serviceRecord) bool {
+	rel := normalizeRelPath(relPath)
+	if svc != nil && svc.rootPath != "" {
+		rel = strings.TrimPrefix(rel, svc.rootPath+"/")
+	}
+	dir := path.Dir(rel)
+	if dir == "." || dir == "" {
+		return false
+	}
+	for part := range strings.SplitSeq(dir, "/") {
+		switch strings.ToLower(part) {
+		case "client", "clients", "vendor", "third_party", "third-party", "thirdparty", "sdk", "sdks", "generated":
+			return true
+		}
+	}
+	return false
+}
+
+func hasMatchingSnapshotCall(info specInventory, sig *codeSignals) bool {
+	if sig == nil || len(info.operations) == 0 {
+		return false
+	}
+	ops := make(map[string]domain.Operation, len(info.operations))
+	for k := range info.operations {
+		ops[k] = domain.Operation{Key: k}
+	}
+	for _, call := range sig.calls {
+		if matchHTTPRouteWithBasePaths(call.key, ops, info.basePaths) != "" {
+			return true
+		}
+	}
+	for key := range sig.sdkOperations {
+		if matchHTTPRouteWithBasePaths(key, ops, info.basePaths) != "" {
+			return true
+		}
+	}
+	return false
+}
+
 // A document bundled with a client is not an interface served by that client.
 // Require matching identity, substantial overlap, call or generated SDK
 // evidence, and a single producer. An explicit manifest always wins.
@@ -349,6 +391,20 @@ func classifyOpenAPI(res *AutoDetectResult, signals map[string]*codeSignals, svc
 				delete(svcs[info.service].ifaces, spec.InterfaceName)
 				continue
 			}
+		} else if spec.Protocol == domain.ProtocolOpenAPI && !spec.declared && !spec.workspaceReference &&
+			!strings.HasPrefix(spec.RelPath, "inferred:") && len(info.operations) > 0 && len(info.implemented) == 0 {
+			sig := signals[info.service]
+			if isClientSnapshotPath(spec.RelPath, svcs[info.service]) &&
+				(hasMatchingSnapshotCall(info, sig) || sig == nil || len(sig.routes) == 0) {
+				if _, err := openapi.New().Parse(spec.Content); err == nil {
+					res.ClientSnapshots = append(res.ClientSnapshots, domain.ClientSnapshot{
+						Consumer: info.service,
+						RelPath:  spec.RelPath,
+					})
+					delete(svcs[info.service].ifaces, spec.InterfaceName)
+					continue
+				}
+			}
 		}
 		if spec.Protocol == domain.ProtocolOpenAPI {
 			owned = append(owned, info)
@@ -369,6 +425,9 @@ func markUsedGaps(res *AutoDetectResult) {
 	for i := range res.ClientSnapshots {
 		snapshot := &res.ClientSnapshots[i]
 		snapshot.UsedMissingOperations = nil
+		if snapshot.Producer == "" {
+			continue
+		}
 		for _, op := range snapshot.MissingOperations {
 			if callers[calledOperation{snapshot.Producer, routeShape(op)}][snapshot.Consumer] {
 				snapshot.UsedMissingOperations = append(snapshot.UsedMissingOperations, op)

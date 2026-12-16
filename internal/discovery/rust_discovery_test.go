@@ -3,10 +3,12 @@ package discovery_test
 import (
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/ashita-ai/tessera/internal/discovery"
 	"github.com/ashita-ai/tessera/internal/domain"
+	"github.com/ashita-ai/tessera/internal/localreview"
 )
 
 func TestRustCargoWorkspaceGroupingAndProtoOwnership(t *testing.T) {
@@ -385,5 +387,304 @@ fn main() {}
 	wantSites := []string{"services/shipping/src/main.rs:20", "services/shipping/src/main.rs:24"}
 	if !slices.Equal(quoteSites, wantSites) {
 		t.Fatalf("expected reqwest+awc quote call sites %v, got %v", wantSites, quoteSites)
+	}
+}
+
+func TestRustAxumMergeSelfCycleAndTestsRsSkipped(t *testing.T) {
+	root := t.TempDir()
+
+	mustWriteFile(t, filepath.Join(root, "Cargo.toml"), `[package]
+name = "blog-api"
+version = "0.1.0"
+
+[dependencies]
+axum = "0.7"
+`)
+	mustWriteFile(t, filepath.Join(root, "src/main.rs"), "fn main() {}\n")
+	// pub fn router() merges qualified comments::router() and listing::router();
+	// previously stripping comments:: caused router to mark itself referenced and drop its own routes!
+	mustWriteFile(t, filepath.Join(root, "src/articles/mod.rs"), `use axum::{routing::get, Router};
+
+pub fn router() -> Router {
+    Router::new()
+        .route("/api/articles", get(list_articles).post(create_article))
+        .merge(comments::router())
+        .merge(listing::router())
+}
+`)
+	mustWriteFile(t, filepath.Join(root, "src/articles/comments.rs"), `use axum::{routing::get, Router};
+
+pub fn router() -> Router {
+    Router::new()
+        .route("/api/articles/:slug/comments", get(list_comments).post(add_comment))
+}
+`)
+	mustWriteFile(t, filepath.Join(root, "src/articles/listing.rs"), `use axum::{routing::get, Router};
+
+pub fn router() -> Router {
+    Router::new()
+        .route("/api/articles/feed", get(feed_articles))
+}
+`)
+	// src/tests.rs MUST be skipped by isTestFile.
+	mustWriteFile(t, filepath.Join(root, "src/tests.rs"), `use axum::{routing::get, Router};
+
+pub fn router() -> Router {
+    Router::new().route("/test-only", get(fake))
+}
+`)
+
+	res, err := discovery.AutoDetect(root, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var got []string
+	for k := range res.RouteLocations["blog-api"] {
+		got = append(got, k)
+	}
+	slices.Sort(got)
+	want := []string{
+		"GET /api/articles",
+		"GET /api/articles/feed",
+		"GET /api/articles/{slug}/comments",
+		"POST /api/articles",
+		"POST /api/articles/{slug}/comments",
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("blog-api routes = %v, want %v", got, want)
+	}
+}
+
+func TestRustCargoLibWorkspaceRollupAndProtoOwnership(t *testing.T) {
+	root := t.TempDir()
+
+	// Root binary crate with workspace members under lib/* that have [lib] and tonic/actix-web deps + .proto files.
+	mustWriteFile(t, filepath.Join(root, "Cargo.toml"), `[package]
+name = "vector-engine"
+version = "0.1.0"
+
+[workspace]
+members = ["lib/*"]
+
+[dependencies]
+tonic = "0.12"
+actix-web = "4"
+`)
+	mustWriteFile(t, filepath.Join(root, "src/main.rs"), `use tonic::{Request, Response, Status};
+
+pub struct MyPoints;
+
+#[tonic::async_trait]
+impl PointsService for MyPoints {
+    async fn upsert_points(&self, _req: Request<UpsertReq>) -> Result<Response<UpsertResp>, Status> {
+        todo!()
+    }
+}
+
+fn main() {}
+`)
+	mustWriteFile(t, filepath.Join(root, "lib/api/Cargo.toml"), `[package]
+name = "api"
+version = "0.1.0"
+
+[lib]
+name = "api"
+path = "src/lib.rs"
+
+[dependencies]
+tonic = "0.12"
+`)
+	mustWriteFile(t, filepath.Join(root, "lib/api/src/lib.rs"), "pub mod grpc;\n")
+	mustWriteFile(t, filepath.Join(root, "lib/api/src/grpc/proto/points.proto"), `syntax = "proto3";
+package points.v1;
+
+service PointsService {
+  rpc UpsertPoints (UpsertReq) returns (UpsertResp);
+}
+
+message UpsertReq { string id = 1; }
+message UpsertResp { bool ok = 1; }
+`)
+	mustWriteFile(t, filepath.Join(root, "lib/collection/Cargo.toml"), `[package]
+name = "collection"
+version = "0.1.0"
+
+[lib]
+name = "collection"
+
+[dependencies]
+actix-web = "4"
+`)
+	mustWriteFile(t, filepath.Join(root, "lib/collection/src/lib.rs"), "pub fn collect() {}\n")
+	mustWriteFile(t, filepath.Join(root, "lib/storage/Cargo.toml"), `[package]
+name = "storage"
+version = "0.1.0"
+
+[lib]
+name = "storage"
+`)
+	mustWriteFile(t, filepath.Join(root, "lib/storage/src/lib.rs"), "pub fn store() {}\n")
+
+	res, err := discovery.AutoDetect(root, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var svcNames []string
+	for _, s := range res.Services {
+		if s.Kind == domain.NodeService {
+			svcNames = append(svcNames, s.Name)
+		}
+	}
+	if !slices.Equal(svcNames, []string{"vector-engine"}) {
+		t.Fatalf("expected pure [lib] workspace crates rolled into vector-engine, got services=%v", svcNames)
+	}
+
+	protoOwner := ""
+	for _, sp := range res.Specs {
+		if sp.Protocol == domain.ProtocolGRPC {
+			protoOwner = sp.ServiceName
+		}
+	}
+	if protoOwner != "vector-engine" {
+		t.Fatalf("expected lib/api proto owned by vector-engine, got %q", protoOwner)
+	}
+
+	if loc := res.RouteLocations["vector-engine"]["points.v1.PointsService/UpsertPoints"]; loc != "src/main.rs:7" {
+		t.Fatalf("expected Tonic impl matched to rolled-up proto at src/main.rs:7, got %+v", res.RouteLocations["vector-engine"])
+	}
+}
+
+func TestRustSkipsDocAndErrorURLsWhileKeepingGatedClients(t *testing.T) {
+	root := t.TempDir()
+
+	mustWriteFile(t, filepath.Join(root, "services/docs-host/Cargo.toml"), "[package]\nname = \"docs-host\"\nversion = \"0.1.0\"\n[dependencies]\nactix-web = \"4\"\n")
+	mustWriteFile(t, filepath.Join(root, "services/docs-host/src/main.rs"), `use actix_web::{get, HttpResponse};
+#[get("/guide")]
+async fn guide() -> HttpResponse { HttpResponse::Ok().finish() }
+fn main() {}
+`)
+
+	mustWriteFile(t, filepath.Join(root, "services/quote-api/Cargo.toml"), "[package]\nname = \"quote-api\"\nversion = \"0.1.0\"\n[dependencies]\nactix-web = \"4\"\n")
+	mustWriteFile(t, filepath.Join(root, "services/quote-api/src/main.rs"), `use actix_web::{post, HttpResponse};
+#[post("/calculate")]
+async fn calculate() -> HttpResponse { HttpResponse::Ok().finish() }
+fn main() {}
+`)
+
+	mustWriteFile(t, filepath.Join(root, "services/worker-app/Cargo.toml"), "[package]\nname = \"worker-app\"\nversion = \"0.1.0\"\n[dependencies]\nureq = \"2\"\n")
+	mustWriteFile(t, filepath.Join(root, "services/worker-app/src/main.rs"), `fn run() {
+    // Error/doc URLs must NEVER emit outbound url:// edges!
+    let _msg = "Configuration invalid. See https://docs-host/guide or https://example.org/docs/errors";
+    let _db = "postgres://db:5432/app";
+
+    // Gated ureq HTTP client call MUST emit POST /calculate.
+    let _ = ureq::post("http://quote-api/calculate").call();
+}
+
+fn main() { run(); }
+`)
+
+	res, err := discovery.AutoDetect(root, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var foundQuoteCall bool
+	for _, d := range res.Dependencies {
+		if strings.HasPrefix(d.Evidence, "url://") {
+			t.Fatalf("unexpected url:// edge emitted from Rust literal: %+v", d)
+		}
+		if d.Consumer == "worker-app" && d.Producer == "docs-host" {
+			t.Fatalf("documentation URL in error string falsely created edge to docs-host: %+v", d)
+		}
+		if d.Consumer == "worker-app" && d.Producer == "quote-api" && d.OperationKey == "POST /calculate" {
+			foundQuoteCall = true
+		}
+	}
+	if !foundQuoteCall {
+		t.Fatalf("expected gated ureq call edge worker-app -> quote-api POST /calculate, got %+v", res.Dependencies)
+	}
+	for _, oc := range res.OutboundCalls {
+		if oc.Consumer == "worker-app" && oc.Protocol == "host" {
+			t.Fatalf("unexpected raw host OutboundCall from Rust doc/error URL: %+v", oc)
+		}
+	}
+
+	var hasPostgres bool
+	for _, s := range res.Services {
+		if s.Name == "worker-app" && s.RuntimeNeeds != nil && slices.Contains(s.RuntimeNeeds.Databases, "postgres") {
+			hasPostgres = true
+		}
+	}
+	if !hasPostgres {
+		t.Fatalf("expected non-HTTP postgres:// URI to still register postgres database signal")
+	}
+}
+
+func TestRustActixHandlerBodySpansPreflight(t *testing.T) {
+	root := t.TempDir()
+
+	mustWriteFile(t, filepath.Join(root, "Cargo.toml"), `[package]
+name = "orders-rs"
+version = "0.1.0"
+
+[dependencies]
+actix-web = "4"
+`)
+	mustWriteFile(t, filepath.Join(root, "src/main.rs"), `use actix_web::{post, web, HttpResponse};
+
+#[post("/v1/orders")]
+async fn create_order(body: String) -> HttpResponse {
+    let trimmed = body.trim();
+    if trimmed.is_empty() {
+        return HttpResponse::BadRequest().finish();
+    }
+    HttpResponse::Created().finish()
+}
+
+async fn health_check() -> HttpResponse {
+    let status = "ok";
+    HttpResponse::Ok().body(status)
+}
+
+fn configure(cfg: &mut web::ServiceConfig) {
+    cfg.service(create_order)
+        .route("/v1/health", web::get().to(health_check));
+}
+
+fn main() {}
+`)
+
+	proj, err := localreview.NewProject(t.Context(), root, "", "", false, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Line inside #[post("/v1/orders")] handler body (line 7: return HttpResponse::BadRequest())
+	raw1, err := proj.Impact(t.Context(), "src/main.rs", 7, 5, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rep1 := raw1.(localreview.ImpactReport)
+	if rep1.Status != "located" || len(rep1.Results) != 1 {
+		t.Fatalf("expected located impact on Actix #[post] body line 7, got %+v", rep1)
+	}
+	if rep1.Results[0].Operation != "POST /v1/orders" || !slices.Contains(rep1.Results[0].MatchedBy, "handler") {
+		t.Fatalf("expected handler match for POST /v1/orders, got %+v", rep1.Results[0])
+	}
+
+	// 2. Line inside .route("/v1/health", web::get().to(health_check)) handler body (line 13: let status = "ok";)
+	raw2, err := proj.Impact(t.Context(), "src/main.rs", 13, 5, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rep2 := raw2.(localreview.ImpactReport)
+	if rep2.Status != "located" || len(rep2.Results) != 1 {
+		t.Fatalf("expected located impact on Actix .route(...).to(health_check) body line 13, got %+v", rep2)
+	}
+	if rep2.Results[0].Operation != "GET /v1/health" || !slices.Contains(rep2.Results[0].MatchedBy, "handler") {
+		t.Fatalf("expected handler match for GET /v1/health, got %+v", rep2.Results[0])
 	}
 }

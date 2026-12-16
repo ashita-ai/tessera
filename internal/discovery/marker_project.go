@@ -17,6 +17,10 @@ type projectMarker struct {
 	hasGoMod, docker, launch      bool
 	workspace, template, contract bool
 	cargoHasPkg                   bool
+	cargoHasBin                   bool
+	cargoHasLib                   bool
+	cargoHasMain                  bool
+	cargoHasHTTPDep               bool
 	cargoMembers                  []string
 }
 
@@ -139,6 +143,15 @@ func (m *projectMarker) cargoPackage(data []byte) {
 	}
 	if info.hasPackage {
 		m.cargoHasPkg = true
+	}
+	if info.hasBin {
+		m.cargoHasBin = true
+	}
+	if info.hasLib {
+		m.cargoHasLib = true
+	}
+	if info.hasHTTPServerDep {
+		m.cargoHasHTTPDep = true
 	}
 	if info.hasBin || (info.hasPackage && info.hasWebOrGRPCDep) {
 		m.launch = true

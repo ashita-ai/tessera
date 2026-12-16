@@ -364,11 +364,28 @@ func pySplitTopLevel(ts []jsToken, sep string) [][]jsToken {
 func isPydanticBaseModelRef(scope *pyScope, base []jsToken) bool {
 	if len(base) == 1 && !base[0].literal && !base[0].skipped {
 		b, found := scope.lookup(base[0].value)
-		return found && (b.module == "pydantic" || b.module == "pydantic/main") && b.name == "BaseModel"
+		if !found {
+			return false
+		}
+		if (b.module == "pydantic" || b.module == "pydantic/main") && b.name == "BaseModel" {
+			return true
+		}
+		if (b.module == "sqlmodel" || b.module == "sqlmodel/main") && b.name == "SQLModel" {
+			return true
+		}
+		return false
 	}
-	if len(base) == 3 && !base[0].literal && !base[0].skipped && startsTokens(base[1:], ".", "BaseModel") {
+	if len(base) == 3 && !base[0].literal && !base[0].skipped && startsTokens(base[1:], ".") {
 		b, found := scope.lookup(base[0].value)
-		return found && (b.module == "pydantic" || b.module == "pydantic/main") && b.name == ""
+		if !found || b.name != "" {
+			return false
+		}
+		if (b.module == "pydantic" || b.module == "pydantic/main") && base[2].value == "BaseModel" {
+			return true
+		}
+		if (b.module == "sqlmodel" || b.module == "sqlmodel/main") && base[2].value == "SQLModel" {
+			return true
+		}
 	}
 	return false
 }
@@ -452,10 +469,15 @@ func pyParseFieldCall(defaultTokens []jsToken, defaultAttr string) (wireName str
 	if len(defaultTokens) == 0 {
 		return wireName, true, false, true
 	}
+	if (len(defaultTokens) >= 3 && startsTokens(defaultTokens, "Relationship", "(")) ||
+		(len(defaultTokens) >= 5 && startsTokens(defaultTokens, "sqlmodel", ".", "Relationship", "(")) {
+		return wireName, false, true, true
+	}
 	callStart := -1
 	if len(defaultTokens) >= 3 && startsTokens(defaultTokens, "Field", "(") {
 		callStart = 1
-	} else if len(defaultTokens) >= 5 && startsTokens(defaultTokens, "pydantic", ".", "Field", "(") {
+	} else if len(defaultTokens) >= 5 &&
+		(startsTokens(defaultTokens, "pydantic", ".", "Field", "(") || startsTokens(defaultTokens, "sqlmodel", ".", "Field", "(")) {
 		callStart = 3
 	}
 	if callStart < 0 {
@@ -563,7 +585,15 @@ func (m *pythonModels) readFile(file, src string) {
 					return
 				}
 				name := ts[1].value
-				bases := pySplitTopLevel(ts[3:closeP], ",")
+				rawBases := pySplitTopLevel(ts[3:closeP], ",")
+				var bases [][]jsToken
+				for _, b := range rawBases {
+					// Ignore Python class keyword arguments such as `table=True` in `class Item(SQLModel, table=True):`.
+					if len(b) >= 3 && !b[0].literal && !b[0].skipped && jsName.MatchString(b[0].value) && startsTokens(b[1:], "=") {
+						continue
+					}
+					bases = append(bases, b)
+				}
 				def := &pyModelDef{name: name, module: localMod}
 				if len(bases) != 1 || len(bases[0]) == 0 {
 					def.tainted = true

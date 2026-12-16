@@ -3,6 +3,7 @@ package discovery
 import (
 	"cmp"
 	"context"
+	"errors"
 	"io/fs"
 	"path/filepath"
 	"slices"
@@ -122,6 +123,11 @@ func RelinkStore(ctx context.Context, st store.Store) (*RelinkReport, error) {
 		endpointsBySvc[ep.ServiceID] = append(endpointsBySvc[ep.ServiceID], ep)
 	}
 
+	retractedHosts, err := retractMisattributedClientSnapshots(ctx, st, services, summaries, endpointsBySvc, calls)
+	if err != nil {
+		return nil, err
+	}
+
 	producers := make([]*relinkProducer, 0, len(services))
 	producerByID := make(map[string]*relinkProducer, len(services))
 	grpcByFull := map[string][]relinkGRPCEntry{}
@@ -177,6 +183,9 @@ func RelinkStore(ctx context.Context, st store.Store) (*RelinkReport, error) {
 				continue
 			}
 			if h := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(ep.Host), ".")); h != "" {
+				if ep.Source == "openapi" && retractedHosts[svc.ID][h] {
+					continue
+				}
 				hosts[h] = true
 			}
 			if bp := cleanServerBasePath(ep.BasePath); bp != "" && !slices.Contains(basePaths, bp) {
@@ -268,7 +277,18 @@ func RelinkStore(ctx context.Context, st store.Store) (*RelinkReport, error) {
 	}
 	processedOrigins := map[string]bool{}
 
-	for _, origin := range sortedKeys(callsByOrigin) {
+	type svcPair struct{ consumerID, producerID string }
+	directExactPairs := map[svcPair]bool{}
+	for k := range directStatic {
+		if k.OperationKey != "" && k.OperationKey != "*" {
+			directExactPairs[svcPair{k.ConsumerServiceID, k.ProducerServiceID}] = true
+		}
+	}
+	relinkedExactPairs := map[svcPair]bool{}
+	depsByOrigin := make(map[string][]domain.ServiceDependency, len(callsByOrigin))
+	originOrder := sortedKeys(callsByOrigin)
+
+	for _, origin := range originOrder {
 		originCalls := callsByOrigin[origin]
 		type edgeKey struct {
 			consumerID  string
@@ -306,6 +326,9 @@ func RelinkStore(ctx context.Context, st store.Store) (*RelinkReport, error) {
 			}
 			edgeIndex[k] = len(deps)
 			deps = append(deps, dep)
+			if dep.OperationKey != "*" {
+				relinkedExactPairs[svcPair{dep.ConsumerServiceID, dep.ProducerServiceID}] = true
+			}
 		}
 
 		for _, call := range originCalls {
@@ -509,6 +532,24 @@ func RelinkStore(ctx context.Context, st store.Store) (*RelinkReport, error) {
 			}
 		}
 
+		depsByOrigin[origin] = deps
+	}
+
+	// Suppress redundant static wildcard "*" edges whenever exact operation edges
+	// exist for the same (consumer, producer) pair.
+	for _, origin := range originOrder {
+		deps := depsByOrigin[origin]
+		filtered := deps[:0]
+		for _, dep := range deps {
+			pair := svcPair{dep.ConsumerServiceID, dep.ProducerServiceID}
+			if (dep.OperationKey == "" || dep.OperationKey == "*") &&
+				(relinkedExactPairs[pair] || directExactPairs[pair]) {
+				continue
+			}
+			filtered = append(filtered, dep)
+		}
+		deps = filtered
+
 		slices.SortFunc(deps, func(a, b domain.ServiceDependency) int {
 			return cmp.Or(
 				cmp.Compare(a.ConsumerServiceID, b.ConsumerServiceID),
@@ -542,7 +583,210 @@ func RelinkStore(ctx context.Context, st store.Store) (*RelinkReport, error) {
 		report.OriginsProcessed++
 	}
 
+	// Prune any previously persisted static "*" edges for (consumer, producer)
+	// pairs that RelinkStore just linked with exact operation edges.
+	for _, d := range allDeps {
+		if d.Source != domain.SourceStatic || (d.OperationKey != "" && d.OperationKey != "*") {
+			continue
+		}
+		if !relinkedExactPairs[svcPair{d.ConsumerServiceID, d.ProducerServiceID}] {
+			continue
+		}
+		if err := st.DeleteDependency(ctx, d.ID); err != nil && !errors.Is(err, domain.ErrNotFound) {
+			return nil, err
+		}
+	}
+
 	return report, nil
+}
+
+type relinkOpenAPIIface struct {
+	svc   domain.Service
+	iface domain.ServiceInterface
+	inv   specInventory
+}
+
+// retractMisattributedClientSnapshots retracts active OpenAPI interfaces on a
+// consumer service B that were published before producer A was imported: when B
+// has zero local handler evidence implementing any operation in the spec, A has
+// real local route implementations matching the spec, and B makes outbound HTTP
+// calls matching A's operations.
+func retractMisattributedClientSnapshots(
+	ctx context.Context,
+	st store.Store,
+	services []domain.Service,
+	summaries map[string][]store.ActiveContractSummary,
+	endpointsBySvc map[string][]domain.ServiceEndpoint,
+	calls []domain.OutboundCall,
+) (map[string]map[string]bool, error) {
+	httpCallsByConsumer := map[string][]domain.OutboundCall{}
+	for _, call := range calls {
+		if call.Protocol == "http" && call.OperationKey != "" {
+			httpCallsByConsumer[call.ConsumerServiceID] = append(httpCallsByConsumer[call.ConsumerServiceID], call)
+		}
+	}
+	if len(httpCallsByConsumer) == 0 {
+		return nil, nil
+	}
+
+	var candidates []relinkOpenAPIIface
+	for _, svc := range services {
+		if svc.Kind != "" && svc.Kind != domain.NodeService {
+			continue
+		}
+		hasOpenAPI := false
+		for _, s := range summaries[svc.ID] {
+			if s.Protocol == domain.ProtocolOpenAPI {
+				hasOpenAPI = true
+				break
+			}
+		}
+		if !hasOpenAPI {
+			continue
+		}
+		ifaces, err := st.ListInterfacesByService(ctx, svc.ID)
+		if err != nil {
+			return nil, err
+		}
+		var exposedShapes map[string]bool
+		var prodSig *codeSignals
+		if svc.RuntimeNeeds != nil && len(svc.RuntimeNeeds.ExposedRoutes) > 0 {
+			prodSig = newCodeSignals()
+			exposedShapes = make(map[string]bool, len(svc.RuntimeNeeds.ExposedRoutes))
+			for _, r := range svc.RuntimeNeeds.ExposedRoutes {
+				prodSig.routes[r] = true
+				exposedShapes[routeShape(r)] = true
+			}
+		}
+		var svcBasePaths []string
+		for _, ep := range endpointsBySvc[svc.ID] {
+			if bp := cleanServerBasePath(ep.BasePath); bp != "" && !slices.Contains(svcBasePaths, bp) {
+				svcBasePaths = append(svcBasePaths, bp)
+			}
+		}
+		for _, iface := range ifaces {
+			if iface.Protocol != domain.ProtocolOpenAPI || iface.ActiveContractID == "" {
+				continue
+			}
+			contract, err := st.GetContract(ctx, iface.ActiveContractID)
+			if err != nil || contract == nil || contract.RawSpec == "" {
+				continue
+			}
+			inv := inventory(AutoDetectSpec{
+				ServiceName: svc.Name,
+				RelPath:     iface.Name,
+				Protocol:    domain.ProtocolOpenAPI,
+				Content:     contract.RawSpec,
+			}, prodSig)
+			for _, bp := range svcBasePaths {
+				if !slices.Contains(inv.basePaths, bp) {
+					inv.basePaths = append(inv.basePaths, bp)
+				}
+			}
+			if len(inv.implemented) == 0 && len(exposedShapes) > 0 {
+				for key := range inv.operations {
+					if method, p, ok := strings.Cut(key, " "); ok {
+						for _, bp := range inv.basePaths {
+							if exposedShapes[routeShape(method+" "+normalizeRoutePath(bp+p))] {
+								inv.implemented[key] = true
+								break
+							}
+						}
+					}
+				}
+			}
+			if len(inv.operations) == 0 {
+				continue
+			}
+			candidates = append(candidates, relinkOpenAPIIface{
+				svc:   svc,
+				iface: iface,
+				inv:   inv,
+			})
+		}
+	}
+	if len(candidates) < 2 {
+		return nil, nil
+	}
+
+	retractedHosts := map[string]map[string]bool{}
+	retractedIfaces := map[string]bool{}
+	for _, cand := range candidates {
+		if len(cand.inv.implemented) > 0 {
+			continue
+		}
+		consumerCalls := httpCallsByConsumer[cand.svc.ID]
+		if len(consumerCalls) == 0 {
+			continue
+		}
+		matchedProdID := ""
+		ambiguous := false
+		for _, other := range candidates {
+			if other.svc.ID == cand.svc.ID || len(other.inv.implemented) == 0 {
+				continue
+			}
+			if crossRepoSnapshotOverlap(cand.inv, other.inv) == 0 {
+				continue
+			}
+			otherOps := make(map[string]domain.Operation, len(other.inv.operations))
+			for k := range other.inv.operations {
+				otherOps[k] = domain.Operation{Key: k}
+			}
+			called := false
+			for _, call := range consumerCalls {
+				if matchHTTPRouteWithBasePaths(call.OperationKey, otherOps, other.inv.basePaths) != "" {
+					called = true
+					break
+				}
+			}
+			if !called {
+				continue
+			}
+			if matchedProdID != "" && matchedProdID != other.svc.ID {
+				ambiguous = true
+				break
+			}
+			matchedProdID = other.svc.ID
+		}
+		if matchedProdID == "" || ambiguous {
+			continue
+		}
+		if err := st.WithServiceTx(ctx, cand.svc.ID, func(tx store.Store) error {
+			if err := tx.DeprecateActiveContracts(ctx, cand.iface.ID); err != nil {
+				return err
+			}
+			updated := cand.iface
+			updated.ActiveContractID = ""
+			return tx.UpdateInterface(ctx, &updated)
+		}); err != nil {
+			return nil, err
+		}
+		retractedIfaces[cand.iface.ID] = true
+		if len(cand.inv.hosts) > 0 {
+			if retractedHosts[cand.svc.ID] == nil {
+				retractedHosts[cand.svc.ID] = map[string]bool{}
+			}
+			for h := range cand.inv.hosts {
+				retractedHosts[cand.svc.ID][h] = true
+			}
+		}
+	}
+	if len(retractedIfaces) > 0 {
+		for svcID, list := range summaries {
+			kept := list[:0]
+			for _, s := range list {
+				if !retractedIfaces[s.InterfaceID] {
+					kept = append(kept, s)
+				}
+			}
+			if len(kept) == 0 {
+				delete(summaries, svcID)
+			} else {
+				summaries[svcID] = kept
+			}
+		}
+	}
+	return retractedHosts, nil
 }
 
 func listAllActiveServices(ctx context.Context, st store.Store) ([]domain.Service, error) {

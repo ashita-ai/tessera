@@ -337,6 +337,8 @@ func (r *repoKubernetes) resolve(svcs map[string]*serviceRecord, deps []domain.I
 		}
 	}
 
+	reconcileKubeNestedModules(svcs, bindings, deps)
+
 	resolveTarget := func(id kubeID) *serviceRecord {
 		if target := bindings.service(id.name, id.namespace); target != "" && svcs[target] != nil {
 			return svcs[target]
@@ -603,6 +605,111 @@ func containsString(list []string, target string) bool {
 		}
 	}
 	return false
+}
+
+func isKubeManifestRoot(rootPath string) bool {
+	if rootPath == "" {
+		return true
+	}
+	for part := range strings.SplitSeq(rootPath, "/") {
+		switch strings.ToLower(part) {
+		case "k8s", "kubernetes", "deploy", "deployment", "deployments", "manifests", "charts", "helm", "infra", "overlays", "base":
+			return true
+		}
+	}
+	return false
+}
+
+func matchesKubeNestedModuleName(kubeName, codeName, codeRoot string) bool {
+	parts := strings.Split(normalizeRelPath(codeRoot), "/")
+	if len(parts) < 2 {
+		return false
+	}
+	sub := parts[len(parts)-1]
+	parent := parts[len(parts)-2]
+	if sub == "" || parent == "" || !strings.EqualFold(sub, codeName) {
+		return false
+	}
+	if strings.EqualFold(kubeName, parent+"-"+sub) {
+		return true
+	}
+	if len(parts) > 2 && strings.EqualFold(kubeName, strings.Join(parts, "-")) {
+		return true
+	}
+	return false
+}
+
+// reconcileKubeNestedModules merges a code-discovered nested module named
+// `<subservice>` at `<parent>/<subservice>` with a Kubernetes service/workload
+// named `<parent>-<subservice>` into one unified service record.
+func reconcileKubeNestedModules(svcs map[string]*serviceRecord, bindings repoBindings, deps []domain.InferredDepInfo) {
+	var kubeCandidates []*serviceRecord
+	var codeCandidates []*serviceRecord
+	for _, name := range sortedKeys(svcs) {
+		rec := svcs[name]
+		if rec == nil || rec.kind != domain.NodeService {
+			continue
+		}
+		if rec.source == "kubernetes" {
+			kubeCandidates = append(kubeCandidates, rec)
+		} else if (rec.source == "code-marker" || rec.source == "directory") &&
+			rec.rootPath != "" && len(rec.kubeNamespaces) == 0 && !rec.hasExplicitR {
+			codeCandidates = append(codeCandidates, rec)
+		}
+	}
+	if len(kubeCandidates) == 0 || len(codeCandidates) == 0 {
+		return
+	}
+
+	kubeMatches := map[string][]*serviceRecord{}
+	codeMatches := map[string][]*serviceRecord{}
+	for _, ks := range kubeCandidates {
+		for _, cs := range codeCandidates {
+			if ks.name == cs.name {
+				continue
+			}
+			if ks.rootPath != "" && !isKubeManifestRoot(ks.rootPath) && !strings.HasPrefix(ks.rootPath, cs.rootPath+"/") {
+				continue
+			}
+			if matchesKubeNestedModuleName(ks.name, cs.name, cs.rootPath) {
+				kubeMatches[ks.name] = append(kubeMatches[ks.name], cs)
+				codeMatches[cs.name] = append(codeMatches[cs.name], ks)
+			}
+		}
+	}
+
+	rewrites := map[string]string{}
+	for _, ks := range kubeCandidates {
+		matchedCodes := kubeMatches[ks.name]
+		if len(matchedCodes) != 1 {
+			continue
+		}
+		cs := matchedCodes[0]
+		if len(codeMatches[cs.name]) != 1 {
+			continue
+		}
+		mergeServiceRecords(ks, cs)
+		ks.rootPath = cs.rootPath
+		ks.imageOnly = false
+		rewrites[cs.name] = ks.name
+		delete(svcs, cs.name)
+	}
+	if len(rewrites) == 0 {
+		return
+	}
+	for k, target := range bindings {
+		if to, ok := rewrites[target]; ok {
+			bindings[k] = to
+		}
+	}
+	for i := range deps {
+		if to, ok := rewrites[deps[i].Consumer]; ok {
+			deps[i].Consumer = to
+		}
+		if to, ok := rewrites[deps[i].Producer]; ok {
+			deps[i].Producer = to
+		}
+	}
 }
 
 func (b repoBindings) service(name, namespace string) string {

@@ -2,8 +2,11 @@ package discovery
 
 import (
 	"fmt"
+	"io/fs"
 	"path"
 	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/ashita-ai/tessera/internal/domain"
@@ -20,13 +23,22 @@ var rustWebOrGRPCCrates = map[string]bool{
 	"warp":      true,
 }
 
+var rustHTTPServerCrates = map[string]bool{
+	"actix-web": true,
+	"axum":      true,
+	"rocket":    true,
+	"warp":      true,
+}
+
 // cargoManifestInfo holds parsed metadata from a Cargo.toml file.
 type cargoManifestInfo struct {
 	pkgName          string
 	hasPackage       bool
 	hasWorkspace     bool
 	hasBin           bool
+	hasLib           bool
 	hasWebOrGRPCDep  bool
+	hasHTTPServerDep bool
 	workspaceMembers []string
 }
 
@@ -58,6 +70,8 @@ func parseCargoToml(data []byte) cargoManifestInfo {
 				info.hasPackage = true
 			case "[workspace]":
 				info.hasWorkspace = true
+			case "[lib]":
+				info.hasLib = true
 			}
 			continue
 		}
@@ -92,6 +106,9 @@ func parseCargoToml(data []byte) cargoManifestInfo {
 				if rustWebOrGRPCCrates[crate] {
 					info.hasWebOrGRPCDep = true
 				}
+				if rustHTTPServerCrates[crate] {
+					info.hasHTTPServerDep = true
+				}
 			} else if k, _, ok := strings.Cut(trimmed, "="); ok {
 				crate := strings.TrimSpace(k)
 				if dot := strings.IndexByte(crate, '.'); dot > 0 {
@@ -100,6 +117,9 @@ func parseCargoToml(data []byte) cargoManifestInfo {
 				crate = strings.Trim(crate, `"' `)
 				if rustWebOrGRPCCrates[crate] {
 					info.hasWebOrGRPCDep = true
+				}
+				if rustHTTPServerCrates[crate] {
+					info.hasHTTPServerDep = true
 				}
 			}
 		}
@@ -397,15 +417,56 @@ func analyzeRustSource(sig *codeSignals, relPath, content string) {
 		extractTonicServer(sig, relPath, masked)
 	}
 
-	// 6. reqwest / awc HTTP clients (strictly gated on reqwest / awc + typed/constructed receiver)
+	// 6. reqwest / awc / hyper / ureq HTTP clients (strictly gated on crate + client call site)
 	hasReqwest := hasRustCrate(masked, "reqwest")
 	hasAWC := hasRustCrate(masked, "awc")
-	if hasReqwest || hasAWC {
-		extractRustHTTPClients(sig, relPath, masked, hasReqwest, hasAWC, bindings)
+	hasUreq := hasRustCrate(masked, "ureq")
+	hasHyper := hasRustCrate(masked, "hyper")
+	if hasReqwest || hasAWC || hasUreq || hasHyper {
+		extractRustHTTPClients(sig, relPath, masked, hasReqwest, hasAWC, hasUreq, hasHyper, bindings)
 	}
 
-	// 7. Connection URIs & URLs
-	scanURIsAndURLs(sig, masked)
+	// 7. Non-HTTP database & queue connection URIs only (never scrape doc/error http(s):// strings as url:// edges)
+	scanRustConnectionURIs(sig, masked)
+}
+
+// scanRustConnectionURIs extracts database and message-broker connection URIs
+// (e.g. postgres://, redis://, amqp://) without emitting outbound url:// HTTP
+// edges from documentation, log, or error string literals.
+func scanRustConnectionURIs(sig *codeSignals, content string) {
+	search, connectionEnd := 0, 0
+	for {
+		delta := strings.Index(content[search:], "://")
+		if delta < 0 {
+			return
+		}
+		sep := search + delta
+		search = sep + 3
+		rawScheme := reSourceScheme.FindString(content[max(0, sep-40):sep])
+		scheme := strings.ToLower(rawScheme)
+		if scheme == "" || scheme == "http" || scheme == "https" || scheme == "grpc" || scheme == "grpcs" {
+			continue
+		}
+		if sep-len(rawScheme) < connectionEnd {
+			continue
+		}
+		target := reConnectionTarget.FindString(content[search:])
+		if target == "" {
+			continue
+		}
+		connectionEnd = search + len(target)
+		uri := scheme + "://"
+		for _, pat := range dbPatterns {
+			if slices.Contains(pat.uris, uri) {
+				sig.databases[pat.name] = true
+			}
+		}
+		for _, pat := range queuePatterns {
+			if slices.Contains(pat.uris, uri) {
+				sig.queues[pat.name] = true
+			}
+		}
+	}
 }
 
 func collectRustStringBindings(masked string) map[string]rustStringVal {
@@ -949,30 +1010,35 @@ func extractAxumRoutes(sig *codeSignals, relPath, masked string) {
 		rootRouters = append(rootRouters, def)
 	}
 
-	// Determine which named routers are nested/merged into another router.
+	// Determine which named routers are nested/merged into another (distinct) router.
+	// Never mark a router as referenced by itself (e.g. `pub fn router()` calling `.merge(comments::router())`).
 	referenced := map[string]bool{}
-	markRefs := func(def *axumRouterDef) {
+	markRefs := func(selfName string, def *axumRouterDef) {
 		for _, n := range def.nests {
-			if _, ok := namedRouters[n.target]; ok {
-				referenced[n.target] = true
+			if n.target != selfName {
+				if _, ok := namedRouters[n.target]; ok {
+					referenced[n.target] = true
+				}
 			}
 		}
 		for _, m := range def.merges {
-			if _, ok := namedRouters[m]; ok {
-				referenced[m] = true
+			if m != selfName {
+				if _, ok := namedRouters[m]; ok {
+					referenced[m] = true
+				}
 			}
 		}
 	}
-	for _, def := range namedRouters {
-		markRefs(def)
+	for name, def := range namedRouters {
+		markRefs(name, def)
 	}
 	for _, def := range rootRouters {
-		markRefs(def)
+		markRefs("", def)
 	}
 
 	// Expand and emit routes from all top-level routers (unreferenced named routers + anonymous roots).
-	var emitRouter func(def *axumRouterDef, prefix string, depth int)
-	emitRouter = func(def *axumRouterDef, prefix string, depth int) {
+	var emitRouter func(def *axumRouterDef, prefix string, depth int, visited map[string]bool)
+	emitRouter = func(def *axumRouterDef, prefix string, depth int, visited map[string]bool) {
 		if def == nil || depth > 8 {
 			return
 		}
@@ -980,13 +1046,23 @@ func extractAxumRoutes(sig *codeSignals, relPath, masked string) {
 			sig.addRoute(r.method, normalizeRustPath(joinRustPath(prefix, r.path)), relPath, r.line)
 		}
 		for _, n := range def.nests {
+			if visited[n.target] {
+				continue
+			}
 			if sub, ok := namedRouters[n.target]; ok {
-				emitRouter(sub, joinRustPath(prefix, n.prefix), depth+1)
+				visited[n.target] = true
+				emitRouter(sub, joinRustPath(prefix, n.prefix), depth+1, visited)
+				delete(visited, n.target)
 			}
 		}
 		for _, m := range def.merges {
+			if visited[m] {
+				continue
+			}
 			if sub, ok := namedRouters[m]; ok {
-				emitRouter(sub, prefix, depth+1)
+				visited[m] = true
+				emitRouter(sub, prefix, depth+1, visited)
+				delete(visited, m)
 			}
 		}
 	}
@@ -995,10 +1071,10 @@ func extractAxumRoutes(sig *codeSignals, relPath, masked string) {
 		if referenced[name] {
 			continue
 		}
-		emitRouter(namedRouters[name], "", 0)
+		emitRouter(namedRouters[name], "", 0, map[string]bool{name: true})
 	}
 	for _, def := range rootRouters {
-		emitRouter(def, "", 0)
+		emitRouter(def, "", 0, map[string]bool{})
 	}
 }
 
@@ -1069,12 +1145,7 @@ func parseAxumChain(chain string, baseOffset int, fullMasked string) *axumRouter
 							})
 						}
 					} else {
-						target := strings.TrimSuffix(subExpr, "()")
-						if idx := strings.LastIndex(target, "::"); idx >= 0 {
-							target = target[idx+2:]
-						}
-						target = strings.TrimSpace(target)
-						if reSimpleIdent.MatchString(target) {
+						if target := parseAxumSubRouterTarget(subExpr); target != "" {
 							def.nests = append(def.nests, axumNestRef{prefix: prefix, target: target})
 						}
 					}
@@ -1091,12 +1162,7 @@ func parseAxumChain(chain string, baseOffset int, fullMasked string) *axumRouter
 					def.routes = append(def.routes, inlineDef.routes...)
 					def.nests = append(def.nests, inlineDef.nests...)
 				} else {
-					target := strings.TrimSuffix(subExpr, "()")
-					if idx := strings.LastIndex(target, "::"); idx >= 0 {
-						target = target[idx+2:]
-					}
-					target = strings.TrimSpace(target)
-					if reSimpleIdent.MatchString(target) {
+					if target := parseAxumSubRouterTarget(subExpr); target != "" {
 						def.merges = append(def.merges, target)
 					}
 				}
@@ -1107,15 +1173,72 @@ func parseAxumChain(chain string, baseOffset int, fullMasked string) *axumRouter
 	return def
 }
 
+// parseAxumSubRouterTarget extracts the target identifier from `.merge(foo())`
+// or `.nest("/p", bar(state))`, keeping module-qualified paths (`comments::router`)
+// distinct from bare local identifiers (`router`) so a local `fn router()` calling
+// `.merge(comments::router())` never collides with itself.
+func parseAxumSubRouterTarget(subExpr string) string {
+	s := strings.TrimSpace(subExpr)
+	if paren := strings.IndexByte(s, '('); paren > 0 {
+		if _, closeIdx := extractBalancedParens(s, paren); closeIdx == len(s)-1 {
+			s = strings.TrimSpace(s[:paren])
+		}
+	}
+	s = strings.TrimPrefix(s, "self::")
+	if strings.Contains(s, "::") {
+		// Qualified cross-module router path; preserve full path so it never aliases a local bare fn.
+		return s
+	}
+	if reSimpleIdent.MatchString(s) {
+		return s
+	}
+	return ""
+}
+
 func findMatchingBrace(src string, openIdx int) int {
 	if openIdx < 0 || openIdx >= len(src) || src[openIdx] != '{' {
 		return -1
 	}
 	depth := 0
-	for i := openIdx; i < len(src); i++ {
-		if src[i] == '"' {
+	n := len(src)
+	for i := openIdx; i < n; i++ {
+		c := src[i]
+		// Raw strings: r"...", r#"..."#, br"...", br#"..."#
+		if (c == 'r' || (c == 'b' && i+1 < n && src[i+1] == 'r')) && (i == 0 || !isRustIdentChar(src[i-1])) {
+			j := i + 1
+			if c == 'b' {
+				j++
+			}
+			hashes := 0
+			for j < n && src[j] == '#' {
+				hashes++
+				j++
+			}
+			if j < n && src[j] == '"' {
+				j++
+				for j < n {
+					if src[j] == '"' {
+						matched := true
+						for h := 0; h < hashes; h++ {
+							if j+1+h >= n || src[j+1+h] != '#' {
+								matched = false
+								break
+							}
+						}
+						if matched {
+							j += 1 + hashes
+							break
+						}
+					}
+					j++
+				}
+				i = j - 1
+				continue
+			}
+		}
+		if c == '"' {
 			i++
-			for i < len(src) {
+			for i < n {
 				if src[i] == '\\' {
 					i += 2
 					continue
@@ -1127,7 +1250,25 @@ func findMatchingBrace(src string, openIdx int) int {
 			}
 			continue
 		}
-		switch src[i] {
+		// Char literals '{', '}', '\x' (avoid eating lifetimes like 'a)
+		if c == '\'' && i+1 < n {
+			if src[i+1] == '\\' {
+				i += 2
+				for i < n && src[i] != '\'' && src[i] != '\n' {
+					if src[i] == '\\' {
+						i += 2
+						continue
+					}
+					i++
+				}
+				continue
+			}
+			if i+2 < n && src[i+2] == '\'' && src[i+1] != '\n' {
+				i += 2
+				continue
+			}
+		}
+		switch c {
 		case '{':
 			depth++
 		case '}':
@@ -1365,30 +1506,32 @@ func grpcRustCalls(src string, record grpcCall) {
 // ---------------------------------------------------------------------------
 
 var (
-	reRustReqwestUseClient = regexp.MustCompile(`\buse\s+(?:reqwest|awc)::(?:[a-zA-Z0-9_]+::)*(?:\{[^}]*\bClient\b[^}]*\}|Client\b)`)
-	reRustHTTPClientBind   = regexp.MustCompile(`\blet\s+(?:mut\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*(?::\s*[^=\n]+)?=\s*(reqwest::Client|awc::Client|Client)::(?:new|default|builder)\s*\(`)
-	reRustHTTPClientParam  = regexp.MustCompile(`\b([A-Za-z_][A-Za-z0-9_]*)\s*:\s*(?:&(?:mut\s+)?)?(?:Arc<\s*)?(reqwest::Client|awc::Client|Client)\b`)
+	reRustReqwestUseClient = regexp.MustCompile(`\buse\s+(?:reqwest|awc|hyper|ureq)::(?:[a-zA-Z0-9_]+::)*(?:\{[^}]*\b(?:Client|Agent)\b[^}]*\}|(?:Client|Agent)\b)`)
+	reRustHTTPClientBind   = regexp.MustCompile(`\blet\s+(?:mut\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*(?::\s*[^=\n]+)?=\s*(reqwest::Client|awc::Client|hyper::Client|ureq::Agent|ureq::AgentBuilder|Client|Agent)::(?:new|default|builder)\s*\(`)
+	reRustHTTPClientParam  = regexp.MustCompile(`\b([A-Za-z_][A-Za-z0-9_]*)\s*:\s*(?:&(?:mut\s+)?)?(?:Arc<\s*)?(reqwest::Client|awc::Client|hyper::Client|ureq::Agent|Client|Agent)\b`)
 	reRustReqwestFreeGet   = regexp.MustCompile(`\breqwest::get\s*\(`)
+	reRustUreqFreeCall     = regexp.MustCompile(`\bureq::(get|post|put|patch|delete|head)\s*\(`)
+	reRustHyperReqCall     = regexp.MustCompile(`\b(?:hyper::)?Request::(get|post|put|patch|delete|head)\s*\(`)
 	reRustInlineClientCall = regexp.MustCompile(`\b(?:reqwest|awc)::Client::(?:new|default)\s*\(\s*\)\.(get|post|put|patch|delete|head)\s*\(`)
 	reRustRecvHTTPCall     = regexp.MustCompile(`\b([A-Za-z_][A-Za-z0-9_]*)\.(get|post|put|patch|delete|head|request)\s*\(`)
 	reRustHTTPMethodEnum   = regexp.MustCompile(`\bMethod::(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\b`)
 )
 
-func extractRustHTTPClients(sig *codeSignals, relPath, masked string, hasReqwest, hasAWC bool, bindings map[string]rustStringVal) {
+func extractRustHTTPClients(sig *codeSignals, relPath, masked string, hasReqwest, hasAWC, hasUreq, hasHyper bool, bindings map[string]rustStringVal) {
 	bareClientImported := reRustReqwestUseClient.MatchString(masked)
 
-	// Build strict set of variables known to be reqwest::Client or awc::Client.
+	// Build strict set of variables known to be reqwest/awc/hyper/ureq clients.
 	httpClients := map[string]bool{}
 	for _, m := range reRustHTTPClientBind.FindAllStringSubmatch(masked, -1) {
 		varName, typ := m[1], m[2]
-		if typ == "Client" && !bareClientImported {
+		if (typ == "Client" || typ == "Agent") && !bareClientImported {
 			continue
 		}
 		httpClients[varName] = true
 	}
 	for _, m := range reRustHTTPClientParam.FindAllStringSubmatch(masked, -1) {
 		varName, typ := m[1], m[2]
-		if typ == "Client" && !bareClientImported {
+		if (typ == "Client" || typ == "Agent") && !bareClientImported {
 			continue
 		}
 		httpClients[varName] = true
@@ -1418,13 +1561,33 @@ func extractRustHTTPClients(sig *codeSignals, relPath, masked string, hasReqwest
 		}
 	}
 
-	// 1. Free function: reqwest::get(url)
+	// 1. Free functions: reqwest::get(url), ureq::get/post/...(url), hyper::Request::get/post/...(url)
 	if hasReqwest {
 		for _, loc := range reRustReqwestFreeGet.FindAllStringIndex(masked, -1) {
 			argStr, _ := extractBalancedParens(masked, loc[1]-1)
 			args := splitTopLevelArgs(argStr)
 			if len(args) >= 1 {
 				emitURL("GET", args[0], lineOfOffset(masked, loc[0]))
+			}
+		}
+	}
+	if hasUreq {
+		for _, loc := range reRustUreqFreeCall.FindAllStringSubmatchIndex(masked, -1) {
+			method := strings.ToUpper(masked[loc[2]:loc[3]])
+			argStr, _ := extractBalancedParens(masked, loc[1]-1)
+			args := splitTopLevelArgs(argStr)
+			if len(args) >= 1 {
+				emitURL(method, args[0], lineOfOffset(masked, loc[0]))
+			}
+		}
+	}
+	if hasHyper {
+		for _, loc := range reRustHyperReqCall.FindAllStringSubmatchIndex(masked, -1) {
+			method := strings.ToUpper(masked[loc[2]:loc[3]])
+			argStr, _ := extractBalancedParens(masked, loc[1]-1)
+			args := splitTopLevelArgs(argStr)
+			if len(args) >= 1 {
+				emitURL(method, args[0], lineOfOffset(masked, loc[0]))
 			}
 		}
 	}
@@ -1465,4 +1628,324 @@ func extractRustHTTPClients(sig *codeSignals, relPath, masked string, hasReqwest
 		}
 		emitURL(strings.ToUpper(verb), args[0], line)
 	}
+}
+
+// ---------------------------------------------------------------------------
+// Rust Actix-Web Handler Body Spans (for tessera_impact / tessera_preflight)
+// ---------------------------------------------------------------------------
+
+type rustFnSpan struct {
+	file      string
+	name      string
+	attrStart int // first stacked attribute line (or fn line if none)
+	fnLine    int // line of `fn name`
+	endLine   int // line of closing `}`
+}
+
+var (
+	reRustFnDecl    = regexp.MustCompile(`(?m)^[ \t]*(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?(?:unsafe\s+)?fn\s+([A-Za-z_][A-Za-z0-9_]*)`)
+	reActixToTarget = regexp.MustCompile(`\.to\s*\(`)
+)
+
+// RustRouteSpans maps discovered Rust HTTP registration locations (file:line)
+// to the full handler body span (`#[get(...)]` / `#[post(...)]` / `#[route(...)]`
+// and `.route(..., web::post().to(fn_name))`) so preflight/impact on any line
+// inside an Actix handler locates the route.
+func RustRouteSpans(tree fs.FS, locations []string) map[string]HandlerSpan {
+	files := map[string]map[int]string{}
+	for _, loc := range locations {
+		i := strings.LastIndexByte(loc, ':')
+		if i <= 0 {
+			continue
+		}
+		name := loc[:i]
+		raw := loc[i+1:]
+		if !strings.HasSuffix(name, ".rs") || !fs.ValidPath(name) || strings.ContainsAny(name, "\\:\x00") {
+			continue
+		}
+		line, err := strconv.Atoi(raw)
+		if err != nil || line <= 0 || strconv.Itoa(line) != raw {
+			continue
+		}
+		if files[name] == nil {
+			files[name] = map[int]string{}
+		}
+		files[name][line] = loc
+	}
+	if len(files) == 0 {
+		return nil
+	}
+
+	out := map[string]HandlerSpan{}
+	remaining := 32 << 20
+	fnCache := map[string]map[string][]rustFnSpan{}
+	loadFileFns := func(relPath string) (string, map[string][]rustFnSpan, bool) {
+		if fns, ok := fnCache[relPath]; ok {
+			return "", fns, true
+		}
+		if remaining <= 0 || !pythonSourceFile(tree, relPath) {
+			return "", nil, false
+		}
+		data, ok := readCandidate(tree, relPath, int64(min(remaining, 1<<20)))
+		if !ok {
+			return "", nil, false
+		}
+		remaining -= len(data)
+		masked := maskRustComments(string(data))
+		fns := indexRustFnSpans(relPath, masked)
+		fnCache[relPath] = fns
+		return masked, fns, true
+	}
+
+	for _, name := range sortedKeys(files) {
+		if remaining <= 0 {
+			break
+		}
+		if !pythonSourceFile(tree, name) {
+			continue
+		}
+		data, ok := readCandidate(tree, name, int64(min(remaining, 1<<20)))
+		if !ok {
+			continue
+		}
+		remaining -= len(data)
+		masked := maskRustComments(string(data))
+		fns := indexRustFnSpans(name, masked)
+		fnCache[name] = fns
+
+		// Build a flat list of functions in this file for attribute-line matching.
+		var allFns []rustFnSpan
+		for _, list := range fns {
+			allFns = append(allFns, list...)
+		}
+
+		for line, loc := range files[name] {
+			// Case 1: attribute macro #[get(...)] / #[post(...)] / #[route(...)] on or above a fn.
+			matchedAttr := false
+			for _, fn := range allFns {
+				if line >= fn.attrStart && line <= fn.fnLine {
+					out[loc] = HandlerSpan{
+						File:  fn.file,
+						Name:  fn.name,
+						Start: fn.attrStart,
+						End:   fn.endLine,
+					}
+					matchedAttr = true
+					break
+				}
+			}
+			if matchedAttr {
+				continue
+			}
+
+			// Case 2: `.route("/path", web::post().to(handler_fn))` or `.route(web::post().to(handler_fn))`
+			if span, ok := resolveActixRouteToSpan(name, masked, line, fns, loadFileFns); ok {
+				out[loc] = span
+			}
+		}
+	}
+	return out
+}
+
+func indexRustFnSpans(file, masked string) map[string][]rustFnSpan {
+	out := map[string][]rustFnSpan{}
+	lines := strings.Split(masked, "\n")
+
+	for _, loc := range reRustFnDecl.FindAllStringSubmatchIndex(masked, -1) {
+		fnName := masked[loc[2]:loc[3]]
+		fnStart := loc[0]
+		fnLine := lineOfOffset(masked, fnStart)
+
+		// Advance past optional generic params `<...>`, then `(params)`, then return/where clause to `{`.
+		pos := loc[1]
+		for pos < len(masked) && (masked[pos] == ' ' || masked[pos] == '\t' || masked[pos] == '\n' || masked[pos] == '\r') {
+			pos++
+		}
+		if pos < len(masked) && masked[pos] == '<' {
+			depth := 0
+			for pos < len(masked) {
+				if masked[pos] == '<' {
+					depth++
+				} else if masked[pos] == '>' {
+					depth--
+					if depth == 0 {
+						pos++
+						break
+					}
+				}
+				pos++
+			}
+		}
+		for pos < len(masked) && (masked[pos] == ' ' || masked[pos] == '\t' || masked[pos] == '\n' || masked[pos] == '\r') {
+			pos++
+		}
+		if pos >= len(masked) || masked[pos] != '(' {
+			continue
+		}
+		_, closeParen := extractBalancedParens(masked, pos)
+		if closeParen < 0 {
+			continue
+		}
+		openBrace := findRustFnOpenBrace(masked, closeParen+1)
+		if openBrace < 0 {
+			continue
+		}
+		closeBrace := findMatchingBrace(masked, openBrace)
+		if closeBrace < 0 {
+			continue
+		}
+		endLine := lineOfOffset(masked, closeBrace)
+
+		// Walk backwards over immediately preceding `#[...]` attribute lines.
+		attrStart := fnLine
+		for l := fnLine - 1; l >= 1; l-- {
+			trimmed := strings.TrimSpace(lines[l-1])
+			if trimmed == "" {
+				continue
+			}
+			if strings.HasPrefix(trimmed, "#[") || strings.HasSuffix(trimmed, "]") {
+				attrStart = l
+				continue
+			}
+			break
+		}
+
+		out[fnName] = append(out[fnName], rustFnSpan{
+			file:      file,
+			name:      fnName,
+			attrStart: attrStart,
+			fnLine:    fnLine,
+			endLine:   endLine,
+		})
+	}
+	return out
+}
+
+func findRustFnOpenBrace(masked string, start int) int {
+	n := len(masked)
+	paren, bracket, angle := 0, 0, 0
+	for i := start; i < n; i++ {
+		c := masked[i]
+		if c == '"' {
+			i++
+			for i < n {
+				if masked[i] == '\\' {
+					i += 2
+					continue
+				}
+				if masked[i] == '"' {
+					break
+				}
+				i++
+			}
+			continue
+		}
+		switch c {
+		case '(':
+			paren++
+		case ')':
+			if paren > 0 {
+				paren--
+			}
+		case '[':
+			bracket++
+		case ']':
+			if bracket > 0 {
+				bracket--
+			}
+		case '<':
+			angle++
+		case '>':
+			if angle > 0 {
+				angle--
+			}
+		case ';':
+			if paren == 0 && bracket == 0 && angle == 0 {
+				return -1
+			}
+		case '{':
+			if paren == 0 && bracket == 0 && angle == 0 {
+				return i
+			}
+		}
+	}
+	return -1
+}
+
+func resolveActixRouteToSpan(
+	file, masked string,
+	regLine int,
+	localFns map[string][]rustFnSpan,
+	loadFileFns func(string) (string, map[string][]rustFnSpan, bool),
+) (HandlerSpan, bool) {
+	// Find `.route(` whose call line matches regLine.
+	for _, loc := range reActixRouteCall.FindAllStringIndex(masked, -1) {
+		if lineOfOffset(masked, loc[0]) != regLine {
+			continue
+		}
+		argStr, _ := extractBalancedParens(masked, loc[1]-1)
+		if argStr == "" {
+			continue
+		}
+		var targets []string
+		var closureSpan *HandlerSpan
+		for _, toLoc := range reActixToTarget.FindAllStringIndex(argStr, -1) {
+			toArg, _ := extractBalancedParens(argStr, toLoc[1]-1)
+			trimmed := strings.TrimSpace(toArg)
+			if trimmed == "" {
+				continue
+			}
+			// Check inline closure `{ ... }` inside `.to(|...| async { ... })`
+			if braceOff := strings.IndexByte(toArg, '{'); braceOff >= 0 {
+				absOpen := loc[1] + toLoc[1] + braceOff
+				if absOpen < len(masked) && masked[absOpen] == '{' {
+					if absClose := findMatchingBrace(masked, absOpen); absClose > absOpen {
+						sp := HandlerSpan{
+							File:  file,
+							Start: lineOfOffset(masked, absOpen),
+							End:   lineOfOffset(masked, absClose),
+						}
+						closureSpan = &sp
+						continue
+					}
+				}
+			}
+			targets = append(targets, trimmed)
+		}
+		if len(targets) == 0 && closureSpan != nil {
+			return *closureSpan, true
+		}
+		if len(targets) != 1 {
+			continue
+		}
+		target := strings.TrimPrefix(targets[0], "self::")
+		if reSimpleIdent.MatchString(target) {
+			if list := localFns[target]; len(list) == 1 {
+				fn := list[0]
+				return HandlerSpan{File: fn.file, Name: fn.name, Start: fn.attrStart, End: fn.endLine}, true
+			}
+			continue
+		}
+		// Qualified sibling module function: e.g. `handlers::get_quote`
+		if modPath, fnName, ok := strings.Cut(target, "::"); ok && reSimpleIdent.MatchString(fnName) {
+			modPath = strings.TrimPrefix(modPath, "crate::")
+			modPath = strings.TrimPrefix(modPath, "super::")
+			modRel := strings.ReplaceAll(modPath, "::", "/")
+			baseDir := path.Dir(file)
+			candidates := []string{
+				path.Join(baseDir, modRel+".rs"),
+				path.Join(baseDir, modRel, "mod.rs"),
+			}
+			for _, cand := range candidates {
+				cand = normalizeRelPath(cand)
+				if _, modFns, ok := loadFileFns(cand); ok {
+					if list := modFns[fnName]; len(list) == 1 {
+						fn := list[0]
+						return HandlerSpan{File: fn.file, Name: fn.name, Start: fn.attrStart, End: fn.endLine}, true
+					}
+				}
+			}
+		}
+	}
+	return HandlerSpan{}, false
 }

@@ -509,6 +509,38 @@ async function run(id: string, unknownBase: string) {
 	if len(neg.calls) != 1 || neg.calls[0].env != "" {
 		t.Fatalf("process.env.SUB destructuring leaked env: %+v", neg.calls)
 	}
+
+	// Let/const new URL local variable indirection, including multiline, searchParams, and negative mutation controls.
+	ind := newCodeSignals()
+	analyzeJSHTTP(ind, "ind.ts", `const base = 'https://ledger.internal';
+async function run(id: string) {
+  let u = new URL('/v1/entries/' + id, base);
+  u.searchParams.set('expand', 'lines');
+  await fetch(u, { method: 'GET' });
+
+  const u2 = new globalThis.URL(
+    '/v1/entries',
+    process.env.LEDGER_URL,
+  );
+  await fetch(u2, { method: 'POST' });
+
+  // Negative controls: reassigned let or pathname-mutated URL must not emit stale path.
+  let mutated = new URL('/v1/wrong', base);
+  mutated = new URL(id, base);
+  await fetch(mutated);
+
+  const altered = new URL('/v1/stale', base);
+  altered.pathname = id;
+  await fetch(altered);
+}
+`)
+	wantInd := []httpCall{
+		{key: "GET /v1/entries/{}", host: "ledger.internal", location: "ind.ts:5"},
+		{key: "POST /v1/entries", env: "LEDGER_URL", location: "ind.ts:11"},
+	}
+	if !slices.Equal(ind.calls, wantInd) {
+		t.Fatalf("new URL indirection calls:\n%+v\nwant:\n%+v", ind.calls, wantInd)
+	}
 }
 
 func TestJSObjectConfigOpenAPICallsAndGeneratedSDKHygiene(t *testing.T) {
