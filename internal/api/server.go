@@ -101,6 +101,7 @@ func (s *Server) buildRouter() http.Handler {
 	mux.HandleFunc("DELETE /api/v1/repos/{id}", s.handleDeleteRepo)
 	mux.HandleFunc("POST /api/v1/repos/{id}/sync", s.handleSyncRepo)
 	mux.HandleFunc("POST /api/v1/discover/scan", s.handleDiscoverScan)
+	mux.HandleFunc("POST /api/v1/discover/relink", s.handleDiscoverRelink)
 	mux.HandleFunc("POST /api/v1/discover/docker", s.handleDiscoverDocker)
 	mux.HandleFunc("POST /api/v1/discover/k8s", s.handleDiscoverK8s)
 	mux.HandleFunc("POST /api/v1/discover/k8s/snapshot", s.handleKubernetesSnapshot)

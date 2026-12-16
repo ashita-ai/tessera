@@ -94,3 +94,78 @@ func TestStaticEvidenceLifetimes(t *testing.T) {
 		})
 	}
 }
+
+func TestEndpointsAndOutboundCallsPersistenceAndCleanup(t *testing.T) {
+	databases := map[string]string{"sqlite": "sqlite://:memory:"}
+	if raw := os.Getenv("TESSERA_TEST_POSTGRES"); raw != "" {
+		databases["postgres"] = testPostgresSchema(t, raw)
+	}
+	for name, dsn := range databases {
+		t.Run(name, func(t *testing.T) {
+			ctx := t.Context()
+			st, err := Open(ctx, dsn)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer st.Close()
+
+			producer := &domain.Service{Name: "orders"}
+			consumer := &domain.Service{Name: "checkout"}
+			for _, svc := range []*domain.Service{producer, consumer} {
+				if err := st.CreateService(ctx, svc); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			if err := st.ReplaceDiscovery(ctx, store.DiscoverySnapshot{
+				Origin: "repo:orders",
+				Endpoints: []domain.ServiceEndpoint{
+					{ServiceID: producer.ID, Host: "api.orders.example", BasePath: "/v1", Source: "openapi"},
+				},
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if err := st.ReplaceDiscovery(ctx, store.DiscoverySnapshot{
+				Origin: "repo:checkout",
+				OutboundCalls: []domain.OutboundCall{
+					{ConsumerServiceID: consumer.ID, Protocol: "http", OperationKey: "GET /v1/orders/{}", TargetHost: "api.orders.example", CallSite: "client.ts:1"},
+				},
+			}); err != nil {
+				t.Fatal(err)
+			}
+
+			// Namespace-scoped Kubernetes refresh must not wipe unrelated rows.
+			if err := st.ReplaceDiscovery(ctx, store.DiscoverySnapshot{
+				Origin:     store.KubernetesOrigin,
+				Namespaces: map[string]bool{"shop": true},
+			}); err != nil {
+				t.Fatal(err)
+			}
+
+			eps, err := st.ListServiceEndpoints(ctx)
+			if err != nil || len(eps) != 1 || eps[0].Host != "api.orders.example" || eps[0].BasePath != "/v1" {
+				t.Fatalf("unexpected endpoints: %+v, err=%v", eps, err)
+			}
+			calls, err := st.ListOutboundCalls(ctx)
+			if err != nil || len(calls) != 1 || calls[0].OperationKey != "GET /v1/orders/{}" {
+				t.Fatalf("unexpected outbound calls: %+v, err=%v", calls, err)
+			}
+
+			// DeleteService cleans up endpoints and outbound calls.
+			if err := st.DeleteService(ctx, producer.ID); err != nil {
+				t.Fatal(err)
+			}
+			if err := st.DeleteService(ctx, consumer.ID); err != nil {
+				t.Fatal(err)
+			}
+			eps, err = st.ListServiceEndpoints(ctx)
+			if err != nil || len(eps) != 0 {
+				t.Fatalf("expected 0 endpoints after delete, got %+v, err=%v", eps, err)
+			}
+			calls, err = st.ListOutboundCalls(ctx)
+			if err != nil || len(calls) != 0 {
+				t.Fatalf("expected 0 outbound calls after delete, got %+v, err=%v", calls, err)
+			}
+		})
+	}
+}

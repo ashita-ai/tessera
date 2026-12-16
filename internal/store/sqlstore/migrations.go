@@ -144,6 +144,28 @@ var schemaStatements = []string{
 	dependencyOriginsTable,
 	dependencyOriginIndex,
 
+	`CREATE TABLE IF NOT EXISTS service_endpoints (
+		origin TEXT NOT NULL,
+		service_id TEXT NOT NULL REFERENCES services(id),
+		host TEXT NOT NULL DEFAULT '',
+		base_path TEXT NOT NULL DEFAULT '',
+		source TEXT NOT NULL DEFAULT '',
+		PRIMARY KEY (origin, service_id, host, base_path, source)
+	)`,
+	`CREATE INDEX IF NOT EXISTS idx_service_endpoints_service ON service_endpoints(service_id)`,
+
+	`CREATE TABLE IF NOT EXISTS outbound_calls (
+		origin TEXT NOT NULL,
+		consumer_service_id TEXT NOT NULL REFERENCES services(id),
+		protocol TEXT NOT NULL,
+		operation_key TEXT NOT NULL DEFAULT '',
+		target_host TEXT NOT NULL DEFAULT '',
+		target_env TEXT NOT NULL DEFAULT '',
+		call_site TEXT NOT NULL DEFAULT '',
+		PRIMARY KEY (origin, consumer_service_id, protocol, operation_key, target_host, target_env, call_site)
+	)`,
+	`CREATE INDEX IF NOT EXISTS idx_outbound_calls_consumer ON outbound_calls(consumer_service_id)`,
+
 	`CREATE TABLE IF NOT EXISTS observed_operations (
 		id TEXT PRIMARY KEY,
 		service_id TEXT NOT NULL REFERENCES services(id),

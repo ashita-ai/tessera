@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 
 	"github.com/ashita-ai/tessera/internal/domain"
 	"github.com/ashita-ai/tessera/internal/store"
@@ -56,6 +57,11 @@ func (s *SQLStore) ReplaceDiscovery(ctx context.Context, snapshot store.Discover
 		}
 	} else if err := scoped.replaceRepoBindings(ctx, snapshot); err != nil {
 		return err
+	}
+	if snapshot.Namespaces == nil {
+		if err := scoped.replaceEndpointsAndCalls(ctx, snapshot); err != nil {
+			return err
+		}
 	}
 
 	q := s.rebind(`INSERT INTO static_dependency_origins
@@ -128,4 +134,125 @@ func (s *SQLStore) restoreOrigin(ctx context.Context, id string) error {
 			WHERE dependency_id = ? ORDER BY confidence DESC, origin, namespace LIMIT 1)
 		WHERE id = ? AND source = 'static'`), id, id)
 	return err
+}
+
+func (s *SQLStore) replaceEndpointsAndCalls(ctx context.Context, snapshot store.DiscoverySnapshot) error {
+	if _, err := s.db.ExecContext(ctx, s.rebind(`DELETE FROM service_endpoints WHERE origin = ?`), snapshot.Origin); err != nil {
+		return err
+	}
+	if len(snapshot.Endpoints) > 0 {
+		q := s.rebind(`INSERT INTO service_endpoints (origin, service_id, host, base_path, source)
+			VALUES (?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`)
+		for _, ep := range snapshot.Endpoints {
+			if ep.ServiceID == "" {
+				return fmt.Errorf("invalid service endpoint: service_id is required")
+			}
+			if _, err := s.db.ExecContext(ctx, q, snapshot.Origin, ep.ServiceID, ep.Host, ep.BasePath, ep.Source); err != nil {
+				return err
+			}
+		}
+	}
+	if _, err := s.db.ExecContext(ctx, s.rebind(`DELETE FROM outbound_calls WHERE origin = ?`), snapshot.Origin); err != nil {
+		return err
+	}
+	if len(snapshot.OutboundCalls) > 0 {
+		q := s.rebind(`INSERT INTO outbound_calls
+			(origin, consumer_service_id, protocol, operation_key, target_host, target_env, call_site)
+			VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`)
+		for _, call := range snapshot.OutboundCalls {
+			if call.ConsumerServiceID == "" || call.Protocol == "" {
+				return fmt.Errorf("invalid outbound call: consumer_service_id and protocol are required")
+			}
+			if _, err := s.db.ExecContext(ctx, q, snapshot.Origin, call.ConsumerServiceID, call.Protocol, call.OperationKey, call.TargetHost, call.TargetEnv, call.CallSite); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// ListServiceEndpoints returns all persisted endpoints belonging to active services.
+func (s *SQLStore) ListServiceEndpoints(ctx context.Context) ([]domain.ServiceEndpoint, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT e.origin, e.service_id, e.host, e.base_path, e.source
+		FROM service_endpoints e
+		JOIN services s ON s.id = e.service_id
+		WHERE s.deleted_at IS NULL
+		ORDER BY e.origin, e.service_id, e.host, e.base_path, e.source`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []domain.ServiceEndpoint{}
+	for rows.Next() {
+		var ep domain.ServiceEndpoint
+		if err := rows.Scan(&ep.Origin, &ep.ServiceID, &ep.Host, &ep.BasePath, &ep.Source); err != nil {
+			return nil, err
+		}
+		out = append(out, ep)
+	}
+	return out, rows.Err()
+}
+
+// ListOutboundCalls returns all persisted outbound call signals belonging to active services.
+func (s *SQLStore) ListOutboundCalls(ctx context.Context) ([]domain.OutboundCall, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT c.origin, c.consumer_service_id, c.protocol, c.operation_key, c.target_host, c.target_env, c.call_site
+		FROM outbound_calls c
+		JOIN services s ON s.id = c.consumer_service_id
+		WHERE s.deleted_at IS NULL
+		ORDER BY c.origin, c.consumer_service_id, c.protocol, c.operation_key, c.target_host, c.target_env, c.call_site`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []domain.OutboundCall{}
+	for rows.Next() {
+		var c domain.OutboundCall
+		if err := rows.Scan(&c.Origin, &c.ConsumerServiceID, &c.Protocol, &c.OperationKey, &c.TargetHost, &c.TargetEnv, &c.CallSite); err != nil {
+			return nil, err
+		}
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
+// ListDiscoveryOrigins returns distinct static discovery origins matching prefix.
+func (s *SQLStore) ListDiscoveryOrigins(ctx context.Context, prefix string) ([]string, error) {
+	escaped := strings.NewReplacer("!", "!!", "%", "!%", "_", "!_").Replace(prefix)
+	rows, err := s.db.QueryContext(ctx, s.rebind(`SELECT DISTINCT origin FROM static_dependency_origins
+		WHERE origin LIKE ? ESCAPE '!' ORDER BY origin`), escaped+"%")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []string{}
+	for rows.Next() {
+		var origin string
+		if err := rows.Scan(&origin); err != nil {
+			return nil, err
+		}
+		out = append(out, origin)
+	}
+	return out, rows.Err()
+}
+
+// ListDirectStaticDependencyKeys returns static consumer->producer operation keys
+// backed by at least one non-relink discovery origin.
+func (s *SQLStore) ListDirectStaticDependencyKeys(ctx context.Context) (map[store.StaticDependencyKey]bool, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT DISTINCT d.consumer_service_id, d.producer_service_id, d.operation_key
+		FROM service_dependencies d
+		JOIN static_dependency_origins o ON o.dependency_id = d.id
+		WHERE d.source = 'static' AND o.origin NOT LIKE 'relink:%'`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[store.StaticDependencyKey]bool{}
+	for rows.Next() {
+		var k store.StaticDependencyKey
+		if err := rows.Scan(&k.ConsumerServiceID, &k.ProducerServiceID, &k.OperationKey); err != nil {
+			return nil, err
+		}
+		out[k] = true
+	}
+	return out, rows.Err()
 }

@@ -102,9 +102,10 @@ func isHTTPMethod(method string) bool {
 // A service may have a route in code which is absent from its contract. Keep
 // both indexes, but publish evidence under the contract's parameter spelling.
 type httpTarget struct {
-	name   string
-	routes map[string]domain.Operation
-	hosts  map[string]bool
+	name      string
+	routes    map[string]domain.Operation
+	hosts     map[string]bool
+	basePaths []string
 }
 
 // NamedRouteShape removes only identifier names in braces, preserving
@@ -121,7 +122,17 @@ func httpTargets(svcs map[string]*serviceRecord, signals map[string]*codeSignals
 	byService := map[string]*httpTarget{}
 	for name, svc := range svcs {
 		if svc.kind == domain.NodeService {
-			byService[name] = &httpTarget{name: name, routes: map[string]domain.Operation{}, hosts: map[string]bool{strings.ToLower(name): true}}
+			hosts := map[string]bool{strings.ToLower(name): true}
+			for h := range svc.declaredHosts {
+				hosts[h] = true
+			}
+			var basePaths []string
+			for _, bp := range svc.declaredBasePaths {
+				if bp != "" && !containsString(basePaths, bp) {
+					basePaths = append(basePaths, bp)
+				}
+			}
+			byService[name] = &httpTarget{name: name, routes: map[string]domain.Operation{}, hosts: hosts, basePaths: basePaths}
 		}
 	}
 	declared := map[string]map[string]bool{}
@@ -136,8 +147,18 @@ func httpTargets(svcs map[string]*serviceRecord, signals map[string]*codeSignals
 		for host := range spec.hosts {
 			t.hosts[host] = true
 		}
+		for _, bp := range spec.basePaths {
+			if bp != "" && !containsString(t.basePaths, bp) {
+				t.basePaths = append(t.basePaths, bp)
+			}
+		}
 		for op := range spec.operations {
 			declared[t.name][routeShape(op)] = true
+			if method, p, ok := strings.Cut(op, " "); ok {
+				for _, bp := range spec.basePaths {
+					declared[t.name][routeShape(method+" "+normalizeRoutePath(bp+p))] = true
+				}
+			}
 			t.routes[op] = domain.Operation{Key: op}
 		}
 	}
@@ -158,15 +179,102 @@ func httpTargets(svcs map[string]*serviceRecord, signals map[string]*codeSignals
 	return all
 }
 
+func stripBasePath(opKey, basePath string) (string, bool) {
+	if basePath == "" || basePath == "/" {
+		return "", false
+	}
+	method, p, ok := strings.Cut(opKey, " ")
+	if !ok {
+		return "", false
+	}
+	if p == basePath {
+		return method + " /", true
+	}
+	if rest, ok := strings.CutPrefix(p, basePath+"/"); ok {
+		return method + " /" + rest, true
+	}
+	return "", false
+}
+
+func matchHTTPRouteWithBasePaths(callKey string, routes map[string]domain.Operation, basePaths []string) string {
+	if op := topology.MatchContractOp(callKey, routes); op != "" {
+		return op
+	}
+	var matched string
+	for _, bp := range basePaths {
+		stripped, ok := stripBasePath(callKey, bp)
+		if !ok {
+			continue
+		}
+		if op := topology.MatchContractOp(stripped, routes); op != "" {
+			if matched != "" && matched != op {
+				return ""
+			}
+			matched = op
+		}
+	}
+	return matched
+}
+
+func isGenericBaseEnv(envKey string) bool {
+	upper := stripFrontendEnvPrefix(strings.ToUpper(strings.TrimSpace(envKey)))
+	switch upper {
+	case "API_URL", "BASE_URL", "SERVER_URL", "APP_URL", "BACKEND_URL", "SERVICE_URL",
+		"PUBLIC_URL", "SITE_URL", "HTTP_URL", "API_BASE_URL", "API_ENDPOINT",
+		"BASE_API_URL", "PUBLIC_API_URL", "BACKEND_API_URL", "GATEWAY_URL",
+		"API_HOST", "BASE_HOST", "SERVER_HOST", "BACKEND_HOST", "API_ADDR", "SERVER_ADDR",
+		"ENDPOINT", "URL", "BASE", "API":
+		return true
+	}
+	return false
+}
+
+func isMultiSegmentPath(opKey string) bool {
+	_, p, ok := strings.Cut(opKey, " ")
+	if !ok {
+		return false
+	}
+	trimmed := strings.Trim(p, "/")
+	if trimmed == "" {
+		return false
+	}
+	return strings.Count(trimmed, "/") >= 1
+}
+
 // Require a known operation on exactly one plausible producer. An explicit
 // host is authoritative, so external calls cannot bind to a local namesake
 // solely because the request paths happen to look alike.
 func matchHTTPCall(consumer *serviceRecord, call httpCall, targets []httpTarget, svcs map[string]*serviceRecord, bindings repoBindings) (producer, operation string) {
 	hints := consumer.deps
+	explicitEnvTarget := ""
+	strictEnv := false
+	allowEnvFallback := false
 	if call.env != "" {
-		hints = map[string]bool{}
-		for _, name := range consumer.envServices(call.env, svcs) {
-			hints[name] = true
+		upperEnv := strings.ToUpper(strings.TrimSpace(call.env))
+		if target := consumer.envTargets[upperEnv]; target != "" {
+			explicitEnvTarget = target
+		} else if dests, explicitDest := consumer.destinations[upperEnv]; explicitDest {
+			hints = map[string]bool{}
+			for _, name := range dests {
+				hints[name] = true
+			}
+			strictEnv = true
+		} else if matched := consumer.envServices(call.env, svcs); len(matched) > 0 {
+			hints = map[string]bool{}
+			for _, name := range matched {
+				hints[name] = true
+			}
+			strictEnv = true
+		} else {
+			// Neither env_targets nor envServices matched a service name.
+			// Retain explicit consumer.deps as score=2 hints, and allow a score=1
+			// unambiguous fallback for generic base-URL env vars on non-probe multi-segment paths.
+			hints = consumer.deps
+			if isGenericBaseEnv(call.env) && !isProbe(call.key) && isMultiSegmentPath(call.key) {
+				allowEnvFallback = true
+			} else {
+				strictEnv = true
+			}
 		}
 	}
 	bound, resolved := bindings.forCaller(call.host, consumer)
@@ -184,14 +292,19 @@ func matchHTTPCall(consumer *serviceRecord, call httpCall, targets []httpTarget,
 				continue
 			}
 			score = 3
+		case explicitEnvTarget != "":
+			if !strings.EqualFold(target.name, explicitEnvTarget) {
+				continue
+			}
+			score = 3
 		case hints[target.name]:
 			score = 2
-		case call.env != "":
+		case call.env != "" && (strictEnv || !allowEnvFallback):
 			continue
 		case isProbe(call.key):
 			continue
 		}
-		op := topology.MatchContractOp(call.key, target.routes)
+		op := matchHTTPRouteWithBasePaths(call.key, target.routes, target.basePaths)
 		if op == "" {
 			continue
 		}

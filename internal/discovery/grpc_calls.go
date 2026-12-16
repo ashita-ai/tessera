@@ -15,8 +15,9 @@ import (
 // Generated client types generally omit the protobuf package. Only bind
 // their methods when both the canonical operation and its owner are unique.
 type grpcCallIndex struct {
-	methods map[string]map[string]domain.InferredDepInfo
-	calls   []domain.InferredDepInfo
+	methods  map[string]map[string]domain.InferredDepInfo
+	calls    []domain.InferredDepInfo
+	rawCalls []DiscoveredOutboundCall
 }
 
 func newGRPCCalls(specs []AutoDetectSpec, services map[string]*serviceRecord) *grpcCallIndex {
@@ -54,8 +55,45 @@ func newGRPCCalls(specs []AutoDetectSpec, services map[string]*serviceRecord) *g
 
 type grpcCall func(service, method string, line int)
 
+var nonGRPCClientNames = map[string]bool{
+	"http": true, "https": true, "rest": true, "web": true, "api": true,
+	"redis": true, "cluster": true, "failover": true, "ring": true,
+	"sql": true, "postgres": true, "mysql": true, "mongo": true, "mongodb": true,
+	"elastic": true, "elasticsearch": true, "opensearch": true, "clickhouse": true,
+	"kafka": true, "nats": true, "rabbit": true, "rabbitmq": true, "amqp": true,
+	"s3": true, "sqs": true, "sns": true, "dynamodb": true, "aws": true,
+	"websocket": true, "ws": true, "graphql": true, "oauth": true, "oauth2": true,
+	"docker": true, "kube": true, "kubernetes": true, "k8s": true,
+	"github": true, "gitlab": true, "slack": true, "stripe": true, "twilio": true,
+	"openai": true, "anthropic": true, "sentry": true, "datadog": true, "posthog": true,
+	"statsd": true, "metrics": true, "telemetry": true, "tracer": true, "logger": true,
+	"cache": true, "pool": true, "default": true, "base": true, "generic": true,
+	"mock": true, "test": true, "fake": true, "stub": true,
+}
+
+var nonGRPCMethodNames = map[string]bool{
+	"close": true, "waitforready": true, "getchannel": true, "withdeadline": true,
+	"withdeadlineafter": true, "withcallcredentials": true, "withoption": true,
+	"withmaxinboundmessagesize": true, "withmaxoutboundmessagesize": true,
+	"withcompression": true, "withexecutor": true, "withinterception": true,
+	"withwaitforready": true, "withinterceptors": true, "string": true,
+}
+
+func isPlausibleGRPCCall(service, method string) bool {
+	if service == "" || method == "" {
+		return false
+	}
+	if nonGRPCClientNames[strings.ToLower(service)] {
+		return false
+	}
+	if nonGRPCMethodNames[strings.ToLower(method)] {
+		return false
+	}
+	return true
+}
+
 func (idx *grpcCallIndex) observe(consumer, rel, src string) {
-	if len(idx.methods) == 0 || (!strings.Contains(src, "Client") && !strings.Contains(src, "Stub")) {
+	if !strings.Contains(src, "Client") && !strings.Contains(src, "Stub") {
 		return
 	}
 	for _, suffix := range []string{".pb.go", "_pb2_grpc.py", "_grpc_pb.js", ".pb.js", ".pb.ts", "Test.java", "Tests.java"} {
@@ -69,6 +107,15 @@ func (idx *grpcCallIndex) observe(consumer, rel, src string) {
 	}
 	ext := filepath.Ext(rel)
 	record := func(service, method string, line int) {
+		site := fmt.Sprintf("%s:%d", rel, line)
+		if isPlausibleGRPCCall(service, method) {
+			idx.rawCalls = append(idx.rawCalls, DiscoveredOutboundCall{
+				Consumer:     consumer,
+				Protocol:     "grpc",
+				OperationKey: service + "/" + method,
+				CallSite:     site,
+			})
+		}
 		dep := idx.methods[service][strings.ToLower(method)]
 		if dep.Producer == "" || dep.Producer == consumer {
 			return
@@ -78,7 +125,7 @@ func (idx *grpcCallIndex) observe(consumer, rel, src string) {
 			return
 		}
 		dep.Consumer = consumer
-		dep.Evidence = fmt.Sprintf("%s:%d", rel, line)
+		dep.Evidence = site
 		idx.calls = append(idx.calls, dep)
 	}
 	switch ext {

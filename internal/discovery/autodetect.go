@@ -5,7 +5,9 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -39,6 +41,24 @@ type AutoDetectSpec struct {
 	Guarantees         *domain.ServiceGuarantees
 }
 
+// DiscoveredEndpoint is a host and/or base path served by a discovered service.
+type DiscoveredEndpoint struct {
+	ServiceName string `json:"service_name"`
+	Host        string `json:"host,omitempty"`
+	BasePath    string `json:"base_path,omitempty"`
+	Source      string `json:"source"` // "openapi", "tessera.yaml", "kubernetes", "alias"
+}
+
+// DiscoveredOutboundCall is an extracted outbound call signal from a discovered service.
+type DiscoveredOutboundCall struct {
+	Consumer     string `json:"consumer"`
+	Protocol     string `json:"protocol"` // "http", "grpc", "host", "env"
+	OperationKey string `json:"operation_key,omitempty"`
+	TargetHost   string `json:"target_host,omitempty"`
+	TargetEnv    string `json:"target_env,omitempty"`
+	CallSite     string `json:"call_site,omitempty"`
+}
+
 // AutoDetectResult is the complete output of scanning a directory or cloned repository.
 type AutoDetectResult struct {
 	serviceBindings        repoBindings
@@ -52,6 +72,8 @@ type AutoDetectResult struct {
 	Services               []domain.DiscoveredService
 	Specs                  []AutoDetectSpec
 	Dependencies           []domain.InferredDepInfo
+	Endpoints              []DiscoveredEndpoint     `json:"endpoints,omitempty"`
+	OutboundCalls          []DiscoveredOutboundCall `json:"outbound_calls,omitempty"`
 	CodeOwners             map[string]string
 	ServiceTeams           map[string]string
 	ServiceMeta            map[string]Manifest // optional extra metadata from tessera.yaml
@@ -82,22 +104,27 @@ func (r *AutoDetectResult) SourceCalls() []domain.InferredDepInfo {
 }
 
 type serviceRecord struct {
-	configs        []containerConfig
-	kubeNamespaces map[string]bool
-	destinations   map[string][]string
-	name           string
-	aliases        map[string]string // Service name to Kubernetes namespace
-	kind           domain.NodeKind
-	language       string
-	image          string
-	rootPath       string
-	hasExplicitR   bool
-	imageOnly      bool
-	source         string
-	envVars        []envEntry
-	ifaces         map[string]bool
-	deps           map[string]bool
-	runtimeNeeds   *domain.RuntimeNeeds
+	configs           []containerConfig
+	kubeNamespaces    map[string]bool
+	destinations      map[string][]string
+	declaredHosts     map[string]bool
+	declaredBasePaths []string
+	declaredEndpoints []DiscoveredEndpoint
+	envTargets        map[string]string
+	name              string
+	aliases           map[string]string // Service name to Kubernetes namespace
+	kind              domain.NodeKind
+	language          string
+	image             string
+	rootPath          string
+	hasExplicitR      bool
+	imageOnly         bool
+	stub              bool
+	source            string
+	envVars           []envEntry
+	ifaces            map[string]bool
+	deps              map[string]bool
+	runtimeNeeds      *domain.RuntimeNeeds
 }
 
 type envEntry struct {
@@ -376,6 +403,35 @@ func inventoryProject(absRoot string, root fs.FS, opts AutoDetectOptions) (*scan
 			})
 			rec := ensureSvc(m.Service, relDir, "tessera.yaml", domain.NodeService)
 			rec.rootPath, rec.hasExplicitR, rec.imageOnly = relDir, true, false
+			for _, rawHost := range m.Hosts {
+				if host, basePath, ok := parseDeclaredHostEndpoint(rawHost); ok {
+					if host != "" {
+						if rec.declaredHosts == nil {
+							rec.declaredHosts = map[string]bool{}
+						}
+						rec.declaredHosts[host] = true
+					}
+					if basePath != "" && !slices.Contains(rec.declaredBasePaths, basePath) {
+						rec.declaredBasePaths = append(rec.declaredBasePaths, basePath)
+					}
+					rec.declaredEndpoints = append(rec.declaredEndpoints, DiscoveredEndpoint{
+						ServiceName: m.Service,
+						Host:        host,
+						BasePath:    basePath,
+						Source:      "tessera.yaml",
+					})
+				}
+			}
+			for envKey, targetSvc := range m.EnvTargets {
+				k := strings.ToUpper(strings.TrimSpace(envKey))
+				v := strings.TrimSpace(targetSvc)
+				if k != "" && v != "" {
+					if rec.envTargets == nil {
+						rec.envTargets = map[string]string{}
+					}
+					rec.envTargets[k] = v
+				}
+			}
 			res.ServiceMeta[m.Service] = m
 			if m.Team != "" {
 				res.ServiceTeams[m.Service] = cleanTeamSlug(m.Team)
@@ -604,6 +660,7 @@ func (p *scanPlan) analyze(root fs.FS, readOwners func(string) ([]string, error)
 		if svcs[d.Producer] == nil {
 			target := ensureSvc(d.Producer, "", "tessera.yaml", domain.NodeService)
 			target.imageOnly = true
+			target.stub = true
 		}
 		addDep(d)
 	}
@@ -703,6 +760,7 @@ func (p *scanPlan) analyze(root fs.FS, readOwners func(string) ([]string, error)
 			Language:       rec.language,
 			RootPath:       rec.rootPath,
 			Source:         rec.source,
+			Stub:           rec.stub,
 			Interfaces:     sortedKeys(rec.ifaces),
 			ServiceAliases: sortedKeys(rec.aliases),
 			Dependencies:   sortedKeys(rec.deps),
@@ -751,7 +809,96 @@ func (p *scanPlan) analyze(root fs.FS, readOwners func(string) ([]string, error)
 	}
 	res.RouteMatches = matches
 	res.ImplementationFindings = append(res.ImplementationFindings, findings...)
+	finalizeEndpointsAndCalls(res, svcs)
 	return res, nil
+}
+
+func parseDeclaredHostEndpoint(raw string) (host, basePath string, ok bool) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return "", "", false
+	}
+	if !strings.Contains(s, "://") && !strings.HasPrefix(s, "//") {
+		if strings.HasPrefix(s, "/") {
+			basePath = cleanServerBasePath(s)
+			return "", basePath, basePath != ""
+		}
+		s = "//" + s
+	}
+	u, err := url.Parse(s)
+	if err != nil || u.User != nil {
+		return "", "", false
+	}
+	h := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
+	if h == "localhost" || h == "127.0.0.1" || h == "0.0.0.0" {
+		h = ""
+	}
+	bp := cleanServerBasePath(u.Path)
+	if h == "" && bp == "" {
+		return "", "", false
+	}
+	return h, bp, true
+}
+
+func cleanServerBasePath(raw string) string {
+	base := strings.TrimRight(strings.TrimSpace(raw), "/")
+	if base == "" || !strings.HasPrefix(base, "/") {
+		return ""
+	}
+	if path.Clean(base) != base || len(base) > 2048 || strings.ContainsAny(base, "{}[]<>:*?#$\\ \t\r\n") {
+		return ""
+	}
+	return base
+}
+
+func finalizeEndpointsAndCalls(res *AutoDetectResult, svcs map[string]*serviceRecord) {
+	for _, name := range sortedKeys(svcs) {
+		rec := svcs[name]
+		if rec.kind != "" && rec.kind != domain.NodeService {
+			continue
+		}
+		res.Endpoints = append(res.Endpoints, rec.declaredEndpoints...)
+		for _, alias := range sortedKeys(rec.aliases) {
+			h := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(alias), "."))
+			if h != "" {
+				res.Endpoints = append(res.Endpoints, DiscoveredEndpoint{
+					ServiceName: rec.name,
+					Host:        h,
+					Source:      "alias",
+				})
+			}
+		}
+	}
+	if len(res.Endpoints) > 0 {
+		cmpEP := func(a, b DiscoveredEndpoint) int {
+			return cmp.Or(
+				cmp.Compare(a.ServiceName, b.ServiceName),
+				cmp.Compare(a.Host, b.Host),
+				cmp.Compare(a.BasePath, b.BasePath),
+				cmp.Compare(a.Source, b.Source),
+			)
+		}
+		slices.SortFunc(res.Endpoints, cmpEP)
+		res.Endpoints = slices.CompactFunc(res.Endpoints, func(a, b DiscoveredEndpoint) bool {
+			return cmpEP(a, b) == 0
+		})
+	}
+	if len(res.OutboundCalls) > 0 {
+		cmpCall := func(a, b DiscoveredOutboundCall) int {
+			return cmp.Or(
+				cmp.Compare(a.Consumer, b.Consumer),
+				cmp.Compare(a.Protocol, b.Protocol),
+				cmp.Compare(a.OperationKey, b.OperationKey),
+				cmp.Compare(a.TargetHost, b.TargetHost),
+				cmp.Compare(a.TargetEnv, b.TargetEnv),
+				cmp.Compare(a.CallSite, b.CallSite),
+			)
+		}
+		slices.SortFunc(res.OutboundCalls, cmpCall)
+		res.OutboundCalls = slices.CompactFunc(res.OutboundCalls, func(a, b DiscoveredOutboundCall) bool {
+			return cmpCall(a, b) == 0
+		})
+	}
 }
 
 // ToScanResponse converts an AutoDetectResult to the public API ScanResponse DTO.

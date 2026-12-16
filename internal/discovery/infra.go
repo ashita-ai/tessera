@@ -469,6 +469,24 @@ func ImportInfrastructure(ctx context.Context, st store.Store, res *domain.Infra
 			bindings[domain.KubernetesResource{Namespace: n.Namespace, Kind: n.WorkloadKind, Name: n.ResourceName}] = id
 			for _, name := range n.ServiceNames {
 				bindings[domain.KubernetesResource{Namespace: n.Namespace, Kind: "Service", Name: name}] = id
+				if snapshot.Namespaces == nil {
+					snapshot.Endpoints = append(snapshot.Endpoints, domain.ServiceEndpoint{
+						Origin:    snapshot.Origin,
+						ServiceID: id,
+						Host:      strings.ToLower(name),
+						Source:    "kubernetes",
+					})
+				}
+			}
+			if snapshot.Namespaces == nil {
+				for _, alias := range n.ServiceAliases {
+					snapshot.Endpoints = append(snapshot.Endpoints, domain.ServiceEndpoint{
+						Origin:    snapshot.Origin,
+						ServiceID: id,
+						Host:      strings.ToLower(alias),
+						Source:    "alias",
+					})
+				}
 			}
 		}
 		snapshot.Bindings = bindings
@@ -500,6 +518,7 @@ func ImportInfrastructure(ctx context.Context, st store.Store, res *domain.Infra
 		return nil, fmt.Errorf("refresh infrastructure evidence: %w", err)
 	}
 	report.DependenciesInferred = len(snapshot.Dependencies)
+	_, _ = RelinkStore(ctx, st)
 
 	return report, nil
 }

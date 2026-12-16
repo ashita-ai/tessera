@@ -104,7 +104,7 @@ func newExploreCmd() *cobra.Command {
 				info.Source, info.Name = "workspace", workspaceName
 			} else {
 				dir := inputs.directory
-				start.scanTarget = dir
+				start.scanTargets = []string{dir}
 				info.Name = filepath.Base(dir)
 				if historical {
 					if !cmd.Flags().Changed("base") {
