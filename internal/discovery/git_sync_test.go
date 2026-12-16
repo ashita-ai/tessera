@@ -514,3 +514,53 @@ dependencies:
 		}
 	}
 }
+
+func TestLocalScanPopulatesRepoURLAndStripsCredentials(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git binary not available")
+	}
+	ctx := t.Context()
+	st, _, syncer, _ := setupDiscoveryTest(t)
+
+	root := t.TempDir()
+	ordersDir := filepath.Join(root, "orders")
+	checkoutDir := filepath.Join(root, "checkout")
+
+	mustWriteFile(t, filepath.Join(ordersDir, "openapi.yaml"), `openapi: 3.0.3
+info: { title: Orders API, version: "1.0.0" }
+servers: [{ url: https://api.orders.example/v1 }]
+paths:
+  /orders/{id}:
+    get:
+      responses: { "200": { description: ok } }
+`)
+	runCmd(t, ordersDir, "git", "init", "-b", "main")
+	runCmd(t, ordersDir, "git", "remote", "add", "origin", "https://bot:secret-token@github.com/acme/orders.git")
+	runCmd(t, ordersDir, "git", "add", ".")
+	runCmd(t, ordersDir, "git", "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-m", "init")
+
+	// Second local repo without a git remote falls back to local://<basename>.
+	mustWriteFile(t, filepath.Join(checkoutDir, "client.ts"), "fetch('https://api.orders.example/v1/orders/' + id)\n")
+
+	if _, err := syncer.ScanAndImportDir(ctx, ordersDir, "", true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := syncer.ScanAndImportDir(ctx, checkoutDir, "", true); err != nil {
+		t.Fatal(err)
+	}
+
+	ordersSvc, err := st.GetServiceByName(ctx, "orders", "production")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ordersSvc.RepoURL != "https://github.com/acme/orders.git" {
+		t.Fatalf("orders RepoURL = %q, want credential-free origin URL", ordersSvc.RepoURL)
+	}
+	checkoutSvc, err := st.GetServiceByName(ctx, "checkout", "production")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if checkoutSvc.RepoURL != "local://checkout" {
+		t.Fatalf("checkout RepoURL = %q, want local://checkout", checkoutSvc.RepoURL)
+	}
+}

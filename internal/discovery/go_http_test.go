@@ -328,3 +328,106 @@ func run(ctx context.Context, c *Client, baseURL *url.URL, id string, rev int, d
 		t.Fatalf("got calls:\n%+v\nwant:\n%+v", got, want)
 	}
 }
+
+func TestGoHelperQueryStringsURLMutationTwoHopAndBareHostPost(t *testing.T) {
+	sig := newCodeSignals()
+	analyzeGoHTTP(sig, "client.go", `package client
+import ("context"; "fmt"; "net/http"; "net/url"; "os"; "path")
+
+type APIClient struct {
+	endpoint string
+	target   *url.URL
+}
+
+func NewAPIClient() *APIClient {
+	u, _ := url.Parse("https://inventory.internal/base")
+	return &APIClient{endpoint: "https://inventory.internal", target: u}
+}
+
+func buildURL(base, p string) string {
+	return base + p
+}
+
+func (c *APIClient) doReq(ctx context.Context, method, p string) {
+	http.NewRequestWithContext(ctx, method, c.endpoint+p, nil)
+}
+
+func fetchPage[T any](ctx context.Context, c *APIClient, p string) {
+	c.doReq(ctx, http.MethodGet, p)
+}
+
+func listAll[T any](ctx context.Context, c *APIClient, p string) {
+	cursor := ""
+	for {
+		fetchPage[T](ctx, c, p+"?cursor="+cursor)
+		break
+	}
+}
+
+func listAllFmt[T any](ctx context.Context, c *APIClient, p string) {
+	fetchPage[T](ctx, c, fmt.Sprintf("%s?limit=%d", p, 50))
+}
+
+type RemoteOnlyClient struct {
+	endpoint *url.URL
+}
+
+func run(ctx context.Context, c *APIClient, remote *RemoteOnlyClient, id string) {
+	// 1. Helper concatenation with query strings and fragments.
+	c.doReq(ctx, http.MethodGet, "/v1/items?limit=10&sort=asc")
+	c.doReq(ctx, http.MethodGet, "/v1/items#section")
+	http.NewRequestWithContext(ctx, http.MethodGet, buildURL("https://catalog.internal", "/v1/books?page=2"), nil)
+
+	// 2. Copied url.URL field mutation with RawPath, path.Join, and uninitialized field.
+	u1 := *c.target
+	u1.Path = "/v2/widgets/" + id
+	u1.RawPath = "/v2/widgets/" + url.PathEscape(id)
+	http.NewRequestWithContext(ctx, http.MethodPut, u1.String(), nil)
+
+	u2 := *remote.endpoint
+	u2.Path = "/v2/orders"
+	http.NewRequestWithContext(ctx, http.MethodPost, u2.String(), nil)
+
+	u3 := *c.target
+	u3.Path = path.Join(c.target.Path, "reports")
+	http.NewRequestWithContext(ctx, http.MethodGet, u3.String(), nil)
+
+	// Direct field Path mutation in block.
+	c.target.Path = "/v2/direct"
+	http.NewRequestWithContext(ctx, http.MethodDelete, c.target.String(), nil)
+
+	// 3. 2-hop generic pagination wrappers.
+	listAll[string](ctx, c, "/v1/records")
+	listAllFmt[string](ctx, c, "/v1/events")
+
+	// 4. Bare-host POST / with concrete host and env URL.
+	ingestURL := os.Getenv("INGEST_URL")
+	http.NewRequest("POST", ingestURL, nil)
+	http.NewRequest("POST", "https://collector.internal", nil)
+
+	// Negative control: bare unknown variable without host or env must not emit.
+	http.NewRequest("POST", id, nil)
+}
+`)
+	type simpleCall struct{ key, host, env string }
+	var got []simpleCall
+	for _, c := range sig.calls {
+		got = append(got, simpleCall{c.key, c.host, c.env})
+	}
+	want := []simpleCall{
+		{"GET /v1/items", "inventory.internal", ""},
+		{"GET /v1/items", "inventory.internal", ""},
+		{"GET /v1/books", "catalog.internal", ""},
+		{"PUT /v2/widgets/{}", "inventory.internal", ""},
+		{"POST /v2/orders", "", ""},
+		{"GET /base/reports", "inventory.internal", ""},
+		{"DELETE /v2/direct", "inventory.internal", ""},
+		{"GET /v1/records", "inventory.internal", ""},
+		{"GET /v1/events", "inventory.internal", ""},
+		{"POST /", "", "INGEST_URL"},
+		{"POST /", "collector.internal", ""},
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("got calls:\n%+v\nwant:\n%+v", got, want)
+	}
+}

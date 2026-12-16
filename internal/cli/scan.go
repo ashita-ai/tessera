@@ -87,7 +87,11 @@ func printScanEvidence(out io.Writer, scan *domain.ScanResponse) {
 	if len(scan.ClientSnapshots) > 0 {
 		fmt.Fprintln(out, "\nBundled client specifications (excluded from publication)")
 		for _, copy := range scan.ClientSnapshots {
-			fmt.Fprintf(out, "  %s → %s  %s compared with %s\n", copy.Consumer, copy.Producer, copy.RelPath, copy.ProducerPath)
+			if copy.Producer != "" {
+				fmt.Fprintf(out, "  %s → %s  %s compared with %s\n", copy.Consumer, copy.Producer, copy.RelPath, copy.ProducerPath)
+			} else {
+				fmt.Fprintf(out, "  %s  %s (client snapshot)\n", copy.Consumer, copy.RelPath)
+			}
 			if copy.MatchedOperations > 0 {
 				fmt.Fprintf(out, "    %d shared operations. A bundled spec alone cannot establish usage.\n", copy.MatchedOperations)
 			}

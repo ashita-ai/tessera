@@ -434,3 +434,106 @@ func TestSynthesizeOpenAPIExcludesQueueAndWorkflowRoutes(t *testing.T) {
 		}
 	}
 }
+
+func TestQueueContractsGoSiblingPkgEnvHelperAndCSharpKotlinDefaults(t *testing.T) {
+	root := t.TempDir()
+
+	// Go producer using sibling package `kafka.Topic` initialized via zero-arg env-default helper,
+	// plus a same-file zero-arg LookupEnv helper `getAuditTopic()`.
+	mustWriteFile(t, filepath.Join(root, "services/orders-api/go.mod"), "module example.org/orders-api\n\ngo 1.24\n")
+	mustWriteFile(t, filepath.Join(root, "services/orders-api/kafka/topic.go"), `package kafka
+
+import "os"
+
+var Topic = getTopic()
+
+func getTopic() string {
+	if v := os.Getenv("KAFKA_TOPIC"); v != "" {
+		return v
+	}
+	return "orders"
+}
+`)
+	mustWriteFile(t, filepath.Join(root, "services/orders-api/main.go"), `package main
+
+import (
+	"os"
+
+	"example.org/orders-api/kafka"
+	"github.com/IBM/sarama"
+)
+
+func getAuditTopic() string {
+	if v, ok := os.LookupEnv("AUDIT_TOPIC"); ok && v != "" {
+		return v
+	}
+	return "audit.events"
+}
+
+func main() {}
+
+func publish(p sarama.SyncProducer) {
+	_, _, _ = p.SendMessage(&sarama.ProducerMessage{Topic: kafka.Topic})
+	_, _, _ = p.SendMessage(&sarama.ProducerMessage{Topic: getAuditTopic()})
+}
+`)
+
+	// C# consumer using nullable string, multi-line env fallback, and GetValue<string> default.
+	mustWriteFile(t, filepath.Join(root, "services/billing-worker/Billing.csproj"), `<Project Sdk="Microsoft.NET.Sdk.Worker"><PropertyGroup><TargetFramework>net8.0</TargetFramework></PropertyGroup></Project>`)
+	mustWriteFile(t, filepath.Join(root, "services/billing-worker/Consumer.cs"), `using System;
+using System.Collections.Generic;
+using Confluent.Kafka;
+
+public class BillingConsumer {
+    public void Run(IConsumer<string, string> consumer, IConfiguration config) {
+        string? topic =
+            Environment.GetEnvironmentVariable("KAFKA_TOPIC") ?? "orders";
+        consumer.Subscribe(topic);
+
+        var audit = config.GetValue<string>("AUDIT_TOPIC", "audit.events");
+        consumer.Subscribe(new List<string>() { audit });
+    }
+}
+`)
+
+	// Kotlin consumer using Elvis fallback and System.getenv().getOrDefault(...)
+	mustWriteFile(t, filepath.Join(root, "services/ledger-worker/Dockerfile"), "FROM eclipse-temurin:21\n")
+	mustWriteFile(t, filepath.Join(root, "services/ledger-worker/src/main/kotlin/Consumer.kt"), `import org.apache.kafka.clients.consumer.KafkaConsumer
+
+fun listen(consumer: KafkaConsumer<String, String>) {
+    val ordersTopic = System.getenv("KAFKA_TOPIC") ?: "orders"
+    val auditTopic = System.getenv().getOrDefault("AUDIT_TOPIC", "audit.events")
+    consumer.subscribe(listOf(ordersTopic, auditTopic))
+}
+`)
+
+	res, err := discovery.AutoDetect(root, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if res.RouteLocations["orders-api"]["TOPIC orders"] == "" {
+		t.Fatalf("expected orders-api TOPIC orders from kafka.Topic + getTopic(), got %+v", res.RouteLocations["orders-api"])
+	}
+	if res.RouteLocations["orders-api"]["TOPIC audit.events"] == "" {
+		t.Fatalf("expected orders-api TOPIC audit.events from getAuditTopic(), got %+v", res.RouteLocations["orders-api"])
+	}
+
+	want := []struct{ consumer, producer, op string }{
+		{"billing-worker", "orders-api", "TOPIC orders"},
+		{"billing-worker", "orders-api", "TOPIC audit.events"},
+		{"ledger-worker", "orders-api", "TOPIC orders"},
+		{"ledger-worker", "orders-api", "TOPIC audit.events"},
+	}
+	for _, w := range want {
+		found := false
+		for _, d := range res.Dependencies {
+			if d.Source == "code:queue" && d.Consumer == w.consumer && d.Producer == w.producer && d.OperationKey == w.op {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatalf("missing expected queue dependency %+v in %+v", w, res.Dependencies)
+		}
+	}
+}

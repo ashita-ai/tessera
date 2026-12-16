@@ -317,3 +317,95 @@ spec: {selector: {release: COLOR}}
 		}
 	}
 }
+
+func TestRepositoryKubernetesReconcilesNestedParentSubservice(t *testing.T) {
+	root := t.TempDir()
+	write := func(name, body string) { mustWriteFile(t, filepath.Join(root, name), body) }
+
+	write("k8s/deployments.yaml", `apiVersion: apps/v1
+kind: Deployment
+metadata: { name: acme-api, namespace: prod }
+spec:
+  template:
+    metadata: { labels: { app: acme-api } }
+    spec:
+      containers:
+        - name: api
+          image: acme/api:latest
+---
+apiVersion: v1
+kind: Service
+metadata: { name: acme-api, namespace: prod }
+spec:
+  selector: { app: acme-api }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: acme-api-worker, namespace: prod }
+spec:
+  template:
+    metadata: { labels: { app: acme-api-worker } }
+    spec:
+      containers:
+        - name: worker
+          image: acme/worker:latest
+          env:
+            - name: API_URL
+              value: http://acme-api:8080
+---
+apiVersion: v1
+kind: Service
+metadata: { name: acme-api-worker, namespace: prod }
+spec:
+  selector: { app: acme-api-worker }
+`)
+	write("acme-api/go.mod", "module example.com/acme-api\ngo 1.23\n")
+	write("acme-api/main.go", `package main
+import "net/http"
+func main() {
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /v1/jobs", func(w http.ResponseWriter, r *http.Request) {})
+}
+`)
+	write("acme-api/worker/go.mod", "module example.com/acme-api/worker\ngo 1.23\n")
+	write("acme-api/worker/main.go", `package main
+import "net/http"
+func main() {
+	http.NewRequest("POST", "http://acme-api/v1/jobs", nil)
+}
+`)
+	// Negative control: unrelated nested module must stay separate.
+	write("other-app/helper/go.mod", "module example.com/other-app/helper\ngo 1.23\n")
+	write("other-app/helper/main.go", "package main\nfunc main() {}\n")
+
+	res, err := discovery.AutoDetect(root, nil)
+	if err != nil {
+		t.Fatalf("AutoDetect failed: %v", err)
+	}
+	byName := map[string]domain.DiscoveredService{}
+	for _, s := range res.Services {
+		byName[s.Name] = s
+	}
+	if _, split := byName["worker"]; split {
+		t.Fatalf("expected nested worker to reconcile into acme-api-worker, but split node 'worker' remained: %+v", res.Services)
+	}
+	w, ok := byName["acme-api-worker"]
+	if !ok {
+		t.Fatalf("missing reconciled acme-api-worker service: %+v", res.Services)
+	}
+	if w.RootPath != "acme-api/worker" || w.Language != "go" {
+		t.Fatalf("acme-api-worker = %+v, want RootPath=acme-api/worker Language=go", w)
+	}
+	if _, ok := byName["helper"]; !ok {
+		t.Fatalf("unrelated module helper should remain separate: %+v", res.Services)
+	}
+	linked := false
+	for _, d := range res.Dependencies {
+		if d.Consumer == "acme-api-worker" && d.Producer == "acme-api" && d.OperationKey == "POST /v1/jobs" {
+			linked = true
+		}
+	}
+	if !linked {
+		t.Fatalf("expected acme-api-worker -> acme-api POST /v1/jobs edge, got %+v", res.Dependencies)
+	}
+}

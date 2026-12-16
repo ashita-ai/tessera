@@ -29,6 +29,7 @@ var ignoredMarkerDirs = map[string]bool{
 // requirements.txt, and Dockerfile to detect services and languages even with zero tessera.yaml/compose/openapi.
 func discoverCodeMarkerServices(root fs.FS, absRoot string, svcs map[string]*serviceRecord, ensureSvc func(name, rootPath, source string, kind domain.NodeKind) *serviceRecord, specDirs []string) map[string]bool {
 	entryDirs := map[string]bool{}
+	rustMainDirs := map[string]bool{}
 	var rootMain, cmdMain, rootRustMain bool
 	unclaimed := map[string]bool{}
 	markers := map[string]*projectMarker{}
@@ -122,6 +123,9 @@ func discoverCodeMarkerServices(root fs.FS, absRoot string, svcs map[string]*ser
 				getMarker(relDir).csharpPackage(data)
 			} else if (!entryDirs[relDir] || lower == "main.go") && markerEntry(root, rel, lower) {
 				entryDirs[relDir] = true
+				if lower == "main.rs" {
+					rustMainDirs[relDir] = true
+				}
 				switch rel {
 				case "main.go":
 					rootMain = true
@@ -154,6 +158,11 @@ func discoverCodeMarkerServices(root fs.FS, absRoot string, svcs map[string]*ser
 	for dir := range entryDirs {
 		if m := nearest(dir); m != nil {
 			m.launch = true
+		}
+	}
+	for dir := range rustMainDirs {
+		if m := nearest(dir); m != nil {
+			m.cargoHasMain = true
 		}
 	}
 	alignWorkloadProjects(svcs, markers, unclaimed)
@@ -209,6 +218,9 @@ func discoverCodeMarkerServices(root fs.FS, absRoot string, svcs map[string]*ser
 			if existing.language == "" && m.lang != "" {
 				existing.language = m.lang
 			}
+			continue
+		}
+		if isCargoLibRollup(dir, m, markers, rootRustMain) {
 			continue
 		}
 		if unclaimed[dir] || !m.runnable(dir) {
@@ -427,6 +439,50 @@ func isCargoWorkspaceMember(dir string, markers map[string]*projectMarker) bool 
 		}
 	}
 	return false
+}
+
+// isCargoLibRollup reports whether a Rust workspace member crate should roll up
+// into its parent/root binary service instead of creating a separate service.
+// Pure [lib] crates (no [[bin]], no src/main.rs, no Dockerfile) inside a Cargo
+// workspace that builds a root binary stay grouped with that binary so shared
+// .proto definitions and internal library modules belong to the same service.
+func isCargoLibRollup(dir string, m *projectMarker, markers map[string]*projectMarker, rootRustMain bool) bool {
+	if dir == "" || m == nil || m.lang != "rust" {
+		return false
+	}
+	if m.cargoHasBin || m.cargoHasMain || m.docker {
+		return false
+	}
+	if !cargoWorkspaceHasParentBinary(dir, markers, rootRustMain) {
+		return false
+	}
+	return m.cargoHasLib || !m.cargoHasHTTPDep || isCargoLibSubdir(dir)
+}
+
+func cargoWorkspaceHasParentBinary(dir string, markers map[string]*projectMarker, rootRustMain bool) bool {
+	for parent := normalizeRelPath(filepath.Dir(dir)); ; parent = normalizeRelPath(filepath.Dir(parent)) {
+		if pm := markers[parent]; pm != nil && pm.lang == "rust" && pm.workspace {
+			rel := dir
+			if parent != "" {
+				rel = strings.TrimPrefix(dir, parent+"/")
+			}
+			if len(pm.cargoMembers) == 0 || cargoMemberMatches(rel, pm.cargoMembers) {
+				if pm.cargoHasPkg && (pm.cargoHasBin || pm.cargoHasMain || (parent == "" && rootRustMain)) {
+					return true
+				}
+			}
+		}
+		if parent == "" {
+			break
+		}
+	}
+	return false
+}
+
+func isCargoLibSubdir(dir string) bool {
+	lower := strings.ToLower(dir)
+	return strings.HasPrefix(lower, "lib/") || strings.HasPrefix(lower, "libs/") ||
+		strings.Contains(lower, "/lib/") || strings.Contains(lower, "/libs/")
 }
 
 func isSimpleDirName(dirName string) bool {

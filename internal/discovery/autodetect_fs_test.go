@@ -194,3 +194,58 @@ func TestAutoDetectFSIgnoresCheckout(t *testing.T) {
 		}
 	}
 }
+
+func TestComposeTestRunnerDoesNotStealAppRoot(t *testing.T) {
+	files := fstest.MapFS{
+		"compose.yml": {Data: []byte(`services:
+  backend:
+    build: ./backend
+  frontend:
+    build: ./frontend
+`)},
+		"compose.override.yml": {Data: []byte(`services:
+  playwright:
+    build:
+      dockerfile: frontend/Dockerfile.playwright
+    depends_on:
+      - frontend
+      - backend
+  cypress-e2e:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile.e2e
+`)},
+		"frontend/package.json":         {Data: []byte(`{"name":"frontend","dependencies":{"react":"19.0.0"}}`)},
+		"frontend/Dockerfile":           {Data: []byte("FROM node:22\n")},
+		"frontend/Dockerfile.playwright": {Data: []byte("FROM mcr.microsoft.com/playwright:v1.50.0\n")},
+		"frontend/src/api.ts":           {Data: []byte("export const load = () => fetch('http://backend/api/v1/items');\n")},
+		"backend/package.json":          {Data: []byte(`{"name":"backend","dependencies":{"express":"4.19.0"}}`)},
+		"backend/server.ts":             {Data: []byte("app.get('/api/v1/items', handler);\n")},
+	}
+	res, err := discovery.AutoDetectFS("/virtual/project", files, discovery.AutoDetectOptions{SynthesizeContracts: true})
+	if err != nil {
+		t.Fatalf("AutoDetectFS failed: %v", err)
+	}
+	svcs := map[string]string{}
+	for _, s := range res.Services {
+		svcs[s.Name] = s.RootPath
+	}
+	if _, leaked := svcs["playwright"]; leaked {
+		t.Fatalf("test runner playwright leaked into services: %+v", svcs)
+	}
+	if _, leaked := svcs["cypress-e2e"]; leaked {
+		t.Fatalf("test runner cypress-e2e leaked into services: %+v", svcs)
+	}
+	if svcs["frontend"] != "frontend" {
+		t.Fatalf("frontend root_path = %q, want %q (all services: %+v)", svcs["frontend"], "frontend", svcs)
+	}
+	linked := false
+	for _, d := range res.Dependencies {
+		if d.Consumer == "frontend" && d.Producer == "backend" && d.OperationKey == "GET /api/v1/items" {
+			linked = true
+		}
+	}
+	if !linked {
+		t.Fatalf("expected frontend -> backend GET /api/v1/items edge, got %+v", res.Dependencies)
+	}
+}

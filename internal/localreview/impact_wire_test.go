@@ -1,9 +1,11 @@
 package localreview
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
+	"testing/fstest"
 
 	"github.com/ashita-ai/tessera/internal/mcp"
 )
@@ -200,5 +202,210 @@ type internalOnly struct {
 	}
 	if pre.MatchedReview == nil || pre.MatchedReview.MatchedTotal == 0 {
 		t.Fatalf("expected preflight to correlate Go wire finding on OrderSpec, got %+v", pre.MatchedReview)
+	}
+}
+
+func TestImpactWirePackageStarvationTransitiveStructsAndRouteConst(t *testing.T) {
+	p := newRangeFixture(t)
+	p.write("go.mod", "module example.test/mono\ngo 1.24\n")
+	p.write("compose.yaml", `services:
+  aaa:
+    build: ./aaa
+  server:
+    build: ./zzz/server
+  client:
+    build: ./zzz/client
+`)
+	// >300 dummy .go files in alphabetically earlier package aaa/ to prove wireImpactMaxFiles starvation is fixed.
+	p.write("aaa/handler.go", `package aaa
+
+import "net/http"
+
+func RegisterAAA(mux *http.ServeMux) {
+	mux.HandleFunc("GET /aaa/ping", handlePing)
+}
+
+func handlePing(w http.ResponseWriter, r *http.Request) {
+	var _ Dummy001
+	w.WriteHeader(http.StatusOK)
+}
+`)
+	for i := 1; i <= 310; i++ {
+		p.write(fmt.Sprintf("aaa/d%03d.go", i), fmt.Sprintf("package aaa\n\ntype Dummy%03d struct {\n\tValue string\n}\n", i))
+	}
+
+	// Target wire package sorted AFTER aaa/ with transitive struct fields (embedded + slice + nested pointer) and route const.
+	p.write("zzz/wire/inner.go", `package wire
+
+type EmbeddedHeader struct {
+	TraceID string `+"`json:\"trace_id\"`"+`
+}
+
+type LeafMeta struct {
+	Tag string `+"`json:\"tag\"`"+`
+}
+
+type LineItem struct {
+	SKU  string    `+"`json:\"sku\"`"+`
+	Meta *LeafMeta `+"`json:\"meta\"`"+`
+}
+
+type UnrelatedWireType struct {
+	Note string `+"`json:\"note\"`"+`
+}
+`)
+	p.write("zzz/wire/envelope.go", `package wire
+
+type BatchEnvelope struct {
+	EmbeddedHeader
+	Items []LineItem `+"`json:\"items\"`"+`
+}
+`)
+	p.write("zzz/wire/paths.go", `package wire
+
+const (
+	SpecPath   = "/v1/batches"
+	UnusedPath = "/v1/unused"
+)
+`)
+	p.write("zzz/server/handler.go", `package server
+
+import (
+	"encoding/json"
+	"net/http"
+
+	"example.test/mono/zzz/wire"
+)
+
+func RegisterRoutes(mux *http.ServeMux) {
+	mux.HandleFunc("POST "+wire.SpecPath, handleBatch)
+}
+
+func handleBatch(w http.ResponseWriter, r *http.Request) {
+	var env wire.BatchEnvelope
+	_ = json.NewDecoder(r.Body).Decode(&env)
+	w.WriteHeader(http.StatusAccepted)
+}
+`)
+	p.write("zzz/client/client.go", `package client
+
+import (
+	"bytes"
+	"encoding/json"
+	"net/http"
+
+	"example.test/mono/zzz/wire"
+)
+
+func SendBatch(env wire.BatchEnvelope) error {
+	body, _ := json.Marshal(env)
+	_, err := http.Post("http://server"+wire.SpecPath, "application/json", bytes.NewReader(body))
+	return err
+}
+`)
+	p.save()
+
+	project, err := NewProject(t.Context(), p.dir, "HEAD", "", false, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	cases := []struct {
+		name     string
+		file     string
+		line     int
+		wantKind string
+	}{
+		{"direct outer struct", "zzz/wire/envelope.go", 5, "wire_type"},
+		{"embedded struct (depth 1)", "zzz/wire/inner.go", 4, "wire_type"},
+		{"slice field struct (depth 1)", "zzz/wire/inner.go", 12, "wire_type"},
+		{"nested pointer struct (depth 2)", "zzz/wire/inner.go", 8, "wire_type"},
+		{"route path constant", "zzz/wire/paths.go", 4, "wire_const"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			raw, err := project.Impact(t.Context(), tc.file, tc.line, 10, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			rep := raw.(ImpactReport)
+			if rep.Status != "located" || rep.Total != 1 {
+				t.Fatalf("%s (%s:%d): status=%s total=%d results=%+v", tc.name, tc.file, tc.line, rep.Status, rep.Total, rep.Results)
+			}
+			hit := rep.Results[0]
+			if hit.Service != "server" || hit.Operation != "POST /v1/batches" {
+				t.Fatalf("%s: unexpected op %+v", tc.name, hit)
+			}
+			if !slices.Equal(hit.MatchedBy, []string{tc.wantKind}) {
+				t.Errorf("%s: MatchedBy=%v want [%s]", tc.name, hit.MatchedBy, tc.wantKind)
+			}
+			if len(hit.Calls) != 1 || hit.Calls[0].Consumer != "client" {
+				t.Errorf("%s: expected client caller, got %+v", tc.name, hit.Calls)
+			}
+		})
+	}
+
+	// Unrelated struct & unused const stay unresolved.
+	for _, tc := range []struct {
+		file string
+		line int
+	}{
+		{"zzz/wire/inner.go", 17},
+		{"zzz/wire/paths.go", 5},
+	} {
+		raw, err := project.Impact(t.Context(), tc.file, tc.line, 10, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rep := raw.(ImpactReport)
+		if rep.Status != "unresolved" || rep.Total != 0 {
+			t.Fatalf("expected unresolved for %s:%d, got %+v", tc.file, tc.line, rep)
+		}
+	}
+
+	// Direct test of indexGoWireDefsForFile with >300 unrelated route files in aaa/ proves
+	// target-dir-first + ImportsOnly fast-path finds zzz/wire without alphabetical starvation.
+	memFS := fstest.MapFS{
+		"go.mod": {Data: []byte("module example.test/big\ngo 1.24\n")},
+		"zzz/wire/types.go": {Data: []byte("package wire\n\ntype Inner struct {\n\tFoo string\n}\n\ntype Outer struct {\n\tInner Inner\n}\n")},
+		"zzz/wire/paths.go": {Data: []byte("package wire\n\nconst SpecPath = \"/v1/spec\"\n")},
+		"zzz/server/handler.go": {Data: []byte(`package server
+
+import (
+	"net/http"
+	"example.test/big/zzz/wire"
+)
+
+func Register(mux *http.ServeMux) {
+	mux.HandleFunc("GET "+wire.SpecPath, handleSpec)
+}
+
+func handleSpec(w http.ResponseWriter, r *http.Request) {
+	var _ wire.Outer
+}
+`)},
+	}
+	hits := map[reviewOperation]*ImpactHit{
+		{service: "server", key: "GET /v1/spec"}: {
+			Service:   "server",
+			Operation: "GET /v1/spec",
+			Registrations: []ImpactRegistration{
+				{Location: "zzz/server/handler.go:9"},
+			},
+		},
+	}
+	for i := 1; i <= 320; i++ {
+		f := fmt.Sprintf("aaa/h%03d.go", i)
+		memFS[f] = &fstest.MapFile{Data: []byte(fmt.Sprintf("package aaa\nimport \"net/http\"\nfunc R%03d(m *http.ServeMux) { m.HandleFunc(\"GET /a/%d\", nil) }\n", i, i))}
+		op := reviewOperation{service: "aaa", key: fmt.Sprintf("GET /a/%d", i)}
+		hits[op] = &ImpactHit{
+			Service:       "aaa",
+			Operation:     op.key,
+			Registrations: []ImpactRegistration{{Location: f + ":3"}},
+		}
+	}
+	defs := indexGoWireDefsForFile(memFS, hits, "zzz/wire/paths.go")
+	if len(defs["zzz/wire/paths.go"]) == 0 || defs["zzz/wire/paths.go"][0].Kind != "wire_const" {
+		t.Fatalf("expected wire_const hit for zzz/wire/paths.go via targeted ImportsOnly scan, got %+v", defs)
 	}
 }

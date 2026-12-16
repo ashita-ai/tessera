@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -245,8 +246,9 @@ func (g *GitSyncer) ScanAndImport(ctx context.Context, targetPathOrURL, ownerTea
 		}
 		workDir = target
 		commitSHA = g.readGitHead(ctx, workDir)
+		repoURL = g.detectLocalRepoURL(ctx, workDir)
 	} else {
-		repoURL = target
+		repoURL = sanitizeRepoURL(target)
 		// Serialize checkout and reading the worktree together.
 		unlock := g.lockRepo("scan-" + target)
 		defer unlock()
@@ -379,6 +381,51 @@ func (g *GitSyncer) readGitHead(ctx context.Context, dir string) string {
 	return strings.TrimSpace(out)
 }
 
+func (g *GitSyncer) detectLocalRepoURL(ctx context.Context, dir string) string {
+	cmdCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	if out, err := runGit(cmdCtx, dir, "remote", "get-url", "origin"); err == nil {
+		if cleaned := sanitizeRepoURL(out); cleaned != "" {
+			return cleaned
+		}
+	}
+	if out, err := runGit(cmdCtx, dir, "rev-parse", "--show-toplevel"); err == nil {
+		if base := filepath.Base(strings.TrimSpace(out)); base != "" && base != "." && base != string(filepath.Separator) {
+			return "local://" + base
+		}
+	}
+	if base := filepath.Base(filepath.Clean(dir)); base != "" && base != "." && base != string(filepath.Separator) {
+		return "local://" + base
+	}
+	return ""
+}
+
+// sanitizeRepoURL normalizes a Git remote URL and strips any embedded credentials.
+func sanitizeRepoURL(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	if strings.Contains(s, "://") {
+		if u, err := url.Parse(s); err == nil {
+			u.User = nil
+			return u.String()
+		}
+		scheme, rest, _ := strings.Cut(s, "://")
+		if at := strings.IndexByte(rest, '@'); at >= 0 {
+			rest = rest[at+1:]
+		}
+		return scheme + "://" + rest
+	}
+	if at := strings.IndexByte(s, '@'); at >= 0 {
+		userPart := s[:at]
+		if colon := strings.IndexByte(userPart, ':'); colon >= 0 {
+			s = userPart[:colon] + s[at:]
+		}
+	}
+	return s
+}
+
 func runGit(ctx context.Context, workDir string, args ...string) (string, error) {
 	cmd := exec.CommandContext(ctx, "git", args...)
 	if workDir != "" {
@@ -496,6 +543,10 @@ func (g *GitSyncer) importDetected(
 				}
 				if existing.Language == "" && ds.Language != "" {
 					existing.Language = ds.Language
+					updated = true
+				}
+				if existing.RepoURL == "" && repoURL != "" {
+					existing.RepoURL = repoURL
 					updated = true
 				}
 				if ds.RuntimeNeeds != nil {

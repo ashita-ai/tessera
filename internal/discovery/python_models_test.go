@@ -396,3 +396,90 @@ def items(): return {}
 		}
 	}
 }
+
+func TestFastAPISQLModelSchemaSynthesis(t *testing.T) {
+	root := t.TempDir()
+	writePyModelFixture(t, root, map[string]string{
+		"services/catalog/pyproject.toml": `[project]
+name = "catalog"
+dependencies = ["fastapi", "sqlmodel"]
+`,
+		"services/catalog/models.py": `import sqlmodel
+from typing import Optional
+from uuid import UUID
+from sqlmodel import Field, Relationship, SQLModel
+
+class ItemBase(SQLModel):
+    title: str = Field(max_length=255)
+    description: str | None = None
+
+class Item(ItemBase, table=True):
+    id: UUID | None = Field(default=None, primary_key=True)
+    owner_id: UUID
+    owner: Optional["Owner"] = Relationship(back_populates="items")
+
+class ItemPublic(ItemBase):
+    id: UUID
+
+class DirectEntry(sqlmodel.SQLModel, table=True):
+    code: str = sqlmodel.Field(max_length=32)
+    active: bool = True
+`,
+		"services/catalog/fake.py": `from custom_orm import SQLModel
+
+class FakeTable(SQLModel, table=True):
+    secret: str
+`,
+		"services/catalog/main.py": `from fastapi import FastAPI
+from .models import DirectEntry, Item, ItemPublic
+from .fake import FakeTable
+
+app = FastAPI()
+
+@app.get("/items/{id}", response_model=ItemPublic)
+def get_item(id: str):
+    return {}
+
+@app.post("/items")
+def create_item() -> Item:
+    return {}
+
+@app.get("/entries")
+def list_entries() -> list[DirectEntry]:
+    return []
+
+@app.get("/fake", response_model=FakeTable)
+def get_fake():
+    return {}
+`,
+	})
+
+	res, err := discovery.AutoDetectWithOptions(root, discovery.AutoDetectOptions{SynthesizeContracts: true})
+	if err != nil {
+		t.Fatalf("AutoDetect failed: %v", err)
+	}
+	spec := findInferredSpec(t, res, "catalog")
+	if _, err := openapi.New().Parse(spec); err != nil {
+		t.Fatalf("synthesized SQLModel OpenAPI failed to parse: %v\n%s", err, spec)
+	}
+	for _, want := range []string{
+		`$ref: "#/components/schemas/ItemPublic"`,
+		`$ref: "#/components/schemas/Item"`,
+		`$ref: "#/components/schemas/DirectEntry"`,
+		"    ItemPublic:\n",
+		"    Item:\n",
+		"    DirectEntry:\n",
+		`"title":`,
+		`"owner_id":`,
+		`"code":`,
+	} {
+		if !strings.Contains(spec, want) {
+			t.Errorf("synthesized SQLModel spec missing %q:\n%s", want, spec)
+		}
+	}
+	for _, unwanted := range []string{`"owner":`, "FakeTable"} {
+		if strings.Contains(spec, unwanted) {
+			t.Errorf("synthesized SQLModel spec unexpectedly contained %q:\n%s", unwanted, spec)
+		}
+	}
+}

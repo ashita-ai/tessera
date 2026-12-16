@@ -6,6 +6,7 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -43,15 +44,61 @@ type workflowQueueHint struct {
 	location   string
 }
 
+type goWorkflowDirConstKey struct {
+	service string
+	dir     string
+	name    string
+}
+
+type goWorkflowPkgConstKey struct {
+	service string
+	pkg     string
+	name    string
+}
+
+type goWorkflowSharedConstKey struct {
+	pkg  string
+	name string
+}
+
+type pendingGoWorkflowFile struct {
+	service string
+	relPath string
+	content string
+	svcEnvs map[string]string
+}
+
+type jsExportedFn struct {
+	name     string
+	location string
+}
+
+type pendingTSActivityImport struct {
+	service    string
+	fromFile   string
+	importSpec string
+	queue      string
+}
+
 type workflowContractIndex struct {
-	events      []workflowEvent
-	queueHints  []workflowQueueHint
-	serviceEnvs map[string]map[string]string
+	events              []workflowEvent
+	queueHints          []workflowQueueHint
+	serviceEnvs         map[string]map[string]string
+	goDirConsts         map[goWorkflowDirConstKey]string
+	goPkgConsts         map[goWorkflowPkgConstKey]string
+	goSharedPkgConsts   map[goWorkflowSharedConstKey]string
+	pendingGo           []pendingGoWorkflowFile
+	jsExports           map[string][]jsExportedFn
+	pendingTSActivities []pendingTSActivityImport
 }
 
 func newWorkflowContractIndex(svcs map[string]*serviceRecord) *workflowContractIndex {
 	idx := &workflowContractIndex{
-		serviceEnvs: map[string]map[string]string{},
+		serviceEnvs:       map[string]map[string]string{},
+		goDirConsts:       map[goWorkflowDirConstKey]string{},
+		goPkgConsts:       map[goWorkflowPkgConstKey]string{},
+		goSharedPkgConsts: map[goWorkflowSharedConstKey]string{},
+		jsExports:         map[string][]jsExportedFn{},
 	}
 	for name, rec := range svcs {
 		if rec == nil || len(rec.envVars) == 0 {
@@ -124,6 +171,8 @@ func (idx *workflowContractIndex) observe(svcName, relPath, content string) {
 }
 
 func (idx *workflowContractIndex) resolve(signalsBySvc map[string]*codeSignals, res *AutoDetectResult, addDep func(domain.InferredDepInfo)) {
+	idx.flushPendingGo()
+	idx.flushPendingTSActivities()
 	if len(idx.events) == 0 {
 		return
 	}
@@ -238,26 +287,50 @@ func (idx *workflowContractIndex) resolve(signalsBySvc map[string]*codeSignals, 
 		}
 
 		// Filter by queue compatibility: if both specify non-empty queues, they must match.
-		var crossMatches []workflowEvent
+		var crossQueueMatches []workflowEvent
+		var crossUntypedMatches []workflowEvent
 		var sameMatches []workflowEvent
 		for _, w := range candidates {
 			if ev.queue != "" && w.queue != "" && ev.queue != w.queue {
 				continue
 			}
 			if w.service != ev.service {
-				crossMatches = append(crossMatches, w)
+				if ev.queue != "" && w.queue != "" && ev.queue == w.queue {
+					crossQueueMatches = append(crossQueueMatches, w)
+				} else {
+					crossUntypedMatches = append(crossUntypedMatches, w)
+				}
 			} else {
 				sameMatches = append(sameMatches, w)
 			}
 		}
 
-		// Emit cross-service edges (deduplicated by producer service, capped fan-out).
-		if len(crossMatches) > 0 {
+		// Emit cross-service edges:
+		// 1. Explicit matching queue name binds consumer -> producer(s) (capped fan-out).
+		// 2. Queue-agnostic fallback ONLY when the caller's service does NOT define the
+		//    workflow itself (len(sameMatches) == 0) AND there is a unique producer service.
+		if len(crossQueueMatches) > 0 {
 			seenProd := map[string]bool{}
-			for _, w := range crossMatches {
+			for _, w := range crossQueueMatches {
 				seenProd[w.service] = true
 			}
 			if len(seenProd) <= maxWorkflowFanOut {
+				for _, prodSvc := range sortedKeys(seenProd) {
+					addDep(domain.InferredDepInfo{
+						Consumer:     ev.service,
+						Producer:     prodSvc,
+						OperationKey: opKey,
+						Source:       "code:workflow",
+						Evidence:     ev.location,
+					})
+				}
+			}
+		} else if len(sameMatches) == 0 && len(crossUntypedMatches) > 0 {
+			seenProd := map[string]bool{}
+			for _, w := range crossUntypedMatches {
+				seenProd[w.service] = true
+			}
+			if len(seenProd) == 1 {
 				for _, prodSvc := range sortedKeys(seenProd) {
 					addDep(domain.InferredDepInfo{
 						Consumer:     ev.service,
@@ -319,33 +392,317 @@ func resolveWorkflowString(b queueBinding, svcEnvs map[string]string) string {
 // ---------------------------------------------------------------------------
 
 func (idx *workflowContractIndex) observeGo(svcName, relPath, content string, svcEnvs map[string]string) {
+	// Collect package-level string const declarations across sibling Go files so
+	// workflow names declared in a separate constants file resolve cleanly.
+	if strings.Contains(content, "const") && (strings.Contains(content, `"`) || strings.Contains(content, "`")) {
+		fset := token.NewFileSet()
+		if file, err := parser.ParseFile(fset, relPath, content, parser.SkipObjectResolution); err == nil {
+			idx.recordGoWorkflowConsts(svcName, relPath, file)
+		}
+	}
 	if !strings.Contains(content, "go.temporal.io/sdk") &&
-		!strings.Contains(content, "dbos-transact-golang") {
+		!strings.Contains(content, "dbos-transact-golang") &&
+		!strings.Contains(content, "RegisterWorkflow") {
 		return
 	}
-	fset := token.NewFileSet()
-	file, err := parser.ParseFile(fset, relPath, content, 0)
-	if err != nil {
+	idx.pendingGo = append(idx.pendingGo, pendingGoWorkflowFile{
+		service: svcName,
+		relPath: relPath,
+		content: content,
+		svcEnvs: svcEnvs,
+	})
+}
+
+func (idx *workflowContractIndex) recordGoWorkflowConsts(svcName, relPath string, file *ast.File) {
+	dir := normalizeRelPath(filepath.Dir(relPath))
+	pkgName := ""
+	if file.Name != nil {
+		pkgName = file.Name.Name
+	}
+	for _, decl := range file.Decls {
+		gen, ok := decl.(*ast.GenDecl)
+		if !ok || gen.Tok != token.CONST {
+			continue
+		}
+		for _, spec := range gen.Specs {
+			vs, ok := spec.(*ast.ValueSpec)
+			if !ok {
+				continue
+			}
+			for i, ident := range vs.Names {
+				if i >= len(vs.Values) {
+					continue
+				}
+				lit, ok := goStringLitOK(vs.Values[i])
+				if !ok || lit == "" {
+					continue
+				}
+				dk := goWorkflowDirConstKey{service: svcName, dir: dir, name: ident.Name}
+				if prev, exists := idx.goDirConsts[dk]; exists && prev != lit {
+					idx.goDirConsts[dk] = "\x00"
+				} else {
+					idx.goDirConsts[dk] = lit
+				}
+				if pkgName != "" && ast.IsExported(ident.Name) {
+					pk := goWorkflowPkgConstKey{service: svcName, pkg: pkgName, name: ident.Name}
+					if prev, exists := idx.goPkgConsts[pk]; exists && prev != lit {
+						idx.goPkgConsts[pk] = "\x00"
+					} else {
+						idx.goPkgConsts[pk] = lit
+					}
+					sk := goWorkflowSharedConstKey{pkg: pkgName, name: ident.Name}
+					if prev, exists := idx.goSharedPkgConsts[sk]; exists && prev != lit {
+						idx.goSharedPkgConsts[sk] = "\x00"
+					} else {
+						idx.goSharedPkgConsts[sk] = lit
+					}
+				}
+			}
+		}
+	}
+}
+
+type dbosGoWrapper struct {
+	service      string
+	dir          string
+	pkgName      string
+	funcName     string
+	nameParamIdx int // -1 if none
+	fnParamIdx   int // -1 if none
+}
+
+func (idx *workflowContractIndex) flushPendingGo() {
+	if len(idx.pendingGo) == 0 {
 		return
+	}
+	type parsedPending struct {
+		pf          pendingGoWorkflowFile
+		fset        *token.FileSet
+		file        *ast.File
+		dir         string
+		pkgName     string
+		hasTemporal bool
+		hasDBOS     bool
+	}
+	parsed := make([]parsedPending, 0, len(idx.pendingGo))
+	wrappersByDir := map[string]map[string]dbosGoWrapper{} // service+"\x00"+dir -> funcName -> wrapper
+	wrappersByPkg := map[string]map[string]dbosGoWrapper{} // service+"\x00"+pkgName -> funcName -> wrapper
+	wrappersShared := map[string]map[string]dbosGoWrapper{} // pkgName -> funcName -> wrapper
+
+	for _, pf := range idx.pendingGo {
+		fset := token.NewFileSet()
+		file, err := parser.ParseFile(fset, pf.relPath, pf.content, 0)
+		if err != nil {
+			continue
+		}
+		var hasTemporal, hasDBOS bool
+		for _, imp := range file.Imports {
+			p := strings.Trim(imp.Path.Value, `"`)
+			if strings.HasPrefix(p, "go.temporal.io/sdk") {
+				hasTemporal = true
+			}
+			if strings.Contains(p, "github.com/dbos-inc/dbos-transact-golang") {
+				hasDBOS = true
+			}
+		}
+		dir := normalizeRelPath(filepath.Dir(pf.relPath))
+		pkgName := ""
+		if file.Name != nil {
+			pkgName = file.Name.Name
+		}
+		pp := parsedPending{
+			pf: pf, fset: fset, file: file, dir: dir, pkgName: pkgName,
+			hasTemporal: hasTemporal, hasDBOS: hasDBOS,
+		}
+		parsed = append(parsed, pp)
+
+		// Pass 1: discover DBOS workflow registration wrapper functions
+		// (e.g., `func RegisterWorkflow[P, R any](ctx ..., name string, fn ...) { dbos.RegisterWorkflow(ctx, fn, dbos.WithWorkflowName(name)) }`).
+		if !hasDBOS {
+			continue
+		}
+		for _, decl := range file.Decls {
+			fn, ok := decl.(*ast.FuncDecl)
+			if !ok || fn.Body == nil || fn.Recv != nil {
+				continue
+			}
+			paramIdx := goFuncParamIndices(fn)
+			if len(paramIdx) == 0 {
+				continue
+			}
+			ast.Inspect(fn.Body, func(n ast.Node) bool {
+				call, ok := n.(*ast.CallExpr)
+				if !ok {
+					return true
+				}
+				sel, ok := unwrapGoCallFun(call.Fun).(*ast.SelectorExpr)
+				if !ok || sel.Sel.Name != "RegisterWorkflow" || len(call.Args) < 2 {
+					return true
+				}
+				nameIdx, fnIdx := -1, -1
+				if id, ok := ast.Unparen(call.Args[1]).(*ast.Ident); ok {
+					if pi, isParam := paramIdx[id.Name]; isParam {
+						fnIdx = pi
+					}
+				}
+				for _, opt := range call.Args[2:] {
+					if oc, ok := ast.Unparen(opt).(*ast.CallExpr); ok && goCallName(oc) == "WithWorkflowName" && len(oc.Args) == 1 {
+						if id, ok := ast.Unparen(oc.Args[0]).(*ast.Ident); ok {
+							if pi, isParam := paramIdx[id.Name]; isParam {
+								nameIdx = pi
+							}
+						}
+					}
+				}
+				if nameIdx >= 0 || fnIdx >= 0 {
+					w := dbosGoWrapper{
+						service:      pf.service,
+						dir:          dir,
+						pkgName:      pkgName,
+						funcName:     fn.Name.Name,
+						nameParamIdx: nameIdx,
+						fnParamIdx:   fnIdx,
+					}
+					dk := pf.service + "\x00" + dir
+					if wrappersByDir[dk] == nil {
+						wrappersByDir[dk] = map[string]dbosGoWrapper{}
+					}
+					wrappersByDir[dk][fn.Name.Name] = w
+					if pkgName != "" && ast.IsExported(fn.Name.Name) {
+						pk := pf.service + "\x00" + pkgName
+						if wrappersByPkg[pk] == nil {
+							wrappersByPkg[pk] = map[string]dbosGoWrapper{}
+						}
+						wrappersByPkg[pk][fn.Name.Name] = w
+						if wrappersShared[pkgName] == nil {
+							wrappersShared[pkgName] = map[string]dbosGoWrapper{}
+						}
+						wrappersShared[pkgName][fn.Name.Name] = w
+					}
+				}
+				return true
+			})
+		}
 	}
 
-	var hasTemporal, hasDBOS bool
-	for _, imp := range file.Imports {
-		p := strings.Trim(imp.Path.Value, `"`)
-		if strings.HasPrefix(p, "go.temporal.io/sdk") {
-			hasTemporal = true
+	// Pass 2: extract Temporal & DBOS workflow/activity events using sibling consts + discovered wrappers.
+	for _, pp := range parsed {
+		dk := pp.pf.service + "\x00" + pp.dir
+		localWrappers := wrappersByDir[dk]
+		importAliasToPkg := map[string]string{}
+		for _, imp := range pp.file.Imports {
+			rawPath := strings.Trim(imp.Path.Value, `"`)
+			if rawPath == "" {
+				continue
+			}
+			base := path.Base(rawPath)
+			alias := base
+			if imp.Name != nil && imp.Name.Name != "" && imp.Name.Name != "." && imp.Name.Name != "_" {
+				alias = imp.Name.Name
+			}
+			importAliasToPkg[alias] = base
 		}
-		if strings.Contains(p, "github.com/dbos-inc/dbos-transact-golang") {
-			hasDBOS = true
+		hasWrapperImport := len(localWrappers) > 0
+		if !hasWrapperImport {
+			for _, pkgBase := range importAliasToPkg {
+				if len(wrappersByPkg[pp.pf.service+"\x00"+pkgBase]) > 0 || len(wrappersShared[pkgBase]) > 0 {
+					hasWrapperImport = true
+					break
+				}
+			}
 		}
+		if !pp.hasTemporal && !pp.hasDBOS && !hasWrapperImport {
+			continue
+		}
+		idx.analyzeGoWorkflowFile(pp.pf.service, pp.pf.relPath, pp.dir, pp.fset, pp.file, pp.pf.svcEnvs, pp.hasTemporal, pp.hasDBOS, importAliasToPkg, localWrappers, wrappersByPkg, wrappersShared)
 	}
-	if !hasTemporal && !hasDBOS {
-		return
-	}
+}
 
+func goFuncParamIndices(fn *ast.FuncDecl) map[string]int {
+	if fn == nil || fn.Type == nil || fn.Type.Params == nil {
+		return nil
+	}
+	out := map[string]int{}
+	argPos := 0
+	for _, field := range fn.Type.Params.List {
+		if len(field.Names) == 0 {
+			argPos++
+			continue
+		}
+		for _, name := range field.Names {
+			if name.Name != "" && name.Name != "_" {
+				out[name.Name] = argPos
+			}
+			argPos++
+		}
+	}
+	return out
+}
+
+func unwrapGoCallFun(e ast.Expr) ast.Expr {
+	for e != nil {
+		e = ast.Unparen(e)
+		switch x := e.(type) {
+		case *ast.IndexExpr:
+			e = x.X
+		case *ast.IndexListExpr:
+			e = x.X
+		default:
+			return e
+		}
+	}
+	return nil
+}
+
+func (idx *workflowContractIndex) analyzeGoWorkflowFile(
+	svcName, relPath, dir string,
+	fset *token.FileSet,
+	file *ast.File,
+	svcEnvs map[string]string,
+	hasTemporal, hasDBOS bool,
+	importAliasToPkg map[string]string,
+	localWrappers map[string]dbosGoWrapper,
+	wrappersByPkg map[string]map[string]dbosGoWrapper,
+	wrappersShared map[string]map[string]dbosGoWrapper,
+) {
 	strBindings := collectGoQueueBindings(file)
 	resolveStr := func(e ast.Expr) string {
-		return resolveWorkflowString(resolveGoQueueExpr(e, strBindings), svcEnvs)
+		if e == nil {
+			return ""
+		}
+		e = ast.Unparen(e)
+		if s := resolveWorkflowString(resolveGoQueueExpr(e, strBindings), svcEnvs); s != "" {
+			return s
+		}
+		switch x := e.(type) {
+		case *ast.Ident:
+			if v := idx.goDirConsts[goWorkflowDirConstKey{service: svcName, dir: dir, name: x.Name}]; v != "" && v != "\x00" {
+				return strings.TrimSpace(v)
+			}
+		case *ast.SelectorExpr:
+			if pkgIdent, ok := x.X.(*ast.Ident); ok {
+				pkgName := importAliasToPkg[pkgIdent.Name]
+				if pkgName == "" {
+					pkgName = pkgIdent.Name
+				}
+				if v := idx.goPkgConsts[goWorkflowPkgConstKey{service: svcName, pkg: pkgName, name: x.Sel.Name}]; v != "" && v != "\x00" {
+					return strings.TrimSpace(v)
+				}
+				if v := idx.goSharedPkgConsts[goWorkflowSharedConstKey{pkg: pkgName, name: x.Sel.Name}]; v != "" && v != "\x00" {
+					return strings.TrimSpace(v)
+				}
+			}
+		}
+		return ""
+	}
+	// Resolve a function ref expression while ignoring bare parameter names of an enclosing wrapper func.
+	resolveFuncRef := func(e ast.Expr, params map[string]int) string {
+		if id, ok := ast.Unparen(e).(*ast.Ident); ok {
+			if _, isParam := params[id.Name]; isParam {
+				return ""
+			}
+		}
+		return goFuncRefName(e)
 	}
 
 	// Collect exported methods per struct type in this file (for RegisterActivity(&Activities{})).
@@ -455,150 +812,44 @@ func (idx *workflowContractIndex) observeGo(svcName, relPath, content string, sv
 		return resolveStr(e)
 	}
 
-	ast.Inspect(file, func(n ast.Node) bool {
-		call, ok := n.(*ast.CallExpr)
-		if !ok {
-			return true
-		}
-		sel, ok := call.Fun.(*ast.SelectorExpr)
-		if !ok {
-			return true
-		}
-		method := sel.Sel.Name
-		line := fset.PositionFor(call.Pos(), false).Line
-		loc := fmt.Sprintf("%s:%d", relPath, line)
+	inspectCalls := func(root ast.Node, enclosingParams map[string]int) {
+		ast.Inspect(root, func(n ast.Node) bool {
+			call, ok := n.(*ast.CallExpr)
+			if !ok {
+				return true
+			}
+			line := fset.PositionFor(call.Pos(), false).Line
+			loc := fmt.Sprintf("%s:%d", relPath, line)
+			fun := unwrapGoCallFun(call.Fun)
 
-		if hasTemporal {
-			switch method {
-			case "RegisterWorkflow", "RegisterWorkflowWithOptions":
-				if len(call.Args) < 1 {
-					return true
+			// Check calls to discovered local or imported DBOS workflow registration wrappers:
+			// e.g. `RegisterWorkflow(ctx, ConstName, fn)` or `workflows.RegisterWorkflow[P, R](ctx, ConstName, fn)`.
+			var matchedWrapper *dbosGoWrapper
+			switch f := fun.(type) {
+			case *ast.Ident:
+				if w, ok := localWrappers[f.Name]; ok {
+					matchedWrapper = &w
 				}
-				tq := ""
-				if id, ok := sel.X.(*ast.Ident); ok {
-					tq = workerQueue[id.Name]
-				}
-				wfName := ""
-				if method == "RegisterWorkflowWithOptions" && len(call.Args) >= 2 {
-					if lit, ok := ast.Unparen(call.Args[1]).(*ast.CompositeLit); ok {
-						if nameExpr := goStructFieldExpr(lit, "Name"); nameExpr != nil {
-							wfName = resolveStr(nameExpr)
-						}
+			case *ast.SelectorExpr:
+				if pkgIdent, ok := f.X.(*ast.Ident); ok {
+					pkgName := importAliasToPkg[pkgIdent.Name]
+					if pkgName == "" {
+						pkgName = pkgIdent.Name
 					}
-				}
-				if wfName == "" {
-					wfName = goFuncRefName(call.Args[0])
-				}
-				if wfName != "" {
-					idx.add(workflowEvent{
-						service: svcName, engine: "temporal", kind: "WORKFLOW", role: "worker",
-						name: wfName, queue: tq, location: loc,
-					})
-				}
-
-			case "RegisterActivity", "RegisterActivityWithOptions":
-				if len(call.Args) < 1 {
-					return true
-				}
-				tq := ""
-				if id, ok := sel.X.(*ast.Ident); ok {
-					tq = workerQueue[id.Name]
-				}
-				customName := ""
-				if method == "RegisterActivityWithOptions" && len(call.Args) >= 2 {
-					if lit, ok := ast.Unparen(call.Args[1]).(*ast.CompositeLit); ok {
-						if nameExpr := goStructFieldExpr(lit, "Name"); nameExpr != nil {
-							customName = resolveStr(nameExpr)
-						}
+					if w, ok := wrappersByPkg[svcName+"\x00"+pkgName][f.Sel.Name]; ok {
+						matchedWrapper = &w
+					} else if w, ok := wrappersShared[pkgName][f.Sel.Name]; ok {
+						matchedWrapper = &w
 					}
-				}
-				// Check struct registration: w.RegisterActivity(&Activities{})
-				if stType := goStructInstanceType(call.Args[0]); stType != "" && len(structMethods[stType]) > 0 {
-					for _, m := range structMethods[stType] {
-						name := m
-						if customName != "" {
-							name = customName + m
-						}
-						idx.add(workflowEvent{
-							service: svcName, engine: "temporal", kind: "ACTIVITY", role: "worker",
-							name: name, queue: tq, location: loc,
-						})
-					}
-					return true
-				}
-				actName := customName
-				if actName == "" {
-					actName = goFuncRefName(call.Args[0])
-				}
-				if actName != "" {
-					idx.add(workflowEvent{
-						service: svcName, engine: "temporal", kind: "ACTIVITY", role: "worker",
-						name: actName, queue: tq, location: loc,
-					})
-				}
-
-			case "ExecuteWorkflow":
-				if len(call.Args) < 3 {
-					return true
-				}
-				tq := resolveTaskQueueOpt(call.Args[1])
-				wfName := resolveStr(call.Args[2])
-				if wfName == "" {
-					wfName = goFuncRefName(call.Args[2])
-				}
-				if wfName != "" {
-					idx.add(workflowEvent{
-						service: svcName, engine: "temporal", kind: "WORKFLOW", role: "caller",
-						name: wfName, queue: tq, location: loc,
-					})
-				}
-
-			case "ExecuteActivity", "ExecuteLocalActivity":
-				if len(call.Args) < 2 {
-					return true
-				}
-				actName := resolveStr(call.Args[1])
-				if actName == "" {
-					actName = goFuncRefName(call.Args[1])
-				}
-				if actName != "" {
-					idx.add(workflowEvent{
-						service: svcName, engine: "temporal", kind: "ACTIVITY", role: "caller",
-						name: actName, location: loc,
-					})
-				}
-
-			case "ExecuteChildWorkflow":
-				if len(call.Args) < 2 {
-					return true
-				}
-				wfName := resolveStr(call.Args[1])
-				if wfName == "" {
-					wfName = goFuncRefName(call.Args[1])
-				}
-				if wfName != "" {
-					idx.add(workflowEvent{
-						service: svcName, engine: "temporal", kind: "WORKFLOW", role: "caller",
-						name: wfName, location: loc,
-					})
 				}
 			}
-		}
-
-		if hasDBOS {
-			switch method {
-			case "RegisterWorkflow":
-				if len(call.Args) < 2 {
-					return true
-				}
+			if matchedWrapper != nil {
 				wfName := ""
-				for _, opt := range call.Args[2:] {
-					if oc, ok := ast.Unparen(opt).(*ast.CallExpr); ok && goCallName(oc) == "WithWorkflowName" && len(oc.Args) == 1 {
-						wfName = resolveStr(oc.Args[0])
-					}
+				if matchedWrapper.nameParamIdx >= 0 && matchedWrapper.nameParamIdx < len(call.Args) {
+					wfName = resolveStr(call.Args[matchedWrapper.nameParamIdx])
 				}
-				if wfName == "" {
-					wfName = goFuncRefName(call.Args[1])
+				if wfName == "" && matchedWrapper.fnParamIdx >= 0 && matchedWrapper.fnParamIdx < len(call.Args) {
+					wfName = resolveFuncRef(call.Args[matchedWrapper.fnParamIdx], enclosingParams)
 				}
 				if wfName != "" {
 					idx.add(workflowEvent{
@@ -606,49 +857,235 @@ func (idx *workflowContractIndex) observeGo(svcName, relPath, content string, sv
 						name: wfName, location: loc,
 					})
 				}
+				return true
+			}
 
-			case "RunWorkflow":
-				if len(call.Args) < 2 {
-					return true
-				}
-				wfName := resolveStr(call.Args[1])
-				if wfName == "" {
-					wfName = goFuncRefName(call.Args[1])
-				}
-				qName := ""
-				for _, opt := range call.Args[2:] {
-					if oc, ok := ast.Unparen(opt).(*ast.CallExpr); ok && goCallName(oc) == "WithQueue" && len(oc.Args) == 1 {
-						qName = resolveDBOSQueueArg(oc.Args[0])
+			sel, ok := fun.(*ast.SelectorExpr)
+			if !ok {
+				return true
+			}
+			method := sel.Sel.Name
+
+			if hasTemporal {
+				switch method {
+				case "RegisterWorkflow", "RegisterWorkflowWithOptions":
+					if len(call.Args) < 1 {
+						return true
 					}
-				}
-				if wfName != "" {
-					idx.add(workflowEvent{
-						service: svcName, engine: "dbos", kind: "WORKFLOW", role: "caller",
-						name: wfName, queue: qName, location: loc,
-					})
-				}
+					tq := ""
+					if id, ok := sel.X.(*ast.Ident); ok {
+						tq = workerQueue[id.Name]
+					}
+					wfName := ""
+					if method == "RegisterWorkflowWithOptions" && len(call.Args) >= 2 {
+						if lit, ok := ast.Unparen(call.Args[1]).(*ast.CompositeLit); ok {
+							if nameExpr := goStructFieldExpr(lit, "Name"); nameExpr != nil {
+								wfName = resolveStr(nameExpr)
+							}
+						}
+					}
+					if wfName == "" {
+						wfName = resolveFuncRef(call.Args[0], enclosingParams)
+					}
+					if wfName != "" {
+						idx.add(workflowEvent{
+							service: svcName, engine: "temporal", kind: "WORKFLOW", role: "worker",
+							name: wfName, queue: tq, location: loc,
+						})
+					}
 
-			case "Enqueue":
-				// Form 1: dbos.Enqueue(ctx, queue, fn, input, ...)
-				// Form 2: client.Enqueue(ctx, dbos.EnqueueOptions{QueueName: ..., WorkflowName: ...})
-				if len(call.Args) >= 2 {
-					if lit, ok := ast.Unparen(call.Args[1]).(*ast.CompositeLit); ok && goCompositeTypeName(lit.Type) == "EnqueueOptions" {
-						qName := resolveStr(goStructFieldExpr(lit, "QueueName"))
-						wfName := resolveStr(goStructFieldExpr(lit, "WorkflowName"))
-						if wfName != "" {
+				case "RegisterActivity", "RegisterActivityWithOptions":
+					if len(call.Args) < 1 {
+						return true
+					}
+					tq := ""
+					if id, ok := sel.X.(*ast.Ident); ok {
+						tq = workerQueue[id.Name]
+					}
+					customName := ""
+					if method == "RegisterActivityWithOptions" && len(call.Args) >= 2 {
+						if lit, ok := ast.Unparen(call.Args[1]).(*ast.CompositeLit); ok {
+							if nameExpr := goStructFieldExpr(lit, "Name"); nameExpr != nil {
+								customName = resolveStr(nameExpr)
+							}
+						}
+					}
+					// Check struct registration: w.RegisterActivity(&Activities{})
+					if stType := goStructInstanceType(call.Args[0]); stType != "" && len(structMethods[stType]) > 0 {
+						for _, m := range structMethods[stType] {
+							name := m
+							if customName != "" {
+								name = customName + m
+							}
 							idx.add(workflowEvent{
-								service: svcName, engine: "dbos", kind: "WORKFLOW", role: "caller",
-								name: wfName, queue: qName, location: loc,
+								service: svcName, engine: "temporal", kind: "ACTIVITY", role: "worker",
+								name: name, queue: tq, location: loc,
 							})
 						}
 						return true
 					}
-				}
-				if len(call.Args) >= 3 {
-					qName := resolveDBOSQueueArg(call.Args[1])
+					actName := customName
+					if actName == "" {
+						actName = resolveFuncRef(call.Args[0], enclosingParams)
+					}
+					if actName != "" {
+						idx.add(workflowEvent{
+							service: svcName, engine: "temporal", kind: "ACTIVITY", role: "worker",
+							name: actName, queue: tq, location: loc,
+						})
+					}
+
+				case "ExecuteWorkflow":
+					if len(call.Args) < 3 {
+						return true
+					}
+					tq := resolveTaskQueueOpt(call.Args[1])
 					wfName := resolveStr(call.Args[2])
 					if wfName == "" {
-						wfName = goFuncRefName(call.Args[2])
+						wfName = resolveFuncRef(call.Args[2], enclosingParams)
+					}
+					if wfName != "" {
+						idx.add(workflowEvent{
+							service: svcName, engine: "temporal", kind: "WORKFLOW", role: "caller",
+							name: wfName, queue: tq, location: loc,
+						})
+					}
+
+				case "ExecuteActivity", "ExecuteLocalActivity":
+					if len(call.Args) < 2 {
+						return true
+					}
+					actName := resolveStr(call.Args[1])
+					if actName == "" {
+						actName = resolveFuncRef(call.Args[1], enclosingParams)
+					}
+					if actName != "" {
+						idx.add(workflowEvent{
+							service: svcName, engine: "temporal", kind: "ACTIVITY", role: "caller",
+							name: actName, location: loc,
+						})
+					}
+
+				case "ExecuteChildWorkflow":
+					if len(call.Args) < 2 {
+						return true
+					}
+					wfName := resolveStr(call.Args[1])
+					if wfName == "" {
+						wfName = resolveFuncRef(call.Args[1], enclosingParams)
+					}
+					if wfName != "" {
+						idx.add(workflowEvent{
+							service: svcName, engine: "temporal", kind: "WORKFLOW", role: "caller",
+							name: wfName, location: loc,
+						})
+					}
+				}
+			}
+
+			if hasDBOS {
+				switch method {
+				case "RegisterWorkflow":
+					if len(call.Args) < 2 {
+						return true
+					}
+					wfName := ""
+					hasNameOpt := false
+					for _, opt := range call.Args[2:] {
+						if oc, ok := ast.Unparen(opt).(*ast.CallExpr); ok && goCallName(oc) == "WithWorkflowName" && len(oc.Args) == 1 {
+							hasNameOpt = true
+							wfName = resolveStr(oc.Args[0])
+						}
+					}
+					if wfName == "" && !hasNameOpt {
+						wfName = resolveFuncRef(call.Args[1], enclosingParams)
+					}
+					if wfName != "" {
+						idx.add(workflowEvent{
+							service: svcName, engine: "dbos", kind: "WORKFLOW", role: "worker",
+							name: wfName, location: loc,
+						})
+					}
+
+				case "RunWorkflow":
+					if len(call.Args) < 2 {
+						return true
+					}
+					wfName := ""
+					qName := ""
+					for _, opt := range call.Args[2:] {
+						if oc, ok := ast.Unparen(opt).(*ast.CallExpr); ok {
+							switch goCallName(oc) {
+							case "WithQueue":
+								if len(oc.Args) == 1 {
+									qName = resolveDBOSQueueArg(oc.Args[0])
+								}
+							case "WithWorkflowName":
+								if len(oc.Args) == 1 {
+									wfName = resolveStr(oc.Args[0])
+								}
+							}
+						}
+					}
+					if wfName == "" {
+						wfName = resolveStr(call.Args[1])
+					}
+					if wfName == "" {
+						wfName = resolveFuncRef(call.Args[1], enclosingParams)
+					}
+					if wfName != "" {
+						idx.add(workflowEvent{
+							service: svcName, engine: "dbos", kind: "WORKFLOW", role: "caller",
+							name: wfName, queue: qName, location: loc,
+						})
+					}
+
+				case "Enqueue":
+					// Form 1: client.Enqueue[T](ctx, dbos.EnqueueOptions{QueueName: ..., WorkflowName: ...})
+					if len(call.Args) >= 2 {
+						optArg := ast.Unparen(call.Args[1])
+						if u, ok := optArg.(*ast.UnaryExpr); ok && u.Op == token.AND {
+							optArg = ast.Unparen(u.X)
+						}
+						if lit, ok := optArg.(*ast.CompositeLit); ok && goCompositeTypeName(lit.Type) == "EnqueueOptions" {
+							qName := resolveStr(goStructFieldExpr(lit, "QueueName"))
+							wfName := resolveStr(goStructFieldExpr(lit, "WorkflowName"))
+							if wfName != "" {
+								idx.add(workflowEvent{
+									service: svcName, engine: "dbos", kind: "WORKFLOW", role: "caller",
+									name: wfName, queue: qName, location: loc,
+								})
+							}
+							return true
+						}
+					}
+					// Form 2: dbos.Enqueue[T](ctx, queue, fnOrName, input, opts...) or dbos.Enqueue[T](ctx, ..., dbos.WithWorkflowName(...))
+					wfName := ""
+					qName := ""
+					for _, opt := range call.Args {
+						if oc, ok := ast.Unparen(opt).(*ast.CallExpr); ok {
+							switch goCallName(oc) {
+							case "WithWorkflowName":
+								if len(oc.Args) == 1 {
+									wfName = resolveStr(oc.Args[0])
+								}
+							case "WithQueue":
+								if len(oc.Args) == 1 {
+									qName = resolveDBOSQueueArg(oc.Args[0])
+								}
+							}
+						}
+					}
+					if len(call.Args) >= 3 {
+						if qName == "" {
+							qName = resolveDBOSQueueArg(call.Args[1])
+						}
+						if wfName == "" {
+							wfName = resolveStr(call.Args[2])
+						}
+						if wfName == "" {
+							wfName = resolveFuncRef(call.Args[2], enclosingParams)
+						}
 					}
 					if wfName != "" {
 						idx.add(workflowEvent{
@@ -658,9 +1095,20 @@ func (idx *workflowContractIndex) observeGo(svcName, relPath, content string, sv
 					}
 				}
 			}
+			return true
+		})
+	}
+
+	for _, decl := range file.Decls {
+		switch d := decl.(type) {
+		case *ast.FuncDecl:
+			if d.Body != nil {
+				inspectCalls(d.Body, goFuncParamIndices(d))
+			}
+		case *ast.GenDecl:
+			inspectCalls(d, nil)
 		}
-		return true
-	})
+	}
 }
 
 func goFuncRefName(e ast.Expr) string {
@@ -695,6 +1143,9 @@ func goStructInstanceType(e ast.Expr) string {
 
 var (
 	reJSExportAsyncFn      = regexp.MustCompile(`(?m)^[ \t]*export\s+(?:async\s+)?function\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(`)
+	reJSExportArrowFn      = regexp.MustCompile(`(?m)^[ \t]*export\s+const\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?::[^=]+)?=\s*(?:async\s+)?\(`)
+	reJSNsImport           = regexp.MustCompile(`(?m)^\s*import\s+(?:\*\s+as\s+)?([A-Za-z_][A-Za-z0-9_]*)\s+from\s+['"]([^'"]+)['"]`)
+	reJSRequireBind        = regexp.MustCompile(`(?m)\b(?:const|let|var)\s+([A-Za-z_][A-Za-z0-9_]*)\s*=\s*require\(\s*['"]([^'"]+)['"]\s*\)`)
 	reJSTemporalWorker     = regexp.MustCompile(`\bWorker\.create\s*\(`)
 	reJSTemporalStart      = regexp.MustCompile(`\.(?:workflow\.(?:start|execute)|start|execute)\s*\(`)
 	reJSTemporalChild      = regexp.MustCompile(`\b(?:executeChild|startChild)\s*\(`)
@@ -710,6 +1161,28 @@ var (
 
 func (idx *workflowContractIndex) observeJS(svcName, relPath, content string, svcEnvs map[string]string) {
 	masked := maskCStyleComments(content)
+	// Record exported functions from every JS/TS file so Temporal `Worker.create({ activities })`
+	// can resolve `import * as activities from './activities'` even when activities.ts has no SDK import.
+	if strings.Contains(masked, "export") {
+		var exports []jsExportedFn
+		seenExp := map[string]bool{}
+		for _, re := range []*regexp.Regexp{reJSExportAsyncFn, reJSExportArrowFn} {
+			for _, loc := range re.FindAllStringSubmatchIndex(masked, -1) {
+				fnName := masked[loc[2]:loc[3]]
+				if !seenExp[fnName] {
+					seenExp[fnName] = true
+					exports = append(exports, jsExportedFn{
+						name:     fnName,
+						location: fmt.Sprintf("%s:%d", relPath, lineOfOffset(masked, loc[0])),
+					})
+				}
+			}
+		}
+		if len(exports) > 0 {
+			idx.jsExports[normalizeRelPath(relPath)] = exports
+		}
+	}
+
 	var hasTemporalWorker, hasTemporalClient, hasTemporalWorkflow, hasTemporalActivity, hasDBOS bool
 	for _, m := range reJSImportLine.FindAllStringSubmatch(masked, -1) {
 		pkg := m[1]
@@ -728,6 +1201,14 @@ func (idx *workflowContractIndex) observeJS(svcName, relPath, content string, sv
 	}
 	if !hasTemporalWorker && !hasTemporalClient && !hasTemporalWorkflow && !hasTemporalActivity && !hasDBOS {
 		return
+	}
+
+	nsImports := map[string]string{}
+	for _, m := range reJSNsImport.FindAllStringSubmatch(masked, -1) {
+		nsImports[m[1]] = m[2]
+	}
+	for _, m := range reJSRequireBind.FindAllStringSubmatch(masked, -1) {
+		nsImports[m[1]] = m[2]
 	}
 
 	bindings := map[string]queueBinding{}
@@ -761,7 +1242,11 @@ func (idx *workflowContractIndex) observeJS(svcName, relPath, content string, sv
 					service: svcName, engine: "temporal", queue: tq, location: fileLoc,
 				})
 			}
-			for _, actsVal := range extractJSField(argStr, "activities") {
+			actVals := extractJSField(argStr, "activities")
+			if len(actVals) == 0 && hasJSShorthandProp(argStr, "activities") {
+				actVals = []string{"activities"}
+			}
+			for _, actsVal := range actVals {
 				actsVal = strings.TrimSpace(actsVal)
 				if strings.HasPrefix(actsVal, "{") && strings.HasSuffix(actsVal, "}") {
 					inner := actsVal[1 : len(actsVal)-1]
@@ -776,6 +1261,15 @@ func (idx *workflowContractIndex) observeJS(svcName, relPath, content string, sv
 								name: name, queue: tq, location: fileLoc,
 							})
 						}
+					}
+				} else if reSimpleIdent.MatchString(actsVal) {
+					if impSpec := nsImports[actsVal]; strings.HasPrefix(impSpec, "./") || strings.HasPrefix(impSpec, "../") {
+						idx.pendingTSActivities = append(idx.pendingTSActivities, pendingTSActivityImport{
+							service:    svcName,
+							fromFile:   normalizeRelPath(relPath),
+							importSpec: impSpec,
+							queue:      tq,
+						})
 					}
 				}
 			}
@@ -1040,6 +1534,66 @@ func extractJSField(objStr, field string) []string {
 		}
 	}
 	return out
+}
+
+func hasJSShorthandProp(argStr, prop string) bool {
+	s := strings.TrimSpace(argStr)
+	if !strings.HasPrefix(s, "{") || !strings.HasSuffix(s, "}") {
+		return false
+	}
+	for _, entry := range splitTopLevelArgs(s[1 : len(s)-1]) {
+		if strings.TrimSpace(entry) == prop {
+			return true
+		}
+	}
+	return false
+}
+
+func (idx *workflowContractIndex) flushPendingTSActivities() {
+	if len(idx.pendingTSActivities) == 0 || len(idx.jsExports) == 0 {
+		return
+	}
+	exts := []string{"", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", "/index.ts", "/index.tsx", "/index.js", "/index.mjs", "/index.cjs"}
+	for _, p := range idx.pendingTSActivities {
+		baseDir := path.Dir(p.fromFile)
+		spec := p.importSpec
+		// Handle TypeScript ESM relative imports that end with .js/.mjs/.cjs pointing to .ts sources.
+		stem := spec
+		for _, sfx := range []string{".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs"} {
+			if strings.HasSuffix(stem, sfx) {
+				stem = strings.TrimSuffix(stem, sfx)
+				break
+			}
+		}
+		candidates := []string{spec}
+		if stem != spec {
+			candidates = append(candidates, stem)
+		}
+		var exports []jsExportedFn
+		for _, cand := range candidates {
+			joined := normalizeRelPath(path.Join(baseDir, cand))
+			for _, ext := range exts {
+				if fns := idx.jsExports[joined+ext]; len(fns) > 0 {
+					exports = fns
+					break
+				}
+			}
+			if len(exports) > 0 {
+				break
+			}
+		}
+		for _, fn := range exports {
+			idx.add(workflowEvent{
+				service:  p.service,
+				engine:   "temporal",
+				kind:     "ACTIVITY",
+				role:     "worker",
+				name:     fn.name,
+				queue:    p.queue,
+				location: fn.location,
+			})
+		}
+	}
 }
 
 func jsWorkflowRefName(expr string, resolveStr func(string) string) string {
@@ -1332,12 +1886,12 @@ func pyActivityRefName(expr string, resolveStr func(string) string) string {
 // ---------------------------------------------------------------------------
 
 var (
-	reJavaTemporalWfMethod   = regexp.MustCompile(`@WorkflowMethod(?:\s*\(([^)]*)\))?\s*(?:(?:public|private|protected|default)\s+)?(?:[A-Za-z0-9_<>,?\[\]\s]+?\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*\(`)
-	reJavaTemporalActMethod  = regexp.MustCompile(`@ActivityMethod(?:\s*\(([^)]*)\))?\s*(?:(?:public|private|protected|default)\s+)?(?:[A-Za-z0-9_<>,?\[\]\s]+?\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*\(`)
+	reJavaTemporalWfMethod   = regexp.MustCompile(`@WorkflowMethod\b(?:\s*\(([^)]*)\)\s*|\s+)(?:@[A-Za-z_][A-Za-z0-9_.]*(?:\([^)]*\))?\s+)*(?:(?:public|private|protected|default)\s+)?(?:[A-Za-z0-9_<>,?\[\]\s]+?\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*\(`)
+	reJavaTemporalActMethod  = regexp.MustCompile(`@ActivityMethod\b(?:\s*\(([^)]*)\)\s*|\s+)(?:@[A-Za-z_][A-Za-z0-9_.]*(?:\([^)]*\))?\s+)*(?:(?:public|private|protected|default)\s+)?(?:[A-Za-z0-9_<>,?\[\]\s]+?\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*\(`)
 	reJavaTemporalNewWorker  = regexp.MustCompile(`\.newWorker\s*\(`)
 	reJavaTemporalNewStub    = regexp.MustCompile(`([A-Za-z_][A-Za-z0-9_]*)\s*=\s*[A-Za-z_][A-Za-z0-9_.]*\.newWorkflowStub\s*\(`)
 	reJavaTemporalSetTQ      = regexp.MustCompile(`\.setTaskQueue\s*\(`)
-	reJavaDBOSWfAnnot        = regexp.MustCompile(`@Workflow(?:\s*\(([^)]*)\))?\s*(?:(?:public|private|protected|static)\s+)*(?:[A-Za-z0-9_<>,?\[\]\s]+?\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*\(`)
+	reJavaDBOSWfAnnot        = regexp.MustCompile(`@Workflow\b(?:\s*\(([^)]*)\)\s*|\s+)(?:@[A-Za-z_][A-Za-z0-9_.]*(?:\([^)]*\))?\s+)*(?:(?:public|private|protected|static|final|synchronized)\s+)*(?:[A-Za-z0-9_<>,?\[\]\s]+?\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*\(`)
 	reJavaDBOSEnqueue        = regexp.MustCompile(`\b(?:DBOS|[A-Za-z_][A-Za-z0-9_]*)\.enqueue\s*\(`)
 	reJavaEnqueueOptionsCtor = regexp.MustCompile(`\bnew\s+EnqueueOptions\s*\(`)
 )

@@ -291,7 +291,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runner: [macos-15-intel, macos-15, windows-latest, windows-11-arm]
+        runner: [macos-26, windows-latest, windows-11-arm]
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 10
     steps:
@@ -345,13 +345,20 @@ jobs:
             echo "Release $tag already exists. Refusing to replace it."
             exit 1
           fi
+          gh release create "$tag" --verify-tag --generate-notes dist/*
+          push_ok=1
           for arch in amd64 arm64; do
             docker load -i "images/$arch.tar"
             docker tag "tessera:$arch" "$image:$tag-$arch"
-            docker push "$image:$tag-$arch"
+            if ! docker push "$image:$tag-$arch"; then
+              echo "::warning::Failed to push $image:$tag-$arch to GHCR; check repository package write permissions."
+              push_ok=0
+              break
+            fi
           done
-          docker buildx imagetools create -t "$image:$tag" "$image:$tag-amd64" "$image:$tag-arm64"
-          gh release create "$tag" --verify-tag --generate-notes dist/*
-          if [[ "$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name)" == "$tag" ]]; then
-            docker buildx imagetools create -t "$image:latest" "$image:$tag"
+          if [[ "$push_ok" == "1" ]]; then
+            docker buildx imagetools create -t "$image:$tag" "$image:$tag-amd64" "$image:$tag-arm64"
+            if [[ "$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name)" == "$tag" ]]; then
+              docker buildx imagetools create -t "$image:latest" "$image:$tag"
+            fi
           fi

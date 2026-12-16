@@ -875,7 +875,8 @@ func isTestFile(pathOrBase string) bool {
 			return true
 		}
 	case ".rs":
-		if strings.HasSuffix(lowerBase, "_test.rs") {
+		if lowerBase == "tests.rs" || lowerBase == "test.rs" ||
+			strings.HasSuffix(lowerBase, "_test.rs") || strings.HasSuffix(lowerBase, "_tests.rs") {
 			return true
 		}
 	}

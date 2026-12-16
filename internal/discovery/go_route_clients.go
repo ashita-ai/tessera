@@ -159,7 +159,15 @@ func (v goHTTPValues) urlValues(x ast.Expr, depth int) ([]string, bool) {
 	case *ast.StarExpr:
 		return v.urlValues(expr.X, depth+1)
 	case *ast.SelectorExpr:
-		return v.fieldValues(v.fieldName(expr), true, depth+1)
+		fieldKey := v.fieldName(expr)
+		if fieldKey != "" && v.curBlock != nil {
+			bk := urlFieldBlockKey{block: v.curBlock, field: fieldKey}
+			if route := v.urlFieldPaths[bk]; route != nil && !v.urlFieldBlockMutated[bk] && route.End() < expr.Pos() {
+				bases := v.fieldOriginBases(fieldKey, depth+1)
+				return v.applyURLPathMutation(bases, nil, fieldKey, route, depth+1)
+			}
+		}
+		return v.fieldValues(fieldKey, true, depth+1)
 	case *ast.Ident:
 		if expr.Obj == nil || v.mutated[expr.Obj] {
 			break
@@ -167,17 +175,36 @@ func (v goHTTPValues) urlValues(x ast.Expr, depth int) ([]string, bool) {
 		if v.isURLParam(expr.Obj) {
 			return []string{"{}"}, true
 		}
-		d, ok := expr.Obj.Decl.(*ast.AssignStmt)
-		if !ok || len(d.Rhs) != 1 || d.Tok != token.DEFINE {
-			break
-		}
-		if first, ok := d.Lhs[0].(*ast.Ident); ok && first.Obj == expr.Obj {
-			bases, valid := v.urlValues(d.Rhs[0], depth+1)
-			if !valid {
-				return nil, false
+		var rhs ast.Expr
+		switch d := expr.Obj.Decl.(type) {
+		case *ast.AssignStmt:
+			if len(d.Rhs) == 1 && d.Tok == token.DEFINE {
+				if first, ok := d.Lhs[0].(*ast.Ident); ok && first.Obj == expr.Obj {
+					rhs = d.Rhs[0]
+				}
 			}
-			if route := v.urlPaths[expr.Obj]; route != nil && route.End() < expr.Pos() {
-				return v.applyURLPathMutation(bases, expr.Obj, route, depth+1)
+		case *ast.ValueSpec:
+			if len(d.Names) == 1 && len(d.Values) == 1 && d.Names[0].Obj == expr.Obj {
+				rhs = d.Values[0]
+			}
+		}
+		if rhs != nil {
+			bases, valid := v.urlValues(rhs, depth+1)
+			route := v.urlPaths[expr.Obj]
+			srcField := goURLCopyFieldName(v, rhs)
+			if !valid {
+				if route != nil && route.End() < expr.Pos() && isGoURLCopyExpr(rhs) {
+					if srcField != "" && !v.fieldOriginMutated[srcField] {
+						bases = v.fieldOriginBases(srcField, depth+1)
+					} else {
+						bases = []string{"{}"}
+					}
+				} else {
+					return nil, false
+				}
+			}
+			if route != nil && route.End() < expr.Pos() {
+				return v.applyURLPathMutation(bases, expr.Obj, srcField, route, depth+1)
 			}
 			return bases, true
 		}
@@ -210,22 +237,126 @@ func (v goHTTPValues) urlValues(x ast.Expr, depth int) ([]string, bool) {
 	return nil, false
 }
 
-// Handle `u.Path = "/internal/..."` and `u.Path = path.Join(u.Path, "/...")`.
-func (v goHTTPValues) applyURLPathMutation(bases []string, obj *ast.Object, route ast.Expr, depth int) ([]string, bool) {
+func isGoURLCopyExpr(expr ast.Expr) bool {
+	switch e := expr.(type) {
+	case *ast.StarExpr:
+		switch e.X.(type) {
+		case *ast.Ident, *ast.SelectorExpr:
+			return true
+		}
+	case *ast.SelectorExpr:
+		return true
+	}
+	return false
+}
+
+func goURLCopyFieldName(v goHTTPValues, expr ast.Expr) string {
+	if star, ok := expr.(*ast.StarExpr); ok {
+		expr = star.X
+	}
+	if sel, ok := expr.(*ast.SelectorExpr); ok {
+		return v.fieldName(sel)
+	}
+	return ""
+}
+
+// fieldOriginBases extracts unambiguous origin base(s) for a field even when
+// another block mutated its Path, falling back to opaque "{}" when unknown.
+func (v goHTTPValues) fieldOriginBases(fieldKey string, depth int) []string {
+	if fieldKey == "" || depth > 12 || v.fieldOriginMutated[fieldKey] {
+		return []string{"{}"}
+	}
+	var out []string
+	seen := map[string]bool{}
+	origin := ""
+	add := func(val string) bool {
+		if val == "" {
+			return false
+		}
+		o := goConcreteOrigin(val)
+		if o != "" {
+			if origin != "" && origin != o {
+				return false
+			}
+			origin = o
+		}
+		if !seen[val] {
+			seen[val] = true
+			out = append(out, val)
+		}
+		return true
+	}
+	if envKey := v.fieldEnv[fieldKey]; envKey != "" {
+		if !add("{" + envKey + "}") {
+			return []string{"{}"}
+		}
+	}
+	for _, expr := range v.fields[fieldKey] {
+		if expr == nil {
+			continue
+		}
+		vals, ok := v.urlValues(expr, depth+1)
+		if !ok || len(vals) == 0 {
+			return []string{"{}"}
+		}
+		for _, val := range vals {
+			if !add(val) {
+				return []string{"{}"}
+			}
+		}
+	}
+	if len(out) == 0 {
+		return []string{"{}"}
+	}
+	return out
+}
+
+func (v goHTTPValues) matchesURLPathSelector(expr ast.Expr, obj *ast.Object, srcField string) bool {
+	sel, ok := expr.(*ast.SelectorExpr)
+	if !ok || sel.Sel.Name != "Path" {
+		return false
+	}
+	if obj != nil {
+		if id, ok := sel.X.(*ast.Ident); ok && id.Obj == obj {
+			return true
+		}
+	}
+	if srcField != "" {
+		if fieldSel, ok := sel.X.(*ast.SelectorExpr); ok && v.fieldName(fieldSel) == srcField {
+			return true
+		}
+	}
+	return false
+}
+
+// Handle `u.Path = "/internal/..."`, `u.Path = path.Join(u.Path, "/...")`,
+// `u.Path = u.Path + "/..."`, and `u.Path += "/..."`.
+func (v goHTTPValues) applyURLPathMutation(bases []string, obj *ast.Object, srcField string, route ast.Expr, depth int) ([]string, bool) {
 	if call, ok := route.(*ast.CallExpr); ok && len(call.Args) >= 2 {
 		if sel, ok := call.Fun.(*ast.SelectorExpr); ok && sel.Sel.Name == "Join" && v.fromPackage(sel, "path") {
-			if first, ok := call.Args[0].(*ast.SelectorExpr); ok && first.Sel.Name == "Path" {
-				if id, ok := first.X.(*ast.Ident); ok && id.Obj == obj {
-					suffix, ok := v.joinPathArgs(call.Args[1:], depth+1)
-					if !ok {
-						return nil, false
-					}
-					if !strings.HasPrefix(suffix, "/") {
-						suffix = "/" + suffix
-					}
-					return goJoinAllURLs(bases, suffix)
+			if v.matchesURLPathSelector(call.Args[0], obj, srcField) {
+				suffix, ok := v.joinPathArgs(call.Args[1:], depth+1)
+				if !ok {
+					return nil, false
 				}
+				if !strings.HasPrefix(suffix, "/") {
+					suffix = "/" + suffix
+				}
+				return goJoinAllURLs(bases, suffix)
 			}
+		}
+	}
+	if bin, ok := route.(*ast.BinaryExpr); ok && bin.Op == token.ADD {
+		if v.matchesURLPathSelector(bin.X, obj, srcField) {
+			suffix, ok := v.path(bin.Y, false, depth+1)
+			if !ok {
+				return nil, false
+			}
+			suffix = stripQueryAndFragment(suffix)
+			if !strings.HasPrefix(suffix, "/") {
+				suffix = "/" + suffix
+			}
+			return goJoinAllURLs(bases, suffix)
 		}
 	}
 	target := v.constant(route)
@@ -235,6 +366,87 @@ func (v goHTTPValues) applyURLPathMutation(bases []string, obj *ast.Object, rout
 		}
 	}
 	return goReplaceAllURLPaths(bases, target)
+}
+
+func (v goHTTPValues) extractURLBuilder(fn *ast.FuncDecl, expr ast.Expr) (goURLBuilder, bool) {
+	terms := flattenAdd(expr)
+	if len(terms) != 2 {
+		return goURLBuilder{}, false
+	}
+	pathID, ok := terms[1].(*ast.Ident)
+	if !ok || pathID.Obj == nil || v.mutated[pathID.Obj] {
+		return goURLBuilder{}, false
+	}
+	pidx, isPathParam := goParamIndex(fn, pathID.Obj)
+	if !isPathParam {
+		return goURLBuilder{}, false
+	}
+	baseExpr := terms[0]
+	if call, ok := baseExpr.(*ast.CallExpr); ok && len(call.Args) == 2 {
+		if sel, ok := call.Fun.(*ast.SelectorExpr); ok &&
+			(sel.Sel.Name == "TrimRight" || sel.Sel.Name == "TrimSuffix") &&
+			v.fromPackage(sel, "strings") && goLiteral(call.Args[1]) == "/" {
+			baseExpr = call.Args[0]
+		}
+	}
+	if baseID, ok := baseExpr.(*ast.Ident); ok && baseID.Obj != nil && !v.mutated[baseID.Obj] {
+		if bidx, isBaseParam := goParamIndex(fn, baseID.Obj); isBaseParam && bidx != pidx {
+			return goURLBuilder{baseIdx: bidx, pathIdx: pidx}, true
+		}
+	}
+	if bases, ok := v.paths(baseExpr, 0); ok && len(bases) > 0 {
+		for _, b := range bases {
+			if b == "" || b == "{}" || strings.HasPrefix(b, "/") {
+				return goURLBuilder{}, false
+			}
+		}
+		return goURLBuilder{baseIdx: -1, pathIdx: pidx, bases: bases}, true
+	}
+	return goURLBuilder{}, false
+}
+
+func (v goHTTPValues) evalURLBuilderCall(expr *ast.CallExpr, depth int) ([]string, bool) {
+	var builder goURLBuilder
+	var ok bool
+	switch fun := goUnwrapFun(expr.Fun).(type) {
+	case *ast.Ident:
+		builder, ok = v.urlBuilders[fun.Name]
+	case *ast.SelectorExpr:
+		if key := v.fieldName(fun); key != "" {
+			builder, ok = v.urlBuilders[key]
+		}
+	}
+	if !ok || builder.pathIdx >= len(expr.Args) {
+		return nil, false
+	}
+	var bases []string
+	if builder.baseIdx >= 0 {
+		if builder.baseIdx >= len(expr.Args) {
+			return nil, false
+		}
+		var bok bool
+		bases, bok = v.paths(expr.Args[builder.baseIdx], depth+1)
+		if !bok || len(bases) == 0 {
+			return nil, false
+		}
+	} else {
+		bases = builder.bases
+	}
+	pathVals, pok := v.paths(expr.Args[builder.pathIdx], depth+1)
+	if !pok || len(pathVals) == 0 || len(bases)*len(pathVals) > 16 {
+		return nil, false
+	}
+	var out []string
+	for _, b := range bases {
+		for _, p := range pathVals {
+			clean := stripQueryAndFragment(p)
+			if !strings.HasPrefix(clean, "/") || strings.Contains(clean, "..") || len(b)+len(clean) > 4096 {
+				continue
+			}
+			out = append(out, strings.TrimSuffix(b, "/")+clean)
+		}
+	}
+	return out, len(out) > 0
 }
 
 func (v goHTTPValues) joinPathArgs(args []ast.Expr, depth int) (string, bool) {
@@ -423,39 +635,61 @@ func (v goHTTPValues) requestHelpers(file *ast.File) map[string]goRequestHelper 
 			}
 		}
 	}
-	// Pass 2: 2nd-hop wrappers calling a Pass-1 helper (e.g. generic readPage calling c.doJSON).
-	for _, fn := range funcs {
-		key := keys[fn]
-		if duplicates[key] || out[key].valid() {
-			continue
+	// Pass 2 & Pass 3: up to 2 wrapper hops calling a Pass-1 or Pass-2 helper
+	// (e.g. generic listAll calling fetchPage calling c.doJSON, including same-package helpers).
+	lookupInner := func(c *ast.CallExpr) goRequestHelper {
+		switch fun := goUnwrapFun(c.Fun).(type) {
+		case *ast.SelectorExpr:
+			if key := v.fieldName(fun); key != "" {
+				if h := out[key]; h.valid() {
+					return h
+				}
+				if h, ok := v.index.samePackageRequestHelper(v.file, key); ok && h.valid() {
+					return h
+				}
+			}
+		case *ast.Ident:
+			if h := out[fun.Name]; h.valid() {
+				return h
+			}
+			if h, ok := v.index.samePackageRequestHelper(v.file, fun.Name); ok && h.valid() {
+				return h
+			}
 		}
-		var innerCall *ast.CallExpr
-		var innerHelper goRequestHelper
-		count := 0
-		ast.Inspect(fn.Body, func(n ast.Node) bool {
-			if _, nested := n.(*ast.FuncLit); nested {
-				return false
+		return goRequestHelper{methodIdx: -1, pathIdx: -1}
+	}
+	for range 2 {
+		progress := false
+		for _, fn := range funcs {
+			key := keys[fn]
+			if duplicates[key] || out[key].valid() {
+				continue
 			}
-			c, ok := n.(*ast.CallExpr)
-			if !ok {
+			var innerCall *ast.CallExpr
+			var innerHelper goRequestHelper
+			count := 0
+			ast.Inspect(fn.Body, func(n ast.Node) bool {
+				if _, nested := n.(*ast.FuncLit); nested {
+					return false
+				}
+				c, ok := n.(*ast.CallExpr)
+				if !ok {
+					return true
+				}
+				if h := lookupInner(c); h.valid() {
+					innerCall, innerHelper, count = c, h, count+1
+				}
 				return true
+			})
+			if count == 1 {
+				if composed := v.composeRequestHelper(fn, innerCall, innerHelper); composed.valid() {
+					out[key] = composed
+					progress = true
+				}
 			}
-			var h goRequestHelper
-			switch fun := goUnwrapFun(c.Fun).(type) {
-			case *ast.SelectorExpr:
-				h = out[v.fieldName(fun)]
-			case *ast.Ident:
-				h = out[fun.Name]
-			}
-			if h.valid() {
-				innerCall, innerHelper, count = c, h, count+1
-			}
-			return true
-		})
-		if count == 1 {
-			if composed := v.composeRequestHelper(fn, innerCall, innerHelper); composed.valid() {
-				out[key] = composed
-			}
+		}
+		if !progress {
+			break
 		}
 	}
 	// Clean out empty entries.
@@ -518,8 +752,11 @@ func (v goHTTPValues) composeRequestHelper(fn *ast.FuncDecl, call *ast.CallExpr,
 							u, uok = goReplaceURLPath(b, full)
 						} else if inner.joinMode {
 							u, uok = goJoinURL(b, full)
-						} else if strings.HasPrefix(full, "/") {
-							u, uok = strings.TrimSuffix(b, "/")+full, true
+						} else {
+							cleanPath := stripQueryAndFragment(full)
+							if strings.HasPrefix(cleanPath, "/") && !strings.Contains(cleanPath, "..") {
+								u, uok = strings.TrimSuffix(b, "/")+cleanPath, true
+							}
 						}
 						if uok {
 							fixed = append(fixed, u)
@@ -590,7 +827,11 @@ func (v goHTTPValues) requestHelper(fn *ast.FuncDecl, c *ast.CallExpr) goRequest
 			if uid, ok := stringSel.X.(*ast.Ident); ok && uid.Obj != nil && !v.mutated[uid.Obj] {
 				if route := v.urlPaths[uid.Obj]; route != nil && route.End() < uid.Pos() {
 					if d, ok := uid.Obj.Decl.(*ast.AssignStmt); ok && len(d.Rhs) == 1 && d.Tok == token.DEFINE {
-						if bases, ok := v.urlValues(d.Rhs[0], 0); ok {
+						bases, valid := v.urlValues(d.Rhs[0], 0)
+						if !valid && isGoURLCopyExpr(d.Rhs[0]) {
+							bases, valid = []string{"{}"}, true
+						}
+						if valid {
 							if pidx, pre, suf, ok := v.extractLinearParam(fn, route); ok {
 								res.pathIdx = pidx
 								res.pathPrefix = pre
@@ -712,8 +953,26 @@ func (v goHTTPValues) extractRequestURLParam(fn *ast.FuncDecl, expr ast.Expr) (b
 	return bases, pidx, preBuf.String(), sufBuf.String(), true
 }
 
-// Match [literal +] param [+ literal] (no dynamic base).
+// Match [literal +] param [+ literal] (no dynamic base), allowing trailing
+// query-string concatenations (e.g. `p + "?cursor=" + cursor`) or `fmt.Sprintf("%s?...", p, ...)`.
 func (v goHTTPValues) extractLinearParam(fn *ast.FuncDecl, expr ast.Expr) (pathIdx int, prefix, suffix string, ok bool) {
+	if id, isID := expr.(*ast.Ident); isID && id.Obj != nil && !v.mutated[id.Obj] {
+		if pidx, isParam := goParamIndex(fn, id.Obj); isParam {
+			return pidx, "", "", true
+		}
+		if d, isDef := id.Obj.Decl.(*ast.AssignStmt); isDef && len(d.Lhs) == 1 && len(d.Rhs) == 1 && d.Tok == token.DEFINE {
+			expr = d.Rhs[0]
+		}
+	}
+	if call, isCall := expr.(*ast.CallExpr); isCall && goCallName(call) == "Sprintf" && len(call.Args) >= 2 {
+		if fmtStr := v.constant(call.Args[0]); strings.HasPrefix(fmtStr, "%s?") || strings.HasPrefix(fmtStr, "%s#") {
+			if id, isID := call.Args[1].(*ast.Ident); isID && !v.mutated[id.Obj] {
+				if pidx, isParam := goParamIndex(fn, id.Obj); isParam {
+					return pidx, "", "", true
+				}
+			}
+		}
+	}
 	terms := flattenAdd(expr)
 	if len(terms) == 0 || len(terms) > 8 {
 		return -1, "", "", false
@@ -746,6 +1005,10 @@ func (v goHTTPValues) extractLinearParam(fn *ast.FuncDecl, expr ast.Expr) (pathI
 		c := v.constant(terms[i])
 		if c == "" {
 			return -1, "", "", false
+		}
+		if idx := strings.IndexAny(c, "?#"); idx >= 0 {
+			sufBuf.WriteString(c[:idx])
+			break
 		}
 		sufBuf.WriteString(c)
 	}

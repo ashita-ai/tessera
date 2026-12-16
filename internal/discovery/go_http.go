@@ -6,6 +6,7 @@ import (
 	"go/parser"
 	"go/scanner"
 	"go/token"
+	"net/url"
 	"path"
 	"regexp"
 	"strconv"
@@ -124,43 +125,65 @@ var (
 	reGoEnvKey  = regexp.MustCompile(`^[A-Z][A-Z0-9_]{1,}$`)
 )
 
+type urlFieldBlockKey struct {
+	block *ast.BlockStmt
+	field string
+}
+
+type goURLBuilder struct {
+	baseIdx int      // param index for base URL, or -1 when bases is set
+	pathIdx int      // param index for path
+	bases   []string // fixed/field bases when baseIdx < 0
+}
+
 // Use the parser's file-local declaration identities for shadowing. This
 // requires neither package loading nor following imports from the checkout.
 type goHTTPValues struct {
-	index        *goRouteIndex
-	file         string
-	imports      map[string]string
-	aliases      map[string]bool
-	fields       map[string][]ast.Expr
-	fieldMutated map[string]bool
-	fieldEnv     map[string]string
-	urlPaths     map[*ast.Object]ast.Expr
-	appends      map[*ast.Object][]goAppend
-	envPrefix    map[*ast.Object]string
-	mutated      map[*ast.Object]bool
-	declBlock    map[*ast.Object]*ast.BlockStmt
-	ctorVars     map[*ast.Object]bool
-	pathFuncs    map[string]string
-	loopVars     map[*ast.Object][]string
-	loopCalls    map[*ast.CallExpr]*ast.Object
-	subst        map[*ast.Object]string
+	index                *goRouteIndex
+	file                 string
+	imports              map[string]string
+	aliases              map[string]bool
+	fields               map[string][]ast.Expr
+	fieldMutated         map[string]bool
+	fieldOriginMutated   map[string]bool
+	fieldEnv             map[string]string
+	urlPaths             map[*ast.Object]ast.Expr
+	urlPathIsRaw         map[*ast.Object]bool
+	urlFieldPaths        map[urlFieldBlockKey]ast.Expr
+	urlFieldBlockMutated map[urlFieldBlockKey]bool
+	curBlock             *ast.BlockStmt
+	appends              map[*ast.Object][]goAppend
+	envPrefix            map[*ast.Object]string
+	mutated              map[*ast.Object]bool
+	declBlock            map[*ast.Object]*ast.BlockStmt
+	ctorVars             map[*ast.Object]bool
+	pathFuncs            map[string]string
+	urlBuilders          map[string]goURLBuilder
+	loopVars             map[*ast.Object][]string
+	loopCalls            map[*ast.CallExpr]*ast.Object
+	subst                map[*ast.Object]string
 }
 
 func collectGoValues(file *ast.File, index *goRouteIndex, filename string, imports map[string]string) goHTTPValues {
 	v := goHTTPValues{
 		index: index, file: filename, imports: imports, aliases: map[string]bool{},
-		fields:       map[string][]ast.Expr{},
-		fieldMutated: map[string]bool{},
-		fieldEnv:     map[string]string{},
-		urlPaths:     map[*ast.Object]ast.Expr{},
-		appends:      map[*ast.Object][]goAppend{},
-		envPrefix:    map[*ast.Object]string{},
-		mutated:      map[*ast.Object]bool{},
-		declBlock:    map[*ast.Object]*ast.BlockStmt{},
-		ctorVars:     map[*ast.Object]bool{},
-		pathFuncs:    map[string]string{},
-		loopVars:     map[*ast.Object][]string{},
-		loopCalls:    map[*ast.CallExpr]*ast.Object{},
+		fields:               map[string][]ast.Expr{},
+		fieldMutated:         map[string]bool{},
+		fieldOriginMutated:   map[string]bool{},
+		fieldEnv:             map[string]string{},
+		urlPaths:             map[*ast.Object]ast.Expr{},
+		urlPathIsRaw:         map[*ast.Object]bool{},
+		urlFieldPaths:        map[urlFieldBlockKey]ast.Expr{},
+		urlFieldBlockMutated: map[urlFieldBlockKey]bool{},
+		appends:              map[*ast.Object][]goAppend{},
+		envPrefix:            map[*ast.Object]string{},
+		mutated:              map[*ast.Object]bool{},
+		declBlock:            map[*ast.Object]*ast.BlockStmt{},
+		ctorVars:             map[*ast.Object]bool{},
+		pathFuncs:            map[string]string{},
+		urlBuilders:          map[string]goURLBuilder{},
+		loopVars:             map[*ast.Object][]string{},
+		loopCalls:            map[*ast.CallExpr]*ast.Object{},
 	}
 	for _, spec := range file.Imports {
 		name := path.Base(goLiteral(spec.Path))
@@ -502,6 +525,10 @@ func (v goHTTPValues) collectPathFuncs(file *ast.File) {
 		if !directRet {
 			continue
 		}
+		if b, ok := v.extractURLBuilder(fn, ret.Results[0]); ok {
+			v.urlBuilders[key] = b
+			continue
+		}
 		val, ok := v.path(ret.Results[0], false, 0)
 		if !ok || val == "" || val == "/" || val == "{}" || val == "/{}" {
 			continue
@@ -511,6 +538,17 @@ func (v goHTTPValues) collectPathFuncs(file *ast.File) {
 			v.pathFuncs[key] = val
 		}
 	}
+}
+
+// isQueryOnlyAppend reports whether rhs is a string expression whose leading
+// literal starts with "?" or "&" (query parameters that do not alter the route path).
+func (v goHTTPValues) isQueryOnlyAppend(expr ast.Expr) bool {
+	terms := flattenAdd(expr)
+	if len(terms) == 0 {
+		return false
+	}
+	first := v.constant(terms[0])
+	return strings.HasPrefix(first, "?") || strings.HasPrefix(first, "&")
 }
 
 // A single unconditional Path write after parsing a URL can establish the
@@ -529,6 +567,18 @@ func (v goHTTPValues) recordWrite(node *ast.AssignStmt, block *ast.BlockStmt) {
 				if bin, ok := node.Rhs[0].(*ast.BinaryExpr); ok && bin.Op == token.ADD {
 					if lhsID, ok := bin.X.(*ast.Ident); ok && lhsID.Obj == id.Obj && len(v.appends[id.Obj]) < 8 {
 						v.appends[id.Obj] = append(v.appends[id.Obj], goAppend{expr: bin.Y, end: node.End()})
+						return
+					}
+				}
+			}
+			// A conditional query-only append (e.g. `if cursor != "" { reqPath += "?cursor=" + cursor }`)
+			// does not change the route path.
+			if !sameBlock && node.Tok == token.ADD_ASSIGN && v.isQueryOnlyAppend(node.Rhs[0]) {
+				return
+			}
+			if !sameBlock && node.Tok == token.ASSIGN {
+				if bin, ok := node.Rhs[0].(*ast.BinaryExpr); ok && bin.Op == token.ADD {
+					if lhsID, ok := bin.X.(*ast.Ident); ok && lhsID.Obj == id.Obj && v.isQueryOnlyAppend(bin.Y) {
 						return
 					}
 				}
@@ -552,12 +602,47 @@ func (v goHTTPValues) recordWrite(node *ast.AssignStmt, block *ast.BlockStmt) {
 			switch sel.Sel.Name {
 			case "Path", "RawPath", "Host", "Scheme", "Opaque", "User":
 				if field, ok := sel.X.(*ast.SelectorExpr); ok {
-					v.fieldMutated[v.fieldName(field)] = true
+					fieldKey := v.fieldName(field)
+					v.fieldMutated[fieldKey] = true
+					if sel.Sel.Name != "Path" && sel.Sel.Name != "RawPath" {
+						v.fieldOriginMutated[fieldKey] = true
+					}
+					if block != nil && fieldKey != "" && (sel.Sel.Name == "Path" || sel.Sel.Name == "RawPath") &&
+						(node.Tok == token.ASSIGN || node.Tok == token.ADD_ASSIGN) {
+						bk := urlFieldBlockKey{block: block, field: fieldKey}
+						rhs := node.Rhs[0]
+						if node.Tok == token.ADD_ASSIGN {
+							rhs = &ast.BinaryExpr{X: sel, Op: token.ADD, Y: node.Rhs[0]}
+						}
+						if sel.Sel.Name == "Path" {
+							if v.urlFieldPaths[bk] == nil {
+								v.urlFieldPaths[bk] = rhs
+							} else {
+								v.urlFieldBlockMutated[bk] = true
+							}
+						} else if v.urlFieldPaths[bk] == nil {
+							v.urlFieldPaths[bk] = rhs
+						}
+					} else if block != nil && fieldKey != "" {
+						v.urlFieldBlockMutated[urlFieldBlockKey{block: block, field: fieldKey}] = true
+					}
 				}
 				if id, ok := sel.X.(*ast.Ident); ok && id.Obj != nil {
 					sameBlock := block != nil && v.declBlock[id.Obj] == block
-					if sel.Sel.Name == "Path" && sameBlock && node.Tok == token.ASSIGN && v.urlPaths[id.Obj] == nil {
-						v.urlPaths[id.Obj] = node.Rhs[0]
+					rhs := node.Rhs[0]
+					if node.Tok == token.ADD_ASSIGN {
+						rhs = &ast.BinaryExpr{X: sel, Op: token.ADD, Y: node.Rhs[0]}
+					}
+					if sel.Sel.Name == "Path" && sameBlock && (node.Tok == token.ASSIGN || node.Tok == token.ADD_ASSIGN) &&
+						(v.urlPaths[id.Obj] == nil || v.urlPathIsRaw[id.Obj]) {
+						v.urlPaths[id.Obj] = rhs
+						v.urlPathIsRaw[id.Obj] = false
+					} else if sel.Sel.Name == "RawPath" && sameBlock && node.Tok == token.ASSIGN {
+						// Setting RawPath alongside Path keeps the Path value; setting only RawPath establishes it.
+						if v.urlPaths[id.Obj] == nil {
+							v.urlPaths[id.Obj] = rhs
+							v.urlPathIsRaw[id.Obj] = true
+						}
 					} else {
 						v.mutated[id.Obj] = true
 					}
@@ -577,6 +662,7 @@ func (v goHTTPValues) recordWrite(node *ast.AssignStmt, block *ast.BlockStmt) {
 			}
 			if key != "" {
 				v.fieldMutated[key] = true
+				v.fieldOriginMutated[key] = true
 			}
 			return
 		}
@@ -592,11 +678,14 @@ func (v goHTTPValues) recordWrite(node *ast.AssignStmt, block *ast.BlockStmt) {
 		}
 		if key := v.fieldName(sel); key != "" {
 			v.fieldMutated[key] = true
+			v.fieldOriginMutated[key] = true
 		}
 		switch sel.Sel.Name {
 		case "Path", "RawPath", "Host", "Scheme", "Opaque", "User":
 			if field, ok := sel.X.(*ast.SelectorExpr); ok {
-				v.fieldMutated[v.fieldName(field)] = true
+				fk := v.fieldName(field)
+				v.fieldMutated[fk] = true
+				v.fieldOriginMutated[fk] = true
 			}
 			if id, ok := sel.X.(*ast.Ident); ok && id.Obj != nil {
 				v.mutated[id.Obj] = true
@@ -671,6 +760,9 @@ func (v goHTTPValues) paths(x ast.Expr, depth int) ([]string, bool) {
 			if sel, ok := expr.Fun.(*ast.SelectorExpr); ok && sel.Sel.Name == "String" {
 				return v.urlValues(sel.X, depth+1)
 			}
+		}
+		if built, ok := v.evalURLBuilderCall(expr, depth+1); ok {
+			return built, true
 		}
 		if len(expr.Args) > 0 && goCallName(expr) == "Sprintf" {
 			format := v.constant(expr.Args[0])
@@ -1299,7 +1391,7 @@ func analyzeGoHTTP(sig *codeSignals, path, content string) string {
 		helpers = values.registrations(file)
 	}
 	var requests map[string]goRequestHelper
-	if strings.Contains(content, "NewRequest") {
+	if strings.Contains(content, "NewRequest") || sig.goRoutes != nil {
 		requests = values.requestHelpers(file)
 	}
 
@@ -1402,6 +1494,7 @@ func analyzeGoHTTP(sig *codeSignals, path, content string) string {
 		if helper.pathIdx < 0 {
 			for _, addr := range helper.fixedPaths {
 				raw, env := splitOrigin(addr)
+				raw = normalizeGoCallAddress(raw, env)
 				sig.addCall(method, raw, env, fmt.Sprintf("%s:%d", path, line))
 			}
 			return
@@ -1427,16 +1520,21 @@ func analyzeGoHTTP(sig *codeSignals, path, content string) string {
 						address, addrOK = goReplaceURLPath(base, full)
 					} else if helper.joinMode {
 						address, addrOK = goJoinURL(base, full)
-					} else if !strings.Contains(full, "..") && !strings.ContainsAny(full, "?#") {
-						address, addrOK = strings.TrimSuffix(base, "/")+full, true
+					} else {
+						cleanPath := stripQueryAndFragment(full)
+						if strings.HasPrefix(cleanPath, "/") && !strings.Contains(cleanPath, "..") {
+							address, addrOK = strings.TrimSuffix(base, "/")+cleanPath, true
+						}
 					}
 					if addrOK {
 						raw, env := splitOrigin(address)
+						raw = normalizeGoCallAddress(raw, env)
 						sig.addCall(method, raw, env, fmt.Sprintf("%s:%d", path, line))
 					}
 				}
 			} else {
 				raw, env := splitOrigin(full)
+				raw = normalizeGoCallAddress(raw, env)
 				if strings.HasPrefix(raw, "/") || strings.HasPrefix(raw, "http://") || strings.HasPrefix(raw, "https://") || env != "" {
 					sig.addCall(method, raw, env, fmt.Sprintf("%s:%d", path, line))
 				}
@@ -1514,6 +1612,7 @@ func analyzeGoHTTP(sig *codeSignals, path, content string) string {
 			if addrs, ok := values.paths(address, 0); ok {
 				for _, value := range addrs {
 					raw, env := splitOrigin(value)
+					raw = normalizeGoCallAddress(raw, env)
 					sig.addCall(method, raw, env, fmt.Sprintf("%s:%d", path, line))
 				}
 			}
@@ -1521,9 +1620,33 @@ func analyzeGoHTTP(sig *codeSignals, path, content string) string {
 		return true
 	}
 
+	var blockStack []*ast.BlockStmt
+	var nodeStack []ast.Node
 	ast.Inspect(file, func(n ast.Node) bool {
+		if n == nil {
+			if len(nodeStack) > 0 {
+				top := nodeStack[len(nodeStack)-1]
+				nodeStack = nodeStack[:len(nodeStack)-1]
+				if _, isBlk := top.(*ast.BlockStmt); isBlk && len(blockStack) > 0 {
+					blockStack = blockStack[:len(blockStack)-1]
+					if len(blockStack) > 0 {
+						values.curBlock = blockStack[len(blockStack)-1]
+					} else {
+						values.curBlock = nil
+					}
+				}
+			}
+			return false
+		}
+		if blk, ok := n.(*ast.BlockStmt); ok {
+			nodeStack = append(nodeStack, n)
+			blockStack = append(blockStack, blk)
+			values.curBlock = blk
+			return true
+		}
 		c, ok := n.(*ast.CallExpr)
 		if !ok || len(c.Args) == 0 {
+			nodeStack = append(nodeStack, n)
 			return true
 		}
 		line := fset.PositionFor(c.Pos(), false).Line
@@ -1536,10 +1659,37 @@ func analyzeGoHTTP(sig *codeSignals, path, content string) string {
 					handleCall(c, line)
 				}
 				values.subst = nil
+				nodeStack = append(nodeStack, n)
 				return true
 			}
 		}
-		return handleCall(c, line)
+		cont := handleCall(c, line)
+		if cont {
+			nodeStack = append(nodeStack, n)
+		}
+		return cont
 	})
 	return content
+}
+
+func stripQueryAndFragment(s string) string {
+	s, _, _ = strings.Cut(s, "?")
+	s, _, _ = strings.Cut(s, "#")
+	return s
+}
+
+func normalizeGoCallAddress(raw, env string) string {
+	if raw == "" {
+		if env != "" {
+			return "/"
+		}
+		return ""
+	}
+	if strings.HasPrefix(raw, "http://") || strings.HasPrefix(raw, "https://") {
+		stripped := stripQueryAndFragment(raw)
+		if u, err := url.Parse(stripped); err == nil && u.User == nil && u.Hostname() != "" && u.Path == "" {
+			return u.Scheme + "://" + u.Host + "/"
+		}
+	}
+	return raw
 }

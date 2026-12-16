@@ -870,12 +870,18 @@ func (s *jsScope) bindDestructuredEnv(tokens []jsToken) bool {
 	return true
 }
 
-// Resolve `new URL(pathExpr[, baseExpr])[.href | .toString()]`.
+// Resolve `new [globalThis.|window.]URL(pathExpr[, baseExpr])[.href | .toString()]`.
 func (s *jsScope) newURL(expr []jsToken) ([]string, []jsToken) {
-	if len(expr) < 4 || !startsTokens(expr, "new", "URL", "(") {
+	var afterCtor []jsToken
+	switch {
+	case len(expr) >= 4 && startsTokens(expr, "new", "URL", "("):
+		afterCtor = expr[2:]
+	case len(expr) >= 6 && (startsTokens(expr, "new", "globalThis", ".", "URL", "(") || startsTokens(expr, "new", "window", ".", "URL", "(")):
+		afterCtor = expr[4:]
+	default:
 		return nil, nil
 	}
-	args, rest := jsArguments(expr[2:])
+	args, rest := jsArguments(afterCtor)
 	if args == nil {
 		return nil, nil
 	}
@@ -989,6 +995,51 @@ func jsCreateClientBaseURL(scope *jsScope, call []jsToken) (string, bool) {
 	return baseURL, true
 }
 
+// jsURLBindingUnmutated verifies a local URL variable is not reassigned or
+// path/origin-mutated within its declaring block. searchParams mutations are safe.
+func jsURLBindingUnmutated(name string, rest []jsToken) bool {
+	depth := 0
+	for i := 0; i < len(rest); i++ {
+		t := rest[i]
+		if t.literal || t.skipped {
+			continue
+		}
+		switch t.value {
+		case "{":
+			depth++
+			continue
+		case "}":
+			depth--
+			if depth < 0 {
+				return true
+			}
+			continue
+		}
+		if t.value != name {
+			continue
+		}
+		if i > 0 && !rest[i-1].literal && !rest[i-1].skipped && rest[i-1].value == "." {
+			continue
+		}
+		// Reassignment: `u = ...` (not `u ==` or `u ===`).
+		if i+1 < len(rest) && !rest[i+1].literal && !rest[i+1].skipped && rest[i+1].value == "=" &&
+			!(i+2 < len(rest) && !rest[i+2].literal && !rest[i+2].skipped && rest[i+2].value == "=") {
+			return false
+		}
+		// Property mutation that changes the destination: `u.pathname = ...`, `u.href = ...`, etc.
+		if i+3 < len(rest) && startsTokens(rest[i+1:], ".") &&
+			!rest[i+2].literal && !rest[i+2].skipped &&
+			!rest[i+3].literal && !rest[i+3].skipped && rest[i+3].value == "=" &&
+			!(i+4 < len(rest) && !rest[i+4].literal && !rest[i+4].skipped && rest[i+4].value == "=") {
+			switch rest[i+2].value {
+			case "pathname", "href", "host", "hostname", "origin", "protocol":
+				return false
+			}
+		}
+	}
+	return true
+}
+
 func (s *jsScope) declaration(tokens []jsToken, overrides map[string]bool) {
 	if s.bindDestructuredEnv(tokens) {
 		return
@@ -1008,6 +1059,20 @@ func (s *jsScope) declaration(tokens []jsToken, overrides map[string]bool) {
 			(body[3].value == "}" || body[3].value == ";" && len(body) >= 5 && body[4].value == "}") {
 			s.bind(name, jsBinding{urls: s.expand(body[2].value, params[0].value), builder: true})
 		}
+	case "let":
+		init := tokens[2:]
+		if startsTokens(init, ":") {
+			init = jsSkipTypeAnnotation(init)
+		}
+		if len(init) < 2 || !startsTokens(init, "=") {
+			return
+		}
+		init = init[1:]
+		if urls, rest := s.newURL(init); len(urls) > 0 && (len(rest) == 0 || jsEnd(append([]jsToken{{line: init[0].line}}, rest...))) {
+			if jsURLBindingUnmutated(name, rest) {
+				s.bind(name, jsBinding{urls: urls})
+			}
+		}
 	case "const":
 		init := tokens[2:]
 		if startsTokens(init, ":") {
@@ -1022,7 +1087,9 @@ func (s *jsScope) declaration(tokens []jsToken, overrides map[string]bool) {
 			return
 		}
 		if urls, rest := s.newURL(init); len(urls) > 0 && (len(rest) == 0 || jsEnd(append([]jsToken{{line: init[0].line}}, rest...))) {
-			s.bind(name, jsBinding{urls: urls})
+			if jsURLBindingUnmutated(name, rest) {
+				s.bind(name, jsBinding{urls: urls})
+			}
 			return
 		}
 		switch env := jsEnvOrigin(init); {
