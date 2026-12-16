@@ -257,6 +257,13 @@ func renderCoverageTable(c BriefCoverage) string {
 		callerCell = mdCode(s, true)
 	}
 	var sb strings.Builder
+	if srv := sanitizeSingleLine(c.ServerConsumers); srv != "" {
+		sb.WriteString("| Contracts | Breaking | Invalid | Missing routes | Go JSON groups (gaps) | Route check | Caller check | Server consumers |\n")
+		sb.WriteString("| ---: | ---: | ---: | ---: | ---: | --- | --- | --- |\n")
+		fmt.Fprintf(&sb, "| %d | %d | %d | %d | %d (%d) | %s | %s | %s |\n",
+			c.Contracts, c.Breaking, c.Invalid, c.Missing, c.Groups, c.WireGaps, routeCell, callerCell, mdCode(srv, true))
+		return sb.String()
+	}
 	sb.WriteString("| Contracts | Breaking | Invalid | Missing routes | Go JSON groups (gaps) | Route check | Caller check |\n")
 	sb.WriteString("| ---: | ---: | ---: | ---: | ---: | --- | --- |\n")
 	fmt.Fprintf(&sb, "| %d | %d | %d | %d | %d (%d) | %s | %s |\n",
@@ -472,6 +479,35 @@ func renderEvidence(e BriefEvidence) string {
 		if s := sanitizeSingleLine(e.Declaration); s != "" {
 			sb.WriteString(" · declared in ")
 			sb.WriteString(mdCode(s, false))
+		}
+		if s := sanitizeSingleLine(e.Provenance); s != "" {
+			sb.WriteString(" · provenance: ")
+			sb.WriteString(mdCode(s, false))
+		}
+		if e.ObservedCalls > 0 {
+			fmt.Fprintf(&sb, " · observed calls: %d", e.ObservedCalls)
+		}
+		if len(e.UsedFields) > 0 {
+			const maxShownFields = 5
+			shown := e.UsedFields
+			extra := 0
+			if len(shown) > maxShownFields {
+				extra = len(shown) - maxShownFields
+				shown = shown[:maxShownFields]
+			}
+			formatted := make([]string, 0, len(shown))
+			for _, field := range shown {
+				if clean := sanitizeSingleLine(field); clean != "" {
+					formatted = append(formatted, mdCode(clean, false))
+				}
+			}
+			if len(formatted) > 0 {
+				sb.WriteString(" · used fields: ")
+				sb.WriteString(strings.Join(formatted, ", "))
+				if extra > 0 {
+					fmt.Fprintf(&sb, " (+%d more)", extra)
+				}
+			}
 		}
 		if s := sanitizeSingleLine(e.FieldUsage); s != "" {
 			sb.WriteString(" · field usage: ")

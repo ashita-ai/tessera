@@ -116,3 +116,24 @@ dependencies:
       - charge_id
       - status
 ```
+
+## `tessera-workspace.yaml` Multi-Repo Workspace
+
+Use an explicit `tessera-workspace.yaml` manifest with `--workspace <file>` on `tessera scan`, `tessera explore`, and `tessera mcp` to combine sibling repositories and standalone API specs without repeating paths on the command line:
+
+```yaml
+version: 1
+name: Bookshop Workspace
+inputs:
+  - path: ./storefront
+  - path: ../team-a/api
+    name: team-a-api
+  - path: ../team-b/api
+    name: team-b-api
+  - path: ../specs/openapi.yaml
+    name: catalog
+```
+
+- Paths must be relative to the `tessera-workspace.yaml` file (absolute paths, URLs, and symlinked config files are rejected).
+- Optional `name:` overrides the virtual mount prefix, letting colliding directory basenames (`api`) or generic standalone specs (`openapi.yaml`) coexist cleanly.
+- Workspaces support 1 to 64 inputs and are strictly opt-in via `--workspace`.

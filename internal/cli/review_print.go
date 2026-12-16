@@ -3,6 +3,7 @@ package cli
 import (
 	"fmt"
 	"io"
+	"strings"
 
 	"github.com/ashita-ai/tessera/internal/localreview"
 )
@@ -24,6 +25,17 @@ func printReport(w io.Writer, r *localreview.Report) {
 		fmt.Fprintf(w, "Caller scan at %.12s. %s\n", scan.Commit, scan.Summary)
 		if scan.Error != "" {
 			fmt.Fprintf(w, "  Caller scan failed. %s\n", scan.Error)
+		}
+	}
+	if scan := r.ServerScan; scan != nil {
+		env := ""
+		if scan.Environment != "" {
+			env = fmt.Sprintf(" (environment %s)", scan.Environment)
+		}
+		fmt.Fprintf(w, "Server consumer check%s: %s (%d/%d producer(s) matched, %d consumer dependency row(s)).\n",
+			env, scan.Status, scan.ProducersMatched, scan.ProducersQueried, scan.ConsumersFound)
+		for _, gap := range scan.Gaps {
+			fmt.Fprintf(w, "  [server gap] %s\n", gap)
 		}
 	}
 	if len(r.Files) == 0 {
@@ -170,6 +182,57 @@ func printReviewCallers(w io.Writer, f localreview.File) {
 	}
 	if f.CallerNote != "" {
 		fmt.Fprintf(w, "  %s\n", f.CallerNote)
+	}
+	if len(f.ServerConsumers) > 0 {
+		printServerConsumers(w, f.ServerConsumers)
+	}
+}
+
+func printServerConsumers(w io.Writer, consumers []localreview.ServerConsumer) {
+	groups := []struct {
+		provenance string
+		label      string
+	}{
+		{localreview.ProvenanceServerDeclared, "Server-declared consumers"},
+		{localreview.ProvenanceServerObserved, "Server-observed consumers (OTLP)"},
+		{localreview.ProvenanceServerStatic, "Server-static consumers"},
+	}
+	const limit = 20
+	for _, g := range groups {
+		var rows []localreview.ServerConsumer
+		for _, c := range consumers {
+			if c.Provenance == g.provenance {
+				rows = append(rows, c)
+			}
+		}
+		if len(rows) == 0 {
+			continue
+		}
+		fmt.Fprintf(w, "  %s (%d)\n", g.label, len(rows))
+		for _, c := range rows[:min(len(rows), limit)] {
+			op := c.OperationKey
+			if c.ContractOperationKey != "" && c.ContractOperationKey != c.OperationKey {
+				op = fmt.Sprintf("%s (contract: %s)", c.OperationKey, c.ContractOperationKey)
+			}
+			var extras []string
+			if len(c.UsedFields) > 0 {
+				extras = append(extras, "used_fields="+strings.Join(c.UsedFields, ","))
+			}
+			if c.CallCount > 0 {
+				extras = append(extras, fmt.Sprintf("calls=%d", c.CallCount))
+			}
+			if c.CallSite != "" {
+				extras = append(extras, c.CallSite)
+			}
+			if len(extras) > 0 {
+				fmt.Fprintf(w, "    %s -> %s  %s  [%s]\n", c.Consumer, c.Producer, op, strings.Join(extras, " · "))
+			} else {
+				fmt.Fprintf(w, "    %s -> %s  %s\n", c.Consumer, c.Producer, op)
+			}
+		}
+		if n := len(rows) - limit; n > 0 {
+			fmt.Fprintf(w, "    %d more. Use --format json for every match.\n", n)
+		}
 	}
 }
 

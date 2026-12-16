@@ -10,6 +10,7 @@ import (
 // filesystem path, run a command, or substitute a Git ref for a listed pair.
 type LocalProject interface {
 	SourceOnly() bool
+	HasServer() bool
 	Preflight(ctx context.Context, request PreflightRequest) (any, error)
 	Context(ctx context.Context, query string, limit, offset int) (any, error)
 	Impact(ctx context.Context, file string, line, limit, offset int) (any, error)

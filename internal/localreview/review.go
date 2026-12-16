@@ -30,15 +30,16 @@ type Report struct {
 	candidate  *reviewCallerIndex
 	edits      gitEdits
 	freeze     bool
-	HeadCommit string            `json:"head_commit,omitempty"`
-	WireScan   *WireScan   `json:"wire_scan,omitempty"`
-	RouteScan  *RouteScan  `json:"route_scan,omitempty"`
-	BaseCommit string            `json:"base_commit"`
-	CallerScan *CallerScan `json:"caller_scan,omitempty"`
-	Base       string            `json:"base"`
-	Files      []File      `json:"files"`
-	Breaking   int               `json:"breaking_count"`
-	Invalid    int               `json:"invalid_count"`
+	HeadCommit string              `json:"head_commit,omitempty"`
+	WireScan   *WireScan           `json:"wire_scan,omitempty"`
+	RouteScan  *RouteScan          `json:"route_scan,omitempty"`
+	BaseCommit string              `json:"base_commit"`
+	CallerScan *CallerScan         `json:"caller_scan,omitempty"`
+	ServerScan *ServerLookupStatus `json:"server_scan,omitempty"`
+	Base       string              `json:"base"`
+	Files      []File              `json:"files"`
+	Breaking   int                 `json:"breaking_count"`
+	Invalid    int                 `json:"invalid_count"`
 }
 
 type File struct {
@@ -51,6 +52,7 @@ type File struct {
 	callerIncomplete bool
 	beforeName       string
 	Callers          []domain.InferredDepInfo `json:"callers,omitempty"`
+	ServerConsumers  []ServerConsumer         `json:"server_consumers,omitempty"`
 	CallerNote       string                   `json:"caller_note,omitempty"`
 	Path             string                   `json:"path"`
 	Diff             *domain.DiffResult       `json:"diff,omitempty"`
@@ -64,6 +66,7 @@ type Options struct {
 	Callers bool
 	Routes  bool
 	Freeze  bool
+	Server  *ServerConfig
 }
 
 // Review compares tracked contracts and Go JSON types between a Git baseline
@@ -82,9 +85,12 @@ func Review(ctx context.Context, dir string, opts Options) (*Report, error) {
 		return nil, err
 	}
 	report.freeze = opts.Freeze
+	var index reviewCallerIndex
 	if opts.Callers || opts.Routes || opts.Freeze {
-		var index reviewCallerIndex
 		index.annotate(ctx, dir, report, opts.Routes || opts.Freeze)
+	}
+	if opts.Server != nil {
+		report.enrichFromServer(ctx, dir, &index, opts.Server)
 	}
 	return report, nil
 }

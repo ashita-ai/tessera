@@ -32,6 +32,18 @@ func AutoDetectWorkspace(inputs []string, opts AutoDetectOptions) (*AutoDetectRe
 	return w.Scan(context.Background(), opts, nil)
 }
 
+// AutoDetectWorkspaceInputs inventories local workspace inputs (with optional
+// mount aliases) together, then resolves calls against their combined contracts
+// and handlers.
+func AutoDetectWorkspaceInputs(inputs []WorkspaceInput, opts AutoDetectOptions) (*AutoDetectResult, error) {
+	w, err := OpenWorkspaceInputs(inputs)
+	if err != nil {
+		return nil, err
+	}
+	defer w.Close()
+	return w.Scan(context.Background(), opts, nil)
+}
+
 // Workspace holds the directories selected at startup. Individual scans have
 // independent inventories so a new request can see edits without retaining
 // service ownership or contracts from an earlier scan.
@@ -41,12 +53,30 @@ type Workspace struct {
 }
 
 func OpenWorkspace(inputs []string) (*Workspace, error) {
+	wrapped := make([]WorkspaceInput, len(inputs))
+	for i, input := range inputs {
+		wrapped[i] = WorkspaceInput{Path: input}
+	}
+	return OpenWorkspaceInputs(wrapped)
+}
+
+// OpenWorkspaceInputs opens a multi-project workspace from resolved inputs,
+// honoring optional per-input mount aliases.
+func OpenWorkspaceInputs(inputs []WorkspaceInput) (*Workspace, error) {
 	if len(inputs) == 0 || len(inputs) > maxWorkspaceInputs {
 		return nil, domain.InvalidInput(fmt.Sprintf("select between 1 and %d local directories or API files", maxWorkspaceInputs))
 	}
-	w := &Workspace{roots: workspaceFS{}, inputs: append([]string(nil), inputs...)}
+	rawInputs := make([]string, len(inputs))
 	for i, input := range inputs {
-		if err := w.roots.mount(input); err != nil {
+		if input.Name != "" {
+			rawInputs[i] = input.Path + "\x01" + input.Name
+		} else {
+			rawInputs[i] = input.Path
+		}
+	}
+	w := &Workspace{roots: workspaceFS{}, inputs: rawInputs}
+	for i, input := range inputs {
+		if err := w.roots.mount(input.Path, input.Name); err != nil {
 			w.Close()
 			return nil, domain.InvalidInput(fmt.Sprintf("workspace input %d: %v", i+1, err))
 		}
@@ -234,7 +264,7 @@ func (w workspaceFS) fallbackOwner(rel string) *serviceRecord {
 	return m.soleApp
 }
 
-func (w workspaceFS) mount(input string) error {
+func (w workspaceFS) mount(input, alias string) error {
 	if strings.TrimSpace(input) == "" || strings.Contains(input, "://") || strings.HasPrefix(filepath.ToSlash(input), "//") {
 		return fmt.Errorf("expected a local directory or API file")
 	}
@@ -259,7 +289,13 @@ func (w workspaceFS) mount(input string) error {
 			return fmt.Errorf("API file %q must be nonempty and at most 2 MiB", info.Name())
 		}
 	}
-	if !fs.ValidPath(name) || name == "." || strings.HasPrefix(name, ".") || skipDirs[name] || strings.ContainsAny(name, "/\\:\r\n") {
+	if alias != "" {
+		if !validWorkspaceMountName(alias) {
+			return fmt.Errorf("choose a distinct, non-hidden project basename")
+		}
+		name = alias
+	}
+	if !validWorkspaceMountName(name) {
 		return fmt.Errorf("choose a distinct, non-hidden project basename")
 	}
 	for _, other := range sortedKeys(w) {

@@ -37,6 +37,31 @@ type reviewCallerIndex struct {
 	byOperation   map[reviewOperation][]domain.InferredDepInfo
 }
 
+func (idx *reviewCallerIndex) indexBase(ctx context.Context, dir, commit string, wire bool) error {
+	var next reviewCallerIndex
+	err := WithSnapshot(ctx, dir, commit, func(tree fs.FS) error {
+		project, err := filepath.Abs(dir)
+		if err != nil {
+			return err
+		}
+		found, err := discovery.AutoDetectFS(project, tree, discovery.AutoDetectOptions{})
+		if err != nil {
+			return err
+		}
+		next = indexReviewCallers(found)
+		if wire {
+			next.wire = indexWireCalls(tree, found)
+		}
+		return ctx.Err()
+	})
+	if err != nil {
+		return err
+	}
+	next.commit = commit
+	*idx = next
+	return nil
+}
+
 func (idx *reviewCallerIndex) annotate(ctx context.Context, dir string, r *Report, routes bool) {
 	routes = routes || r.freeze
 	if routes {
@@ -58,23 +83,7 @@ func (idx *reviewCallerIndex) annotate(ctx context.Context, dir string, r *Repor
 		return
 	}
 	if idx.commit != r.BaseCommit || wire && idx.wire == nil {
-		var next reviewCallerIndex
-		err := WithSnapshot(ctx, dir, r.BaseCommit, func(tree fs.FS) error {
-			project, err := filepath.Abs(dir)
-			if err != nil {
-				return err
-			}
-			found, err := discovery.AutoDetectFS(project, tree, discovery.AutoDetectOptions{})
-			if err != nil {
-				return err
-			}
-			next = indexReviewCallers(found)
-			if wire {
-				next.wire = indexWireCalls(tree, found)
-			}
-			return ctx.Err()
-		})
-		if err != nil {
+		if err := idx.indexBase(ctx, dir, r.BaseCommit, wire); err != nil {
 			if r.CallerScan != nil {
 				r.CallerScan.Error = err.Error()
 			}
@@ -83,8 +92,6 @@ func (idx *reviewCallerIndex) annotate(ctx context.Context, dir string, r *Repor
 			}
 			return
 		}
-		next.commit = r.BaseCommit
-		*idx = next
 	}
 	if wire {
 		idx.wire.match(r.WireScan, r.candidate != nil)

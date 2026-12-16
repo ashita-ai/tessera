@@ -124,7 +124,7 @@ func newServeCmd() *cobra.Command {
 }
 
 type serverStart struct {
-	workspace  []string
+	workspace  []discovery.WorkspaceInput
 	scanTarget string
 	seedDemo   bool
 	localDemo  bool
@@ -164,7 +164,7 @@ func runServer(cmd *cobra.Command, cfg config.Config, start serverStart) error {
 	if scanTarget != "" || len(start.workspace) > 0 {
 		var scanResp *domain.ScanResponse
 		if len(start.workspace) > 0 {
-			workspace, err = discovery.OpenWorkspace(start.workspace)
+			workspace, err = discovery.OpenWorkspaceInputs(start.workspace)
 			if err != nil {
 				return fmt.Errorf("startup scan failed: %w", err)
 			}

@@ -55,7 +55,23 @@ Add `--print-config` to the command to generate a client entry with both inputs.
 
 A single API file also uses workspace paths. Each query scans current files. Use distinct directory names and file stems, and select a directory when a contract needs sibling files. [Workspace limits and browser instructions](../getting-started/quickstart.md#map-separate-projects-and-api-files) also apply here.
 
+For recurring multi-repo layouts or colliding directory names, save a [`tessera-workspace.yaml`](../getting-started/configuration.md#tessera-workspaceyaml-multi-repo-workspace) file with relative paths and optional `name:` mount aliases, then pass `--workspace`:
+
+```sh
+tessera mcp --workspace ./tessera-workspace.yaml --print-config
+```
+
 Workspace sessions offer `tessera_preflight` (impact and overview without `commit` or `freeze`), `tessera_context` and `tessera_impact`. For history, watches or a change review, start a separate session with the producer checkout as the only input. Its review covers that checkout. Retain the cross-project trace when choosing which external callers to test.
+
+## Enrich with a Tessera server (optional, read-only)
+
+To see cross-repo consumers that live outside your local checkout, add `--server` (and optional `--environment`) to `tessera mcp --local` or `tessera mcp --workspace`:
+
+```sh
+tessera mcp --local . --server https://tessera.internal --environment production --print-config
+```
+
+`--print-config` writes `--server` and `--environment` into the JSON arguments and omits `--api-key` so secrets stay out of client config files. Set `TESSERA_API_KEY` in the MCP client environment when the server requires authentication. Lookups are strictly read-only (`GET`), fail-open if the server is unreachable, and label every consumer by provenance (`local_static`, `server_declared`, `server_observed`, `server_static`).
 
 ## Tool sequence
 
