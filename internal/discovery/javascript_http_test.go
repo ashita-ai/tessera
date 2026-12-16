@@ -217,7 +217,17 @@ func TestJSAxiosInstanceNeedsKnownOriginAndBinding(t *testing.T) {
 		imported + `const http = axios.create(options); http.get('/bad')`,
 		imported + `const http = axios.create({ ...options }); http.get('/bad')`,
 		imported + `const http = axios.create({ [field]: url }); http.get('/bad')`,
-		imported + `const api = axios.create({ baseURL: '/v2' }); await api.get('/bad', {}); api.post('/bad', data)`,
+		imported + `const api = axios.create({ baseURL: getBaseURL() }); api.get('/bad')`,
+		imported + `const api = axios.create({ baseURL: process.env.API_URL || 'http://fallback' }); api.get('/bad')`,
+		imported + `const api = axios.create({ baseURL: 'relative/path' }); api.get('/bad')`,
+		imported + `const api = axios.create({ baseURL: '//evil.example/v1' }); api.get('/bad')`,
+		imported + `const api = axios.create({ baseURL: 'https://user:pass@orders.internal/v1' }); api.get('/bad')`,
+		imported + `const api = axios.create({ baseURL: '/v2?debug=1' }); api.get('/bad')`,
+		imported + `const api = axios.create({ baseURL: '/v2#frag' }); api.get('/bad')`,
+		imported + "const api = axios.create({ baseURL: `/v2/${ver}` }); api.get('/bad')",
+		imported + `const api = axios.create({ baseURL: '/v2' }); api.get('//other.example/bad')`,
+		imported + "const api = axios.create({ baseURL: '/v2' }); api.get(`${otherBase}/bad`)",
+		imported + `const api = axios.create({ baseURL: '/v2' }); api.get('/bad', { baseURL: '/v3' })`,
 		imported + `axios.defaults.baseURL = url; const http = axios.create(); http.get('/bad')`,
 		client + `const read = () => http.get('/bad'); http.defaults.baseURL = url`,
 		client + `http.defaults['baseURL'] = url; http.get('/bad')`,
@@ -375,5 +385,85 @@ await api.get<(id: string) => Record<string, Book>>("/v1/nested-arrow");`
 	args, rest := jsArguments(toks)
 	if len(args) == 0 || len(rest) < 600 {
 		t.Fatalf("jsArguments truncated rest: len(args)=%d len(rest)=%d total=%d", len(args), len(rest), len(toks))
+	}
+}
+
+func TestJSAxiosBaseURLPropagation(t *testing.T) {
+	sig := newCodeSignals()
+	analyzeJSHTTP(sig, "client.ts", `import axios, { AxiosInstance } from 'axios'
+const v2: AxiosInstance = axios.create({ baseURL: '/api/v2', timeout: 5000 })
+v2.get('/orders')
+v2.get('orders/123')
+v2.post('', payload)
+v2.get('https://billing.internal/v1/charges')
+
+const orders = axios.create({ baseURL: 'https://orders.internal/v1/' })
+orders.delete('items/42')
+
+const envApi = axios.create({ baseURL: process.env.CATALOG_API_URL })
+envApi.get('/books')
+envApi.patch('books/9', body)
+
+const envPrefixed = axios.create({ baseURL: import.meta.env.VITE_API_URL + '/v3' })
+envPrefixed.put('/profiles/1', body)
+
+const baseURL = '/shorthand'
+const shortApi = axios.create({ baseURL })
+shortApi.get('health')
+`)
+	want := []httpCall{
+		{key: "GET /api/v2/orders", location: "client.ts:3"},
+		{key: "GET /api/v2/orders/123", location: "client.ts:4"},
+		{key: "POST /api/v2", location: "client.ts:5"},
+		{key: "GET /v1/charges", host: "billing.internal", location: "client.ts:6"},
+		{key: "DELETE /v1/items/42", host: "orders.internal", location: "client.ts:9"},
+		{key: "GET /books", env: "CATALOG_API_URL", location: "client.ts:12"},
+		{key: "PATCH /books/9", env: "CATALOG_API_URL", location: "client.ts:13"},
+		{key: "PUT /v3/profiles/1", env: "VITE_API_URL", location: "client.ts:16"},
+		{key: "GET /shorthand/health", location: "client.ts:20"},
+	}
+	if !slices.Equal(sig.calls, want) {
+		t.Fatalf("got calls %+v, want %+v", sig.calls, want)
+	}
+	for _, c := range sig.calls {
+		if c.read != nil {
+			t.Errorf("custom axios instance must never infer ResponseRead: %+v", c)
+		}
+	}
+
+	// CommonJS require('axios') + template literal env baseURL + ensure no ResponseRead on custom instance.
+	cjs := newCodeSignals()
+	analyzeJSHTTP(cjs, "cjs.js", "const axios = require('axios')\n"+
+		"const api = axios.create({ baseURL: `${process.env.ORDERS_URL}/v2` })\n"+
+		"async function load() {\n"+
+		"  const { data } = await api.get('orders/7')\n"+
+		"  return data.total\n"+
+		"}\n")
+	wantCJS := []httpCall{{key: "GET /v2/orders/7", env: "ORDERS_URL", location: "cjs.js:4"}}
+	if !slices.Equal(cjs.calls, wantCJS) {
+		t.Fatalf("cjs calls %+v, want %+v", cjs.calls, wantCJS)
+	}
+	if cjs.calls[0].read != nil {
+		t.Fatalf("custom axios instance inferred ResponseRead: %+v", cjs.calls[0].read)
+	}
+}
+
+func TestJSRegexLinearTimeAdversarial(t *testing.T) {
+	// Single-line adversarial inputs that previously triggered O(n^2) scanning.
+	for _, pattern := range []string{
+		strings.Repeat("(/[ ", 12000),
+		strings.Repeat("(/[ ][ ", 8000),
+		strings.Repeat("(/\\ ", 12000),
+	} {
+		tokens, masked := jsTokens(pattern)
+		if len(tokens) == 0 || len(masked) != len(pattern) {
+			t.Fatalf("unexpected lex output: tokens=%d len=%d", len(tokens), len(masked))
+		}
+	}
+	// A failed regex probe with unclosed `[` must not suppress a valid regex later on the same line.
+	sig := newCodeSignals()
+	analyzeJSHTTP(sig, "mixed.ts", `const x = (/[ /ok/; fetch("/v1/after");`)
+	if len(sig.calls) != 1 || sig.calls[0].key != "GET /v1/after" {
+		t.Fatalf("valid regex after failed probe corrupted call: %+v", sig.calls)
 	}
 }

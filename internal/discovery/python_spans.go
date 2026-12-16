@@ -144,27 +144,6 @@ func pythonHTTPDecorator(ts []jsToken, imports *pyScope) bool {
 }
 
 func pythonHandlerName(ts []jsToken) (string, bool) {
-	if !ts[0].literal && ts[0].value == "async" {
-		ts = ts[1:]
-	}
-	if len(ts) < 5 || ts[0].literal || ts[0].value != "def" || ts[1].literal || !jsName.MatchString(ts[1].value) || ts[2].literal || ts[2].value != "(" {
-		return "", false
-	}
-	depth := 0
-	for _, t := range ts[2:] {
-		if t.literal || t.skipped {
-			continue
-		}
-		switch t.value {
-		case "(", "[", "{":
-			depth++
-		case ")", "]", "}":
-			depth = max(0, depth-1)
-		case ":":
-			if depth == 0 {
-				return ts[1].value, true
-			}
-		}
-	}
-	return "", false
+	name, _, _, ok := pyDefHeader(ts)
+	return name, ok
 }

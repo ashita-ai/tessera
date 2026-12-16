@@ -135,9 +135,7 @@ func (p *pythonRoutes) readAppBuilder(file, src string) {
 	var class *pyAPIClass
 	classIndent, bodyIndent := 0, 0
 	pythonStatements(src, func(ts []jsToken, indent int) {
-		if ts[0].value == "async" && len(ts) > 1 {
-			ts = ts[1:]
-		}
+		ts, _ = pySkipAsync(ts)
 		if indent == 0 {
 			class.finish()
 			scope, class, classIndent, bodyIndent = module, nil, 0, 0
@@ -172,18 +170,21 @@ func (p *pythonRoutes) readAppBuilder(file, src string) {
 		}
 		switch {
 		case ts[0].value == "def":
+			name, params, _, ok := pyDefHeader(ts)
+			if !ok {
+				name = ts[1].value
+			}
 			if scope != module {
-				scope.names[ts[1].value] = pyBinding{}
+				scope.names[name] = pyBinding{}
 				return
 			}
 			if indent == 0 {
-				module.names[ts[1].value] = pyBinding{}
+				module.names[name] = pyBinding{}
 			}
 			scope = &pyScope{names: map[string]pyBinding{}, parent: module}
-			args, _ := jsArguments(ts[2:])
-			for _, arg := range jsCallParts(args) {
-				if len(arg) > 0 {
-					scope.names[arg[0].value] = pyBinding{}
+			for _, arg := range params {
+				if pname, ok := pyParamName(arg); ok {
+					scope.names[pname] = pyBinding{}
 				}
 			}
 		case ts[0].value == "from":

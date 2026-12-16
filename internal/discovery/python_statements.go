@@ -9,19 +9,133 @@ var rePyRegistration = regexp.MustCompile(`(?:@\w+\.(?:get|post|put|patch|delete
 
 // Compute Python indentation width in columns (tabs advance to the next
 // multiple of 8; non-indentation control chars such as \r are ignored).
+func pyAdvanceIndent(indent int, c byte) int {
+	switch c {
+	case ' ':
+		return indent + 1
+	case '\t':
+		return indent + 8 - indent%8
+	default:
+		return indent
+	}
+}
+
 func pythonLineIndent(line string) int {
 	indent := 0
 	for i := 0; i < len(line); i++ {
-		switch line[i] {
-		case ' ':
-			indent++
-		case '\t':
-			indent += 8 - indent%8
-		default:
+		if line[i] != ' ' && line[i] != '\t' {
 			return indent
 		}
+		indent = pyAdvanceIndent(indent, line[i])
 	}
 	return indent
+}
+
+// Scan a single- or triple-quoted Python string starting at start.
+// Returns the byte offset after the string (or newline/EOF if unclosed),
+// whether it was triple-quoted, and whether a closing delimiter was found.
+func pyScanString(src string, start int) (end int, triple, closed bool) {
+	q := src[start]
+	if start+2 < len(src) && src[start+1] == q && src[start+2] == q {
+		quote := src[start : start+3]
+		i := start + 3
+		for i < len(src) && !strings.HasPrefix(src[i:], quote) {
+			if src[i] == '\\' && i+1 < len(src) {
+				i++
+			}
+			i++
+		}
+		if i < len(src) && strings.HasPrefix(src[i:], quote) {
+			return i + 3, true, true
+		}
+		return len(src), true, false
+	}
+	i := start + 1
+	for i < len(src) && src[i] != q {
+		if src[i] == '\\' && i+1 < len(src) {
+			i++
+		} else if src[i] == '\n' {
+			return i, false, false
+		}
+		i++
+	}
+	if i < len(src) && src[i] == q {
+		return i + 1, false, true
+	}
+	return i, false, false
+}
+
+func pySkipAsync(ts []jsToken) ([]jsToken, bool) {
+	if len(ts) > 1 && startsTokens(ts, "async") {
+		return ts[1:], true
+	}
+	return ts, false
+}
+
+func pyParamName(part []jsToken) (string, bool) {
+	for len(part) > 0 && !part[0].literal && !part[0].skipped && part[0].value == "*" {
+		part = part[1:]
+	}
+	if len(part) == 0 || part[0].literal || part[0].skipped || !jsName.MatchString(part[0].value) {
+		return "", false
+	}
+	return part[0].value, true
+}
+
+// Parse a Python function header `[async] def name(params) [-> returnType]:`.
+func pyDefHeader(ts []jsToken) (name string, params [][]jsToken, returnType []jsToken, ok bool) {
+	ts, _ = pySkipAsync(ts)
+	if len(ts) < 5 || !startsTokens(ts, "def") || ts[1].literal || ts[1].skipped || !jsName.MatchString(ts[1].value) || !startsTokens(ts[2:], "(") {
+		return "", nil, nil, false
+	}
+	depth, closeParen := 0, -1
+	for i := 2; i < len(ts); i++ {
+		if ts[i].literal || ts[i].skipped {
+			continue
+		}
+		switch ts[i].value {
+		case "(":
+			depth++
+		case ")":
+			depth--
+			if depth == 0 {
+				closeParen = i
+			}
+		}
+		if closeParen >= 0 {
+			break
+		}
+	}
+	if closeParen < 0 {
+		return "", nil, nil, false
+	}
+	rest := ts[closeParen+1:]
+	depth, colon := 0, -1
+	for i, t := range rest {
+		if t.literal || t.skipped {
+			continue
+		}
+		switch t.value {
+		case "(", "[", "{":
+			depth++
+		case ")", "]", "}":
+			depth = max(0, depth-1)
+		case ":":
+			if depth == 0 {
+				colon = i
+			}
+		}
+		if colon >= 0 {
+			break
+		}
+	}
+	if colon < 0 {
+		return "", nil, nil, false
+	}
+	if colon >= 3 && startsTokens(rest, "-", ">") {
+		returnType = rest[2:colon]
+	}
+	return ts[1].value, jsCallParts(ts[3:closeParen]), returnType, true
 }
 
 // Tokenize Python source directly, skipping # comments and triple-quoted
@@ -46,31 +160,18 @@ func pythonTokens(src string) []jsToken {
 			}
 			continue
 		case c == '\'' || c == '"':
-			quote := src[i : i+1]
-			if strings.HasPrefix(src[i:], strings.Repeat(quote, 3)) {
-				quote = strings.Repeat(quote, 3)
-			}
-			i += len(quote)
-			for i < len(src) && !strings.HasPrefix(src[i:], quote) {
-				if src[i] == '\\' && i+1 < len(src) {
-					i++
-				} else if len(quote) == 1 && src[i] == '\n' {
-					break
-				}
-				i++
-			}
-			if !strings.HasPrefix(src[i:], quote) {
-				line += strings.Count(src[start:i], "\n")
+			end, triple, closed := pyScanString(src, i)
+			line += strings.Count(src[start:end], "\n")
+			i = end
+			if !closed {
 				continue
 			}
-			if len(quote) == 1 {
-				t.literal = true
-				t.value = src[start+1 : i]
-			} else {
+			if triple {
 				t.skipped = true
+			} else {
+				t.literal = true
+				t.value = src[start+1 : end-1]
 			}
-			i += len(quote)
-			line += strings.Count(src[start:i], "\n")
 		case jsIdentifier(c):
 			for i < len(src) && jsIdentifier(src[i]) {
 				i++
@@ -101,31 +202,11 @@ func maskPythonCommentsAndDocstrings(src string) string {
 			}
 			masked = maskComment(src, masked, start, i)
 		case '\'', '"':
-			q := src[i]
-			if i+2 < len(src) && src[i+1] == q && src[i+2] == q {
-				start := i
-				triple := src[i : i+3]
-				i += 3
-				for i < len(src) && !strings.HasPrefix(src[i:], triple) {
-					if src[i] == '\\' && i+1 < len(src) {
-						i++
-					}
-					i++
-				}
-				i = min(i+3, len(src))
-				masked = maskComment(src, masked, start, i)
-			} else {
-				i++
-				for i < len(src) && src[i] != q && src[i] != '\n' {
-					if src[i] == '\\' && i+1 < len(src) {
-						i++
-					}
-					i++
-				}
-				if i < len(src) && src[i] == q {
-					i++
-				}
+			end, triple, _ := pyScanString(src, i)
+			if triple {
+				masked = maskComment(src, masked, i, end)
 			}
+			i = end
 		default:
 			i++
 		}
@@ -162,11 +243,7 @@ func pythonStatementLines(src string, emit func([]jsToken, int, int)) {
 			continue
 		case c <= ' ':
 			if len(tokens) == 0 {
-				if c == ' ' {
-					indent++
-				} else if c == '\t' {
-					indent += 8 - indent%8
-				}
+				indent = pyAdvanceIndent(indent, c)
 			}
 			i++
 			continue
@@ -176,28 +253,23 @@ func pythonStatementLines(src string, emit func([]jsToken, int, int)) {
 			}
 			continue
 		case c == '\'' || c == '"':
-			quote := src[i : i+1]
-			if strings.HasPrefix(src[i:], strings.Repeat(quote, 3)) {
-				quote = strings.Repeat(quote, 3)
-			}
-			i += len(quote)
-			for i < len(src) && !strings.HasPrefix(src[i:], quote) {
-				if src[i] == '\\' && i+1 < len(src) {
-					i++
+			end, triple, closed := pyScanString(src, i)
+			if !closed {
+				if triple {
+					return
 				}
-				i++
+				line += strings.Count(src[start:end], "\n")
+				i = end
+				continue
 			}
-			if i >= len(src) {
-				return
-			}
-			if len(quote) == 1 {
-				t.literal = true
-				t.value = src[start+1 : i]
-			} else {
+			if triple {
 				t.skipped = true // Ignore docstrings and multiline string contents.
+			} else {
+				t.literal = true
+				t.value = src[start+1 : end-1]
 			}
-			i += len(quote)
-			line += strings.Count(src[start:i], "\n")
+			line += strings.Count(src[start:end], "\n")
+			i = end
 		case jsIdentifier(c):
 			for i < len(src) && jsIdentifier(src[i]) {
 				i++
@@ -233,6 +305,14 @@ func (p *pythonRoutes) read(sig *codeSignals, file, src string) {
 	bodyIndent := 0
 	var function string
 	var mainBlock, nestedDef, decorator bool
+	type pyPendingRoute struct {
+		router     *pyRouter
+		index      int
+		standalone string
+		suppressed bool
+		hasModel   bool
+	}
+	var pendingRoutes []pyPendingRoute
 	pythonStatements(src, func(ts []jsToken, indent int) {
 		// A conditional or compound write can invalidate a path binding
 		// even when the assignment itself is outside our parser's subset.
@@ -254,24 +334,39 @@ func (p *pythonRoutes) read(sig *codeSignals, file, src string) {
 			function = ""
 			mainBlock = pyMainGuard(ts)
 			if mainBlock {
+				pendingRoutes = nil
 				scope = &pyScope{names: map[string]pyBinding{}, parent: module}
 				return
 			}
-			async := ts[0].value == "async"
-			if async {
-				ts = ts[1:]
-			}
-			if len(ts) >= 3 && ts[0].value == "def" {
-				module.shadowFlask(ts[1].value)
+			ts, async := pySkipAsync(ts)
+			if name, params, returnType, ok := pyDefHeader(ts); ok {
+				if len(pendingRoutes) > 0 && len(returnType) > 0 {
+					if rt := parsePyType(file, module, returnType); rt != nil {
+						for _, pr := range pendingRoutes {
+							if pr.suppressed || pr.hasModel {
+								continue
+							}
+							if pr.router != nil {
+								if !pr.router.noReturnModel && pr.index >= 0 && pr.index < len(pr.router.routes) {
+									pr.router.routes[pr.index].response = rt
+								}
+							} else if pr.standalone != "" {
+								sig.setPyResponseModel(pr.standalone, rt)
+							}
+						}
+					}
+				}
+				pendingRoutes = nil
+				module.shadowFlask(name)
 				if !async && !decorated {
-					function = ts[1].value
+					function = name
 				}
 				// A registration helper can accept the application as a
 				// typed parameter and import routers inside the function.
 				scope = &pyScope{names: map[string]pyBinding{}, parent: module}
-				args, _ := jsArguments(ts[2:])
-				for _, arg := range jsCallParts(args) {
-					if len(arg) == 0 {
+				for _, arg := range params {
+					pname, ok := pyParamName(arg)
+					if !ok {
 						continue
 					}
 					b := pyBinding{}
@@ -279,9 +374,12 @@ func (p *pythonRoutes) read(sig *codeSignals, file, src string) {
 						b.router = &pyRouter{}
 						p.roots = append(p.roots, b.router)
 					}
-					scope.names[arg[0].value] = b
+					scope.names[pname] = b
 				}
 				return
+			}
+			if !decorator {
+				pendingRoutes = nil
 			}
 		} else {
 			if bodyIndent == 0 {
@@ -319,7 +417,10 @@ func (p *pythonRoutes) read(sig *codeSignals, file, src string) {
 					scope.names[name] = pyBinding{module: "flask"}
 				} else {
 					scope.shadowFlask(name)
+					pyImportStatement(scope, ts)
 				}
+			} else {
+				pyImportStatement(scope, ts)
 			}
 		case len(ts) < 3:
 			return
@@ -351,7 +452,18 @@ func (p *pythonRoutes) read(sig *codeSignals, file, src string) {
 				scope.include(parent.router, jsCallParts(ts[4:len(ts)-1]))
 			}
 		case len(ts) >= 6 && ts[0].value == "@" && ts[2].value == "." && ts[4].value == "(":
-			scope.decorator(sig, file, ts[1], ts[3].value, jsCallParts(ts[5:len(ts)-1]))
+			recorded := scope.decorator(sig, file, ts[1], ts[3].value, jsCallParts(ts[5:len(ts)-1]))
+			if indent == 0 {
+				for _, rec := range recorded {
+					pendingRoutes = append(pendingRoutes, pyPendingRoute{
+						router:     rec.router,
+						index:      rec.index,
+						standalone: rec.standalone,
+						suppressed: rec.suppressed,
+						hasModel:   rec.hasModel,
+					})
+				}
+			}
 		}
 	})
 	// A module-level WSGI application can be served without a main block.
@@ -365,7 +477,7 @@ func (p *pythonRoutes) read(sig *codeSignals, file, src string) {
 
 func (p *pythonRoutes) assignment(s *pyScope, ts []jsToken) pyBinding {
 	if s.parent != nil && s.flaskConstructor(ts) {
-		return pyBinding{router: &pyRouter{flask: true}}
+		return pyBinding{router: &pyRouter{flask: true, noReturnModel: true}}
 	}
 	if len(ts) >= 3 && ts[len(ts)-1].value == ")" {
 		for len(ts) >= 5 && ts[1].value == "." {
@@ -381,7 +493,7 @@ func (p *pythonRoutes) assignment(s *pyScope, ts []jsToken) pyBinding {
 			}
 			prefix, known := s.prefix(args, keyword)
 			if known {
-				router := &pyRouter{prefix: prefix, hidden: pyHidden(args)}
+				router := &pyRouter{prefix: prefix, hidden: pyHidden(args), noReturnModel: kind == "Flask" || kind == "Blueprint"}
 				// A factory can return a sub-application mounted under an
 				// unknown prefix elsewhere. It is not a standalone root.
 				if app && s.parent == nil {
@@ -395,18 +507,26 @@ func (p *pythonRoutes) assignment(s *pyScope, ts []jsToken) pyBinding {
 	return pyBinding{literal: literal}
 }
 
-func (s *pyScope) decorator(sig *codeSignals, file string, receiver jsToken, method string, args [][]jsToken) {
+type pyDecoratedRoute struct {
+	router     *pyRouter
+	index      int
+	standalone string
+	suppressed bool
+	hasModel   bool
+}
+
+func (s *pyScope) decorator(sig *codeSignals, file string, receiver jsToken, method string, args [][]jsToken) []pyDecoratedRoute {
 	b, bound := s.lookup(receiver.value)
 	param := "path"
 	if b.router != nil && b.router.flask {
 		if !knownFlaskMethods(method, args) {
-			return
+			return nil
 		}
 		param = "rule"
 	}
 	raw, known := s.path(pyArg(args, param, true))
 	if !known {
-		return
+		return nil
 	}
 	methods := []string{strings.ToUpper(method)}
 	if method == "route" || method == "api_route" {
@@ -420,12 +540,27 @@ func (s *pyScope) decorator(sig *codeSignals, file string, receiver jsToken, met
 			}
 		}
 	}
+	var respType *pyType
+	suppressed, hasModel := false, false
+	if b.router == nil || !b.router.noReturnModel {
+		if rmArg := pyArg(args, "response_model", false); rmArg != nil {
+			if len(rmArg) == 1 && !rmArg[0].literal && !rmArg[0].skipped && rmArg[0].value == "None" {
+				suppressed = true
+			} else {
+				respType = parsePyType(file, s, rmArg)
+				hasModel = true
+			}
+		}
+	}
+	var out []pyDecoratedRoute
 	for _, verb := range methods {
 		if !isHTTPMethod(verb) {
 			continue
 		}
 		if b.router != nil {
-			b.router.routes = append(b.router.routes, pyRoute{verb, raw, file, receiver.line, pyHidden(args)})
+			idx := len(b.router.routes)
+			b.router.routes = append(b.router.routes, pyRoute{verb, raw, file, receiver.line, pyHidden(args), respType})
+			out = append(out, pyDecoratedRoute{router: b.router, index: idx, suppressed: suppressed, hasModel: hasModel})
 			continue
 		}
 		// Retain simple Flask and standalone decorator registrations.
@@ -435,6 +570,16 @@ func (s *pyScope) decorator(sig *codeSignals, file string, receiver jsToken, met
 		switch receiver.value {
 		case "app", "router", "bp", "blueprint", "api":
 			sig.addRoute(verb, raw, file, receiver.line)
+			if norm := normalizeRoutePath(raw); norm != "" {
+				key := verb + " " + norm
+				if respType != nil {
+					sig.setPyResponseModel(key, respType)
+				}
+				if receiver.value != "bp" && receiver.value != "blueprint" {
+					out = append(out, pyDecoratedRoute{index: -1, standalone: key, suppressed: suppressed, hasModel: hasModel})
+				}
+			}
 		}
 	}
+	return out
 }

@@ -20,17 +20,19 @@ type pythonRoutes struct {
 type pyModules map[string]map[string]*pyRouter
 
 type pyRouter struct {
-	prefix string
-	hidden bool
-	flask  bool // constructed locally from a verified Flask import
-	routes []pyRoute
-	mounts []pyMount
+	prefix        string
+	hidden        bool
+	flask         bool // constructed locally from a verified Flask import
+	noReturnModel bool // Flask or Blueprint router: never infer response_model from -> ReturnType
+	routes        []pyRoute
+	mounts        []pyMount
 }
 
 type pyRoute struct {
 	method, path, file string
 	line               int
 	hidden             bool
+	response           *pyType
 }
 
 type pyMount struct {
@@ -126,6 +128,11 @@ func (p *pythonRoutes) resolve(sig *codeSignals, service string, specs []AutoDet
 				}
 			}
 			sig.addRoute(route.method, full, route.file, route.line)
+			if route.response != nil {
+				if norm := normalizeRoutePath(full); norm != "" {
+					sig.setPyResponseModel(route.method+" "+norm, route.response)
+				}
+			}
 		}
 		for _, mount := range r.mounts {
 			budget--
@@ -266,7 +273,9 @@ func (s *pyScope) include(parent *pyRouter, args [][]jsToken) {
 	}
 	b, _ := s.lookup(ref[0].value)
 	if len(ref) == 3 && ref[1].value == "." && b.module != "" {
-		b.module += "/" + b.name
+		if b.name != "" {
+			b.module += "/" + b.name
+		}
 		b.name = ref[2].value
 	} else if len(ref) != 1 {
 		return

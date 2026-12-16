@@ -131,10 +131,18 @@ func analyzePythonHTTP(sig *codeSignals, file, src string) {
 		for s.parent != nil && s.indent >= indent {
 			s = s.parent
 		}
-		if startsTokens(ts, "async") {
-			ts = ts[1:]
-		}
+		ts, _ = pySkipAsync(ts)
 		if len(ts) == 0 || ts[0].literal || ts[0].skipped {
+			return
+		}
+		if name, params, _, ok := pyDefHeader(ts); ok {
+			s.bind(name, "")
+			s = newClientScope(s, indent)
+			for _, part := range params {
+				if pname, ok := pyParamName(part); ok {
+					s.bind(pname, "")
+				}
+			}
 			return
 		}
 		if startsTokens(ts, "def") || startsTokens(ts, "class") {
@@ -143,14 +151,6 @@ func analyzePythonHTTP(sig *codeSignals, file, src string) {
 			}
 			s.bind(ts[1].value, "")
 			s = newClientScope(s, indent)
-			if len(ts) > 2 {
-				args, _ := jsArguments(ts[2:])
-				for _, part := range jsCallParts(args) {
-					if len(part) > 0 {
-						s.bind(part[0].value, "")
-					}
-				}
-			}
 			return
 		}
 		if startsTokens(ts, "import") || startsTokens(ts, "from") {
