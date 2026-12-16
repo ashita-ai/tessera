@@ -368,6 +368,10 @@ func analyzeCodebase(
 	appServices = alignRootDocument(res, signalsBySvc, svcs, appServices)
 	hosts := indexServiceHosts(svcs)
 	specs := classifyOpenAPI(res, signalsBySvc, svcs)
+	for _, sp := range specs {
+		res.Endpoints = append(res.Endpoints, sp.endpoints...)
+	}
+	res.OutboundCalls = append(res.OutboundCalls, grpcCalls.rawCalls...)
 	for _, snapshot := range res.ClientSnapshots {
 		addDep(domain.InferredDepInfo{Consumer: snapshot.Consumer, Producer: snapshot.Producer, OperationKey: "*", Source: "code:client-snapshot", Evidence: snapshot.RelPath + " → " + snapshot.ProducerPath})
 	}
@@ -474,7 +478,13 @@ func analyzeCodebase(
 		}
 		for _, envKey := range sortedKeys(sig.calledEnvRef) {
 			ev := sig.calledEnvRef[envKey]
-			for _, target := range rec.envServices(envKey, svcs) {
+			var targets []string
+			if explicit := rec.envTargets[envKey]; explicit != "" && svcs[explicit] != nil {
+				targets = []string{explicit}
+			} else {
+				targets = rec.envServices(envKey, svcs)
+			}
+			for _, target := range targets {
 				// A frontend origin is frequently only a redirect or CORS
 				// target. Keep actual HTTP calls, not a name-only guess.
 				if target == rec.name || (isFrontendService(svcs[target]) && strings.HasSuffix(envKey, "FRONTEND_URL")) || (rec.source == "kubernetes" && rec.name == target+"-api") {
@@ -488,6 +498,78 @@ func analyzeCodebase(
 					Evidence:     ev,
 				})
 			}
+		}
+
+		// Collect extracted outbound signals for cross-repo relinking.
+		for _, call := range sig.calls {
+			if sig.opaqueOrigins[call.env] {
+				continue
+			}
+			targetHost := call.host
+			targetEnv := call.env
+			if targetHost != "" {
+				if bound, resolved := res.serviceBindings.forCaller(targetHost, rec); resolved {
+					if bound == "" {
+						continue
+					}
+					targetHost = strings.ToLower(bound)
+				}
+			}
+			if targetEnv != "" {
+				upperEnv := strings.ToUpper(strings.TrimSpace(targetEnv))
+				if explicit := rec.envTargets[upperEnv]; explicit != "" && targetHost == "" {
+					targetHost = strings.ToLower(explicit)
+				} else if dests, explicitDest := rec.destinations[upperEnv]; explicitDest && targetHost == "" {
+					if len(dests) == 0 {
+						// Deployment explicitly pointed this env var at an external literal.
+						continue
+					}
+					if len(dests) == 1 {
+						targetHost = strings.ToLower(dests[0])
+					}
+				}
+			}
+			res.OutboundCalls = append(res.OutboundCalls, DiscoveredOutboundCall{
+				Consumer:     rec.name,
+				Protocol:     "http",
+				OperationKey: call.key,
+				TargetHost:   targetHost,
+				TargetEnv:    targetEnv,
+				CallSite:     call.location,
+			})
+		}
+		for _, host := range sortedKeys(sig.calledHosts) {
+			targetHost := host
+			if bound, resolved := res.serviceBindings.forCaller(host, rec); resolved {
+				if bound == "" {
+					continue
+				}
+				targetHost = strings.ToLower(bound)
+			}
+			res.OutboundCalls = append(res.OutboundCalls, DiscoveredOutboundCall{
+				Consumer:   rec.name,
+				Protocol:   "host",
+				TargetHost: targetHost,
+			})
+		}
+		for _, envKey := range sortedKeys(sig.calledEnvRef) {
+			targetHost := ""
+			if explicit := rec.envTargets[envKey]; explicit != "" {
+				targetHost = strings.ToLower(explicit)
+			} else if dests, explicitDest := rec.destinations[envKey]; explicitDest {
+				if len(dests) == 0 {
+					continue
+				}
+				if len(dests) == 1 {
+					targetHost = strings.ToLower(dests[0])
+				}
+			}
+			res.OutboundCalls = append(res.OutboundCalls, DiscoveredOutboundCall{
+				Consumer:   rec.name,
+				Protocol:   "env",
+				TargetHost: targetHost,
+				TargetEnv:  envKey,
+			})
 		}
 
 		// Wire frontend/UI apps (vite proxy or relative /api /v1 fetch) to the primary backend service

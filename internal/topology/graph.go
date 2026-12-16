@@ -22,6 +22,8 @@ type GraphNode struct {
 	TeamName           string             `json:"team_name"`
 	Kind               domain.NodeKind    `json:"kind"`
 	Language           string             `json:"language,omitempty"`
+	RepoURL            string             `json:"repo_url,omitempty"`
+	RepoPath           string             `json:"repo_path,omitempty"`
 	InferredOwners     []string           `json:"inferred_owners,omitempty"`
 	NeedsCount         int                `json:"needs_count"`
 	Tier               domain.ServiceTier `json:"tier"`
@@ -41,6 +43,7 @@ type OperationEdgeStat struct {
 	Undeclared   bool    `json:"undeclared"`
 	OperationKey string  `json:"operation_key"`
 	Source       string  `json:"source"`
+	CallSite     string  `json:"call_site,omitempty"`
 	CallCount    int64   `json:"call_count"`
 	ErrorCount   int64   `json:"error_count"`
 	LatencyP99Ms float64 `json:"latency_p99_ms"`
@@ -58,6 +61,7 @@ type GraphEdge struct {
 	TotalErrors   int64               `json:"total_errors"`
 	MaxLatencyP99 float64             `json:"max_latency_p99_ms"`
 	Undeclared    bool                `json:"undeclared"`
+	CrossRepo     bool                `json:"cross_repo,omitempty"`
 }
 
 // ServiceGraph is the full service topology response for UI visualization and MCP tools.
@@ -72,9 +76,14 @@ type BlastRadiusHop struct {
 	ServiceName   string   `json:"service_name"`
 	OwnerTeamID   string   `json:"owner_team_id"`
 	OwnerTeamName string   `json:"owner_team_name"`
+	RepoURL       string   `json:"repo_url,omitempty"`
+	RepoPath      string   `json:"repo_path,omitempty"`
+	Environment   string   `json:"environment,omitempty"`
 	Depth         int      `json:"depth"`
 	ViaServiceID  string   `json:"via_service_id"`
 	Operations    []string `json:"operations"`
+	CallSites     []string `json:"call_sites,omitempty"`
+	Sources       []string `json:"sources,omitempty"`
 	ObservedCalls int64    `json:"observed_calls"`
 }
 
@@ -213,6 +222,8 @@ func (g *GraphBuilder) BuildServiceGraph(ctx context.Context, teamID, environmen
 			TeamName:           s.OwnerTeamName,
 			Kind:               kind,
 			Language:           s.Language,
+			RepoURL:            s.RepoURL,
+			RepoPath:           s.RepoPath,
 			InferredOwners:     inferredOwners,
 			NeedsCount:         needsCount,
 			Tier:               s.Tier,
@@ -254,6 +265,7 @@ func (g *GraphBuilder) BuildServiceGraph(ctx context.Context, teamID, environmen
 				ConsumerName: cSvc.Name,
 				ProducerID:   pSvc.ID,
 				ProducerName: pSvc.Name,
+				CrossRepo:    cSvc.RepoURL != "" && pSvc.RepoURL != "" && cSvc.RepoURL != pSvc.RepoURL,
 			}
 			edgeMap[key] = e
 			edgeSources[key] = map[string]bool{}
@@ -267,9 +279,11 @@ func (g *GraphBuilder) BuildServiceGraph(ctx context.Context, teamID, environmen
 		undeclared := d.Source == domain.SourceOTLP && d.CallCount > 0 && d.DeclarationID == ""
 		e.Undeclared = e.Undeclared || undeclared
 		e.Operations = append(e.Operations, OperationEdgeStat{
-			InterfaceID: d.InterfaceID, Undeclared: undeclared,
+			InterfaceID:  d.InterfaceID,
+			Undeclared:   undeclared,
 			OperationKey: d.OperationKey,
 			Source:       string(d.Source),
+			CallSite:     d.CallSite,
 			CallCount:    d.CallCount,
 			ErrorCount:   d.ErrorCount,
 			LatencyP99Ms: d.LatencyP99Ms,
@@ -378,9 +392,17 @@ func (g *GraphBuilder) BlastRadius(ctx context.Context, producerServiceID, opera
 				continue
 			}
 			opSet := map[string]bool{}
+			siteSet := map[string]bool{}
+			srcSet := map[string]bool{}
 			var calls int64
 			for _, e := range edges {
 				opSet[e.OperationKey] = true
+				if e.CallSite != "" {
+					siteSet[e.CallSite] = true
+				}
+				if e.Source != "" {
+					srcSet[string(e.Source)] = true
+				}
 				calls += e.CallCount
 			}
 			ops := make([]string, 0, len(opSet))
@@ -389,14 +411,36 @@ func (g *GraphBuilder) BlastRadius(ctx context.Context, producerServiceID, opera
 			}
 			sort.Strings(ops)
 
+			var callSites []string
+			if len(siteSet) > 0 {
+				callSites = make([]string, 0, len(siteSet))
+				for site := range siteSet {
+					callSites = append(callSites, site)
+				}
+				sort.Strings(callSites)
+			}
+			var sources []string
+			if len(srcSet) > 0 {
+				sources = make([]string, 0, len(srcSet))
+				for srcName := range srcSet {
+					sources = append(sources, srcName)
+				}
+				sort.Strings(sources)
+			}
+
 			hops = append(hops, BlastRadiusHop{
 				ServiceID:     cSvc.ID,
 				ServiceName:   cSvc.Name,
 				OwnerTeamID:   cSvc.OwnerTeamID,
 				OwnerTeamName: cSvc.OwnerTeamName,
+				RepoURL:       cSvc.RepoURL,
+				RepoPath:      cSvc.RepoPath,
+				Environment:   cSvc.Environment,
 				Depth:         cur.depth + 1,
 				ViaServiceID:  cur.serviceID,
 				Operations:    ops,
+				CallSites:     callSites,
+				Sources:       sources,
 				ObservedCalls: calls,
 			})
 			if cSvc.OwnerTeamID != "" {

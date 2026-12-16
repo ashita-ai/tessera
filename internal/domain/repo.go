@@ -46,6 +46,7 @@ type DiscoveredService struct {
 	Language       string        `json:"language,omitempty"`
 	RootPath       string        `json:"root_path,omitempty"`
 	Source         string        `json:"source"`
+	Stub           bool          `json:"stub,omitempty"`
 	Interfaces     []string      `json:"interfaces,omitempty"`
 	Dependencies   []string      `json:"dependencies,omitempty"`
 	RuntimeNeeds   *RuntimeNeeds `json:"runtime_needs,omitempty"`

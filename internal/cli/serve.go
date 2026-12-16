@@ -93,7 +93,8 @@ func localDemoHandler(addr string, next http.Handler) http.Handler {
 }
 
 func newServeCmd() *cobra.Command {
-	var httpAddr, otlpGRPCAddr, dbURL, scanTarget, workspaceFile string
+	var httpAddr, otlpGRPCAddr, dbURL, workspaceFile string
+	var scanTargets []string
 	var seedDemo bool
 
 	cmd := &cobra.Command{
@@ -112,7 +113,7 @@ func newServeCmd() *cobra.Command {
 				cfg.DatabaseURL = dbURL
 			}
 
-			start, err := resolveServeStart(cmd, scanTarget, workspaceFile, seedDemo)
+			start, err := resolveServeStart(cmd, scanTargets, workspaceFile, seedDemo)
 			if err != nil {
 				return err
 			}
@@ -122,18 +123,30 @@ func newServeCmd() *cobra.Command {
 	cmd.Flags().StringVar(&httpAddr, "addr", "", "HTTP listen address (default :9440)")
 	cmd.Flags().StringVar(&otlpGRPCAddr, "otlp-grpc", "", "OTLP gRPC receiver address (default :4317, 'off' to disable)")
 	cmd.Flags().StringVar(&dbURL, "db", "", "Database URL (sqlite://./tessera.db or postgres://...)")
-	cmd.Flags().StringVar(&scanTarget, "scan", "", "Auto-scan and import a local repo path or Git URL on startup (or set TESSERA_SCAN)")
+	cmd.Flags().StringSliceVar(&scanTargets, "scan", nil, "Auto-scan and import one or more local repo paths or Git URLs on startup (repeatable or comma-separated; or set TESSERA_SCAN)")
 	cmd.Flags().StringVar(&workspaceFile, "workspace", "", "Path to a tessera-workspace.yaml file to scan and import on startup (or set TESSERA_WORKSPACE)")
 	cmd.Flags().BoolVar(&seedDemo, "seed-demo", false, "Seed demo microservice topology & contracts if database is empty (or set TESSERA_SEED_DEMO=true)")
 	cmd.MarkFlagsMutuallyExclusive("seed-demo", "scan", "workspace")
 	return cmd
 }
 
-func resolveServeStart(cmd *cobra.Command, scanTarget, workspaceFile string, seedDemo bool) (serverStart, error) {
+func parseScanTargets(raw []string) []string {
+	var out []string
+	for _, entry := range raw {
+		for _, part := range strings.Split(entry, ",") {
+			if trimmed := strings.TrimSpace(part); trimmed != "" {
+				out = append(out, trimmed)
+			}
+		}
+	}
+	return out
+}
+
+func resolveServeStart(cmd *cobra.Command, scanTargets []string, workspaceFile string, seedDemo bool) (serverStart, error) {
 	if !cmd.Flags().Changed("scan") {
-		scanTarget = strings.TrimSpace(os.Getenv("TESSERA_SCAN"))
+		scanTargets = parseScanTargets([]string{os.Getenv("TESSERA_SCAN")})
 	} else {
-		scanTarget = strings.TrimSpace(scanTarget)
+		scanTargets = parseScanTargets(scanTargets)
 	}
 	if !cmd.Flags().Changed("workspace") {
 		workspaceFile = strings.TrimSpace(os.Getenv("TESSERA_WORKSPACE"))
@@ -151,7 +164,7 @@ func resolveServeStart(cmd *cobra.Command, scanTarget, workspaceFile string, see
 	}
 
 	var active []string
-	if scanTarget != "" {
+	if len(scanTargets) > 0 {
 		active = append(active, "--scan/TESSERA_SCAN")
 	}
 	if workspaceFile != "" || cmd.Flags().Changed("workspace") {
@@ -165,8 +178,8 @@ func resolveServeStart(cmd *cobra.Command, scanTarget, workspaceFile string, see
 	}
 
 	start := serverStart{
-		scanTarget: scanTarget,
-		seedDemo:   seedDemo,
+		scanTargets: scanTargets,
+		seedDemo:    seedDemo,
 	}
 	if workspaceFile != "" || cmd.Flags().Changed("workspace") {
 		_, wsInputs, err := discovery.LoadWorkspaceConfig(workspaceFile)
@@ -179,15 +192,18 @@ func resolveServeStart(cmd *cobra.Command, scanTarget, workspaceFile string, see
 }
 
 type serverStart struct {
-	workspace  []discovery.WorkspaceInput
-	scanTarget string
-	seedDemo   bool
-	localDemo  bool
-	manifests  *domain.InfraDiscoveryResponse
+	workspace   []discovery.WorkspaceInput
+	scanTargets []string
+	seedDemo    bool
+	localDemo   bool
+	manifests   *domain.InfraDiscoveryResponse
 }
 
 func runServer(cmd *cobra.Command, cfg config.Config, start serverStart) error {
-	scanTarget := start.scanTarget
+	primaryScan := ""
+	if len(start.scanTargets) > 0 {
+		primaryScan = start.scanTargets[0]
+	}
 	level := slog.LevelInfo
 	if cfg.Explore != nil {
 		level = slog.LevelWarn
@@ -216,7 +232,7 @@ func runServer(cmd *cobra.Command, cfg config.Config, start serverStart) error {
 
 	var initialScan []byte
 	var workspace *discovery.Workspace
-	if scanTarget != "" || len(start.workspace) > 0 {
+	if len(start.scanTargets) > 0 || len(start.workspace) > 0 {
 		var scanResp *domain.ScanResponse
 		if len(start.workspace) > 0 {
 			ws, openErr := discovery.OpenWorkspaceInputs(start.workspace)
@@ -230,25 +246,73 @@ func runServer(cmd *cobra.Command, cfg config.Config, start serverStart) error {
 				workspace = ws
 				defer workspace.Close()
 			}
+			if err != nil {
+				return fmt.Errorf("startup scan failed: %w", err)
+			}
+			if scanResp.Report != nil {
+				for _, problem := range scanResp.Report.Errors {
+					logger.Warn("startup import incomplete", "error", problem)
+				}
+			}
+			logger.Info("startup scan imported",
+				"target", scanResp.Path,
+				"nodes", len(scanResp.Services),
+				"specs", len(scanResp.Specs),
+				"edges", len(scanResp.Dependencies),
+			)
 		} else if info := cfg.Explore; info != nil && info.ReviewHead != "" {
-			err = localreview.WithSnapshot(ctx, scanTarget, info.ReviewHead, func(tree fs.FS) error {
+			err = localreview.WithSnapshot(ctx, primaryScan, info.ReviewHead, func(tree fs.FS) error {
 				var scanErr error
-				scanResp, scanErr = syncer.ExploreRevision(ctx, scanTarget, info.ReviewHead, tree)
+				scanResp, scanErr = syncer.ExploreRevision(ctx, primaryScan, info.ReviewHead, tree)
 				return scanErr
 			})
+			if err != nil {
+				return fmt.Errorf("startup scan failed: %w", err)
+			}
+			if scanResp.Report != nil {
+				for _, problem := range scanResp.Report.Errors {
+					logger.Warn("startup import incomplete", "error", problem)
+				}
+			}
+			logger.Info("startup scan imported",
+				"target", scanResp.Path,
+				"nodes", len(scanResp.Services),
+				"specs", len(scanResp.Specs),
+				"edges", len(scanResp.Dependencies),
+			)
 		} else {
-			logger.Info("scanning repository for zero-config topology discovery", "target", scanTarget)
-			scanResp, err = syncer.ScanAndImport(ctx, localScanTarget(scanTarget), "", true, true)
-		}
-		if err != nil {
-			return fmt.Errorf("startup scan failed: %w", err)
-		}
-		if scanResp.Report != nil {
-			for _, problem := range scanResp.Report.Errors {
-				logger.Warn("startup import incomplete", "error", problem)
+			for _, target := range start.scanTargets {
+				logger.Info("scanning repository for zero-config topology discovery", "target", target)
+				resp, scanErr := syncer.ScanAndImport(ctx, localScanTarget(target), "", true, true)
+				if scanErr != nil {
+					return fmt.Errorf("startup scan failed for %q: %w", target, scanErr)
+				}
+				if resp.Report != nil {
+					for _, problem := range resp.Report.Errors {
+						logger.Warn("startup import incomplete", "target", target, "error", problem)
+					}
+				}
+				logger.Info("startup scan imported",
+					"target", resp.Path,
+					"nodes", len(resp.Services),
+					"specs", len(resp.Specs),
+					"edges", len(resp.Dependencies),
+				)
+				scanResp = resp
+			}
+			if len(start.scanTargets) > 1 {
+				relinkRep, relinkErr := discovery.RelinkStore(ctx, st)
+				if relinkErr != nil {
+					return fmt.Errorf("startup cross-repo relink failed: %w", relinkErr)
+				}
+				logger.Info("startup cross-repo relink complete",
+					"origins", relinkRep.OriginsProcessed,
+					"edges_linked", relinkRep.CrossRepoEdgesLinked,
+					"services_indexed", relinkRep.ServicesIndexed,
+				)
 			}
 		}
-		if info := cfg.Explore; info != nil {
+		if info := cfg.Explore; info != nil && scanResp != nil {
 			warnExploreImport(info, scanResp.Report)
 			info.RouteMatchCount = len(scanResp.RouteMatches)
 			if err := linkExploreOperations(ctx, st, scanResp); err != nil {
@@ -260,12 +324,6 @@ func runServer(cmd *cobra.Command, cfg config.Config, start serverStart) error {
 			}
 			describeExploreCoverage(info, scanResp.ImplementationFindings)
 		}
-		logger.Info("startup scan imported",
-			"target", scanResp.Path,
-			"nodes", len(scanResp.Services),
-			"specs", len(scanResp.Specs),
-			"edges", len(scanResp.Dependencies),
-		)
 	}
 
 	if start.manifests != nil {
@@ -339,8 +397,8 @@ func runServer(cmd *cobra.Command, cfg config.Config, start serverStart) error {
 	}
 	if cfg.Explore != nil {
 		var review http.Handler
-		if workspace != nil || scanTarget != "" {
-			project := localreview.NewExploreProject(scanTarget, cfg.Explore.ReviewBase, cfg.Explore.ReviewHead, workspace)
+		if workspace != nil || primaryScan != "" {
+			project := localreview.NewExploreProject(primaryScan, cfg.Explore.ReviewBase, cfg.Explore.ReviewHead, workspace)
 			review = project.SessionHandler(cfg.Explore.SessionID)
 		}
 		httpSrv.Handler = localExploreHandler(addr, apiSrv, initialScan, review)

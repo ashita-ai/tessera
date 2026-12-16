@@ -6,7 +6,9 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -21,7 +23,7 @@ func parseServeStartForTest(t *testing.T, args ...string) (serverStart, error) {
 	if err := cmd.ValidateFlagGroups(); err != nil {
 		return serverStart{}, err
 	}
-	scanTarget, err := cmd.Flags().GetString("scan")
+	scanTargets, err := cmd.Flags().GetStringSlice("scan")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -33,7 +35,7 @@ func parseServeStartForTest(t *testing.T, args ...string) (serverStart, error) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return resolveServeStart(cmd, scanTarget, workspaceFile, seedDemo)
+	return resolveServeStart(cmd, scanTargets, workspaceFile, seedDemo)
 }
 
 func TestServeStartupEnvFallbacks(t *testing.T) {
@@ -47,8 +49,29 @@ func TestServeStartupEnvFallbacks(t *testing.T) {
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
-		if start.scanTarget != "/workspace/repo" || len(start.workspace) != 0 || start.seedDemo {
+		if !slices.Equal(start.scanTargets, []string{"/workspace/repo"}) || len(start.workspace) != 0 || start.seedDemo {
 			t.Fatalf("unexpected start: %+v", start)
+		}
+	})
+
+	t.Run("TESSERA_SCAN comma separated and repeatable flag", func(t *testing.T) {
+		t.Setenv("TESSERA_SCAN", "/workspace/repo-a, /workspace/repo-b ")
+		t.Setenv("TESSERA_WORKSPACE", "")
+		t.Setenv("TESSERA_SEED_DEMO", "")
+		start, err := parseServeStartForTest(t)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if !slices.Equal(start.scanTargets, []string{"/workspace/repo-a", "/workspace/repo-b"}) {
+			t.Fatalf("unexpected env scan targets: %+v", start.scanTargets)
+		}
+
+		start, err = parseServeStartForTest(t, "--scan", "/first", "--scan", "/second")
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if !slices.Equal(start.scanTargets, []string{"/first", "/second"}) {
+			t.Fatalf("unexpected flag scan targets: %+v", start.scanTargets)
 		}
 	})
 
@@ -60,7 +83,7 @@ func TestServeStartupEnvFallbacks(t *testing.T) {
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
-		if start.scanTarget != "" || len(start.workspace) != 4 || start.seedDemo {
+		if len(start.scanTargets) != 0 || len(start.workspace) != 4 || start.seedDemo {
 			t.Fatalf("unexpected start: %+v", start)
 		}
 	})
@@ -73,7 +96,7 @@ func TestServeStartupEnvFallbacks(t *testing.T) {
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
-		if start.scanTarget != "" || len(start.workspace) != 4 || start.seedDemo {
+		if len(start.scanTargets) != 0 || len(start.workspace) != 4 || start.seedDemo {
 			t.Fatalf("unexpected start: %+v", start)
 		}
 	})
@@ -106,7 +129,7 @@ func TestServeStartupEnvFallbacks(t *testing.T) {
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
-		if start.scanTarget != "/workspace/repo" || start.seedDemo {
+		if !slices.Equal(start.scanTargets, []string{"/workspace/repo"}) || start.seedDemo {
 			t.Fatalf("unexpected start: %+v", start)
 		}
 	})
@@ -265,6 +288,159 @@ func TestServeWorkspaceImportsIntoPersistentSQLite(t *testing.T) {
 			<-errCh
 			t.Fatalf("expected service %q in persistent store, got %+v", want, body.Services)
 		}
+	}
+
+	cancel()
+	if err := <-errCh; err != nil {
+		t.Fatalf("serve shutdown error: %v", err)
+	}
+}
+
+func TestServeRepeatableScanRelinksMultiRepo(t *testing.T) {
+	root := t.TempDir()
+	consumerRepo := filepath.Join(root, "checkout")
+	producerRepo := filepath.Join(root, "orders")
+	if err := os.MkdirAll(consumerRepo, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(producerRepo, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(consumerRepo, "client.ts"), []byte("fetch(base + '/v1/orders/' + id)\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(producerRepo, "openapi.yaml"), []byte(`openapi: 3.0.3
+info:
+  title: Orders API
+  version: "1.0.0"
+servers:
+  - url: https://api.orders.example/v1
+paths:
+  /orders/{id}:
+    get:
+      responses:
+        "200":
+          description: ok
+`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	dbPath := filepath.Join(t.TempDir(), "serve-multi-scan.db")
+	t.Setenv("TESSERA_SCAN", "")
+	t.Setenv("TESSERA_WORKSPACE", "")
+	t.Setenv("TESSERA_SEED_DEMO", "")
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	pr, pw := io.Pipe()
+	errCh := make(chan error, 1)
+	go func() {
+		cmd := NewRootCmd()
+		cmd.SetArgs([]string{
+			"serve",
+			"--addr", "127.0.0.1:0",
+			"--otlp-grpc", "off",
+			"--db", "sqlite://" + dbPath,
+			"--scan", consumerRepo,
+			"--scan", producerRepo,
+		})
+		cmd.SetOut(pw)
+		cmd.SetErr(io.Discard)
+		err := cmd.ExecuteContext(ctx)
+		_ = pw.Close()
+		errCh <- err
+	}()
+
+	var baseURL string
+	scanner := bufio.NewScanner(pr)
+	for scanner.Scan() {
+		line := scanner.Text()
+		if _, rest, ok := strings.Cut(line, "Open http://"); ok {
+			if hostPort, _, ok := strings.Cut(rest, "/"); ok {
+				baseURL = "http://" + hostPort
+				break
+			}
+		}
+	}
+	go func() { _, _ = io.Copy(io.Discard, pr) }()
+
+	if baseURL == "" {
+		cancel()
+		t.Fatalf("server exited without printing URL: %v", <-errCh)
+	}
+
+	client := &http.Client{Timeout: 5 * time.Second}
+	resp, err := client.Get(baseURL + "/api/v1/topology")
+	if err != nil {
+		cancel()
+		<-errCh
+		t.Fatalf("GET /api/v1/topology failed: %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		cancel()
+		<-errCh
+		t.Fatalf("GET /api/v1/topology status = %d", resp.StatusCode)
+	}
+	var graph struct {
+		Edges []struct {
+			ConsumerName string `json:"consumer_name"`
+			ProducerName string `json:"producer_name"`
+			Operations   []struct {
+				OperationKey string `json:"operation_key"`
+				CallSite     string `json:"call_site"`
+			} `json:"operations"`
+		} `json:"edges"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&graph); err != nil {
+		cancel()
+		<-errCh
+		t.Fatalf("decode topology: %v", err)
+	}
+	linked := false
+	for _, edge := range graph.Edges {
+		if edge.ConsumerName == "checkout" && edge.ProducerName == "orders" {
+			for _, op := range edge.Operations {
+				if op.OperationKey == "GET /orders/{id}" && op.CallSite == "client.ts:1" {
+					linked = true
+				}
+			}
+		}
+	}
+	if !linked {
+		cancel()
+		<-errCh
+		t.Fatalf("expected relinked checkout -> orders GET /orders/{id} edge, got %+v", graph.Edges)
+	}
+
+	// Also verify POST /api/v1/discover/relink endpoint works.
+	relinkResp, err := client.Post(baseURL+"/api/v1/discover/relink", "application/json", nil)
+	if err != nil {
+		cancel()
+		<-errCh
+		t.Fatalf("POST /api/v1/discover/relink failed: %v", err)
+	}
+	defer relinkResp.Body.Close()
+	if relinkResp.StatusCode != http.StatusOK {
+		cancel()
+		<-errCh
+		t.Fatalf("POST /api/v1/discover/relink status = %d", relinkResp.StatusCode)
+	}
+	var report struct {
+		OriginsProcessed     int `json:"origins_processed"`
+		CrossRepoEdgesLinked int `json:"cross_repo_edges_linked"`
+		ServicesIndexed      int `json:"services_indexed"`
+	}
+	if err := json.NewDecoder(relinkResp.Body).Decode(&report); err != nil {
+		cancel()
+		<-errCh
+		t.Fatalf("decode relink report: %v", err)
+	}
+	if report.OriginsProcessed < 1 || report.CrossRepoEdgesLinked < 1 || report.ServicesIndexed < 2 {
+		cancel()
+		<-errCh
+		t.Fatalf("unexpected relink report: %+v", report)
 	}
 
 	cancel()

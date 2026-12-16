@@ -10,12 +10,13 @@ import (
 
 	"github.com/ashita-ai/tessera/internal/domain"
 	"github.com/ashita-ai/tessera/internal/engine/openapi"
-	"github.com/ashita-ai/tessera/internal/topology"
 )
 
 type specInventory struct {
 	service, title, path string
 	hosts, operations    map[string]bool
+	basePaths            []string
+	endpoints            []DiscoveredEndpoint
 	implemented          map[string]bool
 	unresolvedPaths      map[string]bool
 	workspaceReference   bool
@@ -111,17 +112,62 @@ func inventory(spec AutoDetectSpec, sig *codeSignals) specInventory {
 		hosts:              map[string]bool{}, operations: map[string]bool{}, implemented: map[string]bool{},
 	}
 	var doc struct {
-		Info    struct{ Title string }
-		Servers []struct{ URL string }
-		Paths   yaml.Node
+		Swagger  string
+		Host     string
+		BasePath string `yaml:"basePath"`
+		Info     struct{ Title string }
+		Servers  []struct{ URL string }
+		Paths    yaml.Node
 	}
 	if openapi.UnmarshalDocument(spec.Content, &doc) != nil || (doc.Paths.Kind != yaml.MappingNode && doc.Paths.Kind != yaml.AliasNode) {
 		return info
 	}
 	info.title = strings.TrimSpace(doc.Info.Title)
+	addBasePath := func(bp string) {
+		if bp != "" && !slices.Contains(info.basePaths, bp) {
+			info.basePaths = append(info.basePaths, bp)
+		}
+	}
+	if doc.Swagger == "2.0" {
+		host := ""
+		if doc.Host != "" {
+			if h, _, ok := parseDeclaredHostEndpoint(doc.Host); ok {
+				host = h
+			}
+		}
+		bp := cleanServerBasePath(doc.BasePath)
+		if host != "" {
+			info.hosts[host] = true
+		}
+		addBasePath(bp)
+		if host != "" || bp != "" {
+			info.endpoints = append(info.endpoints, DiscoveredEndpoint{
+				ServiceName: spec.ServiceName,
+				Host:        host,
+				BasePath:    bp,
+				Source:      "openapi",
+			})
+		}
+	}
 	for _, server := range doc.Servers {
-		if u, err := url.Parse(server.URL); err == nil && u.Hostname() != "" && u.Hostname() != "localhost" && u.Hostname() != "127.0.0.1" && u.User == nil {
-			info.hosts[strings.ToLower(u.Hostname())] = true
+		u, err := url.Parse(server.URL)
+		if err != nil || u.User != nil {
+			continue
+		}
+		host := ""
+		if h := strings.ToLower(strings.TrimSuffix(u.Hostname(), ".")); h != "" && h != "localhost" && h != "127.0.0.1" && h != "0.0.0.0" {
+			host = h
+			info.hosts[host] = true
+		}
+		bp := cleanServerBasePath(u.Path)
+		addBasePath(bp)
+		if host != "" || bp != "" {
+			info.endpoints = append(info.endpoints, DiscoveredEndpoint{
+				ServiceName: spec.ServiceName,
+				Host:        host,
+				BasePath:    bp,
+				Source:      "openapi",
+			})
 		}
 	}
 	shapes := map[string]bool{}
@@ -134,6 +180,15 @@ func inventory(spec AutoDetectSpec, sig *codeSignals) specInventory {
 		info.operations[key] = true
 		if shapes[routeShape(key)] {
 			info.implemented[key] = true
+			return
+		}
+		if method, p, ok := strings.Cut(key, " "); ok {
+			for _, bp := range info.basePaths {
+				if shapes[routeShape(method+" "+normalizeRoutePath(bp+p))] {
+					info.implemented[key] = true
+					return
+				}
+			}
 		}
 	}
 	// A shallow scan sees only explicit method keys. Let the contract
@@ -248,7 +303,7 @@ func (s specInventory) snapshotOverlap(producer specInventory, sig *codeSignals,
 		if call.env != "" && !slices.Contains(svcs[s.service].envServices(call.env, svcs), producer.service) {
 			continue
 		}
-		if op := topology.MatchContractOp(call.key, common); op != "" {
+		if op := matchHTTPRouteWithBasePaths(call.key, common, producer.basePaths); op != "" {
 			return overlap
 		}
 	}

@@ -297,6 +297,27 @@ type DiffResult struct {
 	Summary       string       `json:"summary"`
 }
 
+// ServiceEndpoint records a discovered host and optional base path served by a service.
+type ServiceEndpoint struct {
+	Origin    string `json:"origin"`
+	ServiceID string `json:"service_id"`
+	Host      string `json:"host"`
+	BasePath  string `json:"base_path,omitempty"`
+	Source    string `json:"source"` // "openapi", "tessera.yaml", "kubernetes", "alias"
+}
+
+// OutboundCall records an extracted outbound call signal from a consumer service
+// so cross-repo relinking can resolve dependencies regardless of import order.
+type OutboundCall struct {
+	Origin            string `json:"origin"`
+	ConsumerServiceID string `json:"consumer_service_id"`
+	Protocol          string `json:"protocol"` // "http", "grpc", "host", "env"
+	OperationKey      string `json:"operation_key,omitempty"`
+	TargetHost        string `json:"target_host,omitempty"`
+	TargetEnv         string `json:"target_env,omitempty"`
+	CallSite          string `json:"call_site,omitempty"`
+}
+
 // ServiceDependency represents a directed consumer -> producer dependency edge,
 // optionally scoped to a specific operation and set of fields.
 type ServiceDependency struct {

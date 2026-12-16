@@ -349,13 +349,33 @@ func (s *SQLStore) UpdateService(ctx context.Context, svc *domain.Service) error
 
 func (s *SQLStore) DeleteService(ctx context.Context, id string) error {
 	now := formatTime(time.Now().UTC())
+	exec := s.db
+	var tx *sql.Tx
+	if s.db == s.pool {
+		var err error
+		tx, err = s.pool.BeginTx(ctx, nil)
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback()
+		exec = tx
+	}
 	q := s.rebind(`UPDATE services SET deleted_at = ?, updated_at = ? WHERE id = ? AND deleted_at IS NULL`)
-	res, err := s.db.ExecContext(ctx, q, now, now, id)
+	res, err := exec.ExecContext(ctx, q, now, now, id)
 	if err != nil {
 		return err
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
 		return domain.NotFound("service", id)
+	}
+	if _, err := exec.ExecContext(ctx, s.rebind(`DELETE FROM service_endpoints WHERE service_id = ?`), id); err != nil {
+		return err
+	}
+	if _, err := exec.ExecContext(ctx, s.rebind(`DELETE FROM outbound_calls WHERE consumer_service_id = ?`), id); err != nil {
+		return err
+	}
+	if tx != nil {
+		return tx.Commit()
 	}
 	return nil
 }

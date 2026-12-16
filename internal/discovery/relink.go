@@ -1,0 +1,630 @@
+package discovery
+
+import (
+	"cmp"
+	"context"
+	"io/fs"
+	"path/filepath"
+	"slices"
+	"strings"
+
+	"github.com/ashita-ai/tessera/internal/domain"
+	"github.com/ashita-ai/tessera/internal/store"
+)
+
+const relinkOriginPrefix = "relink:"
+
+// RelinkReport summarizes a store-wide cross-repo relinking pass.
+type RelinkReport struct {
+	OriginsProcessed     int `json:"origins_processed"`
+	CrossRepoEdgesLinked int `json:"cross_repo_edges_linked"`
+	ServicesIndexed      int `json:"services_indexed"`
+}
+
+type relinkProducer struct {
+	service     domain.Service
+	routes      map[string]domain.Operation
+	routeIfaces map[string]string
+	basePaths   []string
+	hosts       map[string]bool
+}
+
+func (p *relinkProducer) matchesHost(host string) bool {
+	if p == nil || host == "" {
+		return false
+	}
+	h := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
+	if h == "" {
+		return false
+	}
+	if p.hosts[h] {
+		return true
+	}
+	if name, ns := kubeDNSParts(h); name != "" && ns != "" && p.hosts[name] {
+		return true
+	}
+	return false
+}
+
+type relinkGRPCEntry struct {
+	serviceID    string
+	interfaceID  string
+	operationKey string
+	method       string
+}
+
+// RelinkStore resolves persisted outbound calls against all active services,
+// contracts, runtime exposed routes, and endpoints in st, writing cross-service
+// static dependencies per source origin under "relink:<origin>" and pruning
+// stale relink origins whose source calls were removed.
+func RelinkStore(ctx context.Context, st store.Store) (*RelinkReport, error) {
+	services, err := listAllActiveServices(ctx, st)
+	if err != nil {
+		return nil, err
+	}
+	svcByID := make(map[string]domain.Service, len(services))
+	serviceIDs := make([]string, 0, len(services))
+	for _, s := range services {
+		svcByID[s.ID] = s
+		serviceIDs = append(serviceIDs, s.ID)
+	}
+
+	summaries, err := st.ActiveContractSummaries(ctx, serviceIDs)
+	if err != nil {
+		return nil, err
+	}
+	endpoints, err := st.ListServiceEndpoints(ctx)
+	if err != nil {
+		return nil, err
+	}
+	calls, err := st.ListOutboundCalls(ctx)
+	if err != nil {
+		return nil, err
+	}
+	allDeps, err := st.ListAllDependencies(ctx)
+	if err != nil {
+		return nil, err
+	}
+	directStatic, err := st.ListDirectStaticDependencyKeys(ctx)
+	if err != nil {
+		return nil, err
+	}
+	existingRelinkOrigins, err := st.ListDiscoveryOrigins(ctx, relinkOriginPrefix)
+	if err != nil {
+		return nil, err
+	}
+
+	declaredDeps := map[string]map[string]bool{}
+	for _, d := range allDeps {
+		if d.Source != domain.SourceDeclared || d.Status == domain.DepRejected {
+			continue
+		}
+		if declaredDeps[d.ConsumerServiceID] == nil {
+			declaredDeps[d.ConsumerServiceID] = map[string]bool{}
+		}
+		declaredDeps[d.ConsumerServiceID][d.ProducerServiceID] = true
+	}
+
+	endpointsBySvc := map[string][]domain.ServiceEndpoint{}
+	for _, ep := range endpoints {
+		endpointsBySvc[ep.ServiceID] = append(endpointsBySvc[ep.ServiceID], ep)
+	}
+
+	producers := make([]*relinkProducer, 0, len(services))
+	producerByID := make(map[string]*relinkProducer, len(services))
+	grpcByFull := map[string][]relinkGRPCEntry{}
+	grpcByShort := map[string][]relinkGRPCEntry{}
+
+	for _, svc := range services {
+		if svc.Kind != "" && svc.Kind != domain.NodeService {
+			continue
+		}
+		hosts := map[string]bool{strings.ToLower(svc.Name): true}
+		if svc.OTelServiceName != "" {
+			hosts[strings.ToLower(svc.OTelServiceName)] = true
+		}
+		var basePaths []string
+		for _, ep := range endpointsBySvc[svc.ID] {
+			if h := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(ep.Host), ".")); h != "" {
+				hosts[h] = true
+			}
+			if bp := cleanServerBasePath(ep.BasePath); bp != "" && !slices.Contains(basePaths, bp) {
+				basePaths = append(basePaths, bp)
+			}
+		}
+		slices.Sort(basePaths)
+
+		prod := &relinkProducer{
+			service:     svc,
+			routes:      map[string]domain.Operation{},
+			routeIfaces: map[string]string{},
+			basePaths:   basePaths,
+			hosts:       hosts,
+		}
+		declaredShapes := map[string]bool{}
+		ambiguousRouteIface := map[string]bool{}
+
+		for _, summary := range summaries[svc.ID] {
+			switch summary.Protocol {
+			case domain.ProtocolOpenAPI:
+				for _, opKey := range summary.OperationKeys {
+					if opKey == "" {
+						continue
+					}
+					declaredShapes[routeShape(opKey)] = true
+					if method, p, ok := strings.Cut(opKey, " "); ok {
+						for _, bp := range basePaths {
+							declaredShapes[routeShape(method+" "+normalizeRoutePath(bp+p))] = true
+						}
+					}
+					prod.routes[opKey] = domain.Operation{Key: opKey}
+					if prev, exists := prod.routeIfaces[opKey]; exists && prev != summary.InterfaceID {
+						ambiguousRouteIface[opKey] = true
+						prod.routeIfaces[opKey] = ""
+					} else if !ambiguousRouteIface[opKey] {
+						prod.routeIfaces[opKey] = summary.InterfaceID
+					}
+				}
+			case domain.ProtocolGRPC:
+				for _, opKey := range summary.OperationKeys {
+					full, method, ok := strings.Cut(opKey, "/")
+					if !ok || method == "" {
+						continue
+					}
+					shortSvc := full[strings.LastIndexByte(full, '.')+1:]
+					entry := relinkGRPCEntry{
+						serviceID:    svc.ID,
+						interfaceID:  summary.InterfaceID,
+						operationKey: opKey,
+						method:       method,
+					}
+					fullKey := strings.ToLower(opKey)
+					grpcByFull[fullKey] = append(grpcByFull[fullKey], entry)
+					shortKey := strings.ToLower(shortSvc + "/" + method)
+					grpcByShort[shortKey] = append(grpcByShort[shortKey], entry)
+				}
+			}
+		}
+		if svc.RuntimeNeeds != nil {
+			for _, route := range svc.RuntimeNeeds.ExposedRoutes {
+				if route == "" || strings.HasPrefix(route, "GRPC ") {
+					continue
+				}
+				if !declaredShapes[routeShape(route)] {
+					prod.routes[route] = domain.Operation{Key: route}
+				}
+			}
+		}
+
+		producers = append(producers, prod)
+		producerByID[svc.ID] = prod
+	}
+
+	slices.SortFunc(producers, func(a, b *relinkProducer) int {
+		return cmp.Or(cmp.Compare(a.service.Name, b.service.Name), cmp.Compare(a.service.ID, b.service.ID))
+	})
+
+	callsByOrigin := map[string][]domain.OutboundCall{}
+	for _, call := range calls {
+		if call.Origin == "" || strings.HasPrefix(call.Origin, relinkOriginPrefix) {
+			continue
+		}
+		callsByOrigin[call.Origin] = append(callsByOrigin[call.Origin], call)
+	}
+
+	report := &RelinkReport{
+		ServicesIndexed: len(producers),
+	}
+	processedOrigins := map[string]bool{}
+
+	for _, origin := range sortedKeys(callsByOrigin) {
+		originCalls := callsByOrigin[origin]
+		type edgeKey struct {
+			consumerID  string
+			producerID  string
+			interfaceID string
+			opKey       string
+		}
+		edgeIndex := map[edgeKey]int{}
+		var deps []domain.ServiceDependency
+		addEdge := func(dep domain.ServiceDependency) {
+			if dep.ConsumerServiceID == "" || dep.ProducerServiceID == "" || dep.ConsumerServiceID == dep.ProducerServiceID {
+				return
+			}
+			if dep.OperationKey == "" {
+				dep.OperationKey = "*"
+			}
+			if directStatic[store.StaticDependencyKey{
+				ConsumerServiceID: dep.ConsumerServiceID,
+				ProducerServiceID: dep.ProducerServiceID,
+				OperationKey:      dep.OperationKey,
+			}] {
+				return
+			}
+			k := edgeKey{dep.ConsumerServiceID, dep.ProducerServiceID, dep.InterfaceID, dep.OperationKey}
+			if idx, exists := edgeIndex[k]; exists {
+				if deps[idx].CallSite == "" && dep.CallSite != "" {
+					deps[idx].CallSite = dep.CallSite
+				} else if dep.CallSite != "" && dep.CallSite < deps[idx].CallSite {
+					deps[idx].CallSite = dep.CallSite
+				}
+				if dep.Confidence > deps[idx].Confidence {
+					deps[idx].Confidence = dep.Confidence
+				}
+				return
+			}
+			edgeIndex[k] = len(deps)
+			deps = append(deps, dep)
+		}
+
+		for _, call := range originCalls {
+			consumerSvc, ok := svcByID[call.ConsumerServiceID]
+			if !ok {
+				continue
+			}
+			site := validRelinkCallSite(call.CallSite)
+
+			switch call.Protocol {
+			case "http":
+				winner, opKey, ifaceID := matchRelinkHTTP(consumerSvc, call, producers, producerByID, declaredDeps[consumerSvc.ID])
+				if winner != nil && opKey != "" {
+					addEdge(domain.ServiceDependency{
+						ConsumerServiceID: consumerSvc.ID,
+						ProducerServiceID: winner.service.ID,
+						InterfaceID:       ifaceID,
+						OperationKey:      opKey,
+						Source:            domain.SourceStatic,
+						Status:            domain.DepActive,
+						CallSite:          site,
+						Confidence:        0.85,
+					})
+				}
+			case "grpc":
+				winnerID, opKey, ifaceID := matchRelinkGRPC(consumerSvc.ID, call, grpcByFull, grpcByShort, producerByID)
+				if winnerID != "" && opKey != "" {
+					addEdge(domain.ServiceDependency{
+						ConsumerServiceID: consumerSvc.ID,
+						ProducerServiceID: winnerID,
+						InterfaceID:       ifaceID,
+						OperationKey:      opKey,
+						Source:            domain.SourceStatic,
+						Status:            domain.DepActive,
+						CallSite:          site,
+						Confidence:        0.85,
+					})
+				}
+			case "host":
+				if call.TargetHost == "" {
+					continue
+				}
+				var matched *relinkProducer
+				ambiguous := false
+				for _, prod := range producers {
+					if prod.service.ID == consumerSvc.ID {
+						continue
+					}
+					if prod.matchesHost(call.TargetHost) {
+						if matched != nil {
+							ambiguous = true
+							break
+						}
+						matched = prod
+					}
+				}
+				if matched != nil && !ambiguous {
+					addEdge(domain.ServiceDependency{
+						ConsumerServiceID: consumerSvc.ID,
+						ProducerServiceID: matched.service.ID,
+						OperationKey:      "*",
+						Source:            domain.SourceStatic,
+						Status:            domain.DepActive,
+						CallSite:          site,
+						Confidence:        0.80,
+					})
+				}
+			case "env":
+				if call.TargetHost != "" {
+					var matched *relinkProducer
+					ambiguous := false
+					for _, prod := range producers {
+						if prod.service.ID == consumerSvc.ID {
+							continue
+						}
+						if prod.matchesHost(call.TargetHost) {
+							if matched != nil {
+								ambiguous = true
+								break
+							}
+							matched = prod
+						}
+					}
+					if matched != nil && !ambiguous {
+						addEdge(domain.ServiceDependency{
+							ConsumerServiceID: consumerSvc.ID,
+							ProducerServiceID: matched.service.ID,
+							OperationKey:      "*",
+							Source:            domain.SourceStatic,
+							Status:            domain.DepActive,
+							CallSite:          site,
+							Confidence:        0.85,
+						})
+					}
+					continue
+				}
+				for _, prod := range relinkEnvServices(call.TargetEnv, producers) {
+					if prod.service.ID == consumerSvc.ID {
+						continue
+					}
+					if isFrontendServiceName(prod.service.Name, prod.service.RepoPath) && strings.HasSuffix(strings.ToUpper(call.TargetEnv), "FRONTEND_URL") {
+						continue
+					}
+					addEdge(domain.ServiceDependency{
+						ConsumerServiceID: consumerSvc.ID,
+						ProducerServiceID: prod.service.ID,
+						OperationKey:      "*",
+						Source:            domain.SourceStatic,
+						Status:            domain.DepActive,
+						CallSite:          site,
+						Confidence:        0.80,
+					})
+				}
+			}
+		}
+
+		slices.SortFunc(deps, func(a, b domain.ServiceDependency) int {
+			return cmp.Or(
+				cmp.Compare(a.ConsumerServiceID, b.ConsumerServiceID),
+				cmp.Compare(a.ProducerServiceID, b.ProducerServiceID),
+				cmp.Compare(a.InterfaceID, b.InterfaceID),
+				cmp.Compare(a.OperationKey, b.OperationKey),
+			)
+		})
+
+		relinkOrigin := relinkOriginPrefix + origin
+		if err := st.ReplaceDiscovery(ctx, store.DiscoverySnapshot{
+			Origin:       relinkOrigin,
+			Dependencies: deps,
+		}); err != nil {
+			return nil, err
+		}
+		processedOrigins[relinkOrigin] = true
+		report.OriginsProcessed++
+		report.CrossRepoEdgesLinked += len(deps)
+	}
+
+	for _, staleOrigin := range existingRelinkOrigins {
+		if processedOrigins[staleOrigin] {
+			continue
+		}
+		if err := st.ReplaceDiscovery(ctx, store.DiscoverySnapshot{
+			Origin: staleOrigin,
+		}); err != nil {
+			return nil, err
+		}
+		report.OriginsProcessed++
+	}
+
+	return report, nil
+}
+
+func listAllActiveServices(ctx context.Context, st store.Store) ([]domain.Service, error) {
+	filter := store.ServiceFilter{Limit: 1000}
+	var out []domain.Service
+	for {
+		page, err := st.ListServices(ctx, filter)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, page...)
+		if len(page) < filter.Limit {
+			return out, nil
+		}
+		filter.Offset += len(page)
+	}
+}
+
+func matchRelinkHTTP(
+	consumer domain.Service,
+	call domain.OutboundCall,
+	producers []*relinkProducer,
+	producerByID map[string]*relinkProducer,
+	declared map[string]bool,
+) (*relinkProducer, string, string) {
+	if call.OperationKey == "" {
+		return nil, "", ""
+	}
+	// If the consumer itself exposes this route and the call has no host/env,
+	// treat it as a self-call rather than guessing a peer.
+	if call.TargetHost == "" && call.TargetEnv == "" {
+		if self := producerByID[consumer.ID]; self != nil && len(self.routes) > 0 {
+			if matchHTTPRouteWithBasePaths(call.OperationKey, self.routes, self.basePaths) != "" {
+				return nil, "", ""
+			}
+		}
+	}
+
+	var hints map[string]bool
+	strictEnv := false
+	allowEnvFallback := false
+	if call.TargetHost == "" && call.TargetEnv != "" {
+		if matched := relinkEnvServices(call.TargetEnv, producers); len(matched) > 0 {
+			hints = make(map[string]bool, len(matched))
+			for _, p := range matched {
+				hints[p.service.ID] = true
+			}
+			strictEnv = true
+		} else {
+			hints = declared
+			if isGenericBaseEnv(call.TargetEnv) && !isProbe(call.OperationKey) && isMultiSegmentPath(call.OperationKey) {
+				allowEnvFallback = true
+			} else {
+				strictEnv = true
+			}
+		}
+	} else {
+		hints = declared
+	}
+
+	strongest := 0
+	var winner *relinkProducer
+	var winnerOp, winnerIface string
+
+	for _, prod := range producers {
+		if prod.service.ID == consumer.ID || len(prod.routes) == 0 {
+			continue
+		}
+		score := 1
+		switch {
+		case call.TargetHost != "":
+			if !prod.matchesHost(call.TargetHost) {
+				continue
+			}
+			score = 3
+		case hints[prod.service.ID]:
+			score = 2
+		case call.TargetEnv != "" && (strictEnv || !allowEnvFallback):
+			continue
+		case isProbe(call.OperationKey):
+			continue
+		}
+		op := matchHTTPRouteWithBasePaths(call.OperationKey, prod.routes, prod.basePaths)
+		if op == "" {
+			continue
+		}
+		if score > strongest {
+			strongest = score
+			winner = prod
+			winnerOp = op
+			winnerIface = prod.routeIfaces[op]
+		} else if score == strongest {
+			winner = nil
+			winnerOp = ""
+			winnerIface = ""
+		}
+	}
+	if winner == nil {
+		return nil, "", ""
+	}
+	if call.TargetHost == "" && call.TargetEnv == "" && consumer.Language == "go" &&
+		strings.Count(strings.TrimSuffix(call.OperationKey, "/{}"), "/") == 1 && !declared[winner.service.ID] {
+		return nil, "", ""
+	}
+	return winner, winnerOp, winnerIface
+}
+
+func matchRelinkGRPC(
+	consumerID string,
+	call domain.OutboundCall,
+	grpcByFull map[string][]relinkGRPCEntry,
+	grpcByShort map[string][]relinkGRPCEntry,
+	producerByID map[string]*relinkProducer,
+) (producerID, opKey, ifaceID string) {
+	svcPart, methodPart, ok := strings.Cut(call.OperationKey, "/")
+	if !ok || svcPart == "" || methodPart == "" {
+		return "", "", ""
+	}
+	key := strings.ToLower(call.OperationKey)
+	var entries []relinkGRPCEntry
+	if strings.Contains(svcPart, ".") {
+		entries = grpcByFull[key]
+	} else {
+		entries = grpcByShort[key]
+	}
+	if len(entries) == 0 {
+		return "", "", ""
+	}
+	ext := ""
+	if file, _, hasLine := strings.Cut(call.CallSite, ":"); hasLine {
+		ext = strings.ToLower(filepath.Ext(file))
+	}
+
+	type target struct {
+		serviceID string
+		opKey     string
+	}
+	seen := map[target]string{}
+	ambiguousIface := map[target]bool{}
+	for _, entry := range entries {
+		if entry.serviceID == consumerID {
+			continue
+		}
+		if entry.method != methodPart {
+			if ext == ".go" || ext == ".py" || len(entry.method) == 0 || methodPart != strings.ToLower(entry.method[:1])+entry.method[1:] {
+				continue
+			}
+		}
+		if call.TargetHost != "" && !producerByID[entry.serviceID].matchesHost(call.TargetHost) {
+			continue
+		}
+		t := target{entry.serviceID, entry.operationKey}
+		if prev, exists := seen[t]; exists && prev != entry.interfaceID {
+			ambiguousIface[t] = true
+			seen[t] = ""
+		} else if !ambiguousIface[t] {
+			seen[t] = entry.interfaceID
+		}
+	}
+	if len(seen) != 1 {
+		return "", "", ""
+	}
+	for t, iid := range seen {
+		return t.serviceID, t.opKey, iid
+	}
+	return "", "", ""
+}
+
+func relinkEnvServices(envKey string, producers []*relinkProducer) []*relinkProducer {
+	upper := stripFrontendEnvPrefix(strings.ToUpper(strings.TrimSpace(envKey)))
+	stem := ""
+	for _, suf := range []string{"_SERVICE_URL", "_API_URL", "_BASE_URL", "_SVC_URL", "_ENDPOINT", "_GRPC_ADDR", "_URL", "_ADDR", "_HOST"} {
+		if strings.HasSuffix(upper, suf) {
+			stem = strings.TrimSuffix(upper, suf)
+			break
+		}
+	}
+	if stem == "" || stem == "DATABASE" || stem == "REDIS" || stem == "KAFKA" || stem == "RABBITMQ" || stem == "AMQP" || stem == "MONGO" || stem == "MONGODB" || stem == "MYSQL" || stem == "POSTGRES" || stem == "NATS" || stem == "SLACK_WEBHOOK" || stem == "BASE" || stem == "PUBLIC" || stem == "SITE" || stem == "APP" || stem == "SERVER" || stem == "API" || stem == "HTTP" || stem == "OTLP" || stem == "OTLP_GRPC" || stem == "TESSERA" || stem == "SUPABASE" || stem == "POSTHOG" || stem == "BETTER_STACK_INGESTING" || stem == "BETTER_STACK_QUERY" {
+		return nil
+	}
+	normStem := strings.ToLower(strings.ReplaceAll(stem, "_", "-"))
+	full := strings.ToLower(strings.ReplaceAll(strings.TrimSuffix(upper, "_URL"), "_", "-"))
+	for _, want := range []string{full, normStem} {
+		var exact []*relinkProducer
+		for _, p := range producers {
+			if strings.EqualFold(p.service.Name, want) || strings.EqualFold(p.service.OTelServiceName, want) {
+				exact = append(exact, p)
+			}
+		}
+		if len(exact) > 0 {
+			return exact
+		}
+	}
+	var out []*relinkProducer
+	for _, p := range producers {
+		ln := strings.ToLower(p.service.Name)
+		if ln == normStem ||
+			ln == normStem+"-api" ||
+			ln == normStem+"-svc" ||
+			ln == normStem+"-service" ||
+			ln == normStem+"-worker" ||
+			(len(normStem) >= 5 && strings.HasSuffix(ln, "-"+normStem)) ||
+			strings.TrimSuffix(strings.TrimSuffix(strings.TrimSuffix(ln, "-api"), "-svc"), "-service") == normStem {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+func isFrontendServiceName(name, repoPath string) bool {
+	ln := strings.ToLower(name)
+	rp := strings.ToLower(repoPath)
+	return rp == "ui" || rp == "frontend" || rp == "web" ||
+		strings.HasPrefix(rp, "apps/web") ||
+		ln == "ui" || ln == "frontend" || strings.HasSuffix(ln, "-ui") || strings.HasSuffix(ln, "-web") || strings.HasSuffix(ln, "-frontend")
+}
+
+func validRelinkCallSite(site string) string {
+	if site != "" && len(site) <= 4096 && fs.ValidPath(site) && sourceSite.MatchString(site) {
+		return site
+	}
+	return ""
+}

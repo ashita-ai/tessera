@@ -18,8 +18,19 @@ import (
 
 	"github.com/ashita-ai/tessera/internal/coordinator"
 	"github.com/ashita-ai/tessera/internal/domain"
+	"github.com/ashita-ai/tessera/internal/engine/openapi"
 	"github.com/ashita-ai/tessera/internal/store"
 )
+
+const stubServiceMetadataKey = "tessera.stub"
+
+func isStubService(svc *domain.Service) bool {
+	if svc == nil || svc.Metadata == nil {
+		return false
+	}
+	v, ok := svc.Metadata[stubServiceMetadataKey].(bool)
+	return ok && v
+}
 
 var sourceSite = regexp.MustCompile(`(?i)^[\p{L}\p{N}_.+ ()\[\]/-]+\.(?:go|tsx?|jsx?|[mc]js|py|java):[1-9][0-9]*$`)
 
@@ -453,17 +464,41 @@ func (g *GitSyncer) importDetected(
 		existing, err := g.store.GetServiceByName(ctx, ds.Name, env)
 		if err == nil {
 			updated := false
-			if existing.Kind == "" || (existing.Kind == domain.NodeService && kind != domain.NodeService) {
+			if isStubService(existing) && !ds.Stub {
 				existing.Kind = kind
+				existing.OwnerTeamID = resolveTeamID(ds.Name, kind)
+				existing.RepoURL = repoURL
+				existing.RepoPath = ds.RootPath
+				existing.Tier = tier
+				if otelName != "" {
+					existing.OTelServiceName = otelName
+				}
+				if ds.Language != "" {
+					existing.Language = ds.Language
+				}
+				if ds.RuntimeNeeds != nil {
+					existing.RuntimeNeeds = ds.RuntimeNeeds
+				}
+				tags := []string{"auto-discovered", ds.Source}
+				if kind != domain.NodeService {
+					tags = append(tags, string(kind))
+				}
+				existing.Tags = tags
+				delete(existing.Metadata, stubServiceMetadataKey)
 				updated = true
-			}
-			if existing.Language == "" && ds.Language != "" {
-				existing.Language = ds.Language
-				updated = true
-			}
-			if ds.RuntimeNeeds != nil {
-				existing.RuntimeNeeds = ds.RuntimeNeeds
-				updated = true
+			} else if !ds.Stub {
+				if existing.Kind == "" || (existing.Kind == domain.NodeService && kind != domain.NodeService) {
+					existing.Kind = kind
+					updated = true
+				}
+				if existing.Language == "" && ds.Language != "" {
+					existing.Language = ds.Language
+					updated = true
+				}
+				if ds.RuntimeNeeds != nil {
+					existing.RuntimeNeeds = ds.RuntimeNeeds
+					updated = true
+				}
 			}
 			if updated {
 				if err := g.store.UpdateService(ctx, existing); err != nil {
@@ -475,23 +510,40 @@ func (g *GitSyncer) importDetected(
 			continue
 		}
 
-		tags := []string{"auto-discovered", ds.Source}
-		if kind != domain.NodeService {
-			tags = append(tags, string(kind))
-		}
-		svc := &domain.Service{
-			Name:            ds.Name,
-			DisplayName:     ds.Name,
-			Environment:     env,
-			OwnerTeamID:     resolveTeamID(ds.Name, kind),
-			Kind:            kind,
-			Language:        ds.Language,
-			RuntimeNeeds:    ds.RuntimeNeeds,
-			RepoURL:         repoURL,
-			RepoPath:        ds.RootPath,
-			OTelServiceName: otelName,
-			Tier:            tier,
-			Tags:            tags,
+		var svc *domain.Service
+		if ds.Stub {
+			svc = &domain.Service{
+				Name:            ds.Name,
+				DisplayName:     ds.Name,
+				Environment:     env,
+				OwnerTeamID:     "",
+				Kind:            kind,
+				RepoURL:         "",
+				RepoPath:        "",
+				OTelServiceName: otelName,
+				Tier:            tier,
+				Tags:            []string{"auto-discovered", "stub"},
+				Metadata:        map[string]any{stubServiceMetadataKey: true},
+			}
+		} else {
+			tags := []string{"auto-discovered", ds.Source}
+			if kind != domain.NodeService {
+				tags = append(tags, string(kind))
+			}
+			svc = &domain.Service{
+				Name:            ds.Name,
+				DisplayName:     ds.Name,
+				Environment:     env,
+				OwnerTeamID:     resolveTeamID(ds.Name, kind),
+				Kind:            kind,
+				Language:        ds.Language,
+				RuntimeNeeds:    ds.RuntimeNeeds,
+				RepoURL:         repoURL,
+				RepoPath:        ds.RootPath,
+				OTelServiceName: otelName,
+				Tier:            tier,
+				Tags:            tags,
+			}
 		}
 		if err := g.store.CreateService(ctx, svc); err != nil {
 			// Handle race/existing service
@@ -558,6 +610,49 @@ func (g *GitSyncer) importDetected(
 		report.DependenciesInferred++
 	}
 
+	// Protect against cross-repo client OpenAPI snapshots before publishing contracts
+	// so unimplemented copies of another service's contract become consumer dependencies
+	// rather than duplicate producer contracts.
+	specsToPublish, snapshotDeps, err := g.filterCrossRepoClientSnapshots(ctx, detected, svcByName)
+	if err != nil {
+		return nil, fmt.Errorf("check cross-repo client snapshots: %w", err)
+	}
+	if len(snapshotDeps) > 0 {
+		snapshot.Dependencies = append(snapshot.Dependencies, snapshotDeps...)
+		report.DependenciesInferred += len(snapshotDeps)
+		detected.Specs = specsToPublish
+	}
+
+	// Persist discovered endpoints and outbound call signals for cross-repo relinking.
+	for _, ep := range detected.Endpoints {
+		svc := svcByName[ep.ServiceName]
+		if svc == nil {
+			continue
+		}
+		snapshot.Endpoints = append(snapshot.Endpoints, domain.ServiceEndpoint{
+			Origin:    origin,
+			ServiceID: svc.ID,
+			Host:      ep.Host,
+			BasePath:  ep.BasePath,
+			Source:    ep.Source,
+		})
+	}
+	for _, call := range detected.OutboundCalls {
+		svc := svcByName[call.Consumer]
+		if svc == nil {
+			continue
+		}
+		snapshot.OutboundCalls = append(snapshot.OutboundCalls, domain.OutboundCall{
+			Origin:            origin,
+			ConsumerServiceID: svc.ID,
+			Protocol:          call.Protocol,
+			OperationKey:      call.OperationKey,
+			TargetHost:        call.TargetHost,
+			TargetEnv:         call.TargetEnv,
+			CallSite:          call.CallSite,
+		})
+	}
+
 	// Failed imports leave holes in the consumer graph. Never evaluate a
 	// breaking update against a partial set of reviewers.
 	if len(report.Errors) > 0 {
@@ -570,7 +665,7 @@ func (g *GitSyncer) importDetected(
 
 	// Group specs by service and publish via Coordinator
 	specsByService := map[string][]coordinator.InterfaceSubmission{}
-	for _, sp := range detected.Specs {
+	for _, sp := range specsToPublish {
 		specsByService[sp.ServiceName] = append(specsByService[sp.ServiceName], coordinator.InterfaceSubmission{
 			InterfaceName:     sp.InterfaceName,
 			Protocol:          sp.Protocol,
@@ -611,7 +706,192 @@ func (g *GitSyncer) importDetected(
 		}
 	}
 
+	if _, err := RelinkStore(ctx, g.store); err != nil {
+		g.logger.Warn("cross-repo relink failed", "origin", origin, "err", err)
+	}
+
 	return report, nil
+}
+
+type storedOpenAPIProducer struct {
+	service domain.Service
+	iface   domain.ServiceInterface
+	inv     specInventory
+}
+
+func (g *GitSyncer) filterCrossRepoClientSnapshots(
+	ctx context.Context,
+	detected *AutoDetectResult,
+	svcByName map[string]*domain.Service,
+) ([]AutoDetectSpec, []domain.ServiceDependency, error) {
+	hasCandidate := false
+	for _, sp := range detected.Specs {
+		if sp.Protocol == domain.ProtocolOpenAPI && !sp.declared && !sp.workspaceReference && !strings.HasPrefix(sp.RelPath, "inferred:") {
+			hasCandidate = true
+			break
+		}
+	}
+	if !hasCandidate {
+		return detected.Specs, nil, nil
+	}
+
+	allSvcs, err := listAllActiveServices(ctx, g.store)
+	if err != nil {
+		return nil, nil, err
+	}
+	var producers []storedOpenAPIProducer
+	for _, svc := range allSvcs {
+		if svc.Kind != "" && svc.Kind != domain.NodeService {
+			continue
+		}
+		ifaces, err := g.store.ListInterfacesByService(ctx, svc.ID)
+		if err != nil {
+			return nil, nil, err
+		}
+		for _, iface := range ifaces {
+			if iface.Protocol != domain.ProtocolOpenAPI || iface.ActiveContractID == "" {
+				continue
+			}
+			contract, err := g.store.GetContract(ctx, iface.ActiveContractID)
+			if err != nil || contract == nil || contract.RawSpec == "" {
+				continue
+			}
+			var prodSig *codeSignals
+			if svc.RuntimeNeeds != nil && len(svc.RuntimeNeeds.ExposedRoutes) > 0 {
+				prodSig = newCodeSignals()
+				for _, r := range svc.RuntimeNeeds.ExposedRoutes {
+					prodSig.routes[r] = true
+				}
+			}
+			prodInv := inventory(AutoDetectSpec{
+				ServiceName: svc.Name,
+				RelPath:     iface.Name,
+				Protocol:    domain.ProtocolOpenAPI,
+				Content:     contract.RawSpec,
+			}, prodSig)
+			if len(prodInv.operations) == 0 {
+				continue
+			}
+			producers = append(producers, storedOpenAPIProducer{
+				service: svc,
+				iface:   iface,
+				inv:     prodInv,
+			})
+		}
+	}
+	if len(producers) == 0 {
+		return detected.Specs, nil, nil
+	}
+
+	keep := make([]AutoDetectSpec, 0, len(detected.Specs))
+	var extraDeps []domain.ServiceDependency
+	for _, sp := range detected.Specs {
+		if sp.Protocol != domain.ProtocolOpenAPI || sp.declared || sp.workspaceReference || strings.HasPrefix(sp.RelPath, "inferred:") {
+			keep = append(keep, sp)
+			continue
+		}
+		consumerSvc := svcByName[sp.ServiceName]
+		if consumerSvc == nil {
+			keep = append(keep, sp)
+			continue
+		}
+		var sig *codeSignals
+		if locs := detected.RouteLocations[sp.ServiceName]; len(locs) > 0 {
+			sig = newCodeSignals()
+			for r := range locs {
+				sig.routes[r] = true
+			}
+		}
+		info := inventory(sp, sig)
+		if len(info.operations) == 0 || len(info.implemented) > 0 {
+			keep = append(keep, sp)
+			continue
+		}
+
+		matchedIdx := -1
+		matchedOps := 0
+		ambiguous := false
+		for i, prod := range producers {
+			if prod.service.ID == consumerSvc.ID {
+				continue
+			}
+			overlap := crossRepoSnapshotOverlap(info, prod.inv)
+			if overlap == 0 {
+				continue
+			}
+			if matchedIdx != -1 && producers[matchedIdx].service.ID != prod.service.ID {
+				ambiguous = true
+				break
+			}
+			if matchedIdx == -1 || overlap > matchedOps {
+				matchedIdx = i
+				matchedOps = overlap
+			}
+		}
+		if matchedIdx < 0 || ambiguous {
+			keep = append(keep, sp)
+			continue
+		}
+		// Keep invalid client documents visible to strict validation.
+		if _, err := openapi.New().Parse(sp.Content); err != nil {
+			keep = append(keep, sp)
+			continue
+		}
+		winner := producers[matchedIdx]
+		detected.ClientSnapshots = append(detected.ClientSnapshots, domain.ClientSnapshot{
+			Consumer:          consumerSvc.Name,
+			Producer:          winner.service.Name,
+			RelPath:           sp.RelPath,
+			ProducerPath:      winner.iface.Name,
+			MatchedOperations: matchedOps,
+			MissingOperations: operationDifference(winner.inv, info),
+			ExtraOperations:   operationDifference(info, winner.inv),
+		})
+		extraDeps = append(extraDeps, domain.ServiceDependency{
+			ConsumerServiceID: consumerSvc.ID,
+			ProducerServiceID: winner.service.ID,
+			OperationKey:      "*",
+			Source:            domain.SourceStatic,
+			Status:            domain.DepActive,
+			Confidence:        0.85,
+		})
+	}
+	return keep, extraDeps, nil
+}
+
+func crossRepoSnapshotOverlap(client, producer specInventory) int {
+	if client.title == "" || client.title != producer.title {
+		return 0
+	}
+	if len(client.hosts) > 0 && len(producer.hosts) > 0 {
+		shared := false
+		for h := range client.hosts {
+			if producer.hosts[h] {
+				shared = true
+				break
+			}
+		}
+		if !shared {
+			return 0
+		}
+	}
+	prodShapes := make(map[string]bool, len(producer.operations))
+	for k := range producer.operations {
+		prodShapes[routeShape(k)] = true
+	}
+	overlap, nonProbe := 0, 0
+	for k := range client.operations {
+		if producer.operations[k] || prodShapes[routeShape(k)] {
+			overlap++
+			if !isProbe(k) {
+				nonProbe++
+			}
+		}
+	}
+	if nonProbe == 0 || 2*overlap < len(client.operations) {
+		return 0
+	}
+	return overlap
 }
 
 func (g *GitSyncer) resolveOptionalTeam(ctx context.Context, preferredTeamID string) string {

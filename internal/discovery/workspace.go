@@ -167,10 +167,27 @@ func (w *Workspace) Scan(ctx context.Context, opts AutoDetectOptions, visit func
 }
 
 // Only real declarations participate in collision detection. In particular,
-// a manifest dependency may legitimately point to a service in another input.
+// a manifest dependency may legitimately point to a service in another input,
+// and shared infrastructure nodes (databases, queues, external APIs) merge
+// cleanly when multiple workspace projects reference them.
 func (p *scanPlan) addProject(mount string, local *scanPlan, owners map[string]string) error {
 	for _, name := range sortedKeys(local.services) {
 		rec := local.services[name]
+		isInfra := rec.kind != "" && rec.kind != domain.NodeService
+		if isInfra {
+			if existing := findSharedInfraNode(p.services, name); existing != nil {
+				mergeSharedInfraNode(existing, rec)
+				// Ensure references in this mount still resolve to the canonical infra name.
+				if existing.name != name {
+					for i := range local.compose {
+						if local.compose[i].producer == name {
+							local.compose[i].producer = existing.name
+						}
+					}
+				}
+				continue
+			}
+		}
 		for _, host := range append(sortedKeys(rec.aliases), name) {
 			key := strings.ToLower(host)
 			if other := owners[key]; other != "" && other != mount {
@@ -215,6 +232,50 @@ func (p *scanPlan) addProject(mount string, local *scanPlan, owners map[string]s
 	maps.Copy(dst.ServiceTeams, src.ServiceTeams)
 	maps.Copy(dst.ServiceMeta, src.ServiceMeta)
 	return nil
+}
+
+func findSharedInfraNode(services map[string]*serviceRecord, name string) *serviceRecord {
+	if rec := services[name]; rec != nil && rec.kind != "" && rec.kind != domain.NodeService {
+		return rec
+	}
+	lower := strings.ToLower(name)
+	for _, existingName := range sortedKeys(services) {
+		rec := services[existingName]
+		if rec.kind != "" && rec.kind != domain.NodeService && strings.ToLower(existingName) == lower {
+			return rec
+		}
+	}
+	return nil
+}
+
+func mergeSharedInfraNode(dst, src *serviceRecord) {
+	dst.rootPath = ""
+	if dst.image == "" && src.image != "" {
+		dst.image = src.image
+	}
+	if len(src.aliases) > 0 {
+		if dst.aliases == nil {
+			dst.aliases = map[string]string{}
+		}
+		for k, v := range src.aliases {
+			if _, ok := dst.aliases[k]; !ok {
+				dst.aliases[k] = v
+			}
+		}
+	}
+	if len(src.kubeNamespaces) > 0 {
+		if dst.kubeNamespaces == nil {
+			dst.kubeNamespaces = map[string]bool{}
+		}
+		maps.Copy(dst.kubeNamespaces, src.kubeNamespaces)
+	}
+	for k := range src.ifaces {
+		dst.ifaces[k] = true
+	}
+	for k := range src.deps {
+		dst.deps[k] = true
+	}
+	dst.envVars = append(dst.envVars, src.envVars...)
 }
 
 type workspaceMount struct {

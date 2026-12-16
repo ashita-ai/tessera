@@ -24,6 +24,8 @@ type Manifest struct {
 	Environment  string              `yaml:"environment,omitempty" json:"environment,omitempty"`
 	Tier         domain.ServiceTier  `yaml:"tier,omitempty" json:"tier,omitempty"`
 	OTelName     string              `yaml:"otel_service_name,omitempty" json:"otel_service_name,omitempty"`
+	Hosts        []string            `yaml:"hosts,omitempty" json:"hosts,omitempty"`
+	EnvTargets   map[string]string   `yaml:"env_targets,omitempty" json:"env_targets,omitempty"`
 	Interfaces   []ManifestInterface `yaml:"interfaces" json:"interfaces"`
 	Dependencies []ManifestDep       `yaml:"dependencies,omitempty" json:"dependencies,omitempty"`
 }

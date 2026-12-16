@@ -266,6 +266,15 @@ func (s *Server) handleDiscoverScan(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, res)
 }
 
+func (s *Server) handleDiscoverRelink(w http.ResponseWriter, r *http.Request) {
+	report, err := discovery.RelinkStore(r.Context(), s.store)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, report)
+}
+
 func (s *Server) handleDiscoverDocker(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		AutoImport bool `json:"auto_import"`

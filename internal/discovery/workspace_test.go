@@ -258,3 +258,45 @@ func TestWorkspaceSkipsLinks(t *testing.T) {
 		t.Fatalf("followed symlink via explicit manifest: %v", err)
 	}
 }
+
+func TestWorkspaceSharedInfraNodesMergeCleanly(t *testing.T) {
+	root := t.TempDir()
+	a, b := filepath.Join(root, "orders"), filepath.Join(root, "shipping")
+	mustWriteFile(t, filepath.Join(a, "docker-compose.yml"), `services:
+  orders:
+    build: .
+    depends_on: [postgres, kafka]
+  postgres:
+    image: postgres:16
+  kafka:
+    image: bitnami/kafka:3.7
+`)
+	mustWriteFile(t, filepath.Join(a, "server.ts"), "app.get('/orders', handler)\n")
+	mustWriteFile(t, filepath.Join(b, "docker-compose.yml"), `services:
+  shipping:
+    build: .
+    depends_on: [postgres, kafka]
+  postgres:
+    image: postgres:16
+  kafka:
+    image: bitnami/kafka:3.7
+`)
+	mustWriteFile(t, filepath.Join(b, "server.ts"), "app.get('/shipments', handler)\n")
+
+	r, err := discovery.AutoDetectWorkspace([]string{a, b}, discovery.AutoDetectOptions{})
+	if err != nil {
+		t.Fatalf("shared infra collision failed workspace scan: %v", err)
+	}
+	checkMarkerNames(t, r, "orders", "shipping")
+	kinds := map[string]domain.NodeKind{}
+	for _, s := range r.Services {
+		kinds[s.Name] = s.Kind
+	}
+	if kinds["postgres"] != domain.NodeDatabase || kinds["kafka"] != domain.NodeQueue {
+		t.Fatalf("expected merged postgres database and kafka queue, got %+v", kinds)
+	}
+	reversed, err := discovery.AutoDetectWorkspace([]string{b, a}, discovery.AutoDetectOptions{})
+	if err != nil || !reflect.DeepEqual(r, reversed) {
+		t.Fatalf("shared infra merge depended on input order: %v", err)
+	}
+}

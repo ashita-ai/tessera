@@ -14,11 +14,19 @@ import (
 // A checkout may contain a release, deployment examples and independent
 // overlays. Match selectors within one directory and namespace. Only promote
 // an alias to repository scope when every definition agrees on its target.
+type repoIngressRoute struct {
+	namespace string
+	host      string
+	basePath  string
+	service   string
+}
+
 type repoKubernetes struct {
-	configs  map[configScope]*configEndpoints
-	pods     map[string]kubeLabelIndex
-	services map[string][]repoService
-	patches  map[string]map[string]bool
+	configs   map[configScope]*configEndpoints
+	pods      map[string]kubeLabelIndex
+	services  map[string][]repoService
+	ingresses []repoIngressRoute
+	patches   map[string]map[string]bool
 }
 
 // A fixture can share a workload name with the actual deployment and
@@ -116,6 +124,10 @@ func (r *repoKubernetes) read(data []byte, dir string, register registerService)
 			if len(doc.Metadata.Name) <= 253 && snapshotSubdomain.MatchString(doc.Metadata.Name) {
 				r.readEndpoints(dir, doc.Metadata, &node)
 			}
+			continue
+		}
+		if doc.Kind == "Ingress" && doc.APIVersion != "" {
+			r.readIngress(doc.Metadata.Namespace, &node)
 			continue
 		}
 		if doc.APIVersion == "" || !kubeKind(doc.Kind) {
@@ -229,7 +241,92 @@ func (r *repoKubernetes) resolve(svcs map[string]*serviceRecord, deps []domain.I
 			bindings[domain.KubernetesResource{Kind: "Service", Namespace: ns, Name: name}] = target
 		}
 	}
+	for _, ing := range r.ingresses {
+		target := bindings.service(ing.service, ing.namespace)
+		if target == "" {
+			if svcs[ing.service] != nil {
+				target = ing.service
+			}
+		}
+		rec := svcs[target]
+		if rec == nil {
+			continue
+		}
+		if ing.host != "" {
+			if rec.declaredHosts == nil {
+				rec.declaredHosts = map[string]bool{}
+			}
+			rec.declaredHosts[ing.host] = true
+		}
+		if ing.basePath != "" && !containsString(rec.declaredBasePaths, ing.basePath) {
+			rec.declaredBasePaths = append(rec.declaredBasePaths, ing.basePath)
+		}
+		rec.declaredEndpoints = append(rec.declaredEndpoints, DiscoveredEndpoint{
+			ServiceName: rec.name,
+			Host:        ing.host,
+			BasePath:    ing.basePath,
+			Source:      "kubernetes",
+		})
+	}
 	return bindings
+}
+
+func (r *repoKubernetes) readIngress(ns string, node *yaml.Node) {
+	if ns == "" {
+		ns = "default"
+	}
+	var ing struct {
+		Spec struct {
+			Rules []struct {
+				Host string `yaml:"host"`
+				HTTP struct {
+					Paths []struct {
+						Path    string `yaml:"path"`
+						Backend struct {
+							Service struct {
+								Name string `yaml:"name"`
+							} `yaml:"service"`
+							ServiceName string `yaml:"serviceName"`
+						} `yaml:"backend"`
+					} `yaml:"paths"`
+				} `yaml:"http"`
+			} `yaml:"rules"`
+		} `yaml:"spec"`
+	}
+	if err := node.Decode(&ing); err != nil {
+		return
+	}
+	for _, rule := range ing.Spec.Rules {
+		host := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(rule.Host), "."))
+		if host == "" || host == "localhost" || host == "127.0.0.1" || strings.ContainsAny(host, "*?{} \t\r\n") {
+			continue
+		}
+		for _, p := range rule.HTTP.Paths {
+			svcName := strings.TrimSpace(p.Backend.Service.Name)
+			if svcName == "" {
+				svcName = strings.TrimSpace(p.Backend.ServiceName)
+			}
+			if svcName == "" {
+				continue
+			}
+			bp := cleanServerBasePath(p.Path)
+			r.ingresses = append(r.ingresses, repoIngressRoute{
+				namespace: ns,
+				host:      host,
+				basePath:  bp,
+				service:   svcName,
+			})
+		}
+	}
+}
+
+func containsString(list []string, target string) bool {
+	for _, item := range list {
+		if item == target {
+			return true
+		}
+	}
+	return false
 }
 
 func (b repoBindings) service(name, namespace string) string {
@@ -271,6 +368,26 @@ func indexServiceHosts(svcs map[string]*serviceRecord) map[string]*serviceRecord
 			if svcs[alias] == nil {
 				hosts[alias] = rec
 			}
+		}
+	}
+	declaredOwners := map[string]*serviceRecord{}
+	ambiguous := map[string]bool{}
+	for _, name := range sortedKeys(svcs) {
+		rec := svcs[name]
+		for host := range rec.declaredHosts {
+			if hosts[host] != nil {
+				continue
+			}
+			if prev, ok := declaredOwners[host]; ok && prev != rec {
+				ambiguous[host] = true
+				continue
+			}
+			declaredOwners[host] = rec
+		}
+	}
+	for host, rec := range declaredOwners {
+		if !ambiguous[host] {
+			hosts[host] = rec
 		}
 	}
 	return hosts

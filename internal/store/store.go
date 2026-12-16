@@ -38,10 +38,19 @@ type AuditFilter struct {
 // DiscoverySnapshot contains only inferred evidence. Declarations and measured
 // traffic have independent lifetimes and are never retired on a rescan.
 type DiscoverySnapshot struct {
-	Origin       string          // stable scan identifier, never a raw repository URL or local path
-	Namespaces   map[string]bool // nil refreshes the entire origin
-	Bindings     map[domain.KubernetesResource]string
-	Dependencies []domain.ServiceDependency
+	Origin        string          // stable scan identifier, never a raw repository URL or local path
+	Namespaces    map[string]bool // nil refreshes the entire origin
+	Bindings      map[domain.KubernetesResource]string
+	Dependencies  []domain.ServiceDependency
+	Endpoints     []domain.ServiceEndpoint
+	OutboundCalls []domain.OutboundCall
+}
+
+// StaticDependencyKey identifies a static consumer->producer operation edge.
+type StaticDependencyKey struct {
+	ConsumerServiceID string
+	ProducerServiceID string
+	OperationKey      string
 }
 
 // GraphSummary describes a service without loading contract or review bodies.
@@ -86,6 +95,10 @@ type Store interface {
 	GetServiceByOTelName(ctx context.Context, otelName string) (*domain.Service, error)
 	GetKubernetesBinding(ctx context.Context, resource domain.KubernetesResource) (*domain.KubernetesBinding, error)
 	ReplaceDiscovery(ctx context.Context, snapshot DiscoverySnapshot) error
+	ListServiceEndpoints(ctx context.Context) ([]domain.ServiceEndpoint, error)
+	ListOutboundCalls(ctx context.Context) ([]domain.OutboundCall, error)
+	ListDiscoveryOrigins(ctx context.Context, prefix string) ([]string, error)
+	ListDirectStaticDependencyKeys(ctx context.Context) (map[StaticDependencyKey]bool, error)
 	ListServices(ctx context.Context, f ServiceFilter) ([]domain.Service, error)
 	UpdateService(ctx context.Context, s *domain.Service) error
 	DeleteService(ctx context.Context, id string) error
