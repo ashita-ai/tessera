@@ -148,6 +148,57 @@ func (idx *queueContractIndex) observe(svcName, relPath, content string) {
 	}
 }
 
+func parseManifestQueueBinding(raw string) (broker, name string, ok bool) {
+	s := strings.TrimSpace(raw)
+	if s == "" || strings.HasPrefix(s, "$") {
+		return "", "", false
+	}
+	broker = "declared"
+	name = s
+	if pfx, rest, hasColon := strings.Cut(s, ":"); hasColon {
+		switch strings.ToLower(strings.TrimSpace(pfx)) {
+		case "kafka", "rabbitmq", "nats", "sqs", "bullmq":
+			broker = strings.ToLower(strings.TrimSpace(pfx))
+			name = strings.TrimSpace(rest)
+		}
+	}
+	if name == "" || strings.HasPrefix(name, "$") || !validQueueName(name) {
+		return "", "", false
+	}
+	return broker, name, true
+}
+
+func (idx *queueContractIndex) addManifestBindings(manifests []ManifestWithPath) {
+	for _, mw := range manifests {
+		svc := strings.TrimSpace(mw.Manifest.Service)
+		if svc == "" || mw.RelPath == "" {
+			continue
+		}
+		loc := mw.RelPath + ":1"
+		addList := func(items []string, kind, role string) {
+			for _, raw := range items {
+				broker, name, ok := parseManifestQueueBinding(raw)
+				if !ok {
+					continue
+				}
+				idx.add(queueEvent{
+					service:  svc,
+					broker:   broker,
+					kind:     kind,
+					role:     role,
+					name:     name,
+					tier:     1,
+					location: loc,
+				})
+			}
+		}
+		addList(mw.Manifest.ProducesTopics, "topic", "producer")
+		addList(mw.Manifest.ConsumesTopics, "topic", "consumer")
+		addList(mw.Manifest.ProducesQueues, "queue", "producer")
+		addList(mw.Manifest.ConsumesQueues, "queue", "consumer")
+	}
+}
+
 func (idx *queueContractIndex) resolve(signalsBySvc map[string]*codeSignals, res *AutoDetectResult, addDep func(domain.InferredDepInfo)) {
 	idx.flushPendingGo()
 	if len(idx.events) == 0 {
@@ -165,8 +216,11 @@ func (idx *queueContractIndex) resolve(signalsBySvc map[string]*codeSignals, res
 	})
 
 	type hostKey struct{ kind, broker, name string }
+	type nameKey struct{ kind, name string }
 	type envKey struct{ kind, broker, env string }
 	producersByHost := map[hostKey][]queueEvent{}
+	producersByName := map[nameKey][]queueEvent{}
+	declaredProducersByName := map[nameKey][]queueEvent{}
 	producersByEnv := map[envKey][]queueEvent{}
 
 	for _, ev := range idx.events {
@@ -186,8 +240,14 @@ func (idx *queueContractIndex) resolve(signalsBySvc map[string]*codeSignals, res
 			BasePath:    ev.basePath(),
 			Source:      ev.kind,
 		})
-		hk := hostKey{ev.kind, ev.broker, strings.ToLower(ev.name)}
+		lowerName := strings.ToLower(ev.name)
+		hk := hostKey{ev.kind, ev.broker, lowerName}
 		producersByHost[hk] = append(producersByHost[hk], ev)
+		nk := nameKey{ev.kind, lowerName}
+		producersByName[nk] = append(producersByName[nk], ev)
+		if ev.broker == "declared" {
+			declaredProducersByName[nk] = append(declaredProducersByName[nk], ev)
+		}
 		if bp := ev.basePath(); bp != "" {
 			ek := envKey{ev.kind, ev.broker, strings.ToUpper(bp)}
 			producersByEnv[ek] = append(producersByEnv[ek], ev)
@@ -207,8 +267,16 @@ func (idx *queueContractIndex) resolve(signalsBySvc map[string]*codeSignals, res
 			CallSite:     ev.location,
 		})
 
-		hk := hostKey{ev.kind, ev.broker, strings.ToLower(ev.name)}
-		candidates := producersByHost[hk]
+		lowerName := strings.ToLower(ev.name)
+		hk := hostKey{ev.kind, ev.broker, lowerName}
+		nk := nameKey{ev.kind, lowerName}
+		var candidates []queueEvent
+		if ev.broker == "declared" {
+			candidates = producersByName[nk]
+		} else {
+			candidates = append(candidates, producersByHost[hk]...)
+			candidates = append(candidates, declaredProducersByName[nk]...)
+		}
 		if len(candidates) == 0 && ev.basePath() != "" {
 			ek := envKey{ev.kind, ev.broker, strings.ToUpper(ev.basePath())}
 			candidates = producersByEnv[ek]

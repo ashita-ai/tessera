@@ -409,3 +409,211 @@ func handleSpec(w http.ResponseWriter, r *http.Request) {
 		t.Fatalf("expected wire_const hit for zzz/wire/paths.go via targeted ImportsOnly scan, got %+v", defs)
 	}
 }
+
+func TestImpactWireGoWorkflowInputOutputAndHandlerBody(t *testing.T) {
+	p := newRangeFixture(t)
+	p.write("go.mod", "module example.test/workflows\ngo 1.24\n")
+	p.write("compose.yaml", `services:
+  storage-worker:
+    build: ./services/storage-worker
+  storage-api:
+    build: ./services/storage-api
+`)
+	// Generic DBOS wrapper in a sibling package (registration file does NOT import dbos directly).
+	p.write("pkg/wfreg/register.go", `package wfreg
+
+import "github.com/dbos-inc/dbos-transact-golang/dbos"
+
+type Context = dbos.DBOSContext
+
+func RegisterWorkflow[P, R any](ctx Context, name string, fn dbos.Workflow[P, R]) {
+	dbos.RegisterWorkflow(ctx, fn, dbos.WithWorkflowName(name))
+}
+`)
+	// Sibling constants file
+	p.write("services/storage-worker/names.go", `package worker
+
+const (
+	WorkflowResize = "resize_storage"
+	WorkflowBackup = "backup_storage"
+	WorkflowUnused = "prune_storage"
+)
+`)
+	// Workflow input/output structs + transitive nested struct + unrelated sibling workflow structs + worker receiver struct.
+	p.write("services/storage-worker/types.go", `package worker
+
+type ResizeQuota struct {
+	MaxIOPS int `+"`json:\"max_iops\"`"+`
+}
+
+type ResizeInput struct {
+	ClusterID string      `+"`json:\"cluster_id\"`"+`
+	SizeGB    int         `+"`json:\"size_gb\"`"+`
+	Quota     ResizeQuota `+"`json:\"quota\"`"+`
+}
+
+type ResizeOutput struct {
+	OperationID string `+"`json:\"operation_id\"`"+`
+}
+
+type BackupInput struct {
+	ClusterID string `+"`json:\"cluster_id\"`"+`
+}
+
+type BackupOutput struct {
+	SnapshotID string `+"`json:\"snapshot_id\"`"+`
+}
+
+type PruneInput struct {
+	ClusterID string `+"`json:\"cluster_id\"`"+`
+}
+
+type PruneOutput struct {
+	Deleted int `+"`json:\"deleted\"`"+`
+}
+
+type Worker struct {
+	DefaultPrune PruneInput
+}
+`)
+	// Workflow handler implementations in a sibling file (package function + receiver method).
+	p.write("services/storage-worker/handlers.go", `package worker
+
+import "example.test/workflows/pkg/wfreg"
+
+func resizeStorage(ctx wfreg.Context, req ResizeInput) (ResizeOutput, error) {
+	_ = req.Quota.MaxIOPS
+	return ResizeOutput{OperationID: req.ClusterID}, nil
+}
+
+func (w *Worker) backupStorage(ctx wfreg.Context, req BackupInput) (BackupOutput, error) {
+	return BackupOutput{SnapshotID: req.ClusterID}, nil
+}
+
+func pruneStorage(ctx wfreg.Context, req PruneInput) (PruneOutput, error) {
+	return PruneOutput{Deleted: 1}, nil
+}
+`)
+	// Workflow registrations using both generic wrapper (no direct dbos import) and direct dbos.RegisterWorkflow.
+	p.write("services/storage-worker/register.go", `package worker
+
+import (
+	"github.com/dbos-inc/dbos-transact-golang/dbos"
+
+	"example.test/workflows/pkg/wfreg"
+)
+
+func Register(ctx wfreg.Context, w *Worker) {
+	wfreg.RegisterWorkflow[ResizeInput, ResizeOutput](ctx, WorkflowResize, resizeStorage)
+	dbos.RegisterWorkflow(ctx, w.backupStorage, dbos.WithWorkflowName(WorkflowBackup))
+	wfreg.RegisterWorkflow(ctx, WorkflowUnused, pruneStorage)
+}
+`)
+	// Cross-service caller enqueuing resize_storage and backup_storage (NOT prune_storage).
+	p.write("services/storage-api/client.go", `package api
+
+import "github.com/dbos-inc/dbos-transact-golang/dbos"
+
+func EnqueueAll(ctx dbos.DBOSContext) {
+	q := dbos.NewWorkflowQueue(ctx, "storage-q")
+	_, _ = dbos.Enqueue[string](ctx, q, "resize_storage", "c-1")
+	_, _ = dbos.Enqueue[string](ctx, q, "backup_storage", "c-1")
+}
+`)
+	p.save()
+
+	project, err := NewProject(t.Context(), p.dir, "HEAD", "", false, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// (a) Interior body lines of Go DBOS workflow functions (generic wrapper + direct dbos.RegisterWorkflow method).
+	bodyCases := []struct {
+		name   string
+		line   int
+		wantOp string
+	}{
+		{"generic wrapper func body", 6, "WORKFLOW resize_storage"},
+		{"direct dbos method body", 11, "WORKFLOW backup_storage"},
+	}
+	for _, tc := range bodyCases {
+		t.Run(tc.name, func(t *testing.T) {
+			raw, err := project.Impact(t.Context(), "services/storage-worker/handlers.go", tc.line, 10, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			rep := raw.(ImpactReport)
+			if rep.Status != "located" || rep.Total != 1 {
+				t.Fatalf("%s: status=%s total=%d results=%+v", tc.name, rep.Status, rep.Total, rep.Results)
+			}
+			hit := rep.Results[0]
+			if hit.Service != "storage-worker" || hit.Operation != tc.wantOp {
+				t.Fatalf("%s: unexpected hit %+v", tc.name, hit)
+			}
+			if !slices.Contains(hit.MatchedBy, "handler") {
+				t.Errorf("%s: expected MatchedBy=[handler], got %v", tc.name, hit.MatchedBy)
+			}
+			if len(hit.Calls) != 1 || hit.Calls[0].Consumer != "storage-api" {
+				t.Errorf("%s: expected storage-api caller, got %+v", tc.name, hit.Calls)
+			}
+		})
+	}
+
+	// (b) Editing fields inside workflow input/output Go structs (including transitive nested struct).
+	structCases := []struct {
+		name   string
+		line   int
+		wantOp string
+	}{
+		{"ResizeInput field", 9, "WORKFLOW resize_storage"},
+		{"ResizeQuota transitive field", 4, "WORKFLOW resize_storage"},
+		{"ResizeOutput field", 14, "WORKFLOW resize_storage"},
+		{"BackupInput field", 18, "WORKFLOW backup_storage"},
+		{"BackupOutput field", 22, "WORKFLOW backup_storage"},
+	}
+	for _, tc := range structCases {
+		t.Run(tc.name, func(t *testing.T) {
+			raw, err := project.Impact(t.Context(), "services/storage-worker/types.go", tc.line, 10, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			rep := raw.(ImpactReport)
+			if rep.Status != "located" || rep.Total != 1 {
+				t.Fatalf("%s (line %d): status=%s total=%d results=%+v", tc.name, tc.line, rep.Status, rep.Total, rep.Results)
+			}
+			hit := rep.Results[0]
+			if hit.Service != "storage-worker" || hit.Operation != tc.wantOp {
+				t.Fatalf("%s: unexpected hit %+v", tc.name, hit)
+			}
+			if !slices.Equal(hit.MatchedBy, []string{"wire_type"}) {
+				t.Errorf("%s: expected MatchedBy=[wire_type], got %v", tc.name, hit.MatchedBy)
+			}
+			if len(hit.Calls) != 1 || hit.Calls[0].Consumer != "storage-api" {
+				t.Errorf("%s: expected storage-api caller, got %+v", tc.name, hit.Calls)
+			}
+		})
+	}
+
+	// (c) Unaffected sibling workflow PruneInput MUST ONLY match WORKFLOW prune_storage (NOT backup_storage via Worker receiver!) and have 0 callers.
+	rawPrune, err := project.Impact(t.Context(), "services/storage-worker/types.go", 26, 10, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pruneRep := rawPrune.(ImpactReport)
+	if pruneRep.Status != "located" || pruneRep.Total != 1 || pruneRep.Results[0].Operation != "WORKFLOW prune_storage" {
+		t.Fatalf("expected PruneInput to match ONLY WORKFLOW prune_storage, got %+v", pruneRep)
+	}
+	if len(pruneRep.Results[0].Calls) != 0 {
+		t.Fatalf("unaffected workflow prune_storage should have 0 callers, got %+v", pruneRep.Results[0].Calls)
+	}
+
+	// Editing the method receiver struct Worker must NOT falsely trigger backup_storage.
+	rawWorker, err := project.Impact(t.Context(), "services/storage-worker/types.go", 34, 10, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	workerRep := rawWorker.(ImpactReport)
+	if workerRep.Status != "unresolved" || workerRep.Total != 0 {
+		t.Fatalf("expected Worker receiver struct to stay unresolved, got %+v", workerRep)
+	}
+}

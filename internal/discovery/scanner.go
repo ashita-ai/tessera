@@ -24,9 +24,13 @@ type Manifest struct {
 	Environment  string              `yaml:"environment,omitempty" json:"environment,omitempty"`
 	Tier         domain.ServiceTier  `yaml:"tier,omitempty" json:"tier,omitempty"`
 	OTelName     string              `yaml:"otel_service_name,omitempty" json:"otel_service_name,omitempty"`
-	Hosts        []string            `yaml:"hosts,omitempty" json:"hosts,omitempty"`
-	EnvTargets   map[string]string   `yaml:"env_targets,omitempty" json:"env_targets,omitempty"`
-	Interfaces   []ManifestInterface `yaml:"interfaces" json:"interfaces"`
+	Hosts          []string            `yaml:"hosts,omitempty" json:"hosts,omitempty"`
+	EnvTargets     map[string]string   `yaml:"env_targets,omitempty" json:"env_targets,omitempty"`
+	ProducesTopics []string            `yaml:"produces_topics,omitempty" json:"produces_topics,omitempty"`
+	ConsumesTopics []string            `yaml:"consumes_topics,omitempty" json:"consumes_topics,omitempty"`
+	ProducesQueues []string            `yaml:"produces_queues,omitempty" json:"produces_queues,omitempty"`
+	ConsumesQueues []string            `yaml:"consumes_queues,omitempty" json:"consumes_queues,omitempty"`
+	Interfaces     []ManifestInterface `yaml:"interfaces" json:"interfaces"`
 	Dependencies []ManifestDep       `yaml:"dependencies,omitempty" json:"dependencies,omitempty"`
 }
 

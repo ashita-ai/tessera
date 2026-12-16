@@ -350,6 +350,31 @@ func jsIndexFileFunctions(file string, tokens []jsToken) map[string]HandlerSpan 
 		if j >= len(tokens) {
 			break
 		}
+		// [export] [default] class Name ... { ... } -> index ClassName.methodName
+		if j+1 < len(tokens) && startsTokens(tokens[j:], "class") &&
+			!tokens[j+1].literal && !tokens[j+1].skipped && jsName.MatchString(tokens[j+1].value) {
+			className := tokens[j+1].value
+			bodyOpen := -1
+			for k := j + 2; k < len(tokens) && k < j+64; k++ {
+				if tokens[k].literal || tokens[k].skipped {
+					continue
+				}
+				if tokens[k].value == "{" {
+					bodyOpen = k
+					break
+				}
+				if tokens[k].value == ";" {
+					break
+				}
+			}
+			if bodyOpen >= 0 {
+				if bodyClose := jsMatchDelim(tokens, bodyOpen); bodyClose > bodyOpen {
+					jsIndexClassMethods(file, className, tokens, bodyOpen+1, bodyClose, record)
+					i = bodyClose
+					continue
+				}
+			}
+		}
 		// [export] [async] function name(...) { ... }
 		fnIdx := j
 		if startsTokens(tokens[fnIdx:], "async") {
@@ -386,6 +411,127 @@ func jsIndexFileFunctions(file string, tokens []jsToken) map[string]HandlerSpan 
 		}
 	}
 	return funcs
+}
+
+func jsIndexClassMethods(file, className string, tokens []jsToken, startIdx, endIdx int, record func(string, int, int)) {
+	depth := 0
+	for i := startIdx; i < endIdx; i++ {
+		t := tokens[i]
+		if t.literal || t.skipped {
+			continue
+		}
+		switch t.value {
+		case "{":
+			depth++
+			continue
+		case "}":
+			if depth > 0 {
+				depth--
+			}
+			continue
+		}
+		if depth != 0 {
+			continue
+		}
+		if t.value == "@" {
+			i = jsSkipDecorator(tokens, i, endIdx) - 1
+			continue
+		}
+		startLine := t.line
+		j := i
+		for j < endIdx && !tokens[j].literal && !tokens[j].skipped && isJSMethodModifier(tokens[j].value) {
+			j++
+		}
+		if j >= endIdx || tokens[j].literal || tokens[j].skipped || !jsName.MatchString(tokens[j].value) {
+			continue
+		}
+		methodName := tokens[j].value
+		if methodName == "constructor" || methodName == "if" || methodName == "for" || methodName == "while" || methodName == "switch" || methodName == "return" {
+			continue
+		}
+		k := jsSkipGenerics(tokens, j+1)
+		if k >= endIdx || !startsTokens(tokens[k:], "(") {
+			continue
+		}
+		closeParen := jsMatchDelim(tokens, k)
+		if closeParen < 0 || closeParen >= endIdx {
+			continue
+		}
+		bodyStart := jsFindBodyBrace(tokens, closeParen+1)
+		if bodyStart < 0 || bodyStart >= endIdx {
+			continue
+		}
+		closeBrace := jsMatchDelim(tokens, bodyStart)
+		if closeBrace < 0 || closeBrace >= endIdx {
+			continue
+		}
+		record(className+"."+methodName, startLine, tokens[closeBrace].line)
+		i = closeBrace
+	}
+}
+
+func isJSMethodModifier(tok string) bool {
+	switch tok {
+	case "public", "private", "protected", "static", "async", "readonly", "override":
+		return true
+	}
+	return false
+}
+
+func jsSkipDecorator(tokens []jsToken, startIdx, limit int) int {
+	i := startIdx + 1
+	for i < limit && !tokens[i].literal && !tokens[i].skipped && jsName.MatchString(tokens[i].value) {
+		i++
+		if i < limit && startsTokens(tokens[i:], ".") {
+			i++
+			continue
+		}
+		break
+	}
+	if i < limit && startsTokens(tokens[i:], "(") {
+		if closeParen := jsMatchDelim(tokens, i); closeParen >= 0 && closeParen < limit {
+			i = closeParen + 1
+		}
+	}
+	return i
+}
+
+func indexJSDBOSDecoratorSpan(file string, tokens []jsToken, atIdx int) (HandlerSpan, bool) {
+	startLine := tokens[atIdx].line
+	i := jsSkipDecorator(tokens, atIdx, len(tokens))
+	// Skip stacked decorators before the method header.
+	for i < len(tokens) && startsTokens(tokens[i:], "@") {
+		i = jsSkipDecorator(tokens, i, len(tokens))
+	}
+	for i < len(tokens) && !tokens[i].literal && !tokens[i].skipped && isJSMethodModifier(tokens[i].value) {
+		i++
+	}
+	if i >= len(tokens) || tokens[i].literal || tokens[i].skipped || !jsName.MatchString(tokens[i].value) {
+		return HandlerSpan{}, false
+	}
+	methodName := tokens[i].value
+	k := jsSkipGenerics(tokens, i+1)
+	if k >= len(tokens) || !startsTokens(tokens[k:], "(") {
+		return HandlerSpan{}, false
+	}
+	closeParen := jsMatchDelim(tokens, k)
+	if closeParen < 0 {
+		return HandlerSpan{}, false
+	}
+	bodyStart := jsFindBodyBrace(tokens, closeParen+1)
+	if bodyStart < 0 {
+		return HandlerSpan{}, false
+	}
+	closeBrace := jsMatchDelim(tokens, bodyStart)
+	if closeBrace < 0 {
+		return HandlerSpan{}, false
+	}
+	return HandlerSpan{
+		File:  file,
+		Name:  methodName,
+		Start: startLine,
+		End:   tokens[closeBrace].line,
+	}, true
 }
 
 func indexJSSpans(file, src string, locations map[int]string, out map[string]HandlerSpan) {
@@ -425,7 +571,7 @@ func indexJSSpans(file, src string, locations map[int]string, out map[string]Han
 			continue
 		}
 
-		// Pattern 1: Next.js App Router top-level exports
+		// Pattern 1: Top-level exports (Next.js App Router + Temporal exported workflows/activities)
 		if braceDepth == 0 && t.value == "export" {
 			if nextIdx := indexNextJSExportSpan(file, tokens, i, locations, funcs, record); nextIdx > i {
 				i = nextIdx
@@ -433,7 +579,55 @@ func indexJSSpans(file, src string, locations map[int]string, out map[string]Han
 			}
 		}
 
-		// Pattern 2: Express / Fastify / Hono `.verb(path, ..., handler)` calls
+		// Pattern 2: @DBOS.workflow(...) decorator on TS class methods
+		if startsTokens(tokens[i:], "@", "DBOS", ".", "workflow") {
+			if loc := locations[t.line]; loc != "" {
+				if span, ok := indexJSDBOSDecoratorSpan(file, tokens, i); ok {
+					record(loc, span)
+				}
+			}
+			continue
+		}
+
+		// Pattern 3: DBOS.registerWorkflow(fn[, opts]) calls
+		if i >= 2 && startsTokens(tokens[i-2:], "DBOS", ".", "registerWorkflow") {
+			loc := locations[t.line]
+			if loc == "" {
+				loc = locations[tokens[i-2].line]
+			}
+			if loc != "" {
+				openIdx := jsSkipGenerics(tokens, i+1)
+				if openIdx < len(tokens) && startsTokens(tokens[openIdx:], "(") {
+					if closeIdx := jsMatchDelim(tokens, openIdx); closeIdx >= 0 {
+						parts := jsCallParts(tokens[openIdx+1 : closeIdx])
+						if len(parts) >= 1 {
+							handlerArg := parts[0]
+							switch {
+							case len(handlerArg) == 1 && !handlerArg[0].literal && !handlerArg[0].skipped && jsName.MatchString(handlerArg[0].value):
+								if fnSpan, ok := funcs[handlerArg[0].value]; ok {
+									record(loc, fnSpan)
+								}
+							case len(handlerArg) == 3 && !handlerArg[0].literal && !handlerArg[0].skipped && jsName.MatchString(handlerArg[0].value) &&
+								startsTokens(handlerArg[1:], ".") && !handlerArg[2].literal && !handlerArg[2].skipped && jsName.MatchString(handlerArg[2].value):
+								if fnSpan, ok := funcs[handlerArg[0].value+"."+handlerArg[2].value]; ok {
+									record(loc, fnSpan)
+								}
+							case jsHasInlineHandler(handlerArg):
+								record(loc, HandlerSpan{
+									File:  file,
+									Name:  jsInlineHandlerName(handlerArg),
+									Start: tokens[i-2].line,
+									End:   tokens[closeIdx].line,
+								})
+							}
+						}
+					}
+				}
+			}
+			continue
+		}
+
+		// Pattern 4: Express / Fastify / Hono `.verb(path, ..., handler)` calls
 		loc := locations[t.line]
 		if loc == "" || i == 0 || !startsTokens(tokens[i-1:], ".") {
 			continue
@@ -490,35 +684,43 @@ func indexNextJSExportSpan(
 		return exportIdx
 	}
 
-	// 1. export [async] function METHOD(...) { ... }
+	// 1. export [async] function NAME(...) { ... }
 	j := 0
 	if startsTokens(rest[j:], "async") {
 		j++
 	}
 	if j+2 < len(rest) && startsTokens(rest[j:], "function") &&
-		!rest[j+1].literal && !rest[j+1].skipped && isNextJSHTTPMethod(rest[j+1].value) &&
-		startsTokens(rest[j+2:], "(") {
-		method := rest[j+1].value
-		loc := locations[rest[j+1].line]
-		if loc == "" {
-			loc = locations[exportLine]
-		}
-		if endIdx, ok := jsFunctionEnd(tokens, exportIdx+1); ok {
-			if loc != "" {
-				record(loc, HandlerSpan{File: file, Name: method, Start: exportLine, End: tokens[endIdx].line})
+		!rest[j+1].literal && !rest[j+1].skipped && jsName.MatchString(rest[j+1].value) {
+		fnName := rest[j+1].value
+		afterName := jsSkipGenerics(rest, j+2)
+		if afterName < len(rest) && startsTokens(rest[afterName:], "(") {
+			loc := locations[rest[j+1].line]
+			if loc == "" {
+				loc = locations[exportLine]
 			}
-			return endIdx
+			if isNextJSHTTPMethod(fnName) || loc != "" {
+				if endIdx, ok := jsFunctionEnd(tokens, exportIdx+1); ok {
+					if loc != "" {
+						record(loc, HandlerSpan{File: file, Name: fnName, Start: exportLine, End: tokens[endIdx].line})
+					}
+					return endIdx
+				}
+			}
 		}
 		return exportIdx
 	}
 
-	// 2. export (const|let) METHOD [: Type] = ...
+	// 2. export (const|let) NAME [: Type] = ...
 	if len(rest) >= 3 && (startsTokens(rest, "const") || startsTokens(rest, "let")) &&
-		!rest[1].literal && !rest[1].skipped && isNextJSHTTPMethod(rest[1].value) {
-		method := rest[1].value
+		!rest[1].literal && !rest[1].skipped && jsName.MatchString(rest[1].value) {
+		name := rest[1].value
+		isNextMethod := isNextJSHTTPMethod(name)
 		loc := locations[rest[1].line]
 		if loc == "" {
 			loc = locations[exportLine]
+		}
+		if !isNextMethod && loc == "" {
+			return exportIdx
 		}
 		after := rest[2:]
 		if startsTokens(after, ":") {
@@ -533,9 +735,12 @@ func indexNextJSExportSpan(
 		}
 		if endIdx, ok := jsFunctionEnd(tokens, rhsIdx); ok {
 			if loc != "" {
-				record(loc, HandlerSpan{File: file, Name: method, Start: exportLine, End: tokens[endIdx].line})
+				record(loc, HandlerSpan{File: file, Name: name, Start: exportLine, End: tokens[endIdx].line})
 			}
 			return endIdx
+		}
+		if !isNextMethod {
+			return exportIdx
 		}
 		rhsEnd := jsExprEnd(tokens, rhsIdx)
 		if loc != "" {
@@ -546,7 +751,7 @@ func indexNextJSExportSpan(
 					return rhsEnd
 				}
 			}
-			record(loc, HandlerSpan{File: file, Name: method, Start: exportLine, End: tokens[rhsEnd].line})
+			record(loc, HandlerSpan{File: file, Name: name, Start: exportLine, End: tokens[rhsEnd].line})
 		}
 		return rhsEnd
 	}

@@ -847,7 +847,19 @@ func scanGoFileWireRefs(
 		endLine := set.PositionFor(call.End(), false).Line
 		lparenLine := set.PositionFor(call.Lparen, false).Line
 		selLine := 0
-		if sel, ok := call.Fun.(*ast.SelectorExpr); ok {
+		fun := call.Fun
+		for {
+			switch f := ast.Unparen(fun).(type) {
+			case *ast.IndexExpr:
+				fun = f.X
+				continue
+			case *ast.IndexListExpr:
+				fun = f.X
+				continue
+			}
+			break
+		}
+		if sel, ok := ast.Unparen(fun).(*ast.SelectorExpr); ok {
 			selLine = set.PositionFor(sel.Sel.Pos(), false).Line
 		}
 		matchLines := func(lineSet map[int][]reviewOperation, dst *[]lineSpanOp) {
@@ -1000,6 +1012,14 @@ func scanGoFileWireRefs(
 				}
 			case *ast.FuncDecl:
 				skipIdent[x.Name] = true
+				if x.Recv != nil {
+					ast.Inspect(x.Recv, func(rn ast.Node) bool {
+						if rid, ok := rn.(*ast.Ident); ok {
+							skipIdent[rid] = true
+						}
+						return true
+					})
+				}
 			case *ast.Ident:
 				if skipIdent[x] {
 					return true
@@ -1034,6 +1054,13 @@ func scanGoFileWireRefs(
 
 	for _, fi := range funcs {
 		inspectNode(fi.decl, fi)
+	}
+	if len(regSpans) > 0 || len(callSpans) > 0 {
+		for _, decl := range file.Decls {
+			if gen, ok := decl.(*ast.GenDecl); ok {
+				inspectNode(gen, nil)
+			}
+		}
 	}
 }
 

@@ -49,6 +49,18 @@ inputs:
     description: GitHub token used to post PR comments and query releases
     required: false
     default: ${{ github.token }}
+  server:
+    description: Optional Tessera server URL for cross-repo consumer enrichment
+    required: false
+    default: ''
+  api-key:
+    description: Optional Tessera server API key
+    required: false
+    default: ''
+  environment:
+    description: Optional Tessera environment name when using server
+    required: false
+    default: ''
 
 outputs:
   gate:
@@ -194,10 +206,17 @@ runs:
         INPUT_ROUTES: ${{ inputs.routes }}
         INPUT_FREEZE: ${{ inputs.freeze }}
         INPUT_FAIL_ON_WIRE: ${{ inputs.fail-on-wire }}
+        INPUT_SERVER: ${{ inputs.server }}
+        INPUT_API_KEY: ${{ inputs.api-key }}
+        INPUT_ENVIRONMENT: ${{ inputs.environment }}
         PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
         PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
       run: |
         set -euo pipefail
+
+        if [[ -n "$INPUT_API_KEY" ]]; then
+          echo "::add-mask::${INPUT_API_KEY}"
+        fi
 
         if [[ ! -d "$INPUT_WORKDIR" ]]; then
           echo "::error::Working directory '${INPUT_WORKDIR}' does not exist."
@@ -243,6 +262,15 @@ runs:
         fi
         if [[ "$INPUT_FAIL_ON_WIRE" == "true" ]]; then
           args+=(--fail-on-wire)
+        fi
+        if [[ -n "$INPUT_SERVER" ]]; then
+          args+=(--server "$INPUT_SERVER")
+        fi
+        if [[ -n "$INPUT_API_KEY" ]]; then
+          args+=(--api-key "$INPUT_API_KEY")
+        fi
+        if [[ -n "$INPUT_ENVIRONMENT" ]]; then
+          args+=(--environment "$INPUT_ENVIRONMENT")
         fi
 
         md_file="${RUNNER_TEMP}/tessera-review.md"

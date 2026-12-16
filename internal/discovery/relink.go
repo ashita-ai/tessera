@@ -133,6 +133,8 @@ func RelinkStore(ctx context.Context, st store.Store) (*RelinkReport, error) {
 	grpcByFull := map[string][]relinkGRPCEntry{}
 	grpcByShort := map[string][]relinkGRPCEntry{}
 	topicByHost := map[string][]relinkTopicProducer{}
+	topicByName := map[string][]relinkTopicProducer{}
+	declaredTopicByName := map[string][]relinkTopicProducer{}
 	topicByEnv := map[string][]relinkTopicProducer{}
 	workflowByOp := map[string][]relinkWorkflowProducer{}
 
@@ -163,6 +165,11 @@ func RelinkStore(ctx context.Context, st store.Store) (*RelinkReport, error) {
 				entry := relinkTopicProducer{serviceID: svc.ID, opKey: opKey, tier: tier}
 				hk := ep.Source + "\x00" + strings.ToLower(strings.TrimSpace(ep.Host))
 				topicByHost[hk] = append(topicByHost[hk], entry)
+				nk := ep.Source + "\x00" + strings.ToLower(name)
+				topicByName[nk] = append(topicByName[nk], entry)
+				if strings.EqualFold(broker, "declared") {
+					declaredTopicByName[nk] = append(declaredTopicByName[nk], entry)
+				}
 				if envVar := strings.ToUpper(strings.TrimSpace(ep.BasePath)); envVar != "" && !isGenericQueueEnvVar(envVar) {
 					ek := ep.Source + "\x00" + strings.ToLower(broker) + "\x00" + envVar
 					topicByEnv[ek] = append(topicByEnv[ek], entry)
@@ -443,11 +450,18 @@ func RelinkStore(ctx context.Context, st store.Store) (*RelinkReport, error) {
 					})
 				}
 			case "topic", "queue":
+				broker, name, _ := strings.Cut(strings.TrimSpace(call.TargetHost), ":")
 				hk := call.Protocol + "\x00" + strings.ToLower(strings.TrimSpace(call.TargetHost))
-				candidates := topicByHost[hk]
+				nk := call.Protocol + "\x00" + strings.ToLower(name)
+				var candidates []relinkTopicProducer
+				if strings.EqualFold(broker, "declared") {
+					candidates = topicByName[nk]
+				} else {
+					candidates = append(candidates, topicByHost[hk]...)
+					candidates = append(candidates, declaredTopicByName[nk]...)
+				}
 				matchedByEnv := false
 				if len(candidates) == 0 {
-					broker, _, _ := strings.Cut(strings.TrimSpace(call.TargetHost), ":")
 					envVar := strings.ToUpper(strings.TrimSpace(call.TargetEnv))
 					if broker != "" && envVar != "" && !isGenericQueueEnvVar(envVar) {
 						ek := call.Protocol + "\x00" + strings.ToLower(broker) + "\x00" + envVar

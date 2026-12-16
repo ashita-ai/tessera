@@ -28,6 +28,9 @@ type goSpanRef struct {
 	factory     bool
 	wrapped     string
 	arity       int
+	fallback    *goSpanRef
+	wrapperFunc string
+	argRefs     map[int]goSpanRef
 }
 
 type goSpanDecl struct {
@@ -111,6 +114,7 @@ func goSpanDirectory(tree fs.FS, dir string, requested map[string]map[int]string
 		return
 	}
 	decls := map[goSpanSymbol]goSpanDecl{}
+	wrappers := map[goSpanSymbol]int{}
 	refs := map[string]goSpanRef{}
 	for _, name := range append(registrations, siblings...) {
 		lines := requested[name]
@@ -146,6 +150,7 @@ func goSpanDirectory(tree fs.FS, dir string, requested map[string]map[int]string
 		header := src[:set.PositionFor(file.Package, false).Offset]
 		conditional := ast.IsGenerated(file) || goPlatformFile.MatchString(name) ||
 			bytes.Contains(header, []byte("//go:build")) || bytes.Contains(header, []byte("// +build"))
+		hasDBOS := hasImportPrefix(imports, "github.com/dbos-inc/dbos-transact-golang")
 		for _, d := range file.Decls {
 			fn, ok := d.(*ast.FuncDecl)
 			if !ok {
@@ -163,6 +168,11 @@ func goSpanDirectory(tree fs.FS, dir string, requested map[string]map[int]string
 				decls[key] = goSpanDecl{}
 				continue
 			}
+			if hasDBOS && fn.Recv == nil {
+				if fnIdx := dbosWrapperFnParamIdx(fn, imports); fnIdx >= 0 {
+					wrappers[key] = fnIdx
+				}
+			}
 			decl := goSpanDecl{span: goFunctionSpan(set, fn, name, symbol), factory: goHandlerFactory(fn, imports)}
 			if fn.Recv == nil && fn.Type.Results.NumFields() > 0 {
 				decl.firstResult = localTypeName(fn.Type.Results.List[0].Type)
@@ -178,23 +188,48 @@ func goSpanDirectory(tree fs.FS, dir string, requested map[string]map[int]string
 			goSpanRegistrations(set, file, name, lines, imports, refs, out)
 		}
 	}
-	for loc, ref := range refs {
+	resolveRef := func(ref goSpanRef) (HandlerSpan, bool) {
+		if ref.symbol.name == "" {
+			return HandlerSpan{}, false
+		}
 		if ref.constructor != "" {
 			// Resolve the declared return type, never the constructor name.
 			typ := decls[goSpanSymbol{ref.symbol.pkg, ref.constructor}].firstResult
 			if typ == "" {
-				continue
+				return HandlerSpan{}, false
 			}
 			ref.symbol.name = typ + "." + ref.symbol.name
 		}
 		decl := decls[ref.symbol]
 		if ref.wrapped != "" && decl.forwards != "" && ref.arity == decl.arity {
 			target := decls[goSpanSymbol{ref.symbol.pkg, ref.wrapped}]
-			if target.request == decl.forwards {
-				out[loc] = target.span
+			if target.request == decl.forwards && target.span.File != "" {
+				return target.span, true
 			}
-		} else if decl.span.File != "" && decl.factory == ref.factory {
-			out[loc] = decl.span
+			return HandlerSpan{}, false
+		}
+		if decl.span.File != "" && decl.factory == ref.factory {
+			return decl.span, true
+		}
+		return HandlerSpan{}, false
+	}
+	for loc, ref := range refs {
+		if ref.wrapperFunc != "" {
+			if fnIdx, ok := wrappers[goSpanSymbol{ref.symbol.pkg, ref.wrapperFunc}]; ok {
+				if argRef, exists := ref.argRefs[fnIdx]; exists {
+					if span, ok := resolveRef(argRef); ok {
+						out[loc] = span
+					}
+				}
+				continue
+			}
+		}
+		if span, ok := resolveRef(ref); ok {
+			out[loc] = span
+		} else if ref.fallback != nil {
+			if span, ok := resolveRef(*ref.fallback); ok {
+				out[loc] = span
+			}
 		}
 	}
 }
@@ -266,14 +301,32 @@ func goSpanHelpers(file *ast.File, name string, imports map[string]string) map[*
 }
 
 func goSpanRegistrations(set *token.FileSet, file *ast.File, name string, lines map[int]string, imports map[string]string, refs map[string]goSpanRef, out map[string]HandlerSpan) {
-	handlers := map[string]ast.Expr{}
+	type spanCandidate struct {
+		primary     ast.Expr
+		fallback    ast.Expr
+		wrapperFunc string
+		argExprs    []ast.Expr
+	}
+	handlers := map[string]*spanCandidate{}
 	types := map[*ast.Object]string{}
 	var helpers map[*ast.Object]ast.Expr
 	record := func(loc string, h ast.Expr) {
 		if _, seen := handlers[loc]; seen {
-			h = nil
+			handlers[loc] = nil
+			return
 		}
-		handlers[loc] = h
+		if h == nil {
+			handlers[loc] = nil
+			return
+		}
+		handlers[loc] = &spanCandidate{primary: h}
+	}
+	recordWorkflow := func(loc string, cand *spanCandidate) {
+		if _, seen := handlers[loc]; seen {
+			handlers[loc] = nil
+			return
+		}
+		handlers[loc] = cand
 	}
 	for node := range ast.Preorder(file) {
 		switch n := node.(type) {
@@ -293,22 +346,16 @@ func goSpanRegistrations(set *token.FileSet, file *ast.File, name string, lines 
 					continue
 				}
 			}
-			method := goCallName(n)
-			if isGoWorkflowRegCall(method, imports) {
-				switch method {
-				case "RegisterWorkflow":
-					if len(n.Args) == 1 {
-						record(loc, n.Args[0])
-					} else if len(n.Args) >= 2 && hasImportPrefix(imports, "github.com/dbos-inc/dbos-transact-golang") {
-						record(loc, n.Args[1])
-					}
-				case "RegisterWorkflowWithOptions", "RegisterActivity", "RegisterActivityWithOptions":
-					if len(n.Args) >= 1 {
-						record(loc, n.Args[0])
-					}
-				}
+			if primary, fallback, wrapperFunc, argExprs, isWF := goWorkflowRegHandler(n, imports); isWF {
+				recordWorkflow(loc, &spanCandidate{
+					primary:     primary,
+					fallback:    fallback,
+					wrapperFunc: wrapperFunc,
+					argExprs:    argExprs,
+				})
 				continue
 			}
+			method := goCallName(n)
 			if len(n.Args) < 2 {
 				continue
 			}
@@ -324,40 +371,104 @@ func goSpanRegistrations(set *token.FileSet, file *ast.File, name string, lines 
 			}
 		}
 	}
-	for loc, handler := range handlers {
-		if handler == nil {
+	pkgName := file.Name.Name
+	for loc, cand := range handlers {
+		if cand == nil || cand.primary == nil {
 			continue
 		}
-		h := ast.Unparen(handler)
-		if call, ok := h.(*ast.CallExpr); ok && len(call.Args) == 1 {
-			if inner, ok := call.Args[0].(*ast.CallExpr); ok && fromPackage(inner.Fun, imports, "net/http", "HandlerFunc") {
-				call = inner
-			}
-			if len(call.Args) == 1 && fromPackage(call.Fun, imports, "net/http", "HandlerFunc") {
-				h = ast.Unparen(call.Args[0])
-			}
-		}
-		if lit, ok := h.(*ast.FuncLit); ok {
+		if lit, ok := goInlineHandlerLit(cand.primary, imports); ok {
 			out[loc] = goFunctionSpan(set, lit, name, "inline")
 			continue
 		}
-		if call, ok := h.(*ast.CallExpr); ok {
-			if id, ok := call.Fun.(*ast.Ident); ok && localFunction(id) {
-				refs[loc] = goSpanRef{symbol: goSpanSymbol{file.Name.Name, id.Name}, factory: true,
-					wrapped: goSpanWrapped(call), arity: len(call.Args)}
+		ref, hasPrimary := goSpanExprRef(cand.primary, pkgName, imports, types)
+		if cand.fallback != nil {
+			if lit, ok := goInlineHandlerLit(cand.fallback, imports); ok && !hasPrimary {
+				out[loc] = goFunctionSpan(set, lit, name, "inline")
+				continue
 			}
-			continue
-		}
-		if symbol := goHandlerSymbol(h, imports, types); symbol != "" {
-			refs[loc] = goSpanRef{symbol: goSpanSymbol{file.Name.Name, symbol}}
-		} else if sel, ok := h.(*ast.SelectorExpr); ok {
-			if id, ok := sel.X.(*ast.Ident); ok && id.Obj != nil {
-				if _, constructor := localReceiver(id.Obj); constructor != "" {
-					refs[loc] = goSpanRef{symbol: goSpanSymbol{file.Name.Name, sel.Sel.Name}, constructor: constructor}
+			if fb, ok := goSpanExprRef(cand.fallback, pkgName, imports, types); ok {
+				if !hasPrimary {
+					ref = fb
+					hasPrimary = true
+				} else {
+					ref.fallback = &fb
 				}
 			}
 		}
+		if cand.wrapperFunc != "" {
+			argRefs := map[int]goSpanRef{}
+			for i, arg := range cand.argExprs {
+				if ar, ok := goSpanExprRef(arg, pkgName, imports, types); ok {
+					argRefs[i] = ar
+				}
+			}
+			if len(argRefs) > 0 {
+				if !hasPrimary {
+					ref.symbol.pkg = pkgName
+				}
+				ref.wrapperFunc = cand.wrapperFunc
+				ref.argRefs = argRefs
+				hasPrimary = true
+			}
+		}
+		if hasPrimary {
+			refs[loc] = ref
+		}
 	}
+}
+
+func goInlineHandlerLit(handler ast.Expr, imports map[string]string) (*ast.FuncLit, bool) {
+	h := unwrapHTTPHandlerFunc(handler, imports)
+	lit, ok := h.(*ast.FuncLit)
+	return lit, ok
+}
+
+func unwrapHTTPHandlerFunc(handler ast.Expr, imports map[string]string) ast.Expr {
+	h := ast.Unparen(handler)
+	if call, ok := h.(*ast.CallExpr); ok && len(call.Args) == 1 {
+		if inner, ok := call.Args[0].(*ast.CallExpr); ok && fromPackage(inner.Fun, imports, "net/http", "HandlerFunc") {
+			call = inner
+		}
+		if len(call.Args) == 1 && fromPackage(call.Fun, imports, "net/http", "HandlerFunc") {
+			h = ast.Unparen(call.Args[0])
+		}
+	}
+	return h
+}
+
+func goSpanExprRef(handler ast.Expr, pkgName string, imports map[string]string, types map[*ast.Object]string) (goSpanRef, bool) {
+	h := goUnwrapFun(unwrapHTTPHandlerFunc(handler, imports))
+	if call, ok := h.(*ast.CallExpr); ok {
+		if id, ok := call.Fun.(*ast.Ident); ok && localFunction(id) {
+			return goSpanRef{
+				symbol:  goSpanSymbol{pkgName, id.Name},
+				factory: true,
+				wrapped: goSpanWrapped(call),
+				arity:   len(call.Args),
+			}, true
+		}
+		return goSpanRef{}, false
+	}
+	if symbol := goHandlerSymbol(h, imports, types); symbol != "" {
+		return goSpanRef{symbol: goSpanSymbol{pkgName, symbol}}, true
+	}
+	if sel, ok := h.(*ast.SelectorExpr); ok {
+		if id, ok := sel.X.(*ast.Ident); ok && id.Obj != nil {
+			if _, constructor := localReceiver(id.Obj); constructor != "" {
+				return goSpanRef{symbol: goSpanSymbol{pkgName, sel.Sel.Name}, constructor: constructor}, true
+			}
+		}
+		// Method expressions: (*Receiver).Method or Receiver.Method for a same-package type.
+		base := ast.Unparen(sel.X)
+		if star, ok := base.(*ast.StarExpr); ok {
+			if id, ok := ast.Unparen(star.X).(*ast.Ident); ok && (id.Obj == nil || id.Obj.Kind == ast.Typ) && imports[id.Name] == "" {
+				return goSpanRef{symbol: goSpanSymbol{pkgName, id.Name + "." + sel.Sel.Name}}, true
+			}
+		} else if id, ok := base.(*ast.Ident); ok && (id.Obj == nil || id.Obj.Kind == ast.Typ) && imports[id.Name] == "" {
+			return goSpanRef{symbol: goSpanSymbol{pkgName, id.Name + "." + sel.Sel.Name}}, true
+		}
+	}
+	return goSpanRef{}, false
 }
 
 func hasImportPrefix(imports map[string]string, prefix string) bool {
@@ -369,10 +480,82 @@ func hasImportPrefix(imports map[string]string, prefix string) bool {
 	return false
 }
 
-func isGoWorkflowRegCall(method string, imports map[string]string) bool {
-	switch method {
-	case "RegisterWorkflow", "RegisterWorkflowWithOptions", "RegisterActivity", "RegisterActivityWithOptions":
-		return hasImportPrefix(imports, "go.temporal.io/sdk") || hasImportPrefix(imports, "github.com/dbos-inc/dbos-transact-golang")
+func isDirectDBOSRegCall(call *ast.CallExpr, imports map[string]string) bool {
+	sel, ok := goUnwrapFun(call.Fun).(*ast.SelectorExpr)
+	if !ok || sel.Sel.Name != "RegisterWorkflow" {
+		return false
 	}
-	return false
+	id, ok := sel.X.(*ast.Ident)
+	if !ok || id.Obj != nil {
+		return false
+	}
+	return strings.HasPrefix(imports[id.Name], "github.com/dbos-inc/dbos-transact-golang")
+}
+
+func dbosWrapperFnParamIdx(fn *ast.FuncDecl, imports map[string]string) int {
+	if fn == nil || fn.Body == nil || fn.Recv != nil {
+		return -1
+	}
+	paramIdx := goFuncParamIndices(fn)
+	if len(paramIdx) == 0 {
+		return -1
+	}
+	fnIdx := -1
+	ast.Inspect(fn.Body, func(n ast.Node) bool {
+		if fnIdx >= 0 {
+			return false
+		}
+		call, ok := n.(*ast.CallExpr)
+		if !ok || !isDirectDBOSRegCall(call, imports) || len(call.Args) < 2 {
+			return true
+		}
+		if id, ok := ast.Unparen(call.Args[1]).(*ast.Ident); ok {
+			if pi, isParam := paramIdx[id.Name]; isParam {
+				fnIdx = pi
+				return false
+			}
+		}
+		return true
+	})
+	return fnIdx
+}
+
+func goWorkflowRegHandler(call *ast.CallExpr, imports map[string]string) (primary, fallback ast.Expr, wrapperFunc string, argExprs []ast.Expr, ok bool) {
+	method := goCallName(call)
+	switch method {
+	case "RegisterWorkflow":
+		if isDirectDBOSRegCall(call, imports) {
+			if len(call.Args) >= 2 {
+				return call.Args[1], nil, "", nil, true
+			}
+			return nil, nil, "", nil, false
+		}
+		if len(call.Args) == 1 {
+			if hasImportPrefix(imports, "go.temporal.io/sdk") || hasImportPrefix(imports, "github.com/dbos-inc/dbos-transact-golang") {
+				return call.Args[0], nil, "", nil, true
+			}
+			return nil, nil, "", nil, false
+		}
+		if len(call.Args) >= 2 {
+			if id, isIdent := goUnwrapFun(call.Fun).(*ast.Ident); isIdent && localFunction(id) {
+				wrapperFunc = id.Name
+				argExprs = call.Args
+			}
+			if len(call.Args) == 2 {
+				return call.Args[1], nil, wrapperFunc, argExprs, true
+			}
+			// For 3+ args on a wrapper: `RegisterWorkflow(ctx, name, fn, ...)` passes
+			// the handler at arg[2], whereas `RegisterWorkflow(ctx, fn, WithOpt(...))`
+			// passes an option call at arg[2] and the handler at arg[1].
+			if _, isOptCall := ast.Unparen(call.Args[2]).(*ast.CallExpr); isOptCall {
+				return call.Args[1], call.Args[2], wrapperFunc, argExprs, true
+			}
+			return call.Args[2], call.Args[1], wrapperFunc, argExprs, true
+		}
+	case "RegisterWorkflowWithOptions", "RegisterActivity", "RegisterActivityWithOptions":
+		if len(call.Args) >= 1 && hasImportPrefix(imports, "go.temporal.io/sdk") {
+			return call.Args[0], nil, "", nil, true
+		}
+	}
+	return nil, nil, "", nil, false
 }

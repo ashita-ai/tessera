@@ -30,6 +30,12 @@ type GraphNode struct {
 	Protocols          []domain.Protocol  `json:"protocols"`
 	InterfaceCount     int                `json:"interface_count"`
 	OperationCount     int                `json:"operation_count"`
+	ConsumerCount      int                `json:"consumer_count"`
+	DependencyCount    int                `json:"dependency_count"`
+	IncomingOpCount    int                `json:"incoming_op_count"`
+	ExposedRouteCount  int                `json:"exposed_route_count"`
+	WorkflowCount      int                `json:"workflow_count,omitempty"`
+	TopicCount         int                `json:"topic_count,omitempty"`
 	ObservedCalls      int64              `json:"observed_calls"`
 	ObservedErrors     int64              `json:"observed_errors"`
 	HasPendingBreaking bool               `json:"has_pending_breaking"`
@@ -208,9 +214,21 @@ func (g *GraphBuilder) BuildServiceGraph(ctx context.Context, teamID, environmen
 		}
 		var inferredOwners []string
 		needsCount := 0
+		exposedRouteCount := 0
+		workflowCount := 0
+		topicCount := 0
 		if s.RuntimeNeeds != nil {
 			inferredOwners = s.RuntimeNeeds.InferredOwners
 			needsCount = len(s.RuntimeNeeds.Databases) + len(s.RuntimeNeeds.Queues) + len(s.RuntimeNeeds.ExternalAPIs) + len(s.RuntimeNeeds.EnvVars)
+			exposedRouteCount = len(s.RuntimeNeeds.ExposedRoutes)
+			for _, route := range s.RuntimeNeeds.ExposedRoutes {
+				switch {
+				case strings.HasPrefix(route, "WORKFLOW ") || strings.HasPrefix(route, "ACTIVITY "):
+					workflowCount++
+				case strings.HasPrefix(route, "TOPIC ") || strings.HasPrefix(route, "QUEUE "):
+					topicCount++
+				}
+			}
 		}
 
 		nodes = append(nodes, GraphNode{
@@ -231,6 +249,9 @@ func (g *GraphBuilder) BuildServiceGraph(ctx context.Context, teamID, environmen
 			Protocols:          summary.Protocols,
 			InterfaceCount:     summary.Interfaces,
 			OperationCount:     summary.Operations,
+			ExposedRouteCount:  exposedRouteCount,
+			WorkflowCount:      workflowCount,
+			TopicCount:         topicCount,
 			ObservedCalls:      summary.Calls,
 			ObservedErrors:     summary.Errors,
 			HasPendingBreaking: summary.Pending,
@@ -307,6 +328,33 @@ func (g *GraphBuilder) BuildServiceGraph(ctx context.Context, teamID, environmen
 		}
 		return edges[i].ConsumerName < edges[j].ConsumerName
 	})
+
+	consumersByProducer := make(map[string]map[string]bool)
+	producersByConsumer := make(map[string]map[string]bool)
+	incomingOpsByProducer := make(map[string]int)
+	for _, e := range edges {
+		if e.ConsumerID != "" && e.ProducerID != "" {
+			if consumersByProducer[e.ProducerID] == nil {
+				consumersByProducer[e.ProducerID] = map[string]bool{}
+			}
+			consumersByProducer[e.ProducerID][e.ConsumerID] = true
+			if producersByConsumer[e.ConsumerID] == nil {
+				producersByConsumer[e.ConsumerID] = map[string]bool{}
+			}
+			producersByConsumer[e.ConsumerID][e.ProducerID] = true
+		}
+		for _, op := range e.Operations {
+			if op.OperationKey != "" && op.OperationKey != "*" {
+				incomingOpsByProducer[e.ProducerID]++
+			}
+		}
+	}
+	for i := range nodes {
+		id := nodes[i].ID
+		nodes[i].ConsumerCount = len(consumersByProducer[id])
+		nodes[i].DependencyCount = len(producersByConsumer[id])
+		nodes[i].IncomingOpCount = incomingOpsByProducer[id]
+	}
 
 	return &ServiceGraph{Nodes: nodes, Edges: edges}, nil
 }

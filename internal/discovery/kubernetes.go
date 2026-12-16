@@ -24,7 +24,10 @@ type kubeMetadata struct {
 
 type kubeReference struct {
 	Secret *struct{} `json:"secretKeyRef" yaml:"secretKeyRef"`
-	Config *struct{} `json:"configMapKeyRef" yaml:"configMapKeyRef"`
+	Config *struct {
+		Name string `json:"name" yaml:"name"`
+		Key  string `json:"key" yaml:"key"`
+	} `json:"configMapKeyRef" yaml:"configMapKeyRef"`
 }
 
 type kubeVolume struct {
@@ -44,8 +47,11 @@ type kubeContainer struct {
 		Ref   kubeReference `json:"valueFrom" yaml:"valueFrom"`
 	}
 	EnvFrom []struct {
+		Prefix string    `json:"prefix" yaml:"prefix"`
 		Secret *struct{} `json:"secretRef" yaml:"secretRef"`
-		Config *struct{} `json:"configMapRef" yaml:"configMapRef"`
+		Config *struct {
+			Name string `json:"name" yaml:"name"`
+		} `json:"configMapRef" yaml:"configMapRef"`
 	} `json:"envFrom" yaml:"envFrom"`
 }
 
@@ -94,7 +100,11 @@ func ParseKubernetesListJSON(raw []byte, targetNamespace string) (*domain.InfraD
 func ParseKubernetesManifests(raw []byte, targetNamespace string) (*domain.InfraDiscoveryResponse, error) {
 	dec := yaml.NewDecoder(bytes.NewReader(raw))
 	var items []kubeObject
-	extras := &kubeManifestExtras{configMaps: map[kubeID][]kubeID{}}
+	extras := &kubeManifestExtras{
+		configMaps:       map[kubeID][]kubeID{},
+		configMapOTLP:    map[kubeID]map[string]kubeID{},
+		configMapOTLPDup: map[kubeID]bool{},
+	}
 	defaultNS := strings.TrimSpace(targetNamespace)
 	if defaultNS == "" {
 		defaultNS = "default"
@@ -161,8 +171,15 @@ func ParseKubernetesManifests(raw []byte, targetNamespace string) (*domain.Infra
 						if ns == "" {
 							ns = defaultNS
 						}
+						cmID := kubeID{namespace: ns, name: hdr.Metadata.Name}
 						if targets := extractConfigMapTextTargets(cm.Data, ns); len(targets) > 0 {
-							extras.configMaps[kubeID{namespace: ns, name: hdr.Metadata.Name}] = targets
+							extras.configMaps[cmID] = targets
+						}
+						if _, dup := extras.configMapOTLP[cmID]; dup || extras.configMapOTLPDup[cmID] {
+							delete(extras.configMapOTLP, cmID)
+							extras.configMapOTLPDup[cmID] = true
+						} else if otlpTargets := extractConfigMapOTLPTargets(cm.Data, ns); len(otlpTargets) > 0 {
+							extras.configMapOTLP[cmID] = otlpTargets
 						}
 					}
 				}
@@ -235,12 +252,21 @@ type kubeTarget struct {
 	providers []string
 }
 
+type kubeOTLPConfigRef struct {
+	envName   string // OTLP env var name (empty for envFrom configMapRef)
+	cmName    string
+	cmKey     string
+	hasSecret bool // secretRef later in envFrom shadows earlier entries
+}
+
 type kubeWorkload struct {
 	node              domain.InfraNode
 	labels            map[string]string
 	targets           []kubeTarget
 	argTargets        []kubeID
 	mountedConfigMaps []string
+	otlpConfigRefs    []kubeOTLPConfigRef
+	explicitOTLPKeys  map[string]bool
 }
 
 func kubeWorkloadFor(item kubeObject) *kubeWorkload {
@@ -265,6 +291,8 @@ func kubeWorkloadFor(item kubeObject) *kubeWorkload {
 	sig := newCodeSignals()
 	var targets []kubeTarget
 	var argTargets []kubeID
+	var otlpConfigRefs []kubeOTLPConfigRef
+	explicitOTLPKeys := map[string]bool{}
 	for _, containers := range [][]kubeContainer{pod.Containers, pod.InitContainers} {
 		for _, container := range containers {
 			argTargets = append(argTargets, extractKubeArgTargets(container.Command, meta.Namespace)...)
@@ -272,20 +300,42 @@ func kubeWorkloadFor(item kubeObject) *kubeWorkload {
 			for _, ref := range container.EnvFrom {
 				if ref.Secret != nil {
 					node.SecretRefs++
+					otlpConfigRefs = append(otlpConfigRefs, kubeOTLPConfigRef{hasSecret: true})
 				}
 				if ref.Config != nil {
 					node.ConfigMapRefs++
+					if ref.Prefix == "" && strings.TrimSpace(ref.Config.Name) != "" {
+						otlpConfigRefs = append(otlpConfigRefs, kubeOTLPConfigRef{cmName: strings.TrimSpace(ref.Config.Name)})
+					}
 				}
 			}
 			for _, v := range container.Env {
 				if v.Name == "" {
 					continue
 				}
+				upperName := strings.ToUpper(strings.TrimSpace(v.Name))
 				if v.Ref.Secret != nil {
 					node.SecretRefs++
+					if isOTLPEndpointEnvKey(upperName) {
+						explicitOTLPKeys[upperName] = true
+					}
 				}
 				if v.Ref.Config != nil {
 					node.ConfigMapRefs++
+					if isOTLPEndpointEnvKey(upperName) {
+						explicitOTLPKeys[upperName] = true
+						if cmName := strings.TrimSpace(v.Ref.Config.Name); cmName != "" {
+							cmKey := strings.ToUpper(strings.TrimSpace(v.Ref.Config.Key))
+							if cmKey == "" {
+								cmKey = upperName
+							}
+							otlpConfigRefs = append(otlpConfigRefs, kubeOTLPConfigRef{
+								envName: upperName,
+								cmName:  cmName,
+								cmKey:   cmKey,
+							})
+						}
+					}
 				}
 				if ignoredEnvVars[v.Name] {
 					continue
@@ -293,6 +343,9 @@ func kubeWorkloadFor(item kubeObject) *kubeWorkload {
 				sig.envVars[v.Name] = true
 				if v.Ref.Secret != nil || v.Ref.Config != nil || v.Value == "" || isCORSEnvVar(v.Name) {
 					continue
+				}
+				if isOTLPEndpointEnvKey(upperName) {
+					explicitOTLPKeys[upperName] = true
 				}
 				checkEnvKeyAndValue(sig, v.Name, v.Value)
 				id, ok := kubeDestination(v.Value, v.Name, meta.Namespace)
@@ -323,6 +376,8 @@ func kubeWorkloadFor(item kubeObject) *kubeWorkload {
 		targets:           targets,
 		argTargets:        dedupKubeIDs(argTargets),
 		mountedConfigMaps: uniqueSorted(mountedConfigMaps),
+		otlpConfigRefs:    otlpConfigRefs,
+		explicitOTLPKeys:  explicitOTLPKeys,
 	}
 }
 
@@ -633,6 +688,42 @@ func addKubeEdges(res *domain.InfraDiscoveryResponse, workloads []*kubeWorkload,
 				for _, id := range extras.configMaps[kubeID{namespace: n.Namespace, name: cmName}] {
 					if destNode, exists := dns[id]; exists && destNode != nil && destNode != w {
 						emitEdge(n.Name, destNode.node.Name, "kubernetes:configmap", "mounted configmap")
+					}
+				}
+			}
+		}
+		// Standard OTLP endpoint references resolved via configMapKeyRef / envFrom configMapRef
+		if extras != nil && len(w.otlpConfigRefs) > 0 {
+			shadowedBySecret := false
+			for i := len(w.otlpConfigRefs) - 1; i >= 0; i-- {
+				ref := w.otlpConfigRefs[i]
+				if ref.hasSecret {
+					shadowedBySecret = true
+					continue
+				}
+				cmTargets := extras.configMapOTLP[kubeID{namespace: n.Namespace, name: ref.cmName}]
+				if len(cmTargets) == 0 {
+					continue
+				}
+				if ref.envName != "" {
+					if id, ok := cmTargets[ref.cmKey]; ok {
+						if destNode, exists := dns[id]; exists && destNode != nil && destNode != w {
+							emitEdge(n.Name, destNode.node.Name, "kubernetes:configmap", "env:"+ref.envName)
+						}
+					}
+					continue
+				}
+				if shadowedBySecret {
+					continue
+				}
+				for _, key := range otlpEndpointEnvKeys {
+					if w.explicitOTLPKeys[key] {
+						continue
+					}
+					if id, ok := cmTargets[key]; ok {
+						if destNode, exists := dns[id]; exists && destNode != nil && destNode != w {
+							emitEdge(n.Name, destNode.node.Name, "kubernetes:configmap", "env:"+key)
+						}
 					}
 				}
 			}
