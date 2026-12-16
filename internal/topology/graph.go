@@ -86,11 +86,13 @@ type BlastRadiusHop struct {
 	RepoPath      string   `json:"repo_path,omitempty"`
 	Environment   string   `json:"environment,omitempty"`
 	Depth         int      `json:"depth"`
-	ViaServiceID  string   `json:"via_service_id"`
-	Operations    []string `json:"operations"`
-	CallSites     []string `json:"call_sites,omitempty"`
-	Sources       []string `json:"sources,omitempty"`
-	ObservedCalls int64    `json:"observed_calls"`
+	ViaServiceID      string   `json:"via_service_id"`
+	Operations        []string `json:"operations"`
+	OmittedOperations int      `json:"omitted_operations,omitempty"`
+	CallSites         []string `json:"call_sites,omitempty"`
+	OmittedCallSites  int      `json:"omitted_call_sites,omitempty"`
+	Sources           []string `json:"sources,omitempty"`
+	ObservedCalls     int64    `json:"observed_calls"`
 }
 
 // BlastRadiusResult describes direct and transitive downstream impact of changing a service/operation.
