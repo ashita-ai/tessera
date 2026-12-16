@@ -123,6 +123,10 @@ func (p *Project) Context(ctx context.Context, query string, limit, offset int) 
 // scanProject keeps checkout access identical for all local source queries.
 // The callback can only inspect the process's fixed tree during the scan.
 func (p *Project) scanProject(ctx context.Context, visit func(fs.FS, *discovery.AutoDetectResult)) error {
+	return p.scanAt(ctx, p.head, visit)
+}
+
+func (p *Project) scanAt(ctx context.Context, commit string, visit func(fs.FS, *discovery.AutoDetectResult)) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -148,8 +152,8 @@ func (p *Project) scanProject(ctx context.Context, visit func(fs.FS, *discovery.
 		return ctx.Err()
 	}
 	var err error
-	if p.head != "" {
-		err = WithSnapshot(ctx, p.dir, p.head, func(tree fs.FS) error { return scan(&contextTree{ctx: ctx, snapshot: tree}) })
+	if commit != "" {
+		err = WithSnapshot(ctx, p.dir, commit, func(tree fs.FS) error { return scan(&contextTree{ctx: ctx, snapshot: tree}) })
 	} else {
 		info, statErr := os.Lstat(p.dir)
 		if statErr != nil || !info.IsDir() {

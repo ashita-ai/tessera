@@ -56,7 +56,7 @@ func TestAgentWorkspaceTrace(t *testing.T) {
 				t.Fatalf("response: %+v %v", reply, err)
 			}
 		}
-		if listed := tools.Result.Tools; len(listed) != 2 || listed[0].Name != "tessera_context" || listed[1].Name != "tessera_impact" || !listed[1].Annotations["readOnlyHint"] {
+		if listed := tools.Result.Tools; len(listed) != 3 || listed[0].Name != "tessera_preflight" || listed[1].Name != "tessera_context" || listed[2].Name != "tessera_impact" || !listed[0].Annotations["readOnlyHint"] || !listed[2].Annotations["readOnlyHint"] {
 			t.Fatal(listed)
 		}
 		var search localreview.CheckoutContext

@@ -97,16 +97,20 @@ func validImpactFile(file string) bool {
 }
 
 func (p *Project) Impact(ctx context.Context, file string, line, limit, offset int) (any, error) {
+	return p.impactAt(ctx, p.head, file, line, limit, offset)
+}
+
+func (p *Project) impactAt(ctx context.Context, targetCommit, file string, line, limit, offset int) (ImpactReport, error) {
 	if !validImpactFile(file) || line < 0 || offset < 0 {
-		return nil, errors.New("use a project-relative file path and an optional one-based line")
+		return ImpactReport{}, errors.New("use a project-relative file path and an optional one-based line")
 	}
-	result := ImpactReport{Commit: p.head, Scope: "working_tree", Results: []*ImpactHit{}, Unknowns: []string{"Direct static evidence only. Indirect calls, external consumers and live traffic are unknown."}}
+	result := ImpactReport{Commit: targetCommit, Scope: "working_tree", Results: []*ImpactHit{}, Unknowns: []string{"Direct static evidence only. Indirect calls, external consumers and live traffic are unknown."}}
 	if p.workspace != nil {
 		result.Scope = "workspace"
 		result.Unknowns = append(result.Unknowns, workspaceScopeNote)
 	} else if p.SourceOnly() {
 		result.Unknowns = append(result.Unknowns, directoryScopeNote)
-	} else if p.head != "" {
+	} else if targetCommit != "" {
 		result.Scope = "commit"
 	} else {
 		result.Unknowns = append(result.Unknowns, "Includes untracked source. Watches and reviews compare tracked files only.")
@@ -115,17 +119,20 @@ func (p *Project) Impact(ctx context.Context, file string, line, limit, offset i
 		limit = 5
 	}
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return ImpactReport{}, err
 	}
-	index := p.impact
-	if index == nil || p.head == "" {
-		err := p.scanProject(ctx, func(tree fs.FS, found *discovery.AutoDetectResult) {
+	var index *impactIndex
+	if targetCommit != "" && targetCommit == p.head && p.impact != nil {
+		index = p.impact
+	}
+	if index == nil {
+		err := p.scanAt(ctx, targetCommit, func(tree fs.FS, found *discovery.AutoDetectResult) {
 			index = buildImpactIndex(tree, found)
 		})
 		if err != nil {
-			return nil, err
+			return ImpactReport{}, err
 		}
-		if p.head != "" {
+		if targetCommit != "" && targetCommit == p.head {
 			p.impact = index
 		}
 	}

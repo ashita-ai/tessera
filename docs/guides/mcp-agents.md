@@ -25,9 +25,9 @@ The command prints JSON with absolute paths and exits. Review the paths before s
 }
 ```
 
-If the client accepts `mcpServers`, merge just the `tessera` entry into its settings. Keep existing servers. Otherwise enter `command` and each `args` item separately in its stdio settings. Restart the client connection and look for `tessera_context`. The client runs the process and sends JSON-RPC over standard input. Running the command without `--print-config` in a terminal waits for those messages.
+If the client accepts `mcpServers`, merge just the `tessera` entry into its settings. Keep existing servers. Otherwise enter `command` and each `args` item separately in its stdio settings. Restart the client connection and look for `tessera_preflight`. The client runs the process and sends JSON-RPC over standard input. Running the command without `--print-config` in a terminal waits for those messages.
 
-This configuration reads one directory selected at startup. It works offline without importing a map, opening a database or starting the application. Git is required for comparisons. A directory without a local commit offers context and impact. Restart the client after creating the first commit to enable Git tools. For a fixed comparison, add `"--base", "origin/main", "--head", "HEAD"` to the arguments. Tessera resolves explicit revisions at startup. Without `--head`, context and review reread local files on each call. Without either flag, the baseline follows local `HEAD`.
+This configuration reads one directory selected at startup. It works offline without importing a map, opening a database or starting the application. Git is required for comparisons. A directory without a local commit offers preflight, context and impact. Restart the client after creating the first commit to enable Git tools. For a fixed comparison, add `"--base", "origin/main", "--head", "HEAD"` to the arguments. Tessera resolves explicit revisions at startup. Without `--head`, context and review reread local files on each call. Without either flag, the baseline follows local `HEAD`.
 
 Try this prompt on a clean repository.
 
@@ -55,18 +55,21 @@ Add `--print-config` to the command to generate a client entry with both inputs.
 
 A single API file also uses workspace paths. Each query scans current files. Use distinct directory names and file stems, and select a directory when a contract needs sibling files. [Workspace limits and browser instructions](../getting-started/quickstart.md#map-separate-projects-and-api-files) also apply here.
 
-Workspace sessions offer only `tessera_context` and `tessera_impact`. For history, watches or a change review, start a separate session with the producer checkout as the only input. Its review covers that checkout. Retain the cross-project trace when choosing which external callers to test.
+Workspace sessions offer `tessera_preflight` (impact and overview without `commit` or `freeze`), `tessera_context` and `tessera_impact`. For history, watches or a change review, start a separate session with the producer checkout as the only input. Its review covers that checkout. Retain the cross-project trace when choosing which external callers to test.
 
 ## Tool sequence
 
+Start with **`tessera_preflight`** as the one-call entry point, then drill down with the five focused tools when you need paging, full evidence, search or a control comparison.
+
 | When | Tool | Arguments |
 |---|---|---|
-| At a specific line | `tessera_impact` | Pass `{"file":"services/catalog/routes.go","line":42}`. Omit the line to see all direct matches for the file. |
+| Starting any check (1-call entry point) | `tessera_preflight` | Pass `{"file":"services/catalog/routes.go","line":42}` for impact plus correlated diff findings and ready `watch_targets`, or `{}` to review tracked changes (and recent breaking history on a clean tree). Accepts optional `commit`, `freeze` and `limit` (1–10, default 5). |
+| At a specific line (drill-down) | `tessera_impact` | Pass `{"file":"services/catalog/routes.go","line":42}`. Omit the line to see all direct matches for the file. |
 | Searching the repo | `tessera_context` | Start with `{}` or narrow by `{"query":"GET /books"}`. Search service names, operations, files and supported Go handler symbols. |
-| For one operation | `tessera_watch` | Pass `service` and `operation` from the producer side. Add a `control_operation` to test an expected unaffected neighbor in the same comparison. |
-| With a clean tree | `tessera_history` | `{"limit":3}` ranks recent contract edits, Go JSON changes and missing HTTP registrations. Look in `history.entries`. |
-| After editing | `tessera_review` | `{}` checks the configured comparison. Use `{"commit":"<full head_commit>"}` for a pair returned by history in this process. |
-| To test a [compatibility freeze](ci-cd.md#test-a-contract-freeze) | `tessera_review` | Pass `{"freeze":true}` on each check. The first working-tree freeze pins the base commit for this process. A listed historical comparison keeps its own pair. Check `freeze`, `gate`, `status` and `coverage` together. |
+| For one operation | `tessera_watch` | Pass `service` and `operation` from the producer side (or copy an entry from `watch_targets`). Add a `control_operation` to test an expected unaffected neighbor in the same comparison. |
+| With a clean tree (full list) | `tessera_history` | `{"limit":3}` ranks recent contract edits, Go JSON changes and missing HTTP registrations. Look in `history.entries`. |
+| After editing (full brief) | `tessera_review` | `{}` checks the configured comparison. Use `{"commit":"<full head_commit>"}` for a pair returned by `tessera_preflight` or `tessera_history` in this process. |
+| To test a [compatibility freeze](ci-cd.md#test-a-contract-freeze) | `tessera_preflight` or `tessera_review` | Pass `{"freeze":true}` on each check. The first working-tree freeze pins the base commit for this process. A listed historical comparison keeps its own pair. Check `freeze`, `gate`, `status` and `coverage` together. |
 | To verify more callers | `tessera_review` | Repeat the comparison with `finding_id` set to the finding's `id`. `limit` and `offset` now apply to evidence. |
 
 `tessera_context`, `tessera_impact`, `tessera_history` and `tessera_review` accept `limit` (1–20, default 5) and `offset` (default 0). Use `next_offset` for the next page. Counts cover the full comparison. Refresh from page one if working files change. A history request considers up to 100 local first-parent pairs within 30 seconds. Check `compared_count`, `incomplete_count` and `truncated`. A shallow clone can have no available pairs. Paging keeps the same ranked history window even if `HEAD` moves. Start again with `offset: 0` to refresh it.

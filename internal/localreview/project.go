@@ -92,7 +92,7 @@ func NewProject(ctx context.Context, dir, base, head string, baseSet, headSet bo
 	return &Project{dir: dir, base: base, head: head, sourceOnly: sourceOnly, listed: make(map[string]string)}, nil
 }
 
-func (p *Project) Review(ctx context.Context, commit, findingID string, limit, offset int, freeze bool) (any, error) {
+func (p *Project) loadReview(ctx context.Context, commit string, freeze bool) (*Report, error) {
 	base, head, selectionErr := p.comparison(commit)
 	if selectionErr != nil {
 		return nil, selectionErr
@@ -100,12 +100,11 @@ func (p *Project) Review(ctx context.Context, commit, findingID string, limit, o
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	page := BriefPage{Limit: limit, Offset: offset, ID: findingID}
 	// Local stdio requests are serialized. Only full Git object IDs can
 	// reuse the last comparison. Recompute the brief for each page and
 	// never reuse a working tree, even with a frozen baseline.
 	if last := p.pinnedReview; last != nil && last.candidate == nil && last.HeadCommit == head && last.BaseCommit == base && last.freeze == freeze {
-		return last.Brief(page, false)
+		return last, nil
 	}
 	p.pinnedReview = nil
 	var report *Report
@@ -125,7 +124,15 @@ func (p *Project) Review(ctx context.Context, commit, findingID string, limit, o
 	if report.reusableForPages() {
 		p.pinnedReview = report
 	}
-	return report.Brief(page, false)
+	return report, nil
+}
+
+func (p *Project) Review(ctx context.Context, commit, findingID string, limit, offset int, freeze bool) (any, error) {
+	report, err := p.loadReview(ctx, commit, freeze)
+	if err != nil {
+		return nil, err
+	}
+	return report.Brief(BriefPage{Limit: limit, Offset: offset, ID: findingID}, false)
 }
 
 // Broken contracts are reproducible for a fixed pair. A local read,
@@ -209,7 +216,7 @@ func (p *Project) comparison(commit string) (string, string, error) {
 	}
 	base, ok := p.listed[commit]
 	if !ok {
-		return "", "", errors.New("call tessera_history first and use a listed full head_commit from this session")
+		return "", "", errors.New("call tessera_history or tessera_preflight first and use a listed full head_commit from this session")
 	}
 	return base, commit, nil
 }
