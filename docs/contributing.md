@@ -13,7 +13,8 @@ Contributions are welcome! Tessera v2 is a Go + React/TypeScript monorepo that c
 | Path | Responsibility |
 |---|---|
 | `cmd/tessera/main.go` | Single binary CLI entrypoint |
-| `internal/cli/` | Cobra commands, local exploration, Git review and demo seeding |
+| `internal/cli/` | Cobra commands, terminal formatting, remote client, server wiring and demo seeding |
+| `internal/localreview/` | Local Git review, history, impact, context, operation watches and explore sessions |
 | `internal/domain/` | Pure domain types, enums, and typed errors |
 | `internal/store/sqlstore/` | Dual SQLite (`modernc.org/sqlite`) + PostgreSQL (`pgx/v5`) store & migrations |
 | `internal/engine/` | `ContractEngine` interface + native `openapi`, `grpc`, `graphql`, and `slo` diff engines |
@@ -28,10 +29,10 @@ Contributions are welcome! Tessera v2 is a Go + React/TypeScript monorepo that c
 
 ## Build and run
 
-From the repository root, `make build` compiles the Go binary with the checked-in frontend. Use `make all` to install the pinned frontend dependencies, rebuild the UI and compile the binary. Use `make clean` to remove locally built executables. The command leaves SQLite data and the checked-in UI in place.
+From the repository root, `make all` installs the pinned frontend dependencies, builds the UI into `internal/ui/dist/` (gitignored) and compiles the Go binary. After the UI has been built once, `make build` recompiles Go quickly without rebuilding the frontend. Use `make clean` to remove locally built executables; SQLite data and the local `internal/ui/dist/` build stay in place.
 
 ```sh
-make build
+make all
 ./bin/tessera demo --addr 127.0.0.1:0
 ```
 
@@ -48,7 +49,7 @@ go test -race -count=1 ./...
 
 SQLite tests run locally by default. Set `TESSERA_TEST_POSTGRES` to the URL of an isolated test database to exercise both stores. The tests create tables and write fixtures. Keep credentials out of source control.
 
-After UI changes, run the same frontend checks as CI, then rebuild the binary. Include the generated files under `internal/ui/dist/` in your commit. Check your changes through the embedded app at desktop and phone widths.
+After UI changes, run the same frontend checks as CI, then rebuild the binary. Generated files under `internal/ui/dist/` are gitignored and built by CI and `make all`; do not commit them. Check your changes through the embedded app at desktop and phone widths.
 
 ```sh
 (cd frontend && npm ci && npm run lint && npm run typecheck && npm test && npm run build)
@@ -81,7 +82,7 @@ mkdocs build --strict
 
 Run `go test -run '^$' -bench '^BenchmarkAutoDetect$' -benchmem ./internal/discovery` to scan a synthetic catalog and a client with 120 distinct calls. To use an existing checkout, prefix the command with `TESSERA_BENCH_REPO=/path/to/project`. The benchmark reports the number of nodes, contracts and operation-level caller links alongside runtime and allocations. Check the counts before drawing conclusions about performance.
 
-For agent and workspace performance, run `go test -run '^$' -bench '^BenchmarkWorkspaceImpact$' -benchmem -count=5 ./internal/cli`. Each request scans a client tree with 256 calls across nested directories alongside a standalone contract. The benchmark checks that the requested location survives sampling. Keep file and directory handles scoped to a single scan so later requests see edits.
+For agent and workspace performance, run `go test -run '^$' -bench '^BenchmarkWorkspaceImpact$' -benchmem -count=5 ./internal/localreview`. Each request scans a client tree with 256 calls across nested directories alongside a standalone contract. The benchmark checks that the requested location survives sampling. Keep file and directory handles scoped to a single scan so later requests see edits.
 
 Run the property tests as part of `go test ./...`. For longer sessions, run one target at a time.
 

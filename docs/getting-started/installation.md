@@ -4,7 +4,7 @@ Tessera is one executable with the browser UI and agent tools built in. You can 
 
 ## Build from source
 
-With Git, Make and Go 1.26.12 or later on macOS or Linux, run the following commands. The checked-in UI is already built.
+With Git, Make, Go 1.26.12 or later, and Node.js 22+ on macOS or Linux, run the following commands. `make install` builds the frontend UI when needed and embeds it into the binary.
 
 ```sh
 git clone https://github.com/ashita-ai/tessera.git
@@ -17,9 +17,9 @@ tessera --version
 
 `make install` builds `bin/tessera` and installs a copy at `~/.local/bin/tessera`. If you already have Tessera, check which copy your shell uses with `type -a tessera`. If the directory is missing from your PATH in a new terminal, add the `export` line to your shell profile, such as `~/.zshrc` for zsh. Rerun `make install` after updating your checkout.
 
-For a different location, use `make install PREFIX="$HOME/tools"` to install into `$HOME/tools/bin`. To build without installing, run `make build` and use `./bin/tessera`. With Go alone, run `CGO_ENABLED=0 go build -o bin/tessera ./cmd/tessera` from the source root.
+For a different location, use `make install PREFIX="$HOME/tools"` to install into `$HOME/tools/bin`. To build without installing, run `make all` (or `make build` after `make ui` has already run) and use `./bin/tessera`. With Go alone, `CGO_ENABLED=0 go build -o bin/tessera ./cmd/tessera` compiles the CLI and MCP tools without the browser UI.
 
-After changing the frontend, use Node.js 22 and npm to run `make all`, then `make install` to update the installed copy. See [contributing](../contributing.md) for the full verification steps.
+After changing the frontend, run `make all`, then `make install` to update the installed copy. See [contributing](../contributing.md) for the full verification steps.
 
 For a coding agent, run `tessera mcp --local . --print-config` from the project it should inspect. [Connect the generated entry](../guides/mcp-agents.md#connect-a-checkout) to your client.
 

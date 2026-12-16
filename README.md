@@ -20,7 +20,7 @@ Suppose Orders drops `currency` from `GET /orders/{id}`. Two services call it. C
 
 ## 60-Second Quickstart
 
-[Install Tessera](docs/getting-started/installation.md) or run `make install` from this checkout with Go and Make. The CLI, agent server and browser UI ship together.
+[Install Tessera](docs/getting-started/installation.md) or run `make install` from this checkout with Go, Node.js 22 and Make. The CLI, agent server and browser UI ship together.
 
 ```sh
 # From the Tessera source directory on macOS or Linux

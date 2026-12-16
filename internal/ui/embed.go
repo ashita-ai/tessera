@@ -18,12 +18,28 @@ func Handler() http.Handler {
 	if err != nil {
 		return http.NotFoundHandler()
 	}
+	return newHandler(sub)
+}
+
+func newHandler(sub fs.FS) http.Handler {
+	if info, err := fs.Stat(sub, "index.html"); err != nil || info.IsDir() {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Cache-Control", "no-cache")
+			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte("Tessera web UI is not built. Run 'make all' from the repository root or use a prebuilt release binary.\n"))
+		})
+	}
 	files := http.FileServer(http.FS(sub))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		clean := strings.TrimPrefix(path.Clean(r.URL.Path), "/")
 		// Never pin the HTML of an older binary in the browser cache.
 		w.Header().Set("Cache-Control", "no-cache")
 		if clean != "" && clean != "." {
+			if strings.HasPrefix(clean, ".") || strings.Contains(clean, "/.") {
+				http.NotFound(w, r)
+				return
+			}
 			info, err := fs.Stat(sub, clean)
 			if err == nil && !info.IsDir() {
 				if strings.HasPrefix(clean, "assets/") {
