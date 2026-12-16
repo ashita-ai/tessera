@@ -19,8 +19,9 @@ import (
 // Only immutable, pinned projects reuse an impact index. Hold coordinates
 // and identifiers, never the source tree, documents or parser diagnostics.
 type impactIndex struct {
-	hits    map[reviewOperation]*ImpactHit
-	invalid bool
+	hits     map[reviewOperation]*ImpactHit
+	wireDefs map[string][]wireDefHit
+	invalid  bool
 }
 
 type ImpactReport struct {
@@ -76,6 +77,7 @@ type ImpactSpec struct {
 	Path         string                  `json:"path"`
 	Valid        bool                    `json:"valid"`
 	Declarations []openapi.OperationSite `json:"declarations,omitempty"`
+	typeRanges   []OperationRange
 }
 
 type WatchArguments struct {
@@ -176,6 +178,12 @@ func buildImpactIndex(tree fs.FS, found *discovery.AutoDetectResult) *impactInde
 		spans[loc] = span
 		python[span.File] = append(python[span.File], span)
 	}
+	for loc, span := range discovery.JavaRouteSpans(tree, locations) {
+		spans[loc] = span
+	}
+	for loc, span := range discovery.JSRouteSpans(tree, locations) {
+		spans[loc] = span
+	}
 	for service, routes := range found.RouteLocations {
 		for route, loc := range routes {
 			k := reviewOperation{service, route}
@@ -189,6 +197,15 @@ func buildImpactIndex(tree fs.FS, found *discovery.AutoDetectResult) *impactInde
 				reg.Handler = &span
 			}
 			hit.Registrations = append(hit.Registrations, reg)
+		}
+	}
+	for opKey, gSpans := range discovery.GRPCRouteSpans(tree, found.Specs, found.Services) {
+		k := reviewOperation{opKey.Service, opKey.Operation}
+		hit := get(k)
+		hit.linked = true
+		for _, gs := range gSpans {
+			span := gs.Handler
+			hit.Registrations = append(hit.Registrations, ImpactRegistration{Location: gs.Location, Handler: &span})
 		}
 	}
 	for _, dep := range found.SourceCalls() {
@@ -206,7 +223,7 @@ func buildImpactIndex(tree fs.FS, found *discovery.AutoDetectResult) *impactInde
 	}
 	index := &impactIndex{hits: hits}
 	reg := newEngineRegistry()
-	protos := map[string]map[string]grpcengine.OperationSite{}
+	protos := map[string]protoFileSites{}
 	writes := map[string]map[int]string{}
 	for _, spec := range found.Specs {
 		keys, responses, err := reviewOperations(reg, spec, len(python) > 0)
@@ -225,7 +242,7 @@ func buildImpactIndex(tree fs.FS, found *discovery.AutoDetectResult) *impactInde
 			}
 		case domain.ProtocolGRPC:
 			if _, ok := protos[spec.RelPath]; !ok && err == nil {
-				protos[spec.RelPath] = physicalRPCs(tree, spec.RelPath)
+				protos[spec.RelPath] = physicalProtoSites(tree, spec.RelPath)
 			}
 		case domain.ProtocolGraphQL:
 			if err == nil {
@@ -235,10 +252,18 @@ func buildImpactIndex(tree fs.FS, found *discovery.AutoDetectResult) *impactInde
 		for _, k := range keys {
 			hit := get(k)
 			contract := ImpactSpec{Path: spec.RelPath, Valid: err == nil, Declarations: sites[k.key]}
-			if site, ok := protos[spec.RelPath][k.key]; ok {
-				contract.Definition = &OperationRange{site.Start, site.End}
-			} else if field, ok := fields[k.key]; ok {
-				contract.Definition = &OperationRange{field.Start, field.End}
+			if ps, ok := protos[spec.RelPath]; ok {
+				if site, ok := ps.ops[k.key]; ok {
+					contract.Definition = &OperationRange{site.Start, site.End}
+				}
+				if tr := ps.typeByOp[k.key]; len(tr) > 0 {
+					contract.typeRanges = tr
+				}
+			}
+			if contract.Definition == nil {
+				if field, ok := fields[k.key]; ok {
+					contract.Definition = &OperationRange{field.Start, field.End}
+				}
 			}
 			if shape := responses[k.key]; shape.Fields != nil && hit.linked && len(hit.Registrations) == 1 {
 				if span := hit.Registrations[0].Handler; span != nil && len(python[span.File]) > 0 {
@@ -254,6 +279,7 @@ func buildImpactIndex(tree fs.FS, found *discovery.AutoDetectResult) *impactInde
 	if index.invalid {
 		joinInvalidRoutes(hits)
 	}
+	index.wireDefs = indexGoWireDefs(tree, hits)
 	return index
 }
 
@@ -271,22 +297,35 @@ func (h *ImpactHit) indexWrites(span discovery.HandlerSpan, writes map[int]strin
 	}
 }
 
+type protoFileSites struct {
+	ops      map[string]grpcengine.OperationSite
+	typeByOp map[string][]OperationRange
+}
+
 // Compiled projections reformat a multi-service proto and remove sibling
 // declarations. Only the original file has usable physical line numbers.
-func physicalRPCs(tree fs.FS, path string) map[string]grpcengine.OperationSite {
+func physicalProtoSites(tree fs.FS, path string) protoFileSites {
 	if !validImpactFile(path) || !strings.HasSuffix(path, ".proto") {
-		return nil
+		return protoFileSites{}
 	}
 	f, err := tree.Open(path)
 	if err != nil {
-		return nil
+		return protoFileSites{}
 	}
 	defer f.Close()
 	raw, err := io.ReadAll(io.LimitReader(f, grpcengine.MaxBundleBytes+1))
 	if err != nil || len(raw) > grpcengine.MaxBundleBytes {
-		return nil
+		return protoFileSites{}
 	}
-	return grpcengine.OperationSites(string(raw))
+	ops, types := grpcengine.OperationSitesWithTypes(string(raw))
+	typeByOp := map[string][]OperationRange{}
+	for _, ts := range types {
+		r := OperationRange{Start: ts.Start, End: ts.End}
+		for _, op := range ts.Operations {
+			typeByOp[op] = append(typeByOp[op], r)
+		}
+	}
+	return protoFileSites{ops: ops, typeByOp: typeByOp}
 }
 
 func (s ImpactSpec) contains(line int) bool {
@@ -299,6 +338,23 @@ func (s ImpactSpec) contains(line int) bool {
 	return slices.ContainsFunc(s.Declarations, func(site openapi.OperationSite) bool {
 		return line == site.PathLine || site.MethodLine > 0 && line >= site.MethodLine && line <= site.LastLine
 	})
+}
+
+func (s ImpactSpec) matchType(line int) (OperationRange, bool) {
+	if line <= 0 || len(s.typeRanges) == 0 {
+		return OperationRange{}, false
+	}
+	var best OperationRange
+	found := false
+	for _, r := range s.typeRanges {
+		if line >= r.Start && line <= r.End {
+			if !found || (r.End-r.Start) < (best.End-best.Start) {
+				best = r
+				found = true
+			}
+		}
+	}
+	return best, found
 }
 
 // A rejected document cannot supply a verified route match. Join its
@@ -361,9 +417,20 @@ func (r *ImpactReport) trace(index *impactIndex, q impactQuery, limit, offset in
 				h.mark("handler")
 			}
 		}
-		for _, spec := range h.Specs {
-			if spec.Path == q.file && spec.contains(q.line) {
+		clonedSpecs := false
+		for i, spec := range h.Specs {
+			if spec.Path != q.file {
+				continue
+			}
+			if spec.contains(q.line) {
 				h.mark("contract")
+			} else if tr, ok := spec.matchType(q.line); ok {
+				h.mark("contract_type")
+				if !clonedSpecs {
+					h.Specs = slices.Clone(h.Specs)
+					clonedSpecs = true
+				}
+				h.Specs[i].Definition = &OperationRange{Start: tr.Start, End: tr.End}
 			}
 		}
 		for _, call := range h.Calls {
@@ -386,6 +453,49 @@ func (r *ImpactReport) trace(index *impactIndex, q impactQuery, limit, offset in
 			h.Write = &write
 		}
 		r.Results = append(r.Results, &h)
+	}
+	var matchedWireType, matchedWireConst bool
+	if len(r.Results) == 0 {
+		if defs := index.wireDefs[q.file]; len(defs) > 0 {
+			wireKinds := map[reviewOperation][]string{}
+			for _, d := range defs {
+				if q.line != 0 && (q.line < d.Start || q.line > d.End) {
+					continue
+				}
+				for _, op := range d.Ops {
+					if !slices.Contains(wireKinds[op], d.Kind) {
+						wireKinds[op] = append(wireKinds[op], d.Kind)
+					}
+				}
+			}
+			for op, kinds := range wireKinds {
+				entry := index.hits[op]
+				if entry == nil {
+					continue
+				}
+				h := *entry
+				for _, kind := range kinds {
+					h.mark(kind)
+					if kind == "wire_type" {
+						matchedWireType = true
+					} else if kind == "wire_const" {
+						matchedWireConst = true
+					}
+				}
+				if !h.safe() {
+					filtered = true
+					continue
+				}
+				h.prepare(q)
+				r.Results = append(r.Results, &h)
+			}
+		}
+	}
+	if matchedWireType {
+		r.Unknowns = appendUnique(r.Unknowns, wireTypeUnknownNote)
+	}
+	if matchedWireConst {
+		r.Unknowns = appendUnique(r.Unknowns, wireConstUnknownNote)
 	}
 	if filtered {
 		r.Unknowns = append(r.Unknowns, "Some identifiers or paths were filtered.")

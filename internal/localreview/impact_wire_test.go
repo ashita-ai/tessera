@@ -1,0 +1,204 @@
+package localreview
+
+import (
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/ashita-ai/tessera/internal/mcp"
+)
+
+func TestImpactWireStructAndPathConstant(t *testing.T) {
+	p := newRangeFixture(t)
+	p.write("go.mod", "module example.test/shop\ngo 1.24\n")
+	p.write("compose.yaml", `services:
+  orders:
+    build: ./services/orders
+  checkout:
+    build: ./services/checkout
+`)
+	p.write("wire/spec.go", `package wire
+
+type OrderSpec struct {
+	ID     string `+"`json:\"id\"`"+`
+	Amount int64  `+"`json:\"amount\"`"+`
+}
+
+type UnusedSpec struct {
+	Note string `+"`json:\"note\"`"+`
+}
+
+type internalOnly struct {
+	Flag bool `+"`json:\"flag\"`"+`
+}
+`)
+	p.write("wire/endpoints.go", `package wire
+
+const (
+	OrdersPath = "/internal/orders"
+	HealthPath = "/internal/health"
+	UnusedPath = "/internal/unused"
+)
+`)
+	p.write("services/orders/types.go", `package orders
+
+type LocalReceipt struct {
+	OrderID string `+"`json:\"order_id\"`"+`
+}
+`)
+	p.write("services/orders/server.go", `package orders
+
+import (
+	"encoding/json"
+	"net/http"
+
+	"example.test/shop/wire"
+)
+
+func RegisterRoutes(mux *http.ServeMux) {
+	mux.HandleFunc("POST "+wire.OrdersPath, createOrder)
+	mux.HandleFunc("GET "+wire.HealthPath, getHealth)
+}
+
+func createOrder(w http.ResponseWriter, r *http.Request) {
+	var spec wire.OrderSpec
+	_ = json.NewDecoder(r.Body).Decode(&spec)
+	_ = json.NewEncoder(w).Encode(LocalReceipt{OrderID: spec.ID})
+}
+
+func getHealth(w http.ResponseWriter, r *http.Request) {
+	w.WriteHeader(http.StatusOK)
+}
+`)
+	p.write("services/checkout/client.go", `package checkout
+
+import (
+	"bytes"
+	"encoding/json"
+	"net/http"
+
+	"example.test/shop/wire"
+)
+
+func SubmitOrder(base string, spec wire.OrderSpec) error {
+	body, _ := json.Marshal(spec)
+	_, err := http.Post("http://orders"+wire.OrdersPath, "application/json", bytes.NewReader(body))
+	return err
+}
+
+func Ping(base string) error {
+	_, err := http.Get("http://orders/internal/health")
+	return err
+}
+`)
+	p.save()
+
+	project, err := NewProject(t.Context(), p.dir, "HEAD", "", false, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Cursor inside exported struct OrderSpec (wire/spec.go:4) -> resolves ONLY POST /internal/orders + checkout caller!
+	rawStruct, err := project.Impact(t.Context(), "wire/spec.go", 4, 10, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	structRep := rawStruct.(ImpactReport)
+	if structRep.Status != "located" || structRep.Total != 1 {
+		t.Fatalf("OrderSpec impact: status=%s total=%d results=%+v", structRep.Status, structRep.Total, structRep.Results)
+	}
+	hit := structRep.Results[0]
+	if hit.Service != "orders" || hit.Operation != "POST /internal/orders" {
+		t.Fatalf("unexpected operation for OrderSpec: %+v", hit)
+	}
+	if !slices.Equal(hit.MatchedBy, []string{"wire_type"}) {
+		t.Errorf("expected MatchedBy=[wire_type], got %v", hit.MatchedBy)
+	}
+	if len(hit.Calls) != 1 || hit.Calls[0].Consumer != "checkout" {
+		t.Errorf("expected checkout caller, got %+v", hit.Calls)
+	}
+	if !slices.Contains(structRep.Unknowns, wireTypeUnknownNote) {
+		t.Errorf("missing static-scope caveat in Unknowns: %v", structRep.Unknowns)
+	}
+
+	// 2. Cursor on exported path constant OrdersPath (wire/endpoints.go:4) -> resolves ONLY POST /internal/orders, NOT GET /internal/health!
+	rawConst, err := project.Impact(t.Context(), "wire/endpoints.go", 4, 10, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	constRep := rawConst.(ImpactReport)
+	if constRep.Status != "located" || constRep.Total != 1 || constRep.Results[0].Operation != "POST /internal/orders" {
+		t.Fatalf("OrdersPath impact: status=%s total=%d results=%+v", constRep.Status, constRep.Total, constRep.Results)
+	}
+	if !slices.Equal(constRep.Results[0].MatchedBy, []string{"wire_const"}) {
+		t.Errorf("expected MatchedBy=[wire_const], got %v", constRep.Results[0].MatchedBy)
+	}
+	if !slices.Contains(constRep.Unknowns, wireConstUnknownNote) {
+		t.Errorf("missing wire_const caveat in Unknowns: %v", constRep.Unknowns)
+	}
+
+	// 3. Cursor on HealthPath (wire/endpoints.go:5) -> resolves ONLY GET /internal/health!
+	rawHealth, err := project.Impact(t.Context(), "wire/endpoints.go", 5, 10, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	healthRep := rawHealth.(ImpactReport)
+	if healthRep.Status != "located" || healthRep.Total != 1 || healthRep.Results[0].Operation != "GET /internal/health" {
+		t.Fatalf("HealthPath impact: %+v", healthRep)
+	}
+
+	// 4. Same-package struct LocalReceipt (services/orders/types.go:4) -> resolves ONLY POST /internal/orders!
+	rawLocal, err := project.Impact(t.Context(), "services/orders/types.go", 4, 10, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	localRep := rawLocal.(ImpactReport)
+	if localRep.Status != "located" || localRep.Total != 1 || localRep.Results[0].Operation != "POST /internal/orders" {
+		t.Fatalf("LocalReceipt impact: %+v", localRep)
+	}
+
+	// 5. Unused exported struct, unexported struct, and unused const remain unresolved (zero false positives).
+	for _, tc := range []struct {
+		name string
+		file string
+		line int
+	}{
+		{"unused exported struct", "wire/spec.go", 9},
+		{"unexported struct", "wire/spec.go", 13},
+		{"unused const", "wire/endpoints.go", 6},
+	} {
+		raw, err := project.Impact(t.Context(), tc.file, tc.line, 10, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rep := raw.(ImpactReport)
+		if rep.Status != "unresolved" || rep.Total != 0 {
+			t.Errorf("%s (%s:%d): expected unresolved, got %+v", tc.name, tc.file, tc.line, rep)
+		}
+	}
+
+	// 6. Preflight on wire/spec.go:4 after renaming JSON key correlates the Go wire diff finding.
+	p.write("wire/spec.go", strings.Replace(`package wire
+
+type OrderSpec struct {
+	ID     string `+"`json:\"id\"`"+`
+	Amount int64  `+"`json:\"amount\"`"+`
+}
+
+type UnusedSpec struct {
+	Note string `+"`json:\"note\"`"+`
+}
+
+type internalOnly struct {
+	Flag bool `+"`json:\"flag\"`"+`
+}
+`, `json:"amount"`, `json:"total_cents"`, 1))
+
+	pre := runPreflight(t, project, mcp.PreflightRequest{File: "wire/spec.go", Line: 5})
+	if pre.Impact == nil || pre.Impact.Status != "located" || pre.Impact.Total != 1 {
+		t.Fatalf("preflight impact on wire/spec.go: %+v", pre.Impact)
+	}
+	if pre.MatchedReview == nil || pre.MatchedReview.MatchedTotal == 0 {
+		t.Fatalf("expected preflight to correlate Go wire finding on OrderSpec, got %+v", pre.MatchedReview)
+	}
+}

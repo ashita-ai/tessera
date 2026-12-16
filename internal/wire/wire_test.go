@@ -362,3 +362,104 @@ func TestCompareLocationsIgnoreLineDirectives(t *testing.T) {
 		t.Fatalf("untrusted parse error position: %+v", got)
 	}
 }
+
+func TestCompareEmbeddedStructsPromotedAndFailClosed(t *testing.T) {
+	// 1. Same-package embedded struct promotes fields; renaming a promoted key
+	//    reports a change on both Base and Child with zero GO_JSON_GAP issues.
+	before := src(`
+type Base struct {
+	ID string ` + "`json:\"id\"`" + `
+}
+type Child struct {
+	Base
+	Extra string ` + "`json:\"extra\"`" + `
+}
+`)
+	after := src(`
+type Base struct {
+	ID string ` + "`json:\"order_id\"`" + `
+}
+type Child struct {
+	Base
+	Extra string ` + "`json:\"extra\"`" + `
+}
+`)
+	got := Compare(before, after)
+	if len(got.Issues) != 0 || len(got.Changes) != 2 {
+		t.Fatalf("expected 2 promoted rename changes and 0 issues, got %+v", got)
+	}
+	if got.Changes[0].Type != "Base" || got.Changes[1].Type != "Child" || got.Changes[1].Before != "id" || got.Changes[1].After != "order_id" || got.Changes[1].Kind != "renamed" {
+		t.Fatalf("unexpected embedded rename changes: %+v", got.Changes)
+	}
+
+	// 2. Pointer cycle terminates cleanly and compares promoted fields.
+	cycBefore := src(`
+type NodeA struct {
+	*NodeB
+	ID string ` + "`json:\"id\"`" + `
+}
+type NodeB struct {
+	*NodeA
+	Label string ` + "`json:\"label\"`" + `
+}
+`)
+	cycAfter := src(`
+type NodeA struct {
+	*NodeB
+	ID string ` + "`json:\"id\"`" + `
+}
+type NodeB struct {
+	*NodeA
+	Label int ` + "`json:\"label\"`" + `
+}
+`)
+	cycGot := Compare(cycBefore, cycAfter)
+	if len(cycGot.Issues) != 0 || len(cycGot.Changes) != 2 {
+		t.Fatalf("cyclic pointer embed: %+v", cycGot)
+	}
+
+	// 3. Fail-closed cases must emit GO_JSON_GAP issues, never silent false negatives.
+	failCases := []struct {
+		name         string
+		before, after string
+	}{
+		{
+			name:   "cross-package embed",
+			before: "type Child struct { ext.Base; ID string `json:\"id\"` }",
+			after:  "type Child struct { ext.Base; ID string `json:\"uid\"` }",
+		},
+		{
+			name:   "embedded interface",
+			before: "type Reader interface{ Read() }\ntype Child struct { Reader; ID string `json:\"id\"` }",
+			after:  "type Child struct { Reader; ID string `json:\"uid\"` }\ntype Reader interface{ Read() }",
+		},
+		{
+			name:   "embedded struct with custom codec",
+			before: "type Base struct { ID string `json:\"id\"` }\nfunc (Base) MarshalJSON() ([]byte, error) { return nil, nil }\ntype Child struct { Base; Extra string `json:\"extra\"` }",
+			after:  "type Base struct { ID string `json:\"id\"` }\nfunc (Base) MarshalJSON() ([]byte, error) { return nil, nil }\ntype Child struct { Base; Extra string `json:\"more\"` }",
+		},
+		{
+			name:   "ambiguous same-depth promoted JSON keys",
+			before: "type A struct { ID string `json:\"id\"` }\ntype B struct { Key string `json:\"id\"` }\ntype Child struct { A; B; Extra string `json:\"extra\"` }",
+			after:  "type A struct { ID string `json:\"id\"` }\ntype B struct { Key string `json:\"id\"` }\ntype Child struct { A; B; Extra string `json:\"more\"` }",
+		},
+		{
+			name:   "diamond embedded struct",
+			before: "type Shared struct { ID string `json:\"id\"` }\ntype M1 struct { Shared }\ntype M2 struct { Shared }\ntype Child struct { M1; M2; Extra string `json:\"extra\"` }",
+			after:  "type Shared struct { ID string `json:\"id\"` }\ntype M1 struct { Shared }\ntype M2 struct { Shared }\ntype Child struct { M1; M2; Extra string `json:\"more\"` }",
+		},
+		{
+			name: "depth exceeds limit 4",
+			before: "type L5 struct { Leaf string `json:\"leaf\"` }\ntype L4 struct { L5 }\ntype L3 struct { L4 }\ntype L2 struct { L3 }\ntype L1 struct { L2 }\ntype Child struct { L1; Extra string `json:\"extra\"` }",
+			after:  "type L5 struct { Leaf string `json:\"leaf\"` }\ntype L4 struct { L5 }\ntype L3 struct { L4 }\ntype L2 struct { L3 }\ntype L1 struct { L2 }\ntype Child struct { L1; Extra string `json:\"more\"` }",
+		},
+	}
+	for _, tc := range failCases {
+		t.Run(tc.name, func(t *testing.T) {
+			res := Compare(src(tc.before), src(tc.after))
+			if len(res.Issues) == 0 {
+				t.Fatalf("expected fail-closed issue, got changes=%+v issues=%+v", res.Changes, res.Issues)
+			}
+		})
+	}
+}

@@ -26,7 +26,9 @@ type sourcePackage struct {
 const (
 	customCodec   = "custom encoding methods"
 	duplicateType = "multiple type declarations"
+	embedProblem  = "embedded type could promote fields or a custom codec"
 	maxShapeDepth = 16
+	maxEmbedDepth = 4
 )
 
 func parsePackage(files map[string][]byte, version string, result *Result) *sourcePackage {
@@ -96,6 +98,7 @@ func parsePackage(files map[string][]byte, version string, result *Result) *sour
 			t = p.types[target]
 		}
 	}
+	p.resolveEmbeds()
 	return p
 }
 
@@ -110,12 +113,151 @@ func (p *sourcePackage) addType(t *ast.TypeSpec) {
 			if _, tagged := jsonTag(f); tagged {
 				p.tagged[name] = true
 			}
-			// An embedded type can promote both fields and codec methods,
-			// even when the field has a JSON tag of its own.
-			if len(f.Names) == 0 && p.problems[name] == "" {
-				p.problems[name] = "embedded type could promote fields or a custom codec"
+		}
+	}
+}
+
+func embedIdentName(expr ast.Expr) string {
+	expr = ast.Unparen(expr)
+	if ptr, ok := expr.(*ast.StarExpr); ok {
+		expr = ast.Unparen(ptr.X)
+	}
+	if id, ok := expr.(*ast.Ident); ok {
+		return id.Name
+	}
+	return ""
+}
+
+// embedTarget resolves an anonymous embedded field expression to a same-package
+// struct declaration without custom codecs or duplicate definitions. Cross-package
+// types, interfaces, generics, double pointers, and non-struct types fail closed.
+func (p *sourcePackage) embedTarget(expr ast.Expr) (string, *ast.StructType, bool) {
+	expr = ast.Unparen(expr)
+	sawPtr := false
+	if ptr, ok := expr.(*ast.StarExpr); ok {
+		sawPtr = true
+		expr = ast.Unparen(ptr.X)
+	}
+	id, ok := expr.(*ast.Ident)
+	if !ok {
+		return "", nil, false
+	}
+	cur := id.Name
+	seen := map[string]bool{}
+	for range maxShapeDepth {
+		if seen[cur] || p.problems[cur] != "" {
+			return "", nil, false
+		}
+		seen[cur] = true
+		def := p.types[cur]
+		if def == nil || def.TypeParams != nil {
+			return "", nil, false
+		}
+		if def.Assign.IsValid() {
+			nextExpr := ast.Unparen(def.Type)
+			if ptr, ok := nextExpr.(*ast.StarExpr); ok {
+				if sawPtr {
+					return "", nil, false
+				}
+				sawPtr = true
+				nextExpr = ast.Unparen(ptr.X)
+			}
+			nextID, ok := nextExpr.(*ast.Ident)
+			if !ok {
+				return "", nil, false
+			}
+			cur = nextID.Name
+			continue
+		}
+		st, ok := ast.Unparen(def.Type).(*ast.StructType)
+		if !ok {
+			return "", nil, false
+		}
+		return cur, st, true
+	}
+	return "", nil, false
+}
+
+// resolveEmbeds validates embedded structs after every type and custom codec in
+// the package has been indexed, failing closed when an embedded type cannot be
+// resolved locally, carries a custom codec, or exceeds maxEmbedDepth.
+func (p *sourcePackage) resolveEmbeds() {
+	const (
+		stateUnvisited = 0
+		stateVisiting  = 1
+		stateOK        = 2
+		stateBad       = 3
+	)
+	state := map[string]int{}
+	var check func(name string, depth int) bool
+	check = func(name string, depth int) bool {
+		if p.problems[name] != "" {
+			state[name] = stateBad
+			return false
+		}
+		switch state[name] {
+		case stateOK:
+			return true
+		case stateBad:
+			return false
+		case stateVisiting:
+			return true // Cycle guarded; concrete fields are bounded by BFS visited set.
+		}
+		def := p.types[name]
+		if def == nil {
+			return false
+		}
+		st, ok := ast.Unparen(def.Type).(*ast.StructType)
+		if !ok {
+			state[name] = stateOK
+			return true
+		}
+		state[name] = stateVisiting
+		for _, f := range st.Fields.List {
+			if len(f.Names) != 0 {
+				continue
+			}
+			targetName, _, ok := p.embedTarget(f.Type)
+			if !ok {
+				p.problems[name] = embedProblem
+				state[name] = stateBad
+				return false
+			}
+			tag, _ := jsonTag(f)
+			keyName, _, _ := strings.Cut(tag, ",")
+			explicit := validName(keyName)
+			if explicit && !ast.IsExported(embedIdentName(f.Type)) {
+				p.problems[name] = embedProblem
+				state[name] = stateBad
+				return false
+			}
+			nextDepth := depth
+			if tag != "-" && !explicit {
+				nextDepth = depth + 1
+				if nextDepth > maxEmbedDepth {
+					p.problems[name] = embedProblem
+					state[name] = stateBad
+					return false
+				}
+			}
+			if !check(targetName, nextDepth) {
+				p.problems[name] = embedProblem
+				state[name] = stateBad
+				return false
+			}
+			if tag != "-" && !explicit && p.tagged[targetName] {
+				p.tagged[name] = true
 			}
 		}
+		state[name] = stateOK
+		return true
+	}
+
+	for _, name := range slices.Sorted(maps.Keys(p.types)) {
+		// Check each struct from depth 0 independently so a struct valid at
+		// depth 0 doesn't mask a deeper caller exceeding maxEmbedDepth.
+		clear(state)
+		check(name, 0)
 	}
 }
 
@@ -163,39 +305,156 @@ func (p *sourcePackage) message(name string) message {
 		m.problem = "type is not a direct struct declaration"
 		return m
 	}
-	for _, f := range st.Fields.List {
-		tag, _ := jsonTag(f)
-		keyName, opts, _ := strings.Cut(tag, ",")
-		if !validName(keyName) {
-			keyName = ""
+
+	type embedNode struct {
+		name string
+		st   *ast.StructType
+	}
+	type candidate struct {
+		depth  int
+		tagged bool
+		order  int
+		field  field
+	}
+
+	level := []embedNode{{name: name, st: st}}
+	visited := map[string]bool{name: true}
+	candidates := map[string][]candidate{}
+	ignored := map[string]string{}
+	seq := 0
+
+	for depth := 0; len(level) > 0; depth++ {
+		nextCount := map[string]int{}
+		var nextLevel []embedNode
+		for _, node := range level {
+			for _, f := range node.st.Fields.List {
+				tag, _ := jsonTag(f)
+				keyName, opts, _ := strings.Cut(tag, ",")
+				explicit := validName(keyName)
+				if !explicit {
+					keyName = ""
+				}
+				if len(f.Names) == 0 {
+					embedName := embedIdentName(f.Type)
+					targetName, targetSt, ok := p.embedTarget(f.Type)
+					if !ok {
+						m.problem = embedProblem
+						return m
+					}
+					if tag == "-" {
+						if ast.IsExported(embedName) && ignored[embedName] == "" {
+							ignored[embedName] = p.location(f.Type)
+						}
+						continue
+					}
+					if explicit {
+						if !ast.IsExported(embedName) {
+							m.problem = embedProblem
+							return m
+						}
+						seq++
+						candidates[keyName] = append(candidates[keyName], candidate{
+							depth: depth, tagged: true, order: seq,
+							field: field{name: embedName, key: keyName, shape: "object", location: p.location(f.Type)},
+						})
+						continue
+					}
+					if depth+1 > maxEmbedDepth {
+						m.problem = embedProblem
+						return m
+					}
+					if visited[targetName] {
+						continue
+					}
+					nextCount[targetName]++
+					if nextCount[targetName] == 1 {
+						nextLevel = append(nextLevel, embedNode{name: targetName, st: targetSt})
+					}
+					continue
+				}
+
+				shape := p.shape(f.Type, 0)
+				limits := p.constraint(f.Type)
+				if shape != "" && slices.Contains(strings.Split(opts, ","), "string") && p.quotedScalar(f.Type) {
+					// The outer token is a string, but its contents must themselves
+					// be JSON. In particular "demo" and "\"demo\"" are different.
+					shape = "quoted " + shape
+				}
+				for _, id := range f.Names {
+					if !id.IsExported() {
+						continue
+					}
+					if tag == "-" {
+						if ignored[id.Name] == "" {
+							ignored[id.Name] = p.location(id)
+						}
+						continue
+					}
+					key := keyName
+					if key == "" {
+						key = id.Name
+					}
+					seq++
+					candidates[key] = append(candidates[key], candidate{
+						depth: depth, tagged: explicit, order: seq,
+						field: field{constraint: limits, name: id.Name, key: key, shape: shape, location: p.location(id)},
+					})
+				}
+			}
 		}
-		shape := p.shape(f.Type, 0)
-		limits := p.constraint(f.Type)
-		if shape != "" && slices.Contains(strings.Split(opts, ","), "string") && p.quotedScalar(f.Type) {
-			// The outer token is a string, but its contents must themselves
-			// be JSON. In particular "demo" and "\"demo\"" are different.
-			shape = "quoted " + shape
-		}
-		for _, id := range f.Names {
-			if !id.IsExported() {
-				continue
-			}
-			if tag == "-" {
-				m.ignored[id.Name] = p.location(id)
-				continue
-			}
-			key := keyName
-			if key == "" {
-				key = id.Name
-			}
-			if _, duplicate := m.fields[key]; duplicate {
+		for _, next := range nextLevel {
+			if nextCount[next.name] > 1 {
+				// Diamond embedding reaches the same struct via multiple paths at
+				// the same depth; fail closed instead of guessing promoted visibility.
 				m.problem = "conflicting JSON keys"
-				continue
+				return m
 			}
-			m.fields[key] = field{constraint: limits, name: id.Name, key: key, shape: shape, location: p.location(id)}
-			if folded := foldKey(key); m.folded[folded] == "" {
-				m.folded[folded] = key
+			visited[next.name] = true
+		}
+		level = nextLevel
+	}
+
+	winners := make([]candidate, 0, len(candidates))
+	for _, list := range candidates {
+		minDepth := list[0].depth
+		var shallow []candidate
+		for _, c := range list {
+			if c.depth == minDepth {
+				shallow = append(shallow, c)
 			}
+		}
+		if len(shallow) == 1 {
+			winners = append(winners, shallow[0])
+			continue
+		}
+		var tagged []candidate
+		for _, c := range shallow {
+			if c.tagged {
+				tagged = append(tagged, c)
+			}
+		}
+		if len(tagged) == 1 {
+			winners = append(winners, tagged[0])
+			continue
+		}
+		m.problem = "conflicting JSON keys"
+		return m
+	}
+
+	slices.SortFunc(winners, func(a, b candidate) int {
+		return a.order - b.order
+	})
+	visibleGoNames := make(map[string]bool, len(winners))
+	for _, w := range winners {
+		m.fields[w.field.key] = w.field
+		visibleGoNames[w.field.name] = true
+		if folded := foldKey(w.field.key); m.folded[folded] == "" {
+			m.folded[folded] = w.field.key
+		}
+	}
+	for goName, loc := range ignored {
+		if !visibleGoNames[goName] {
+			m.ignored[goName] = loc
 		}
 	}
 	return m
