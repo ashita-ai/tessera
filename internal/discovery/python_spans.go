@@ -59,9 +59,10 @@ func pythonSourceFile(tree fs.FS, name string) bool {
 
 func indexPythonSpans(file, src string, locations map[int]string, out map[string]HandlerSpan) {
 	type endpoint struct {
-		span   HandlerSpan
-		indent int
-		keys   []string
+		span       HandlerSpan
+		indent     int
+		keys       []string
+		allowClass bool
 	}
 	var pending endpoint
 	var active []endpoint
@@ -108,13 +109,20 @@ func indexPythonSpans(file, src string, locations map[int]string, out map[string
 			if pending.span.Start == 0 {
 				pending.indent, pending.span.Start = indent, first.line
 			}
-			if key := locations[first.line]; key != "" && pythonHTTPDecorator(ts, imports) {
-				pending.keys = append(pending.keys, key)
+			if key := locations[first.line]; key != "" {
+				if pythonHTTPDecorator(ts, imports) {
+					pending.keys = append(pending.keys, key)
+				} else if pythonWorkflowDecorator(ts) {
+					pending.keys = append(pending.keys, key)
+					if ts[1].value == "workflow" && ts[3].value == "defn" {
+						pending.allowClass = true
+					}
+				}
 			}
 			return
 		}
 		if len(pending.keys) > 0 {
-			if name, ok := pythonHandlerName(ts); ok {
+			if name, ok := pythonSpanTargetName(ts, pending.allowClass); ok {
 				pending.span.File, pending.span.Name = file, strings.Clone(name)
 				pending.span.End = end
 				if !last.literal && last.value == ":" {
@@ -143,7 +151,26 @@ func pythonHTTPDecorator(ts []jsToken, imports *pyScope) bool {
 	return method == "route" || method == "api_route" || isHTTPMethod(strings.ToUpper(method))
 }
 
+func pythonWorkflowDecorator(ts []jsToken) bool {
+	if len(ts) < 4 || !startsTokens(ts, "@") || ts[1].literal || ts[1].skipped || !startsTokens(ts[2:], ".") || ts[3].literal || ts[3].skipped {
+		return false
+	}
+	return (ts[1].value == "workflow" && ts[3].value == "defn") ||
+		(ts[1].value == "activity" && ts[3].value == "defn") ||
+		(ts[1].value == "DBOS" && ts[3].value == "workflow")
+}
+
 func pythonHandlerName(ts []jsToken) (string, bool) {
 	name, _, _, ok := pyDefHeader(ts)
 	return name, ok
+}
+
+func pythonSpanTargetName(ts []jsToken, allowClass bool) (string, bool) {
+	if name, ok := pythonHandlerName(ts); ok {
+		return name, true
+	}
+	if allowClass && len(ts) >= 2 && !ts[0].literal && ts[0].value == "class" && !ts[1].literal && !ts[1].skipped && jsName.MatchString(ts[1].value) {
+		return ts[1].value, true
+	}
+	return "", false
 }

@@ -45,6 +45,7 @@ type codeSignals struct {
 	calledEnvRef     map[string]string // envKey -> evidence
 	corsEnvVars      map[string]bool   // env keys referenced inside CORS middleware / allow_origins
 	nonCorsEnvVars   map[string]bool   // env keys referenced outside CORS contexts
+	rustTonicImpls   []rustTonicImpl
 	callsLocalAPI    bool
 }
 
@@ -263,6 +264,8 @@ func analyzeCodebase(
 	}
 
 	grpcCalls := newGRPCCalls(res.Specs, svcs)
+	queueContracts := newQueueContractIndex(svcs)
+	workflowContracts := newWorkflowContractIndex(svcs)
 	// Walk files for deep code & config analysis
 	_ = fs.WalkDir(root, ".", func(rel string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
@@ -288,13 +291,13 @@ func analyzeCodebase(
 		ext := strings.ToLower(filepath.Ext(base))
 
 		// Skip test files for source analysis
-		if isTestFile(lowerBase) {
+		if isTestFile(rel) {
 			return nil
 		}
 
-		isManifest := lowerBase == "go.mod" || lowerBase == "package.json" || lowerBase == "pyproject.toml" || lowerBase == "requirements.txt"
+		isManifest := lowerBase == "go.mod" || lowerBase == "package.json" || lowerBase == "pyproject.toml" || lowerBase == "requirements.txt" || lowerBase == "cargo.toml"
 		isDotEnv := lowerBase == ".env.example" || lowerBase == ".env.sample" || lowerBase == ".env.template" || lowerBase == ".env.local.example"
-		isCode := ext == ".go" || ext == ".ts" || ext == ".tsx" || ext == ".js" || ext == ".jsx" || ext == ".mjs" || ext == ".cjs" || ext == ".py" || ext == ".java"
+		isCode := ext == ".go" || ext == ".ts" || ext == ".tsx" || ext == ".js" || ext == ".jsx" || ext == ".mjs" || ext == ".cjs" || ext == ".py" || ext == ".java" || ext == ".cs" || ext == ".kt" || ext == ".rs"
 
 		if !isManifest && !isDotEnv && !isCode {
 			return nil
@@ -314,6 +317,8 @@ func analyzeCodebase(
 			sig := signalsBySvc[rec.name]
 			if isCode {
 				grpcCalls.observe(rec.name, rel, content)
+				queueContracts.observe(rec.name, rel, content)
+				workflowContracts.observe(rec.name, rel, content)
 			}
 
 			switch {
@@ -330,6 +335,11 @@ func analyzeCodebase(
 					rec.language = "python"
 				}
 				analyzePythonManifest(sig, content)
+			case lowerBase == "cargo.toml":
+				if rec.language == "" {
+					rec.language = "rust"
+				}
+				analyzeCargoManifest(sig, content)
 			case isDotEnv:
 				analyzeDotEnv(sig, content)
 			case ext == ".go":
@@ -358,6 +368,19 @@ func analyzeCodebase(
 				}
 				analyzeJavaRoutes(sig, rel, content)
 				analyzeJavaHTTP(sig, rel, content)
+			case ext == ".cs":
+				if rec.language == "" {
+					rec.language = "csharp"
+				}
+			case ext == ".kt":
+				if rec.language == "" {
+					rec.language = "kotlin"
+				}
+			case ext == ".rs":
+				if rec.language == "" {
+					rec.language = "rust"
+				}
+				analyzeRustSource(sig, rel, content)
 			}
 			if isCode && len(rec.configs) > 0 {
 				rec.readConfiguredTargets(sig, res.serviceBindings, rel, content)
@@ -411,6 +434,9 @@ func analyzeCodebase(
 		res.Dependencies = keptDeps
 	}
 	grpcCalls.addDependencies(addDep)
+	resolveRustTonicImpls(appServices, signalsBySvc, res.Specs)
+	queueContracts.resolve(signalsBySvc, res, addDep)
+	workflowContracts.resolve(signalsBySvc, res, addDep)
 	// Use the configured database instance before generic driver signals.
 	// Resolving one app's connection never identifies another app's host.
 	for _, rec := range appServices {
@@ -822,7 +848,12 @@ func analyzePythonSource(sig *codeSignals, relPath, content string) {
 	scanURIsAndURLs(sig, masked)
 }
 
-func isTestFile(lowerBase string) bool {
+func isTestFile(pathOrBase string) bool {
+	lower := strings.ToLower(strings.ReplaceAll(pathOrBase, "\\", "/"))
+	if strings.Contains("/"+lower, "/src/test/") {
+		return true
+	}
+	lowerBase := filepath.Base(lower)
 	if strings.HasPrefix(lowerBase, "playwright.config.") ||
 		strings.HasPrefix(lowerBase, "cypress.config.") ||
 		strings.HasPrefix(lowerBase, "vitest.config.") ||
@@ -833,6 +864,18 @@ func isTestFile(lowerBase string) bool {
 	case ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs":
 		stem := strings.TrimSuffix(lowerBase, ext)
 		if strings.HasSuffix(stem, ".test") || strings.HasSuffix(stem, ".spec") || strings.HasSuffix(stem, ".cy") {
+			return true
+		}
+	case ".cs":
+		if strings.HasSuffix(lowerBase, "test.cs") || strings.HasSuffix(lowerBase, "tests.cs") {
+			return true
+		}
+	case ".kt":
+		if strings.HasSuffix(lowerBase, "test.kt") || strings.HasSuffix(lowerBase, "tests.kt") {
+			return true
+		}
+	case ".rs":
+		if strings.HasSuffix(lowerBase, "_test.rs") {
 			return true
 		}
 	}

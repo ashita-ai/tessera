@@ -85,7 +85,7 @@ type AutoDetectResult struct {
 }
 
 func namedSourceCall(d domain.InferredDepInfo) bool {
-	return (d.Source == "code:http" || d.Source == "code:grpc") && d.OperationKey != "" && d.OperationKey != "*"
+	return (d.Source == "code:http" || d.Source == "code:grpc" || d.Source == "code:queue" || d.Source == "code:workflow") && d.OperationKey != "" && d.OperationKey != "*"
 }
 
 // SourceCalls returns distinct physical calls. Older scans and hand-built

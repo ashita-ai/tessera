@@ -156,7 +156,12 @@ func compareImplementations(res *AutoDetectResult) ([]domain.RouteMatch, []domai
 			specPath, base = idx.paths[0], idx.swaggerBase
 		}
 		var unmatched []string
+		httpCount := 0
 		for _, key := range sortedKeys(locations) {
+			if !isHTTPKey(key) {
+				continue
+			}
+			httpCount++
 			route, ok := idx.operations[routeShape(key)]
 			if !ok {
 				unmatched = append(unmatched, key)
@@ -178,11 +183,14 @@ func compareImplementations(res *AutoDetectResult) ([]domain.RouteMatch, []domai
 				}
 			}
 		}
-		if len(idx.operations) > 0 && len(unmatched) == len(locations) {
+		if httpCount == 0 {
+			continue
+		}
+		if len(idx.operations) > 0 && len(unmatched) == httpCount {
 			if idx.invalid {
 				continue
 			}
-			out = append(out, domain.ImplementationFinding{Code: "ROUTE_PREFIX_UNVERIFIED", ServiceName: name, SpecPath: specPath, Message: fmt.Sprintf("None of the %d source routes matched this service’s OpenAPI operations. Check the mount prefix and document ownership.", len(locations))})
+			out = append(out, domain.ImplementationFinding{Code: "ROUTE_PREFIX_UNVERIFIED", ServiceName: name, SpecPath: specPath, Message: fmt.Sprintf("None of the %d source routes matched this service’s OpenAPI operations. Check the mount prefix and document ownership.", httpCount)})
 			continue
 		}
 		var uncalled []domain.ImplementationFinding

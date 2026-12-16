@@ -91,6 +91,11 @@ func (sig *codeSignals) addRoute(method, path, file string, line int) {
 	}
 }
 
+func isHTTPKey(key string) bool {
+	method, path, ok := strings.Cut(key, " ")
+	return ok && isHTTPMethod(method) && strings.HasPrefix(path, "/")
+}
+
 func isHTTPMethod(method string) bool {
 	switch method {
 	case "GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS", "TRACE":
@@ -166,7 +171,7 @@ func httpTargets(svcs map[string]*serviceRecord, signals map[string]*codeSignals
 	for name, target := range byService {
 		if sig := signals[name]; sig != nil {
 			for op := range sig.routes {
-				if !declared[name][routeShape(op)] {
+				if isHTTPKey(op) && !declared[name][routeShape(op)] {
 					target.routes[op] = domain.Operation{Key: op}
 				}
 			}

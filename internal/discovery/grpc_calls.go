@@ -133,6 +133,8 @@ func (idx *grpcCallIndex) observe(consumer, rel, src string) {
 		grpcGoCalls(rel, src, record)
 	case ".js", ".ts", ".jsx", ".tsx", ".mjs", ".cjs", ".java", ".py":
 		grpcStubCalls(ext, src, record)
+	case ".rs":
+		grpcRustCalls(src, record)
 	}
 }
 
