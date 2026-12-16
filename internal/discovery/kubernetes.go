@@ -27,9 +27,18 @@ type kubeReference struct {
 	Config *struct{} `json:"configMapKeyRef" yaml:"configMapKeyRef"`
 }
 
+type kubeVolume struct {
+	Name      string
+	ConfigMap *struct {
+		Name string
+	} `json:"configMap" yaml:"configMap"`
+}
+
 type kubeContainer struct {
-	Image string
-	Env   []struct {
+	Image   string
+	Command []string
+	Args    []string
+	Env     []struct {
 		Name  string
 		Value string
 		Ref   kubeReference `json:"valueFrom" yaml:"valueFrom"`
@@ -51,6 +60,7 @@ type kubeObject struct {
 			Spec     struct {
 				Containers     []kubeContainer
 				InitContainers []kubeContainer `json:"initContainers" yaml:"initContainers"`
+				Volumes        []kubeVolume
 			}
 		}
 	}
@@ -80,10 +90,16 @@ func ParseKubernetesListJSON(raw []byte, targetNamespace string) (*domain.InfraD
 }
 
 // ParseKubernetesManifests previews rendered YAML streams and JSON lists.
-// Unsupported resources (including Secrets and ConfigMaps) are ignored.
+// Unsupported resources (including Secrets) and non-mapping patch documents are skipped cleanly.
 func ParseKubernetesManifests(raw []byte, targetNamespace string) (*domain.InfraDiscoveryResponse, error) {
 	dec := yaml.NewDecoder(bytes.NewReader(raw))
 	var items []kubeObject
+	extras := &kubeManifestExtras{configMaps: map[kubeID][]kubeID{}}
+	defaultNS := strings.TrimSpace(targetNamespace)
+	if defaultNS == "" {
+		defaultNS = "default"
+	}
+	skippedNonMapping := 0
 	for doc := 1; ; doc++ {
 		var envelope struct {
 			Kind  string
@@ -95,6 +111,16 @@ func ParseKubernetesManifests(raw []byte, targetNamespace string) (*domain.Infra
 		} else if err != nil {
 			return nil, fmt.Errorf("invalid Kubernetes YAML at document %d", doc)
 		}
+		content := yamlContentNode(&node)
+		if content == nil {
+			continue
+		}
+		if content.Kind != yaml.MappingNode {
+			if content.Kind == yaml.SequenceNode {
+				skippedNonMapping++
+			}
+			continue
+		}
 		if err := node.Decode(&envelope); err != nil {
 			return nil, fmt.Errorf("expected a Kubernetes object at document %d", doc)
 		}
@@ -105,12 +131,66 @@ func ParseKubernetesManifests(raw []byte, targetNamespace string) (*domain.Infra
 			defaultKind = strings.TrimSuffix(envelope.Kind, "List")
 		}
 		for i, n := range nodes {
-			var hdr struct{ Kind string }
+			itemContent := yamlContentNode(&n)
+			if itemContent == nil {
+				continue
+			}
+			if itemContent.Kind != yaml.MappingNode {
+				if itemContent.Kind == yaml.SequenceNode {
+					skippedNonMapping++
+				}
+				continue
+			}
+			var hdr struct {
+				APIVersion string `yaml:"apiVersion"`
+				Kind       string
+				Metadata   kubeMetadata
+			}
 			if err := n.Decode(&hdr); err != nil {
 				return nil, fmt.Errorf("invalid Kubernetes object at document %d, item %d", doc, i+1)
 			}
 			if hdr.Kind == "" {
 				hdr.Kind = defaultKind // Typed lists can omit kind on individual items.
+			}
+			switch hdr.Kind {
+			case "ConfigMap":
+				if hdr.Metadata.Name != "" {
+					var cm struct{ Data map[string]string }
+					if n.Decode(&cm) == nil {
+						ns := hdr.Metadata.Namespace
+						if ns == "" {
+							ns = defaultNS
+						}
+						if targets := extractConfigMapTextTargets(cm.Data, ns); len(targets) > 0 {
+							extras.configMaps[kubeID{namespace: ns, name: hdr.Metadata.Name}] = targets
+						}
+					}
+				}
+				continue
+			case "HTTPRoute":
+				if strings.HasPrefix(hdr.APIVersion, "gateway.networking.k8s.io/") {
+					if route := parseKubeHTTPRoute(defaultNS, &n); route != nil {
+						extras.httpRoutes = append(extras.httpRoutes, *route)
+					}
+				}
+				continue
+			case "SecurityPolicy":
+				if strings.HasPrefix(hdr.APIVersion, "gateway.envoyproxy.io/") {
+					if sp := parseKubeSecurityPolicy(defaultNS, &n); sp != nil {
+						extras.securityPolicies = append(extras.securityPolicies, *sp)
+					}
+				}
+				continue
+			case "MutatingWebhookConfiguration", "ValidatingWebhookConfiguration":
+				extras.webhooks = append(extras.webhooks, parseKubeAdmissionWebhook(&n)...)
+				continue
+			case "APIService":
+				if strings.HasPrefix(hdr.APIVersion, "apiregistration.k8s.io/") {
+					if apiSvc := parseKubeAPIService(&n); apiSvc != nil {
+						extras.apiServices = append(extras.apiServices, *apiSvc)
+					}
+				}
+				continue
 			}
 			if !kubeKind(hdr.Kind) {
 				continue
@@ -123,9 +203,13 @@ func ParseKubernetesManifests(raw []byte, targetNamespace string) (*domain.Infra
 			items = append(items, item)
 		}
 	}
-	result, err := kubeGraph(items, targetNamespace)
+	result, err := kubeGraphWithExtras(items, targetNamespace, extras)
 	if err != nil {
 		return nil, err
+	}
+	if skippedNonMapping > 0 {
+		result.Warnings = append(result.Warnings, fmt.Sprintf("Skipped %d non-object YAML document(s).", skippedNonMapping))
+		slices.Sort(result.Warnings)
 	}
 	if len(result.Nodes) == 0 {
 		result.Warnings = append(result.Warnings, "No supported workloads or Services found. Check the namespace and render chart templates first.")
@@ -152,9 +236,11 @@ type kubeTarget struct {
 }
 
 type kubeWorkload struct {
-	node    domain.InfraNode
-	labels  map[string]string
-	targets []kubeTarget
+	node              domain.InfraNode
+	labels            map[string]string
+	targets           []kubeTarget
+	argTargets        []kubeID
+	mountedConfigMaps []string
 }
 
 func kubeWorkloadFor(item kubeObject) *kubeWorkload {
@@ -172,14 +258,17 @@ func kubeWorkloadFor(item kubeObject) *kubeWorkload {
 	pod := item.Spec.Template.Spec
 	if len(pod.Containers) > 0 {
 		node.Image = pod.Containers[0].Image
-		if kind, skip := classifyImageKind(node.Image); !skip && kind != "" {
+		if kind := classifyKubeImageKind(node.Image); kind != "" {
 			node.Kind = kind
 		}
 	}
 	sig := newCodeSignals()
 	var targets []kubeTarget
+	var argTargets []kubeID
 	for _, containers := range [][]kubeContainer{pod.Containers, pod.InitContainers} {
 		for _, container := range containers {
+			argTargets = append(argTargets, extractKubeArgTargets(container.Command, meta.Namespace)...)
+			argTargets = append(argTargets, extractKubeArgTargets(container.Args, meta.Namespace)...)
 			for _, ref := range container.EnvFrom {
 				if ref.Secret != nil {
 					node.SecretRefs++
@@ -202,7 +291,7 @@ func kubeWorkloadFor(item kubeObject) *kubeWorkload {
 					continue
 				}
 				sig.envVars[v.Name] = true
-				if v.Ref.Secret != nil || v.Ref.Config != nil || v.Value == "" {
+				if v.Ref.Secret != nil || v.Ref.Config != nil || v.Value == "" || isCORSEnvVar(v.Name) {
 					continue
 				}
 				checkEnvKeyAndValue(sig, v.Name, v.Value)
@@ -214,6 +303,12 @@ func kubeWorkloadFor(item kubeObject) *kubeWorkload {
 			}
 		}
 	}
+	var mountedConfigMaps []string
+	for _, vol := range pod.Volumes {
+		if vol.ConfigMap != nil && strings.TrimSpace(vol.ConfigMap.Name) != "" {
+			mountedConfigMaps = append(mountedConfigMaps, strings.TrimSpace(vol.ConfigMap.Name))
+		}
+	}
 	if node.Kind == domain.NodeService && item.Kind != "Service" {
 		node.RuntimeNeeds = &domain.RuntimeNeeds{
 			EnvVars: sortedKeys(sig.envVars), Databases: sortedKeys(sig.databases), Queues: sortedKeys(sig.queues),
@@ -222,7 +317,13 @@ func kubeWorkloadFor(item kubeObject) *kubeWorkload {
 	} else if node.Kind != domain.NodeService {
 		node.Tags = append(node.Tags, string(node.Kind))
 	}
-	return &kubeWorkload{node: node, labels: item.Spec.Template.Metadata.Labels, targets: targets}
+	return &kubeWorkload{
+		node:              node,
+		labels:            item.Spec.Template.Metadata.Labels,
+		targets:           targets,
+		argTargets:        dedupKubeIDs(argTargets),
+		mountedConfigMaps: uniqueSorted(mountedConfigMaps),
+	}
 }
 
 func matchesSelector(sel map[string]any, labels map[string]string) bool {
@@ -280,6 +381,10 @@ func (index kubeLabelIndex) resolve(id kubeID, selector map[string]any) (match *
 }
 
 func kubeGraph(items []kubeObject, target string) (*domain.InfraDiscoveryResponse, error) {
+	return kubeGraphWithExtras(items, target, nil)
+}
+
+func kubeGraphWithExtras(items []kubeObject, target string, extras *kubeManifestExtras) (*domain.InfraDiscoveryResponse, error) {
 	target = strings.TrimSpace(target)
 	res := &domain.InfraDiscoveryResponse{Source: "kubernetes", Namespace: target, Nodes: []domain.InfraNode{}, Edges: []domain.InferredDepInfo{}}
 	var services []kubeObject
@@ -394,12 +499,31 @@ func kubeGraph(items []kubeObject, target string) (*domain.InfraDiscoveryRespons
 		n.ServiceNames = uniqueSorted(n.ServiceNames)
 		secretRefs += n.SecretRefs
 		configRefs += n.ConfigMapRefs
-		res.Nodes = append(res.Nodes, *n)
+	}
+	if extras != nil {
+		for _, wh := range extras.webhooks {
+			if dest := dns[wh.service]; dest != nil {
+				if dest.node.RuntimeNeeds == nil {
+					dest.node.RuntimeNeeds = &domain.RuntimeNeeds{}
+				}
+				dest.node.RuntimeNeeds.ExposedRoutes = uniqueSorted(append(dest.node.RuntimeNeeds.ExposedRoutes, "POST "+wh.path))
+			}
+		}
+		for _, apiSvc := range extras.apiServices {
+			if dest := dns[apiSvc.service]; dest != nil {
+				if apiSvc.name != "" && !slices.Contains(dest.node.Tags, "apiservice:"+apiSvc.name) {
+					dest.node.Tags = append(dest.node.Tags, "apiservice:"+apiSvc.name)
+				}
+			}
+		}
+	}
+	for _, w := range workloads {
+		res.Nodes = append(res.Nodes, w.node)
 	}
 	if secretRefs+configRefs > 0 {
 		res.Warnings = append(res.Warnings, fmt.Sprintf("Found %d Secret and %d ConfigMap environment references. Values were not read. Traces can reveal connections configured there.", secretRefs, configRefs))
 	}
-	addKubeEdges(res, workloads, dns, uniqueName)
+	addKubeEdges(res, workloads, dns, uniqueName, extras)
 	slices.Sort(res.Warnings)
 	sortInfraGraph(res)
 	return res, nil
@@ -446,8 +570,23 @@ func kubeDestination(raw, envName, ns string) (kubeID, bool) {
 	return kubeID{ns, host}, true
 }
 
-func addKubeEdges(res *domain.InfraDiscoveryResponse, workloads []*kubeWorkload, dns map[kubeID]*kubeWorkload, uniqueName func(string) string) {
+func addKubeEdges(res *domain.InfraDiscoveryResponse, workloads []*kubeWorkload, dns map[kubeID]*kubeWorkload, uniqueName func(string) string, extras *kubeManifestExtras) {
 	external := map[string]string{}
+	type edgeKey struct{ consumer, producer, source string }
+	seenEdge := map[edgeKey]bool{}
+	emitEdge := func(consumer, producer, source, evidence string) {
+		if consumer == "" || producer == "" || consumer == producer {
+			return
+		}
+		k := edgeKey{consumer, producer, source}
+		if seenEdge[k] {
+			return
+		}
+		seenEdge[k] = true
+		res.Edges = append(res.Edges, domain.InferredDepInfo{
+			Consumer: consumer, Producer: producer, OperationKey: "*", Source: source, Evidence: evidence,
+		})
+	}
 	for _, w := range workloads {
 		n := w.node
 		if n.Kind != domain.NodeService || n.RuntimeNeeds == nil {
@@ -480,7 +619,80 @@ func addKubeEdges(res *domain.InfraDiscoveryResponse, workloads []*kubeWorkload,
 		}
 		n.RuntimeNeeds.ExternalAPIs = sortedKeys(providers)
 		for to, key := range evidence {
-			res.Edges = append(res.Edges, domain.InferredDepInfo{Consumer: n.Name, Producer: to, OperationKey: "*", Source: "kubernetes:env", Evidence: "env:" + key})
+			emitEdge(n.Name, to, "kubernetes:env", "env:"+key)
+		}
+		// Container args/command service URL references
+		for _, id := range w.argTargets {
+			if destNode, exists := dns[id]; exists && destNode != nil && destNode != w {
+				emitEdge(n.Name, destNode.node.Name, "kubernetes:args", "container args")
+			}
+		}
+		// Mounted ConfigMap volume references
+		if extras != nil && len(w.mountedConfigMaps) > 0 {
+			for _, cmName := range w.mountedConfigMaps {
+				for _, id := range extras.configMaps[kubeID{namespace: n.Namespace, name: cmName}] {
+					if destNode, exists := dns[id]; exists && destNode != nil && destNode != w {
+						emitEdge(n.Name, destNode.node.Name, "kubernetes:configmap", "mounted configmap")
+					}
+				}
+			}
+		}
+	}
+	if extras != nil {
+		routeBackends := map[kubeID][]*kubeWorkload{}
+		gatewayBackends := map[kubeID][]*kubeWorkload{}
+		for _, route := range extras.httpRoutes {
+			rid := kubeID{namespace: route.namespace, name: route.name}
+			for _, b := range route.backends {
+				dest := dns[b.service]
+				if dest == nil {
+					continue
+				}
+				routeBackends[rid] = append(routeBackends[rid], dest)
+				for _, pref := range route.parentRefs {
+					if pref.kind == "Gateway" {
+						gid := kubeID{namespace: pref.namespace, name: pref.name}
+						gatewayBackends[gid] = append(gatewayBackends[gid], dest)
+						if gw := dns[gid]; gw != nil {
+							emitEdge(gw.node.Name, dest.node.Name, "kubernetes:gateway", "HTTPRoute")
+						}
+					}
+				}
+			}
+		}
+		for _, sp := range extras.securityPolicies {
+			var authNodes []*kubeWorkload
+			for _, authID := range sp.authBackends {
+				if dest := dns[authID]; dest != nil {
+					authNodes = append(authNodes, dest)
+				}
+			}
+			if len(authNodes) == 0 {
+				continue
+			}
+			for _, tr := range sp.targetRefs {
+				tid := kubeID{namespace: tr.namespace, name: tr.name}
+				switch tr.kind {
+				case "HTTPRoute":
+					for _, backend := range routeBackends[tid] {
+						for _, auth := range authNodes {
+							emitEdge(backend.node.Name, auth.node.Name, "kubernetes:security-policy", "SecurityPolicy extAuth")
+						}
+					}
+				case "Gateway":
+					if gw := dns[tid]; gw != nil {
+						for _, auth := range authNodes {
+							emitEdge(gw.node.Name, auth.node.Name, "kubernetes:security-policy", "SecurityPolicy extAuth")
+						}
+					} else {
+						for _, backend := range gatewayBackends[tid] {
+							for _, auth := range authNodes {
+								emitEdge(backend.node.Name, auth.node.Name, "kubernetes:security-policy", "SecurityPolicy extAuth")
+							}
+						}
+					}
+				}
+			}
 		}
 	}
 }

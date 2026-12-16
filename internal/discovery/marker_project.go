@@ -103,7 +103,102 @@ var (
 	reGoPackageMain = regexp.MustCompile(`(?m)^package\s+main\b`)
 	reJSLaunch      = regexp.MustCompile(`(?m)^\s*(?:await\s+)?(?:[\w.]+\.listen|Bun\.serve|Deno\.serve)\s*\(`)
 	reDevServer     = regexp.MustCompile(`\b(?:proxy|server)\s*:`)
+	reCargoName     = regexp.MustCompile(`(?m)^name\s*=\s*["']([^"']+)["']`)
+	reCargoBin      = regexp.MustCompile(`(?m)^\[\[bin\]\]`)
+	reCargoWork     = regexp.MustCompile(`(?m)^\[workspace\]`)
+	reRubyServer    = regexp.MustCompile(`(?i)\bgem\s+['"](?:rails|sinatra|puma|unicorn|rack|grape|hanami|roda|falcon)['"]`)
+	reCSharpLaunch  = regexp.MustCompile(`(?i)(?:Sdk\s*=\s*["']Microsoft\.NET\.Sdk\.(?:Web|Worker)["']|<OutputType>\s*Exe\s*</OutputType>)`)
+	reCSharpAspire  = regexp.MustCompile(`(?i)(?:Aspire\.Hosting|IsAspireHost)`)
 )
+
+func (m *projectMarker) csharpPackage(data []byte) {
+	if m.lang == "" {
+		m.lang = "csharp"
+	}
+	if len(data) == 0 || reCSharpAspire.Match(data) {
+		return
+	}
+	if reCSharpLaunch.Match(data) {
+		m.launch = true
+	}
+}
+
+func (m *projectMarker) cargoPackage(data []byte) {
+	if m.lang == "" {
+		m.lang = "rust"
+	}
+	if len(data) == 0 {
+		return
+	}
+	if reCargoWork.Match(data) {
+		m.workspace = true
+	}
+	if reCargoBin.Match(data) {
+		m.launch = true
+	}
+	if m.inferredSvc == "" {
+		section := ""
+		for line := range strings.SplitSeq(string(data), "\n") {
+			trimmed := strings.TrimSpace(line)
+			if strings.HasPrefix(trimmed, "[") {
+				section = trimmed
+				continue
+			}
+			if section == "[package]" {
+				if match := reCargoName.FindStringSubmatch(trimmed); len(match) > 1 {
+					m.inferredSvc = strings.TrimSpace(match[1])
+					break
+				}
+			}
+		}
+	}
+}
+
+func (m *projectMarker) gemfilePackage(data []byte) {
+	if m.lang == "" {
+		m.lang = "ruby"
+	}
+	if reRubyServer.Match(data) {
+		m.launch = true
+	}
+}
+
+func (m *projectMarker) composerPackage(data []byte) {
+	if m.lang == "" {
+		m.lang = "php"
+	}
+	var pkg struct {
+		Name    string            `json:"name"`
+		Type    string            `json:"type"`
+		Bin     any               `json:"bin"`
+		Require map[string]string `json:"require"`
+	}
+	if json.Unmarshal(data, &pkg) != nil {
+		return
+	}
+	if m.inferredSvc == "" {
+		m.inferredSvc = cleanPkgName(pkg.Name)
+	}
+	if strings.EqualFold(pkg.Type, "project") {
+		m.launch = true
+	}
+	if pkg.Bin != nil {
+		m.launch = true
+	}
+	for dep := range pkg.Require {
+		lower := strings.ToLower(dep)
+		switch {
+		case strings.HasPrefix(lower, "laravel/"),
+			strings.HasPrefix(lower, "symfony/framework-bundle"),
+			strings.HasPrefix(lower, "slim/slim"),
+			strings.HasPrefix(lower, "cakephp/cakephp"),
+			strings.HasPrefix(lower, "spiral/roadrunner"),
+			strings.HasPrefix(lower, "openswoole/"),
+			strings.HasPrefix(lower, "swoole/"):
+			m.launch = true
+		}
+	}
+}
 
 func (m *projectMarker) pythonPackage(data []byte, project bool) {
 	if m.lang == "" {
@@ -159,6 +254,12 @@ func markerEntry(root fs.FS, rel, base string) bool {
 	case "vite.config.ts", "vite.config.js":
 		test = reDevServer
 	case "next.config.js", "next.config.ts", "next.config.mjs":
+		return true
+	case "main.rs":
+		return true
+	case "config.ru":
+		return true
+	case "index.php":
 		return true
 	default:
 		return false

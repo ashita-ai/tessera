@@ -44,23 +44,72 @@ func inferGitOwners(absRoot, rootPath string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	counts := map[string]int{}
-	for _, line := range strings.Split(string(out), "\n") {
-		author := strings.TrimSpace(line)
-		if author != "" {
-			counts[author]++
-		}
+	return rankGitOwners(strings.Split(string(out), "\n"), maxOwners), nil
+}
+
+func gitOwnerKey(name string) string {
+	return strings.ToLower(strings.Join(strings.Fields(name), ""))
+}
+
+func normalizeGitOwnerDisplay(name string) string {
+	return strings.Join(strings.Fields(name), " ")
+}
+
+func preferOwnerDisplay(a string, countA int, b string, countB int) bool {
+	aHasSpace := strings.ContainsRune(a, ' ')
+	bHasSpace := strings.ContainsRune(b, ' ')
+	if aHasSpace != bHasSpace {
+		return aHasSpace
 	}
-	if len(counts) == 0 {
-		return nil, nil
+	if countA != countB {
+		return countA > countB
+	}
+	aHasUpper := a != strings.ToLower(a)
+	bHasUpper := b != strings.ToLower(b)
+	if aHasUpper != bHasUpper {
+		return aHasUpper
+	}
+	return a < b
+}
+
+func rankGitOwners(lines []string, maxOwners int) []string {
+	type ownerGroup struct {
+		total    int
+		variants map[string]int
+	}
+	groups := map[string]*ownerGroup{}
+	for _, line := range lines {
+		display := normalizeGitOwnerDisplay(line)
+		key := gitOwnerKey(display)
+		if key == "" {
+			continue
+		}
+		g := groups[key]
+		if g == nil {
+			g = &ownerGroup{variants: map[string]int{}}
+			groups[key] = g
+		}
+		g.total++
+		g.variants[display]++
+	}
+	if len(groups) == 0 {
+		return nil
 	}
 	type authorCount struct {
 		name  string
 		count int
 	}
-	list := make([]authorCount, 0, len(counts))
-	for name, c := range counts {
-		list = append(list, authorCount{name: name, count: c})
+	list := make([]authorCount, 0, len(groups))
+	for _, g := range groups {
+		bestName := ""
+		bestCount := 0
+		for variant, c := range g.variants {
+			if bestName == "" || preferOwnerDisplay(variant, c, bestName, bestCount) {
+				bestName = variant
+				bestCount = c
+			}
+		}
+		list = append(list, authorCount{name: bestName, count: g.total})
 	}
 	sort.Slice(list, func(i, j int) bool {
 		if list[i].count != list[j].count {
@@ -75,5 +124,5 @@ func inferGitOwners(absRoot, rootPath string) ([]string, error) {
 	for _, item := range list {
 		res = append(res, item.name)
 	}
-	return res, nil
+	return res
 }

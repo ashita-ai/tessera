@@ -54,8 +54,9 @@ func discoverCodeMarkerServices(root fs.FS, absRoot string, svcs map[string]*ser
 			if rel != "." && ignoredMarkerDirs[strings.ToLower(name)] {
 				return fs.SkipDir
 			}
-			// Keep marker scan shallow (depth <= 3)
-			if rel != "." && strings.Count(rel, "/") >= 3 {
+			// Keep marker scan shallow (depth <= 3), allowing nested <svc>/cmd/<bin>/main.go
+			depth := strings.Count(rel, "/")
+			if rel != "." && depth >= 3 && !(depth == 3 && path.Base(path.Dir(rel)) == "cmd") {
 				return fs.SkipDir
 			}
 			return nil
@@ -96,6 +97,15 @@ func discoverCodeMarkerServices(root fs.FS, absRoot string, svcs map[string]*ser
 		case "pyproject.toml", "requirements.txt":
 			data, _ := readCandidate(root, rel, 1<<20)
 			getMarker(relDir).pythonPackage(data, lower == "pyproject.toml")
+		case "cargo.toml":
+			data, _ := readCandidate(root, rel, 1<<20)
+			getMarker(relDir).cargoPackage(data)
+		case "gemfile":
+			data, _ := readCandidate(root, rel, 1<<20)
+			getMarker(relDir).gemfilePackage(data)
+		case "composer.json":
+			data, _ := readCandidate(root, rel, 1<<20)
+			getMarker(relDir).composerPackage(data)
 		case "pom.xml", "build.gradle", "build.gradle.kts":
 			// A build file can locate an existing workload. A JVM library
 			// alone does not imply a separately deployed service.
@@ -107,7 +117,10 @@ func discoverCodeMarkerServices(root fs.FS, absRoot string, svcs map[string]*ser
 		case "dockerfile":
 			getMarker(relDir).docker = true
 		default:
-			if (!entryDirs[relDir] || lower == "main.go") && markerEntry(root, rel, lower) {
+			if strings.HasSuffix(lower, ".csproj") {
+				data, _ := readCandidate(root, rel, 1<<20)
+				getMarker(relDir).csharpPackage(data)
+			} else if (!entryDirs[relDir] || lower == "main.go") && markerEntry(root, rel, lower) {
 				entryDirs[relDir] = true
 				switch rel {
 				case "main.go":
@@ -143,10 +156,21 @@ func discoverCodeMarkerServices(root fs.FS, absRoot string, svcs map[string]*ser
 	}
 	alignWorkloadProjects(svcs, markers, unclaimed)
 
-	// Skip image-only compose services (like ollama) when checking code-marker language enrichment
+	// Skip image-only compose services (like ollama) when checking code-marker language enrichment.
+	// Do not leak a repo-root marker's language onto Kubernetes workloads whose root is ""
+	// merely because their manifests live under k8s/deploy/manifests.
+	rootProjectName := filepath.Base(absRoot)
+	if rootM := markers[""]; rootM != nil && rootM.inferredSvc != "" {
+		rootProjectName = rootM.inferredSvc
+	}
 	for _, rec := range svcs {
 		if rec.kind != domain.NodeService || rec.imageOnly {
 			continue
+		}
+		if rec.rootPath == "" && rec.source == "kubernetes" && !rec.hasExplicitR {
+			if !strings.EqualFold(rec.name, rootProjectName) && !strings.EqualFold(rec.name, filepath.Base(absRoot)) {
+				continue
+			}
 		}
 		if m, ok := markers[rec.rootPath]; ok && m.lang != "" {
 			rec.language = m.lang
@@ -166,7 +190,8 @@ func discoverCodeMarkerServices(root fs.FS, absRoot string, svcs map[string]*ser
 			appServiceCount++
 			if rec.rootPath != "" {
 				claimedRoots[rec.rootPath] = rec
-			} else {
+			} else if rec.source != "kubernetes" || rec.hasExplicitR ||
+				strings.EqualFold(rec.name, rootProjectName) || strings.EqualFold(rec.name, filepath.Base(absRoot)) {
 				hasRoot = true
 			}
 		}
@@ -188,11 +213,15 @@ func discoverCodeMarkerServices(root fs.FS, absRoot string, svcs map[string]*ser
 			unclaimed[dir] = true
 			continue
 		}
-		// Skip nested subdirs inside an already claimed service root
+		// Skip nested subdirs inside an already claimed service root,
+		// except workspace children and nested standalone Go modules (own go.mod + main.go/Dockerfile).
 		insideClaimed := false
 		for cr := range claimedRoots {
 			if strings.HasPrefix(dir, cr+"/") {
 				if parent := markers[cr]; parent != nil && parent.workspace && claimedRoots[cr].source == "code-marker" {
+					continue
+				}
+				if m.hasGoMod && (m.launch || m.docker) {
 					continue
 				}
 				insideClaimed = true
@@ -406,6 +435,14 @@ func detectLanguageOutside(root fs.FS, start string, unclaimed map[string]bool) 
 			counts["javascript"]++
 		case ".py":
 			counts["python"]++
+		case ".cs":
+			counts["csharp"]++
+		case ".rs":
+			counts["rust"]++
+		case ".rb":
+			counts["ruby"]++
+		case ".php":
+			counts["php"]++
 		}
 		return nil
 	})

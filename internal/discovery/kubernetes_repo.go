@@ -21,12 +21,30 @@ type repoIngressRoute struct {
 	service   string
 }
 
+type repoKubeArgRef struct {
+	consumer string
+	target   kubeID
+}
+
+type repoKubeConfigMount struct {
+	consumer   string
+	dir        string
+	namespace  string
+	configName string
+}
+
 type repoKubernetes struct {
-	configs   map[configScope]*configEndpoints
-	pods      map[string]kubeLabelIndex
-	services  map[string][]repoService
-	ingresses []repoIngressRoute
-	patches   map[string]map[string]bool
+	configs          map[configScope]*configEndpoints
+	pods             map[string]kubeLabelIndex
+	services         map[string][]repoService
+	ingresses        []repoIngressRoute
+	httpRoutes       []kubeHTTPRoute
+	securityPolicies []kubeSecurityPolicy
+	webhooks         []kubeWebhookEndpoint
+	apiServices      []kubeAPIService
+	argRefs          []repoKubeArgRef
+	mountedConfigs   []repoKubeConfigMount
+	patches          map[string]map[string]bool
 }
 
 // A fixture can share a workload name with the actual deployment and
@@ -113,9 +131,13 @@ func (r *repoKubernetes) read(data []byte, dir string, register registerService)
 		if err := dec.Decode(&node); err != nil {
 			return
 		}
+		content := yamlContentNode(&node)
+		if content == nil || content.Kind != yaml.MappingNode {
+			continue
+		}
 		var doc kubeObject
 		if err := node.Decode(&doc); err != nil {
-			return
+			continue
 		}
 		if doc.Metadata.Namespace != "" && !IsValidKubernetesNamespace(doc.Metadata.Namespace) {
 			continue
@@ -128,6 +150,28 @@ func (r *repoKubernetes) read(data []byte, dir string, register registerService)
 		}
 		if doc.Kind == "Ingress" && doc.APIVersion != "" {
 			r.readIngress(doc.Metadata.Namespace, &node)
+			continue
+		}
+		if doc.Kind == "HTTPRoute" && strings.HasPrefix(doc.APIVersion, "gateway.networking.k8s.io/") {
+			if route := parseKubeHTTPRoute("default", &node); route != nil {
+				r.httpRoutes = append(r.httpRoutes, *route)
+			}
+			continue
+		}
+		if doc.Kind == "SecurityPolicy" && strings.HasPrefix(doc.APIVersion, "gateway.envoyproxy.io/") {
+			if sp := parseKubeSecurityPolicy("default", &node); sp != nil {
+				r.securityPolicies = append(r.securityPolicies, *sp)
+			}
+			continue
+		}
+		if doc.Kind == "MutatingWebhookConfiguration" || doc.Kind == "ValidatingWebhookConfiguration" {
+			r.webhooks = append(r.webhooks, parseKubeAdmissionWebhook(&node)...)
+			continue
+		}
+		if doc.Kind == "APIService" && strings.HasPrefix(doc.APIVersion, "apiregistration.k8s.io/") {
+			if apiSvc := parseKubeAPIService(&node); apiSvc != nil {
+				r.apiServices = append(r.apiServices, *apiSvc)
+			}
 			continue
 		}
 		if doc.APIVersion == "" || !kubeKind(doc.Kind) {
@@ -170,8 +214,12 @@ func (r *repoKubernetes) read(data []byte, dir string, register registerService)
 			r.pods[dir].add(&kubeWorkload{node: domain.InfraNode{Name: name, Namespace: ns}, labels: pod.Metadata.Labels})
 		}
 		kind := domain.NodeService
+		primaryImage := ""
 		for _, c := range pod.Spec.Containers {
-			if k, skip := classifyImageKind(c.Image); !skip && k != domain.NodeService {
+			if primaryImage == "" && c.Image != "" {
+				primaryImage = c.Image
+			}
+			if k := classifyKubeImageKind(c.Image); k != domain.NodeService {
 				kind = k
 				break
 			}
@@ -180,15 +228,40 @@ func (r *repoKubernetes) read(data []byte, dir string, register registerService)
 		if rec == nil {
 			continue
 		}
+		if rec.image == "" && primaryImage != "" {
+			rec.image = primaryImage
+		}
+		if dir != "" {
+			rec.kubeManifestDirs = append(rec.kubeManifestDirs, dir)
+		}
 		rec.recordNamespace(ns)
 		if hasRefs {
 			r.readConfigRefs(dir, ns, rec, &node)
 		}
 		for _, c := range append(pod.Spec.Containers, pod.Spec.InitContainers...) {
+			if len(c.Command) > 0 {
+				rec.kubeArgs = append(rec.kubeArgs, c.Command...)
+			}
+			if len(c.Args) > 0 {
+				rec.kubeArgs = append(rec.kubeArgs, c.Args...)
+			}
+			for _, target := range extractKubeArgTargets(append(append([]string{}, c.Command...), c.Args...), ns) {
+				r.argRefs = append(r.argRefs, repoKubeArgRef{consumer: name, target: target})
+			}
 			for _, ev := range c.Env {
 				if ev.Value != "" {
 					rec.envVars = append(rec.envVars, envEntry{key: ev.Name, value: ev.Value, src: "kubernetes:env", namespace: ns})
 				}
+			}
+		}
+		for _, vol := range pod.Spec.Volumes {
+			if vol.ConfigMap != nil && strings.TrimSpace(vol.ConfigMap.Name) != "" {
+				r.mountedConfigs = append(r.mountedConfigs, repoKubeConfigMount{
+					consumer:   name,
+					dir:        dir,
+					namespace:  ns,
+					configName: strings.TrimSpace(vol.ConfigMap.Name),
+				})
 			}
 		}
 	}
@@ -196,11 +269,28 @@ func (r *repoKubernetes) read(data []byte, dir string, register registerService)
 
 type repoBindings map[domain.KubernetesResource]string
 
-func (r *repoKubernetes) resolve(svcs map[string]*serviceRecord, deps []domain.InferredDepInfo, register registerService) repoBindings {
+func (r *repoKubernetes) resolve(svcs map[string]*serviceRecord, deps []domain.InferredDepInfo, register registerService) (repoBindings, []domain.InferredDepInfo) {
 	bindings := make(repoBindings)
+	var extraDeps []domain.InferredDepInfo
 	declared := map[string]bool{}
 	for _, d := range deps {
 		declared[d.Producer] = true
+	}
+	resolveCrossDir := func(id kubeID, selector map[string]any) *kubeWorkload {
+		var matched *kubeWorkload
+		for _, dir := range sortedKeys(r.pods) {
+			w, ambiguous := r.pods[dir].resolve(id, selector)
+			if ambiguous {
+				return nil
+			}
+			if w != nil {
+				if matched != nil && matched.node.Name != w.node.Name {
+					return nil
+				}
+				matched = w
+			}
+		}
+		return matched
 	}
 	for _, name := range sortedKeys(r.services) {
 		defs := r.services[name]
@@ -210,6 +300,11 @@ func (r *repoKubernetes) resolve(svcs map[string]*serviceRecord, deps []domain.I
 		for _, def := range defs {
 			id := kubeID{def.namespace, name}
 			w, _ := r.pods[def.dir].resolve(id, def.selector)
+			// If a single Service definition lives in a directory with no workloads
+			// (e.g. k8s/services/ separate from k8s/deployments/), match uniquely in-namespace.
+			if w == nil && len(defs) == 1 && len(r.pods[def.dir]) == 0 {
+				w = resolveCrossDir(id, def.selector)
+			}
 			prior, seen := byNS[def.namespace]
 			if w == nil || seen && prior != w.node.Name {
 				byNS[def.namespace] = ""
@@ -241,14 +336,19 @@ func (r *repoKubernetes) resolve(svcs map[string]*serviceRecord, deps []domain.I
 			bindings[domain.KubernetesResource{Kind: "Service", Namespace: ns, Name: name}] = target
 		}
 	}
-	for _, ing := range r.ingresses {
-		target := bindings.service(ing.service, ing.namespace)
-		if target == "" {
-			if svcs[ing.service] != nil {
-				target = ing.service
-			}
+
+	resolveTarget := func(id kubeID) *serviceRecord {
+		if target := bindings.service(id.name, id.namespace); target != "" && svcs[target] != nil {
+			return svcs[target]
 		}
-		rec := svcs[target]
+		if rec := svcs[id.name]; rec != nil && rec.matchesNamespace(id.name, id.namespace) {
+			return rec
+		}
+		return nil
+	}
+
+	for _, ing := range r.ingresses {
+		rec := resolveTarget(kubeID{namespace: ing.namespace, name: ing.service})
 		if rec == nil {
 			continue
 		}
@@ -268,7 +368,183 @@ func (r *repoKubernetes) resolve(svcs map[string]*serviceRecord, deps []domain.I
 			Source:      "kubernetes",
 		})
 	}
-	return bindings
+
+	// Gateway API HTTPRoutes
+	routeBackends := map[kubeID][]string{}
+	gatewayBackends := map[kubeID][]string{}
+	for _, route := range r.httpRoutes {
+		rid := kubeID{namespace: route.namespace, name: route.name}
+		for _, b := range route.backends {
+			rec := resolveTarget(b.service)
+			if rec == nil {
+				continue
+			}
+			if !containsString(routeBackends[rid], rec.name) {
+				routeBackends[rid] = append(routeBackends[rid], rec.name)
+			}
+			for _, pref := range route.parentRefs {
+				if pref.kind == "Gateway" {
+					gid := kubeID{namespace: pref.namespace, name: pref.name}
+					if !containsString(gatewayBackends[gid], rec.name) {
+						gatewayBackends[gid] = append(gatewayBackends[gid], rec.name)
+					}
+					if gw := resolveTarget(gid); gw != nil && gw.name != rec.name {
+						extraDeps = append(extraDeps, domain.InferredDepInfo{
+							Consumer: gw.name, Producer: rec.name, OperationKey: "*",
+							Source: "kubernetes:gateway", Evidence: "HTTPRoute",
+						})
+					}
+				}
+			}
+			hosts := route.hostnames
+			if len(hosts) == 0 && b.basePath != "" {
+				hosts = []string{""}
+			}
+			for _, host := range hosts {
+				if host != "" {
+					if rec.declaredHosts == nil {
+						rec.declaredHosts = map[string]bool{}
+					}
+					rec.declaredHosts[host] = true
+				}
+				if b.basePath != "" && !containsString(rec.declaredBasePaths, b.basePath) {
+					rec.declaredBasePaths = append(rec.declaredBasePaths, b.basePath)
+				}
+				rec.declaredEndpoints = append(rec.declaredEndpoints, DiscoveredEndpoint{
+					ServiceName: rec.name,
+					Host:        host,
+					BasePath:    b.basePath,
+					Source:      "kubernetes",
+				})
+			}
+		}
+	}
+
+	// Envoy SecurityPolicies (extAuth)
+	for _, sp := range r.securityPolicies {
+		var authServices []string
+		for _, authID := range sp.authBackends {
+			if rec := resolveTarget(authID); rec != nil && !containsString(authServices, rec.name) {
+				authServices = append(authServices, rec.name)
+			}
+		}
+		if len(authServices) == 0 {
+			continue
+		}
+		for _, tr := range sp.targetRefs {
+			tid := kubeID{namespace: tr.namespace, name: tr.name}
+			switch tr.kind {
+			case "HTTPRoute":
+				for _, backend := range routeBackends[tid] {
+					for _, auth := range authServices {
+						if backend != auth {
+							extraDeps = append(extraDeps, domain.InferredDepInfo{
+								Consumer: backend, Producer: auth, OperationKey: "*",
+								Source: "kubernetes:security-policy", Evidence: "SecurityPolicy extAuth",
+							})
+						}
+					}
+				}
+			case "Gateway":
+				if gw := resolveTarget(tid); gw != nil {
+					for _, auth := range authServices {
+						if gw.name != auth {
+							extraDeps = append(extraDeps, domain.InferredDepInfo{
+								Consumer: gw.name, Producer: auth, OperationKey: "*",
+								Source: "kubernetes:security-policy", Evidence: "SecurityPolicy extAuth",
+							})
+						}
+					}
+				} else {
+					for _, backend := range gatewayBackends[tid] {
+						for _, auth := range authServices {
+							if backend != auth {
+								extraDeps = append(extraDeps, domain.InferredDepInfo{
+									Consumer: backend, Producer: auth, OperationKey: "*",
+									Source: "kubernetes:security-policy", Evidence: "SecurityPolicy extAuth",
+								})
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+
+	// Admission Webhooks (MutatingWebhookConfiguration / ValidatingWebhookConfiguration)
+	for _, wh := range r.webhooks {
+		if rec := resolveTarget(wh.service); rec != nil {
+			route := "POST " + wh.path
+			if !containsString(rec.kubeRoutes, route) {
+				rec.kubeRoutes = append(rec.kubeRoutes, route)
+			}
+		}
+	}
+
+	// APIService (apiregistration.k8s.io)
+	for _, apiSvc := range r.apiServices {
+		if rec := resolveTarget(apiSvc.service); rec != nil {
+			basePath := ""
+			if apiSvc.group != "" && apiSvc.version != "" {
+				basePath = cleanServerBasePath("/apis/" + apiSvc.group + "/" + apiSvc.version)
+			}
+			if basePath != "" {
+				if !containsString(rec.declaredBasePaths, basePath) {
+					rec.declaredBasePaths = append(rec.declaredBasePaths, basePath)
+				}
+				rec.declaredEndpoints = append(rec.declaredEndpoints, DiscoveredEndpoint{
+					ServiceName: rec.name,
+					BasePath:    basePath,
+					Source:      "kubernetes",
+				})
+			}
+		}
+	}
+
+	// Container args & command service references
+	for _, ref := range r.argRefs {
+		if target := resolveTarget(ref.target); target != nil && target.name != ref.consumer {
+			extraDeps = append(extraDeps, domain.InferredDepInfo{
+				Consumer: ref.consumer, Producer: target.name, OperationKey: "*",
+				Source: "kubernetes:args", Evidence: "container args",
+			})
+		}
+	}
+
+	// Mounted ConfigMap volume references
+	for _, mount := range r.mountedConfigs {
+		cm := r.configs[configScope{mount.dir, mount.namespace, mount.configName}]
+		if cm == nil {
+			// Fallback when ConfigMap lives in a sibling manifest directory within the same namespace
+			var unique *configEndpoints
+			ambiguous := false
+			for scope, candidate := range r.configs {
+				if scope.namespace == mount.namespace && scope.name == mount.configName {
+					if unique != nil {
+						ambiguous = true
+						break
+					}
+					unique = candidate
+				}
+			}
+			if !ambiguous {
+				cm = unique
+			}
+		}
+		if cm == nil || len(cm.volumeTargets) == 0 {
+			continue
+		}
+		for _, targetID := range cm.volumeTargets {
+			if target := resolveTarget(targetID); target != nil && target.name != mount.consumer {
+				extraDeps = append(extraDeps, domain.InferredDepInfo{
+					Consumer: mount.consumer, Producer: target.name, OperationKey: "*",
+					Source: "kubernetes:configmap", Evidence: "mounted configmap",
+				})
+			}
+		}
+	}
+
+	return bindings, extraDeps
 }
 
 func (r *repoKubernetes) readIngress(ns string, node *yaml.Node) {
