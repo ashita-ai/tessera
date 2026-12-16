@@ -118,3 +118,261 @@ func TestPrintMCPConfigPreservesArgumentBoundaries(t *testing.T) {
 		t.Fatalf("split an argument: %q", got)
 	}
 }
+
+func decodeDockerMCPConfig(t *testing.T, out string) []string {
+	t.Helper()
+	var config struct {
+		Servers map[string]struct {
+			Command string   `json:"command"`
+			Args    []string `json:"args"`
+		} `json:"mcpServers"`
+	}
+	d := json.NewDecoder(strings.NewReader(out))
+	d.DisallowUnknownFields()
+	if !json.Valid([]byte(out)) || d.Decode(&config) != nil || len(config.Servers) != 1 {
+		t.Fatalf("invalid config JSON: %q", out)
+	}
+	server := config.Servers["tessera"]
+	if server.Command != "docker" {
+		t.Fatalf("expected command docker, got %q (%+v)", server.Command, server)
+	}
+	return server.Args
+}
+
+func TestPrintMCPConfigDockerSingleLocal(t *testing.T) {
+	p := newRangeFixture(t)
+	p.write("services/catalog/openapi.yaml", callerSpec)
+	base := p.save()
+	p.write("services/catalog/openapi.yaml", strings.Replace(callerSpec, "    delete: {}\n", "", 1))
+	head := p.save()
+	t.Chdir(p.dir)
+	actual, err := filepath.EvalSymlinks(p.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	out, stderr, err := execCLIWithStreams(t, "mcp", "--local", ".", "--print-config", "--docker", "tessera:local")
+	if err != nil {
+		t.Fatalf("docker print-config failed: %v", err)
+	}
+	if stderr != "" {
+		t.Fatalf("unexpected stderr: %q", stderr)
+	}
+	wantDefault := []string{
+		"run", "--rm", "-i",
+		"-v", actual + ":/workspace:ro",
+		"tessera:local",
+		"mcp", "--local", "/workspace",
+	}
+	if got := decodeDockerMCPConfig(t, out); !reflect.DeepEqual(got, wantDefault) {
+		t.Fatalf("default docker args:\ngot:  %q\nwant: %q", got, wantDefault)
+	}
+
+	// Pin explicit --base and --head, plus --server and --environment without leaking TESSERA_API_KEY.
+	t.Setenv("TESSERA_API_KEY", "tsr_DOCKER_CANARY_SECRET")
+	out, stderr, err = execCLIWithStreams(t,
+		"mcp", "--local", ".",
+		"--base", "HEAD^", "--head", "HEAD",
+		"--server", "https://tessera.internal/",
+		"--environment", "production",
+		"--print-config", "--docker", "ghcr.io/ashita-ai/tessera:v2.0.0",
+	)
+	if err != nil {
+		t.Fatalf("docker pinned print-config failed: %v", err)
+	}
+	if strings.Contains(out, "tsr_DOCKER_CANARY_SECRET") || strings.Contains(out, "--api-key") || strings.Contains(stderr, "tsr_DOCKER_CANARY_SECRET") {
+		t.Fatalf("secret leaked: stdout=%q stderr=%q", out, stderr)
+	}
+	if !strings.Contains(stderr, "TESSERA_API_KEY") {
+		t.Fatalf("expected TESSERA_API_KEY note on stderr, got %q", stderr)
+	}
+	if strings.Contains(stderr, "host.docker.internal") {
+		t.Fatalf("unexpected loopback hint for remote server: %q", stderr)
+	}
+	wantPinned := []string{
+		"run", "--rm", "-i",
+		"-v", actual + ":/workspace:ro",
+		"ghcr.io/ashita-ai/tessera:v2.0.0",
+		"mcp", "--local", "/workspace",
+		"--base", base, "--head", head,
+		"--server", "https://tessera.internal",
+		"--environment", "production",
+	}
+	if got := decodeDockerMCPConfig(t, out); !reflect.DeepEqual(got, wantPinned) {
+		t.Fatalf("pinned docker args:\ngot:  %q\nwant: %q", got, wantPinned)
+	}
+}
+
+func TestPrintMCPConfigDockerMultiLocalAndSingleFile(t *testing.T) {
+	p := rangeFixture{t, t.TempDir()}
+	p.write("client/src.ts", "fetch('/books/42')\n")
+	p.write("specs/catalog.yaml", callerSpec)
+	t.Chdir(p.dir)
+	absClient, err := filepath.Abs("client")
+	if err != nil {
+		t.Fatal(err)
+	}
+	absCatalog, err := filepath.Abs(filepath.Join("specs", "catalog.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Multiple --local paths preserve basenames at /workspace/<idx>/<basename>.
+	out, stderr, err := execCLIWithStreams(t,
+		"mcp", "--local", "client", "--local", filepath.Join("specs", "catalog.yaml"),
+		"--print-config", "--docker", "tessera:local",
+	)
+	if err != nil {
+		t.Fatalf("docker multi-local failed: %v (stderr=%q)", err, stderr)
+	}
+	wantMulti := []string{
+		"run", "--rm", "-i",
+		"-v", absClient + ":/workspace/0/client:ro",
+		"-v", absCatalog + ":/workspace/1/catalog.yaml:ro",
+		"tessera:local",
+		"mcp", "--local", "/workspace/0/client", "--local", "/workspace/1/catalog.yaml",
+	}
+	if got := decodeDockerMCPConfig(t, out); !reflect.DeepEqual(got, wantMulti) {
+		t.Fatalf("multi-local docker args:\ngot:  %q\nwant: %q", got, wantMulti)
+	}
+
+	// Single standalone API file preserves filename extension and stem.
+	out, stderr, err = execCLIWithStreams(t,
+		"mcp", "--local", filepath.Join("specs", "catalog.yaml"),
+		"--print-config", "--docker", "tessera:local",
+	)
+	if err != nil {
+		t.Fatalf("docker single file failed: %v (stderr=%q)", err, stderr)
+	}
+	wantFile := []string{
+		"run", "--rm", "-i",
+		"-v", absCatalog + ":/workspace/0/catalog.yaml:ro",
+		"tessera:local",
+		"mcp", "--local", "/workspace/0/catalog.yaml",
+	}
+	if got := decodeDockerMCPConfig(t, out); !reflect.DeepEqual(got, wantFile) {
+		t.Fatalf("single file docker args:\ngot:  %q\nwant: %q", got, wantFile)
+	}
+}
+
+func TestPrintMCPConfigDockerWorkspace(t *testing.T) {
+	root := t.TempDir()
+	write := func(rel, body string) {
+		full := filepath.Join(root, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(full), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(body), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("team-a/api/routes.ts", "app.get('/alpha', handler)\n")
+	write("team-b/api/routes.ts", "app.get('/beta', handler)\n")
+	write("specs/catalog.yaml", callerSpec)
+	write("specs/openapi.yaml", callerSpec)
+	write("workspace/storefront/client.ts", "fetch('http://catalog/books/42')\n")
+
+	wsOK := filepath.Join(root, "workspace", "tessera-workspace.yaml")
+	write("workspace/tessera-workspace.yaml", `version: 1
+name: Bookshop
+inputs:
+  - path: ./storefront
+  - path: ../team-a/api
+    name: team-a-api
+  - path: ../team-b/api
+    name: team-b-api
+  - path: ../specs/catalog.yaml
+    name: catalog
+`)
+	out, stderr, err := execCLIWithStreams(t, "mcp", "--workspace", wsOK, "--print-config", "--docker", "tessera:local")
+	if err != nil {
+		t.Fatalf("docker workspace failed: %v (stderr=%q)", err, stderr)
+	}
+	wantWS := []string{
+		"run", "--rm", "-i",
+		"-v", filepath.Join(root, "workspace", "storefront") + ":/workspace/0/storefront:ro",
+		"-v", filepath.Join(root, "team-a", "api") + ":/workspace/1/team-a-api:ro",
+		"-v", filepath.Join(root, "team-b", "api") + ":/workspace/2/team-b-api:ro",
+		"-v", filepath.Join(root, "specs", "catalog.yaml") + ":/workspace/3/catalog.yaml:ro",
+		"tessera:local",
+		"mcp",
+		"--local", "/workspace/0/storefront",
+		"--local", "/workspace/1/team-a-api",
+		"--local", "/workspace/2/team-b-api",
+		"--local", "/workspace/3/catalog.yaml",
+	}
+	if got := decodeDockerMCPConfig(t, out); !reflect.DeepEqual(got, wantWS) {
+		t.Fatalf("workspace docker args:\ngot:  %q\nwant: %q", got, wantWS)
+	}
+
+	// Aliased standalone API file whose name differs from its filename stem is rejected cleanly.
+	wsAliasedFile := filepath.Join(root, "workspace", "aliased.yaml")
+	write("workspace/aliased.yaml", `version: 1
+inputs:
+  - path: ./storefront
+  - path: ../specs/openapi.yaml
+    name: catalog
+`)
+	if out, err := runCLI(t, "mcp", "--workspace", wsAliasedFile, "--print-config", "--docker", "tessera:local"); err == nil || out != "" || !strings.Contains(err.Error(), "openapi.yaml") {
+		t.Fatalf("expected error for aliased standalone file, got out=%q err=%v", out, err)
+	}
+}
+
+func TestPrintMCPConfigDockerValidationAndLoopbackHint(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+
+	// --docker requires --print-config.
+	if out, err := runCLI(t, "mcp", "--local", ".", "--docker", "tessera:local"); err == nil || out != "" || !strings.Contains(err.Error(), "--print-config") {
+		t.Fatalf("expected --print-config error, got out=%q err=%v", out, err)
+	}
+	if out, err := runCLI(t, "mcp", "--docker", "tessera:local"); err == nil || out != "" || !strings.Contains(err.Error(), "--print-config") {
+		t.Fatalf("expected --print-config error without --local, got out=%q err=%v", out, err)
+	}
+
+	// Invalid image names rejected with empty stdout.
+	badImages := []string{
+		"",
+		"   ",
+		"-v",
+		"--privileged",
+		"tessera local",
+		"tessera:local\n",
+		"tessera:local\tfoo",
+		strings.Repeat("a", 257),
+		string([]byte{0xff, 0xfe}),
+	}
+	for _, img := range badImages {
+		if out, err := runCLI(t, "mcp", "--local", ".", "--print-config", "--docker", img); err == nil || out != "" {
+			t.Errorf("accepted invalid docker image %q: out=%q err=%v", img, out, err)
+		}
+	}
+
+	// Explicit --api-key rejected with --docker --print-config.
+	if out, err := runCLI(t, "mcp", "--local", ".", "--server", "https://tessera.internal", "--api-key", "secret", "--print-config", "--docker", "tessera:local"); err == nil || out != "" {
+		t.Fatalf("accepted --api-key with --docker --print-config: out=%q err=%v", out, err)
+	}
+
+	// Loopback --server prints host.docker.internal hint on stderr while keeping stdout pure JSON.
+	loopbackCases := []struct {
+		server   string
+		wantHint string
+	}{
+		{"http://localhost:9440", "http://host.docker.internal:9440"},
+		{"http://127.0.0.1:8080", "http://host.docker.internal:8080"},
+		{"http://[::1]:9440", "http://host.docker.internal:9440"},
+	}
+	for _, tc := range loopbackCases {
+		stdout, stderr, err := execCLIWithStreams(t, "mcp", "--local", ".", "--server", tc.server, "--print-config", "--docker", "tessera:local")
+		if err != nil {
+			t.Fatalf("server %s failed: %v", tc.server, err)
+		}
+		args := decodeDockerMCPConfig(t, stdout)
+		if !strings.Contains(strings.Join(args, " "), "--server "+tc.server) {
+			t.Fatalf("missing --server in args: %q", args)
+		}
+		if !strings.Contains(stderr, tc.wantHint) {
+			t.Fatalf("expected stderr hint %q for %s, got %q", tc.wantHint, tc.server, stderr)
+		}
+	}
+}

@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"os"
 	"os/signal"
 	"strconv"
 	"strings"
@@ -92,7 +93,7 @@ func localDemoHandler(addr string, next http.Handler) http.Handler {
 }
 
 func newServeCmd() *cobra.Command {
-	var httpAddr, otlpGRPCAddr, dbURL, scanTarget string
+	var httpAddr, otlpGRPCAddr, dbURL, scanTarget, workspaceFile string
 	var seedDemo bool
 
 	cmd := &cobra.Command{
@@ -111,16 +112,70 @@ func newServeCmd() *cobra.Command {
 				cfg.DatabaseURL = dbURL
 			}
 
-			return runServer(cmd, cfg, serverStart{scanTarget: scanTarget, seedDemo: seedDemo})
+			start, err := resolveServeStart(cmd, scanTarget, workspaceFile, seedDemo)
+			if err != nil {
+				return err
+			}
+			return runServer(cmd, cfg, start)
 		},
 	}
 	cmd.Flags().StringVar(&httpAddr, "addr", "", "HTTP listen address (default :9440)")
 	cmd.Flags().StringVar(&otlpGRPCAddr, "otlp-grpc", "", "OTLP gRPC receiver address (default :4317, 'off' to disable)")
 	cmd.Flags().StringVar(&dbURL, "db", "", "Database URL (sqlite://./tessera.db or postgres://...)")
-	cmd.Flags().StringVar(&scanTarget, "scan", "", "Auto-scan and import a local repo path or Git URL on startup (zero teams required)")
-	cmd.Flags().BoolVar(&seedDemo, "seed-demo", false, "Seed demo microservice topology & contracts if database is empty")
-	cmd.MarkFlagsMutuallyExclusive("seed-demo", "scan")
+	cmd.Flags().StringVar(&scanTarget, "scan", "", "Auto-scan and import a local repo path or Git URL on startup (or set TESSERA_SCAN)")
+	cmd.Flags().StringVar(&workspaceFile, "workspace", "", "Path to a tessera-workspace.yaml file to scan and import on startup (or set TESSERA_WORKSPACE)")
+	cmd.Flags().BoolVar(&seedDemo, "seed-demo", false, "Seed demo microservice topology & contracts if database is empty (or set TESSERA_SEED_DEMO=true)")
+	cmd.MarkFlagsMutuallyExclusive("seed-demo", "scan", "workspace")
 	return cmd
+}
+
+func resolveServeStart(cmd *cobra.Command, scanTarget, workspaceFile string, seedDemo bool) (serverStart, error) {
+	if !cmd.Flags().Changed("scan") {
+		scanTarget = strings.TrimSpace(os.Getenv("TESSERA_SCAN"))
+	} else {
+		scanTarget = strings.TrimSpace(scanTarget)
+	}
+	if !cmd.Flags().Changed("workspace") {
+		workspaceFile = strings.TrimSpace(os.Getenv("TESSERA_WORKSPACE"))
+	} else {
+		workspaceFile = strings.TrimSpace(workspaceFile)
+	}
+	if !cmd.Flags().Changed("seed-demo") {
+		if raw := strings.TrimSpace(os.Getenv("TESSERA_SEED_DEMO")); raw != "" {
+			parsed, err := strconv.ParseBool(raw)
+			if err != nil {
+				return serverStart{}, fmt.Errorf("invalid TESSERA_SEED_DEMO value %q: expected a boolean (e.g. true or false)", raw)
+			}
+			seedDemo = parsed
+		}
+	}
+
+	var active []string
+	if scanTarget != "" {
+		active = append(active, "--scan/TESSERA_SCAN")
+	}
+	if workspaceFile != "" || cmd.Flags().Changed("workspace") {
+		active = append(active, "--workspace/TESSERA_WORKSPACE")
+	}
+	if seedDemo {
+		active = append(active, "--seed-demo/TESSERA_SEED_DEMO")
+	}
+	if len(active) > 1 {
+		return serverStart{}, fmt.Errorf("startup import options are mutually exclusive (%s); choose at most one", strings.Join(active, ", "))
+	}
+
+	start := serverStart{
+		scanTarget: scanTarget,
+		seedDemo:   seedDemo,
+	}
+	if workspaceFile != "" || cmd.Flags().Changed("workspace") {
+		_, wsInputs, err := discovery.LoadWorkspaceConfig(workspaceFile)
+		if err != nil {
+			return serverStart{}, err
+		}
+		start.workspace = wsInputs
+	}
+	return start, nil
 }
 
 type serverStart struct {
@@ -164,12 +219,17 @@ func runServer(cmd *cobra.Command, cfg config.Config, start serverStart) error {
 	if scanTarget != "" || len(start.workspace) > 0 {
 		var scanResp *domain.ScanResponse
 		if len(start.workspace) > 0 {
-			workspace, err = discovery.OpenWorkspaceInputs(start.workspace)
-			if err != nil {
-				return fmt.Errorf("startup scan failed: %w", err)
+			ws, openErr := discovery.OpenWorkspaceInputs(start.workspace)
+			if openErr != nil {
+				return fmt.Errorf("startup scan failed: %w", openErr)
 			}
-			defer workspace.Close()
-			scanResp, err = syncer.ExploreWorkspace(ctx, workspace)
+			scanResp, err = syncer.ExploreWorkspace(ctx, ws)
+			if cfg.Explore == nil || err != nil {
+				ws.Close()
+			} else {
+				workspace = ws
+				defer workspace.Close()
+			}
 		} else if info := cfg.Explore; info != nil && info.ReviewHead != "" {
 			err = localreview.WithSnapshot(ctx, scanTarget, info.ReviewHead, func(tree fs.FS) error {
 				var scanErr error

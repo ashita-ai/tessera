@@ -9,7 +9,7 @@ services:
       POSTGRES_PASSWORD: tessera
       POSTGRES_DB: tessera
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
@@ -21,13 +21,20 @@ services:
   tessera:
     build: .
     ports:
-      - "9440:9440" # REST API, Web UI, OTLP/HTTP (/v1/traces), MCP (/mcp)
-      - "4317:4317" # OTLP/gRPC trace receiver
+      - "127.0.0.1:9440:9440" # REST API, Web UI, OTLP/HTTP (/v1/traces), MCP (/mcp)
+      - "127.0.0.1:4317:4317" # OTLP/gRPC trace receiver
     environment:
       DATABASE_URL: postgres://tessera:tessera@db:5432/tessera?sslmode=disable
       TESSERA_HTTP_ADDR: ":9440"
       TESSERA_OTLP_GRPC_ADDR: ":4317"
       AUTH_DISABLED: "true"
+      # Optional startup import (choose at most one):
+      # TESSERA_SCAN: /workspace
+      # TESSERA_WORKSPACE: /workspace/tessera-workspace.yaml
+      # TESSERA_SEED_DEMO: "true"
+    # Optional read-only bind mount for TESSERA_SCAN or TESSERA_WORKSPACE:
+    # volumes:
+    #   - /path/to/your/repo:/workspace:ro
     depends_on:
       db:
         condition: service_healthy

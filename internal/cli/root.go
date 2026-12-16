@@ -367,7 +367,7 @@ func newMapCmd() *cobra.Command {
 }
 
 func newMCPCmd() *cobra.Command {
-	var dbURL, base, head, workspaceFile string
+	var dbURL, base, head, workspaceFile, dockerImage string
 	var serverURL, apiKey, environment string
 	var printConfig bool
 	var local []string
@@ -377,11 +377,20 @@ func newMCPCmd() *cobra.Command {
 		Short: "Run Tessera MCP server over stdio for AI coding agents",
 		Long:  "Generate a local client configuration with --local . --print-config or --workspace ./tessera-workspace.yaml --print-config. Without --print-config, the server waits for JSON-RPC messages on stdin. Omit --local and --workspace only for a database-backed session.",
 		Example: `  tessera mcp --local . --print-config
+  tessera mcp --local . --print-config --docker tessera:local
   tessera mcp --local ./storefront --local ./catalog.yaml --print-config
   tessera mcp --workspace ./tessera-workspace.yaml --print-config
   tessera mcp --local . --server https://tessera.internal --print-config
   tessera mcp --local . --head HEAD`,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if cmd.Flags().Changed("docker") {
+				if !printConfig {
+					return fmt.Errorf("--docker requires --print-config. Try tessera mcp --local . --print-config --docker tessera:local")
+				}
+				if err := validateDockerImage(dockerImage); err != nil {
+					return err
+				}
+			}
 			hasLocal := cmd.Flags().Changed("local")
 			hasWorkspace := cmd.Flags().Changed("workspace")
 			if !hasLocal && !hasWorkspace {
@@ -424,6 +433,9 @@ func newMCPCmd() *cobra.Command {
 			emitServerConfigNote := func() {
 				if serverCfg != nil {
 					fmt.Fprintln(cmd.ErrOrStderr(), "Note: --api-key is omitted from the printed config. Set TESSERA_API_KEY in your MCP client environment if the server requires authentication.")
+					if dockerImage != "" && isLoopbackServerURL(serverCfg.URL) {
+						fmt.Fprintln(cmd.ErrOrStderr(), loopbackDockerHint(serverCfg.URL))
+					}
 				}
 			}
 
@@ -442,9 +454,11 @@ func newMCPCmd() *cobra.Command {
 				defer workspace.Close()
 				if printConfig {
 					if err := writeMCPConfig(cmd.OutOrStdout(), mcpConfigOptions{
-						WorkspaceFile: workspaceFile,
-						Server:        printedServer,
-						Environment:   printedEnv,
+						WorkspaceFile:   workspaceFile,
+						WorkspaceInputs: wsInputs,
+						Server:          printedServer,
+						Environment:     printedEnv,
+						DockerImage:     dockerImage,
 					}); err != nil {
 						return err
 					}
@@ -475,6 +489,7 @@ func newMCPCmd() *cobra.Command {
 						LocalPaths:  inputs.workspace,
 						Server:      printedServer,
 						Environment: printedEnv,
+						DockerImage: dockerImage,
 					}); err != nil {
 						return err
 					}
@@ -496,10 +511,12 @@ func newMCPCmd() *cobra.Command {
 				}
 				if err := writeMCPConfig(cmd.OutOrStdout(), mcpConfigOptions{
 					LocalPaths:  []string{project.Dir()},
+					SingleDir:   true,
 					Base:        pinned,
 					Head:        project.Head(),
 					Server:      printedServer,
 					Environment: printedEnv,
+					DockerImage: dockerImage,
 				}); err != nil {
 					return err
 				}
@@ -511,6 +528,7 @@ func newMCPCmd() *cobra.Command {
 	}
 	cmd.Flags().StringVar(&dbURL, "db", "", "Database URL (sqlite://./tessera.db or postgres://...)")
 	cmd.Flags().BoolVar(&printConfig, "print-config", false, "Print local mcpServers JSON with absolute paths and exit without starting the server")
+	cmd.Flags().StringVar(&dockerImage, "docker", "", "Generate Docker-based MCP stdio config using this image (requires --print-config), e.g. tessera:local")
 	cmd.Flags().StringArrayVar(&local, "local", nil, "Local project directory or API file. Repeat for cross-project context and impact without Git comparisons")
 	cmd.Flags().StringVar(&workspaceFile, "workspace", "", "Path to a tessera-workspace.yaml file listing local directories and API files")
 	cmd.Flags().StringVar(&base, "base", "HEAD", "Local review baseline (defaults to the first parent with --head)")
@@ -522,6 +540,7 @@ func newMCPCmd() *cobra.Command {
 	cmd.MarkFlagsMutuallyExclusive("server", "db")
 	cmd.MarkFlagsMutuallyExclusive("environment", "db")
 	cmd.MarkFlagsMutuallyExclusive("api-key", "db")
+	cmd.MarkFlagsMutuallyExclusive("docker", "db")
 	return cmd
 }
 

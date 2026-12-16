@@ -70,27 +70,31 @@ If you need to roll back, stop the new servers and restore the backup before sta
 
 ## Docker with SQLite
 
-The repository includes a multi-stage `Dockerfile` (Node 22 UI build &rarr; Go 1.26 static build &rarr; Alpine 3.23 runtime image):
+The repository includes a multi-stage `Dockerfile` (Node 22 UI build &rarr; Go 1.26 static build &rarr; Alpine 3.23 runtime image running as non-root UID `10001` with `git config --system safe.directory '*'` for read-only bind-mounted Git checkouts):
 
 ```bash
-docker build -t tessera:v2 .
+docker build -t tessera:local .
 
 docker run --rm \
   -p 127.0.0.1:9440:9440 \
   -p 127.0.0.1:4317:4317 \
   -v tessera_data:/data \
-  tessera:v2
+  -v "$PWD:/workspace:ro" \
+  -e TESSERA_SCAN=/workspace \
+  tessera:local
 ```
 
-By default, the container runs:
+By default, the container runs `tessera serve` in `/data` with SQLite (`DATABASE_URL` overrides the store). Set at most one startup import option:
 
-```bash
-tessera serve  # The working directory is /data. Set DATABASE_URL to override SQLite.
-```
+- `TESSERA_SCAN=/workspace` (or `--scan`) — scan and import a single repository or directory on startup.
+- `TESSERA_WORKSPACE=/workspace/tessera-workspace.yaml` (or `--workspace`) — scan and import a multi-repo workspace manifest on startup.
+- `TESSERA_SEED_DEMO=true` (or `--seed-demo`) — seed the sample topology and pending ChangeSets into an empty database.
+
+For containerized AI agent integration over stdio, see [Run MCP in Docker](../guides/mcp-agents.md#run-mcp-in-docker).
 
 ## Docker Compose with PostgreSQL 16
 
-For production-like setups backed by PostgreSQL:
+For local development backed by PostgreSQL:
 
 ```bash
 docker compose up --build
@@ -98,8 +102,10 @@ docker compose up --build
 
 This starts:
 
-- `db` — PostgreSQL 16 (`postgres://tessera:tessera@db:5432/tessera?sslmode=disable`) with a persistent volume.
-- `tessera` — Tessera v2 listening on `:9440` (HTTP API, Web UI, OTLP/HTTP, MCP, `/docs`) and `:4317` (OTLP/gRPC).
+- `db` — PostgreSQL 16 (`postgres://tessera:tessera@db:5432/tessera?sslmode=disable`) bound to `127.0.0.1:5432` with a persistent volume.
+- `tessera` — Tessera v2 bound to `127.0.0.1:9440` (HTTP API, Web UI, OTLP/HTTP, MCP, `/docs`) and `127.0.0.1:4317` (OTLP/gRPC).
+
+Ports bind strictly to loopback so local stacks with `AUTH_DISABLED=true` are never exposed on the local network. Uncomment the `/workspace:ro` bind mount and `TESSERA_SCAN`, `TESSERA_WORKSPACE`, or `TESSERA_SEED_DEMO` in `docker-compose.yml` to import on startup.
 
 See the [Docker & PostgreSQL Guide](../guides/docker.md) for production hardening, TLS termination, and Kubernetes deployment manifests.
 
