@@ -171,9 +171,9 @@ func (s *Server) Handle(ctx context.Context, req rpcRequest) *rpcResponse {
 		}
 		instructions := "Read-only. Start with tessera_service_map or tessera_inspect_service. Use exact IDs and operation keys. Check active baselines, coverage gaps and evidence before judging compatibility."
 		if s.local != nil && s.local.SourceOnly() {
-			instructions = "Read-only local sources. Search with tessera_context, then use tessera_impact with the exact returned path and optional line. In a workspace, directories use basename/path and standalone files use stem/filename. No Git comparison or live traffic."
+			instructions = "Read-only local sources. Start with tessera_preflight (pass file and optional line for impact, or omit file for an overview), or drill down with tessera_context and tessera_impact. In a workspace, directories use basename/path and standalone files use stem/filename. No Git comparison or live traffic."
 		} else if s.local != nil {
-			instructions = "Read-only local project. Start with tessera_impact for a file and line or tessera_context for a search, then tessera_watch to check an exact operation, tessera_review for tracked changes or tessera_history for recent comparisons. Static evidence cannot establish live traffic."
+			instructions = "Read-only local project. Start with tessera_preflight (pass file and optional line for impact plus matching diff findings, or omit file for tracked changes and recent history). Drill down with tessera_context, tessera_impact, tessera_review, tessera_history or tessera_watch. Static evidence cannot establish live traffic."
 		}
 		return &rpcResponse{
 			JSONRPC: "2.0",

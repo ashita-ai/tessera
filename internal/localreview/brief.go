@@ -608,7 +608,7 @@ func (b *Brief) routes(r *Report) {
 	}
 }
 
-func (r *Report) Brief(page BriefPage, failWire bool) (Brief, error) {
+func (r *Report) fullBrief(page BriefPage, failWire bool) (Brief, bool) {
 	b := Brief{page: page, Version: 1, Base: r.BaseCommit, Head: r.HeadCommit, Scope: "tracked working tree (excludes untracked files)", Gate: "pass", Freeze: r.freeze, Findings: []BriefFinding{},
 		Unknowns: []string{"Static evidence only. External callers, deployed versions and live usage are unknown."}}
 	if r.HeadCommit != "" {
@@ -646,6 +646,11 @@ func (r *Report) Brief(page BriefPage, failWire bool) (Brief, error) {
 	default:
 		b.Status = "no_findings"
 	}
+	return b, incomplete
+}
+
+func (r *Report) Brief(page BriefPage, failWire bool) (Brief, error) {
+	b, incomplete := r.fullBrief(page, failWire)
 	if page.ID != "" {
 		i := slices.IndexFunc(b.Findings, func(f BriefFinding) bool { return f.ID == page.ID })
 		if i < 0 {
@@ -669,7 +674,7 @@ func (r *Report) Brief(page BriefPage, failWire bool) (Brief, error) {
 		b.NextAction = "The requested page has no findings. Retry from offset zero."
 	case incomplete:
 		b.NextAction = "Resolve the coverage gaps before relying on this review."
-	case !c.TrackedEdits && r.HeadCommit == "":
+	case !b.Coverage.TrackedEdits && r.HeadCommit == "":
 		b.NextAction = "Stage new files for review, or inspect recent Git history for a committed change."
 	default:
 		b.NextAction = "Run the affected integration tests. Dynamic behavior and unobserved consumers can still break."

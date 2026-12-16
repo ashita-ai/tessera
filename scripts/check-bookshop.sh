@@ -24,6 +24,7 @@ tessera mcp --local . <<'EOF' > "$work/responses"
 {"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"tessera_watch","arguments":{"service":"catalog","operation":"GET /books/{id}","control_operation":"GET /authors","mode":"breaking"}}}
 {"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"tessera_review","arguments":{}}}
 {"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"tessera_impact","arguments":{"file":"services/storefront/client.ts","line":4}}}
+{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"tessera_preflight","arguments":{"file":"services/storefront/client.ts","line":4}}}
 EOF
 jq -se --slurpfile brief "$work/report.json" '
     map(.result.structuredContent) as $r |
@@ -33,7 +34,12 @@ jq -se --slurpfile brief "$work/report.json" '
     $r[3].results[0].operation == "GET /books/{id}" and
     $r[3].results[0].call_sites[0].possible_read == {
         "field":"title","body":"services/storefront/client.ts:3","location":"services/storefront/client.ts:4"
-    }' "$work/responses" > /dev/null
+    } and
+    $r[4].mode == "impact" and $r[4].status == "breaking" and $r[4].gate == "fail" and
+    $r[4].impact.results[0].registrations[0].location == "services/catalog/main.py:4" and
+    $r[4].impact.results[0].call_sites[0].possible_read.field == "title" and
+    $r[4].matched_review.findings[0].rule == "RESPONSE_FIELD_REMOVED" and
+    $r[4].watch_targets[0].operation == "GET /books/{id}"' "$work/responses" > /dev/null
 
 git restore services/catalog
 tessera review -f brief | jq -e '.gate == "pass" and .status == "no_findings"' > /dev/null
