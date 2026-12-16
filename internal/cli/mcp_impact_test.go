@@ -236,9 +236,20 @@ func lookup(){
 			t.Fatalf("%d: %s", tc.index, got[tc.index].Result.Structured)
 		}
 	}
-	for _, i := range []int{2, 5} {
-		if report := impactReply(t, got[i]); report.Status != "unresolved" {
-			t.Fatalf("claimed shared type: %s", got[i].Result.Structured)
+	shared := impactReply(t, got[2])
+	if shared.Status != "located" || shared.Total != 2 || shared.Commit != head {
+		t.Fatalf("shared proto message: %s", got[2].Result.Structured)
+	}
+	if shared.Results[0].Operation != "bookshop.Catalog/Lookup" || len(shared.Results[0].Calls) != 1 ||
+		shared.Results[1].Operation != "bookshop.Orders/Lookup" || len(shared.Results[1].Calls) != 0 {
+		t.Fatalf("shared proto message results: %s", got[2].Result.Structured)
+	}
+	for _, h := range shared.Results {
+		if !slices.Equal(h.MatchedBy, []string{"contract_type"}) || len(h.Specs) != 1 || h.Specs[0].Definition == nil || *h.Specs[0].Definition != (localreview.OperationRange{Start: 3, End: 3}) {
+			t.Fatalf("shared proto message definition: %s", got[2].Result.Structured)
 		}
+	}
+	if report := impactReply(t, got[5]); report.Status != "unresolved" {
+		t.Fatalf("claimed shared GraphQL type: %s", got[5].Result.Structured)
 	}
 }

@@ -2,6 +2,7 @@ package grpcengine_test
 
 import (
 	"maps"
+	"slices"
 	"strings"
 	"testing"
 
@@ -84,6 +85,104 @@ func TestOperationSitesRejectAmbiguousLocations(t *testing.T) {
 	} {
 		if sites := grpcengine.OperationSites(raw); len(sites) != 0 {
 			t.Errorf("unexpected evidence for %.80q: %v", raw, sites)
+		}
+	}
+}
+
+func TestOperationSitesWithTypesTransitiveAndCyclic(t *testing.T) {
+	const raw = `syntax = "proto3";
+package shop.v1;
+
+enum OrderStatus {
+  ORDER_STATUS_UNSPECIFIED = 0;
+  ORDER_STATUS_OPEN = 1;
+}
+
+message Money {
+  string currency = 1;
+  int64 units = 2;
+}
+
+message Order {
+  message LineItem {
+    string sku = 1;
+    Money price = 2;
+  }
+  enum Priority {
+    PRIORITY_UNSPECIFIED = 0;
+    PRIORITY_HIGH = 1;
+  }
+  string id = 1;
+  OrderStatus status = 2;
+  repeated LineItem items = 3;
+  map<string, Money> adjustments = 4;
+  oneof detail {
+    Priority priority = 5;
+    Node graph = 6;
+  }
+}
+
+message Node {
+  string label = 1;
+  Node next = 2;
+  .shop.v1.Money fee = 3;
+}
+
+message GetOrderRequest {
+  string id = 1;
+}
+
+message ChargeRequest {
+  v1.Money amount = 1;
+}
+
+message ChargeResponse {
+  bool ok = 1;
+}
+
+message UnusedMessage {
+  string note = 1;
+}
+
+service Orders {
+  rpc GetOrder(GetOrderRequest) returns (Order);
+}
+
+service Billing {
+  rpc Charge(ChargeRequest) returns (ChargeResponse);
+}`
+
+	ops, types := grpcengine.OperationSitesWithTypes(raw)
+	if len(ops) != 2 || ops["shop.v1.Orders/GetOrder"].Start != 56 || ops["shop.v1.Billing/Charge"].Start != 60 {
+		t.Fatalf("unexpected rpc sites: %+v", ops)
+	}
+	byName := map[string]grpcengine.TypeSite{}
+	for _, ts := range types {
+		byName[ts.Name] = ts
+	}
+	want := []struct {
+		name       string
+		start, end int
+		ops        []string
+	}{
+		{"shop.v1.OrderStatus", 4, 7, []string{"shop.v1.Orders/GetOrder"}},
+		{"shop.v1.Money", 9, 12, []string{"shop.v1.Billing/Charge", "shop.v1.Orders/GetOrder"}},
+		{"shop.v1.Order", 14, 31, []string{"shop.v1.Orders/GetOrder"}},
+		{"shop.v1.Order.LineItem", 15, 18, []string{"shop.v1.Orders/GetOrder"}},
+		{"shop.v1.Order.Priority", 19, 22, []string{"shop.v1.Orders/GetOrder"}},
+		{"shop.v1.Node", 33, 37, []string{"shop.v1.Orders/GetOrder"}},
+		{"shop.v1.GetOrderRequest", 39, 41, []string{"shop.v1.Orders/GetOrder"}},
+		{"shop.v1.ChargeRequest", 43, 45, []string{"shop.v1.Billing/Charge"}},
+		{"shop.v1.ChargeResponse", 47, 49, []string{"shop.v1.Billing/Charge"}},
+		{"shop.v1.UnusedMessage", 51, 53, nil},
+	}
+	for _, w := range want {
+		got, ok := byName[w.name]
+		if !ok {
+			t.Fatalf("missing type site %s in %+v", w.name, types)
+		}
+		if got.Start != w.start || got.End != w.end || !slices.Equal(got.Operations, w.ops) {
+			t.Errorf("%s: got %+v, want [%d..%d] ops=%v", w.name, got, w.start, w.end, w.ops)
 		}
 	}
 }

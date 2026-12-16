@@ -172,3 +172,124 @@ func TestCompareJSONOracle(t *testing.T) {
 	}
 	t.Logf("old writer to new reader, %d distinct edits: %v", len(seen), counts)
 }
+
+func TestCompareEmbeddedStructsJSONOracle(t *testing.T) {
+	// 1. Compatible refactor: extracting a direct field into an embedded Base struct.
+	t.Run("extract field into embedded base is compatible", func(t *testing.T) {
+		type oldMsg struct {
+			ID    string `json:"id"`
+			Extra string `json:"extra"`
+		}
+		type base struct {
+			ID string `json:"id"`
+		}
+		type newMsg struct {
+			base
+			Extra string `json:"extra"`
+		}
+		payload, err := json.Marshal(oldMsg{ID: "ord-1", Extra: "ok"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var dst newMsg
+		if err := json.Unmarshal(payload, &dst); err != nil || dst.ID != "ord-1" || dst.Extra != "ok" {
+			t.Fatalf("oracle failed to decode into embedded struct: %+v %v", dst, err)
+		}
+		before := map[string][]byte{"m.go": []byte("package api\ntype Message struct { ID string `json:\"id\"`; Extra string `json:\"extra\"` }\n")}
+		after := map[string][]byte{"m.go": []byte("package api\ntype base struct { ID string `json:\"id\"` }\ntype Message struct { base; Extra string `json:\"extra\"` }\n")}
+		if got := wire.Compare(before, after); len(got.Issues) != 0 || len(got.Changes) != 0 {
+			t.Fatalf("compatible embed refactor flagged: %+v", got)
+		}
+	})
+
+	// 2. Direct field shadowing an embedded field wins per encoding/json rules.
+	t.Run("shallow field shadows promoted field", func(t *testing.T) {
+		type base struct {
+			ID int `json:"id"`
+		}
+		type oldMsg struct {
+			base
+			ID string `json:"id"`
+		}
+		type newMsg struct {
+			base
+			ID int `json:"id"`
+		}
+		payload, err := json.Marshal(oldMsg{ID: "abc"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var dst newMsg
+		if err := json.Unmarshal(payload, &dst); err == nil {
+			t.Fatalf("expected encoding/json to reject string into shadowed int: %+v", dst)
+		}
+		before := map[string][]byte{"m.go": []byte("package api\ntype base struct { ID int `json:\"id\"` }\ntype Message struct { base; ID string `json:\"id\"` }\n")}
+		after := map[string][]byte{"m.go": []byte("package api\ntype base struct { ID int `json:\"id\"` }\ntype Message struct { base; ID int `json:\"id\"` }\n")}
+		got := wire.Compare(before, after)
+		if len(got.Issues) != 0 || len(got.Changes) != 1 || got.Changes[0].Kind != "shape_changed" || got.Changes[0].Before != "id" {
+			t.Fatalf("expected shadowed shape change, got %+v", got)
+		}
+	})
+
+	// 3. Same-depth tagged promoted field beats untagged promoted field.
+	t.Run("tagged beats untagged at same embed depth", func(t *testing.T) {
+		type untaggedBase struct {
+			Title int
+		}
+		type taggedBase struct {
+			Heading string `json:"Title"`
+		}
+		type oldMsg struct {
+			untaggedBase
+			taggedBase
+		}
+		type newMsg struct {
+			Title int `json:"Title"`
+		}
+		payload, err := json.Marshal(oldMsg{untaggedBase: untaggedBase{Title: 7}, taggedBase: taggedBase{Heading: "hello"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var dst newMsg
+		if err := json.Unmarshal(payload, &dst); err == nil {
+			t.Fatalf("expected encoding/json to serialize tagged string and reject int decode: %s", payload)
+		}
+		before := map[string][]byte{"m.go": []byte("package api\ntype untaggedBase struct { Title int }\ntype taggedBase struct { Heading string `json:\"Title\"` }\ntype Message struct { untaggedBase; taggedBase }\n")}
+		after := map[string][]byte{"m.go": []byte("package api\ntype Message struct { Title int `json:\"Title\"` }\n")}
+		got := wire.Compare(before, after)
+		if len(got.Issues) != 0 || len(got.Changes) != 1 || got.Changes[0].Kind != "shape_changed" || got.Changes[0].BeforeShape != "string" || got.Changes[0].AfterShape != "number" {
+			t.Fatalf("expected string->number shape change, got %+v", got)
+		}
+	})
+
+	// 4. Multi-level pointer embedding up to depth 4 matches encoding/json.
+	t.Run("depth 4 pointer embedding detects removed promoted key", func(t *testing.T) {
+		type l4 struct {
+			Token string `json:"token"`
+		}
+		type l3 struct{ *l4 }
+		type l2 struct{ l3 }
+		type l1 struct{ *l2 }
+		type oldMsg struct {
+			l1
+			Extra string `json:"extra"`
+		}
+		type newMsg struct {
+			Extra string `json:"extra"`
+		}
+		payload, err := json.Marshal(oldMsg{l1: l1{l2: &l2{l3: l3{l4: &l4{Token: "secret"}}}}, Extra: "x"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var raw map[string]any
+		if err := json.Unmarshal(payload, &raw); err != nil || raw["token"] != "secret" {
+			t.Fatalf("expected depth-4 token in JSON payload, got %s", payload)
+		}
+		before := map[string][]byte{"m.go": []byte("package api\ntype l4 struct { Token string `json:\"token\"` }\ntype l3 struct { *l4 }\ntype l2 struct { l3 }\ntype l1 struct { *l2 }\ntype Message struct { l1; Extra string `json:\"extra\"` }\n")}
+		after := map[string][]byte{"m.go": []byte("package api\ntype Message struct { Extra string `json:\"extra\"` }\n")}
+		got := wire.Compare(before, after)
+		if len(got.Issues) != 0 || len(got.Changes) != 1 || got.Changes[0].Kind != "removed" || got.Changes[0].Before != "token" {
+			t.Fatalf("expected removed depth-4 field, got %+v", got)
+		}
+	})
+}
