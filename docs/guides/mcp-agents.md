@@ -73,6 +73,37 @@ tessera mcp --local . --server https://tessera.internal --environment production
 
 `--print-config` writes `--server` and `--environment` into the JSON arguments and omits `--api-key` so secrets stay out of client config files. Set `TESSERA_API_KEY` in the MCP client environment when the server requires authentication. Lookups are strictly read-only (`GET`), fail-open if the server is unreachable, and label every consumer by provenance (`local_static`, `server_declared`, `server_observed`, `server_static`).
 
+## Run MCP in Docker
+
+To run the local MCP server inside a container instead of installing a host binary, pass `--docker <image>` with `--print-config`:
+
+```sh
+tessera mcp --local . --print-config --docker tessera:local
+```
+
+This emits a `docker run --rm -i` client entry that mounts your checkout read-only at `/workspace`:
+
+```json
+{
+  "mcpServers": {
+    "tessera": {
+      "command": "docker",
+      "args": [
+        "run", "--rm", "-i",
+        "-v", "/absolute/path/to/project:/workspace:ro",
+        "tessera:local",
+        "mcp", "--local", "/workspace"
+      ]
+    }
+  }
+}
+```
+
+- Multiple `--local` inputs and `--workspace ./tessera-workspace.yaml` inputs are mounted individually read-only under `/workspace/<index>/<name>` so sibling repositories and directory aliases keep their expected virtual names. Standalone API files whose `name:` alias differs from the filename stem are rejected; omit `name:`, rename the file, or run native `tessera mcp --workspace`.
+- `--base`, `--head`, `--server`, and `--environment` are forwarded into the container `mcp` arguments while `--api-key` is never written to the JSON config.
+- On macOS and Windows Docker Desktop, containers reach a Tessera server running on the host via `http://host.docker.internal:<port>` rather than `127.0.0.1` or `localhost` (`--print-config --docker` prints a reminder on stderr when `--server` points to loopback).
+- If the remote `--server` requires an API key, add `"-e", "TESSERA_API_KEY"` before the image name in `args` and configure `TESSERA_API_KEY` in your MCP client environment.
+
 ## Tool sequence
 
 Start with **`tessera_preflight`** as the one-call entry point, then drill down with the five focused tools when you need paging, full evidence, search or a control comparison.

@@ -16,7 +16,9 @@ COPY --from=ui-builder /src/internal/ui/dist ./internal/ui/dist
 RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/tessera ./cmd/tessera
 
 FROM alpine:3.23 AS runtime
-RUN apk add --no-cache ca-certificates tzdata git && adduser -D -u 10001 tessera \
+RUN apk add --no-cache ca-certificates tzdata git \
+    && git config --system safe.directory '*' \
+    && adduser -D -u 10001 tessera \
     && mkdir -p /data && chown tessera:tessera /data
 WORKDIR /data
 USER tessera
