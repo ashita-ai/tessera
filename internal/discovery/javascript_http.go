@@ -2,6 +2,7 @@ package discovery
 
 import (
 	"fmt"
+	"net/url"
 	"regexp"
 	"strings"
 )
@@ -192,16 +193,34 @@ func jsCanStartRegex(tokens []jsToken, src string, i int) bool {
 }
 
 // Scan a JavaScript regex literal /pattern/flags starting at start.
-// Returns the byte offset after trailing flags and true when matched.
-func jsRegex(src string, start int) (int, bool) {
+// Returns (endOffset, matched). On failure, endOffset is the byte offset of
+// the line terminator (or len(src)) where scanning stopped.
+// When dead is non-nil (repeated failed probes on the same line segment),
+// bit 1 marks (!inClass) dead states and bit 2 marks (inClass) dead states,
+// bounding total work across all regex probes on a line to O(lineLen).
+func jsRegex(src string, start int, dead []uint8, deadBase int) (int, bool) {
 	inClass := false
+	failPos := len(src)
 	for i := start + 1; i < len(src); i++ {
+		if dead != nil {
+			idx := i - deadBase
+			bit := uint8(1)
+			if inClass {
+				bit = 2
+			}
+			if idx >= 0 && idx < len(dead) && dead[idx]&bit != 0 {
+				failPos = i
+				goto markDead
+			}
+		}
 		switch src[i] {
 		case '\n', '\r':
-			return start, false
+			failPos = i
+			goto markDead
 		case '\\':
 			if i+1 >= len(src) || src[i+1] == '\n' || src[i+1] == '\r' {
-				return start, false
+				failPos = i + 1
+				goto markDead
 			}
 			i++
 		case '[':
@@ -218,7 +237,32 @@ func jsRegex(src string, start int) (int, bool) {
 			}
 		}
 	}
-	return start, false
+markDead:
+	if dead != nil {
+		inClass = false
+		for i := start + 1; i < failPos && i < len(src); i++ {
+			idx := i - deadBase
+			bit := uint8(1)
+			if inClass {
+				bit = 2
+			}
+			if idx >= 0 && idx < len(dead) {
+				if dead[idx]&bit != 0 {
+					break
+				}
+				dead[idx] |= bit
+			}
+			switch src[i] {
+			case '\\':
+				i++
+			case '[':
+				inClass = true
+			case ']':
+				inClass = false
+			}
+		}
+	}
+	return failPos, false
 }
 
 func jsTokens(src string) ([]jsToken, string) {
@@ -227,6 +271,9 @@ func jsTokens(src string) ([]jsToken, string) {
 	tokens := make([]jsToken, 0, min(len(src)/6, 16384))
 	var masked []byte
 	line := 1
+	regexFailEnd := -1
+	var regexDead []uint8
+	regexDeadBase := 0
 	for i := 0; i < len(src); {
 		start := i
 		t := jsToken{line: line}
@@ -248,10 +295,20 @@ func jsTokens(src string) ([]jsToken, string) {
 			}
 			masked = maskComment(src, masked, start, i)
 		case src[i] == '/' && jsCanStartRegex(tokens, src, i):
-			if end, ok := jsRegex(src, i); ok {
+			if i >= regexFailEnd {
+				regexDead = nil
+				regexFailEnd = -1
+			} else if regexDead == nil {
+				regexDead = make([]uint8, regexFailEnd-i)
+				regexDeadBase = i
+			}
+			if end, ok := jsRegex(src, i, regexDead, regexDeadBase); ok {
 				i = end
 				t.skipped = true
 			} else {
+				if regexFailEnd < 0 {
+					regexFailEnd = end
+				}
 				i++
 				t.value = "/"
 			}
@@ -385,6 +442,7 @@ type jsBinding struct {
 	segments     []string
 	forward      string
 	axios        jsAxiosSource
+	axiosBase    string
 	queryHook    bool
 }
 
@@ -396,34 +454,189 @@ const (
 	jsAxiosUnknown
 )
 
-// An Axios baseURL can redirect even a leading-slash path to another
-// service. Require plain options with no base URL, spreads or computed keys.
-func jsAxiosOptions(options []jsToken) bool {
-	if len(options) < 2 || options[0].value != "{" || options[len(options)-1].value != "}" {
-		return false
+// Resolve a static Axios baseURL expression strictly. Rejects conditionals,
+// calls, interpolations, query/fragment, double slashes, userinfo, and
+// whitespace/control characters.
+func jsStaticAxiosBaseURL(scope *jsScope, expr []jsToken) (string, bool) {
+	if len(expr) == 0 || len(expr) > 64 {
+		return "", false
 	}
-	for _, field := range jsCallParts(options[1 : len(options)-1]) {
-		if len(field) == 0 || !jsName.MatchString(field[0].value) || len(field) > 1 && field[1].value != ":" {
+	var b strings.Builder
+	segStart, depth := 0, 0
+	appendSeg := func(seg []jsToken) bool {
+		if len(seg) == 0 {
 			return false
 		}
-		switch field[0].value {
-		case "baseURL", "adapter", "__proto__":
+		switch {
+		case len(seg) == 5 && startsTokens(seg, "process", ".", "env", ".") &&
+			!seg[4].literal && !seg[4].skipped && jsName.MatchString(seg[4].value):
+			b.WriteString("{" + seg[4].value + "}")
+			return true
+		case len(seg) == 7 && startsTokens(seg, "import", ".", "meta", ".", "env", ".") &&
+			!seg[6].literal && !seg[6].skipped && jsName.MatchString(seg[6].value):
+			b.WriteString("{" + seg[6].value + "}")
+			return true
+		case len(seg) == 1 && seg[0].literal:
+			urls := scope.expand(seg[0].value, "")
+			if len(urls) != 1 {
+				return false
+			}
+			b.WriteString(urls[0])
+			return true
+		case len(seg) == 1 && !seg[0].literal && !seg[0].skipped && jsName.MatchString(seg[0].value):
+			bind := scope.lookup(seg[0].value)
+			if bind.builder || bind.queryVariant || len(bind.urls) != 1 {
+				return false
+			}
+			b.WriteString(bind.urls[0])
+			return true
+		default:
 			return false
 		}
 	}
-	return true
+	for i, t := range expr {
+		if t.literal || t.skipped {
+			continue
+		}
+		switch t.value {
+		case "(", "[", "{":
+			depth++
+		case ")", "]", "}":
+			depth--
+		case "+":
+			if depth == 0 {
+				if !appendSeg(expr[segStart:i]) {
+					return "", false
+				}
+				segStart = i + 1
+			}
+		}
+	}
+	if depth != 0 || !appendSeg(expr[segStart:]) {
+		return "", false
+	}
+	raw := b.String()
+	if len(raw) == 0 || len(raw) > 2048 {
+		return "", false
+	}
+	for _, r := range raw {
+		if r <= ' ' || r == '\x7f' {
+			return "", false
+		}
+	}
+	if strings.Contains(raw, "{}") || strings.Contains(raw, "{@") || strings.Contains(raw, "{=") || strings.ContainsAny(raw, "?#\\") {
+		return "", false
+	}
+	switch {
+	case strings.HasPrefix(raw, "{"):
+		env, rest, ok := strings.Cut(raw[1:], "}")
+		if !ok || env == "" || !jsName.MatchString(env) {
+			return "", false
+		}
+		if strings.ContainsAny(rest, "{}") || strings.Contains(rest, "//") {
+			return "", false
+		}
+		if rest != "" && !strings.HasPrefix(rest, "/") {
+			return "", false
+		}
+		return raw, true
+	case strings.HasPrefix(raw, "http://") || strings.HasPrefix(raw, "https://"):
+		u, err := url.Parse(raw)
+		if err != nil || u.User != nil || u.Hostname() == "" || u.RawQuery != "" || u.Fragment != "" {
+			return "", false
+		}
+		afterScheme := raw[strings.Index(raw, "://")+3:]
+		if strings.Contains(afterScheme, "//") || strings.ContainsAny(afterScheme, "{}") {
+			return "", false
+		}
+		return raw, true
+	case strings.HasPrefix(raw, "/"):
+		if strings.Contains(raw, "//") || strings.ContainsAny(raw, "{}") {
+			return "", false
+		}
+		return raw, true
+	default:
+		return "", false
+	}
 }
 
-func jsAxiosInstance(call []jsToken) jsAxiosSource {
+// Combine an Axios instance baseURL with a per-call URL using Axios semantics.
+func jsJoinAxiosURL(baseURL, callURL string) (string, bool) {
+	if baseURL == "" {
+		return callURL, true
+	}
+	if strings.HasPrefix(callURL, "http://") || strings.HasPrefix(callURL, "https://") {
+		return callURL, true
+	}
+	if strings.HasPrefix(callURL, "//") || strings.HasPrefix(callURL, "{") || strings.Contains(callURL, "://") {
+		return "", false
+	}
+	if callURL == "" {
+		return baseURL, true
+	}
+	if strings.HasPrefix(callURL, "?") || strings.HasPrefix(callURL, "#") {
+		return baseURL + callURL, true
+	}
+	joined := strings.TrimRight(baseURL, "/") + "/" + strings.TrimLeft(callURL, "/")
+	if len(joined) > 4096 {
+		return "", false
+	}
+	return joined, true
+}
+
+// Validate an Axios options object. Spreads, computed keys, adapters, and
+// __proto__ are always rejected. Static baseURL is permitted only on
+// axios.create(...) (allowBaseURL == true), never on per-call config.
+func jsAxiosOptions(scope *jsScope, options []jsToken, allowBaseURL bool) (string, bool) {
+	if len(options) < 2 || !startsTokens(options, "{") || !startsTokens(options[len(options)-1:], "}") {
+		return "", false
+	}
+	baseURL := ""
+	seenBase := false
+	for _, field := range jsCallParts(options[1 : len(options)-1]) {
+		if len(field) == 0 || field[0].literal || field[0].skipped || !jsName.MatchString(field[0].value) ||
+			len(field) > 1 && !startsTokens(field[1:], ":") {
+			return "", false
+		}
+		switch field[0].value {
+		case "adapter", "__proto__":
+			return "", false
+		case "baseURL":
+			if !allowBaseURL || seenBase {
+				return "", false
+			}
+			seenBase = true
+			expr := field[:1]
+			if len(field) > 1 {
+				expr = field[2:]
+			}
+			resolved, ok := jsStaticAxiosBaseURL(scope, expr)
+			if !ok {
+				return "", false
+			}
+			baseURL = resolved
+		}
+	}
+	return baseURL, true
+}
+
+func jsAxiosInstance(scope *jsScope, call []jsToken) (jsAxiosSource, string) {
 	args, rest := jsArguments(call)
 	if args == nil || !jsEnd(call[1+len(args):]) || len(rest) > 0 && rest[0].value == "." {
-		return jsAxiosUnknown
+		return jsAxiosUnknown, ""
 	}
 	options := jsCallParts(args)
-	if len(options) > 1 || len(options) == 1 && !jsAxiosOptions(options[0]) {
-		return jsAxiosUnknown
+	if len(options) > 1 {
+		return jsAxiosUnknown, ""
 	}
-	return jsAxiosClient
+	if len(options) == 1 {
+		baseURL, ok := jsAxiosOptions(scope, options[0], true)
+		if !ok {
+			return jsAxiosUnknown, ""
+		}
+		return jsAxiosClient, baseURL
+	}
+	return jsAxiosClient, ""
 }
 
 // Defaults may be set after a function using the client is declared.
@@ -616,10 +829,10 @@ func (s *jsScope) declaration(tokens []jsToken, overrides map[string]bool) {
 		}
 	case "const":
 		init := tokens[2:]
-		if len(init) >= 4 && init[0].value == ":" && init[1].value == "string" {
-			init = init[2:]
+		if startsTokens(init, ":") {
+			init = jsSkipTypeAnnotation(init)
 		}
-		if init[0].value != "=" {
+		if len(init) < 2 || !startsTokens(init, "=") {
 			return
 		}
 		init = init[1:]
@@ -628,14 +841,17 @@ func (s *jsScope) declaration(tokens []jsToken, overrides map[string]bool) {
 			return
 		}
 		switch env := jsEnvOrigin(init); {
+		case len(init) >= 4 && startsTokens(init, "require", "(") && init[2].literal && init[2].value == "axios" &&
+			startsTokens(init[3:], ")") && (jsEnd(init[3:]) || len(init) >= 6 && startsTokens(init[4:], ".", "default") && jsEnd(init[5:])):
+			s.bind(name, jsBinding{axios: jsAxiosImport})
 		case len(init) >= 4 && !init[0].literal && init[1].value == "." && init[2].value == "create" &&
 			init[3].value == "(" && s.lookup(init[0].value).axios == jsAxiosImport:
 			// Keep unresolved clients distinct from similarly named routers.
-			client := jsAxiosUnknown
+			client, baseURL := jsAxiosUnknown, ""
 			if !overrides[name] && !overrides[init[0].value] {
-				client = jsAxiosInstance(init[3:])
+				client, baseURL = jsAxiosInstance(s, init[3:])
 			}
-			s.bind(name, jsBinding{axios: client})
+			s.bind(name, jsBinding{axios: client, axiosBase: baseURL})
 		case init[0].literal && jsEnd(init):
 			s.bind(name, jsBinding{urls: s.expand(init[0].value, "")})
 		case env != "":
@@ -810,7 +1026,7 @@ func (s *jsScope) argumentURLs(arg []jsToken) []string {
 	return nil
 }
 
-func (s *jsScope) requestURLs(parts [][]jsToken, firstOnly, fetch bool) []string {
+func (s *jsScope) requestURLs(parts [][]jsToken, firstOnly, fetch bool, axiosBase string) []string {
 	if fetch && !jsKnownFetchOptions(parts) {
 		return nil
 	}
@@ -821,6 +1037,22 @@ func (s *jsScope) requestURLs(parts [][]jsToken, firstOnly, fetch bool) []string
 		urls := s.argumentURLs(arg)
 		if len(urls) == 0 {
 			continue
+		}
+		if axiosBase != "" {
+			joined := make([]string, 0, len(urls))
+			valid := true
+			for _, u := range urls {
+				j, ok := jsJoinAxiosURL(axiosBase, u)
+				if !ok {
+					valid = false
+					break
+				}
+				joined = append(joined, j)
+			}
+			if !valid || len(joined) == 0 {
+				return nil
+			}
+			urls = joined
 		}
 		raw, _ := splitOrigin(urls[0])
 		if strings.HasPrefix(raw, "/") || strings.HasPrefix(raw, "http://") || strings.HasPrefix(raw, "https://") {
@@ -846,8 +1078,33 @@ func jsAwaitedAPI(before []jsToken) bool {
 		!before[i-1].literal && before[i-1].value == "await"
 }
 
+func jsNeedsFullScan(path, content string) bool {
+	if isNextJSRouteFile(path) {
+		return true
+	}
+	for _, needle := range []string{
+		"etch", "equest", "axios", "://", ".env",
+		".use(", ".register(", ".route(", "Router(", "express(", "fastify(", "Fastify(", "new Hono(",
+		".get(", ".post(", ".put(", ".patch(", ".delete(", ".head(", ".options(",
+	} {
+		if strings.Contains(content, needle) {
+			return true
+		}
+	}
+	if strings.Contains(content, "await") && strings.Contains(content, "api") {
+		return true
+	}
+	if strings.Contains(content, "export") && strings.Contains(content, "from") {
+		return true
+	}
+	if strings.Contains(content, "module.exports") && strings.Contains(content, "require(") {
+		return true
+	}
+	return false
+}
+
 func analyzeJSHTTP(sig *codeSignals, path, content string) string {
-	if !strings.Contains(content, "etch") && !strings.Contains(content, "equest") && !strings.Contains(content, "axios") && !(strings.Contains(content, "await") && strings.Contains(content, "api")) && !strings.Contains(content, "://") && !strings.Contains(content, ".env") && !reJSRoute.MatchString(content) {
+	if !jsNeedsFullScan(path, content) {
 		if !strings.Contains(content, "//") && !strings.Contains(content, "/*") {
 			return content
 		}
@@ -855,6 +1112,8 @@ func analyzeJSHTTP(sig *codeSignals, path, content string) string {
 		return content
 	}
 	tokens, content := jsTokens(content)
+	analyzeNextJSRoute(sig, path, tokens)
+	sig.js.read(sig, path, tokens)
 	// Reject JavaScript line separators that cannot be represented by
 	// the file:line coordinates used for reviews.
 	readable := !strings.ContainsAny(content, "\u2028\u2029") && strings.Count(content, "\r") == strings.Count(content, "\r\n")
@@ -874,9 +1133,20 @@ func analyzeJSHTTP(sig *codeSignals, path, content string) string {
 			if len(tokens)-i >= 6 && startsTokens(tokens[i:], "import", "{", "useQuery", "}", "from") && tokens[i+5].literal && tokens[i+5].value == "@tanstack/react-query" {
 				scope.bind("useQuery", jsBinding{queryHook: true})
 			}
-			if i+3 < len(tokens) && jsName.MatchString(tokens[i+1].value) && tokens[i+2].value == "from" &&
-				tokens[i+3].literal && tokens[i+3].value == "axios" {
-				scope.bind(tokens[i+1].value, jsBinding{axios: jsAxiosImport})
+			if i+3 < len(tokens) && !tokens[i+1].literal && !tokens[i+1].skipped && jsName.MatchString(tokens[i+1].value) {
+				if startsTokens(tokens[i+2:], "from") && tokens[i+3].literal && tokens[i+3].value == "axios" {
+					scope.bind(tokens[i+1].value, jsBinding{axios: jsAxiosImport})
+				} else if i+6 < len(tokens) && startsTokens(tokens[i+2:], ",", "{") {
+					end := min(len(tokens), i+68)
+					for k := i + 4; k < end; k++ {
+						if !tokens[k].literal && !tokens[k].skipped && tokens[k].value == "}" {
+							if k+2 < len(tokens) && startsTokens(tokens[k+1:], "from") && tokens[k+2].literal && tokens[k+2].value == "axios" {
+								scope.bind(tokens[i+1].value, jsBinding{axios: jsAxiosImport})
+							}
+							break
+						}
+					}
+				}
 			}
 			continue
 		case "{":
@@ -895,6 +1165,7 @@ func analyzeJSHTTP(sig *codeSignals, path, content string) string {
 		var method string
 		callScope := scope
 		axiosClient := false
+		axiosBase := ""
 		axiosRead := false
 		if i >= 2 && tokens[i-1].value == "." && isHTTPMethod(strings.ToUpper(t.value)) {
 			receiver := tokens[i-2].value
@@ -902,7 +1173,8 @@ func analyzeJSHTTP(sig *codeSignals, path, content string) string {
 				callScope = &jsScope{parent: scope}
 				callScope.shadowParams(tokens[:i-2])
 			}
-			axios := callScope.lookup(receiver).axios
+			binding := callScope.lookup(receiver)
+			axios := binding.axios
 			axiosRead = readAxios && axios == jsAxiosImport && !overrides[receiver]
 			switch {
 			case axios == jsAxiosUnknown || axios == jsAxiosImport && overrides[receiver]:
@@ -913,15 +1185,10 @@ func analyzeJSHTTP(sig *codeSignals, path, content string) string {
 				}
 				method = strings.ToUpper(t.value)
 				axiosClient = true
+				axiosBase = binding.axiosBase
 			case receiver == "axios" || jsAwaitedAPI(tokens[:i]):
 				method = strings.ToUpper(t.value)
-			case receiver == "app" || receiver == "router" || receiver == "server" || receiver == "fastify" || receiver == "hono" || receiver == "api":
-				// A handler body can be long. Only the opening argument
-				// is necessary to recognize a literal route registration.
-				args := tokens[i+1:]
-				if len(args) > 3 && args[0].value == "(" && args[1].literal && args[2].value == "," && !strings.Contains(args[1].value, "{}") && !strings.Contains(args[1].value, "{@") {
-					sig.addRoute(strings.ToUpper(t.value), args[1].value, path, t.line)
-				}
+			case isConventionalJSRouter(receiver):
 				continue
 			}
 		}
@@ -942,8 +1209,10 @@ func analyzeJSHTTP(sig *codeSignals, path, content string) string {
 			if method == "POST" || method == "PUT" || method == "PATCH" {
 				config = 2 // The second argument is data, not options.
 			}
-			if len(parts) > config && !jsAxiosOptions(parts[config]) {
-				continue
+			if len(parts) > config {
+				if _, ok := jsAxiosOptions(callScope, parts[config], false); !ok {
+					continue
+				}
 			}
 		}
 		method = jsRequestMethod(args, method)
@@ -955,7 +1224,7 @@ func analyzeJSHTTP(sig *codeSignals, path, content string) string {
 			callScope = &jsScope{parent: scope}
 			callScope.shadowParams(tokens[:i])
 		}
-		urls := callScope.requestURLs(parts, firstOnly, t.value == "fetch")
+		urls := callScope.requestURLs(parts, firstOnly, t.value == "fetch", axiosBase)
 		start := len(sig.calls)
 		for _, u := range urls {
 			raw, env := splitOrigin(u)
