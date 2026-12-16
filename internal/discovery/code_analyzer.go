@@ -435,6 +435,7 @@ func analyzeCodebase(
 	}
 	grpcCalls.addDependencies(addDep)
 	resolveRustTonicImpls(appServices, signalsBySvc, res.Specs)
+	queueContracts.addManifestBindings(res.Manifests)
 	queueContracts.resolve(signalsBySvc, res, addDep)
 	workflowContracts.resolve(signalsBySvc, res, addDep)
 	// Use the configured database instance before generic driver signals.

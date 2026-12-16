@@ -47,11 +47,15 @@ var addressKey = regexp.MustCompile(`^([A-Z][A-Z0-9_]*_)?(ADDR|ADDRESS|HOST|HOST
 // Keep only a candidate service and namespace. Never retain raw configuration
 // values, connection credentials, headers, paths or query parameters.
 func configDestination(key, raw, ns string) configEndpoint {
-	if !addressKey.MatchString(strings.ToUpper(key)) || strings.ContainsAny(raw, "$?#{} \r\n\t") {
+	raw = strings.TrimSpace(raw)
+	if raw == "" || !addressKey.MatchString(strings.ToUpper(key)) || strings.ContainsAny(raw, "$?#{} \r\n\t") {
 		return configEndpoint{}
 	}
 	raw = strings.TrimPrefix(raw, "jdbc:")
-	if !strings.Contains(raw, "://") {
+	if addr, ok := strings.CutPrefix(raw, "dns:///"); ok {
+		raw = "//" + addr
+	}
+	if !strings.HasPrefix(raw, "//") && !strings.Contains(raw, "://") {
 		raw = "//" + raw
 	}
 	u, err := url.Parse(raw)

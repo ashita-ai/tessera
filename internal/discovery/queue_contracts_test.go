@@ -537,3 +537,158 @@ fun listen(consumer: KafkaConsumer<String, String>) {
 		}
 	}
 }
+
+func TestTesseraManifestExplicitTopicAndQueueBindingsSameRepoAndRelink(t *testing.T) {
+	// 1. Same-repo AutoDetect: manifest-to-manifest + manifest-to-SDK + fail-closed invalid entries.
+	root := t.TempDir()
+	mustWriteFile(t, filepath.Join(root, "services/billing/tessera.yaml"), `service: billing
+produces_topics:
+  - invoice.issued
+  - "$INVALID_PLACEHOLDER"
+  - "bad topic with spaces"
+produces_queues:
+  - payment-retries
+`)
+	mustWriteFile(t, filepath.Join(root, "services/notifier/tessera.yaml"), `service: notifier
+consumes_topics:
+  - invoice.issued
+consumes_queues:
+  - payment-retries
+`)
+	// SDK Kafka consumer consuming the topic declared in billing/tessera.yaml.
+	mustWriteFile(t, filepath.Join(root, "services/analytics/go.mod"), "module example.org/analytics\n\ngo 1.24\n")
+	mustWriteFile(t, filepath.Join(root, "services/analytics/main.go"), `package main
+
+import "github.com/segmentio/kafka-go"
+
+func main() {
+	_ = kafka.NewReader(kafka.ReaderConfig{Topic: "invoice.issued"})
+}
+`)
+
+	res, err := discovery.AutoDetect(root, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if res.RouteLocations["billing"]["TOPIC invoice.issued"] != "services/billing/tessera.yaml:1" {
+		t.Fatalf("missing billing TOPIC invoice.issued route location: %+v", res.RouteLocations["billing"])
+	}
+	if res.RouteLocations["billing"]["QUEUE payment-retries"] != "services/billing/tessera.yaml:1" {
+		t.Fatalf("missing billing QUEUE payment-retries route location: %+v", res.RouteLocations["billing"])
+	}
+	if _, bad := res.RouteLocations["billing"]["TOPIC $INVALID_PLACEHOLDER"]; bad {
+		t.Fatalf("placeholder topic must be rejected: %+v", res.RouteLocations["billing"])
+	}
+
+	wantDeps := []struct{ consumer, producer, op string }{
+		{"notifier", "billing", "TOPIC invoice.issued"},
+		{"notifier", "billing", "QUEUE payment-retries"},
+		{"analytics", "billing", "TOPIC invoice.issued"},
+	}
+	for _, w := range wantDeps {
+		found := false
+		for _, d := range res.Dependencies {
+			if d.Source == "code:queue" && d.Consumer == w.consumer && d.Producer == w.producer && d.OperationKey == w.op {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatalf("missing manifest queue dependency %+v in %+v", w, res.Dependencies)
+		}
+	}
+
+	// 2. Cross-repo RelinkStore (order-independent): producer repo + manifest consumer repo + SDK consumer repo.
+	for _, tc := range []struct {
+		name          string
+		consumerFirst bool
+	}{
+		{name: "producer first", consumerFirst: false},
+		{name: "consumer first", consumerFirst: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			st, _, syncer, _ := setupDiscoveryTest(t)
+			multiRoot := t.TempDir()
+
+			prodRepo := filepath.Join(multiRoot, "ledger-repo")
+			manifestConsRepo := filepath.Join(multiRoot, "audit-repo")
+			sdkConsRepo := filepath.Join(multiRoot, "metrics-repo")
+
+			mustWriteFile(t, filepath.Join(prodRepo, "tessera.yaml"), `service: ledger
+produces_topics:
+  - ledger.posted
+produces_queues:
+  - ledger-dlq
+`)
+			mustWriteFile(t, filepath.Join(manifestConsRepo, "tessera.yaml"), `service: audit
+consumes_topics:
+  - ledger.posted
+consumes_queues:
+  - ledger-dlq
+`)
+			mustWriteFile(t, filepath.Join(sdkConsRepo, "go.mod"), "module example.org/metrics\n\ngo 1.24\n")
+			mustWriteFile(t, filepath.Join(sdkConsRepo, "main.go"), `package main
+
+import "github.com/segmentio/kafka-go"
+
+func main() {
+	_ = kafka.NewReader(kafka.ReaderConfig{Topic: "ledger.posted"})
+}
+`)
+
+			dirs := []string{prodRepo, manifestConsRepo, sdkConsRepo}
+			if tc.consumerFirst {
+				dirs = []string{manifestConsRepo, sdkConsRepo, prodRepo}
+			}
+			for _, dir := range dirs {
+				if _, err := syncer.ScanAndImportDir(ctx, dir, "", true); err != nil {
+					t.Fatalf("import %s: %v", dir, err)
+				}
+			}
+
+			ledgerSvc, err := st.GetServiceByName(ctx, "ledger", "production")
+			if err != nil {
+				t.Fatal(err)
+			}
+			auditSvc, err := st.GetServiceByName(ctx, "audit", "production")
+			if err != nil {
+				t.Fatal(err)
+			}
+			metricsSvc, err := st.GetServiceByName(ctx, "metrics", "production")
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			auditDeps, err := st.ListDependencies(ctx, auditSvc.ID, ledgerSvc.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, wantOp := range []string{"TOPIC ledger.posted", "QUEUE ledger-dlq"} {
+				found := false
+				for _, d := range auditDeps {
+					if d.Source == domain.SourceStatic && d.OperationKey == wantOp {
+						found = true
+					}
+				}
+				if !found {
+					t.Fatalf("missing relinked audit -> ledger %s in %+v", wantOp, auditDeps)
+				}
+			}
+
+			metricsDeps, err := st.ListDependencies(ctx, metricsSvc.ID, ledgerSvc.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			foundSDK := false
+			for _, d := range metricsDeps {
+				if d.Source == domain.SourceStatic && d.OperationKey == "TOPIC ledger.posted" {
+					foundSDK = true
+				}
+			}
+			if !foundSDK {
+				t.Fatalf("missing relinked SDK metrics -> ledger TOPIC ledger.posted in %+v", metricsDeps)
+			}
+		})
+	}
+}

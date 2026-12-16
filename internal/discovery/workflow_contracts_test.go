@@ -710,3 +710,262 @@ export const uploadThumbnail = async (id: string): Promise<void> => {};
 		t.Fatalf("expected ACTIVITY uploadThumbnail at activities.ts:5, got %+v", routes)
 	}
 }
+
+func TestWorkflowBodySpansGoPythonTSImpactResolution(t *testing.T) {
+	root := t.TempDir()
+
+	// 1. Go DBOS worker: direct dbos.RegisterWorkflow + generic wrapper with sibling const & sibling handler files.
+	mustWriteFile(t, filepath.Join(root, "services/storage-worker/go.mod"), "module example.org/storage-worker\n\ngo 1.24\n")
+	mustWriteFile(t, filepath.Join(root, "services/storage-worker/main.go"), "package main\nfunc main() {}\n")
+	mustWriteFile(t, filepath.Join(root, "services/storage-worker/workflows/wrapper.go"), `package workflows
+
+import "github.com/dbos-inc/dbos-transact-golang/dbos"
+
+func RegisterWorkflow[P, R any](ctx dbos.DBOSContext, name string, fn dbos.Workflow[P, R]) {
+	dbos.RegisterWorkflow(ctx, fn, dbos.WithWorkflowName(name))
+}
+`)
+	mustWriteFile(t, filepath.Join(root, "services/storage-worker/workflows/names.go"), `package workflows
+
+const (
+	ResizeWorkflowName  = "resize_volume"
+	BackupWorkflowName  = "backup_volume"
+	CleanupWorkflowName = "cleanup_volume"
+)
+`)
+	mustWriteFile(t, filepath.Join(root, "services/storage-worker/workflows/handlers.go"), `package workflows
+
+import "github.com/dbos-inc/dbos-transact-golang/dbos"
+
+type ResizeInput struct {
+	VolumeID string
+}
+
+type ResizeOutput struct {
+	Status string
+}
+
+func resizeVolume(ctx dbos.DBOSContext, req ResizeInput) (ResizeOutput, error) {
+	status := "resized:" + req.VolumeID
+	return ResizeOutput{Status: status}, nil
+}
+
+func backupVolume(ctx dbos.DBOSContext, id string) (string, error) {
+	tag := "snap-" + id
+	return tag, nil
+}
+
+func cleanupVolume(ctx dbos.DBOSContext, id string) (string, error) {
+	return "clean-" + id, nil
+}
+`)
+	mustWriteFile(t, filepath.Join(root, "services/storage-worker/workflows/register.go"), `package workflows
+
+import "github.com/dbos-inc/dbos-transact-golang/dbos"
+
+func RegisterAll(ctx dbos.DBOSContext) {
+	RegisterWorkflow[ResizeInput, ResizeOutput](ctx, ResizeWorkflowName, resizeVolume)
+	dbos.RegisterWorkflow(ctx, backupVolume, dbos.WithWorkflowName(BackupWorkflowName))
+	RegisterWorkflow(ctx, CleanupWorkflowName, cleanupVolume)
+}
+`)
+
+	mustWriteFile(t, filepath.Join(root, "services/storage-api/go.mod"), "module example.org/storage-api\n\ngo 1.24\n")
+	mustWriteFile(t, filepath.Join(root, "services/storage-api/main.go"), `package main
+
+import "github.com/dbos-inc/dbos-transact-golang/dbos"
+
+func main() {
+	var ctx dbos.DBOSContext
+	q := dbos.NewWorkflowQueue(ctx, "storage-q")
+	_, _ = dbos.Enqueue[string](ctx, q, "resize_volume", "vol-1")
+	_, _ = dbos.Enqueue[string](ctx, q, "backup_volume", "vol-1")
+}
+`)
+
+	// 2. Python DBOS + Temporal workflow/activity body spans.
+	mustWriteFile(t, filepath.Join(root, "services/py-workflows/requirements.txt"), "dbos\ntemporalio\n")
+	mustWriteFile(t, filepath.Join(root, "services/py-workflows/app.py"), `from dbos import DBOS
+from temporalio import workflow, activity
+
+@DBOS.workflow(name="reconcile_ledger")
+def reconcile_ledger(account_id: str) -> str:
+    state = f"ok:{account_id}"
+    return state
+
+@activity.defn
+async def verify_checksum(blob_id: str) -> bool:
+    valid = len(blob_id) > 0
+    return valid
+
+@workflow.defn
+class AuditWorkflow:
+    @workflow.run
+    async def run(self, blob_id: str) -> bool:
+        return await workflow.execute_activity(verify_checksum, blob_id)
+`)
+	mustWriteFile(t, filepath.Join(root, "services/py-caller/requirements.txt"), "dbos\ntemporalio\n")
+	mustWriteFile(t, filepath.Join(root, "services/py-caller/client.py"), `from dbos import DBOSClient
+from temporalio.client import Client
+
+def run_all(dbos_client: DBOSClient, temporal_client: Client):
+    dbos_client.enqueue({"queue_name": "ledger-q", "workflow_name": "reconcile_ledger"})
+    temporal_client.execute_workflow(AuditWorkflow.run, "b-1", id="a-1", task_queue="audit-tq")
+`)
+
+	// 3. TypeScript DBOS registerWorkflow + @DBOS.workflow + Temporal exported workflow body spans.
+	mustWriteFile(t, filepath.Join(root, "services/ts-workflows/package.json"), `{"name":"ts-workflows","scripts":{"start":"node worker.ts"},"dependencies":{"@dbos-inc/dbos-sdk":"^2.0.0","@temporalio/workflow":"^1.10.0","typescript":"^5.0.0"}}`)
+	mustWriteFile(t, filepath.Join(root, "services/ts-workflows/worker.ts"), `import { DBOS } from "@dbos-inc/dbos-sdk";
+
+async function dispatchNotice(id: string): Promise<string> {
+  const payload = "notice:" + id;
+  return payload;
+}
+
+DBOS.registerWorkflow(dispatchNotice, { name: "dispatch_notice" });
+
+class ExportJobs {
+  @DBOS.workflow({ name: "export_csv" })
+  static async exportCSV(reportId: string): Promise<string> {
+    const out = reportId + ".csv";
+    return out;
+  }
+}
+`)
+	mustWriteFile(t, filepath.Join(root, "services/ts-workflows/temporal.ts"), `import { proxyActivities } from "@temporalio/workflow";
+
+export async function fulfillmentFlow(orderId: string): Promise<string> {
+  const tag = "fulfilled:" + orderId;
+  return tag;
+}
+`)
+	mustWriteFile(t, filepath.Join(root, "services/ts-caller/package.json"), `{"name":"ts-caller","scripts":{"start":"node caller.ts"},"dependencies":{"@dbos-inc/dbos-client":"^2.0.0","@temporalio/client":"^1.10.0","typescript":"^5.0.0"}}`)
+	mustWriteFile(t, filepath.Join(root, "services/ts-caller/caller.ts"), `import { DBOSClient } from "@dbos-inc/dbos-client";
+import { Client } from "@temporalio/client";
+
+export async function trigger(dc: DBOSClient, tc: Client) {
+  await dc.enqueue({ queueName: "notice-q", workflowName: "dispatch_notice" });
+  await dc.enqueue({ queueName: "export-q", workflowName: "export_csv" });
+  await tc.workflow.start("fulfillmentFlow", { taskQueue: "fulfill-tq", workflowId: "f-1" });
+}
+`)
+
+	proj, err := localreview.NewProject(t.Context(), root, "", "", false, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	cases := []struct {
+		name         string
+		file         string
+		line         int
+		wantService  string
+		wantOp       string
+		wantConsumer string
+	}{
+		{
+			name:         "Go DBOS generic wrapper interior body line",
+			file:         "services/storage-worker/workflows/handlers.go",
+			line:         14,
+			wantService:  "storage-worker",
+			wantOp:       "WORKFLOW resize_volume",
+			wantConsumer: "storage-api",
+		},
+		{
+			name:         "Go DBOS direct RegisterWorkflow interior body line",
+			file:         "services/storage-worker/workflows/handlers.go",
+			line:         19,
+			wantService:  "storage-worker",
+			wantOp:       "WORKFLOW backup_volume",
+			wantConsumer: "storage-api",
+		},
+		{
+			name:         "Python @DBOS.workflow interior body line",
+			file:         "services/py-workflows/app.py",
+			line:         6,
+			wantService:  "py-workflows",
+			wantOp:       "WORKFLOW reconcile_ledger",
+			wantConsumer: "py-caller",
+		},
+		{
+			name:        "Python @activity.defn interior body line",
+			file:        "services/py-workflows/app.py",
+			line:        11,
+			wantService: "py-workflows",
+			wantOp:      "ACTIVITY verify_checksum",
+		},
+		{
+			name:         "Python @workflow.defn class interior body line",
+			file:         "services/py-workflows/app.py",
+			line:         18,
+			wantService:  "py-workflows",
+			wantOp:       "WORKFLOW AuditWorkflow",
+			wantConsumer: "py-caller",
+		},
+		{
+			name:         "TS DBOS.registerWorkflow interior body line",
+			file:         "services/ts-workflows/worker.ts",
+			line:         4,
+			wantService:  "ts-workflows",
+			wantOp:       "WORKFLOW dispatch_notice",
+			wantConsumer: "ts-caller",
+		},
+		{
+			name:         "TS @DBOS.workflow decorator interior body line",
+			file:         "services/ts-workflows/worker.ts",
+			line:         13,
+			wantService:  "ts-workflows",
+			wantOp:       "WORKFLOW export_csv",
+			wantConsumer: "ts-caller",
+		},
+		{
+			name:         "TS Temporal exported workflow interior body line",
+			file:         "services/ts-workflows/temporal.ts",
+			line:         4,
+			wantService:  "ts-workflows",
+			wantOp:       "WORKFLOW fulfillmentFlow",
+			wantConsumer: "ts-caller",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			raw, err := proj.Impact(t.Context(), tc.file, tc.line, 10, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			rep := raw.(localreview.ImpactReport)
+			if rep.Status != "located" || len(rep.Results) != 1 {
+				t.Fatalf("%s (%s:%d): expected 1 located result, got status=%s results=%+v", tc.name, tc.file, tc.line, rep.Status, rep.Results)
+			}
+			hit := rep.Results[0]
+			if hit.Service != tc.wantService || hit.Operation != tc.wantOp {
+				t.Fatalf("%s: got %s %s, want %s %s", tc.name, hit.Service, hit.Operation, tc.wantService, tc.wantOp)
+			}
+			if !slices.Contains(hit.MatchedBy, "handler") {
+				t.Errorf("%s: expected MatchedBy to include handler, got %v", tc.name, hit.MatchedBy)
+			}
+			if tc.wantConsumer != "" {
+				hasCaller := slices.ContainsFunc(hit.Calls, func(c localreview.AgentCall) bool {
+					return c.Consumer == tc.wantConsumer
+				})
+				if !hasCaller {
+					t.Errorf("%s: expected cross-service caller %q, got %+v", tc.name, tc.wantConsumer, hit.Calls)
+				}
+			}
+		})
+	}
+
+	// Verify unaffected sibling workflow cleanup_volume is isolated and does NOT report resize/backup callers.
+	rawCleanup, err := proj.Impact(t.Context(), "services/storage-worker/workflows/handlers.go", 24, 10, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cleanupRep := rawCleanup.(localreview.ImpactReport)
+	if cleanupRep.Status != "located" || len(cleanupRep.Results) != 1 || cleanupRep.Results[0].Operation != "WORKFLOW cleanup_volume" {
+		t.Fatalf("expected isolated WORKFLOW cleanup_volume hit, got %+v", cleanupRep)
+	}
+	if len(cleanupRep.Results[0].Calls) != 0 {
+		t.Fatalf("unaffected sibling workflow should have 0 callers, got %+v", cleanupRep.Results[0].Calls)
+	}
+}

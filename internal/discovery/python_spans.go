@@ -112,9 +112,9 @@ func indexPythonSpans(file, src string, locations map[int]string, out map[string
 			if key := locations[first.line]; key != "" {
 				if pythonHTTPDecorator(ts, imports) {
 					pending.keys = append(pending.keys, key)
-				} else if pythonWorkflowDecorator(ts) {
+				} else if kind, ok := pythonWorkflowDecorator(ts); ok {
 					pending.keys = append(pending.keys, key)
-					if ts[1].value == "workflow" && ts[3].value == "defn" {
+					if kind == "workflow_class" {
 						pending.allowClass = true
 					}
 				}
@@ -151,13 +151,43 @@ func pythonHTTPDecorator(ts []jsToken, imports *pyScope) bool {
 	return method == "route" || method == "api_route" || isHTTPMethod(strings.ToUpper(method))
 }
 
-func pythonWorkflowDecorator(ts []jsToken) bool {
-	if len(ts) < 4 || !startsTokens(ts, "@") || ts[1].literal || ts[1].skipped || !startsTokens(ts[2:], ".") || ts[3].literal || ts[3].skipped {
-		return false
+func pythonWorkflowDecorator(ts []jsToken) (string, bool) {
+	if len(ts) < 4 || !startsTokens(ts, "@") {
+		return "", false
 	}
-	return (ts[1].value == "workflow" && ts[3].value == "defn") ||
-		(ts[1].value == "activity" && ts[3].value == "defn") ||
-		(ts[1].value == "DBOS" && ts[3].value == "workflow")
+	// Collect dotted attribute chain after '@' up to '(' or end of decorator.
+	var parts []string
+	for i := 1; i < len(ts); i++ {
+		if ts[i].literal || ts[i].skipped {
+			return "", false
+		}
+		if ts[i].value == "(" {
+			break
+		}
+		if len(parts) > 0 {
+			if ts[i].value != "." {
+				return "", false
+			}
+			i++
+			if i >= len(ts) || ts[i].literal || ts[i].skipped {
+				return "", false
+			}
+		}
+		parts = append(parts, ts[i].value)
+	}
+	if len(parts) < 2 {
+		return "", false
+	}
+	owner, attr := parts[len(parts)-2], parts[len(parts)-1]
+	switch {
+	case owner == "workflow" && attr == "defn":
+		return "workflow_class", true
+	case owner == "activity" && attr == "defn":
+		return "activity", true
+	case owner == "DBOS" && attr == "workflow":
+		return "workflow", true
+	}
+	return "", false
 }
 
 func pythonHandlerName(ts []jsToken) (string, bool) {

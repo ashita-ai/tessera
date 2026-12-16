@@ -546,6 +546,41 @@ func (r *repoKubernetes) resolve(svcs map[string]*serviceRecord, deps []domain.I
 		}
 	}
 
+	// Standard OTLP endpoint env vars configured via ConfigMap (configMapKeyRef / envFrom).
+	// OTel SDKs consume these variables implicitly without user-code os.Getenv calls.
+	for _, svcName := range sortedKeys(svcs) {
+		rec := svcs[svcName]
+		if rec == nil || len(rec.configs) == 0 {
+			continue
+		}
+		for _, key := range otlpEndpointEnvKeys {
+			var owner string
+			matched := false
+			for _, envCfg := range rec.configs {
+				endpoint, found := envCfg.target(key)
+				if !found {
+					continue
+				}
+				matched = true
+				if endpoint.name == "" {
+					continue
+				}
+				target := resolveTarget(endpoint.kubeID)
+				if target == nil || (owner != "" && owner != target.name) {
+					owner = ""
+					break
+				}
+				owner = target.name
+			}
+			if matched && owner != "" && owner != rec.name {
+				extraDeps = append(extraDeps, domain.InferredDepInfo{
+					Consumer: rec.name, Producer: owner, OperationKey: "*",
+					Source: "kubernetes:configmap", Evidence: "env:" + key,
+				})
+			}
+		}
+	}
+
 	return bindings, extraDeps
 }
 

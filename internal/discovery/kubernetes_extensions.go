@@ -49,11 +49,48 @@ type kubeAPIService struct {
 }
 
 type kubeManifestExtras struct {
-	configMaps       map[kubeID][]kubeID
-	httpRoutes       []kubeHTTPRoute
-	securityPolicies []kubeSecurityPolicy
-	webhooks         []kubeWebhookEndpoint
-	apiServices      []kubeAPIService
+	configMaps          map[kubeID][]kubeID
+	configMapOTLP       map[kubeID]map[string]kubeID
+	configMapOTLPDup    map[kubeID]bool
+	httpRoutes          []kubeHTTPRoute
+	securityPolicies    []kubeSecurityPolicy
+	webhooks            []kubeWebhookEndpoint
+	apiServices         []kubeAPIService
+}
+
+var otlpEndpointEnvKeys = []string{
+	"OTEL_EXPORTER_OTLP_ENDPOINT",
+	"OTEL_EXPORTER_OTLP_TRACES_ENDPOINT",
+	"OTEL_EXPORTER_OTLP_METRICS_ENDPOINT",
+	"OTEL_EXPORTER_OTLP_LOGS_ENDPOINT",
+}
+
+func isOTLPEndpointEnvKey(key string) bool {
+	switch strings.ToUpper(strings.TrimSpace(key)) {
+	case "OTEL_EXPORTER_OTLP_ENDPOINT",
+		"OTEL_EXPORTER_OTLP_TRACES_ENDPOINT",
+		"OTEL_EXPORTER_OTLP_METRICS_ENDPOINT",
+		"OTEL_EXPORTER_OTLP_LOGS_ENDPOINT":
+		return true
+	}
+	return false
+}
+
+func extractConfigMapOTLPTargets(data map[string]string, ns string) map[string]kubeID {
+	var out map[string]kubeID
+	for key, raw := range data {
+		upper := strings.ToUpper(strings.TrimSpace(key))
+		if !isOTLPEndpointEnvKey(upper) {
+			continue
+		}
+		if id, ok := kubeDestination(raw, upper, ns); ok {
+			if out == nil {
+				out = map[string]kubeID{}
+			}
+			out[upper] = id
+		}
+	}
+	return out
 }
 
 func yamlContentNode(node *yaml.Node) *yaml.Node {
@@ -169,7 +206,12 @@ func extractConfigMapTextTargets(data map[string]string, ns string) []kubeID {
 		return nil
 	}
 	var out []kubeID
-	for _, text := range data {
+	for dataKey, text := range data {
+		if isOTLPEndpointEnvKey(dataKey) {
+			if id, ok := kubeDestination(text, dataKey, ns); ok {
+				out = append(out, id)
+			}
+		}
 		for line := range strings.SplitSeq(text, "\n") {
 			trimmed := strings.TrimSpace(line)
 			if trimmed == "" || strings.HasPrefix(trimmed, "#") || strings.HasPrefix(trimmed, ";") || strings.HasPrefix(trimmed, "//") {

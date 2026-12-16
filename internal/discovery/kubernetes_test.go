@@ -3,6 +3,8 @@ package discovery
 import (
 	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -277,10 +279,160 @@ func TestKubernetesDestination(t *testing.T) {
 		{"DB_HOST", "[::1]:4000", kubeID{}},
 		{"PASSWORD", "db:4000", kubeID{}},
 		{"COLOR", "cache", kubeID{}},
+		{"OTEL_EXPORTER_OTLP_ENDPOINT", "telemetry-receiver:4317", kubeID{"blue", "telemetry-receiver"}},
+		{"OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "http://telemetry-receiver.obs.svc.cluster.local:4317", kubeID{"obs", "telemetry-receiver"}},
+		{"OTEL_EXPORTER_OTLP_METRICS_ENDPOINT", "https://telemetry-receiver.obs.svc:4318/v1/metrics", kubeID{"obs", "telemetry-receiver"}},
+		{"OTEL_EXPORTER_OTLP_LOGS_ENDPOINT", "telemetry-receiver.obs.svc.cluster.local:4317", kubeID{"obs", "telemetry-receiver"}},
+		{"OTEL_EXPORTER_OTLP_ENDPOINT", "https://otlp.external.example.com:4317", kubeID{}},
 	} {
 		if got, ok := kubeDestination(tc.raw, tc.key, "blue"); got != tc.want || ok != (tc.want.name != "") {
 			t.Errorf("%q %q resolved to %+v, %v, want %+v", tc.key, tc.raw, got, ok, tc.want)
 		}
+	}
+}
+
+func TestKubernetesOTLPEndpointResolutionEnvAndConfigMap(t *testing.T) {
+	manifests := `apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: telemetry-receiver
+  namespace: obs
+spec:
+  template:
+    metadata:
+      labels: { app: telemetry-receiver }
+    spec:
+      containers:
+      - name: receiver
+        image: acme/telemetry-receiver:1.0
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: telemetry-receiver
+  namespace: obs
+spec:
+  selector: { app: telemetry-receiver }
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: otel-shared-cfg
+  namespace: app
+data:
+  OTEL_EXPORTER_OTLP_ENDPOINT: "http://telemetry-receiver.obs.svc.cluster.local:4317"
+  OTEL_EXPORTER_OTLP_LOGS_ENDPOINT: "telemetry-receiver.obs.svc.cluster.local:4318/v1/logs"
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: direct-svc
+  namespace: obs
+spec:
+  template:
+    spec:
+      containers:
+      - name: app
+        image: acme/direct-svc:1.0
+        env:
+        - name: OTEL_EXPORTER_OTLP_TRACES_ENDPOINT
+          value: "telemetry-receiver:4317"
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: envfrom-svc
+  namespace: app
+spec:
+  template:
+    spec:
+      containers:
+      - name: app
+        image: acme/envfrom-svc:1.0
+        envFrom:
+        - configMapRef:
+            name: otel-shared-cfg
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: keyref-svc
+  namespace: app
+spec:
+  template:
+    spec:
+      containers:
+      - name: app
+        image: acme/keyref-svc:1.0
+        env:
+        - name: OTEL_EXPORTER_OTLP_METRICS_ENDPOINT
+          valueFrom:
+            configMapKeyRef:
+              name: otel-shared-cfg
+              key: OTEL_EXPORTER_OTLP_LOGS_ENDPOINT
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: external-only-svc
+  namespace: app
+spec:
+  template:
+    spec:
+      containers:
+      - name: app
+        image: acme/external-only-svc:1.0
+        env:
+        - name: OTEL_EXPORTER_OTLP_ENDPOINT
+          value: "https://ingest.vendor.example.com:4317"
+`
+
+	// 1. ParseKubernetesManifests (cluster/file discovery)
+	parsed, err := ParseKubernetesManifests([]byte(manifests), "")
+	if err != nil {
+		t.Fatalf("ParseKubernetesManifests: %v", err)
+	}
+	rawJSON, _ := json.Marshal(parsed)
+	if strings.Contains(string(rawJSON), "otel-shared-cfg") {
+		t.Fatalf("ConfigMap name leaked into output: %s", rawJSON)
+	}
+	hasEdge := func(edges []domain.InferredDepInfo, consumer, producer string) bool {
+		for _, e := range edges {
+			if e.Consumer == consumer && e.Producer == producer {
+				return true
+			}
+		}
+		return false
+	}
+	for _, consumer := range []string{"direct-svc", "envfrom-svc", "keyref-svc"} {
+		if !hasEdge(parsed.Edges, consumer, "telemetry-receiver") {
+			t.Fatalf("ParseKubernetesManifests missing OTLP edge %s -> telemetry-receiver in %+v", consumer, parsed.Edges)
+		}
+	}
+	if hasEdge(parsed.Edges, "external-only-svc", "telemetry-receiver") {
+		t.Fatalf("external OTLP endpoint must not resolve to internal service: %+v", parsed.Edges)
+	}
+
+	// 2. AutoDetect (repo scan)
+	root := t.TempDir()
+	k8sDir := filepath.Join(root, "k8s")
+	if err := os.MkdirAll(k8sDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(k8sDir, "telemetry.yaml"), []byte(manifests), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	res, err := AutoDetect(root, nil)
+	if err != nil {
+		t.Fatalf("AutoDetect: %v", err)
+	}
+	for _, consumer := range []string{"direct-svc", "envfrom-svc", "keyref-svc"} {
+		if !hasEdge(res.Dependencies, consumer, "telemetry-receiver") {
+			t.Fatalf("AutoDetect missing OTLP edge %s -> telemetry-receiver in %+v", consumer, res.Dependencies)
+		}
+	}
+	if hasEdge(res.Dependencies, "external-only-svc", "telemetry-receiver") {
+		t.Fatalf("AutoDetect external OTLP endpoint must not resolve to internal service: %+v", res.Dependencies)
 	}
 }
 

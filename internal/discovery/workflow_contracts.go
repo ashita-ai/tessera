@@ -665,6 +665,24 @@ func (idx *workflowContractIndex) analyzeGoWorkflowFile(
 	wrappersByPkg map[string]map[string]dbosGoWrapper,
 	wrappersShared map[string]map[string]dbosGoWrapper,
 ) {
+	dbosAliases := map[string]bool{}
+	for _, imp := range file.Imports {
+		p := strings.Trim(imp.Path.Value, `"`)
+		if strings.Contains(p, "github.com/dbos-inc/dbos-transact-golang") {
+			alias := path.Base(p)
+			if imp.Name != nil && imp.Name.Name != "" && imp.Name.Name != "." && imp.Name.Name != "_" {
+				alias = imp.Name.Name
+			}
+			dbosAliases[alias] = true
+		}
+	}
+	isDirectDBOS := func(s *ast.SelectorExpr) bool {
+		if id, ok := s.X.(*ast.Ident); ok {
+			return dbosAliases[id.Name]
+		}
+		return false
+	}
+
 	strBindings := collectGoQueueBindings(file)
 	resolveStr := func(e ast.Expr) string {
 		if e == nil {
@@ -998,7 +1016,17 @@ func (idx *workflowContractIndex) analyzeGoWorkflowFile(
 						}
 					}
 					if wfName == "" && !hasNameOpt {
-						wfName = resolveFuncRef(call.Args[1], enclosingParams)
+						if !isDirectDBOS(sel) && len(call.Args) >= 3 {
+							// Imported wrapper whose body lives outside this service (e.g. pkg/wf.RegisterWorkflow(ctx, name, fn)).
+							if name := resolveStr(call.Args[1]); name != "" {
+								wfName = name
+							} else if _, isCall := ast.Unparen(call.Args[2]).(*ast.CallExpr); !isCall {
+								wfName = resolveFuncRef(call.Args[2], enclosingParams)
+							}
+						}
+						if wfName == "" {
+							wfName = resolveFuncRef(call.Args[1], enclosingParams)
+						}
 					}
 					if wfName != "" {
 						idx.add(workflowEvent{
