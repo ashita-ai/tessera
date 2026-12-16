@@ -207,3 +207,126 @@ func TestServiceNamesAndEnvironment(t *testing.T) {
 		t.Fatalf("overstated static evidence: %s", text)
 	}
 }
+
+func TestCompactBoundedMCPResponses(t *testing.T) {
+	ctx := t.Context()
+	s := databaseServer(t)
+
+	apiSvc := domain.Service{Name: "orders-api", Kind: domain.NodeService}
+	webSvc := domain.Service{Name: "web-app", Kind: domain.NodeService}
+	dbSvc := domain.Service{Name: "orders-db", Kind: domain.NodeDatabase}
+	otherSvc := domain.Service{Name: "isolated-worker", Kind: domain.NodeService}
+	for _, svc := range []*domain.Service{&apiSvc, &webSvc, &dbSvc, &otherSvc} {
+		if err := s.store.CreateService(ctx, svc); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Publish 30 GraphQL operations on orders-api so default max_operations (25) truncates cleanly.
+	var sb strings.Builder
+	sb.WriteString("type Query {\n")
+	for i := 1; i <= 30; i++ {
+		sb.WriteString("  op")
+		sb.WriteString(string(rune('A' + (i-1)/26)))
+		sb.WriteString(string(rune('a' + (i-1)%26)))
+		sb.WriteString(": String\n")
+	}
+	sb.WriteString("}\n")
+	published, err := s.coordinator.Publish(ctx, coordinator.PublishInput{
+		ServiceID: apiSvc.ID,
+		Interfaces: []coordinator.InterfaceSubmission{{
+			InterfaceName: "graphql", Protocol: domain.ProtocolGraphQL, RawSpec: sb.String(),
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ifaceID := published.Contracts[0].InterfaceID
+
+	// Add 15 distinct operations called by web-app -> orders-api, plus 1 DB dep.
+	for i := 1; i <= 15; i++ {
+		op := "Query.op" + string(rune('A'+(i-1)/26)) + string(rune('a'+(i-1)%26))
+		dep := domain.ServiceDependency{
+			ConsumerServiceID: webSvc.ID,
+			ProducerServiceID: apiSvc.ID,
+			InterfaceID:       ifaceID,
+			OperationKey:      op,
+			Source:            domain.SourceStatic,
+			CallSite:          "web/client.ts:" + string(rune('0'+i%10)),
+		}
+		if err := s.store.UpsertDependency(ctx, &dep); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.store.UpsertDependency(ctx, &domain.ServiceDependency{
+		ConsumerServiceID: apiSvc.ID,
+		ProducerServiceID: dbSvc.ID,
+		OperationKey:      "*",
+		Source:            domain.SourceStatic,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Compact service map by default: sample_operations capped at 3 + omitted_operations = 12.
+	var compactMap serviceMapSummary
+	call(t, s, "tessera_service_map", map[string]any{}, &compactMap)
+	if !compactMap.CompactSummary || compactMap.TotalNodes != 4 || compactMap.TotalEdges != 2 || compactMap.TotalOpLinks != 15 {
+		t.Fatalf("unexpected compact map summary: %+v", compactMap)
+	}
+	var foundEdge *compactGraphEdge
+	for i := range compactMap.Edges {
+		if compactMap.Edges[i].ConsumerName == "web-app" && compactMap.Edges[i].ProducerName == "orders-api" {
+			foundEdge = &compactMap.Edges[i]
+		}
+	}
+	if foundEdge == nil || foundEdge.OperationCount != 15 || len(foundEdge.SampleOperations) != 3 || foundEdge.OmittedOperations != 12 {
+		t.Fatalf("expected compact edge with 3 sample ops and 12 omitted, got %+v", foundEdge)
+	}
+
+	// 2. Filter service map by service & kind.
+	var focused serviceMapSummary
+	call(t, s, "tessera_service_map", map[string]any{"service": "orders-api", "kind": "service"}, &focused)
+	if focused.TotalNodes != 2 || focused.TotalEdges != 1 {
+		t.Fatalf("expected orders-api + web-app only (excluding db and isolated-worker), got %+v", focused)
+	}
+
+	// 3. include_operations=true returns full per-operation edge stats.
+	var fullMap struct {
+		Edges []struct {
+			Operations []any `json:"operations"`
+		} `json:"edges"`
+	}
+	call(t, s, "tessera_service_map", map[string]any{"service": "orders-api", "kind": "service", "include_operations": true}, &fullMap)
+	if len(fullMap.Edges) != 1 || len(fullMap.Edges[0].Operations) != 15 {
+		t.Fatalf("expected full 15 operations with include_operations=true, got %+v", fullMap)
+	}
+
+	// 4. tessera_inspect_service caps operation_keys at default 25 and includes consumers rollup.
+	var info inspection
+	call(t, s, "tessera_inspect_service", map[string]any{"service": "orders-api"}, &info)
+	if len(info.Interfaces) != 1 || info.Interfaces[0].TotalOperations != 30 || len(info.Interfaces[0].OperationKeys) != 25 || info.Interfaces[0].OmittedOperations != 5 {
+		t.Fatalf("expected 25/30 ops with 5 omitted, got %+v", info.Interfaces)
+	}
+	if len(info.Consumers) != 1 || info.Consumers[0].ConsumerServiceName != "web-app" || info.Consumers[0].OperationCount != 15 || info.Consumers[0].OmittedOperations != 12 {
+		t.Fatalf("expected consumer rollup for web-app, got %+v", info.Consumers)
+	}
+
+	// 5. tessera_inspect_service operation_filter narrows both operation_keys and dependencies.
+	var filtered inspection
+	call(t, s, "tessera_inspect_service", map[string]any{"service": "orders-api", "operation_filter": "opAa"}, &filtered)
+	if len(filtered.Interfaces[0].OperationKeys) != 1 || filtered.Interfaces[0].OperationKeys[0] != "Query.opAa" || filtered.TotalDependencies != 1 {
+		t.Fatalf("operation_filter failed: %+v", filtered)
+	}
+
+	// 6. tessera_blast_radius caps per-hop operations/call_sites via default max_items (10) and custom max_items.
+	var br blastReport
+	call(t, s, "tessera_blast_radius", map[string]any{"service": "orders-api"}, &br)
+	if len(br.ImpactedServices) != 1 || len(br.ImpactedServices[0].Operations) != 10 || br.ImpactedServices[0].OmittedOperations != 5 {
+		t.Fatalf("expected blast radius capped at 10/15 ops, got %+v", br.ImpactedServices)
+	}
+	var brSmall blastReport
+	call(t, s, "tessera_blast_radius", map[string]any{"service": "orders-api", "max_items": 4}, &brSmall)
+	if len(brSmall.ImpactedServices[0].Operations) != 4 || brSmall.ImpactedServices[0].OmittedOperations != 11 {
+		t.Fatalf("expected blast radius capped at 4/15 ops, got %+v", brSmall.ImpactedServices)
+	}
+}

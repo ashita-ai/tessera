@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"sort"
+	"strings"
 	"time"
 
 	"github.com/ashita-ai/tessera/internal/domain"
@@ -50,6 +52,207 @@ func resolveService(ctx context.Context, st store.Store, ref, environment string
 	return found, nil
 }
 
+type compactGraphNode struct {
+	ID                 string            `json:"id"`
+	Name               string            `json:"name"`
+	Environment        string            `json:"environment,omitempty"`
+	Kind               domain.NodeKind   `json:"kind"`
+	Language           string            `json:"language,omitempty"`
+	TeamName           string            `json:"team_name,omitempty"`
+	Protocols          []domain.Protocol `json:"protocols,omitempty"`
+	InterfaceCount     int               `json:"interface_count,omitempty"`
+	OperationCount     int               `json:"operation_count,omitempty"`
+	ExposedRouteCount  int               `json:"exposed_route_count,omitempty"`
+	WorkflowCount      int               `json:"workflow_count,omitempty"`
+	TopicCount         int               `json:"topic_count,omitempty"`
+	ConsumerCount      int               `json:"consumer_count,omitempty"`
+	DependencyCount    int               `json:"dependency_count,omitempty"`
+	IncomingOpCount    int               `json:"incoming_op_count,omitempty"`
+	ObservedCalls      int64             `json:"observed_calls,omitempty"`
+	HasPendingBreaking bool              `json:"has_pending_breaking,omitempty"`
+	HasDrift           bool              `json:"has_drift,omitempty"`
+}
+
+type compactGraphEdge struct {
+	ConsumerID        string   `json:"consumer_id"`
+	ConsumerName      string   `json:"consumer_name"`
+	ProducerID        string   `json:"producer_id"`
+	ProducerName      string   `json:"producer_name"`
+	Sources           []string `json:"sources,omitempty"`
+	OperationCount    int      `json:"operation_count"`
+	SampleOperations  []string `json:"sample_operations,omitempty"`
+	OmittedOperations int      `json:"omitted_operations,omitempty"`
+	TotalCalls        int64    `json:"total_calls,omitempty"`
+	CrossRepo         bool     `json:"cross_repo,omitempty"`
+	Undeclared        bool     `json:"undeclared,omitempty"`
+}
+
+type serviceMapSummary struct {
+	Nodes          []compactGraphNode `json:"nodes"`
+	Edges          []compactGraphEdge `json:"edges"`
+	TotalNodes     int                `json:"total_nodes"`
+	TotalEdges     int                `json:"total_edges"`
+	TotalOpLinks   int                `json:"total_op_links"`
+	CompactSummary bool               `json:"compact_summary"`
+}
+
+func buildServiceMap(
+	ctx context.Context,
+	st store.Store,
+	graph *topology.GraphBuilder,
+	teamID, environment, serviceRef, kindFilter string,
+	includeOperations bool,
+) (any, error) {
+	var focusID string
+	if serviceRef != "" {
+		svc, err := resolveService(ctx, st, serviceRef, environment)
+		if err != nil {
+			return nil, err
+		}
+		focusID = svc.ID
+		if environment == "" {
+			environment = svc.Environment
+		}
+	}
+	full, err := graph.BuildServiceGraph(ctx, teamID, environment)
+	if err != nil {
+		return nil, err
+	}
+
+	nodes := full.Nodes
+	edges := full.Edges
+
+	if focusID != "" {
+		keep := map[string]bool{focusID: true}
+		var keptEdges []topology.GraphEdge
+		for _, e := range edges {
+			if e.ConsumerID == focusID || e.ProducerID == focusID {
+				keep[e.ConsumerID] = true
+				keep[e.ProducerID] = true
+				keptEdges = append(keptEdges, e)
+			}
+		}
+		var keptNodes []topology.GraphNode
+		for _, n := range nodes {
+			if keep[n.ID] {
+				keptNodes = append(keptNodes, n)
+			}
+		}
+		nodes, edges = keptNodes, keptEdges
+	}
+
+	if kindFilter != "" {
+		want := domain.NodeKind(kindFilter)
+		keep := make(map[string]bool, len(nodes))
+		var keptNodes []topology.GraphNode
+		for _, n := range nodes {
+			if n.Kind == want || (focusID != "" && n.ID == focusID) {
+				keep[n.ID] = true
+				keptNodes = append(keptNodes, n)
+			}
+		}
+		var keptEdges []topology.GraphEdge
+		for _, e := range edges {
+			if keep[e.ConsumerID] && keep[e.ProducerID] {
+				keptEdges = append(keptEdges, e)
+			}
+		}
+		nodes, edges = keptNodes, keptEdges
+	}
+
+	if includeOperations {
+		if nodes == nil {
+			nodes = []topology.GraphNode{}
+		}
+		if edges == nil {
+			edges = []topology.GraphEdge{}
+		}
+		return &topology.ServiceGraph{Nodes: nodes, Edges: edges}, nil
+	}
+
+	out := &serviceMapSummary{
+		Nodes:          make([]compactGraphNode, 0, len(nodes)),
+		Edges:          make([]compactGraphEdge, 0, len(edges)),
+		TotalNodes:     len(nodes),
+		TotalEdges:     len(edges),
+		CompactSummary: true,
+	}
+	for _, n := range nodes {
+		out.Nodes = append(out.Nodes, compactGraphNode{
+			ID:                 n.ID,
+			Name:               n.Name,
+			Environment:        n.Environment,
+			Kind:               n.Kind,
+			Language:           n.Language,
+			TeamName:           n.TeamName,
+			Protocols:          n.Protocols,
+			InterfaceCount:     n.InterfaceCount,
+			OperationCount:     n.OperationCount,
+			ExposedRouteCount:  n.ExposedRouteCount,
+			WorkflowCount:      n.WorkflowCount,
+			TopicCount:         n.TopicCount,
+			ConsumerCount:      n.ConsumerCount,
+			DependencyCount:    n.DependencyCount,
+			IncomingOpCount:    n.IncomingOpCount,
+			ObservedCalls:      n.ObservedCalls,
+			HasPendingBreaking: n.HasPendingBreaking,
+			HasDrift:           n.HasDrift,
+		})
+	}
+	const maxSampleOps = 3
+	for _, e := range edges {
+		exact := make([]string, 0, len(e.Operations))
+		hasWildcard := false
+		for _, op := range e.Operations {
+			if op.OperationKey == "" || op.OperationKey == "*" {
+				hasWildcard = true
+				continue
+			}
+			exact = append(exact, op.OperationKey)
+		}
+		slices.Sort(exact)
+		exact = slices.Compact(exact)
+		opCount := len(exact)
+		out.TotalOpLinks += opCount
+
+		var samples []string
+		omitted := 0
+		if len(exact) > 0 {
+			if len(exact) > maxSampleOps {
+				samples = exact[:maxSampleOps]
+				omitted = len(exact) - maxSampleOps
+			} else {
+				samples = exact
+			}
+		} else if hasWildcard {
+			samples = []string{"*"}
+		}
+
+		out.Edges = append(out.Edges, compactGraphEdge{
+			ConsumerID:        e.ConsumerID,
+			ConsumerName:      e.ConsumerName,
+			ProducerID:        e.ProducerID,
+			ProducerName:      e.ProducerName,
+			Sources:           e.Sources,
+			OperationCount:    opCount,
+			SampleOperations:  samples,
+			OmittedOperations: omitted,
+			TotalCalls:        e.TotalCalls,
+			CrossRepo:         e.CrossRepo,
+			Undeclared:        e.Undeclared,
+		})
+	}
+	return out, nil
+}
+
+type consumerRollup struct {
+	ConsumerServiceID   string   `json:"consumer_service_id"`
+	ConsumerServiceName string   `json:"consumer_service_name"`
+	OperationCount      int      `json:"operation_count"`
+	SampleOperations    []string `json:"sample_operations,omitempty"`
+	OmittedOperations   int      `json:"omitted_operations,omitempty"`
+}
+
 type inspection struct {
 	ServiceID         string             `json:"service_id"`
 	ServiceName       string             `json:"service_name"`
@@ -57,6 +260,7 @@ type inspection struct {
 	OwnerTeamID       string             `json:"owner_team_id,omitempty"`
 	OwnerTeamName     string             `json:"owner_team_name,omitempty"`
 	Interfaces        []surface          `json:"interfaces"`
+	Consumers         []consumerRollup   `json:"consumers,omitempty"`
 	Dependencies      []consumerEvidence `json:"dependencies"`
 	TotalDependencies int                `json:"total_dependencies"`
 	NextOffset        *int               `json:"next_offset,omitempty"`
@@ -70,7 +274,9 @@ type surface struct {
 	CompatibilityMode domain.CompatibilityMode `json:"compatibility_mode"`
 	ActiveContractID  string                   `json:"active_contract_id"`
 	Version           string                   `json:"version,omitempty"`
+	TotalOperations   int                      `json:"total_operations"`
 	OperationKeys     []string                 `json:"operation_keys"`
+	OmittedOperations int                      `json:"omitted_operations,omitempty"`
 }
 
 type consumerEvidence struct {
@@ -86,8 +292,9 @@ type consumerEvidence struct {
 	LastSeenAt          time.Time               `json:"last_seen_at,omitzero"`
 }
 
-func inspectService(ctx context.Context, st store.Store, id string, limit, offset int) (*inspection, error) {
+func inspectService(ctx context.Context, st store.Store, id string, limit, offset int, opFilter string, maxOps int) (*inspection, error) {
 	out := &inspection{Interfaces: []surface{}, Dependencies: []consumerEvidence{}, Unknowns: []string{}}
+	filterLower := strings.ToLower(strings.TrimSpace(opFilter))
 	err := st.WithSnapshot(ctx, func(snapshot store.Store) error {
 		svc, err := snapshot.GetService(ctx, id)
 		if err != nil {
@@ -120,9 +327,17 @@ func inspectService(ctx context.Context, st store.Store, id string, limit, offse
 				}
 				item.Version = c.Version
 				for _, op := range c.Operations {
+					if filterLower != "" && !strings.Contains(strings.ToLower(op.Key), filterLower) {
+						continue
+					}
 					item.OperationKeys = append(item.OperationKeys, op.Key)
 				}
 				slices.Sort(item.OperationKeys)
+				item.TotalOperations = len(item.OperationKeys)
+				if maxOps > 0 && len(item.OperationKeys) > maxOps {
+					item.OmittedOperations = len(item.OperationKeys) - maxOps
+					item.OperationKeys = item.OperationKeys[:maxOps]
+				}
 			}
 			out.Interfaces = append(out.Interfaces, item)
 		}
@@ -130,15 +345,37 @@ func inspectService(ctx context.Context, st store.Store, id string, limit, offse
 		if err != nil {
 			return err
 		}
+		type rollupAcc struct {
+			id       string
+			name     string
+			exactOps map[string]struct{}
+			wildcard bool
+		}
+		rollups := make(map[string]*rollupAcc)
 		var observed, wildcard, unknownFields, stale bool
 		for _, d := range deps {
 			if d.Status == domain.DepRejected {
+				continue
+			}
+			if filterLower != "" && d.OperationKey != "*" && !strings.Contains(strings.ToLower(d.OperationKey), filterLower) {
 				continue
 			}
 			observed = observed || d.Source == domain.SourceOTLP && d.CallCount > 0
 			wildcard = wildcard || d.OperationKey == "*"
 			unknownFields = unknownFields || len(d.UsedFields) == 0
 			stale = stale || d.Status == domain.DepStale || d.Status == domain.DepUnverified
+
+			acc := rollups[d.ConsumerServiceID]
+			if acc == nil {
+				acc = &rollupAcc{id: d.ConsumerServiceID, name: d.ConsumerServiceName, exactOps: make(map[string]struct{})}
+				rollups[d.ConsumerServiceID] = acc
+			}
+			if d.OperationKey == "" || d.OperationKey == "*" {
+				acc.wildcard = true
+			} else {
+				acc.exactOps[d.OperationKey] = struct{}{}
+			}
+
 			out.TotalDependencies++
 			if out.TotalDependencies <= offset || len(out.Dependencies) >= limit {
 				continue
@@ -146,6 +383,40 @@ func inspectService(ctx context.Context, st store.Store, id string, limit, offse
 			out.Dependencies = append(out.Dependencies, consumerEvidence{
 				ConsumerServiceID: d.ConsumerServiceID, ConsumerServiceName: d.ConsumerServiceName, InterfaceID: d.InterfaceID, OperationKey: d.OperationKey,
 				Source: d.Source, Status: d.Status, UsedFields: d.UsedFields, CallSite: d.CallSite, ObservedCalls: d.CallCount, LastSeenAt: d.LastSeenAt,
+			})
+		}
+		if len(rollups) > 0 {
+			const maxSampleOps = 3
+			out.Consumers = make([]consumerRollup, 0, len(rollups))
+			for _, acc := range rollups {
+				ops := make([]string, 0, len(acc.exactOps))
+				for k := range acc.exactOps {
+					ops = append(ops, k)
+				}
+				slices.Sort(ops)
+				var samples []string
+				omitted := 0
+				if len(ops) > maxSampleOps {
+					samples = ops[:maxSampleOps]
+					omitted = len(ops) - maxSampleOps
+				} else if len(ops) > 0 {
+					samples = ops
+				} else if acc.wildcard {
+					samples = []string{"*"}
+				}
+				out.Consumers = append(out.Consumers, consumerRollup{
+					ConsumerServiceID:   acc.id,
+					ConsumerServiceName: acc.name,
+					OperationCount:      len(ops),
+					SampleOperations:    samples,
+					OmittedOperations:   omitted,
+				})
+			}
+			sort.Slice(out.Consumers, func(i, j int) bool {
+				if out.Consumers[i].OperationCount != out.Consumers[j].OperationCount {
+					return out.Consumers[i].OperationCount > out.Consumers[j].OperationCount
+				}
+				return out.Consumers[i].ConsumerServiceName < out.Consumers[j].ConsumerServiceName
 			})
 		}
 		if next := offset + len(out.Dependencies); next < out.TotalDependencies {
@@ -176,12 +447,25 @@ type blastReport struct {
 	Unknowns           []string `json:"unknowns"`
 }
 
-func blastRadius(ctx context.Context, st store.Store, id, op string, depth int) (*blastReport, error) {
+func blastRadius(ctx context.Context, st store.Store, id, op string, depth, maxItems int) (*blastReport, error) {
 	out := &blastReport{Unknowns: []string{}}
 	err := st.WithSnapshot(ctx, func(snapshot store.Store) error {
 		r, err := topology.NewGraphBuilder(snapshot).BlastRadius(ctx, id, op, depth)
 		if err != nil {
 			return err
+		}
+		if maxItems > 0 {
+			for i := range r.ImpactedServices {
+				hop := &r.ImpactedServices[i]
+				if len(hop.Operations) > maxItems {
+					hop.OmittedOperations = len(hop.Operations) - maxItems
+					hop.Operations = hop.Operations[:maxItems]
+				}
+				if len(hop.CallSites) > maxItems {
+					hop.OmittedCallSites = len(hop.CallSites) - maxItems
+					hop.CallSites = hop.CallSites[:maxItems]
+				}
+			}
 		}
 		out.BlastRadiusResult = r
 		if op != "" && op != "*" {

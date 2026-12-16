@@ -266,7 +266,7 @@ func (s *Server) callTool(ctx context.Context, name string, args map[string]any)
 		return strings.TrimSpace(v)
 	}
 	if name == "tessera_service_map" {
-		return s.graph.BuildServiceGraph(ctx, str("team_id"), str("environment"))
+		return buildServiceMap(ctx, s.store, s.graph, str("team_id"), str("environment"), str("service"), str("kind"), args["include_operations"] == true)
 	}
 	compact := args["compact"] == true
 	if name == "tessera_get_changeset" {
@@ -298,9 +298,9 @@ func (s *Server) callTool(ctx context.Context, name string, args map[string]any)
 	}
 	switch name {
 	case "tessera_inspect_service":
-		return inspectService(ctx, s.store, serviceID, integer("limit", 50), integer("offset", 0))
+		return inspectService(ctx, s.store, serviceID, integer("limit", 20), integer("offset", 0), str("operation_filter"), integer("max_operations", 25))
 	case "tessera_blast_radius":
-		return blastRadius(ctx, s.store, serviceID, str("operation"), integer("max_depth", 5))
+		return blastRadius(ctx, s.store, serviceID, str("operation"), integer("max_depth", 5), integer("max_items", 10))
 	case "tessera_check_contract":
 		raw, _ := args["raw_spec"].(string)
 		sub := coordinator.InterfaceSubmission{

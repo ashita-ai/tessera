@@ -36,26 +36,35 @@ var (
 var tools = []toolSpec{
 	{
 		Name:        "tessera_service_map",
-		Description: "Find service IDs, environments, owners and dependencies in the connected database. Edges point from consumer to producer. An empty map can mean no services have been imported.",
+		Description: "Find service IDs, environments, owners and compact dependency summaries in the connected database. Edges point from consumer to producer and summarize operation counts by default to keep context compact; filter by service/kind or set include_operations=true for full per-operation edge stats.",
 		InputSchema: schema(map[string]any{
-			"team_id":     textArg("Filter to one team and its immediate neighbors."),
-			"environment": textArg("Filter to one environment, e.g. production."),
+			"team_id":            textArg("Filter to one team and its immediate neighbors."),
+			"environment":        textArg("Filter to one environment, e.g. production."),
+			"service":            textArg("Filter to one service (ID, name or OTel name) and its immediate neighbors."),
+			"kind":               map[string]any{"type": "string", "enum": []string{"service", "database", "queue", "external"}, "description": "Filter nodes to one kind (service, database, queue, or external)."},
+			"include_operations": flagArg("Set true to return full per-operation edge stats instead of compact edge summaries."),
 		}),
 	},
 	{
 		Name:        "tessera_inspect_service",
-		Description: "Start here for a known service. Get its owner, exact interface names, active contract IDs, versions, operation keys, direct caller evidence and unknowns. The page covers dependency records, not unique services.",
+		Description: "Start here for a known service. Get its owner, exact interface names, active contract IDs, versions, bounded operation keys, distinct consumer rollups, direct caller evidence and unknowns. Defaults to 20 dependency records and 25 operation keys per interface; use operation_filter, limit/offset, or max_operations to drill down.",
 		InputSchema: schema(map[string]any{
-			"service": serviceArg, "environment": envArg, "limit": limitArg, "offset": offsetArg,
+			"service":          serviceArg,
+			"environment":      envArg,
+			"limit":            limitArg,
+			"offset":           offsetArg,
+			"operation_filter": textArg("Optional case-insensitive substring filter applied to interface operation_keys and dependencies."),
+			"max_operations":   map[string]any{"type": "integer", "minimum": 1, "maximum": 500, "default": 25, "description": "Maximum operation_keys returned per interface (defaults to 25)."},
 		}, "service"),
 	},
 	{
 		Name:        "tessera_blast_radius",
-		Description: "Find downstream consumers and owning teams. An operation filter applies only to direct calls and includes wildcard dependencies. Later hops show possible propagation. Inspect unknowns before concluding there is no impact.",
+		Description: "Find downstream consumers and owning teams. An operation filter applies only to direct calls and includes wildcard dependencies. Operations and call sites per hop are capped by max_items (default 10) with omitted counts. Inspect unknowns before concluding there is no impact.",
 		InputSchema: schema(map[string]any{
 			"service": serviceArg, "environment": envArg,
 			"operation": textArg("Exact key from tessera_inspect_service, e.g. GET /orders/{id}, orders.v1.Orders/Get or Query.order. Omit for the whole service."),
 			"max_depth": map[string]any{"type": "integer", "minimum": 1, "maximum": 2147483647, "default": 5, "description": "Traversal depth. Set to 1 for direct consumers only."},
+			"max_items": map[string]any{"type": "integer", "minimum": 1, "maximum": 200, "default": 10, "description": "Maximum operations and call_sites returned per impacted service hop (defaults to 10)."},
 		}, "service"),
 	},
 	{
