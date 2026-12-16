@@ -68,7 +68,7 @@ make build
 
 SQLite runs by default. Set `TESSERA_TEST_POSTGRES` to a disposable PostgreSQL connection URL to exercise both stores. Report which stores ran.
 
-For UI work use Node 22 and npm. Rebuild before testing the binary. Commit the regenerated `internal/ui/dist/` with the source. Edit the source files directly and let Vite write the bundle.
+For UI work use Node 22 and npm. Rebuild before testing the binary. Generated files under `internal/ui/dist/` are gitignored and built by CI and `make all`—do not commit them. Edit the source files directly and let Vite write the bundle.
 
 ```sh
 (cd frontend && npm ci && npm run lint && npm run typecheck && npm test && npm run build)

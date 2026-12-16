@@ -16,7 +16,9 @@ build:
 
 # Preserve literal dollar signs and quotes in user-supplied install paths.
 install: export TESSERA_BINDIR := $(value DESTDIR)$(value PREFIX)/bin
-install: build
+install:
+	@test -f internal/ui/dist/index.html || $(MAKE) ui
+	$(MAKE) build
 	mkdir -p "$$TESSERA_BINDIR"
 	install -m 755 bin/tessera "$$TESSERA_BINDIR/tessera"
 
