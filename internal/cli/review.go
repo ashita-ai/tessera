@@ -3,6 +3,7 @@ package cli
 import (
 	"encoding/json"
 	"errors"
+	"io"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -20,7 +21,7 @@ func newReviewCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:     "review [directory]",
 		Short:   "Check changed contracts against a local Git revision without a server",
-		Example: "  tessera review --format brief\n  tessera review --base origin/main --freeze --format brief\n  tessera review --head HEAD --routes\n  tessera review --base origin/main --callers --format json",
+		Example: "  tessera review --format brief\n  tessera review --base origin/main --head HEAD --format markdown\n  tessera review --base origin/main --freeze --format brief\n  tessera review --head HEAD --routes\n  tessera review --base origin/main --callers --format json",
 		Args:    cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if freeze {
@@ -31,7 +32,8 @@ func newReviewCmd() *cobra.Command {
 				}
 				routes, callers = true, true
 			}
-			if format == "brief" {
+			switch format {
+			case "brief":
 				if limit < 1 || limit > 20 || offset < 0 {
 					return errors.New("brief requires --limit 1..20 and a nonnegative --offset")
 				}
@@ -44,10 +46,31 @@ func newReviewCmd() *cobra.Command {
 				if routes && !callers {
 					return errors.New("--routes requires --callers in brief output")
 				}
-			} else if cmd.Flags().Changed("finding") || cmd.Flags().Changed("limit") || cmd.Flags().Changed("offset") {
-				return errors.New("--finding, --limit and --offset require --format brief")
-			} else if err := validateFormat(format); err != nil {
-				return err
+			case "markdown":
+				if cmd.Flags().Changed("finding") || cmd.Flags().Changed("offset") {
+					return errors.New("--finding and --offset require --format brief")
+				}
+				if !cmd.Flags().Changed("limit") {
+					limit = 10
+				}
+				if limit < 1 || limit > 20 {
+					return errors.New("markdown requires --limit 1..20")
+				}
+				if !cmd.Flags().Changed("callers") {
+					callers = true
+				}
+				if !cmd.Flags().Changed("routes") {
+					routes = callers
+				}
+				if routes && !callers {
+					return errors.New("--routes requires --callers in markdown output")
+				}
+			case "table", "json":
+				if cmd.Flags().Changed("finding") || cmd.Flags().Changed("limit") || cmd.Flags().Changed("offset") {
+					return errors.New("--finding, --limit and --offset require --format brief")
+				}
+			default:
+				return errors.New("--format must be table, json, brief or markdown")
 			}
 			dir := "."
 			if len(args) > 0 {
@@ -72,7 +95,8 @@ func newReviewCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if format == "brief" {
+			switch format {
+			case "brief":
 				brief, err := report.Brief(localreview.BriefPage{Limit: limit, Offset: offset, ID: findingID}, failWire)
 				if err != nil {
 					return err
@@ -80,11 +104,19 @@ func newReviewCmd() *cobra.Command {
 				if err := json.NewEncoder(cmd.OutOrStdout()).Encode(brief); err != nil {
 					return err
 				}
-			} else if format == "json" {
+			case "markdown":
+				brief, err := report.Brief(localreview.BriefPage{Limit: limit}, failWire)
+				if err != nil {
+					return err
+				}
+				if _, err := io.WriteString(cmd.OutOrStdout(), brief.Markdown()); err != nil {
+					return err
+				}
+			case "json":
 				if err := json.NewEncoder(cmd.OutOrStdout()).Encode(report); err != nil {
 					return err
 				}
-			} else {
+			default:
 				printReport(cmd.OutOrStdout(), report)
 			}
 			return report.GateError(failWire)
@@ -96,9 +128,9 @@ func newReviewCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&failWire, "fail-on-wire", false, "Fail on Go JSON field advisories or incomplete Go JSON comparison")
 	cmd.Flags().BoolVar(&callers, "callers", false, "Scan base callers of breaking operations and link Go JSON decodes to HTTP calls")
 	cmd.Flags().BoolVar(&routes, "routes", false, "Also check for missing HTTP registrations in tracked source (advisory, includes --callers)")
-	cmd.Flags().StringVarP(&format, "format", "f", "table", "Output format (table|json|brief). Brief JSON includes callers and routes")
+	cmd.Flags().StringVarP(&format, "format", "f", "table", "Output format (table|json|brief|markdown). Brief and markdown include callers and routes")
 	cmd.Flags().StringVar(&findingID, "finding", "", "Show one brief finding by ID and page through evidence or partial hints")
-	cmd.Flags().IntVar(&limit, "limit", 5, "Findings per brief, or items per finding with --finding (1..20)")
+	cmd.Flags().IntVar(&limit, "limit", 5, "Findings per brief or markdown report (default 10 for markdown), or items per finding with --finding (1..20)")
 	cmd.Flags().IntVar(&offset, "offset", 0, "Skip ranked findings, or items within --finding")
 	return cmd
 }

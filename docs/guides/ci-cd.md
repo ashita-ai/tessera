@@ -12,6 +12,12 @@ tessera review --base origin/main --head HEAD -f brief --limit 3
 
 The [brief](mcp-agents.md#read-the-brief) includes caller and route checks by default. Pass `--routes=false` to omit route checks or also set `--callers=false` to skip both scans. Use `--offset` with the returned `next_offset`. For a single finding, pass `--finding ID` to page through its evidence. Gate status and coverage always apply to the full comparison. Keep the JSON on stdout when the command exits nonzero. Diagnostics use stderr.
 
+To render the same bounded summary as GitHub-Flavored Markdown (up to 10 findings by default, capped at 24 KiB for PR comments), pass `-f markdown`:
+
+```sh
+tessera review --base origin/main --head HEAD -f markdown
+```
+
 ### Watch an operation
 
 Run `tessera explore .` in a Git checkout. Switch from **Service map** to **API map**. Select a service to see both its incoming and outgoing calls, or search by operation or file. The map shows the initial scan. A source reference identifies a potential caller. Only traces establish actual traffic. **Spec only** means there was no conclusive match to an HTTP handler in the scan.
@@ -140,6 +146,63 @@ If a removed GET path still appears in a Kubernetes HTTP probe, inspect `route_s
 Each finding shows the original registration, its location in the base revision and, when available, the previous OpenAPI operation and possible call sites. Test the old URL, check for a renamed service or dynamic routing, and restore the handler or coordinate the removal with the clients. The same check works without an OpenAPI file.
 
 The JSON report separates `route_scan.removed` from `breaking_count`. A missing registration is advisory because static analysis cannot establish what is running. It leaves the contract verdict unchanged. A failed source comparison sets `route_scan.error` and the CLI exits nonzero. The `--routes` option also enables `--callers`.
+
+## GitHub Action (No Server Required)
+
+Run Tessera directly in GitHub Actions without deploying a server or storing external secrets. The composite action runs `tessera review --format markdown` against the PR base and head commits, writes the summary to the job summary, maintains a single sticky PR comment identified by `<!-- tessera-review -->`, and fails the check when the gate fails.
+
+```yaml
+name: Tessera Review
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  contract-review:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: ashita-ai/tessera@v2
+```
+
+For fork pull requests where `github.token` is read-only, the action logs a warning instead of failing when posting the comment, writes the full report to the job summary, and still enforces the review gate.
+
+To preview the exact PR comment locally before pushing:
+
+```sh
+tessera review --base origin/main --head HEAD -f markdown
+```
+
+### Action inputs
+
+| Input | Default | Description |
+|---|---|---|
+| `base` | PR base SHA or `head^1` | Local Git base revision to compare against. |
+| `head` | PR head SHA or `HEAD` | Local Git head revision to compare. |
+| `working-directory` | `.` | Repository or project directory to review. |
+| `routes` | `'true'` | Check for missing HTTP route registrations in tracked source. |
+| `freeze` | `'false'` | Enable compatibility freeze mode (also blocks Go JSON findings, missing routes, and incomplete checks). |
+| `fail-on-breaking` | `'true'` | Fail the workflow step when the review gate fails. |
+| `fail-on-wire` | `'false'` | Fail on Go JSON field advisories or incomplete Go JSON comparisons. |
+| `comment` | `'true'` | Post or update a sticky PR comment on `pull_request` events. |
+| `version` | `'latest'` | Tessera v2 release tag (e.g. `v2.1.0`), `'latest'`, or a 40-character commit SHA to build from source. |
+| `binary` | `''` | Path to a pre-installed `tessera` binary (skips download or build). |
+| `github-token` | `${{ github.token }}` | Token used to post PR comments and query GitHub Releases. |
+
+### Action outputs
+
+| Output | Description |
+|---|---|
+| `gate` | Review gate result (`pass` or `fail`). |
+| `status` | Review status (`no_findings`, `needs_review`, `incomplete`, or `breaking`). |
+| `breaking-changes` | Number of breaking contract changes detected. |
+| `markdown-file` | Path to the generated Markdown report file. |
 
 ## Check consumers on a running server
 

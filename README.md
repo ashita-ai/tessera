@@ -41,6 +41,7 @@ Open the URL printed in that terminal. Use **API map → Trace code** to follow 
 | Who could break if I edit this line? | [Connect a coding agent](#mcp-for-ai-agents) and ask for a trace. |
 | What changed in my working tree? | `tessera review -f brief` compares tracked files with `HEAD`. Stage new files first. |
 | What changed in the latest commit? | `tessera review --head HEAD -f brief` compares with the first parent. |
+| How do I gate pull requests in CI? | Add `ashita-ai/tessera@v2` for [sticky PR comments without a server](docs/guides/ci-cd.md#github-action-no-server-required), or run `tessera review -f markdown`. |
 | How do I alert the team? | In `tessera explore .` choose **API map → Watch** and [export a rule for CI](docs/guides/ci-cd.md#watch-an-operation). |
 | Would this commit pass a freeze? | `tessera review --freeze --head HEAD -f brief` runs [stricter checks](docs/guides/ci-cd.md#test-a-contract-freeze). |
 
@@ -88,6 +89,7 @@ In **API map → Trace code**, try `storefront/client.ts:2` and follow `GET /boo
 ```sh
 tessera scan . --format json
 tessera review --base origin/main --head HEAD --format brief
+tessera review --base origin/main --head HEAD --format markdown
 tessera review --base origin/main --head HEAD --routes --format json
 ```
 
@@ -159,7 +161,7 @@ Each engine compares the original protocol and its compatibility rules.
 | `tessera explore` | Combine local projects and API files | `tessera explore ./web ./orders ./catalog.yaml` |
 | `tessera watch` | Preview operation alerts using rules from the base commit | `tessera watch --base origin/main --head HEAD --baseline-rules` |
 | `tessera scan` | Map local services and dependencies | `tessera scan .` |
-| `tessera review` | Review a local diff with caller evidence | `tessera review --base origin/main -f brief` |
+| `tessera review` | Review a local diff with caller evidence (`table`, `json`, `brief`, `markdown`) | `tessera review --base origin/main -f markdown` |
 | `tessera demo` | Try a pending proposal on loopback | `tessera demo` |
 | `tessera serve` | Start HTTP server (`:9440`), OTLP/gRPC (`:4317`), embedded UI, `/v1/traces`, `/mcp`, `/docs` | `tessera serve --addr 127.0.0.1:9440 --otlp-grpc off --db sqlite://./tessera.db` |
 | `tessera diff` | Offline protocol-native diff (auto-detects protocol; exits `1` on breaking) | `tessera diff old.yaml new.yaml --mode backward --format table` |
