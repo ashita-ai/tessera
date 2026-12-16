@@ -102,6 +102,77 @@ jobs:
         run: make build && bin/tessera --version
       - name: Test user installation and the documented first review
         run: bash scripts/check-bookshop.sh
+      - name: Prepare disposable repo for GitHub Action smoke test
+        run: |
+          repo="${RUNNER_TEMP}/action-smoke"
+          rm -rf "$repo"
+          mkdir -p "$repo/api"
+          git -C "$repo" init -q
+          cat > "$repo/api/openapi.yaml" <<'EOF'
+          openapi: 3.0.3
+          info:
+            title: Smoke
+            version: "1.0.0"
+          paths:
+            /books/{id}:
+              get:
+                responses:
+                  "200":
+                    description: Book
+                    content:
+                      application/json:
+                        schema:
+                          type: object
+                          properties:
+                            id:
+                              type: string
+                            title:
+                              type: string
+          EOF
+          git -C "$repo" add api/openapi.yaml
+          git -C "$repo" -c user.name=CI -c user.email=ci@example.invalid -c commit.gpgsign=false commit -qm "baseline"
+          cat > "$repo/api/openapi.yaml" <<'EOF'
+          openapi: 3.0.3
+          info:
+            title: Smoke
+            version: "1.0.1"
+          paths:
+            /books/{id}:
+              get:
+                responses:
+                  "200":
+                    description: Book
+                    content:
+                      application/json:
+                        schema:
+                          type: object
+                          properties:
+                            id:
+                              type: string
+          EOF
+          git -C "$repo" add api/openapi.yaml
+          git -C "$repo" -c user.name=CI -c user.email=ci@example.invalid -c commit.gpgsign=false commit -qm "remove title field"
+      - name: Smoke test local GitHub Action
+        id: action-smoke
+        uses: ./
+        with:
+          binary: ${{ github.workspace }}/bin/tessera
+          working-directory: ${{ runner.temp }}/action-smoke
+          head: HEAD
+          comment: 'false'
+          fail-on-breaking: 'false'
+      - name: Verify GitHub Action smoke test outputs
+        env:
+          GATE: ${{ steps.action-smoke.outputs.gate }}
+          STATUS: ${{ steps.action-smoke.outputs.status }}
+          BREAKING: ${{ steps.action-smoke.outputs.breaking-changes }}
+          MD_FILE: ${{ steps.action-smoke.outputs.markdown-file }}
+        run: |
+          test "$GATE" = "fail"
+          test "$STATUS" = "breaking"
+          test "$BREAKING" = "1"
+          test -s "$MD_FILE"
+          test "$(head -n 1 "$MD_FILE")" = "<!-- tessera-review -->"
       - name: Check that make clean preserves local data
         run: |
           work=$(mktemp -d)

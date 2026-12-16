@@ -1,0 +1,341 @@
+name: Tessera Contract Review
+description: Check API contracts, HTTP routes, and Go JSON changes against a Git baseline and post a bounded PR summary without a server.
+branding:
+  icon: shield
+  color: blue
+
+inputs:
+  base:
+    description: Local Git base revision to compare against (defaults to PR base SHA or head^1)
+    required: false
+    default: ''
+  head:
+    description: Local Git head revision to compare (defaults to PR head SHA or HEAD)
+    required: false
+    default: ''
+  working-directory:
+    description: Directory containing the Git repository or project subtree to review
+    required: false
+    default: '.'
+  routes:
+    description: Check for missing HTTP route registrations in tracked source
+    required: false
+    default: 'true'
+  freeze:
+    description: Enforce compatibility freeze mode (blocks Go JSON findings, missing routes, and incomplete checks)
+    required: false
+    default: 'false'
+  fail-on-breaking:
+    description: Fail the step when the Tessera review gate fails
+    required: false
+    default: 'true'
+  fail-on-wire:
+    description: Fail on Go JSON field advisories or incomplete Go JSON comparisons
+    required: false
+    default: 'false'
+  comment:
+    description: Post or update a single sticky PR comment on pull_request events
+    required: false
+    default: 'true'
+  version:
+    description: Tessera v2 release tag (e.g. v2.1.0), 'latest', or a 40-character commit SHA to build from source
+    required: false
+    default: 'latest'
+  binary:
+    description: Path to a pre-installed tessera binary (skips download or source build)
+    required: false
+    default: ''
+  github-token:
+    description: GitHub token used to post PR comments and query releases
+    required: false
+    default: ${{ github.token }}
+
+outputs:
+  gate:
+    description: Review gate result (pass or fail)
+    value: ${{ steps.review.outputs.gate }}
+  status:
+    description: Review status (no_findings, needs_review, incomplete, or breaking)
+    value: ${{ steps.review.outputs.status }}
+  breaking-changes:
+    description: Number of breaking contract changes detected
+    value: ${{ steps.review.outputs.breaking-changes }}
+  markdown-file:
+    description: Path to the generated Markdown review report
+    value: ${{ steps.review.outputs.markdown-file }}
+
+runs:
+  using: composite
+  steps:
+    - name: Install Tessera CLI
+      id: install
+      shell: bash
+      env:
+        INPUT_BINARY: ${{ inputs.binary }}
+        INPUT_VERSION: ${{ inputs.version }}
+        GH_TOKEN: ${{ inputs.github-token }}
+      run: |
+        set -euo pipefail
+
+        if [[ -n "$INPUT_BINARY" ]]; then
+          bin="$INPUT_BINARY"
+          if [[ "$bin" != /* ]]; then
+            bin="${GITHUB_WORKSPACE}/${bin}"
+          fi
+          if [[ ! -f "$bin" || ! -x "$bin" ]]; then
+            echo "::error::Configured binary '${bin}' does not exist or is not executable."
+            exit 1
+          fi
+          echo "binary=${bin}" >> "$GITHUB_OUTPUT"
+          exit 0
+        fi
+
+        if [[ "$INPUT_VERSION" =~ ^[0-9a-f]{40}$ ]]; then
+          if ! command -v go >/dev/null 2>&1; then
+            echo "::error::Building Tessera from commit SHA '${INPUT_VERSION}' requires Go on PATH."
+            exit 1
+          fi
+          src=$(mktemp -d "${RUNNER_TEMP}/tessera-src.XXXXXX")
+          trap 'rm -rf "$src"' EXIT
+          git -C "$src" init --quiet
+          git -C "$src" fetch --depth 1 https://github.com/ashita-ai/tessera.git "$INPUT_VERSION"
+          git -C "$src" checkout --quiet --detach "$INPUT_VERSION"
+          bin="${RUNNER_TEMP}/tessera"
+          (
+            cd "$src"
+            CGO_ENABLED=0 go build -trimpath -o "$bin" ./cmd/tessera
+          )
+          chmod +x "$bin"
+          echo "binary=${bin}" >> "$GITHUB_OUTPUT"
+          exit 0
+        fi
+
+        tag="$INPUT_VERSION"
+        if [[ "$tag" == "latest" ]]; then
+          tag=""
+          if [[ -n "${GH_TOKEN:-}" ]]; then
+            tag=$(curl -fsSL \
+              -H "Accept: application/vnd.github+json" \
+              -H "Authorization: Bearer ${GH_TOKEN}" \
+              "https://api.github.com/repos/ashita-ai/tessera/releases/latest" \
+              | jq -er '.tag_name' 2>/dev/null || true)
+          fi
+          if [[ -z "$tag" ]]; then
+            tag=$(curl -fsSL \
+              -H "Accept: application/vnd.github+json" \
+              "https://api.github.com/repos/ashita-ai/tessera/releases/latest" \
+              | jq -er '.tag_name')
+          fi
+        fi
+
+        if [[ ! "$tag" =~ ^v2\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+          echo "::error::Unsupported Tessera version '${tag}'. Expected 'latest', a v2.x.y release tag, or a 40-character commit SHA."
+          exit 1
+        fi
+
+        raw_os="${RUNNER_OS:-$(uname -s)}"
+        case "$raw_os" in
+          Linux|linux) os="linux"; ext="" ;;
+          macOS|Darwin|darwin) os="darwin"; ext="" ;;
+          Windows|MINGW*|MSYS*|CYGWIN*) os="windows"; ext=".exe" ;;
+          *)
+            echo "::error::Unsupported runner OS '${raw_os}'."
+            exit 1
+            ;;
+        esac
+
+        raw_arch="${RUNNER_ARCH:-$(uname -m)}"
+        case "$raw_arch" in
+          X64|x86_64|amd64) arch="amd64" ;;
+          ARM64|aarch64|arm64) arch="arm64" ;;
+          *)
+            echo "::error::Unsupported runner architecture '${raw_arch}'."
+            exit 1
+            ;;
+        esac
+
+        asset="tessera-${os}-${arch}${ext}"
+        dl_dir="${RUNNER_TEMP}/tessera-${tag}"
+        mkdir -p "$dl_dir"
+        base_url="https://github.com/ashita-ai/tessera/releases/download/${tag}"
+
+        curl -fsSL -o "${dl_dir}/${asset}" "${base_url}/${asset}"
+        curl -fsSL -o "${dl_dir}/SHA256SUMS" "${base_url}/SHA256SUMS"
+
+        expected=$(grep -E "^[0-9a-f]{64}  ${asset}$" "${dl_dir}/SHA256SUMS" || true)
+        if [[ -z "$expected" ]] || [[ $(printf '%s\n' "$expected" | wc -l) -ne 1 ]]; then
+          echo "::error::Missing or ambiguous checksum entry for '${asset}' in SHA256SUMS."
+          exit 1
+        fi
+
+        (
+          cd "$dl_dir"
+          if command -v sha256sum >/dev/null 2>&1; then
+            printf '%s\n' "$expected" | sha256sum -c -
+          elif command -v shasum >/dev/null 2>&1; then
+            printf '%s\n' "$expected" | shasum -a 256 -c -
+          else
+            echo "::error::Neither sha256sum nor shasum is available to verify '${asset}'."
+            exit 1
+          fi
+        )
+
+        chmod +x "${dl_dir}/${asset}"
+        echo "binary=${dl_dir}/${asset}" >> "$GITHUB_OUTPUT"
+
+    - name: Run Tessera contract review
+      id: review
+      shell: bash
+      env:
+        TESSERA_BIN: ${{ steps.install.outputs.binary }}
+        INPUT_BASE: ${{ inputs.base }}
+        INPUT_HEAD: ${{ inputs.head }}
+        INPUT_WORKDIR: ${{ inputs.working-directory }}
+        INPUT_ROUTES: ${{ inputs.routes }}
+        INPUT_FREEZE: ${{ inputs.freeze }}
+        INPUT_FAIL_ON_WIRE: ${{ inputs.fail-on-wire }}
+        PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      run: |
+        set -euo pipefail
+
+        if [[ ! -d "$INPUT_WORKDIR" ]]; then
+          echo "::error::Working directory '${INPUT_WORKDIR}' does not exist."
+          exit 1
+        fi
+        cd "$INPUT_WORKDIR"
+
+        base="$INPUT_BASE"
+        head="$INPUT_HEAD"
+        if [[ -z "$base" && -z "$head" ]]; then
+          if [[ -n "${PR_BASE_SHA:-}" && -n "${PR_HEAD_SHA:-}" ]]; then
+            base="$PR_BASE_SHA"
+            head="$PR_HEAD_SHA"
+          else
+            base="HEAD^1"
+            head="HEAD"
+          fi
+        elif [[ -z "$head" ]]; then
+          if [[ -n "${PR_HEAD_SHA:-}" ]]; then
+            head="$PR_HEAD_SHA"
+          else
+            head="HEAD"
+          fi
+        elif [[ -z "$base" ]]; then
+          base="${head}^1"
+        fi
+
+        if ! git rev-parse --verify --quiet --end-of-options "${base}^{commit}" >/dev/null 2>&1; then
+          echo "::error::Base revision '${base}' is not available locally. Ensure actions/checkout uses 'fetch-depth: 0' or fetch the base commit before running Tessera."
+          exit 1
+        fi
+        if ! git rev-parse --verify --quiet --end-of-options "${head}^{commit}" >/dev/null 2>&1; then
+          echo "::error::Head revision '${head}' is not available locally. Ensure actions/checkout uses 'fetch-depth: 0' or fetch the head commit before running Tessera."
+          exit 1
+        fi
+
+        args=(review --format markdown --base "$base" --head "$head")
+        if [[ "$INPUT_FREEZE" == "true" ]]; then
+          args+=(--freeze)
+        fi
+        if [[ "$INPUT_ROUTES" == "false" ]]; then
+          args+=(--routes=false)
+        fi
+        if [[ "$INPUT_FAIL_ON_WIRE" == "true" ]]; then
+          args+=(--fail-on-wire)
+        fi
+
+        md_file="${RUNNER_TEMP}/tessera-review.md"
+        err_file="${RUNNER_TEMP}/tessera-review.err"
+        set +e
+        "$TESSERA_BIN" "${args[@]}" > "$md_file" 2> "$err_file"
+        exit_code=$?
+        set -e
+
+        if [[ -s "$err_file" ]]; then
+          cat "$err_file" >&2
+        fi
+
+        meta_json=$(sed -n 's/^<!-- tessera-meta \(.*\) -->$/\1/p' "$md_file" | head -n 1)
+        if [[ -z "$meta_json" ]]; then
+          echo "::error::Tessera review did not produce a Markdown report (exit code ${exit_code})."
+          exit "${exit_code:-1}"
+        fi
+
+        gate=$(printf '%s\n' "$meta_json" | jq -er '.gate')
+        status=$(printf '%s\n' "$meta_json" | jq -er '.status')
+        breaking=$(printf '%s\n' "$meta_json" | jq -er '.breaking_changes')
+
+        if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
+          cat "$md_file" >> "$GITHUB_STEP_SUMMARY"
+          printf '\n' >> "$GITHUB_STEP_SUMMARY"
+        fi
+
+        {
+          echo "gate=${gate}"
+          echo "status=${status}"
+          echo "breaking-changes=${breaking}"
+          echo "markdown-file=${md_file}"
+          echo "exit-code=${exit_code}"
+        } >> "$GITHUB_OUTPUT"
+
+    - name: Post or update PR comment
+      if: inputs.comment == 'true'
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.github-token }}
+        MD_FILE: ${{ steps.review.outputs.markdown-file }}
+        PR_NUMBER: ${{ github.event.pull_request.number }}
+      run: |
+        set -euo pipefail
+
+        if [[ "${GITHUB_EVENT_NAME:-}" != "pull_request" && "${GITHUB_EVENT_NAME:-}" != "pull_request_target" ]] || [[ -z "${PR_NUMBER:-}" ]]; then
+          echo "Skipping PR comment (not a pull_request event)."
+          exit 0
+        fi
+        if [[ -z "${MD_FILE:-}" || ! -s "$MD_FILE" ]]; then
+          echo "::warning::Skipping PR comment because the Markdown report file is missing or empty."
+          exit 0
+        fi
+        if [[ -z "${GH_TOKEN:-}" ]]; then
+          echo "::warning::Skipping PR comment because github-token is empty."
+          exit 0
+        fi
+
+        set +e
+        comments_json=$(gh api --paginate "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" 2>&1)
+        list_rc=$?
+        set -e
+        if [[ $list_rc -ne 0 ]]; then
+          echo "::warning::Unable to list PR comments (check pull-requests: write permission or fork token restrictions): ${comments_json}"
+          exit 0
+        fi
+
+        comment_id=$(printf '%s\n' "$comments_json" | jq -rs 'add // [] | map(select(.user.type == "Bot" and ((.body // "") | startswith("<!-- tessera-review -->")))) | .[0].id // empty')
+
+        set +e
+        if [[ -n "$comment_id" ]]; then
+          api_out=$(jq -n --rawfile body "$MD_FILE" '{body: $body}' | gh api --method PATCH "repos/${GITHUB_REPOSITORY}/issues/comments/${comment_id}" --input - 2>&1)
+          write_rc=$?
+        else
+          api_out=$(jq -n --rawfile body "$MD_FILE" '{body: $body}' | gh api --method POST "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" --input - 2>&1)
+          write_rc=$?
+        fi
+        set -e
+
+        if [[ $write_rc -ne 0 ]]; then
+          echo "::warning::Unable to post or update PR comment (check pull-requests: write permission or fork token restrictions): ${api_out}"
+          exit 0
+        fi
+
+    - name: Enforce Tessera gate
+      if: inputs.fail-on-breaking == 'true' && steps.review.outputs.exit-code != '0'
+      shell: bash
+      env:
+        REVIEW_GATE: ${{ steps.review.outputs.gate }}
+        REVIEW_STATUS: ${{ steps.review.outputs.status }}
+        REVIEW_BREAKING: ${{ steps.review.outputs.breaking-changes }}
+      run: |
+        set -euo pipefail
+        echo "::error::Tessera review gate failed (gate=${REVIEW_GATE}, status=${REVIEW_STATUS}, breaking_changes=${REVIEW_BREAKING}). See the job summary or PR comment for details."
+        exit 1
