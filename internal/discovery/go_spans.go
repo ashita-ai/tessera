@@ -234,14 +234,16 @@ func goHandlerFactory(fn *ast.FuncDecl, imports map[string]string) bool {
 // one registration, with no competing handler inside that registration.
 func goSpanHelpers(file *ast.File, name string, imports map[string]string) map[*ast.Object]ast.Expr {
 	helpers := map[*ast.Object]ast.Expr{}
-	for obj := range collectGoValues(file, nil, name, imports).registrations(file) {
-		if obj == nil {
+	regs := collectGoValues(file, nil, name, imports).registrations(file)
+	for _, decl := range file.Decls {
+		fn, ok := decl.(*ast.FuncDecl)
+		if !ok || fn.Recv != nil || fn.Body == nil || fn.Name.Obj == nil || len(regs[fn.Name.Name]) == 0 {
 			continue
 		}
+		obj := fn.Name.Obj
 		// An unresolved helper still competes with other registrations on its line.
 		helpers[obj] = nil
-		fn, ok := obj.Decl.(*ast.FuncDecl)
-		if !ok || len(fn.Body.List) != 1 {
+		if len(fn.Body.List) != 1 {
 			continue
 		}
 		stmt, ok := fn.Body.List[0].(*ast.ExprStmt)

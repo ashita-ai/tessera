@@ -124,3 +124,207 @@ func remove(sku string){http.NewRequest("DELETE","https://inventory/items/"+sku,
 		t.Fatalf("wrong callers: %+v", res.Dependencies)
 	}
 }
+
+func TestGoServerRouteHelpersLoopsAndPrefixVars(t *testing.T) {
+	sig := newCodeSignals()
+	analyzeGoHTTP(sig, "server.go", `package svc
+import ("net/http"; "os")
+
+var baseUrl = ""
+var prefixed = envOr("PREFIX", "/shop")
+var dynPrefix = computePrefix()
+
+func registerPost(mux *http.ServeMux, p string) {
+	mux.HandleFunc("POST "+p, handler)
+}
+
+func registerEnroll(mux *http.ServeMux, host string) {
+	mux.HandleFunc("POST /internal/telemetry/"+host+"/enroll", handler)
+}
+
+func registerGroup(mux *http.ServeMux, name string) {
+	registerPost(mux, "/api/"+name)
+}
+
+func setup(mux *http.ServeMux, r *Router, dyn string, dynMethod string) {
+	baseUrl = os.Getenv("BASE_URL")
+	registerPost(mux, "/items")
+	registerEnroll(mux, "agent")
+	registerGroup(mux, "orders")
+	registerPost(mux, dyn)
+
+	for _, item := range []string{"logs", "metrics"} {
+		mux.HandleFunc("POST /v1/"+item, handler)
+	}
+	signals := []string{"traces", "profiles"}
+	for _, s := range signals {
+		registerEnroll(mux, s)
+	}
+	badSignals := []string{"ignored"}
+	badSignals = reload()
+	for _, s := range badSignals {
+		mux.HandleFunc("POST /v1/"+s, handler)
+	}
+
+	r.HandleFunc(baseUrl+"/cart", handler).Methods(http.MethodPost, http.MethodGet)
+	mux.HandleFunc("DELETE "+baseUrl+"/cart/{id}", handler)
+	r.HandleFunc(prefixed+"/checkout", handler).Methods("POST")
+	// Negative controls:
+	r.HandleFunc(dynPrefix+"/cart", handler).Methods("POST")
+	r.HandleFunc(baseUrl, handler).Methods("GET")
+	r.HandleFunc(baseUrl+"/bad", handler).Methods(dynMethod)
+}
+`)
+	want := []string{
+		"DELETE /cart/{id}",
+		"GET /cart",
+		"POST /api/orders",
+		"POST /cart",
+		"POST /internal/telemetry/agent/enroll",
+		"POST /internal/telemetry/profiles/enroll",
+		"POST /internal/telemetry/traces/enroll",
+		"POST /items",
+		"POST /shop/checkout",
+		"POST /v1/logs",
+		"POST /v1/metrics",
+	}
+	if got := sortedKeys(sig.routes); !slices.Equal(got, want) {
+		t.Fatalf("routes = %q\nwant   = %q", got, want)
+	}
+}
+
+func TestGoClientWrappersGenericsURLPathConcatAndEnvFields(t *testing.T) {
+	sig := newCodeSignals()
+	analyzeGoHTTP(sig, "client.go", `package client
+import ("context"; "fmt"; "net/http"; "net/url"; "os"; "path"; "strconv")
+
+type Client struct {
+	endpoint string
+	baseURL  *url.URL
+}
+
+func NewClient(raw string) *Client {
+	u, _ := url.Parse(raw)
+	return &Client{endpoint: "https://api.internal/v1", baseURL: u}
+}
+
+func NewTelemetryClient(raw string) *Client {
+	u, _ := url.Parse(raw)
+	c := &Client{baseURL: u}
+	c.endpoint = "https://api.internal/telemetry"
+	return c
+}
+
+func itemPath(id string) string {
+	return "/internal/items/" + id + "/status"
+}
+
+func ambiguousPath(flag bool) string {
+	if flag {
+		return "/a"
+	}
+	return "/b"
+}
+
+func (c *Client) doJSON(ctx context.Context, method, p string) {
+	http.NewRequestWithContext(ctx, method, c.endpoint+p, nil)
+}
+
+func readPage[P, S any](ctx context.Context, c *Client, p string) {
+	c.doJSON(ctx, http.MethodGet, p)
+}
+
+func fetchOne[S any](ctx context.Context, c *Client, p string) {
+	c.doJSON(ctx, http.MethodGet, p)
+}
+
+func (c *Client) doWorkRequest(ctx context.Context, method string) {
+	http.NewRequestWithContext(ctx, method, c.endpoint+"/work", nil)
+}
+
+func enroll(ctx context.Context, p string) {
+	http.NewRequestWithContext(ctx, http.MethodPost, p, nil)
+}
+
+type frontendServer struct {
+	shippingAddr string
+	cartAddr     string
+	badAddr      string
+}
+
+func run(ctx context.Context, c *Client, baseURL *url.URL, id string, rev int, dyn string, dynMethod string) {
+	// Path helper + generic wrappers + fixed-path/fixed-method wrappers
+	http.NewRequestWithContext(ctx, http.MethodGet, "https://catalog.internal"+itemPath(id), nil)
+	readPage[int, string](ctx, c, "/items")
+	fetchOne[string](ctx, c, itemPath(id))
+	c.doWorkRequest(ctx, http.MethodPost)
+	enroll(ctx, "https://enroll.internal/internal/enroll")
+	// Negative controls on wrappers & path helper
+	http.NewRequestWithContext(ctx, http.MethodGet, "https://catalog.internal"+ambiguousPath(true), nil)
+	c.doWorkRequest(ctx, dynMethod)
+	enroll(ctx, dyn)
+
+	// url.URL .Path mutation (including inside a block + path.Join(u.Path, ...))
+	for _, x := range []string{id} {
+		u := *baseURL
+		u.Path = "/internal/items/" + x
+		http.NewRequestWithContext(ctx, http.MethodDelete, u.String(), nil)
+	}
+	parsed, _ := url.Parse("https://api.internal/v1")
+	u2 := *parsed
+	u2.Path = path.Join(u2.Path, "/reports", id)
+	http.NewRequestWithContext(ctx, http.MethodPost, u2.String(), nil)
+
+	// Multi-step local path concatenation
+	p := "/internal/items/" + id
+	p = p + "/result"
+	http.NewRequestWithContext(ctx, http.MethodPost, "https://jobs.internal"+p, nil)
+	p2 := "/internal/revs"
+	p2 += "/" + strconv.Itoa(rev) + "/result"
+	http.NewRequestWithContext(ctx, http.MethodPut, "https://jobs.internal"+p2, nil)
+	// Conditional append must fail closed
+	pBad := "/internal/bad"
+	if rev > 0 {
+		pBad += "/cond"
+	}
+	http.NewRequestWithContext(ctx, http.MethodGet, "https://jobs.internal"+pBad, nil)
+
+	// Struct-field env addresses
+	svc := new(frontendServer)
+	mustMapEnv(&svc.shippingAddr, "SHIPPING_ADDR")
+	svc.cartAddr = os.Getenv("CART_ADDR")
+	mustMapEnv(&svc.badAddr, "ONE_ADDR")
+	mustMapEnv(&svc.badAddr, "TWO_ADDR")
+	http.NewRequestWithContext(ctx, "POST", svc.shippingAddr+"/get-quote", nil)
+	http.NewRequestWithContext(ctx, "GET", "http://"+svc.cartAddr+"/cart", nil)
+	http.NewRequestWithContext(ctx, "DELETE", fmt.Sprintf("http://%s/cart/%s", svc.cartAddr, id), nil)
+	http.NewRequestWithContext(ctx, "GET", svc.badAddr+"/nope", nil)
+	http.NewRequestWithContext(ctx, "GET", fmt.Sprintf("http://%s/nope", dyn), nil)
+}
+`)
+	type simpleCall struct{ key, host, env string }
+	var got []simpleCall
+	for _, c := range sig.calls {
+		got = append(got, simpleCall{c.key, c.host, c.env})
+	}
+	want := []simpleCall{
+		{"GET /internal/items/{}/status", "catalog.internal", ""},
+		{"GET /v1/items", "api.internal", ""},
+		{"GET /telemetry/items", "api.internal", ""},
+		{"GET /v1/internal/items/{}/status", "api.internal", ""},
+		{"GET /telemetry/internal/items/{}/status", "api.internal", ""},
+		{"POST /v1/work", "api.internal", ""},
+		{"POST /telemetry/work", "api.internal", ""},
+		{"POST /internal/enroll", "enroll.internal", ""},
+		{"DELETE /internal/items/{}", "", ""},
+		{"POST /v1/reports/{}", "api.internal", ""},
+		{"POST /internal/items/{}/result", "jobs.internal", ""},
+		{"PUT /internal/revs/{}/result", "jobs.internal", ""},
+		{"POST /get-quote", "", "SHIPPING_ADDR"},
+		{"GET /cart", "", "CART_ADDR"},
+		{"DELETE /cart/{}", "", "CART_ADDR"},
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("got calls:\n%+v\nwant:\n%+v", got, want)
+	}
+}

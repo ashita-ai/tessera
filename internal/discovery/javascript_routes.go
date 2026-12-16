@@ -268,8 +268,86 @@ func isNextJSParamName(name string) bool {
 }
 
 func isNextJSRouteFile(relPath string) bool {
-	_, ok := nextJSRoutePath(relPath)
+	if _, ok := nextJSRoutePath(relPath); ok {
+		return true
+	}
+	_, ok := nextJSPagesAPIPath(relPath)
 	return ok
+}
+
+// Match Next.js Pages Router API files: pages/api/**/*.{ts,tsx,js,jsx,mjs,cjs}
+// or src/pages/api/..., excluding underscore-prefixed files/dirs (_app, _document, etc.).
+func nextJSPagesAPIPath(relPath string) (string, bool) {
+	slash := filepath.ToSlash(relPath)
+	base := path.Base(slash)
+	lowerBase := strings.ToLower(base)
+	var stem string
+	for _, ext := range []string{".tsx", ".ts", ".jsx", ".js", ".mjs", ".cjs"} {
+		if strings.HasSuffix(lowerBase, ext) {
+			stem = base[:len(base)-len(ext)]
+			break
+		}
+	}
+	if stem == "" {
+		return "", false
+	}
+	dir := path.Dir(slash)
+	segs := strings.Split(dir, "/")
+	apiIdx := -1
+	for i := len(segs) - 1; i >= 1; i-- {
+		if segs[i] == "api" && segs[i-1] == "pages" {
+			apiIdx = i
+			break
+		}
+	}
+	if apiIdx < 0 {
+		return "", false
+	}
+	var rawSegs []string
+	for _, seg := range segs[apiIdx+1:] {
+		if seg == "" || seg == "." {
+			continue
+		}
+		rawSegs = append(rawSegs, seg)
+	}
+	if stem != "index" {
+		rawSegs = append(rawSegs, stem)
+	}
+	urlSegs := []string{"api"}
+	for _, seg := range rawSegs {
+		if strings.HasPrefix(seg, "_") || strings.HasPrefix(seg, "@") || strings.HasPrefix(seg, "(") {
+			return "", false
+		}
+		switch {
+		case strings.HasPrefix(seg, "[[...") && strings.HasSuffix(seg, "]]"):
+			name := seg[5 : len(seg)-2]
+			if !isNextJSParamName(name) {
+				return "", false
+			}
+			urlSegs = append(urlSegs, "{"+name+"}")
+		case strings.HasPrefix(seg, "[...") && strings.HasSuffix(seg, "]"):
+			name := seg[4 : len(seg)-1]
+			if !isNextJSParamName(name) {
+				return "", false
+			}
+			urlSegs = append(urlSegs, "{"+name+"}")
+		case strings.HasPrefix(seg, "[") && strings.HasSuffix(seg, "]"):
+			name := seg[1 : len(seg)-1]
+			if !isNextJSParamName(name) {
+				return "", false
+			}
+			urlSegs = append(urlSegs, "{"+name+"}")
+		case strings.ContainsAny(seg, "[]"):
+			return "", false
+		default:
+			urlSegs = append(urlSegs, seg)
+		}
+	}
+	apiPath := normalizeRoutePath("/" + strings.Join(urlSegs, "/"))
+	if apiPath == "" {
+		return "", false
+	}
+	return apiPath, true
 }
 
 func nextJSRoutePath(relPath string) (string, bool) {
@@ -342,10 +420,13 @@ func nextJSRoutePath(relPath string) (string, bool) {
 }
 
 // analyzeNextJSRoute extracts top-level HTTP method exports from Next.js App
-// Router route.{ts,tsx,js,jsx,mjs,cjs} files using the token stream.
+// Router route.{ts,tsx,js,jsx,mjs,cjs} files and Pages Router pages/api/** files.
 func analyzeNextJSRoute(sig *codeSignals, relPath string, tokens []jsToken) {
 	apiPath, ok := nextJSRoutePath(relPath)
 	if !ok {
+		if pagesPath, ok := nextJSPagesAPIPath(relPath); ok {
+			analyzeNextJSPagesAPIRoute(sig, relPath, pagesPath, tokens)
+		}
 		return
 	}
 	braceDepth := 0
@@ -428,6 +509,185 @@ func analyzeNextJSRoute(sig *codeSignals, relPath string, tokens []jsToken) {
 			}
 			i += 1 + closeIdx
 		}
+	}
+}
+
+func analyzeNextJSPagesAPIRoute(sig *codeSignals, relPath, apiPath string, tokens []jsToken) {
+	defaultLine := 0
+	reqNames := map[string]bool{"req": true, "request": true}
+	braceDepth := 0
+	for i := 0; i < len(tokens); i++ {
+		t := tokens[i]
+		if t.literal || t.skipped {
+			continue
+		}
+		switch t.value {
+		case "{":
+			braceDepth++
+			continue
+		case "}":
+			if braceDepth > 0 {
+				braceDepth--
+			}
+			continue
+		}
+		if braceDepth != 0 {
+			continue
+		}
+		if t.value == "export" && i+1 < len(tokens) && startsTokens(tokens[i+1:], "default") {
+			if i+2 < len(tokens) && startsTokens(tokens[i+2:], "type") {
+				continue
+			}
+			defaultLine = t.line
+			// Extract first parameter name if `export default [async] function [name](param, ...)`
+			// or `export default [async] (param, ...) =>`.
+			j := i + 2
+			if j < len(tokens) && startsTokens(tokens[j:], "async") {
+				j++
+			}
+			if j < len(tokens) && startsTokens(tokens[j:], "function") {
+				j++
+				if j < len(tokens) && !tokens[j].literal && !tokens[j].skipped && jsName.MatchString(tokens[j].value) {
+					j++
+				}
+			}
+			if j < len(tokens) && startsTokens(tokens[j:], "(") {
+				if args, _ := jsArguments(tokens[j:]); len(args) > 0 && !args[0].literal && !args[0].skipped && jsName.MatchString(args[0].value) {
+					reqNames[args[0].value] = true
+				}
+			}
+			break
+		}
+		if t.value == "module" && i+3 < len(tokens) && startsTokens(tokens[i:], "module", ".", "exports", "=") {
+			defaultLine = t.line
+			break
+		}
+	}
+	if defaultLine == 0 {
+		return
+	}
+	// Also capture first param of a top-level `const handler = [async] (req, res) =>` or `function handler(req, res)`
+	for i := 0; i+3 < len(tokens); i++ {
+		if startsTokens(tokens[i:], "function") && !tokens[i+1].literal && !tokens[i+1].skipped && jsName.MatchString(tokens[i+1].value) && startsTokens(tokens[i+2:], "(") {
+			if args, _ := jsArguments(tokens[i+2:]); len(args) > 0 && !args[0].literal && !args[0].skipped && jsName.MatchString(args[0].value) {
+				reqNames[args[0].value] = true
+			}
+		}
+	}
+
+	isReqMethod := func(ts []jsToken) bool {
+		return len(ts) >= 3 && !ts[0].literal && !ts[0].skipped && reqNames[ts[0].value] && startsTokens(ts[1:], ".", "method")
+	}
+
+	methods := map[string]bool{}
+	match := jsMatchDelims(tokens)
+	for i := 0; i < len(tokens); i++ {
+		t := tokens[i]
+		if t.literal || t.skipped {
+			continue
+		}
+		// 1. switch (req.method) { case 'POST': ... }
+		if t.value == "switch" && i+5 < len(tokens) && startsTokens(tokens[i+1:], "(") {
+			closeP := match[i+1]
+			if closeP == i+5 && isReqMethod(tokens[i+2:closeP]) && closeP+1 < len(tokens) && startsTokens(tokens[closeP+1:], "{") {
+				closeB := match[closeP+1]
+				if closeB > closeP+1 {
+					depth := 0
+					for k := closeP + 2; k < closeB; k++ {
+						if tokens[k].literal || tokens[k].skipped {
+							continue
+						}
+						switch tokens[k].value {
+						case "{":
+							depth++
+						case "}":
+							depth = max(0, depth-1)
+						case "case":
+							if depth == 0 && k+2 < closeB && tokens[k+1].literal && startsTokens(tokens[k+2:], ":") {
+								m := strings.ToUpper(tokens[k+1].value)
+								if isNextJSHTTPMethod(m) {
+									methods[m] = true
+								}
+							}
+						}
+					}
+				}
+			}
+		}
+		// 2. req.method === 'POST' / == / !== / !=
+		if isReqMethod(tokens[i:]) && i+5 < len(tokens) {
+			opStart := i + 3
+			var litIdx int
+			switch {
+			case startsTokens(tokens[opStart:], "=", "=", "=") || startsTokens(tokens[opStart:], "!", "=", "="):
+				litIdx = opStart + 3
+			case startsTokens(tokens[opStart:], "=", "=") || startsTokens(tokens[opStart:], "!", "="):
+				litIdx = opStart + 2
+			}
+			if litIdx > 0 && litIdx < len(tokens) && tokens[litIdx].literal {
+				m := strings.ToUpper(tokens[litIdx].value)
+				if isNextJSHTTPMethod(m) {
+					methods[m] = true
+				}
+			}
+		}
+		// 3. 'POST' === req.method / !== req.method
+		if i+5 < len(tokens) && tokens[i+1].literal == false {
+			// Checked when tokens[i] is the operator after a string literal: handled via literal check below.
+		}
+		// 4. ['GET', 'POST'].includes(req.method)
+		if t.value == "[" && match[i] > i {
+			closeArr := match[i]
+			if closeArr+7 < len(tokens) && startsTokens(tokens[closeArr+1:], ".", "includes", "(") &&
+				isReqMethod(tokens[closeArr+4:]) && startsTokens(tokens[closeArr+7:], ")") {
+				var arrMethods []string
+				valid := true
+				for _, part := range jsCallParts(tokens[i+1 : closeArr]) {
+					if len(part) != 1 || !part[0].literal {
+						valid = false
+						break
+					}
+					m := strings.ToUpper(part[0].value)
+					if !isNextJSHTTPMethod(m) {
+						valid = false
+						break
+					}
+					arrMethods = append(arrMethods, m)
+				}
+				if valid {
+					for _, m := range arrMethods {
+						methods[m] = true
+					}
+				}
+			}
+		}
+	}
+	// Reversed comparison: 'POST' === req.method / 'POST' !== req.method
+	for i := 0; i+5 < len(tokens); i++ {
+		if !tokens[i].literal {
+			continue
+		}
+		m := strings.ToUpper(tokens[i].value)
+		if !isNextJSHTTPMethod(m) {
+			continue
+		}
+		var rhsIdx int
+		switch {
+		case startsTokens(tokens[i+1:], "=", "=", "=") || startsTokens(tokens[i+1:], "!", "=", "="):
+			rhsIdx = i + 4
+		case startsTokens(tokens[i+1:], "=", "=") || startsTokens(tokens[i+1:], "!", "="):
+			rhsIdx = i + 3
+		}
+		if rhsIdx > 0 && rhsIdx+2 < len(tokens) && isReqMethod(tokens[rhsIdx:]) {
+			methods[m] = true
+		}
+	}
+	if len(methods) == 0 {
+		sig.addRoute("GET", apiPath, relPath, defaultLine)
+		return
+	}
+	for _, m := range sortedKeys(methods) {
+		sig.addRoute(m, apiPath, relPath, defaultLine)
 	}
 }
 

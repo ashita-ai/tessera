@@ -374,3 +374,136 @@ flag = os.getenv("CATALOG_URL")
 		t.Fatalf("comment/docstring host leaked or live host lost: %v", sig.calledHosts)
 	}
 }
+
+func TestPythonCrossModuleSettingsAndConstants(t *testing.T) {
+	got := scanPythonRoutes(t, map[string]string{
+		"src/app/core/config.py": `import os
+from pydantic import Field
+from pydantic_settings import BaseSettings
+
+class Settings(BaseSettings):
+    API_V1_STR: str = "/api/v1"
+    EMPTY_PREFIX: str = ""
+    FIELD_PREFIX: str = Field(default="/field")
+    ENV_FIELD: str = os.getenv("ENV_FIELD", "/envfield")
+    DYNAMIC_FIELD: str = load_prefix()
+
+settings = Settings()
+CONST_PREFIX: str = "/const"
+ENV_PREFIX = os.environ.get("ENV_PREFIX", "/env")
+`,
+		"src/app/routes/items.py": `from fastapi import APIRouter
+router = APIRouter()
+@router.get("/items")
+def list_items(): pass
+`,
+		"src/app/routes/orders.py": `from fastapi import APIRouter
+router = APIRouter(prefix="/orders")
+@router.post("")
+def create_order(): pass
+`,
+		"src/app/routes/health.py": `from fastapi import APIRouter
+router = APIRouter()
+@router.get("/ping")
+def ping(): pass
+`,
+		"src/app/main.py": `import os
+from fastapi import FastAPI
+from app.core.config import settings, CONST_PREFIX, ENV_PREFIX
+from app.routes import items, orders, health
+
+app = FastAPI()
+app.include_router(items.router, prefix=settings.API_V1_STR)
+app.include_router(orders.router, prefix=f"{settings.API_V1_STR}/shop")
+app.include_router(health.router, prefix=settings.EMPTY_PREFIX)
+app.include_router(health.router, prefix=CONST_PREFIX)
+app.include_router(health.router, prefix=ENV_PREFIX)
+app.include_router(health.router, prefix=settings.FIELD_PREFIX)
+app.include_router(health.router, prefix=settings.ENV_FIELD)
+app.include_router(health.router, prefix=os.getenv("INLINE_PREFIX", "/v2"))
+# Negative controls: must fail closed
+app.include_router(items.router, prefix=settings.UNKNOWN_FIELD)
+app.include_router(items.router, prefix=settings.DYNAMIC_FIELD)
+app.include_router(items.router, prefix=os.getenv("NO_DEFAULT"))
+app.include_router(items.router, prefix=os.getenv("DYN_DEFAULT", compute()))
+`,
+	})
+	want := map[string]string{
+		"GET /api/v1/items":        "src/app/routes/items.py:3",
+		"POST /api/v1/shop/orders": "src/app/routes/orders.py:3",
+		"GET /ping":                "src/app/routes/health.py:3",
+		"GET /const/ping":          "src/app/routes/health.py:3",
+		"GET /env/ping":            "src/app/routes/health.py:3",
+		"GET /field/ping":          "src/app/routes/health.py:3",
+		"GET /envfield/ping":       "src/app/routes/health.py:3",
+		"GET /v2/ping":             "src/app/routes/health.py:3",
+	}
+	if !maps.Equal(got, want) {
+		t.Fatalf("cross-module settings routes:\ngot:  %v\nwant: %v", got, want)
+	}
+
+	// Ambiguous config modules must fail closed.
+	ambig := scanPythonRoutes(t, map[string]string{
+		"v1/core/config.py": `class Settings(BaseSettings):
+    API_V1_STR: str = "/v1"
+settings = Settings()
+`,
+		"v2/core/config.py": `class Settings(BaseSettings):
+    API_V1_STR: str = "/v2"
+settings = Settings()
+`,
+		"app/main.py": `from fastapi import FastAPI, APIRouter
+from core.config import settings
+app = FastAPI()
+r = APIRouter()
+@r.get("/items")
+def items(): pass
+app.include_router(r, prefix=settings.API_V1_STR)
+`,
+	})
+	if len(ambig) != 0 {
+		t.Fatalf("ambiguous settings module leaked routes: %v", ambig)
+	}
+}
+
+func TestPythonAPIRouterSubclasses(t *testing.T) {
+	got := scanPythonRoutes(t, map[string]string{
+		"app/main.py": `import cadwyn
+from cadwyn import VersionedAPIRouter
+from fastapi import FastAPI
+
+app = FastAPI()
+r1 = VersionedAPIRouter(prefix="/v1")
+r2 = VersionedAPIRouter()
+r3 = cadwyn.VersionedAPIRouter(prefix="/v2")
+r4: VersionedAPIRouter = cadwyn.VersionedAPIRouter()
+bad = cadwyn.VersionedAPIRouter(prefix=dynamic_prefix())
+
+@r1.get("/books")
+def list_books(): pass
+@r2.post("/orders")
+def create_order(): pass
+@r3.delete("/items/{id}")
+def delete_item(): pass
+@r4.patch("/users/{id}")
+def update_user(): pass
+@bad.get("/secret")
+def secret(): pass
+
+app.include_router(r1)
+app.include_router(r2, prefix="/api")
+app.include_router(r3)
+app.include_router(r4)
+app.include_router(bad)
+`,
+	})
+	want := map[string]string{
+		"GET /v1/books":         "app/main.py:12",
+		"POST /api/orders":      "app/main.py:14",
+		"DELETE /v2/items/{id}": "app/main.py:16",
+		"PATCH /users/{id}":     "app/main.py:18",
+	}
+	if !maps.Equal(got, want) {
+		t.Fatalf("APIRouter subclass routes:\ngot:  %v\nwant: %v", got, want)
+	}
+}

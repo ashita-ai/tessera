@@ -262,3 +262,63 @@ func known() {
 		t.Fatalf("calls %+v want %+v", sig.calls, want)
 	}
 }
+
+func TestGoCrossFileAndImportedRouteAndPathHelpers(t *testing.T) {
+	tree := fstest.MapFS{
+		"go.mod": {Data: []byte("module example.org/app\n")},
+		"services/server/pkg/httputil/reg.go": {Data: []byte(`package httputil
+import "net/http"
+func RegisterPost(mux *http.ServeMux, p string, h http.HandlerFunc) {
+	mux.HandleFunc("POST "+p, h)
+}
+`)},
+		"services/server/helpers.go": {Data: []byte(`package server
+import "net/http"
+func registerItem(mux *http.ServeMux, name string) {
+	mux.HandleFunc("GET /v1/items/"+name, handler)
+}
+`)},
+		"services/server/routes.go": {Data: []byte(`package server
+import (
+	"net/http"
+	"example.org/app/services/server/pkg/httputil"
+)
+func initRoutes(mux *http.ServeMux) {
+	registerItem(mux, "featured")
+	httputil.RegisterPost(mux, "/v1/orders", handler)
+}
+`)},
+		"services/worker/paths.go": {Data: []byte(`package worker
+func orderPath(id string) string {
+	return "/v1/orders/" + id + "/receipt"
+}
+`)},
+		"services/worker/client.go": {Data: []byte(`package worker
+import ("context"; "net/http")
+func fetchReceipt(ctx context.Context, id string) {
+	http.NewRequestWithContext(ctx, http.MethodGet, "https://server"+orderPath(id), nil)
+}
+`)},
+	}
+	res, err := AutoDetectFS(t.TempDir(), tree, AutoDetectOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantRoutes := map[string]string{
+		"GET /v1/items/featured": "services/server/routes.go:7",
+		"POST /v1/orders":        "services/server/routes.go:8",
+	}
+	if !maps.Equal(res.RouteLocations["server"], wantRoutes) {
+		t.Fatalf("server routes = %v, want %v", res.RouteLocations["server"], wantRoutes)
+	}
+	foundCall := false
+	for _, oc := range res.OutboundCalls {
+		if oc.Consumer == "worker" && oc.OperationKey == "GET /v1/orders/{}/receipt" && oc.TargetHost == "server" {
+			foundCall = true
+			break
+		}
+	}
+	if !foundCall {
+		t.Fatalf("missing cross-file path helper outbound call: %+v", res.OutboundCalls)
+	}
+}
