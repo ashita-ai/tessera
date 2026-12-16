@@ -46,7 +46,7 @@ func (c *pyAPIClass) finish() {
 }
 
 func (c *pyAPIClass) member(file string, ts []jsToken) {
-	if c.settings == nil || ts[0].literal {
+	if c.settings == nil || ts[0].literal || ts[0].skipped {
 		return
 	}
 	if ts[0].value == "@" {
@@ -167,7 +167,7 @@ func (p *pythonRoutes) readAppBuilder(file, src string) {
 				return
 			}
 		}
-		if len(ts) < 3 || ts[0].literal {
+		if len(ts) < 3 || ts[0].literal || ts[0].skipped {
 			return
 		}
 		switch {

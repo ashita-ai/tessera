@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/ashita-ai/tessera/internal/localreview"
 )
 
 func TestReviewWorkingTree(t *testing.T) {
@@ -39,7 +41,7 @@ func TestReviewWorkingTree(t *testing.T) {
 	git("add", ".")
 	git("-c", "user.name=Tessera", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", "commit", "-qm", "baseline")
 	base := filepath.Join(dir, "api")
-	empty, err := reviewRange(t.Context(), base, "HEAD", "")
+	empty, err := localreview.Review(t.Context(), base, localreview.Options{Base: "HEAD"})
 	if err != nil || len(empty.Files) != 0 {
 		t.Fatalf("clean checkout: %+v %v", empty, err)
 	}
@@ -57,7 +59,7 @@ func TestReviewWorkingTree(t *testing.T) {
 	if err := cmd.Execute(); !errors.Is(err, ErrBreaking) {
 		t.Fatalf("expected failing verdict, got %v", err)
 	}
-	var report reviewReport
+	var report localreview.Report
 	if err := json.Unmarshal(out.Bytes(), &report); err != nil {
 		t.Fatal(err)
 	}
@@ -65,7 +67,7 @@ func TestReviewWorkingTree(t *testing.T) {
 		t.Fatalf("incorrect review: %s", out.String())
 	}
 	write("api/invalid.yaml", "[")
-	report2, err := reviewRange(t.Context(), base, "HEAD", "")
+	report2, err := localreview.Review(t.Context(), base, localreview.Options{Base: "HEAD"})
 	if err != nil || report2.Invalid != 1 || report2.Breaking != 2 {
 		t.Fatalf("invalid spec hid breaks: %+v %v", report2, err)
 	}
@@ -74,11 +76,11 @@ func TestReviewWorkingTree(t *testing.T) {
 	write("api/public.json", `{"info":{"title":"Demo"},"openapi":"3.1.0","paths":{`)
 	write("api/package.json", `{"dependencies":{"openapi":"3.1.0"},"scripts":{`)
 	git("add", "api/draft.yaml", "api/public.json", "api/package.json")
-	report3, err := reviewRange(t.Context(), base, "HEAD", "")
+	report3, err := localreview.Review(t.Context(), base, localreview.Options{Base: "HEAD"})
 	if err != nil || report3.Invalid != 3 || report3.Breaking != 2 || len(report3.Files) != len(report2.Files)+2 {
 		t.Fatalf("new invalid contracts escaped review: %+v %v", report3, err)
 	}
-	if _, err := reviewRange(t.Context(), base, "--bad-ref", ""); err == nil {
+	if _, err := localreview.Review(t.Context(), base, localreview.Options{Base: "--bad-ref"}); err == nil {
 		t.Fatal("invalid base accepted")
 	}
 }

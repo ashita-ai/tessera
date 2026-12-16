@@ -4,12 +4,53 @@ import (
 	"fmt"
 	"go/ast"
 	"go/parser"
+	"go/scanner"
 	"go/token"
 	"path"
 	"regexp"
 	"strconv"
 	"strings"
 )
+
+// Tokenize Go source using go/scanner so raw strings, rune literals and
+// comments follow Go lexical rules instead of JavaScript rules.
+func goTokens(src string) []jsToken {
+	fset := token.NewFileSet()
+	file := fset.AddFile("", fset.Base(), len(src))
+	var s scanner.Scanner
+	s.Init(file, []byte(src), nil, 0)
+	tokens := make([]jsToken, 0, min(len(src)/6, 16384))
+	for {
+		pos, tok, lit := s.Scan()
+		if tok == token.EOF {
+			break
+		}
+		line := file.Line(pos)
+		switch tok {
+		case token.ILLEGAL:
+			continue
+		case token.STRING:
+			val, err := strconv.Unquote(lit)
+			if err != nil {
+				continue
+			}
+			tokens = append(tokens, jsToken{value: val, line: line, literal: true})
+		case token.CHAR:
+			tokens = append(tokens, jsToken{line: line, skipped: true})
+		case token.SEMICOLON:
+			if lit == ";" {
+				tokens = append(tokens, jsToken{value: ";", line: line})
+			}
+		default:
+			val := lit
+			if val == "" {
+				val = tok.String()
+			}
+			tokens = append(tokens, jsToken{value: val, line: line})
+		}
+	}
+	return tokens
+}
 
 type goRegistration struct {
 	index  int

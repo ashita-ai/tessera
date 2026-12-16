@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/ashita-ai/tessera/internal/discovery"
+	"github.com/ashita-ai/tessera/internal/localreview"
 )
 
 func TestAgentWorkspaceTrace(t *testing.T) {
@@ -58,7 +59,7 @@ func TestAgentWorkspaceTrace(t *testing.T) {
 		if listed := tools.Result.Tools; len(listed) != 2 || listed[0].Name != "tessera_context" || listed[1].Name != "tessera_impact" || !listed[1].Annotations["readOnlyHint"] {
 			t.Fatal(listed)
 		}
-		var search checkoutContext
+		var search localreview.CheckoutContext
 		if err := json.Unmarshal(ctx.Result.Structured, &search); err != nil || search.Scope != "workspace" || search.TotalMatches != 1 || search.Results[0].SpecPath != "catalog/catalog.yaml" || strings.Contains(search.NextAction, "watch") {
 			t.Fatalf("context %s %v", ctx.Result.Structured, err)
 		}
@@ -93,7 +94,7 @@ func TestExploreSourceWithoutBaseline(t *testing.T) {
 		t.Helper()
 		w := httptest.NewRecorder()
 		h.ServeHTTP(w, impactRequest(`{"file":"services/web/client.ts","line":1}`))
-		var r impactReport
+		var r localreview.ImpactReport
 		if err := json.Unmarshal(w.Body.Bytes(), &r); err != nil || w.Code != 200 || r.Total != want || strings.Contains(w.Body.String(), "watch_arguments") || strings.Contains(r.NextAction, "tessera_watch") {
 			t.Fatalf("trace %d %s", w.Code, w.Body.String())
 		}
@@ -122,14 +123,14 @@ func TestWorkspaceScanTracksOnlySelectedFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer ws.Close()
-	project := &localProject{workspace: ws}
+	project := localreview.NewWorkspaceProject(ws)
 	check := func(file string, found bool) {
 		t.Helper()
 		v, err := project.Impact(t.Context(), file, 0, 5, 0)
 		if err != nil {
 			t.Fatal(err)
 		}
-		r := v.(impactReport)
+		r := v.(localreview.ImpactReport)
 		if (r.Total > 0) != found {
 			t.Fatalf("unexpected results %s %+v", file, r)
 		}
@@ -140,7 +141,11 @@ func TestWorkspaceScanTracksOnlySelectedFile(t *testing.T) {
 	if err := os.Rename(filepath.Join(p.dir, "specs/replacement"), selected); err != nil {
 		t.Fatal(err)
 	}
-	r := readContext(t, project, "editions", 5)
+	ctxRes, err := project.Context(t.Context(), "editions", 5, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := ctxRes.(localreview.CheckoutContext)
 	if r.TotalMatches < 1 {
 		t.Fatalf("edit not visible: %+v", r)
 	}

@@ -3,6 +3,8 @@ package cli
 import (
 	"strings"
 	"testing"
+
+	"github.com/ashita-ai/tessera/internal/localreview"
 )
 
 func TestHandlerWriteImpact(t *testing.T) {
@@ -53,11 +55,11 @@ paths:
 		write := r.Results[0].Write
 		switch i {
 		case 0:
-			if write == nil || *write != (handlerWrite{Line: 6, Key: "percent", Open: true}) || !strings.Contains(r.NextAction, "absent and null") {
+			if write == nil || *write != (localreview.HandlerWrite{Line: 6, Key: "percent", Open: true}) || !strings.Contains(r.NextAction, "absent and null") {
 				t.Fatalf("missing key: %s", reply.Result.Structured)
 			}
 		case 1:
-			if write == nil || *write != (handlerWrite{Line: 9, Key: "status", Named: true, Open: true}) || strings.Contains(r.NextAction, "unnamed key") {
+			if write == nil || *write != (localreview.HandlerWrite{Line: 9, Key: "status", Named: true, Open: true}) || strings.Contains(r.NextAction, "unnamed key") {
 				t.Fatalf("declared key: %s", reply.Result.Structured)
 			}
 		default:

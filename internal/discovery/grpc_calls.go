@@ -215,10 +215,15 @@ func grpcGoCalls(rel, src string, record grpcCall) {
 // Recognize JS/TS generated clients, Python stubs and Java typed stubs.
 // A constructor or type annotation alone never yields a dependency.
 func grpcStubCalls(ext, src string, record grpcCall) {
-	if ext == ".py" {
-		src = grpcPythonCode(src)
+	var tokens []jsToken
+	switch ext {
+	case ".java":
+		tokens = javaTokens(src)
+	case ".py":
+		tokens = pythonTokens(src)
+	default:
+		tokens, _ = jsTokens(src)
 	}
-	tokens, _ := jsTokens(src)
 	bindings := grpcBindings[string]{}
 	assignments := map[int]string{}
 	for i, t := range tokens {
@@ -309,37 +314,4 @@ func grpcStubCalls(ext, src string, record grpcCall) {
 			record(name, call[1].value, call[1].line)
 		}
 	}
-}
-
-// Skip Python comments and strings (including docstrings) while preserving
-// newlines for the same file:line evidence used by other languages.
-func grpcPythonCode(src string) string {
-	out := []byte(src)
-	for i := 0; i < len(src); {
-		start := i
-		switch src[i] {
-		case '#':
-			for i < len(src) && src[i] != '\n' {
-				i++
-			}
-		case '\'', '"':
-			quote := src[i : i+1]
-			if strings.HasPrefix(src[i:], strings.Repeat(quote, 3)) {
-				quote = strings.Repeat(quote, 3)
-			}
-			i += len(quote)
-			for i < len(src) && !strings.HasPrefix(src[i:], quote) {
-				if src[i] == '\\' && i+1 < len(src) {
-					i++
-				}
-				i++
-			}
-			i = min(i+len(quote), len(src))
-		default:
-			i++
-			continue
-		}
-		maskComment(src, out, start, i)
-	}
-	return string(out)
 }

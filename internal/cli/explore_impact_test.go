@@ -8,6 +8,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/ashita-ai/tessera/internal/localreview"
 )
 
 const impactHost = "127.0.0.1:8143"
@@ -78,11 +80,11 @@ func TestExploreImpactPinnedPagingAndRefresh(t *testing.T) {
 	p.write("notes.txt", "private-data")
 	head := p.save()
 	pinned, live := impactHandler(p.dir, head), impactHandler(p.dir, "")
-	query := func(t *testing.T, h http.Handler, body string) impactReport {
+	query := func(t *testing.T, h http.Handler, body string) localreview.ImpactReport {
 		t.Helper()
 		w := httptest.NewRecorder()
 		h.ServeHTTP(w, impactRequest(body))
-		var got impactReport
+		var got localreview.ImpactReport
 		if w.Code != 200 || w.Header().Get("Cache-Control") != "no-store" || w.Header().Get("Content-Type") != "application/json" || json.Unmarshal(w.Body.Bytes(), &got) != nil || strings.Contains(w.Body.String(), p.dir) || strings.Contains(w.Body.String(), "private-data") {
 			t.Fatalf("unsafe or invalid response %d %s", w.Code, w.Body.String())
 		}

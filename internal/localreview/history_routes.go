@@ -1,0 +1,130 @@
+package localreview
+
+import (
+	"context"
+	"maps"
+	"slices"
+	"time"
+
+	"github.com/ashita-ai/tessera/internal/discovery"
+)
+
+const historyRouteLimit = 3
+
+type HistoryRouteSearch struct {
+	Candidates int  `json:"candidate_pairs"`
+	Checked    int  `json:"checked_pairs"`
+	Limited    bool `json:"limited"`
+}
+
+// A literal edit is a reason to inspect a commit, never evidence of a
+// service-level removal. Check both complete trees before listing a result.
+func reviewHistoryRoutes(ctx context.Context, dir string, batch *historyBatch, entries []HistoryEntry) HistoryRouteSearch {
+	search := HistoryRouteSearch{Limited: true}
+	if batch == nil {
+		return search
+	}
+	ctx, cancel := context.WithTimeout(ctx, 18*time.Second)
+	defer cancel()
+	candidates, err := batch.routeCandidates(ctx, dir, entries)
+	if err != nil {
+		return search
+	}
+	search.Candidates = len(candidates)
+	for _, index := range candidates[:min(len(candidates), historyRouteLimit)] {
+		if ctx.Err() != nil {
+			break
+		}
+		entry := &entries[index]
+		report := &Report{BaseCommit: entry.Base, HeadCommit: entry.Head, edits: batch.edits[entry.Head]}
+		var callers reviewCallerIndex
+		callers.annotate(ctx, dir, report, true)
+		if ctx.Err() != nil || report.RouteScan == nil || report.RouteScan.Error != "" {
+			continue
+		}
+		search.Checked++
+		removed := report.RouteScan.Removed
+		if len(removed) == 0 {
+			continue
+		}
+		entry.Missing = len(removed)
+		if entry.Summary == "" {
+			entry.Summary = "HTTP registration missing from tracked source"
+		}
+		if entry.Example.FindingID == "" {
+			r := removed[0]
+			entry.Example = HistoryExample{FindingID: registrationFindingID(r), Rule: "REGISTRATION_MISSING"}
+			if safeContextHit(ContextHit{Producer: "local", Operation: r.Route}) {
+				entry.Example.Operation = r.Route
+			}
+		}
+	}
+	search.Limited = search.Checked < search.Candidates
+	return search
+}
+
+type registrationFile struct{ id, name string }
+
+// Compare within one file first. A second service can still register the
+// same method and path in the same commit. Moved routes are checked later.
+func (b *historyBatch) routeCandidates(ctx context.Context, dir string, entries []HistoryEntry) ([]int, error) {
+	files := map[registrationFile][]string{}
+	read := map[string][]string{}
+	for _, entry := range entries {
+		for _, e := range b.edits[entry.Head] {
+			if e.before == "" || !discovery.RegistrationFile(e.oldName) {
+				continue
+			}
+			for _, f := range []registrationFile{{e.before, e.oldName}, {e.after, e.name}} {
+				if _, seen := files[f]; seen || f.id == "" || !discovery.RegistrationFile(f.name) {
+					continue
+				}
+				if len(files) >= 4096 {
+					return nil, errHistoryBatch
+				}
+				files[f] = nil
+				read[f.id] = append(read[f.id], f.name)
+			}
+		}
+	}
+	if len(files) == 0 {
+		return nil, nil
+	}
+	var budget = 64 << 20
+	analyze := func(id string, raw []byte) {
+		for _, name := range read[id] {
+			budget -= len(raw)
+			if budget < 0 || len(raw) > 2<<20 || ctx.Err() != nil {
+				budget = -1
+				return
+			}
+			files[registrationFile{id, name}] = discovery.RegistrationShapes(name, string(raw))
+		}
+	}
+	for id := range read {
+		if raw, ok := b.blobs[id]; ok {
+			analyze(id, raw)
+			delete(read, id)
+		}
+	}
+	if len(read) > 0 {
+		if err := readHistoryBlobs(ctx, dir, slices.Sorted(maps.Keys(read)), analyze); err != nil {
+			return nil, err
+		}
+	}
+	if budget < 0 || ctx.Err() != nil {
+		return nil, errHistoryBatch
+	}
+	var candidates []int
+	for i, entry := range entries {
+		for _, e := range b.edits[entry.Head] {
+			before := files[registrationFile{e.before, e.oldName}]
+			after := files[registrationFile{e.after, e.name}]
+			if slices.ContainsFunc(before, func(route string) bool { _, ok := slices.BinarySearch(after, route); return !ok }) {
+				candidates = append(candidates, i)
+				break
+			}
+		}
+	}
+	return candidates, nil
+}

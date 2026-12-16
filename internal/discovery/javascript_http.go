@@ -12,6 +12,19 @@ type jsToken struct {
 	value   string
 	line    int
 	literal bool
+	skipped bool // consumed non-string literal (JS regex, Python multiline string, Go rune)
+}
+
+func startsTokens(tokens []jsToken, parts ...string) bool {
+	if len(tokens) < len(parts) {
+		return false
+	}
+	for j, p := range parts {
+		if tokens[j].literal || tokens[j].skipped || tokens[j].value != p {
+			return false
+		}
+	}
+	return true
 }
 
 // Preserve only simple leading expressions for lexical resolution. Path
@@ -132,6 +145,82 @@ func jsxOpener(tokens []jsToken, want string) int {
 	return -1
 }
 
+// Recognize JSX closing tags like </div>, </Text.Field>, or </> so
+// `<` followed by `/` is not misread as `< /regex/`.
+func isJSXClosingTag(s string) bool {
+	j := 1
+	for j < len(s) && (s[j] == ' ' || s[j] == '\t') {
+		j++
+	}
+	if j < len(s) && s[j] == '>' {
+		return true
+	}
+	if j >= len(s) || !(s[j] >= 'a' && s[j] <= 'z' || s[j] >= 'A' && s[j] <= 'Z' || s[j] == '_' || s[j] == '$') {
+		return false
+	}
+	for j < len(s) && (jsIdentifier(s[j]) || s[j] == '.' || s[j] == '-') {
+		j++
+	}
+	for j < len(s) && (s[j] == ' ' || s[j] == '\t') {
+		j++
+	}
+	return j < len(s) && s[j] == '>'
+}
+
+func jsCanStartRegex(tokens []jsToken, src string, i int) bool {
+	if len(tokens) == 0 {
+		return true
+	}
+	prev := tokens[len(tokens)-1]
+	if prev.literal || prev.skipped {
+		return false
+	}
+	switch prev.value {
+	case "(", "[", "{", ",", ";", ":", "=", "?", "!", "&", "|", "^", "*", "%", ">", "~", "/":
+		return true
+	case "<":
+		return !(i > 0 && src[i-1] == '<' && isJSXClosingTag(src[i:]))
+	case "+", "-":
+		if len(tokens) >= 2 && !tokens[len(tokens)-2].literal && !tokens[len(tokens)-2].skipped && tokens[len(tokens)-2].value == prev.value {
+			return false
+		}
+		return true
+	case "return", "throw", "case", "yield", "await", "typeof", "void", "delete", "in", "instanceof", "of", "new", "else", "do":
+		return !(len(tokens) >= 2 && !tokens[len(tokens)-2].literal && !tokens[len(tokens)-2].skipped && tokens[len(tokens)-2].value == ".")
+	}
+	return false
+}
+
+// Scan a JavaScript regex literal /pattern/flags starting at start.
+// Returns the byte offset after trailing flags and true when matched.
+func jsRegex(src string, start int) (int, bool) {
+	inClass := false
+	for i := start + 1; i < len(src); i++ {
+		switch src[i] {
+		case '\n', '\r':
+			return start, false
+		case '\\':
+			if i+1 >= len(src) || src[i+1] == '\n' || src[i+1] == '\r' {
+				return start, false
+			}
+			i++
+		case '[':
+			inClass = true
+		case ']':
+			inClass = false
+		case '/':
+			if !inClass {
+				i++
+				for i < len(src) && (src[i] >= 'a' && src[i] <= 'z' || src[i] >= 'A' && src[i] <= 'Z') {
+					i++
+				}
+				return i, true
+			}
+		}
+	}
+	return start, false
+}
+
 func jsTokens(src string) ([]jsToken, string) {
 	// Most source files average several bytes per token. Cap the hint
 	// for bundles containing very long string literals.
@@ -158,6 +247,14 @@ func jsTokens(src string) ([]jsToken, string) {
 				i = len(src)
 			}
 			masked = maskComment(src, masked, start, i)
+		case src[i] == '/' && jsCanStartRegex(tokens, src, i):
+			if end, ok := jsRegex(src, i); ok {
+				i = end
+				t.skipped = true
+			} else {
+				i++
+				t.value = "/"
+			}
 		case src[i] == '"' || src[i] == '\'' || src[i] == '`':
 			t.literal = true
 			t.value, i = jsString(src, i, 0)
@@ -173,7 +270,7 @@ func jsTokens(src string) ([]jsToken, string) {
 			i++
 			t.value = src[start:i]
 		}
-		if t.literal || t.value != "" {
+		if t.literal || t.skipped || t.value != "" {
 			tokens = append(tokens, t)
 		}
 		line += strings.Count(src[start:i], "\n")
@@ -186,46 +283,60 @@ func jsTokens(src string) ([]jsToken, string) {
 
 // Recognize request<T>(...), including object and nested generic response types.
 func jsArguments(tokens []jsToken) (args, rest []jsToken) {
-	if len(tokens) > 512 {
-		tokens = tokens[:512]
+	argsStart, argsEnd, restStart, ok := jsArgumentsRange(tokens, 0)
+	if !ok {
+		return nil, nil
 	}
-	if len(tokens) > 0 && tokens[0].value == "<" {
+	return tokens[argsStart:argsEnd], tokens[restStart:]
+}
+
+func jsArgumentsRange(tokens []jsToken, start int) (argsStart, argsEnd, restStart int, ok bool) {
+	const maxScan = 512
+	pos := start
+	limit := min(len(tokens), start+maxScan)
+	if pos < limit && !tokens[pos].literal && !tokens[pos].skipped && tokens[pos].value == "<" {
 		depth := 1
-		tokens = tokens[1:]
-		for len(tokens) > 0 && depth > 0 {
-			if !tokens[0].literal {
-				switch tokens[0].value {
+		pos++
+		for pos < limit && depth > 0 {
+			if !tokens[pos].literal && !tokens[pos].skipped {
+				switch tokens[pos].value {
 				case "<":
 					depth++
 				case ">":
-					depth--
+					if pos > start+1 && !tokens[pos-1].literal && !tokens[pos-1].skipped && tokens[pos-1].value == "=" && tokens[pos-1].line == tokens[pos].line {
+						// Arrow type `=>` inside generic type arguments.
+					} else {
+						depth--
+					}
 				}
 			}
-			tokens = tokens[1:]
+			pos++
 		}
 		if depth != 0 {
-			return nil, nil
+			return 0, 0, 0, false
 		}
 	}
-	if len(tokens) == 0 || tokens[0].value != "(" {
-		return nil, nil
+	if pos >= len(tokens) || tokens[pos].literal || tokens[pos].skipped || tokens[pos].value != "(" {
+		return 0, 0, 0, false
 	}
+	open := pos
+	end := min(len(tokens), open+maxScan)
 	depth := 0
-	for i, t := range tokens {
-		if t.literal {
+	for i := open; i < end; i++ {
+		if tokens[i].literal || tokens[i].skipped {
 			continue
 		}
-		switch t.value {
+		switch tokens[i].value {
 		case "(":
 			depth++
 		case ")":
 			depth--
 			if depth == 0 {
-				return tokens[1:i], tokens[i+1:]
+				return open + 1, i, i + 1, true
 			}
 		}
 	}
-	return nil, nil
+	return 0, 0, 0, false
 }
 
 // Append one placeholder per nonliteral operand. Stop at the end of
@@ -592,26 +703,35 @@ func jsRequestMethod(args []jsToken, method string) string {
 }
 
 func jsCallParts(args []jsToken) [][]jsToken {
-	var parts [][]jsToken
-	start, depth := 0, 0
-	for i, t := range args {
-		if t.literal {
+	spans := jsCallPartRanges(args, 0, len(args))
+	parts := make([][]jsToken, len(spans))
+	for i, span := range spans {
+		parts[i] = args[span[0]:span[1]]
+	}
+	return parts
+}
+
+func jsCallPartRanges(tokens []jsToken, start, end int) [][2]int {
+	var parts [][2]int
+	partStart, depth := start, 0
+	for i := start; i < end; i++ {
+		if tokens[i].literal || tokens[i].skipped {
 			continue
 		}
-		switch t.value {
+		switch tokens[i].value {
 		case "{", "(", "[":
 			depth++
 		case "}", ")", "]":
 			depth--
 		case ",":
 			if depth == 0 {
-				parts = append(parts, args[start:i])
-				start = i + 1
+				parts = append(parts, [2]int{partStart, i})
+				partStart = i + 1
 			}
 		}
 	}
-	if start < len(args) {
-		parts = append(parts, args[start:])
+	if partStart < end {
+		parts = append(parts, [2]int{partStart, end})
 	}
 	return parts
 }
@@ -728,6 +848,10 @@ func jsAwaitedAPI(before []jsToken) bool {
 
 func analyzeJSHTTP(sig *codeSignals, path, content string) string {
 	if !strings.Contains(content, "etch") && !strings.Contains(content, "equest") && !strings.Contains(content, "axios") && !(strings.Contains(content, "await") && strings.Contains(content, "api")) && !strings.Contains(content, "://") && !strings.Contains(content, ".env") && !reJSRoute.MatchString(content) {
+		if !strings.Contains(content, "//") && !strings.Contains(content, "/*") {
+			return content
+		}
+		_, content = jsTokens(content)
 		return content
 	}
 	tokens, content := jsTokens(content)
@@ -742,12 +866,12 @@ func analyzeJSHTTP(sig *codeSignals, path, content string) string {
 	}
 	scope := &jsScope{}
 	for i, t := range tokens {
-		if t.literal {
+		if t.literal || t.skipped {
 			continue
 		}
 		switch t.value {
 		case "import":
-			if len(tokens)-i >= 6 && jsSequence(tokens[i:], "import", "{", "useQuery", "}", "from") && tokens[i+5].literal && tokens[i+5].value == "@tanstack/react-query" {
+			if len(tokens)-i >= 6 && startsTokens(tokens[i:], "import", "{", "useQuery", "}", "from") && tokens[i+5].literal && tokens[i+5].value == "@tanstack/react-query" {
 				scope.bind("useQuery", jsBinding{queryHook: true})
 			}
 			if i+3 < len(tokens) && jsName.MatchString(tokens[i+1].value) && tokens[i+2].value == "from" &&

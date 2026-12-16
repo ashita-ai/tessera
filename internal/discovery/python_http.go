@@ -134,7 +134,7 @@ func analyzePythonHTTP(sig *codeSignals, file, src string) {
 		if startsTokens(ts, "async") {
 			ts = ts[1:]
 		}
-		if len(ts) == 0 || ts[0].literal {
+		if len(ts) == 0 || ts[0].literal || ts[0].skipped {
 			return
 		}
 		if startsTokens(ts, "def") || startsTokens(ts, "class") {
@@ -285,8 +285,7 @@ func pyFString(raw string, depth int) pyURL {
 	}
 	var args [][]jsToken
 	pattern := pyInterpolation.ReplaceAllStringFunc(raw, func(part string) string {
-		arg, _ := jsTokens(part[1 : len(part)-1])
-		args = append(args, arg)
+		args = append(args, pythonTokens(part[1:len(part)-1]))
 		return "{}"
 	})
 	return pyFormatURL(pattern, args, depth)

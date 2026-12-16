@@ -1,0 +1,225 @@
+package cli
+
+import (
+	"fmt"
+	"io"
+
+	"github.com/ashita-ai/tessera/internal/localreview"
+)
+
+func printReport(w io.Writer, r *localreview.Report) {
+	if r.Frozen() {
+		fmt.Fprintln(w, "Compatibility freeze active. Go JSON advisories, missing HTTP registrations and incomplete comparisons also block this check.")
+	}
+	if r.HeadCommit != "" {
+		fmt.Fprintf(w, "Comparing %.12s → %.12s\n", r.BaseCommit, r.HeadCommit)
+	}
+	if r.WireScan != nil {
+		printWireScan(w, r.WireScan)
+	}
+	if r.RouteScan != nil {
+		printRouteScan(w, r.RouteScan)
+	}
+	if scan := r.CallerScan; scan != nil {
+		fmt.Fprintf(w, "Caller scan at %.12s. %s\n", scan.Commit, scan.Summary)
+		if scan.Error != "" {
+			fmt.Fprintf(w, "  Caller scan failed. %s\n", scan.Error)
+		}
+	}
+	if len(r.Files) == 0 {
+		if r.WireScan != nil || r.HeadCommit != "" {
+			fmt.Fprintln(w, "No tracked API specification changes.")
+			return
+		}
+		fmt.Fprintf(w, "No tracked contract changes against %s. Stage new specs or run tessera scan . to explore services.\n", r.Base)
+		return
+	}
+	for _, file := range r.Files {
+		if file.Error != "" {
+			fmt.Fprintf(w, "%s  [ERROR] %s\n", file.Path, file.Error)
+			if ref := file.Reference; ref != nil {
+				fmt.Fprintf(w, "  Check the local schema reference in the %s at line %d.\n", ref.Side, ref.Lines[0])
+			}
+			printPartialReview(w, file.Partial)
+			continue
+		}
+		fmt.Fprintf(w, "%s  %s  %s\n", file.Path, file.Diff.Protocol, file.Diff.Summary)
+		for _, ch := range file.Diff.Changes {
+			fmt.Fprintf(w, "  [%s] %s  %s\n", ch.Severity, ch.Code, ch.Message)
+			if ch.Suggestion != "" {
+				fmt.Fprintf(w, "    %s\n", ch.Suggestion)
+			}
+		}
+		printReviewCallers(w, file)
+	}
+	fmt.Fprintf(w, "\nCompared %d tracked contract(s) with %s. %d breaking change(s), %d invalid file(s).\n", len(r.Files), r.Base, r.Breaking, r.Invalid)
+}
+
+func printPartialReview(w io.Writer, p *localreview.PartialReview) {
+	if p == nil {
+		return
+	}
+	cause := "duplicate paths"
+	if p.Reason == "unresolved_schema" {
+		cause = "paths with unresolved references"
+	}
+	fmt.Fprintf(w, "  Possible changes outside %s (%d excluded). Repair the contract and compare again.\n", cause, p.Excluded)
+	for _, h := range p.Hints {
+		fmt.Fprintf(w, "    %s  %s  %s\n", h.Operation, h.Field, h.Summary)
+		if h.Test != "" {
+			fmt.Fprintf(w, "      %s\n", h.Test)
+		}
+	}
+	if p.Omitted > 0 {
+		fmt.Fprintf(w, "    %d additional hints omitted.\n", p.Omitted)
+	}
+}
+
+func printWireScan(w io.Writer, scan *localreview.WireScan) {
+	if scan.Error != "" {
+		fmt.Fprintf(w, "Go JSON review incomplete. %s\n", scan.Error)
+		return
+	}
+	if len(scan.Groups) > 0 {
+		fmt.Fprintf(w, "Go JSON advisory (%d). Check older senders and readers before rolling out.\n", len(scan.Groups))
+	}
+	for i, g := range scan.Groups {
+		if i == 12 {
+			fmt.Fprintln(w, "  Use --format json for the remaining groups.")
+			break
+		}
+		label := g.Kind
+		if g.Candidate {
+			label = "possible rename"
+		}
+		fmt.Fprintf(w, "  [%s] %q", label, g.Before)
+		switch g.Kind {
+		case "renamed":
+			fmt.Fprintf(w, " → %q", g.After)
+		case "shape_changed":
+			fmt.Fprintf(w, "  %s → %s", g.Changes[0].BeforeShape, g.Changes[0].AfterShape)
+		}
+		fmt.Fprintln(w)
+		if e := g.Example; e != nil {
+			label := "default reader skips the unknown key"
+			if e.Outcome == "incompatible_type" {
+				label = "reader rejects the value type"
+			}
+			if e.Direction == "new_to_old" {
+				fmt.Fprintf(w, "    Synthetic new payload %s → old %s in this single-field model.\n", e.Payload, label)
+			} else {
+				fmt.Fprintf(w, "    Synthetic old payload %s → %s in this single-field model.\n", e.Payload, label)
+			}
+		}
+		for j, s := range g.Changes {
+			if j == 6 {
+				fmt.Fprintf(w, "    %d more types. Use --format json.\n", len(g.Changes)-j)
+				break
+			}
+			fmt.Fprintf(w, "    %s.%s.%s  %s → %s\n", s.Package, s.Type, s.Field, s.PreviousLocation, s.Location)
+			for _, c := range s.Calls[:min(3, len(s.Calls))] {
+				pair := c.Producer
+				if c.Consumer != "" {
+					pair = c.Consumer + " → " + pair
+				}
+				fmt.Fprintf(w, "      Base %s  %s  %s  decode %s\n", c.Role, pair, c.Operation, c.Decode)
+				if c.Call != "" {
+					fmt.Fprintf(w, "        Request %s\n", c.Call)
+				}
+				if c.Registration != "" {
+					fmt.Fprintf(w, "        Registration %s\n", c.Registration)
+				}
+			}
+			for _, u := range s.Uses[:min(3, len(s.Uses))] {
+				fmt.Fprintf(w, "      Base %s  %s", u.Kind, u.Location)
+				if u.Symbol != "" {
+					fmt.Fprintf(w, "  %s", u.Symbol)
+				}
+				if u.Helper != "" {
+					fmt.Fprintf(w, " via %s", u.Helper)
+				}
+				fmt.Fprintln(w)
+			}
+		}
+	}
+	if len(scan.Groups) > 0 {
+		fmt.Fprintln(w, "  Unknown keys can be silently ignored. Test old → new and new → old payloads and assert the decoded values.")
+	}
+	for i, issue := range scan.Issues {
+		if i == 5 {
+			fmt.Fprintf(w, "  %d more comparison issues. Use --format json.\n", len(scan.Issues)-i)
+			break
+		}
+		fmt.Fprintf(w, "  [incomplete] %s  %s\n", issue.Location, issue.Message)
+	}
+	if len(scan.Groups) == 0 && len(scan.Issues) == 0 {
+		fmt.Fprintf(w, "Go JSON review compared %d package(s). No matching field losses detected.\n", scan.Packages)
+	}
+}
+
+func printReviewCallers(w io.Writer, f localreview.File) {
+	const limit = 20
+	if len(f.Callers) > 0 {
+		fmt.Fprintf(w, "  Possible callers in the base revision (%d)\n", len(f.Callers))
+		for _, d := range f.Callers[:min(len(f.Callers), limit)] {
+			fmt.Fprintf(w, "    %s -> %s  %s  %s\n", d.Consumer, d.Producer, d.OperationKey, d.Evidence)
+		}
+		if n := len(f.Callers) - limit; n > 0 {
+			fmt.Fprintf(w, "    %d more. Use --format json for every match.\n", n)
+		}
+	}
+	if f.CallerNote != "" {
+		fmt.Fprintf(w, "  %s\n", f.CallerNote)
+	}
+}
+
+func printRouteScan(w io.Writer, scan *localreview.RouteScan) {
+	if scan.Error != "" {
+		fmt.Fprintf(w, "HTTP route check failed. %s\n", scan.Error)
+		return
+	}
+	if len(scan.Removed) == 0 {
+		fmt.Fprintln(w, "No missing HTTP registrations detected.")
+		return
+	}
+	fmt.Fprintf(w, "HTTP route advisory against %.12s (%d). %s\n", scan.Commit, len(scan.Removed), scan.Summary)
+	const limit = 20
+	for i, r := range scan.Removed {
+		if i == limit {
+			fmt.Fprintln(w, "  Use --format json for every route and caller.")
+			break
+		}
+		fmt.Fprintf(w, "  %s  %s  %s\n", r.ServiceName, r.Route, r.Location)
+		if r.SpecPath != "" {
+			fmt.Fprintf(w, "    Documented in %s as %s\n", r.SpecPath, r.Operation)
+		}
+		if r.Guidance != "" {
+			fmt.Fprintf(w, "    %s\n", r.Guidance)
+		}
+		for _, location := range r.TestReferences {
+			fmt.Fprintf(w, "    Changed test file mentions this method and path at %s. Check the assertion.\n", location)
+		}
+		for j, p := range r.Probes {
+			if j == 5 {
+				fmt.Fprintf(w, "    %d more probe references. Use --format json for all matches.\n", len(r.Probes)-j)
+				break
+			}
+			if p.Chart != "" {
+				fmt.Fprintf(w, "    Possible %s in Helm chart %s  %s  Render the chart to verify.\n", p.Kind, p.Chart, p.Location)
+				continue
+			}
+			target := p.Workload
+			if p.Namespace != "" {
+				target = p.Namespace + "/" + target
+			}
+			fmt.Fprintf(w, "    Current %s in %s  %s\n", p.Kind, target, p.Location)
+		}
+		for j, c := range r.Callers {
+			if j == 5 {
+				fmt.Fprintf(w, "    %d more call sites. Use --format json for all matches.\n", len(r.Callers)-j)
+				break
+			}
+			fmt.Fprintf(w, "    Possible caller %s  %s\n", c.Consumer, c.Evidence)
+		}
+	}
+}

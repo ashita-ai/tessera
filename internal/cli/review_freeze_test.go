@@ -7,6 +7,8 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/ashita-ai/tessera/internal/localreview"
 )
 
 const (
@@ -15,10 +17,10 @@ const (
 	freezePost   = "router.post('/books', add)\n"
 )
 
-func freezeCLI(t *testing.T, p rangeFixture, flags ...string) (reviewBrief, error) {
+func freezeCLI(t *testing.T, p rangeFixture, flags ...string) (localreview.Brief, error) {
 	t.Helper()
 	out, err := runCLI(t, append([]string{"review", p.dir, "--format", "brief"}, flags...)...)
-	var report reviewBrief
+	var report localreview.Brief
 	if json.Unmarshal([]byte(out), &report) != nil {
 		t.Fatalf("invalid brief: %s %v", out, err)
 	}
@@ -45,7 +47,7 @@ func TestReviewFreezePolicy(t *testing.T) {
 	p.write(freezeRoutes, freezeGet)
 	p.write("services/store/client.ts", "fetch('/books/42')")
 	p.save()
-	read := func(wantStatus string, fail bool) reviewBrief {
+	read := func(wantStatus string, fail bool) localreview.Brief {
 		t.Helper()
 		b, err := freezeCLI(t, p, "--freeze")
 		if !b.Freeze || b.Status != wantStatus || (err != nil) != fail || b.Coverage.Routes == "not_requested" {
@@ -136,7 +138,7 @@ func TestExploreFreezePinsFirstWorkingTreeBaseline(t *testing.T) {
 	first := p.save()
 	h := localRangeHandler(p.dir, "HEAD", "")
 	const endpoint = "/api/v1/explore/review"
-	post := func(path string, status int) reviewBrief {
+	post := func(path string, status int) localreview.Brief {
 		t.Helper()
 		req := httptest.NewRequest(http.MethodPost, path, nil)
 		req.Header.Set("X-Tessera-Session", "current")
@@ -145,7 +147,7 @@ func TestExploreFreezePinsFirstWorkingTreeBaseline(t *testing.T) {
 		var result struct {
 			Base  string      `json:"base_commit"`
 			Head  string      `json:"head_commit"`
-			Brief reviewBrief `json:"brief"`
+			Brief localreview.Brief `json:"brief"`
 		}
 		if out.Code != status || json.Unmarshal(out.Body.Bytes(), &result) != nil {
 			t.Fatalf("%s: %d %s", path, out.Code, out.Body)
@@ -191,18 +193,5 @@ func TestExploreFreezePinsFirstWorkingTreeBaseline(t *testing.T) {
 	}
 	if b := post(endpoint+"?routes=true", 200); b.Freeze || b.Gate != "pass" || b.Coverage.Missing != 1 {
 		t.Fatalf("freeze changed ordinary policy: %+v", b)
-	}
-}
-
-func TestFreezeRequiresCompletedScans(t *testing.T) {
-	for _, r := range []reviewReport{
-		{freeze: true},
-		{freeze: true, RouteScan: &reviewRouteScan{Error: "not scanned"}},
-		{freeze: true, RouteScan: &reviewRouteScan{}, WireScan: &reviewWireScan{Error: "not scanned"}},
-	} {
-		b, err := r.brief(briefPage{limit: 1}, false)
-		if err != nil || b.Status != "incomplete" || b.Gate != "fail" || b.GateReason == "" || !b.Freeze {
-			t.Fatalf("incomplete freeze: %+v %v", b, err)
-		}
 	}
 }

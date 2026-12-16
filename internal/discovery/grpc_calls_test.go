@@ -78,6 +78,22 @@ def another():
     stub.List(req)
 stub = pb.LedgerStub(conn)
 stub.Archive(req)`, []string{"Ledger/Read:3", "Report/List:11", "Ledger/Archive:13"}},
+		{"Python floor division and mixed tab indentation", ".py", "stub = pb.LedgerStub(conn)\n" +
+			"def run(total, page_size):\n" +
+			"    if total:\n" +
+			"\tpages = total // page_size; stub.Read(req)\n" +
+			"    stub.Archive(req)\n", []string{"Ledger/Read:4", "Ledger/Archive:5"}},
+		{"Java text blocks ignore embedded stubs", ".java", `class Client {
+    LedgerBlockingStub ledger;
+    String sample = """
+        ReportBlockingStub fake;
+        fake.list(req);
+        ledger.archive(req);
+    """;
+    void run() {
+        ledger.read(req);
+    }
+}`, []string{"Ledger/read:9"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var got []string

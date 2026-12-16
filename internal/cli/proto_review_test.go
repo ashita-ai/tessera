@@ -11,6 +11,7 @@ import (
 
 	"github.com/ashita-ai/tessera/internal/domain"
 	grpcengine "github.com/ashita-ai/tessera/internal/engine/grpc"
+	"github.com/ashita-ai/tessera/internal/localreview"
 )
 
 const protoOrders = `syntax="proto3"; package shop;
@@ -48,7 +49,7 @@ func TestReviewChangedProtoImport(t *testing.T) {
 	git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", "commit", "-qm", "initial")
 	write("messages.proto", strings.Replace(protoMessages, "string currency=1;", "", 1))
 	for _, scope := range []string{root, dir} {
-		report, err := reviewRange(t.Context(), scope, "HEAD", "")
+		report, err := localreview.Review(t.Context(), scope, localreview.Options{Base: "HEAD"})
 		if err != nil || report.Invalid != 0 || len(report.Files) != 2 {
 			t.Fatalf("review: %+v, %v", report, err)
 		}
@@ -65,7 +66,7 @@ func TestReviewChangedProtoImport(t *testing.T) {
 	if err := os.Remove(filepath.Join(dir, "messages.proto")); err != nil {
 		t.Fatal(err)
 	}
-	report, err := reviewRange(t.Context(), dir, "HEAD", "")
+	report, err := localreview.Review(t.Context(), dir, localreview.Options{Base: "HEAD"})
 	if err != nil || report.Invalid != 1 || report.Breaking != 1 || !strings.Contains(report.Files[1].Error, "messages.proto") {
 		t.Fatalf("missing import: %+v, %v", report, err)
 	}
@@ -122,7 +123,7 @@ func TestReviewNewProtoImportAmbiguity(t *testing.T) {
 	check()
 	head := p.save()
 	check("--head", head)
-	h, err := recentHistory(t.Context(), p.dir, head)
+	h, err := localreview.RecentHistory(t.Context(), p.dir, head)
 	if err != nil || h.Incomplete != 1 || len(h.Entries) != 1 || h.Entries[0].Invalid != 1 || h.Entries[0].Contracts != 2 {
 		t.Fatalf("history missed import ambiguity: %v %+v", err, h)
 	}

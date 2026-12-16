@@ -39,7 +39,8 @@ For an offline workspace, run `./bin/tessera explore testdata/storefront testdat
 
 | Change | Start here |
 |---|---|
-| Commands, local review and demo | `cmd/tessera/main.go` delegates to `internal/cli/` |
+| Commands, terminal output, server wiring and demo | `cmd/tessera/main.go` delegates to `internal/cli/` |
+| Local Git review, history, impact, context, watches and explore sessions | `internal/localreview/` |
 | Go message comparisons and reference evidence | `internal/wire/`, `internal/wireuse/`, `internal/gosource/` |
 | Repository, Compose or Kubernetes discovery | `internal/discovery/` |
 | OTLP, graph, blast radius and drift | `internal/topology/` |

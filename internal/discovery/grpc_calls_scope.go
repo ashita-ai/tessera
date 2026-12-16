@@ -98,8 +98,7 @@ func grpcPythonScopes(tokens []jsToken, src string) []*grpcStubScope {
 			scope = scope.parent
 		}
 		if depth == 0 && newLine {
-			line := lines[t.line-1]
-			indent = len(line) - len(strings.TrimLeft(line, " \t"))
+			indent = pythonLineIndent(lines[t.line-1])
 			for len(indents) > 0 && indent <= indents[len(indents)-1] {
 				indents = indents[:len(indents)-1]
 				scope = scope.parent

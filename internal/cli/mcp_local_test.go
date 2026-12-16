@@ -10,6 +10,8 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/ashita-ai/tessera/internal/localreview"
 )
 
 type localReply struct {
@@ -103,12 +105,12 @@ func TestLocalAgentFlow(t *testing.T) {
 		t.Fatalf("missing context: %s", got[0].Result.Structured)
 	}
 	var list struct {
-		History reviewHistory `json:"history"`
+		History localreview.History `json:"history"`
 	}
 	if err := json.Unmarshal(got[3].Result.Structured, &list); err != nil || len(list.History.Entries) != 1 || list.History.Entries[0].Head != head {
 		t.Fatalf("history omitted breaking pair: %+v, %v", list, err)
 	}
-	var working, review reviewBrief
+	var working, review localreview.Brief
 	if err := json.Unmarshal(got[1].Result.Structured, &working); err != nil || working.Base != head || working.Status != "no_findings" {
 		t.Fatalf("working: %+v %v", working, err)
 	}
@@ -162,10 +164,10 @@ func TestBriefPages(t *testing.T) {
 	}
 	p.save()
 	p.write("catalog/openapi.yaml", strings.ReplaceAll(callerSpec, "    get: {}\n", ""))
-	read := func(args ...string) reviewBrief {
+	read := func(args ...string) localreview.Brief {
 		t.Helper()
 		out, err := runCLI(t, append([]string{"review", p.dir, "-f", "brief", "--limit", "1"}, args...)...)
-		var b reviewBrief
+		var b localreview.Brief
 		if !errors.Is(err, ErrBreaking) || json.Unmarshal([]byte(out), &b) != nil || len(b.Findings) != 1 || b.Gate != "fail" {
 			t.Fatalf("brief: %s %v", out, err)
 		}
@@ -197,7 +199,7 @@ func TestBriefCanOmitSourceScans(t *testing.T) {
 	p.save()
 	p.write("api/spec.graphql", "type Query { id: ID }")
 	out, err := runCLI(t, "review", p.dir, "-f", "brief", "--routes=false", "--callers=false")
-	var b reviewBrief
+	var b localreview.Brief
 	if !errors.Is(err, ErrBreaking) || json.Unmarshal([]byte(out), &b) != nil || b.Coverage.Routes != "not_requested" || b.Coverage.Callers != "not_requested" {
 		t.Fatalf("unexpected scan %s %v", out, err)
 	}
@@ -222,7 +224,7 @@ func TestLocalFreeze(t *testing.T) {
 		t.Fatalf("invalid or ordinary request got unexpected response: %+v", got)
 	}
 
-	project, err := newLocalProject(t.Context(), p.dir, "HEAD", "", false, false)
+	project, err := localreview.NewProject(t.Context(), p.dir, "HEAD", "", false, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -232,7 +234,7 @@ func TestLocalFreeze(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		brief := result.(reviewBrief)
+		brief := result.(localreview.Brief)
 		if brief.Base != wantBase || brief.Gate != gate || brief.Freeze != freeze {
 			t.Fatalf("wrong baseline or decision: %+v", brief)
 		}

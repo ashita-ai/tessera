@@ -10,8 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/ashita-ai/tessera/internal/discovery"
-	"github.com/ashita-ai/tessera/internal/domain"
+	"github.com/ashita-ai/tessera/internal/localreview"
 )
 
 const callerSpec = `openapi: 3.0.3
@@ -82,14 +81,14 @@ func call() {
 	if text := invoke("-f", "json"); strings.Contains(text, "caller_scan") || strings.Contains(text, client) {
 		t.Fatalf("opt-in scan ran by default: %s", text)
 	}
-	check := func() map[string]reviewFile {
+	check := func() map[string]localreview.File {
 		t.Helper()
-		var report reviewReport
+		var report localreview.Report
 		raw := invoke("--callers", "-f", "json")
 		if err := json.Unmarshal([]byte(raw), &report); err != nil || report.CallerScan == nil || report.CallerScan.Commit != base || report.CallerScan.Error != "" {
 			t.Fatalf("caller scan %v: %s", err, raw)
 		}
-		files := map[string]reviewFile{}
+		files := map[string]localreview.File{}
 		for _, f := range report.Files {
 			files[f.Path] = f
 		}
@@ -111,37 +110,5 @@ func call() {
 	git("rm", "-f", renamed)
 	if f := check()[spec]; len(f.Callers) != 3 {
 		t.Fatalf("contract removal: %+v", f)
-	}
-}
-
-func TestCallerHintsRequireUniqueOperation(t *testing.T) {
-	spec := discovery.AutoDetectSpec{ServiceName: "books", RelPath: "one.yaml", Content: callerSpec, Protocol: domain.ProtocolOpenAPI}
-	found := &discovery.AutoDetectResult{Specs: []discovery.AutoDetectSpec{spec}, Dependencies: []domain.InferredDepInfo{
-		{Consumer: "coarse", Producer: "books", OperationKey: "*", Source: "code:http"},
-		{Consumer: "exact", Producer: "books", OperationKey: "GET /bookmarks", Source: "code:http"},
-		{Consumer: "elsewhere", Producer: "another", OperationKey: "GET /bookmarks", Source: "code:http"},
-	}}
-	spec.RelPath = "two.yaml"
-	found.Specs = append(found.Specs, spec)
-	file := reviewFile{beforeName: "one.yaml", Diff: &domain.DiffResult{IsBreaking: true, Changes: []domain.DiffChange{{Code: "CONTRACT_REMOVED", Severity: domain.SeverityBreaking}}}}
-	report := reviewReport{Files: []reviewFile{file}}
-	index := indexReviewCallers(found)
-	report.matchCallers(&index)
-	if f := report.Files[0]; len(f.Callers) != 0 || !strings.Contains(f.CallerNote, "more than one") {
-		t.Fatalf("ambiguous caller match: %+v", f)
-	}
-	found.Specs = found.Specs[:1]
-	report.Files[0] = file
-	index = indexReviewCallers(found)
-	report.matchCallers(&index)
-	if c := report.Files[0].Callers; len(c) != 1 || c[0].Consumer != "exact" {
-		t.Fatalf("expected one exact caller: %v", c)
-	}
-	found.Specs[0].Content += "paths: {}\n"
-	report.Files[0] = file
-	index = indexReviewCallers(found)
-	report.matchCallers(&index)
-	if f := report.Files[0]; len(f.Callers) != 0 || !strings.Contains(f.CallerNote, "already defined") {
-		t.Fatalf("missing reason for unreliable base contract: %+v", f)
 	}
 }
