@@ -11,6 +11,7 @@ import { ActivityFeed, type ActivityItem } from "@/components/shared/ActivityFee
 import { operationPreview, topologySource } from "@/components/graph/topologyLayout";
 import { useTopologyView } from "@/components/graph/useTopologyView";
 import { cachedHealthQuery, emptyScanHint, exploreNavigation, overviewCounts, serviceContext } from "@/lib/explore";
+import { buildNodeImpactIndex, describeExposedSurface, summarizeTopologyImpact } from "@/lib/impactSummary";
 import { traceRefreshIntervals } from "@/lib/traceSetup";
 import { ExploreGroupCard } from "@/components/graph/ExploreGroupCard";
 import { ExploreSummary } from "@/components/graph/ExploreSummary";
@@ -205,9 +206,93 @@ export function OverviewPage() {
     pendingCount: pendingChangeSets.length,
   });
 
+  const nodeImpactIndex = useMemo(
+    () => buildNodeImpactIndex(graph.nodes, graph.edges),
+    [graph.nodes, graph.edges],
+  );
+  const impactSummary = useMemo(
+    () => summarizeTopologyImpact(graph.nodes, graph.edges),
+    [graph.nodes, graph.edges],
+  );
+  const hasRuntimeTraffic = impactSummary.hasRuntimeTraffic || kpis.serverRequests > 0;
+  const topImpacted = impactSummary.topImpactedServices[0];
+
   const activityItems = useMemo(
     () => (auditData?.events ?? []).slice(0, 8).map(auditToActivity),
     [auditData],
+  );
+
+  const staticMetrics = (
+    <div className="stagger grid grid-cols-2 gap-3 lg:grid-cols-4">
+      <StatCard
+        label="Services"
+        value={topoData ? impactSummary.serviceCount : kpis.services}
+        sublabel={
+          impactSummary.infraCount > 0
+            ? `+${impactSummary.infraCount} infra/external`
+            : undefined
+        }
+        href="/services"
+      />
+      <StatCard
+        label="Operation Links"
+        value={formatCompact(impactSummary.exactOpLinks + impactSummary.wildcardLinks)}
+        sublabel={
+          impactSummary.wildcardLinks > 0
+            ? `${impactSummary.exactOpLinks} exact · ${impactSummary.wildcardLinks} wildcard`
+            : impactSummary.exactOpLinks > 0
+              ? `${impactSummary.exactOpLinks} exact`
+              : "none mapped"
+        }
+        href="/services"
+      />
+      <StatCard
+        label="Exposed Ops"
+        value={formatCompact(impactSummary.totalExposedOps)}
+        sublabel={
+          [
+            typeof kpis.activeContracts === "number" && kpis.activeContracts > 0
+              ? `${kpis.activeContracts} ${kpis.activeContracts === 1 ? "contract" : "contracts"}`
+              : "",
+            impactSummary.totalWorkflows > 0
+              ? `${impactSummary.totalWorkflows} ${impactSummary.totalWorkflows === 1 ? "workflow" : "workflows"}`
+              : "",
+            impactSummary.totalTopics > 0
+              ? `${impactSummary.totalTopics} ${impactSummary.totalTopics === 1 ? "topic" : "topics"}`
+              : "",
+          ]
+            .filter(Boolean)
+            .join(" · ") || "contracts & routes"
+        }
+        href="/contracts"
+      />
+      {pendingChangeSets.length > 0 ? (
+        <StatCard
+          label="Pending Reviews"
+          value={kpis.pendingChangeSets}
+          alert
+          sublabel={singleReview ? `Review ${singleReview.service_name} →` : "Review queue →"}
+          href={singleReview ? `/changesets/${singleReview.id}` : "/changesets?status=pending"}
+        />
+      ) : topImpacted ? (
+        <StatCard
+          label="Highest Impact"
+          value={topImpacted.node.name}
+          valueClassName="font-mono text-base sm:text-lg truncate"
+          sublabel={`${topImpacted.consumerCount} ${topImpacted.consumerCount === 1 ? "caller" : "callers"}${
+            topImpacted.incomingOpCount > 0 ? ` · ${topImpacted.incomingOpCount} op links` : ""
+          }`}
+          onClick={() => setSelectedId(topImpacted.node.id)}
+        />
+      ) : (
+        <StatCard
+          label="Highest Impact"
+          value="—"
+          sublabel="No callers mapped"
+          href="/services"
+        />
+      )}
+    </div>
   );
 
   const metrics = (
@@ -240,6 +325,8 @@ export function OverviewPage() {
       />
     </div>
   );
+
+  const activeMetrics = !explore && !hasRuntimeTraffic ? staticMetrics : metrics;
 
   return (
     <div className="space-y-5 animate-enter">
@@ -291,7 +378,7 @@ export function OverviewPage() {
       )}
 
       {singleReview && <PendingReview review={singleReview} />}
-      {!explore && !singleReview && metrics}
+      {!explore && !singleReview && activeMetrics}
 
       {/* Main Split: Topology Graph + Right Intelligence Rail */}
       <div className={cn("grid gap-5", !largeMap && "xl:grid-cols-[minmax(0,1fr)_350px]")}>
@@ -486,6 +573,21 @@ export function OverviewPage() {
                   : 0);
               const nodeKind = normalizeNodeKind(selectedNode.kind);
               const nodeLang = selectedNode.language || selectedDetail?.service?.language;
+              const nodeImpact = nodeImpactIndex.get(selectedNode.id);
+              const consumers = nodeImpact?.consumers ?? [];
+              const dependencies = nodeImpact?.dependencies ?? [];
+              const exposedSurface = describeExposedSurface(selectedNode, needs?.exposed_routes);
+              const interfaceCount = selectedDetail?.interfaces?.length ?? selectedNode.interface_count;
+              const hasInferredSurface =
+                exposedSurface.workflowCount > 0 ||
+                exposedSurface.topicCount > 0 ||
+                exposedSurface.codeRouteCount > 0 ||
+                (needs?.exposed_routes?.length ?? 0) > 0;
+              const exposesHeader = interfaceCount > 0
+                ? `Exposes (${interfaceCount})`
+                : hasInferredSurface
+                  ? `Exposes (${exposedSurface.label})`
+                  : "Exposes (0)";
 
               return (
                 <div id="node-inspector" role="region" aria-label="Node details" tabIndex={-1}
@@ -561,38 +663,188 @@ export function OverviewPage() {
                       </Link>
                     )}
 
-                    <div className="grid grid-cols-4 gap-1.5 rounded-lg border border-line bg-bg p-2.5 font-mono">
-                      <div>
-                        <p className="text-[8.5px] uppercase text-t3">{explore ? "Operations" : "Exposes"}</p>
-                        <p className="text-xs font-semibold text-t1">
-                          {selectedNode.operation_count || needs?.exposed_routes?.length || 0}
-                        </p>
+                    {!hasRuntimeTraffic ? (
+                      <div className="grid grid-cols-4 gap-1.5 rounded-lg border border-line bg-bg p-2.5 font-mono">
+                        <div>
+                          <p className="text-[8.5px] uppercase text-t3">Callers</p>
+                          <p className={cn("text-xs font-semibold", (nodeImpact?.consumerCount ?? 0) > 0 ? "text-accent" : "text-t1")}>
+                            {nodeImpact?.consumerCount ?? 0}
+                          </p>
+                        </div>
+                        <div>
+                          <p className="text-[8.5px] uppercase text-t3">Calls Out</p>
+                          <p className="text-xs font-semibold text-t1">
+                            {nodeImpact?.dependencyCount ?? 0}
+                          </p>
+                        </div>
+                        <div>
+                          <p className="text-[8.5px] uppercase text-t3">Exposed</p>
+                          <p className="text-xs font-semibold text-t1">
+                            {exposedSurface.totalExposedOps}
+                          </p>
+                        </div>
+                        <div>
+                          <p className="text-[8.5px] uppercase text-t3">Needs</p>
+                          <p className="text-xs font-semibold text-accent">
+                            {computedNeedsCount}
+                          </p>
+                        </div>
                       </div>
-                      <div>
-                        <p className="text-[8.5px] uppercase text-t3">Needs</p>
-                        <p className="text-xs font-semibold text-accent">
-                          {computedNeedsCount}
-                        </p>
+                    ) : (
+                      <div className="grid grid-cols-4 gap-1.5 rounded-lg border border-line bg-bg p-2.5 font-mono">
+                        <div>
+                          <p className="text-[8.5px] uppercase text-t3">{explore ? "Operations" : "Exposes"}</p>
+                          <p className="text-xs font-semibold text-t1">
+                            {exposedSurface.totalExposedOps}
+                          </p>
+                        </div>
+                        <div>
+                          <p className="text-[8.5px] uppercase text-t3">Needs</p>
+                          <p className="text-xs font-semibold text-accent">
+                            {computedNeedsCount}
+                          </p>
+                        </div>
+                        <div>
+                          <p className="text-[8.5px] uppercase text-t3">Requests</p>
+                          <p className="text-xs font-semibold text-t1">
+                            {formatCompact(selectedNode.observed_calls)}
+                          </p>
+                        </div>
+                        <div>
+                          <p className="text-[8.5px] uppercase text-t3">Errors</p>
+                          <p
+                            className={cn(
+                              "text-xs font-semibold",
+                              !selectedNode.observed_calls ? "text-t3" : selectedNode.observed_errors > 0 ? "text-amber" : "text-green",
+                            )}
+                          >
+                            {selectedNode.observed_calls
+                              ? formatErrorRate(selectedNode.observed_errors, selectedNode.observed_calls)
+                              : <span aria-label="No requests observed">—</span>}
+                          </p>
+                        </div>
                       </div>
-                      <div>
-                        <p className="text-[8.5px] uppercase text-t3">Requests</p>
-                        <p className="text-xs font-semibold text-t1">
-                          {formatCompact(selectedNode.observed_calls)}
+                    )}
+
+                    {/* Downstream Consumers */}
+                    <div>
+                      <div className="mb-1.5 flex items-center justify-between gap-2">
+                        <p className="font-mono text-[10px] uppercase tracking-wider text-t3">
+                          Called By (Downstream Consumers) ({consumers.length})
                         </p>
+                        {consumers.length > 0 && (
+                          <Link
+                            to={`/services/${encodeURIComponent(selectedNode.id)}?tab=dependencies`}
+                            className="font-mono text-[10px] text-accent hover:underline"
+                          >
+                            Blast radius &rarr;
+                          </Link>
+                        )}
                       </div>
-                      <div>
-                        <p className="text-[8.5px] uppercase text-t3">Errors</p>
-                        <p
-                          className={cn(
-                            "text-xs font-semibold",
-                            !selectedNode.observed_calls ? "text-t3" : selectedNode.observed_errors > 0 ? "text-amber" : "text-green",
+                      {consumers.length > 0 ? (
+                        <div className="space-y-1.5">
+                          {consumers.slice(0, 6).map((consumer) => {
+                            const namedOps = consumer.operations.filter((op) => op !== "*");
+                            return (
+                              <Link
+                                key={consumer.serviceId}
+                                to={`/services/${encodeURIComponent(consumer.serviceId)}`}
+                                className="block rounded-md border border-line bg-bg px-2.5 py-2 transition-colors hover:border-line-strong"
+                              >
+                                <div className="flex flex-wrap items-center justify-between gap-1.5">
+                                  <span className="truncate font-mono text-[11px] font-medium text-t1">
+                                    {consumer.serviceName}
+                                  </span>
+                                  <div className="flex flex-wrap items-center gap-1">
+                                    {consumer.crossRepo && (
+                                      <span className="rounded border border-amber/35 bg-amber-dim px-1.5 py-px font-mono text-[9.5px] text-amber">
+                                        cross-repo
+                                      </span>
+                                    )}
+                                    <span className="rounded bg-bg-surface px-1.5 py-px font-mono text-[10px] text-accent">
+                                      {consumer.operationCount > 0
+                                        ? `${consumer.operationCount} ${consumer.operationCount === 1 ? "op" : "ops"}`
+                                        : "wildcard"}
+                                    </span>
+                                  </div>
+                                </div>
+                                {(namedOps.length > 0 || consumer.callSites.length > 0) && (
+                                  <div className="mt-1 space-y-0.5 font-mono text-[10px]">
+                                    {namedOps.slice(0, 2).map((op) => (
+                                      <p key={op} className="truncate text-t2">
+                                        {op}
+                                      </p>
+                                    ))}
+                                    {namedOps.length > 2 && (
+                                      <p className="text-[9.5px] text-t3">+{namedOps.length - 2} more ops</p>
+                                    )}
+                                    {consumer.callSites[0] && (
+                                      <p className="truncate text-[9.5px] text-t3">
+                                        {consumer.callSites[0]}
+                                        {consumer.callSites.length > 1 ? ` +${consumer.callSites.length - 1} more` : ""}
+                                      </p>
+                                    )}
+                                  </div>
+                                )}
+                              </Link>
+                            );
+                          })}
+                          {consumers.length > 6 && (
+                            <Link
+                              to={`/services/${encodeURIComponent(selectedNode.id)}?tab=dependencies`}
+                              className="block font-mono text-[10.5px] text-accent hover:underline"
+                            >
+                              +{consumers.length - 6} more downstream callers &rarr;
+                            </Link>
                           )}
-                        >
-                          {selectedNode.observed_calls
-                            ? formatErrorRate(selectedNode.observed_errors, selectedNode.observed_calls)
-                            : <span aria-label="No requests observed">—</span>}
-                        </p>
-                      </div>
+                        </div>
+                      ) : (
+                        <p className="text-[11px] text-t3">No other mapped services call this node.</p>
+                      )}
+                    </div>
+
+                    {/* Upstream Dependencies */}
+                    <div>
+                      <p className="mb-1.5 font-mono text-[10px] uppercase tracking-wider text-t3">
+                        Calls Out (Upstream) ({dependencies.length})
+                      </p>
+                      {dependencies.length > 0 ? (
+                        <div className="space-y-1">
+                          {dependencies.slice(0, 6).map((dep) => (
+                            <Link
+                              key={dep.serviceId}
+                              to={`/services/${encodeURIComponent(dep.serviceId)}`}
+                              className="flex items-center justify-between gap-2 rounded-md border border-line bg-bg px-2.5 py-1.5 transition-colors hover:border-line-strong"
+                            >
+                              <span className="truncate font-mono text-[11px] text-t1">
+                                {dep.serviceName}
+                              </span>
+                              <div className="flex shrink-0 items-center gap-1">
+                                {dep.crossRepo && (
+                                  <span className="rounded border border-amber/35 bg-amber-dim px-1.5 py-px font-mono text-[9.5px] text-amber">
+                                    cross-repo
+                                  </span>
+                                )}
+                                <span className="font-mono text-[10px] text-t3">
+                                  {dep.operationCount > 0
+                                    ? `${dep.operationCount} ${dep.operationCount === 1 ? "op" : "ops"}`
+                                    : "link"}
+                                </span>
+                              </div>
+                            </Link>
+                          ))}
+                          {dependencies.length > 6 && (
+                            <Link
+                              to={`/services/${encodeURIComponent(selectedNode.id)}?tab=dependencies`}
+                              className="block font-mono text-[10.5px] text-accent hover:underline"
+                            >
+                              +{dependencies.length - 6} more upstream targets &rarr;
+                            </Link>
+                          )}
+                        </div>
+                      ) : (
+                        <p className="text-[11px] text-t3">No outgoing calls mapped.</p>
+                      )}
                     </div>
 
                     {selectedDetail?.service?.description && (
@@ -667,7 +919,7 @@ export function OverviewPage() {
                     {/* Active Interfaces */}
                     <div>
                       <p className="mb-1.5 font-mono text-[10px] uppercase tracking-wider text-t3">
-                        Exposes ({selectedDetail?.interfaces?.length ?? selectedNode.interface_count})
+                        {exposesHeader}
                       </p>
                       {detailError ? (
                         <p role="alert" className="text-xs text-amber">Service details unavailable. {extractErrorMessage(detailError)}</p>
@@ -699,7 +951,16 @@ export function OverviewPage() {
                               {r}
                             </div>
                           ))}
+                          {needs!.exposed_routes!.length > 4 && (
+                            <p className="font-mono text-[10px] text-t3">
+                              +{needs!.exposed_routes!.length - 4} more operations
+                            </p>
+                          )}
                         </div>
+                      ) : hasInferredSurface ? (
+                        <p className="text-[11px] text-t2">
+                          {exposedSurface.label} discovered — open full detail to inspect.
+                        </p>
                       ) : (
                         <p className="text-[11px] text-t3">No published contracts yet.</p>
                       )}
@@ -751,8 +1012,123 @@ export function OverviewPage() {
 
         {/* In a local preview, use the space from empty panels for map navigation. */}
         <div className={cn("flex min-w-0 flex-col gap-4", largeMap && "xl:grid xl:grid-cols-3")}>
+          {/* Static-first Impact Cards when no runtime OTLP traffic exists */}
+          {!explore && !hasRuntimeTraffic && (
+            <section className="rounded-xl border border-line bg-bg-raised p-4">
+              <div className="mb-3 flex items-center justify-between gap-2">
+                <h2 className="text-xs font-semibold uppercase tracking-wider text-t2">
+                  Highest Blast-Radius Services
+                </h2>
+                <Link to="/services" className="font-mono text-[11px] text-accent hover:underline">
+                  All services
+                </Link>
+              </div>
+              {impactSummary.topImpactedServices.length === 0 ? (
+                <p className="py-4 text-center text-xs text-t3">
+                  No downstream caller links mapped yet.
+                </p>
+              ) : (
+                <div className="space-y-2">
+                  {impactSummary.topImpactedServices.slice(0, 6).map((item) => (
+                    <Link
+                      key={item.node.id}
+                      to={`/services/${encodeURIComponent(item.node.id)}?tab=dependencies`}
+                      className="block rounded-lg border border-line bg-bg p-2.5 transition-colors hover:border-line-strong"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex min-w-0 items-center gap-2">
+                          <span
+                            className="h-2 w-2 shrink-0 rounded-full"
+                            style={{ backgroundColor: getNodeColor(item.node) }}
+                          />
+                          <span className="truncate font-mono text-xs font-medium text-t1">
+                            {item.node.name}
+                          </span>
+                        </div>
+                        <span className="shrink-0 rounded bg-accent-dim px-1.5 py-0.5 font-mono text-[10px] font-medium text-accent">
+                          {item.consumerCount} {item.consumerCount === 1 ? "caller" : "callers"}
+                        </span>
+                      </div>
+                      <div className="mt-1 flex flex-wrap items-center justify-between gap-2 font-mono text-[10.5px] text-t3">
+                        <span>
+                          {item.incomingOpCount > 0
+                            ? `${item.incomingOpCount} incoming ${item.incomingOpCount === 1 ? "op link" : "op links"}`
+                            : "wildcard link"}
+                        </span>
+                        <span>{item.exposedOpCount} exposed</span>
+                      </div>
+                    </Link>
+                  ))}
+                </div>
+              )}
+            </section>
+          )}
+
+          {!explore && !hasRuntimeTraffic && (
+            <section className="rounded-xl border border-line bg-bg-raised p-4">
+              <div className="mb-3 flex items-center justify-between gap-2">
+                <h2 className="text-xs font-semibold uppercase tracking-wider text-t2">
+                  Static Impact &amp; Coverage
+                </h2>
+                <Link to="/contracts" className="font-mono text-[11px] text-accent hover:underline">
+                  Contracts
+                </Link>
+              </div>
+              <dl className="space-y-2 text-xs">
+                <div className="flex items-center justify-between gap-2 rounded-lg border border-line bg-bg px-3 py-2">
+                  <dt className="text-t2">Operation links</dt>
+                  <dd className="font-mono text-t1">
+                    {impactSummary.exactOpLinks} exact
+                    {impactSummary.wildcardLinks > 0 && (
+                      <span className="text-t3"> · {impactSummary.wildcardLinks} wildcard</span>
+                    )}
+                  </dd>
+                </div>
+                <div className="flex items-center justify-between gap-2 rounded-lg border border-line bg-bg px-3 py-2">
+                  <dt className="text-t2">Published contracts</dt>
+                  <dd className="font-mono text-t1">
+                    {impactSummary.publishedContractServices}{" "}
+                    {impactSummary.publishedContractServices === 1 ? "service" : "services"}
+                  </dd>
+                </div>
+                <div className="flex items-center justify-between gap-2 rounded-lg border border-line bg-bg px-3 py-2">
+                  <dt className="text-t2">Code-inferred surfaces</dt>
+                  <dd className="font-mono text-t1">
+                    {impactSummary.inferredSurfaceServices}{" "}
+                    {impactSummary.inferredSurfaceServices === 1 ? "service" : "services"}
+                  </dd>
+                </div>
+                {(impactSummary.totalWorkflows > 0 || impactSummary.totalTopics > 0 || impactSummary.crossRepoEdges > 0) && (
+                  <div className="flex flex-wrap gap-1.5 pt-0.5 font-mono text-[10.5px]">
+                    {impactSummary.totalWorkflows > 0 && (
+                      <span className="rounded border border-accent/25 bg-accent-dim px-2 py-0.5 text-accent">
+                        {impactSummary.totalWorkflows} {impactSummary.totalWorkflows === 1 ? "workflow" : "workflows"}
+                      </span>
+                    )}
+                    {impactSummary.totalTopics > 0 && (
+                      <span className="rounded border border-amber/30 bg-amber-dim px-2 py-0.5 text-amber">
+                        {impactSummary.totalTopics} {impactSummary.totalTopics === 1 ? "topic" : "topics"}
+                      </span>
+                    )}
+                    {impactSummary.crossRepoEdges > 0 && (
+                      <span className="rounded border border-line bg-bg px-2 py-0.5 text-t2">
+                        {impactSummary.crossRepoEdges} cross-repo {impactSummary.crossRepoEdges === 1 ? "link" : "links"}
+                      </span>
+                    )}
+                  </div>
+                )}
+              </dl>
+              <p className="mt-3 border-t border-line pt-2.5 text-[11px] text-t3">
+                Want live request rates or runtime drift?{" "}
+                <Link to="/discovery#otlp" className="text-accent hover:underline">
+                  Connect OTLP traces &rarr;
+                </Link>
+              </p>
+            </section>
+          )}
+
           {/* Pending ChangeSets */}
-          <section hidden={Boolean(singleReview || explore && !csError && csData && !pendingChangeSets.length)}
+          <section hidden={Boolean(singleReview || (explore || !hasRuntimeTraffic) && !csError && csData && !pendingChangeSets.length)}
             className="rounded-xl border border-line bg-bg-raised p-4">
             <div className="mb-3 flex items-center justify-between">
               <h2 className="text-xs font-semibold uppercase tracking-wider text-t2">
@@ -807,7 +1183,7 @@ export function OverviewPage() {
           </section>
 
           {/* Drift Highlights */}
-          <section hidden={Boolean(explore && !driftError && driftData && !driftFindings.length)}
+          <section hidden={Boolean((explore || !hasRuntimeTraffic) && !driftError && driftData && !driftFindings.length)}
             className="rounded-xl border border-line bg-bg-raised p-4">
             <div className="mb-3 flex items-center justify-between">
               <h2 className="text-xs font-semibold uppercase tracking-wider text-t2">
@@ -852,7 +1228,7 @@ export function OverviewPage() {
           </section>
 
           {/* Live Activity Feed */}
-          <section hidden={Boolean(explore && !auditError && auditData && !activityItems.length)}
+          <section hidden={Boolean((explore || !hasRuntimeTraffic) && !auditError && auditData && !activityItems.length)}
             className="rounded-xl border border-line bg-bg-raised p-4">
             <div className="mb-3 flex items-center justify-between">
               <h2 className="text-xs font-semibold uppercase tracking-wider text-t2">
@@ -873,7 +1249,7 @@ export function OverviewPage() {
           ))}
         </div>
       </div>
-      {(explore || singleReview) && metrics}
+      {(explore || singleReview) && activeMetrics}
       </>}
     </div>
   );
