@@ -71,9 +71,12 @@ func AnnotateRouteTests(ctx context.Context, tree fs.FS, removed []RouteRemoval,
 				r.TestReferences = append(r.TestReferences, fmt.Sprintf("%s:%d", file, t.line))
 			}
 		}
-		if ext == ".py" {
+		switch ext {
+		case ".py":
 			pythonStatements(string(data), func(ts []jsToken, _ int) { visit(ts) })
-		} else {
+		case ".go":
+			visit(goTokens(string(data)))
+		default:
 			tokens, _ := jsTokens(string(data))
 			visit(tokens)
 		}

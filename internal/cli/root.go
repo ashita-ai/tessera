@@ -20,6 +20,7 @@ import (
 	graphqlengine "github.com/ashita-ai/tessera/internal/engine/graphql"
 	grpcengine "github.com/ashita-ai/tessera/internal/engine/grpc"
 	"github.com/ashita-ai/tessera/internal/engine/openapi"
+	"github.com/ashita-ai/tessera/internal/localreview"
 	"github.com/ashita-ai/tessera/internal/mcp"
 	"github.com/ashita-ai/tessera/internal/store/sqlstore"
 	"github.com/ashita-ai/tessera/internal/topology"
@@ -378,9 +379,9 @@ func newMCPCmd() *cobra.Command {
 					if printConfig {
 						return writeMCPConfig(cmd.OutOrStdout(), inputs.workspace, "", "")
 					}
-					return mcp.ServeLocal(cmd.Context(), cmd.InOrStdin(), cmd.OutOrStdout(), &localProject{workspace: workspace})
+					return mcp.ServeLocal(cmd.Context(), cmd.InOrStdin(), cmd.OutOrStdout(), localreview.NewWorkspaceProject(workspace))
 				}
-				project, err := newLocalProject(cmd.Context(), inputs.directory, base, head, cmd.Flags().Changed("base"), cmd.Flags().Changed("head"))
+				project, err := localreview.NewProject(cmd.Context(), inputs.directory, base, head, cmd.Flags().Changed("base"), cmd.Flags().Changed("head"))
 				if err != nil {
 					return err
 				}
@@ -389,9 +390,9 @@ func newMCPCmd() *cobra.Command {
 					// working tree must still follow HEAD on every comparison.
 					var pinned string
 					if cmd.Flags().Changed("base") || cmd.Flags().Changed("head") {
-						pinned = project.base
+						pinned = project.Base()
 					}
-					return writeMCPConfig(cmd.OutOrStdout(), []string{project.dir}, pinned, project.head)
+					return writeMCPConfig(cmd.OutOrStdout(), []string{project.Dir()}, pinned, project.Head())
 				}
 				return mcp.ServeLocal(cmd.Context(), cmd.InOrStdin(), cmd.OutOrStdout(), project)
 			}

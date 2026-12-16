@@ -25,6 +25,7 @@ import (
 	"github.com/ashita-ai/tessera/internal/coordinator"
 	"github.com/ashita-ai/tessera/internal/discovery"
 	"github.com/ashita-ai/tessera/internal/domain"
+	"github.com/ashita-ai/tessera/internal/localreview"
 	"github.com/ashita-ai/tessera/internal/mcp"
 	"github.com/ashita-ai/tessera/internal/notify"
 	"github.com/ashita-ai/tessera/internal/store/sqlstore"
@@ -170,7 +171,7 @@ func runServer(cmd *cobra.Command, cfg config.Config, start serverStart) error {
 			defer workspace.Close()
 			scanResp, err = syncer.ExploreWorkspace(ctx, workspace)
 		} else if info := cfg.Explore; info != nil && info.ReviewHead != "" {
-			err = withReviewSnapshot(ctx, scanTarget, info.ReviewHead, func(tree fs.FS) error {
+			err = localreview.WithSnapshot(ctx, scanTarget, info.ReviewHead, func(tree fs.FS) error {
 				var scanErr error
 				scanResp, scanErr = syncer.ExploreRevision(ctx, scanTarget, info.ReviewHead, tree)
 				return scanErr
@@ -279,8 +280,8 @@ func runServer(cmd *cobra.Command, cfg config.Config, start serverStart) error {
 	if cfg.Explore != nil {
 		var review http.Handler
 		if workspace != nil || scanTarget != "" {
-			project := &localProject{dir: scanTarget, base: cfg.Explore.ReviewBase, head: cfg.Explore.ReviewHead, workspace: workspace, sourceOnly: cfg.Explore.ReviewBase == ""}
-			review = project.sessionHandler(cfg.Explore.SessionID)
+			project := localreview.NewExploreProject(scanTarget, cfg.Explore.ReviewBase, cfg.Explore.ReviewHead, workspace)
+			review = project.SessionHandler(cfg.Explore.SessionID)
 		}
 		httpSrv.Handler = localExploreHandler(addr, apiSrv, initialScan, review)
 	} else if start.localDemo {

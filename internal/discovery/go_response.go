@@ -9,6 +9,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/ashita-ai/tessera/internal/gosource"
 )
 
 // Record compact facts while walking the same Go syntax trees as the route
@@ -52,15 +54,12 @@ type responseEnvelope struct {
 }
 
 func (g *goResponses) module(file, content string) {
-	for _, line := range strings.Split(content, "\n") {
-		f := strings.Fields(line)
-		if len(f) == 2 && f[0] == "module" {
-			if g.modules == nil {
-				g.modules = map[string]string{}
-			}
-			g.modules[strings.Trim(f[1], "\"")] = path.Dir(file)
-			return
+	dir := path.Dir(file)
+	if mod := gosource.ModuleAt(dir, content); mod.Name != "" {
+		if g.modules == nil {
+			g.modules = map[string]string{}
 		}
+		g.modules[mod.Name] = dir
 	}
 }
 

@@ -269,32 +269,21 @@ func configReads(ext, src string, record func(string, int)) {
 			}
 		}
 	}
-	if ext == ".py" {
+	switch ext {
+	case ".py":
 		pythonStatements(src, func(ts []jsToken, _ int) { read(ts) })
-		return
-	}
-	if ext == ".java" {
+	case ".java":
 		tokens := javaTokens(src)
 		read(tokens)
 		if strings.Contains(src, "System.getenv") {
 			javaEnvArrayReads(tokens, record)
 		}
-		return
+	case ".go":
+		read(goTokens(src))
+	default:
+		tokens, _ := jsTokens(src)
+		read(tokens)
 	}
-	tokens, _ := jsTokens(src)
-	read(tokens)
-}
-
-func startsTokens(tokens []jsToken, parts ...string) bool {
-	if len(tokens) < len(parts) {
-		return false
-	}
-	for j, p := range parts {
-		if tokens[j].literal || tokens[j].value != p {
-			return false
-		}
-	}
-	return true
 }
 
 // A common startup check loops over a constant array of required variables.

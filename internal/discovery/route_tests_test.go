@@ -70,3 +70,22 @@ func TestRouteTestSamplesBounded(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+func TestRouteTestGoRawStringsAndRunes(t *testing.T) {
+	tree := fstest.MapFS{
+		"api_test.go": &fstest.MapFile{Data: []byte("package api\n" +
+			"var raw = `C:\\`\n" +
+			"var tmpl = `${unclosed`\n" +
+			"var q = '\"'\n" +
+			"func check() {\n" +
+			"\t_ = httptest.NewRequest(http.MethodGet, `/books`, nil)\n" +
+			"\t_ = httptest.NewRequest(http.MethodPost, \"/orders\", nil)\n" +
+			"}\n")},
+	}
+	removed := []RouteRemoval{{Route: "GET /books"}, {Route: "POST /orders"}}
+	AnnotateRouteTests(t.Context(), tree, removed, []string{"api_test.go"})
+	if !slices.Equal(removed[0].TestReferences, []string{"api_test.go:6"}) ||
+		!slices.Equal(removed[1].TestReferences, []string{"api_test.go:7"}) {
+		t.Fatalf("Go raw strings/runes broke route test scan: %+v", removed)
+	}
+}

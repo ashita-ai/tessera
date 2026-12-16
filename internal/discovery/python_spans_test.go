@@ -178,3 +178,42 @@ def partial():
 		t.Fatalf("spanned incomplete or skipped code: %+v", got)
 	}
 }
+
+func TestPythonHTTPDecoratorRejectsLiteralSpoofing(t *testing.T) {
+	imports := &pyScope{names: map[string]pyBinding{}}
+	for _, tc := range []struct {
+		name string
+		ts   []jsToken
+		want bool
+	}{
+		{
+			name: "real route decorator",
+			ts:   []jsToken{{value: "@"}, {value: "app"}, {value: "."}, {value: "get"}, {value: "("}, {value: "/ok", literal: true}, {value: ")"}},
+			want: true,
+		},
+		{
+			name: "literal method name",
+			ts:   []jsToken{{value: "@"}, {value: "app"}, {value: "."}, {value: "get", literal: true}, {value: "("}, {value: "/x", literal: true}, {value: ")"}},
+			want: false,
+		},
+		{
+			name: "literal expose name",
+			ts:   []jsToken{{value: "@"}, {value: "expose", literal: true}, {value: "("}, {value: "/x", literal: true}, {value: ")"}},
+			want: false,
+		},
+		{
+			name: "literal dot and parens",
+			ts:   []jsToken{{value: "@"}, {value: "app"}, {value: ".", literal: true}, {value: "get"}, {value: "(", literal: true}, {value: ")", literal: true}},
+			want: false,
+		},
+		{
+			name: "literal closing paren",
+			ts:   []jsToken{{value: "@"}, {value: "app"}, {value: "."}, {value: "get"}, {value: "("}, {value: ")", literal: true}},
+			want: false,
+		},
+	} {
+		if got := pythonHTTPDecorator(tc.ts, imports); got != tc.want {
+			t.Errorf("%s: got %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}

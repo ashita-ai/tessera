@@ -8,6 +8,7 @@ import (
 	"maps"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -16,6 +17,7 @@ import (
 	"time"
 
 	"github.com/ashita-ai/tessera/internal/domain"
+	"github.com/ashita-ai/tessera/internal/gosource"
 )
 
 // AutoDetectOptions controls how AutoDetect scans a repository or directory.
@@ -88,8 +90,7 @@ var (
 	reJSImportLine = regexp.MustCompile(`(?m)(?:from\s+|require\(\s*)['"]([^'"]+)['"]`)
 	rePyImportLine = regexp.MustCompile(`(?m)^\s*(?:from\s+([a-zA-Z0-9_.]+)\s+import|import\s+([a-zA-Z0-9_.,\s]+))`)
 
-	reGoModModule = regexp.MustCompile(`(?m)^module\s+(\S+)`)
-	rePyProjName  = regexp.MustCompile(`(?m)^name\s*=\s*["']([^"']+)["']`)
+	rePyProjName = regexp.MustCompile(`(?m)^name\s*=\s*["']([^"']+)["']`)
 
 	reSourceScheme     = regexp.MustCompile(`(?i)\b(?:https?|grpcs?|postgres|postgresql|sqlite|redis|rediss|mysql|mongodb\+srv|mongodb|clickhouse|amqp|amqps|nats)$`)
 	reSourceHost       = regexp.MustCompile(`(?i)^[a-z0-9][a-z0-9._-]*`)
@@ -470,8 +471,8 @@ func discoverCodeMarkerServices(root fs.FS, absRoot string, svcs map[string]*ser
 				m.lang = "go"
 			}
 			if data, ok := readCandidate(root, rel, 1<<20); ok {
-				if match := reGoModModule.FindSubmatch(data); len(match) > 1 {
-					if name := deriveGoModuleServiceName(string(match[1])); name != "" {
+				if mod := gosource.ModuleAt(path.Dir(rel), string(data)); mod.Name != "" {
+					if name := deriveGoModuleServiceName(mod.Name); name != "" {
 						m.inferredSvc = name
 					}
 				}
@@ -1280,12 +1281,13 @@ func analyzePythonSource(sig *codeSignals, relPath, content string) {
 	analyzePythonHTTP(sig, relPath, content)
 	sig.python.read(sig, relPath, content)
 
-	if strings.Contains(content, "os.") {
-		scanEnvKeys(sig, content, rePyEnv, rePyEnvIdx)
+	masked := maskPythonCommentsAndDocstrings(content)
+	if strings.Contains(masked, "os.") {
+		scanEnvKeys(sig, masked, rePyEnv, rePyEnvIdx)
 	}
 
 	// Imports
-	for _, m := range rePyImportLine.FindAllStringSubmatch(content, -1) {
+	for _, m := range rePyImportLine.FindAllStringSubmatch(masked, -1) {
 		if m[1] != "" {
 			matchPackageToInfra(sig, strings.TrimSpace(m[1]))
 		}
@@ -1299,7 +1301,7 @@ func analyzePythonSource(sig *codeSignals, relPath, content string) {
 		}
 	}
 
-	scanURIsAndURLs(sig, content)
+	scanURIsAndURLs(sig, masked)
 }
 
 func matchPackageToInfra(sig *codeSignals, pkg string) {

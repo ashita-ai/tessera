@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/ashita-ai/tessera/internal/localreview"
 )
 
 func TestReviewMissingSourceRoutes(t *testing.T) {
@@ -58,10 +60,10 @@ func TestReviewMissingSourceRoutes(t *testing.T) {
 		}
 		return out.String()
 	}
-	read := func(want error) reviewReport {
+	read := func(want error) localreview.Report {
 		t.Helper()
 		raw := run(want, "--routes", "-f", "json")
-		var report reviewReport
+		var report localreview.Report
 		if err := json.Unmarshal([]byte(raw), &report); err != nil || report.RouteScan == nil || report.RouteScan.Commit != commit || report.RouteScan.Error != "" || report.RouteScan.Removed == nil {
 			t.Fatalf("route review: %s, %v", raw, err)
 		}
@@ -95,13 +97,13 @@ func TestReviewMissingSourceRoutes(t *testing.T) {
 		t.Fatalf("missing evidence: %+v", both)
 	}
 	handler := localRangeHandler(dir, "HEAD", "")
-	post := func(q string, status int) reviewReport {
+	post := func(q string, status int) localreview.Report {
 		t.Helper()
 		out := httptest.NewRecorder()
 		r := httptest.NewRequest("POST", "http://127.0.0.1/api/v1/explore/review"+q, nil)
 		r.Header.Set("X-Tessera-Session", "current")
 		handler.ServeHTTP(out, r)
-		var body reviewReport
+		var body localreview.Report
 		if out.Code != status || json.Unmarshal(out.Body.Bytes(), &body) != nil {
 			t.Fatalf("local review: %d %s", out.Code, out.Body)
 		}
@@ -133,10 +135,10 @@ func TestRemovedRouteOffersChangedTestLocationsWithoutChangingGate(t *testing.T)
 	p.save()
 	p.write(server, "router.get('/authors', authors)\n")
 	p.write(changed, "retired = [\n"+testLine+"\n]\n# hidden-test-data")
-	read := func(args ...string) reviewBrief {
+	read := func(args ...string) localreview.Brief {
 		t.Helper()
 		raw, err := runCLI(t, append([]string{"review", p.dir, "-f", "brief"}, args...)...)
-		var report reviewBrief
+		var report localreview.Brief
 		if err != nil || json.Unmarshal([]byte(raw), &report) != nil || report.Status != "needs_review" || report.Gate != "pass" || len(report.Findings) != 1 || report.Coverage.Breaking != 0 || strings.Contains(raw, "hidden-test-data") {
 			t.Fatalf("report %s %v", raw, err)
 		}
@@ -159,7 +161,7 @@ func TestRemovedRouteOffersChangedTestLocationsWithoutChangingGate(t *testing.T)
 		t.Fatal(pinned.Findings)
 	}
 	got := localSession(t, p.dir, []string{`{"name":"tessera_review","arguments":{"freeze":true}}`}, "--head", head)
-	var frozen reviewBrief
+	var frozen localreview.Brief
 	if err := json.Unmarshal(got[0].Result.Structured, &frozen); err != nil || frozen.Gate != "fail" || len(frozen.Findings) != 1 || len(frozen.Findings[0].Evidence) != 1 || frozen.Findings[0].Evidence[0].Kind != "test_reference" {
 		t.Fatalf("freeze changed: %s", got[0].Result.Structured)
 	}

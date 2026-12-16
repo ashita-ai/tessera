@@ -279,3 +279,98 @@ app.include_router(router,prefix=f"%s")`, tc.setup, tc.expression)})
 		})
 	}
 }
+
+func TestPythonFunctionFStringModulePrefix(t *testing.T) {
+	got := scanPythonRoutes(t, map[string]string{
+		"shop/main.py": `from shop import books
+API_PREFIX = "/api/v2"
+def register(app: FastAPI):
+    app.include_router(books.router, prefix=f"{API_PREFIX}/catalog")
+def shadowed(app: FastAPI, API_PREFIX: str):
+    app.include_router(books.router, prefix=f"{API_PREFIX}/hidden")`,
+		"shop/books.py": `router = APIRouter()
+@router.get("/items")
+def items(): pass`,
+	})
+	want := map[string]string{"GET /api/v2/catalog/items": "shop/books.py:2"}
+	if !maps.Equal(got, want) {
+		t.Fatalf("function f-string module prefix: got %v, want %v", got, want)
+	}
+}
+
+func TestPythonStatementLexerEdgeCases(t *testing.T) {
+	// 1. Unmatched closing delimiter must not drop the rest of the file.
+	got := scanPythonRoutes(t, map[string]string{
+		"app.py": `app = FastAPI()
+broken = value)
+@app.get("/after-unmatched")
+def after(): pass`,
+	})
+	if got["GET /after-unmatched"] != "app.py:3" {
+		t.Fatalf("unmatched delimiter dropped later route: %v", got)
+	}
+
+	// 2. Tabs advance to 8-column stops (4-space body containing 1-tab nested if),
+	// and \r is never counted as indentation.
+	var indents []int
+	pythonStatements("def f():\r\n    x = 1\r\n    if x:\r\n\ty = 2\r\n    return x\r\n", func(_ []jsToken, indent int) {
+		indents = append(indents, indent)
+	})
+	wantIndents := []int{0, 4, 4, 8, 4}
+	if len(indents) != len(wantIndents) {
+		t.Fatalf("indents = %v, want %v", indents, wantIndents)
+	}
+	for i := range wantIndents {
+		if indents[i] != wantIndents[i] {
+			t.Fatalf("indent[%d] = %d, want %d (all=%v)", i, indents[i], wantIndents[i], indents)
+		}
+	}
+
+	// 3. Skipped multiline/docstring token is distinct from literal "?" string.
+	var stmts [][]jsToken
+	pythonStatements("a = \"?\"\nb = \"\"\"doc\"\"\"\n", func(ts []jsToken, _ int) {
+		cp := make([]jsToken, len(ts))
+		copy(cp, ts)
+		stmts = append(stmts, cp)
+	})
+	if len(stmts) != 2 || len(stmts[0]) != 3 || len(stmts[1]) != 3 {
+		t.Fatalf("unexpected statements: %+v", stmts)
+	}
+	qTok, docTok := stmts[0][2], stmts[1][2]
+	if !qTok.literal || qTok.skipped || qTok.value != "?" {
+		t.Fatalf("literal ? token broken: %+v", qTok)
+	}
+	if docTok.literal || !docTok.skipped || docTok.value != "" {
+		t.Fatalf("docstring token collided with literal ?: %+v", docTok)
+	}
+}
+
+func TestPythonSourceMasksCommentsAndDocstrings(t *testing.T) {
+	sig := newCodeSignals()
+	analyzePythonSource(sig, "worker.py", `# import psycopg2
+# os.getenv("STRIPE_API_KEY")
+# url = "https://billing-comment/v1"
+"""
+import redis
+from pymongo import MongoClient
+key = os.environ["OPENAI_API_KEY"]
+dsn = "postgres://db.internal:5432/app"
+endpoint = "https://api.stripe.com/v1/charges"
+"""
+'''
+import kafka
+os.environ.get("REDIS_URL")
+'''
+live = "https://catalog-live/v1#section"
+flag = os.getenv("CATALOG_URL")
+`)
+	if len(sig.databases) != 0 || len(sig.queues) != 0 || len(sig.externalAPIs) != 0 {
+		t.Fatalf("comment/docstring infra leaked: db=%v q=%v ext=%v", sig.databases, sig.queues, sig.externalAPIs)
+	}
+	if !sig.envVars["CATALOG_URL"] || sig.envVars["STRIPE_API_KEY"] || sig.envVars["OPENAI_API_KEY"] || sig.envVars["REDIS_URL"] {
+		t.Fatalf("comment/docstring env leaked or live env lost: %v", sig.envVars)
+	}
+	if sig.calledHosts["catalog-live"] == "" || sig.calledHosts["billing-comment"] != "" {
+		t.Fatalf("comment/docstring host leaked or live host lost: %v", sig.calledHosts)
+	}
+}

@@ -5,11 +5,13 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+
+	"github.com/ashita-ai/tessera/internal/localreview"
 )
 
-func watchReply(t *testing.T, r localReply) agentWatchReport {
+func watchReply(t *testing.T, r localReply) localreview.AgentWatchReport {
 	t.Helper()
-	var view agentWatchReport
+	var view localreview.AgentWatchReport
 	if r.Result.Failed || json.Unmarshal(r.Result.Structured, &view) != nil || len(view.WatchFile.Watches) != 1 {
 		t.Fatalf("invalid watch response: %+v", r.Result.Content)
 	}
@@ -32,7 +34,7 @@ func TestLocalWatchBaselineCallerAndControl(t *testing.T) {
 	if report.BaseCommit != base || report.HeadCommit != "" || report.Target.Status != "changed" || report.Target.Signal != "missing_registration" || report.Control == nil || report.Control.Signal != "none" || report.Control.Status != "unchanged" || report.Target.Registration != routes+":1" || report.Target.SpecPath != spec {
 		t.Fatalf("expected a missing handler, despite an identical spec: %+v", report)
 	}
-	if len(report.Target.Calls) != 1 || report.Target.Calls[0] != (agentCall{Consumer: "reader", Location: "services/reader/api.ts:1"}) || len(report.Control.Calls) != 1 || report.Control.Calls[0].Location != "services/reader/api.ts:2" {
+	if len(report.Target.Calls) != 1 || report.Target.Calls[0] != (localreview.AgentCall{Consumer: "reader", Location: "services/reader/api.ts:1"}) || len(report.Control.Calls) != 1 || report.Control.Calls[0].Location != "services/reader/api.ts:2" {
 		t.Fatalf("incorrect caller scope: %+v %+v", report.Target, report.Control)
 	}
 	if len(report.Preview) != 1 || report.Preview[0].Delivered || report.Preview[0].Destination != "book-team" || strings.Contains(report.Preview[0].Text, "bookmarks") {
@@ -42,7 +44,7 @@ func TestLocalWatchBaselineCallerAndControl(t *testing.T) {
 		t.Fatal("MCP changed checkout")
 	}
 	file, _ := json.Marshal(report.WatchFile)
-	p.write(watchFilename, string(file))
+	p.write(localreview.WatchFilename, string(file))
 	output, err := runCLI(t, "watch", p.dir)
 	if err != nil || !strings.Contains(output, "REGISTRATION_MISSING") || strings.Contains(output, "bookmarks") {
 		t.Fatalf("invalid export %s %v", output, err)
@@ -117,7 +119,7 @@ func TestLocalWatchAmbiguousService(t *testing.T) {
 func TestIncompleteWatchBlocksBatchBeforeDelivery(t *testing.T) {
 	p := newRangeFixture(t)
 	p.write("services/catalog/openapi.yaml", callerSpec)
-	p.write(watchFilename, strings.Replace(sampleWatches, "GET /bookmarks", "GET /unknown", 1))
+	p.write(localreview.WatchFilename, strings.Replace(sampleWatches, "GET /bookmarks", "GET /unknown", 1))
 	base := p.save()
 	p.write("services/catalog/openapi.yaml", strings.Replace(callerSpec, "    get: {}\n", "", 1))
 	head := p.save()

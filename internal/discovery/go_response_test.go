@@ -79,7 +79,7 @@ paths:
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := t.TempDir()
-			for file, content := range map[string]string{"go.mod": "module example.org/catalog\n", "main.go": tc.goSrc, "wire/page.go": tc.structSrc, "api/openapi.yml": tc.openapi} {
+			for file, content := range map[string]string{"go.mod": "module example.org/catalog // primary module\n", "main.go": tc.goSrc, "wire/page.go": tc.structSrc, "api/openapi.yml": tc.openapi} {
 				mustWriteFile(t, filepath.Join(root, file), content)
 			}
 			detected, err := discovery.AutoDetect(root, nil)

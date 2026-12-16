@@ -34,6 +34,15 @@ async function read() {
  const result = await client.get('/widgets/3')
  return result.data.code;
 }`, ResponseRead{Field: "code", Body: "ui.ts:4", Location: "ui.ts:4"}},
+		{`import client from "axios";
+async function read() {
+ const result = await client.get('/widgets/3')
+ return result.data?.code?.trim();
+}`, ResponseRead{Field: "code", Body: "ui.ts:4", Location: "ui.ts:4"}},
+		{strings.Replace(queryClient, "if(data){\n  display(data.sku);\n }", "if (!data) return null;\n return data.sku;", 1), ResponseRead{Field: "sku", Body: "ui.ts:8", Location: "ui.ts:12"}},
+		{strings.Replace(queryClient, "if(data){\n  display(data.sku);\n }", "if (!data) { return <Loading />; }\n display(data?.sku);", 1), ResponseRead{Field: "sku", Body: "ui.ts:8", Location: "ui.ts:12"}},
+		{strings.Replace(queryClient, "if(data){\n  display(data.sku);\n }", "if (!data) return <div className=\"loading\" />;\n return data?.sku?.trim();", 1), ResponseRead{Field: "sku", Body: "ui.ts:8", Location: "ui.ts:12"}},
+		{strings.Replace(queryClient, "useQuery<{sku: string}>", "useQuery<() => {sku: string}>", 1), ResponseRead{Field: "sku", Body: "ui.ts:8", Location: "ui.ts:12"}},
 	} {
 		sig := newCodeSignals()
 		analyzeJSHTTP(sig, "ui.ts", tc.src)
@@ -58,6 +67,14 @@ func TestAxiosNoImplicitDataFlow(t *testing.T) {
 		{"display(data.sku);", "display(item.data.sku);"}, {"display(data.sku);", "display(data.sku.nested);"},
 		{"display(data.sku);", "display(data[key]);"}, {"display(data.sku);", "display('data.sku');"},
 		{"display(data.sku);", "//display(data.sku);"}, {"display(data.sku);", "return\rdata.sku;"}, {"display(data.sku);", "return\u2028data.sku;"},
+		{"if(data){\n  display(data.sku);\n }", "if (!data) { log(); return null; }\n display(data.sku);"},
+		{"if(data){\n  display(data.sku);\n }", "if (!data) return null; else return data.sku;"},
+		{"if(data){\n  display(data.sku);\n }", "if (!data) { const data = other; }\n display(data.sku);"},
+		{"if(data){\n  display(data.sku);\n }", "if (!other) return null;\n display(data.sku);"},
+		{"if(data){\n  display(data.sku);\n }", "if (!data) return data.fallback;\n display(data.sku);"},
+		{"display(data.sku);", "display(data?.sku.nested);"},
+		{"display(data.sku);", "display(data?.sku?.nested);"},
+		{"display(data.sku);", "return data ? data.sku : '';"},
 	} {
 		sig := newCodeSignals()
 		src := strings.Replace(queryClient, repl[0], repl[1], 1)

@@ -239,7 +239,11 @@ func (s *pyScope) prefix(args [][]jsToken, keyword string) (string, bool) {
 	if arg := pyArg(args, keyword, false); arg != nil {
 		if len(arg) == 2 && !arg[0].literal && (arg[0].value == "f" || arg[0].value == "F") && arg[1].literal && arg[0].line == arg[1].line {
 			m := pyMountFormat.FindStringSubmatch(arg[1].value)
-			if m == nil || s.names[m[1]].literal == "" {
+			if m == nil {
+				return "", false
+			}
+			b, _ := s.lookup(m[1])
+			if b.literal == "" {
 				return "", false
 			}
 			arg = []jsToken{{value: m[1]}, {value: "+"}, {literal: true, value: m[2]}}

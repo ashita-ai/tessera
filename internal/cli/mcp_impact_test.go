@@ -6,11 +6,13 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/ashita-ai/tessera/internal/localreview"
 )
 
-func impactReply(t *testing.T, r localReply) impactReport {
+func impactReply(t *testing.T, r localReply) localreview.ImpactReport {
 	t.Helper()
-	var report impactReport
+	var report localreview.ImpactReport
 	if r.Result.Failed || json.Unmarshal(r.Result.Structured, &report) != nil || report.NextAction == "" || report.Results == nil {
 		t.Fatalf("invalid reply %+v", r.Result.Content)
 	}
@@ -118,14 +120,14 @@ func common(){
 func TestImpactRefreshAndAmbiguousContracts(t *testing.T) {
 	p := rangeFixture{t, t.TempDir()}
 	p.write("services/catalog/one.yaml", callerSpec)
-	project := &localProject{dir: p.dir}
-	read := func() *impactHit {
+	project := localreview.NewExploreProject(p.dir, "HEAD", "", nil)
+	read := func() *localreview.ImpactHit {
 		t.Helper()
 		v, err := project.Impact(t.Context(), "services/catalog/one.yaml", 5, 5, 0)
 		if err != nil {
 			t.Fatal(err)
 		}
-		return v.(impactReport).Results[0]
+		return v.(localreview.ImpactReport).Results[0]
 	}
 	if h := read(); h.Contract != "spec_only" || h.Watch == nil {
 		t.Fatal(h)
@@ -145,13 +147,13 @@ func register(){
 }`)
 	p.write("services/catalog/openapi.yaml", callerSpec+"  /books/{id}:\n    get: {}\n")
 	p.write("services/reader/a.ts", "fetch('/books/4')")
-	run := func(line int) *impactHit {
+	run := func(line int) *localreview.ImpactHit {
 		t.Helper()
-		res, err := (&localProject{dir: p.dir}).Impact(t.Context(), "services/catalog/server.go", line, 5, 0)
+		res, err := localreview.NewExploreProject(p.dir, "HEAD", "", nil).Impact(t.Context(), "services/catalog/server.go", line, 5, 0)
 		if err != nil {
 			t.Fatal(err)
 		}
-		r := res.(impactReport)
+		r := res.(localreview.ImpactReport)
 		if r.Total != 1 {
 			t.Fatal(r)
 		}
@@ -230,7 +232,7 @@ func lookup(){
 			t.Fatalf("%d: %s", tc.index, got[tc.index].Result.Structured)
 		}
 		h := r.Results[0]
-		if h.Operation != tc.op || len(h.Specs) != 1 || h.Watch == nil || h.Specs[0].Definition == nil || *h.Specs[0].Definition != (operationRange{tc.start, tc.end}) || len(h.Calls) != tc.calls {
+		if h.Operation != tc.op || len(h.Specs) != 1 || h.Watch == nil || h.Specs[0].Definition == nil || *h.Specs[0].Definition != (localreview.OperationRange{Start: tc.start, End: tc.end}) || len(h.Calls) != tc.calls {
 			t.Fatalf("%d: %s", tc.index, got[tc.index].Result.Structured)
 		}
 	}

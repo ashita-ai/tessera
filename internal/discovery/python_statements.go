@@ -7,6 +7,135 @@ import (
 
 var rePyRegistration = regexp.MustCompile(`(?:@\w+\.(?:get|post|put|patch|delete|head|options|route|api_route)|\.include_router)\s*\(`)
 
+// Compute Python indentation width in columns (tabs advance to the next
+// multiple of 8; non-indentation control chars such as \r are ignored).
+func pythonLineIndent(line string) int {
+	indent := 0
+	for i := 0; i < len(line); i++ {
+		switch line[i] {
+		case ' ':
+			indent++
+		case '\t':
+			indent += 8 - indent%8
+		default:
+			return indent
+		}
+	}
+	return indent
+}
+
+// Tokenize Python source directly, skipping # comments and triple-quoted
+// multiline literals while keeping // as two slash tokens (not JS comments).
+func pythonTokens(src string) []jsToken {
+	tokens := make([]jsToken, 0, min(len(src)/6, 16384))
+	line := 1
+	for i := 0; i < len(src); {
+		start := i
+		t := jsToken{line: line}
+		switch c := src[i]; {
+		case c == '\n':
+			line++
+			i++
+			continue
+		case c <= ' ':
+			i++
+			continue
+		case c == '#':
+			for i < len(src) && src[i] != '\n' {
+				i++
+			}
+			continue
+		case c == '\'' || c == '"':
+			quote := src[i : i+1]
+			if strings.HasPrefix(src[i:], strings.Repeat(quote, 3)) {
+				quote = strings.Repeat(quote, 3)
+			}
+			i += len(quote)
+			for i < len(src) && !strings.HasPrefix(src[i:], quote) {
+				if src[i] == '\\' && i+1 < len(src) {
+					i++
+				} else if len(quote) == 1 && src[i] == '\n' {
+					break
+				}
+				i++
+			}
+			if !strings.HasPrefix(src[i:], quote) {
+				line += strings.Count(src[start:i], "\n")
+				continue
+			}
+			if len(quote) == 1 {
+				t.literal = true
+				t.value = src[start+1 : i]
+			} else {
+				t.skipped = true
+			}
+			i += len(quote)
+			line += strings.Count(src[start:i], "\n")
+		case jsIdentifier(c):
+			for i < len(src) && jsIdentifier(src[i]) {
+				i++
+			}
+			t.value = src[start:i]
+		default:
+			i++
+			t.value = src[start:i]
+		}
+		tokens = append(tokens, t)
+	}
+	return tokens
+}
+
+// Mask Python # comments and triple-quoted multiline literals (docstrings) with
+// spaces while preserving newlines, byte offsets and single-line string literals.
+func maskPythonCommentsAndDocstrings(src string) string {
+	if !strings.Contains(src, "#") && !strings.Contains(src, `"""`) && !strings.Contains(src, `'''`) {
+		return src
+	}
+	var masked []byte
+	for i := 0; i < len(src); {
+		switch src[i] {
+		case '#':
+			start := i
+			for i < len(src) && src[i] != '\n' {
+				i++
+			}
+			masked = maskComment(src, masked, start, i)
+		case '\'', '"':
+			q := src[i]
+			if i+2 < len(src) && src[i+1] == q && src[i+2] == q {
+				start := i
+				triple := src[i : i+3]
+				i += 3
+				for i < len(src) && !strings.HasPrefix(src[i:], triple) {
+					if src[i] == '\\' && i+1 < len(src) {
+						i++
+					}
+					i++
+				}
+				i = min(i+3, len(src))
+				masked = maskComment(src, masked, start, i)
+			} else {
+				i++
+				for i < len(src) && src[i] != q && src[i] != '\n' {
+					if src[i] == '\\' && i+1 < len(src) {
+						i++
+					}
+					i++
+				}
+				if i < len(src) && src[i] == q {
+					i++
+				}
+			}
+		default:
+			i++
+		}
+	}
+	if masked != nil {
+		return string(masked)
+	}
+	return src
+}
+
 func pythonStatements(src string, emit func([]jsToken, int)) {
 	pythonStatementLines(src, func(ts []jsToken, indent, _ int) { emit(ts, indent) })
 }
@@ -33,7 +162,11 @@ func pythonStatementLines(src string, emit func([]jsToken, int, int)) {
 			continue
 		case c <= ' ':
 			if len(tokens) == 0 {
-				indent++
+				if c == ' ' {
+					indent++
+				} else if c == '\t' {
+					indent += 8 - indent%8
+				}
 			}
 			i++
 			continue
@@ -57,11 +190,11 @@ func pythonStatementLines(src string, emit func([]jsToken, int, int)) {
 			if i >= len(src) {
 				return
 			}
-			t.literal = true
 			if len(quote) == 1 {
+				t.literal = true
 				t.value = src[start+1 : i]
 			} else {
-				t.value = "?" // Ignore docstrings and multiline string contents.
+				t.skipped = true // Ignore docstrings and multiline string contents.
 			}
 			i += len(quote)
 			line += strings.Count(src[start:i], "\n")
@@ -74,7 +207,7 @@ func pythonStatementLines(src string, emit func([]jsToken, int, int)) {
 			if c == '(' || c == '[' || c == '{' {
 				depth++
 			} else if c == ')' || c == ']' || c == '}' {
-				depth--
+				depth = max(0, depth-1)
 			}
 			i++
 			t.value = src[start:i]
@@ -168,7 +301,7 @@ func (p *pythonRoutes) read(sig *codeSignals, file, src string) {
 			}
 			nestedDef = ts[0].value == "def" || ts[0].value == "async"
 		}
-		if len(ts) == 0 || ts[0].literal {
+		if len(ts) == 0 || ts[0].literal || ts[0].skipped {
 			return
 		}
 		switch {

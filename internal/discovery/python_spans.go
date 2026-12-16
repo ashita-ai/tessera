@@ -129,35 +129,37 @@ func indexPythonSpans(file, src string, locations map[int]string, out map[string
 }
 
 func pythonHTTPDecorator(ts []jsToken, imports *pyScope) bool {
-	if len(ts) < 5 || ts[len(ts)-1].value != ")" {
+	if len(ts) < 5 || !startsTokens(ts, "@") || !startsTokens(ts[len(ts)-1:], ")") || ts[1].literal || ts[1].skipped {
 		return false
 	}
-	if ts[2].value == "(" {
+	if startsTokens(ts[2:], "(") {
 		b := imports.names[ts[1].value]
 		return ts[1].value == "expose" || b.module == "flask_appbuilder/api" && b.name == "expose"
 	}
+	if !startsTokens(ts[2:], ".") || ts[3].literal || ts[3].skipped || !startsTokens(ts[4:], "(") {
+		return false
+	}
 	method := ts[3].value
-	return ts[2].value == "." && ts[4].value == "(" &&
-		(method == "route" || method == "api_route" || isHTTPMethod(strings.ToUpper(method)))
+	return method == "route" || method == "api_route" || isHTTPMethod(strings.ToUpper(method))
 }
 
 func pythonHandlerName(ts []jsToken) (string, bool) {
 	if !ts[0].literal && ts[0].value == "async" {
 		ts = ts[1:]
 	}
-	if len(ts) < 5 || ts[0].literal || ts[0].value != "def" || ts[1].literal || !jsName.MatchString(ts[1].value) || ts[2].value != "(" {
+	if len(ts) < 5 || ts[0].literal || ts[0].value != "def" || ts[1].literal || !jsName.MatchString(ts[1].value) || ts[2].literal || ts[2].value != "(" {
 		return "", false
 	}
 	depth := 0
 	for _, t := range ts[2:] {
-		if t.literal {
+		if t.literal || t.skipped {
 			continue
 		}
 		switch t.value {
 		case "(", "[", "{":
 			depth++
 		case ")", "]", "}":
-			depth--
+			depth = max(0, depth-1)
 		case ":":
 			if depth == 0 {
 				return ts[1].value, true

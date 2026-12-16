@@ -13,6 +13,7 @@ import (
 
 	"github.com/ashita-ai/tessera/internal/config"
 	"github.com/ashita-ai/tessera/internal/domain"
+	"github.com/ashita-ai/tessera/internal/localreview"
 	"github.com/ashita-ai/tessera/internal/store"
 )
 
@@ -83,12 +84,12 @@ func newExploreCmd() *cobra.Command {
 					if !cmd.Flags().Changed("base") {
 						base = head + "^1"
 					}
-					parent, target, err := resolveReviewPair(cmd.Context(), dir, base, head)
+					parent, target, err := localreview.ResolvePair(cmd.Context(), dir, base, head)
 					if err != nil {
 						return err
 					}
 					info.ReviewHead, info.ReviewBase = target, parent
-				} else if _, err := resolveReviewBase(cmd.Context(), dir, base); err == nil {
+				} else if _, err := localreview.ResolveBase(cmd.Context(), dir, base); err == nil {
 					info.ReviewBase = base
 				} else if cmd.Flags().Changed("base") {
 					return err

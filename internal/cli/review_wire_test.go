@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/ashita-ai/tessera/internal/config"
+	"github.com/ashita-ai/tessera/internal/localreview"
 )
 
 type rangeFixture struct {
@@ -56,10 +57,10 @@ func (p rangeFixture) save() string {
 	return p.git("rev-parse", "HEAD")
 }
 
-func (p rangeFixture) read(flags ...string) (reviewReport, error) {
+func (p rangeFixture) read(flags ...string) (localreview.Report, error) {
 	p.t.Helper()
 	out, err := runCLI(p.t, append([]string{"review", p.dir, "-f", "json"}, flags...)...)
-	var report reviewReport
+	var report localreview.Report
 	if e := json.Unmarshal([]byte(out), &report); e != nil {
 		p.t.Fatalf("review output %q: %v (%v)", out, e, err)
 	}
@@ -229,7 +230,7 @@ func TestExploreHistoricalMapAndReview(t *testing.T) {
 	}
 	p.write("services/store/msg.go", "broken")
 	p.save()
-	var r reviewReport
+	var r localreview.Report
 	request("POST", "api/v1/explore/review", &r)
 	if r.BaseCommit != base || r.HeadCommit != head || r.WireScan == nil || len(r.WireScan.Groups) != 1 || r.WireScan.Groups[0].After != "price" {
 		t.Fatalf("review moved: %+v", r)
@@ -281,7 +282,7 @@ func TestQuotedJSONStringsAreVisibleToCIAndHistory(t *testing.T) {
 	if g.Kind != "shape_changed" || g.Before != "title" || g.Example != nil {
 		t.Fatalf("expected shape advisory without generic decoding example: %+v", g)
 	}
-	h, err := recentHistory(t.Context(), p.dir, head)
+	h, err := localreview.RecentHistory(t.Context(), p.dir, head)
 	if err != nil || len(h.Entries) != 1 || h.Entries[0].Groups != 1 || h.Entries[0].Breaking != 0 {
 		t.Fatalf("history disagrees: %v %+v", err, h)
 	}

@@ -14,7 +14,7 @@ def factory():
     def handler(account):
         url = "{}/{}".format(app.config["USERS"], account)
         requests.post(url=url, timeout=5)
-        api.get(f'{app.config["USERS"]}/{account}')
+        api.get(f'{app.config["USERS"]}/{account // 2}')
         save("https://catalog/items/{}?token={}".format(account, token))
         requests.delete(os.environ["BASE"] + "/sessions")
     app.config["USERS"] = 'http://{}/users'.format(
@@ -78,6 +78,9 @@ requests.get(a)
 base = "https://shop"
 base = "https://elsewhere"
 requests.get(base + "/items")`,
+		`import requests
+base = "https://shop"
+requests.get(f"{base // 2}/items")`,
 	} {
 		s := newCodeSignals()
 		analyzePythonHTTP(s, "app.py", src)

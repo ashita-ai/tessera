@@ -7,6 +7,8 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/ashita-ai/tessera/internal/localreview"
 )
 
 func printedArgs(t *testing.T, flags ...string) []string {
@@ -72,7 +74,7 @@ func TestPrintMCPConfigPinsOnlyExplicitRevisions(t *testing.T) {
 		t.Fatal(err)
 	}
 	var response localReply
-	var result reviewBrief
+	var result localreview.Brief
 	if json.Unmarshal([]byte(out.String()), &response) != nil || json.Unmarshal(response.Result.Structured, &result) != nil || result.Base != base || result.Head != head || result.Status != "breaking" {
 		t.Fatalf("wrong session: %s", out.String())
 	}

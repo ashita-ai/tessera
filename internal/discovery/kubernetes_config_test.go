@@ -32,6 +32,7 @@ spec:
 func TestRepoConfigSourceLookups(t *testing.T) {
 	for _, test := range []struct{ file, src string }{
 		{"main.go", "package main\nvar server=os.Getenv(\"CHECKOUT_API_ADDR\")"},
+		{"raw.go", "package main\nvar a, b, c = `C:\\`, `${x`, '\"'; var s = os.Getenv(`CHECKOUT_API_ADDR`)"},
 		{"frontend.py", "# os.getenv('UNREAD_ADDR')\nuri = os.environ.get('CHECKOUT_API_ADDR')"},
 		{"App.java", "// @Value(\"http://${UNREAD_ADDR}\")\n@Value(\"http://${CHECKOUT_API_ADDR}/items\")"},
 		{"index.ts", "// process.env.UNREAD_ADDR\nconst api=process.env.CHECKOUT_API_ADDR"},

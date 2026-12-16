@@ -273,3 +273,107 @@ func TestRouteActionSuffix(t *testing.T) {
 		}
 	}
 }
+
+func TestJSRegexLiteralLexing(t *testing.T) {
+	const src = `/^start/.test(input);
+const quote = /don't "break" ` + "`" + `strings/gi;
+const commentLike = /[//][/*]/g;
+const braceLike = /{\}\[\]]/gms;
+const escaped = /https?:\/\/[a-z]+\/v1\/items/i;
+function check(x: string, a: number, b: number, c: number) {
+  const ratio = a / b / c;
+  const inc = a++ / b + c / b;
+  const prop = obj.return / b + c / b;
+  if (x) return /'/*{/.test(x);
+  const url = "/v2/books";
+  fetch(url);
+}
+const ui = () => <div>hi</div><button onClick={() => fetch("/v2/orders")} />;
+// /' unclosed comment regex should remain a comment
+/* /{/ block comment should remain a comment */
+fetch("/v2/catalog");`
+	sig := newCodeSignals()
+	analyzeJSHTTP(sig, "app.tsx", src)
+	var got []string
+	for _, c := range sig.calls {
+		got = append(got, c.key)
+	}
+	want := []string{"GET /v2/books", "GET /v2/orders", "GET /v2/catalog"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("regex lexing corrupted calls: got %v, want %v", got, want)
+	}
+	// Ensure a regex literal is never mistaken for a URL string literal.
+	sig2 := newCodeSignals()
+	analyzeJSHTTP(sig2, "re.ts", `const r = /books/; fetch(/books/); fetch(r);`)
+	if len(sig2.calls) != 0 {
+		t.Fatalf("regex literal treated as URL: %+v", sig2.calls)
+	}
+}
+
+func TestJSFastPathCommentMasking(t *testing.T) {
+	// Files without HTTP keywords still mask comments before regex scans.
+	sig := newCodeSignals()
+	analyzeJSSource(sig, "app/api/orders/route.ts", `// export async function DELETE() {}
+/* export const POST = () => {} */
+// import pg from "pg"
+/* const r = require("redis") */
+// proxy: { target: backend }
+export async function GET() {
+  return { ok: true };
+}`)
+	if !slices.Equal(sortedKeys(sig.routes), []string{"GET /api/orders"}) {
+		t.Fatalf("commented Next.js handler leaked: %v", sig.routes)
+	}
+	if len(sig.databases) != 0 {
+		t.Fatalf("commented DB import leaked: %v", sig.databases)
+	}
+	if sig.callsLocalAPI {
+		t.Fatal("commented proxy config leaked callsLocalAPI")
+	}
+
+	// Positive control: uncommented signals still match without HTTP keywords.
+	pos := newCodeSignals()
+	analyzeJSSource(pos, "app/api/orders/route.ts", `import pg from "pg"
+const cfg = { proxy: { target: backend } }
+export async function POST() { return { ok: true }; }`)
+	if !pos.routes["POST /api/orders"] || !pos.databases["postgres"] || !pos.callsLocalAPI {
+		t.Fatalf("lost real signals on fast-path file: routes=%v db=%v local=%v", pos.routes, pos.databases, pos.callsLocalAPI)
+	}
+}
+
+func TestJSArgumentsArrowGenericsAndNoRestTruncation(t *testing.T) {
+	const src = `const read = <T>(path: string) => request<() => T>(path);
+read("/v1/wrapped");
+request<() => Book>("/v1/arrow");
+await api.get<(id: string) => Record<string, Book>>("/v1/nested-arrow");`
+	sig := newCodeSignals()
+	analyzeJSHTTP(sig, "client.ts", src)
+	var got []string
+	for _, c := range sig.calls {
+		got = append(got, c.key)
+	}
+	want := []string{"GET /v1/wrapped", "GET /v1/arrow", "GET /v1/nested-arrow"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("arrow generics failed: got %v, want %v", got, want)
+	}
+
+	// Verify jsArguments preserves trailing rest tokens beyond 512 total tokens.
+	var sb strings.Builder
+	sb.WriteString(`("/v1/items", { headers: {`)
+	for i := range 80 {
+		if i > 0 {
+			sb.WriteString(", ")
+		}
+		sb.WriteString("h: 'v'")
+	}
+	sb.WriteString("} }); ")
+	for range 300 {
+		sb.WriteString("x = 1; ")
+	}
+	sb.WriteString("const tail = 'end';")
+	toks, _ := jsTokens(sb.String())
+	args, rest := jsArguments(toks)
+	if len(args) == 0 || len(rest) < 600 {
+		t.Fatalf("jsArguments truncated rest: len(args)=%d len(rest)=%d total=%d", len(args), len(rest), len(toks))
+	}
+}
