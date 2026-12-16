@@ -357,6 +357,7 @@ func analyzeCodebase(
 					rec.language = "java"
 				}
 				analyzeJavaRoutes(sig, rel, content)
+				analyzeJavaHTTP(sig, rel, content)
 			}
 			if isCode && len(rec.configs) > 0 {
 				rec.readConfiguredTargets(sig, res.serviceBindings, rel, content)

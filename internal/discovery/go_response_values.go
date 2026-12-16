@@ -51,8 +51,13 @@ func localReceiver(obj *ast.Object) (receiver, factory string) {
 	case *ast.CompositeLit:
 		return localTypeName(v.Type), ""
 	case *ast.CallExpr:
-		if id, ok := v.Fun.(*ast.Ident); ok && localFunction(id) {
-			return "", id.Name
+		if id, ok := v.Fun.(*ast.Ident); ok {
+			if id.Name == "new" && id.Obj == nil && len(v.Args) == 1 {
+				return localTypeName(v.Args[0]), ""
+			}
+			if localFunction(id) {
+				return "", id.Name
+			}
 		}
 	}
 	return "", ""

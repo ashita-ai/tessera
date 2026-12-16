@@ -252,6 +252,11 @@ var externalPatterns = []infraPattern{
 		envPrefixes:   []string{"RESEND_"},
 		urlSubstrings: []string{"api.resend.com"},
 	},
+	{
+		name:          "google",
+		kind:          domain.NodeExternal,
+		urlSubstrings: []string{"oauth2.googleapis.com", "accounts.google.com"},
+	},
 }
 
 // isOneShotComposeHelper returns true for short-lived init/keygen containers
@@ -612,7 +617,7 @@ func (rec *serviceRecord) envServices(envKey string, svcs map[string]*serviceRec
 	}
 	upper := stripFrontendEnvPrefix(strings.ToUpper(strings.TrimSpace(envKey)))
 	stem := ""
-	for _, suf := range []string{"_SERVICE_URL", "_API_URL", "_BASE_URL", "_SVC_URL", "_ENDPOINT", "_GRPC_ADDR", "_URL", "_ADDR", "_HOST"} {
+	for _, suf := range []string{"_SERVICE_URL", "_API_URL", "_BASE_URL", "_SVC_URL", "_ENDPOINT", "_GRPC_ADDR", "_SERVICE_ADDR", "_API_ADDR", "_SERVICE_URI", "_API_URI", "_URL", "_URI", "_ADDR", "_HOST"} {
 		if strings.HasSuffix(upper, suf) {
 			stem = strings.TrimSuffix(upper, suf)
 			break

@@ -76,6 +76,59 @@ function nested() {
 	}
 }
 
+func TestNextJSPagesRouterAPIPositiveAndNegative(t *testing.T) {
+	got := scanJSRoutes(t, map[string]string{
+		"pages/api/health.ts": `export default function handler(req, res) {
+  res.status(200).json({ ok: true });
+}`,
+		"src/pages/api/orders/[id].ts": `export default async function handler(req, res) {
+  if (req.method !== 'POST') {
+    return res.status(405).end();
+  }
+  res.json({ created: true });
+}`,
+		"pages/api/items/[...slug].js": `export default function handler(request, res) {
+  switch (request.method) {
+    case 'GET':
+      return res.json([]);
+    case 'DELETE':
+      return res.status(204).end();
+  }
+}`,
+		"pages/api/cart/index.tsx": `export default async function cartHandler(r, res) {
+  if (r.method === 'PUT') return res.json({});
+  if ('PATCH' === r.method) return res.json({});
+}`,
+		"pages/api/webhooks.mjs": `export default function handler(req, res) {
+  if (!['POST', 'OPTIONS'].includes(req.method)) return res.status(405).end();
+}`,
+		// Negative controls:
+		"pages/api/_helpers.ts": `export default function helper(req, res) {}`,
+		"pages/_app.tsx":        `export default function App() {}`,
+		"pages/_document.tsx":   `export default function Doc() {}`,
+		"pages/api/lib/util.ts": `export function parse(req) { if (req.method === 'POST') return true; }`,
+		"my-pages/api/fake.ts":  `export default function handler(req, res) {}`,
+		"pages/api/commented.ts": `// if (req.method === 'DELETE') return res.end();
+export default function handler(req, res) {
+  res.json({ ok: true });
+}`,
+	})
+	want := map[string]string{
+		"GET /api/health":          "pages/api/health.ts:1",
+		"POST /api/orders/{id}":    "src/pages/api/orders/[id].ts:1",
+		"GET /api/items/{slug}":    "pages/api/items/[...slug].js:1",
+		"DELETE /api/items/{slug}": "pages/api/items/[...slug].js:1",
+		"PUT /api/cart":            "pages/api/cart/index.tsx:1",
+		"PATCH /api/cart":          "pages/api/cart/index.tsx:1",
+		"POST /api/webhooks":       "pages/api/webhooks.mjs:1",
+		"OPTIONS /api/webhooks":    "pages/api/webhooks.mjs:1",
+		"GET /api/commented":       "pages/api/commented.ts:2",
+	}
+	if !maps.Equal(got, want) {
+		t.Fatalf("Next.js Pages API routes:\ngot:  %v\nwant: %v", got, want)
+	}
+}
+
 func TestNormalizeRoutePathNextOptionalCatchAll(t *testing.T) {
 	if got := normalizeRoutePath("/docs/[[...slug]]"); got != "/docs/{slug}" {
 		t.Fatalf("normalizeRoutePath optional catch-all = %q, want /docs/{slug}", got)

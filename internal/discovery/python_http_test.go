@@ -89,3 +89,71 @@ requests.get(f"{base // 2}/items")`,
 		}
 	}
 }
+
+func TestPythonHTTPWrappersAndRequestStructs(t *testing.T) {
+	s := newCodeSignals()
+	analyzePythonHTTP(s, "src/client.py", `import os
+import requests
+import httpx
+
+def handler(account_id):
+    requests.get(f'{app.config["BALANCES_URI"]}/{account_id}')
+    requests.post(app.config.get("ORDERS_API_URL", "http://fallback") + "/orders")
+    base = f"http://{os.environ.get('USERS_API_ADDR', 'localhost:8080')}"
+    req = ApiRequest(url=f"{base}/users/{account_id}")
+    requests.get(req.url)
+    send_req(req)
+    send_req(ApiRequest(url=f"{base}/profiles"))
+
+def send_req(req):
+    return requests.post(req.url)
+
+async def async_calls():
+    client = httpx.Client(base_url=os.getenv("CATALOG_URL", "http://catalog:8000"))
+    client.get("/books")
+    async with httpx.AsyncClient(base_url="https://billing.internal/v1") as c:
+        await c.post("/charges")
+    sess = requests.Session()
+    sess.delete("https://inventory.internal/items/42")
+`)
+	want := []httpCall{
+		{key: "GET /{}", env: "BALANCES_URI", location: "src/client.py:6"},
+		{key: "POST /orders", env: "ORDERS_API_URL", location: "src/client.py:7"},
+		{key: "GET /users/{}", env: "USERS_API_ADDR", location: "src/client.py:10"},
+		{key: "GET /books", env: "CATALOG_URL", location: "src/client.py:19"},
+		{key: "POST /v1/charges", host: "billing.internal", location: "src/client.py:21"},
+		{key: "DELETE /items/42", host: "inventory.internal", location: "src/client.py:23"},
+		{key: "POST /users/{}", env: "USERS_API_ADDR", location: "src/client.py:11"},
+		{key: "POST /profiles", env: "USERS_API_ADDR", location: "src/client.py:12"},
+	}
+	if !slices.Equal(s.calls, want) {
+		t.Fatalf("got %+v\nwant %+v", s.calls, want)
+	}
+
+	// Negative controls: no guessing on non-address config keys, bare config refs,
+	// relative request structs, overwritten structs, or multi-call wrappers.
+	for _, src := range []string{
+		`import requests
+requests.get(f'{app.config["SECRET_KEY"]}/items')`,
+		`import requests
+requests.get(app.config["BALANCES_URI"])`,
+		`import requests
+req = ApiRequest(url="/relative/only")
+requests.get(req.url)`,
+		`import requests
+req = ApiRequest(url="https://shop/items")
+req = other()
+requests.get(req.url)`,
+		`import requests
+def multi(req):
+    requests.get(req.url)
+    requests.post(req.url)
+multi(ApiRequest(url="https://shop/items"))`,
+	} {
+		neg := newCodeSignals()
+		analyzePythonHTTP(neg, "neg.py", src)
+		if len(neg.calls) != 0 {
+			t.Errorf("unexpected call %+v for %q", neg.calls, src)
+		}
+	}
+}

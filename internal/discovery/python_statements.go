@@ -293,11 +293,160 @@ func pythonStatementLines(src string, emit func([]jsToken, int, int)) {
 	}
 }
 
+// Extract `name = rhs` or annotated `name: Type = rhs` assignment.
+func pyAssignRHS(ts []jsToken) (name string, rhs []jsToken, annotated, ok bool) {
+	if len(ts) < 3 || ts[0].literal || ts[0].skipped || !jsName.MatchString(ts[0].value) {
+		return "", nil, false, false
+	}
+	if !ts[1].literal && !ts[1].skipped && ts[1].value == "=" && !startsTokens(ts[2:], "=") {
+		return ts[0].value, ts[2:], false, true
+	}
+	if !ts[1].literal && !ts[1].skipped && ts[1].value == ":" {
+		depth := 0
+		for i := 2; i < len(ts); i++ {
+			if ts[i].literal || ts[i].skipped {
+				continue
+			}
+			switch ts[i].value {
+			case "(", "[", "{":
+				depth++
+			case ")", "]", "}":
+				depth = max(0, depth-1)
+			case "=":
+				if depth == 0 && i+1 < len(ts) && !startsTokens(ts[i+1:], "=") {
+					return ts[0].value, ts[i+1:], true, true
+				}
+			}
+		}
+	}
+	return "", nil, false, false
+}
+
+// Recognize class Settings(BaseSettings): or class AppSettings(...): or class Config(BaseSettings):
+func pySettingsClassHeader(ts []jsToken) (string, bool) {
+	if len(ts) < 3 || !startsTokens(ts, "class") || ts[1].literal || ts[1].skipped || !jsName.MatchString(ts[1].value) {
+		return "", false
+	}
+	name := ts[1].value
+	if name == "Settings" || strings.HasSuffix(name, "Settings") || name == "Config" || strings.HasSuffix(name, "Config") {
+		return name, true
+	}
+	if len(ts) >= 5 && startsTokens(ts[2:], "(") {
+		args, _ := jsArguments(ts[2:])
+		for _, part := range jsCallParts(args) {
+			if tail := pyDottedTail(part); tail != "" && strings.HasSuffix(tail, "Settings") {
+				return name, true
+			}
+		}
+	}
+	return "", false
+}
+
+// Lightweight pass for config/constants modules that define no route decorators
+// or include_router calls (e.g. app/core/config.py with Pydantic BaseSettings).
+func (p *pythonRoutes) readConstants(file, src string) {
+	if !strings.Contains(src, "=") || (!strings.Contains(src, `"`) && !strings.Contains(src, `'`)) {
+		return
+	}
+	module := &pyScope{names: map[string]pyBinding{}}
+	var settingsClass string
+	var settingsFields map[string]string
+	var settingsInvalid map[string]bool
+	var classIndent int
+	var funcName string
+	var funcIndent int
+	flushSettings := func() {
+		if settingsClass != "" && len(settingsFields) > 0 {
+			module.names[settingsClass] = pyBinding{attrs: settingsFields}
+		}
+		settingsClass = ""
+		settingsFields = nil
+		settingsInvalid = nil
+		classIndent = 0
+	}
+	pythonStatements(src, func(ts []jsToken, indent int) {
+		if len(ts) == 0 || ts[0].literal || ts[0].skipped {
+			return
+		}
+		if indent == 0 {
+			flushSettings()
+			funcName = ""
+			funcIndent = 0
+			if cname, ok := pySettingsClassHeader(ts); ok {
+				settingsClass = cname
+				settingsFields = map[string]string{}
+				settingsInvalid = map[string]bool{}
+				return
+			}
+			tsNoAsync, async := pySkipAsync(ts)
+			if name, _, _, ok := pyDefHeader(tsNoAsync); ok && !async {
+				funcName = name
+				return
+			}
+			if ts[0].value == "from" && len(ts) >= 4 {
+				module.fromImport(file, ts[1:])
+				return
+			}
+			if name, rhs, _, ok := pyAssignRHS(ts); ok {
+				module.names[name] = p.assignment(module, rhs)
+			}
+			return
+		}
+		// Inside a Settings class body
+		if settingsClass != "" {
+			if classIndent == 0 {
+				classIndent = indent
+			}
+			if indent != classIndent {
+				return
+			}
+			if name, rhs, _, ok := pyAssignRHS(ts); ok {
+				if val, valid := module.path(rhs); valid && !settingsInvalid[name] {
+					if prev, seen := settingsFields[name]; seen && prev != val {
+						delete(settingsFields, name)
+						settingsInvalid[name] = true
+					} else {
+						settingsFields[name] = val
+					}
+				} else {
+					delete(settingsFields, name)
+					settingsInvalid[name] = true
+				}
+			}
+			return
+		}
+		// Inside a simple factory function returning Settings()
+		if funcName != "" {
+			if funcIndent == 0 {
+				funcIndent = indent
+			}
+			if indent != funcIndent {
+				return
+			}
+			if ts[0].value == "return" && len(ts) >= 4 && pyDirectCall(ts[1:]) {
+				if b, ok := module.lookup(ts[1].value); ok && len(b.attrs) > 0 {
+					module.names[funcName] = pyBinding{attrs: b.attrs}
+				}
+				funcName = ""
+			}
+		}
+		// Conditional overwrite of module-level constant invalidates it.
+		if len(ts) >= 2 && module.names[ts[0].value].hasLiteral {
+			if ts[1].value == "=" || (len(ts) > 2 && ts[2].value == "=") {
+				module.names[ts[0].value] = pyBinding{}
+			}
+		}
+	})
+	flushSettings()
+	p.constants.addModule(file, module.names)
+}
+
 func (p *pythonRoutes) read(sig *codeSignals, file, src string) {
 	if strings.Contains(src, "add_api") || strings.Contains(src, "resource_name") {
 		p.readAppBuilder(file, src)
 	}
 	if (!strings.Contains(src, "@") && !strings.Contains(src, "include_router")) || !rePyRegistration.MatchString(src) {
+		p.readConstants(file, src)
 		return
 	}
 	module := &pyScope{names: map[string]pyBinding{}}
@@ -305,6 +454,19 @@ func (p *pythonRoutes) read(sig *codeSignals, file, src string) {
 	bodyIndent := 0
 	var function string
 	var mainBlock, nestedDef, decorator bool
+	var settingsClass string
+	var settingsFields map[string]string
+	var settingsInvalid map[string]bool
+	var classIndent int
+	flushSettings := func() {
+		if settingsClass != "" && len(settingsFields) > 0 {
+			module.names[settingsClass] = pyBinding{attrs: settingsFields}
+		}
+		settingsClass = ""
+		settingsFields = nil
+		settingsInvalid = nil
+		classIndent = 0
+	}
 	type pyPendingRoute struct {
 		router     *pyRouter
 		index      int
@@ -320,13 +482,14 @@ func (p *pythonRoutes) read(sig *codeSignals, file, src string) {
 		if indent == 0 {
 			target = module
 		}
-		if len(ts) >= 2 && target.names[ts[0].value].literal != "" {
+		if len(ts) >= 2 && target.names[ts[0].value].hasLiteral {
 			conditional := indent > 0 && (scope == module || bodyIndent > 0 && indent != bodyIndent)
-			if conditional && ts[1].value == "=" || ts[1].value == ":" || len(ts) > 2 && ts[2].value == "=" {
+			if conditional && ts[1].value == "=" || (conditional && ts[1].value == ":") || len(ts) > 2 && ts[2].value == "=" {
 				target.names[ts[0].value] = pyBinding{}
 			}
 		}
 		if indent == 0 {
+			flushSettings()
 			decorated := decorator
 			decorator = ts[0].value == "@"
 			scope = module
@@ -336,6 +499,14 @@ func (p *pythonRoutes) read(sig *codeSignals, file, src string) {
 			if mainBlock {
 				pendingRoutes = nil
 				scope = &pyScope{names: map[string]pyBinding{}, parent: module}
+				return
+			}
+			if cname, ok := pySettingsClassHeader(ts); ok {
+				pendingRoutes = nil
+				module.shadowFlask(cname)
+				settingsClass = cname
+				settingsFields = map[string]string{}
+				settingsInvalid = map[string]bool{}
 				return
 			}
 			ts, async := pySkipAsync(ts)
@@ -382,6 +553,27 @@ func (p *pythonRoutes) read(sig *codeSignals, file, src string) {
 				pendingRoutes = nil
 			}
 		} else {
+			if settingsClass != "" {
+				if classIndent == 0 {
+					classIndent = indent
+				}
+				if indent == classIndent {
+					if name, rhs, _, ok := pyAssignRHS(ts); ok {
+						if val, valid := module.path(rhs); valid && !settingsInvalid[name] {
+							if prev, seen := settingsFields[name]; seen && prev != val {
+								delete(settingsFields, name)
+								settingsInvalid[name] = true
+							} else {
+								settingsFields[name] = val
+							}
+						} else {
+							delete(settingsFields, name)
+							settingsInvalid[name] = true
+						}
+					}
+				}
+				return
+			}
 			if bodyIndent == 0 {
 				bodyIndent = indent
 			}
@@ -402,11 +594,24 @@ func (p *pythonRoutes) read(sig *codeSignals, file, src string) {
 		if len(ts) == 0 || ts[0].literal || ts[0].skipped {
 			return
 		}
+		if assignName, rhs, _, ok := pyAssignRHS(ts); ok {
+			b, _ := scope.lookup(rhs[0].value)
+			if (scope == module || mainBlock) && b.factory != nil && pyDirectCall(rhs) {
+				scope.names[assignName] = pyBinding{router: b.factory}
+			} else {
+				scope.names[assignName] = p.assignment(scope, rhs)
+			}
+			return
+		}
 		switch {
 		case function != "" && ts[0].value == "return":
 			if len(ts) == 2 && !ts[1].literal {
 				if app := scope.names[ts[1].value].router; app != nil && app.flask {
 					module.names[function] = pyBinding{factory: app}
+				}
+			} else if len(ts) >= 4 && pyDirectCall(ts[1:]) {
+				if b, ok := module.lookup(ts[1].value); ok && len(b.attrs) > 0 {
+					module.names[function] = pyBinding{attrs: b.attrs}
 				}
 			}
 			scope = module
@@ -428,13 +633,6 @@ func (p *pythonRoutes) read(sig *codeSignals, file, src string) {
 			scope.shadowFlask(ts[1].value)
 		case ts[0].value == "from":
 			scope.fromImport(file, ts[1:])
-		case ts[1].value == "=":
-			b, _ := scope.lookup(ts[2].value)
-			if (scope == module || mainBlock) && b.factory != nil && pyDirectCall(ts[2:]) {
-				scope.names[ts[0].value] = pyBinding{router: b.factory}
-			} else {
-				scope.names[ts[0].value] = p.assignment(scope, ts[2:])
-			}
 		case mainBlock:
 			if app := scope.flaskRun(ts); app != nil {
 				p.roots = append(p.roots, app)
@@ -466,6 +664,7 @@ func (p *pythonRoutes) read(sig *codeSignals, file, src string) {
 			}
 		}
 	})
+	flushSettings()
 	// A module-level WSGI application can be served without a main block.
 	for _, name := range []string{"app", "application"} {
 		if app := module.names[name].router; app != nil && app.flask {
@@ -473,27 +672,34 @@ func (p *pythonRoutes) read(sig *codeSignals, file, src string) {
 		}
 	}
 	p.modules.addModule(file, module.names)
+	p.constants.addModule(file, module.names)
 }
 
 func (p *pythonRoutes) assignment(s *pyScope, ts []jsToken) pyBinding {
 	if s.parent != nil && s.flaskConstructor(ts) {
 		return pyBinding{router: &pyRouter{flask: true, noReturnModel: true}}
 	}
-	if len(ts) >= 3 && ts[len(ts)-1].value == ")" {
-		for len(ts) >= 5 && ts[1].value == "." {
-			ts = ts[2:]
+	if len(ts) >= 3 && pyDirectCall(ts) {
+		if b, ok := s.lookup(ts[0].value); ok && len(b.attrs) > 0 {
+			return pyBinding{attrs: b.attrs}
 		}
-		kind := ts[0].value
+	}
+	if len(ts) >= 3 && ts[len(ts)-1].value == ")" {
+		ctor := ts
+		for len(ctor) >= 5 && ctor[1].value == "." {
+			ctor = ctor[2:]
+		}
+		kind := ctor[0].value
 		app := kind == "FastAPI" || kind == "Flask" || kind == "Blueprint"
-		if ts[1].value == "(" && (app || strings.HasSuffix(kind, "Router")) {
-			args := jsCallParts(ts[2 : len(ts)-1])
+		if ctor[1].value == "(" && (app || strings.HasSuffix(kind, "Router")) {
+			args := jsCallParts(ctor[2 : len(ctor)-1])
 			keyword := "prefix"
 			if kind == "Blueprint" {
 				keyword = "url_prefix"
 			}
-			prefix, known := s.prefix(args, keyword)
+			prefix, prefixRef, known := s.prefix(args, keyword)
 			if known {
-				router := &pyRouter{prefix: prefix, hidden: pyHidden(args), noReturnModel: kind == "Flask" || kind == "Blueprint"}
+				router := &pyRouter{prefix: prefix, prefixRef: prefixRef, hidden: pyHidden(args), noReturnModel: kind == "Flask" || kind == "Blueprint"}
 				// A factory can return a sub-application mounted under an
 				// unknown prefix elsewhere. It is not a standalone root.
 				if app && s.parent == nil {
@@ -503,8 +709,10 @@ func (p *pythonRoutes) assignment(s *pyScope, ts []jsToken) pyBinding {
 			}
 		}
 	}
-	literal, _ := s.path(ts)
-	return pyBinding{literal: literal}
+	if literal, ok := s.path(ts); ok {
+		return pyBinding{literal: literal, hasLiteral: true}
+	}
+	return pyBinding{}
 }
 
 type pyDecoratedRoute struct {

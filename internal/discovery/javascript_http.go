@@ -435,15 +435,18 @@ func jsConcat(prefix string, args []jsToken) string {
 // declarations still shadow outer values. Only immutable simple constants,
 // single-return path builders and direct request forwarders are evaluated.
 type jsBinding struct {
-	urls         []string
-	builder      bool
-	parameter    bool
-	queryVariant bool
-	segments     []string
-	forward      string
-	axios        jsAxiosSource
-	axiosBase    string
-	queryHook    bool
+	urls          []string
+	builder       bool
+	parameter     bool
+	queryVariant  bool
+	segments      []string
+	forward       string
+	axios         jsAxiosSource
+	axiosBase     string
+	openAPICtor   bool
+	openAPIClient bool
+	openAPIBase   string
+	queryHook     bool
 }
 
 type jsAxiosSource uint8
@@ -811,7 +814,185 @@ func jsEnvOrigin(tokens []jsToken) string {
 	return ""
 }
 
+// Handle `const { SHIPPING_ADDR = ”, CATALOG_ADDR: cat = ” } = process.env`
+// and `const { VITE_API_URL } = import.meta.env`.
+func (s *jsScope) bindDestructuredEnv(tokens []jsToken) bool {
+	if len(tokens) < 7 || tokens[0].value != "const" || !startsTokens(tokens[1:], "{") {
+		return false
+	}
+	closeIdx := -1
+	depth := 0
+	limit := min(len(tokens), 128)
+	for i := 1; i < limit; i++ {
+		if tokens[i].literal || tokens[i].skipped {
+			continue
+		}
+		switch tokens[i].value {
+		case "{", "(", "[":
+			depth++
+		case "}", ")", "]":
+			depth--
+			if depth == 0 {
+				closeIdx = i
+			}
+		}
+		if closeIdx >= 0 {
+			break
+		}
+	}
+	if closeIdx < 2 || closeIdx+1 >= len(tokens) || !startsTokens(tokens[closeIdx+1:], "=") {
+		return false
+	}
+	rhs := tokens[closeIdx+2:]
+	var afterEnv []jsToken
+	switch {
+	case len(rhs) >= 3 && startsTokens(rhs, "process", ".", "env"):
+		afterEnv = rhs[3:]
+	case len(rhs) >= 5 && startsTokens(rhs, "import", ".", "meta", ".", "env"):
+		afterEnv = rhs[5:]
+	default:
+		return false
+	}
+	if len(afterEnv) > 0 && !afterEnv[0].literal && !afterEnv[0].skipped && (afterEnv[0].value == "." || afterEnv[0].value == "[") {
+		return false
+	}
+	for _, entry := range jsCallParts(tokens[2:closeIdx]) {
+		if len(entry) == 0 || entry[0].literal || entry[0].skipped || !jsName.MatchString(entry[0].value) {
+			continue
+		}
+		envKey := entry[0].value
+		localName := envKey
+		if len(entry) >= 3 && startsTokens(entry[1:], ":") && !entry[2].literal && !entry[2].skipped && jsName.MatchString(entry[2].value) {
+			localName = entry[2].value
+		}
+		s.bind(localName, jsBinding{urls: []string{"{" + envKey + "}"}})
+	}
+	return true
+}
+
+// Resolve `new URL(pathExpr[, baseExpr])[.href | .toString()]`.
+func (s *jsScope) newURL(expr []jsToken) ([]string, []jsToken) {
+	if len(expr) < 4 || !startsTokens(expr, "new", "URL", "(") {
+		return nil, nil
+	}
+	args, rest := jsArguments(expr[2:])
+	if args == nil {
+		return nil, nil
+	}
+	if len(rest) >= 2 && startsTokens(rest, ".", "href") {
+		rest = rest[2:]
+	} else if len(rest) >= 4 && startsTokens(rest, ".", "toString", "(", ")") {
+		rest = rest[4:]
+	}
+	parts := jsCallParts(args)
+	if len(parts) == 0 || len(parts) > 2 {
+		return nil, nil
+	}
+	for _, p := range parts {
+		if len(p) >= 3 && startsTokens(p, ".", ".", ".") {
+			return nil, nil
+		}
+	}
+	pathURLs := s.argumentURLs(parts[0])
+	if len(pathURLs) == 0 {
+		return nil, nil
+	}
+	if len(parts) == 1 {
+		return pathURLs, rest
+	}
+	var baseURLs []string
+	if env := jsEnvOrigin(parts[1]); env != "" {
+		baseURLs = []string{"{" + env + "}"}
+	} else {
+		baseURLs = s.argumentURLs(parts[1])
+	}
+	var out []string
+	for _, p := range pathURLs {
+		if strings.HasPrefix(p, "http://") || strings.HasPrefix(p, "https://") {
+			out = append(out, p)
+			continue
+		}
+		if strings.HasPrefix(p, "//") {
+			continue
+		}
+		if strings.HasPrefix(p, "/") {
+			if len(baseURLs) == 0 {
+				out = append(out, p)
+				continue
+			}
+			for _, b := range baseURLs {
+				switch {
+				case strings.HasPrefix(b, "{"):
+					if key, _, ok := strings.Cut(b[1:], "}"); ok && key != "" {
+						out = append(out, "{"+key+"}"+p)
+					} else {
+						out = append(out, p)
+					}
+				case strings.HasPrefix(b, "http://") || strings.HasPrefix(b, "https://"):
+					if u, err := url.Parse(b); err == nil && u.User == nil && u.Hostname() != "" {
+						out = append(out, u.Scheme+"://"+u.Host+p)
+					}
+				default:
+					out = append(out, p)
+				}
+			}
+			continue
+		}
+		// Relative path without leading "/": require a known base URL.
+		for _, b := range baseURLs {
+			if joined, ok := jsJoinAxiosURL(b, p); ok {
+				out = append(out, joined)
+			}
+		}
+	}
+	return out, rest
+}
+
+func jsCreateClientBaseURL(scope *jsScope, call []jsToken) (string, bool) {
+	args, rest := jsArguments(call)
+	if args == nil || len(rest) > 0 && rest[0].value == "." {
+		return "", false
+	}
+	parts := jsCallParts(args)
+	if len(parts) == 0 {
+		return "", true
+	}
+	if len(parts) > 1 {
+		return "", false
+	}
+	opts := parts[0]
+	if len(opts) < 2 || !startsTokens(opts, "{") || !startsTokens(opts[len(opts)-1:], "}") {
+		return "", false
+	}
+	baseURL := ""
+	seen := false
+	for _, field := range jsCallParts(opts[1 : len(opts)-1]) {
+		if len(field) == 0 || field[0].literal || field[0].skipped || !jsName.MatchString(field[0].value) {
+			continue
+		}
+		if field[0].value == "baseUrl" || field[0].value == "baseURL" {
+			if seen {
+				return "", false
+			}
+			seen = true
+			expr := field[:1]
+			if len(field) > 2 && startsTokens(field[1:], ":") {
+				expr = field[2:]
+			}
+			if resolved, ok := jsStaticAxiosBaseURL(scope, expr); ok {
+				baseURL = resolved
+			} else {
+				return "", false
+			}
+		}
+	}
+	return baseURL, true
+}
+
 func (s *jsScope) declaration(tokens []jsToken, overrides map[string]bool) {
+	if s.bindDestructuredEnv(tokens) {
+		return
+	}
 	if len(tokens) < 4 || !jsName.MatchString(tokens[1].value) {
 		return
 	}
@@ -840,6 +1021,10 @@ func (s *jsScope) declaration(tokens []jsToken, overrides map[string]bool) {
 			s.bind(name, jsBinding{urls: []string{path}, queryVariant: true})
 			return
 		}
+		if urls, rest := s.newURL(init); len(urls) > 0 && (len(rest) == 0 || jsEnd(append([]jsToken{{line: init[0].line}}, rest...))) {
+			s.bind(name, jsBinding{urls: urls})
+			return
+		}
 		switch env := jsEnvOrigin(init); {
 		case len(init) >= 4 && startsTokens(init, "require", "(") && init[2].literal && init[2].value == "axios" &&
 			startsTokens(init[3:], ")") && (jsEnd(init[3:]) || len(init) >= 6 && startsTokens(init[4:], ".", "default") && jsEnd(init[5:])):
@@ -852,6 +1037,11 @@ func (s *jsScope) declaration(tokens []jsToken, overrides map[string]bool) {
 				client, baseURL = jsAxiosInstance(s, init[3:])
 			}
 			s.bind(name, jsBinding{axios: client, axiosBase: baseURL})
+		case len(init) >= 3 && !init[0].literal && !init[0].skipped && s.lookup(init[0].value).openAPICtor &&
+			(startsTokens(init[1:], "(") || startsTokens(init[1:], "<")):
+			if baseURL, ok := jsCreateClientBaseURL(s, init[1:]); ok {
+				s.bind(name, jsBinding{openAPIClient: true, openAPIBase: baseURL})
+			}
 		case init[0].literal && jsEnd(init):
 			s.bind(name, jsBinding{urls: s.expand(init[0].value, "")})
 		case env != "":
@@ -982,6 +1172,19 @@ func (s *jsScope) argumentURLs(arg []jsToken) []string {
 	if len(arg) == 0 {
 		return nil
 	}
+	if urls, rest := s.newURL(arg); len(urls) > 0 && len(rest) == 0 {
+		return urls
+	}
+	if len(arg) == 3 && !arg[0].literal && !arg[0].skipped && startsTokens(arg[1:], ".", "href") {
+		if b := s.lookup(arg[0].value); len(b.urls) > 0 && !b.builder && !b.queryVariant {
+			return b.urls
+		}
+	}
+	if len(arg) == 5 && !arg[0].literal && !arg[0].skipped && startsTokens(arg[1:], ".", "toString", "(", ")") {
+		if b := s.lookup(arg[0].value); len(b.urls) > 0 && !b.builder && !b.queryVariant {
+			return b.urls
+		}
+	}
 	t := arg[0]
 	b := s.lookup(t.value)
 	if !t.literal && b.builder {
@@ -1078,14 +1281,176 @@ func jsAwaitedAPI(before []jsToken) bool {
 		!before[i-1].literal && before[i-1].value == "await"
 }
 
+// Detect generated TypeScript/JavaScript OpenAPI SDK files from leading
+// header comments only (never from string literals inside code).
+func isGeneratedJSSDK(relPath, content string) bool {
+	for part := range strings.SplitSeq(strings.ReplaceAll(relPath, "\\", "/"), "/") {
+		switch strings.ToLower(part) {
+		case "doc", "docs", "example", "examples", "samples":
+			return false
+		}
+	}
+	header := content
+	if len(header) > 4096 {
+		header = header[:4096]
+	}
+	var comments strings.Builder
+	i := 0
+	for i < len(header) {
+		for i < len(header) && (header[i] == ' ' || header[i] == '\t' || header[i] == '\r' || header[i] == '\n') {
+			i++
+		}
+		if strings.HasPrefix(header[i:], "//") {
+			end := strings.IndexByte(header[i:], '\n')
+			if end < 0 {
+				comments.WriteString(header[i:])
+				break
+			}
+			comments.WriteString(header[i : i+end])
+			comments.WriteByte('\n')
+			i += end + 1
+		} else if strings.HasPrefix(header[i:], "/*") {
+			end := strings.Index(header[i+2:], "*/")
+			if end < 0 {
+				comments.WriteString(header[i:])
+				break
+			}
+			comments.WriteString(header[i : i+end+4])
+			comments.WriteByte('\n')
+			i += end + 4
+		} else {
+			break
+		}
+	}
+	lower := strings.ToLower(comments.String())
+	if lower == "" {
+		return false
+	}
+	for _, marker := range []string{
+		"auto-generated by @hey-api/openapi-ts",
+		"generated using openapi-typescript-codegen",
+		"generated by openapi generator",
+		"@generated",
+		"do not edit",
+	} {
+		if strings.Contains(lower, marker) {
+			return true
+		}
+	}
+	return false
+}
+
+// Recognize parenthesized client expressions such as `(options?.client ?? client)`
+// preceding `.get<TResp, TErr>({ url: '/api/v1/items/{id}' })`.
+func jsParenClientReceiver(tokens []jsToken, dotIdx int) bool {
+	if dotIdx < 4 || tokens[dotIdx-1].literal || tokens[dotIdx-1].skipped || tokens[dotIdx-1].value != ")" {
+		return false
+	}
+	depth := 0
+	openIdx := -1
+	for k := dotIdx - 1; k >= max(0, dotIdx-32); k-- {
+		if tokens[k].literal || tokens[k].skipped {
+			continue
+		}
+		switch tokens[k].value {
+		case ")":
+			depth++
+		case "(":
+			depth--
+			if depth == 0 {
+				openIdx = k
+			}
+		}
+		if openIdx >= 0 {
+			break
+		}
+	}
+	if openIdx < 0 {
+		return false
+	}
+	for k := openIdx + 1; k < dotIdx-1; k++ {
+		if !tokens[k].literal && !tokens[k].skipped {
+			lower := strings.ToLower(tokens[k].value)
+			if lower == "client" || strings.HasSuffix(lower, "client") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// Extract literal `url` (and optional `method`) from an object-config OpenAPI
+// call such as `{ url: '/api/v1/items/{id}', ...options }` or
+// `{ method: 'GET', url: '/api/v2/dags' }`.
+func jsObjectConfigCall(scope *jsScope, obj []jsToken, fixedMethod string, allowSpread bool) (method, rawURL string, ok bool) {
+	if len(obj) < 2 || !startsTokens(obj, "{") || !startsTokens(obj[len(obj)-1:], "}") {
+		return "", "", false
+	}
+	method = fixedMethod
+	seenURL, seenMethod := false, false
+	for _, field := range jsCallParts(obj[1 : len(obj)-1]) {
+		if len(field) == 0 {
+			continue
+		}
+		if len(field) >= 3 && startsTokens(field, ".", ".", ".") {
+			if !allowSpread {
+				return "", "", false
+			}
+			continue
+		}
+		if field[0].literal || field[0].skipped || !jsName.MatchString(field[0].value) {
+			continue
+		}
+		if len(field) < 3 || !startsTokens(field[1:], ":") {
+			continue
+		}
+		val := field[2:]
+		switch field[0].value {
+		case "url":
+			if seenURL {
+				return "", "", false
+			}
+			seenURL = true
+			urls := scope.argumentURLs(val)
+			if len(urls) != 1 {
+				return "", "", false
+			}
+			rawURL = urls[0]
+		case "method":
+			if fixedMethod != "" {
+				continue
+			}
+			if seenMethod || len(val) != 1 || !val[0].literal {
+				return "", "", false
+			}
+			seenMethod = true
+			m := strings.ToUpper(val[0].value)
+			if !isHTTPMethod(m) {
+				return "", "", false
+			}
+			method = m
+		}
+	}
+	if method == "" || rawURL == "" {
+		return "", "", false
+	}
+	raw, _ := splitOrigin(rawURL)
+	if !strings.HasPrefix(raw, "/") && !strings.HasPrefix(raw, "http://") && !strings.HasPrefix(raw, "https://") {
+		return "", "", false
+	}
+	return method, rawURL, true
+}
+
 func jsNeedsFullScan(path, content string) bool {
 	if isNextJSRouteFile(path) {
 		return true
 	}
 	for _, needle := range []string{
-		"etch", "equest", "axios", "://", ".env",
+		"etch", "equest", "axios", "://", ".env", "createClient(",
 		".use(", ".register(", ".route(", "Router(", "express(", "fastify(", "Fastify(", "new Hono(",
 		".get(", ".post(", ".put(", ".patch(", ".delete(", ".head(", ".options(",
+		".get<", ".post<", ".put<", ".patch<", ".delete<", ".head<", ".options<",
+		".GET(", ".POST(", ".PUT(", ".PATCH(", ".DELETE(", ".HEAD(", ".OPTIONS(",
 	} {
 		if strings.Contains(content, needle) {
 			return true
@@ -1111,17 +1476,34 @@ func analyzeJSHTTP(sig *codeSignals, path, content string) string {
 		_, content = jsTokens(content)
 		return content
 	}
+	generatedSDK := isGeneratedJSSDK(path, content)
 	tokens, content := jsTokens(content)
 	analyzeNextJSRoute(sig, path, tokens)
 	sig.js.read(sig, path, tokens)
 	// Reject JavaScript line separators that cannot be represented by
 	// the file:line coordinates used for reviews.
 	readable := !strings.ContainsAny(content, "\u2028\u2029") && strings.Count(content, "\r") == strings.Count(content, "\r\n")
-	readJSON := readable && strings.Contains(content, "json") && directFetchOnly(tokens)
-	readAxios := readable && !strings.Contains(content, "interceptors") && !strings.Contains(content, ".defaults")
+	readJSON := readable && !generatedSDK && strings.Contains(content, "json") && directFetchOnly(tokens)
+	readAxios := readable && !generatedSDK && !strings.Contains(content, "interceptors") && !strings.Contains(content, ".defaults")
 	var overrides map[string]bool
 	if strings.Contains(content, "axios") && strings.Contains(content, "defaults") {
 		overrides = jsAxiosOverrides(tokens)
+	}
+	recordSDKOp := func(method, rawURL string) {
+		raw, _ := splitOrigin(rawURL)
+		raw, _, _ = strings.Cut(raw, "?")
+		raw, _, _ = strings.Cut(raw, "#")
+		if strings.HasPrefix(raw, "http://") || strings.HasPrefix(raw, "https://") {
+			if u, err := url.Parse(raw); err == nil {
+				raw = u.Path
+			}
+		}
+		if norm := normalizeRoutePath(raw); norm != "" && norm != "/" {
+			if sig.sdkOperations == nil {
+				sig.sdkOperations = map[string]bool{}
+			}
+			sig.sdkOperations[method+" "+norm] = true
+		}
 	}
 	scope := &jsScope{}
 	for i, t := range tokens {
@@ -1134,8 +1516,13 @@ func analyzeJSHTTP(sig *codeSignals, path, content string) string {
 				scope.bind("useQuery", jsBinding{queryHook: true})
 			}
 			if i+3 < len(tokens) && !tokens[i+1].literal && !tokens[i+1].skipped && jsName.MatchString(tokens[i+1].value) {
-				if startsTokens(tokens[i+2:], "from") && tokens[i+3].literal && tokens[i+3].value == "axios" {
-					scope.bind(tokens[i+1].value, jsBinding{axios: jsAxiosImport})
+				if startsTokens(tokens[i+2:], "from") && tokens[i+3].literal {
+					switch tokens[i+3].value {
+					case "axios":
+						scope.bind(tokens[i+1].value, jsBinding{axios: jsAxiosImport})
+					case "openapi-fetch":
+						scope.bind(tokens[i+1].value, jsBinding{openAPICtor: true})
+					}
 				} else if i+6 < len(tokens) && startsTokens(tokens[i+2:], ",", "{") {
 					end := min(len(tokens), i+68)
 					for k := i + 4; k < end; k++ {
@@ -1145,6 +1532,23 @@ func analyzeJSHTTP(sig *codeSignals, path, content string) string {
 							}
 							break
 						}
+					}
+				}
+			} else if i+5 < len(tokens) && startsTokens(tokens[i+1:], "{") {
+				end := min(len(tokens), i+68)
+				for k := i + 2; k < end; k++ {
+					if !tokens[k].literal && !tokens[k].skipped && tokens[k].value == "}" {
+						if k+2 < len(tokens) && startsTokens(tokens[k+1:], "from") && tokens[k+2].literal &&
+							(tokens[k+2].value == "openapi-fetch" || strings.HasPrefix(tokens[k+2].value, "@hey-api/client")) {
+							for _, part := range jsCallParts(tokens[i+2 : k]) {
+								if len(part) == 1 && part[0].value == "createClient" {
+									scope.bind("createClient", jsBinding{openAPICtor: true})
+								} else if len(part) == 3 && part[0].value == "createClient" && startsTokens(part[1:], "as") && jsName.MatchString(part[2].value) {
+									scope.bind(part[2].value, jsBinding{openAPICtor: true})
+								}
+							}
+						}
+						break
 					}
 				}
 			}
@@ -1167,6 +1571,9 @@ func analyzeJSHTTP(sig *codeSignals, path, content string) string {
 		axiosClient := false
 		axiosBase := ""
 		axiosRead := false
+		openAPIClient := false
+		openAPIBase := ""
+		parenClient := false
 		if i >= 2 && tokens[i-1].value == "." && isHTTPMethod(strings.ToUpper(t.value)) {
 			receiver := tokens[i-2].value
 			if i >= 4 && tokens[i-4].value == "=" && tokens[i-3].value == ">" {
@@ -1186,6 +1593,19 @@ func analyzeJSHTTP(sig *codeSignals, path, content string) string {
 				method = strings.ToUpper(t.value)
 				axiosClient = true
 				axiosBase = binding.axiosBase
+			case binding.openAPIClient:
+				if tokens[i-2].literal || i >= 3 && tokens[i-3].value == "." {
+					continue
+				}
+				method = strings.ToUpper(t.value)
+				openAPIClient = true
+				openAPIBase = binding.openAPIBase
+			case jsParenClientReceiver(tokens, i-1):
+				method = strings.ToUpper(t.value)
+				parenClient = true
+			case generatedSDK && (receiver == "client" || strings.HasSuffix(strings.ToLower(receiver), "client")):
+				method = strings.ToUpper(t.value)
+				parenClient = true
 			case receiver == "axios" || jsAwaitedAPI(tokens[:i]):
 				method = strings.ToUpper(t.value)
 			case isConventionalJSRouter(receiver):
@@ -1196,6 +1616,25 @@ func analyzeJSHTTP(sig *codeSignals, path, content string) string {
 			continue
 		}
 		if i == 0 || tokens[i-1].value != "." {
+			if t.value == "__request" {
+				args, _ := jsArguments(tokens[i+1:])
+				parts := jsCallParts(args)
+				var cfgObj []jsToken
+				if len(parts) >= 2 {
+					cfgObj = parts[1]
+				} else if len(parts) == 1 {
+					cfgObj = parts[0]
+				}
+				if m, rawURL, ok := jsObjectConfigCall(callScope, cfgObj, "", false); ok {
+					if generatedSDK {
+						recordSDKOp(m, rawURL)
+					} else {
+						raw, env := splitOrigin(rawURL)
+						sig.addCall(m, raw, env, fmt.Sprintf("%s:%d", path, t.line))
+					}
+				}
+				continue
+			}
 			method = scope.lookup(t.value).forward
 		}
 		if method == "" && !jsRequestName(t.value) {
@@ -1204,6 +1643,30 @@ func analyzeJSHTTP(sig *codeSignals, path, content string) string {
 		firstOnly := method != "" || t.value == "fetch"
 		args, rest := jsArguments(tokens[i+1:])
 		parts := jsCallParts(args)
+		// Handle object-config OpenAPI calls:
+		// (options?.client ?? client).get<TResp, TErr>({ url: '/api/v1/items/{id}', ...options })
+		// or openapi-fetch client.get<T>({ url: '/api/v1/items/{id}' })
+		if (parenClient || openAPIClient) && len(parts) == 1 && len(parts[0]) >= 2 && startsTokens(parts[0], "{") {
+			if m, rawURL, ok := jsObjectConfigCall(callScope, parts[0], method, true); ok {
+				if openAPIBase != "" {
+					if joined, jok := jsJoinAxiosURL(openAPIBase, rawURL); jok {
+						rawURL = joined
+					} else {
+						continue
+					}
+				}
+				if generatedSDK {
+					recordSDKOp(m, rawURL)
+				} else {
+					raw, env := splitOrigin(rawURL)
+					sig.addCall(m, raw, env, fmt.Sprintf("%s:%d", path, t.line))
+				}
+			}
+			continue
+		}
+		if parenClient {
+			continue
+		}
 		if axiosClient {
 			config := 1
 			if method == "POST" || method == "PUT" || method == "PATCH" {
@@ -1224,7 +1687,17 @@ func analyzeJSHTTP(sig *codeSignals, path, content string) string {
 			callScope = &jsScope{parent: scope}
 			callScope.shadowParams(tokens[:i])
 		}
-		urls := callScope.requestURLs(parts, firstOnly, t.value == "fetch", axiosBase)
+		basePrefix := axiosBase
+		if openAPIClient {
+			basePrefix = openAPIBase
+		}
+		urls := callScope.requestURLs(parts, firstOnly, t.value == "fetch", basePrefix)
+		if generatedSDK {
+			for _, u := range urls {
+				recordSDKOp(method, u)
+			}
+			continue
+		}
 		start := len(sig.calls)
 		for _, u := range urls {
 			raw, env := splitOrigin(u)
