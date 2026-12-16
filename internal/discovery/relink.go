@@ -53,6 +53,18 @@ type relinkGRPCEntry struct {
 	method       string
 }
 
+type relinkTopicProducer struct {
+	serviceID string
+	opKey     string
+	tier      int
+}
+
+type relinkWorkflowProducer struct {
+	serviceID string
+	queue     string
+	opKey     string
+}
+
 // RelinkStore resolves persisted outbound calls against all active services,
 // contracts, runtime exposed routes, and endpoints in st, writing cross-service
 // static dependencies per source origin under "relink:<origin>" and pruning
@@ -114,6 +126,9 @@ func RelinkStore(ctx context.Context, st store.Store) (*RelinkReport, error) {
 	producerByID := make(map[string]*relinkProducer, len(services))
 	grpcByFull := map[string][]relinkGRPCEntry{}
 	grpcByShort := map[string][]relinkGRPCEntry{}
+	topicByHost := map[string][]relinkTopicProducer{}
+	topicByEnv := map[string][]relinkTopicProducer{}
+	workflowByOp := map[string][]relinkWorkflowProducer{}
 
 	for _, svc := range services {
 		if svc.Kind != "" && svc.Kind != domain.NodeService {
@@ -125,6 +140,42 @@ func RelinkStore(ctx context.Context, st store.Store) (*RelinkReport, error) {
 		}
 		var basePaths []string
 		for _, ep := range endpointsBySvc[svc.ID] {
+			switch ep.Source {
+			case "topic", "queue":
+				broker, name, ok := strings.Cut(strings.TrimSpace(ep.Host), ":")
+				if !ok || broker == "" || name == "" {
+					continue
+				}
+				opKey := "TOPIC " + name
+				if ep.Source == "queue" {
+					opKey = "QUEUE " + name
+				}
+				tier := 1
+				if strings.HasPrefix(name, "$") {
+					tier = 2
+				}
+				entry := relinkTopicProducer{serviceID: svc.ID, opKey: opKey, tier: tier}
+				hk := ep.Source + "\x00" + strings.ToLower(strings.TrimSpace(ep.Host))
+				topicByHost[hk] = append(topicByHost[hk], entry)
+				if envVar := strings.ToUpper(strings.TrimSpace(ep.BasePath)); envVar != "" && !isGenericQueueEnvVar(envVar) {
+					ek := ep.Source + "\x00" + strings.ToLower(broker) + "\x00" + envVar
+					topicByEnv[ek] = append(topicByEnv[ek], entry)
+				}
+				continue
+			case "workflow":
+				engine, queue, ok := strings.Cut(strings.TrimSpace(ep.Host), ":")
+				opKey := strings.TrimSpace(ep.BasePath)
+				if !ok || engine == "" || opKey == "" {
+					continue
+				}
+				wk := strings.ToLower(engine) + "\x00" + opKey
+				workflowByOp[wk] = append(workflowByOp[wk], relinkWorkflowProducer{
+					serviceID: svc.ID,
+					queue:     queue,
+					opKey:     opKey,
+				})
+				continue
+			}
 			if h := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(ep.Host), ".")); h != "" {
 				hosts[h] = true
 			}
@@ -187,7 +238,7 @@ func RelinkStore(ctx context.Context, st store.Store) (*RelinkReport, error) {
 		}
 		if svc.RuntimeNeeds != nil {
 			for _, route := range svc.RuntimeNeeds.ExposedRoutes {
-				if route == "" || strings.HasPrefix(route, "GRPC ") {
+				if !isHTTPKey(route) {
 					continue
 				}
 				if !declaredShapes[routeShape(route)] {
@@ -366,6 +417,93 @@ func RelinkStore(ctx context.Context, st store.Store) (*RelinkReport, error) {
 						Status:            domain.DepActive,
 						CallSite:          site,
 						Confidence:        0.80,
+					})
+				}
+			case "topic", "queue":
+				hk := call.Protocol + "\x00" + strings.ToLower(strings.TrimSpace(call.TargetHost))
+				candidates := topicByHost[hk]
+				matchedByEnv := false
+				if len(candidates) == 0 {
+					broker, _, _ := strings.Cut(strings.TrimSpace(call.TargetHost), ":")
+					envVar := strings.ToUpper(strings.TrimSpace(call.TargetEnv))
+					if broker != "" && envVar != "" && !isGenericQueueEnvVar(envVar) {
+						ek := call.Protocol + "\x00" + strings.ToLower(broker) + "\x00" + envVar
+						candidates = topicByEnv[ek]
+						matchedByEnv = len(candidates) > 0
+					}
+				}
+				if len(candidates) == 0 {
+					continue
+				}
+				bySvc := map[string]relinkTopicProducer{}
+				for _, prod := range candidates {
+					if prod.serviceID == consumerSvc.ID {
+						continue
+					}
+					prev, exists := bySvc[prod.serviceID]
+					if !exists || prod.tier < prev.tier {
+						bySvc[prod.serviceID] = prod
+					}
+				}
+				if len(bySvc) == 0 || len(bySvc) > maxQueueFanOut {
+					continue
+				}
+				callTier := 1
+				if strings.Contains(call.TargetHost, ":$") {
+					callTier = 2
+				}
+				for _, prodID := range sortedKeys(bySvc) {
+					prod := bySvc[prodID]
+					opKey := call.OperationKey
+					if prod.tier == 1 && (callTier > 1 || opKey == "") {
+						opKey = prod.opKey
+					}
+					conf := 0.90
+					if matchedByEnv || prod.tier > 1 || callTier > 1 {
+						conf = 0.75
+					}
+					addEdge(domain.ServiceDependency{
+						ConsumerServiceID: consumerSvc.ID,
+						ProducerServiceID: prodID,
+						OperationKey:      opKey,
+						Source:            domain.SourceStatic,
+						Status:            domain.DepActive,
+						CallSite:          site,
+						Confidence:        conf,
+					})
+				}
+			case "workflow":
+				engine, callQueue, ok := strings.Cut(strings.TrimSpace(call.TargetHost), ":")
+				if !ok || engine == "" || call.OperationKey == "" {
+					continue
+				}
+				wk := strings.ToLower(engine) + "\x00" + call.OperationKey
+				candidates := workflowByOp[wk]
+				if len(candidates) == 0 {
+					continue
+				}
+				seenProd := map[string]bool{}
+				for _, prod := range candidates {
+					if prod.serviceID == consumerSvc.ID {
+						continue
+					}
+					if callQueue != "" && prod.queue != "" && callQueue != prod.queue {
+						continue
+					}
+					seenProd[prod.serviceID] = true
+				}
+				if len(seenProd) == 0 || len(seenProd) > maxWorkflowFanOut {
+					continue
+				}
+				for _, prodID := range sortedKeys(seenProd) {
+					addEdge(domain.ServiceDependency{
+						ConsumerServiceID: consumerSvc.ID,
+						ProducerServiceID: prodID,
+						OperationKey:      call.OperationKey,
+						Source:            domain.SourceStatic,
+						Status:            domain.DepActive,
+						CallSite:          site,
+						Confidence:        0.90,
 					})
 				}
 			}

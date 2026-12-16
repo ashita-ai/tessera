@@ -29,7 +29,7 @@ var ignoredMarkerDirs = map[string]bool{
 // requirements.txt, and Dockerfile to detect services and languages even with zero tessera.yaml/compose/openapi.
 func discoverCodeMarkerServices(root fs.FS, absRoot string, svcs map[string]*serviceRecord, ensureSvc func(name, rootPath, source string, kind domain.NodeKind) *serviceRecord, specDirs []string) map[string]bool {
 	entryDirs := map[string]bool{}
-	var rootMain, cmdMain bool
+	var rootMain, cmdMain, rootRustMain bool
 	unclaimed := map[string]bool{}
 	markers := map[string]*projectMarker{}
 	getMarker := func(relDir string) *projectMarker {
@@ -127,6 +127,8 @@ func discoverCodeMarkerServices(root fs.FS, absRoot string, svcs map[string]*ser
 					rootMain = true
 				case "cmd/main.go":
 					cmdMain = true
+				case "src/main.rs":
+					rootRustMain = true
 				}
 			}
 		}
@@ -210,7 +212,9 @@ func discoverCodeMarkerServices(root fs.FS, absRoot string, svcs map[string]*ser
 			continue
 		}
 		if unclaimed[dir] || !m.runnable(dir) {
-			unclaimed[dir] = true
+			if !(m.lang == "rust" && isCargoWorkspaceMember(dir, markers)) {
+				unclaimed[dir] = true
+			}
 			continue
 		}
 		// Skip nested subdirs inside an already claimed service root,
@@ -233,7 +237,7 @@ func discoverCodeMarkerServices(root fs.FS, absRoot string, svcs map[string]*ser
 		}
 
 		name := filepath.Base(dir)
-		if m.inferredSvc != "" && isSimpleDirName(name) {
+		if m.inferredSvc != "" && (isSimpleDirName(name) || m.lang == "rust") {
 			name = m.inferredSvc
 		} else if name == "src" && m.docker {
 			// A nested build context commonly lives at <service>/src.
@@ -260,7 +264,8 @@ func discoverCodeMarkerServices(root fs.FS, absRoot string, svcs map[string]*ser
 	// its own project. Named cmd/<service> binaries remain independent.
 	rootGo := rootM != nil && rootM.hasGoMod && (rootMain ||
 		cmdMain && markers["cmd"] == nil && claimedRoots["cmd"] == nil)
-	if appServiceCount == 0 || (!hasRoot && rootM != nil && (entryDirs[""] || rootGo)) {
+	rootRust := rootM != nil && rootM.lang == "rust" && (rootM.launch || rootRustMain)
+	if appServiceCount == 0 || (!hasRoot && rootM != nil && (entryDirs[""] || rootGo || rootRust)) {
 		svcName := filepath.Base(absRoot)
 		lang := ""
 		if rootM != nil {
@@ -401,6 +406,27 @@ func cleanPkgName(name string) string {
 		name = name[idx+1:]
 	}
 	return strings.TrimPrefix(name, "@")
+}
+
+func isCargoWorkspaceMember(dir string, markers map[string]*projectMarker) bool {
+	if dir == "" {
+		return false
+	}
+	for parent := normalizeRelPath(filepath.Dir(dir)); ; parent = normalizeRelPath(filepath.Dir(parent)) {
+		if pm := markers[parent]; pm != nil && pm.lang == "rust" && pm.workspace {
+			rel := dir
+			if parent != "" {
+				rel = strings.TrimPrefix(dir, parent+"/")
+			}
+			if len(pm.cargoMembers) == 0 || cargoMemberMatches(rel, pm.cargoMembers) {
+				return true
+			}
+		}
+		if parent == "" {
+			break
+		}
+	}
+	return false
 }
 
 func isSimpleDirName(dirName string) bool {

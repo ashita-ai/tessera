@@ -293,10 +293,25 @@ func goSpanRegistrations(set *token.FileSet, file *ast.File, name string, lines 
 					continue
 				}
 			}
+			method := goCallName(n)
+			if isGoWorkflowRegCall(method, imports) {
+				switch method {
+				case "RegisterWorkflow":
+					if len(n.Args) == 1 {
+						record(loc, n.Args[0])
+					} else if len(n.Args) >= 2 && hasImportPrefix(imports, "github.com/dbos-inc/dbos-transact-golang") {
+						record(loc, n.Args[1])
+					}
+				case "RegisterWorkflowWithOptions", "RegisterActivity", "RegisterActivityWithOptions":
+					if len(n.Args) >= 1 {
+						record(loc, n.Args[0])
+					}
+				}
+				continue
+			}
 			if len(n.Args) < 2 {
 				continue
 			}
-			method := goCallName(n)
 			if method != "Handle" && method != "HandleFunc" {
 				if !ast.IsExported(method) || !isHTTPMethod(strings.ToUpper(method)) || fromPackage(n.Fun, imports, "net/http", method) {
 					continue
@@ -343,4 +358,21 @@ func goSpanRegistrations(set *token.FileSet, file *ast.File, name string, lines 
 			}
 		}
 	}
+}
+
+func hasImportPrefix(imports map[string]string, prefix string) bool {
+	for _, pkg := range imports {
+		if strings.HasPrefix(pkg, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+func isGoWorkflowRegCall(method string, imports map[string]string) bool {
+	switch method {
+	case "RegisterWorkflow", "RegisterWorkflowWithOptions", "RegisterActivity", "RegisterActivityWithOptions":
+		return hasImportPrefix(imports, "go.temporal.io/sdk") || hasImportPrefix(imports, "github.com/dbos-inc/dbos-transact-golang")
+	}
+	return false
 }

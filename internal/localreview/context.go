@@ -265,7 +265,7 @@ func (r *CheckoutContext) collect(tree fs.FS, found *discovery.AutoDetectResult,
 	// Service-level dependencies explain architecture without claiming
 	// that a particular operation was called. Never echo environment values.
 	for _, d := range found.Dependencies {
-		if (d.Source == "code:http" || d.Source == "code:grpc") && d.OperationKey != "" && d.OperationKey != "*" {
+		if (d.Source == "code:http" || d.Source == "code:grpc" || d.Source == "code:queue" || d.Source == "code:workflow") && d.OperationKey != "" && d.OperationKey != "*" {
 			continue
 		}
 		hit := ContextHit{Source: d.Source, Consumer: d.Consumer, Producer: d.Producer}

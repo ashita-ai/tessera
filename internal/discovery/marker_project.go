@@ -16,6 +16,8 @@ type projectMarker struct {
 	lang, inferredSvc             string
 	hasGoMod, docker, launch      bool
 	workspace, template, contract bool
+	cargoHasPkg                   bool
+	cargoMembers                  []string
 }
 
 // A standalone Go executable may be deployed as an image under a different
@@ -130,27 +132,19 @@ func (m *projectMarker) cargoPackage(data []byte) {
 	if len(data) == 0 {
 		return
 	}
-	if reCargoWork.Match(data) {
+	info := parseCargoToml(data)
+	if info.hasWorkspace {
 		m.workspace = true
+		m.cargoMembers = info.workspaceMembers
 	}
-	if reCargoBin.Match(data) {
+	if info.hasPackage {
+		m.cargoHasPkg = true
+	}
+	if info.hasBin || (info.hasPackage && info.hasWebOrGRPCDep) {
 		m.launch = true
 	}
-	if m.inferredSvc == "" {
-		section := ""
-		for line := range strings.SplitSeq(string(data), "\n") {
-			trimmed := strings.TrimSpace(line)
-			if strings.HasPrefix(trimmed, "[") {
-				section = trimmed
-				continue
-			}
-			if section == "[package]" {
-				if match := reCargoName.FindStringSubmatch(trimmed); len(match) > 1 {
-					m.inferredSvc = strings.TrimSpace(match[1])
-					break
-				}
-			}
-		}
+	if m.inferredSvc == "" && info.pkgName != "" {
+		m.inferredSvc = info.pkgName
 	}
 }
 
