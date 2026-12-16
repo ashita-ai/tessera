@@ -37,13 +37,15 @@ func NewRootCmd() *cobra.Command {
 		Short:         "Service topology mapping & native service contract coordination",
 		Long:          "Trace calls from code to API contracts and check what a change could break.\nStart in a checkout with tessera explore . or connect an agent with tessera mcp --local .",
 	}
-	root.Example = `  tessera explore .               # Inspect a local map in your browser
+	root.Example = `  tessera init .                  # Inspect a project and print MCP, agent & CI setup
+  tessera explore .               # Inspect a local map in your browser
   tessera mcp --local . --print-config  # Get JSON for your agent’s MCP client
   tessera review -f brief         # Review tracked edits against HEAD
   tessera review --head HEAD      # Compare the latest commit with its first parent
   tessera scan .                  # List services and dependencies in the terminal
   tessera demo                    # Try a sample change with no checkout`
 	root.AddCommand(
+		newInitCmd(),
 		newDemoCmd(),
 		newExploreCmd(),
 		newServeCmd(),

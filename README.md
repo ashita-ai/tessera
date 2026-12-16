@@ -158,6 +158,7 @@ Each engine compares the original protocol and its compatibility rules.
 
 | Command | Purpose | Example |
 |---|---|---|
+| `tessera init` | Inspect a repo (read-only preview) and generate MCP, agent (`--agents`), CI (`--ci`), or Docker (`--docker`) setup | `tessera init .` / `tessera init --ci --agents` |
 | `tessera explore` | Start a temporary local browser map | `tessera explore .` |
 | `tessera explore` | Combine local projects and API files | `tessera explore ./web ./orders ./catalog.yaml` |
 | `tessera watch` | Preview operation alerts using rules from the base commit | `tessera watch --base origin/main --head HEAD --baseline-rules` |

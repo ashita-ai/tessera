@@ -4,8 +4,8 @@
 
 | You have | Start here |
 |---|---|
-| A checkout or directory of specs | [Map your project](#start-with-your-repository) with `tessera explore .` |
-| A coding agent | Run `tessera mcp --local . --print-config` in the checkout, then [connect over MCP](../guides/mcp-agents.md#connect-a-checkout) |
+| A checkout or directory of specs | Run `tessera init .` for a read-only setup preview (or `--ci`, `--agents`, `--docker`), or [map your project](#start-with-your-repository) with `tessera explore .` |
+| A coding agent | Run `tessera init .` (or `tessera mcp --local . --print-config`) in the checkout, then [connect over MCP](../guides/mcp-agents.md#connect-a-checkout) |
 | No project handy | [Find a breaking change](first-review.md) with a small local example or [review a sample proposal](#try-a-complete-review-without-a-project) with `tessera demo` |
 
 ## Start with your repository
