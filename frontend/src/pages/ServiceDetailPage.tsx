@@ -126,7 +126,7 @@ function ServiceDetails({ id }: { id: string }) {
   const relationshipQuery = params.get("operation") ??
     (typeof state?.relationshipQuery === "string" ? state.relationshipQuery : "");
   const tab = params.get("tab");
-  const activeTab = tab === "dependencies" || tab === "drift" ? tab : "interfaces";
+  const activeTab = tab === "dependencies" || tab === "blast" ? "dependencies" : tab === "drift" ? "drift" : "interfaces";
   const tabsRef = useRef<HTMLDivElement>(null);
   const linkedKey = activeTab === "interfaces"
     ? params.get("operation") || (typeof state?.operationQuery === "string" ? state.operationQuery : "")
@@ -248,6 +248,9 @@ function ServiceDetails({ id }: { id: string }) {
   const operations = operationGroups(interfaces, opSearch, !!linkedKey, state?.interfaceId);
   const serviceDrift = driftData?.findings ?? [];
   const totalObservedCalls = (observed_operations ?? []).reduce((s, o) => s + (o.call_count || 0), 0);
+  const downstreamServiceCount = new Set((downstream ?? []).map((d) => d.consumer_service_id)).size;
+  const downstreamLinkCount = (downstream ?? []).length;
+  const upstreamServiceCount = new Set((upstream ?? []).map((d) => d.producer_service_id)).size;
   const historyContracts = historyContractsData?.contracts ?? [];
   const viewedContract =
     historyContracts.find((c) => c.id === selectedContractId) ?? historyContracts[0] ?? null;
@@ -324,9 +327,26 @@ function ServiceDetails({ id }: { id: string }) {
               <span className="font-mono">
                 OTel: <span className="text-accent">{service.otel_service_name}</span>
               </span>
-              <span className="font-mono">
-                {explore ? "Traced requests" : "Calls"}: <span className="text-t1">{formatCompact(totalObservedCalls)}</span>
-              </span>
+              {totalObservedCalls === 0 && !explore ? (
+                <>
+                  <span className="font-mono">
+                    Downstream:{" "}
+                    <span className={downstreamServiceCount > 0 ? "text-accent" : "text-t1"}>
+                      {downstreamServiceCount} {downstreamServiceCount === 1 ? "service" : "services"} ({downstreamLinkCount} {downstreamLinkCount === 1 ? "link" : "links"})
+                    </span>
+                  </span>
+                  <span className="font-mono">
+                    Upstream:{" "}
+                    <span className="text-t1">
+                      {upstreamServiceCount} {upstreamServiceCount === 1 ? "service" : "services"}
+                    </span>
+                  </span>
+                </>
+              ) : (
+                <span className="font-mono">
+                  {explore ? "Traced requests" : "Calls"}: <span className="text-t1">{formatCompact(totalObservedCalls)}</span>
+                </span>
+              )}
               {service.repo_url && (
                 <a
                   href={service.repo_url}

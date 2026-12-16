@@ -9,6 +9,17 @@ function svgLabel(value: string, capacity: number) {
   return chars.length <= capacity ? value : chars.slice(0, capacity - 1).join("") + "…";
 }
 
+function formatRepoProvenance(repoPath?: string, repoUrl?: string): string | undefined {
+  if (repoPath) return repoPath;
+  if (!repoUrl) return undefined;
+  const cleaned = repoUrl.replace(/\.git$/i, "").replace(/\/+$/, "");
+  const parts = cleaned.split(/[/:]/).filter(Boolean);
+  if (parts.length >= 2) {
+    return `${parts[parts.length - 2]}/${parts[parts.length - 1]}`;
+  }
+  return cleaned;
+}
+
 interface Props {
   blast: BlastRadiusResult;
 }
@@ -24,13 +35,24 @@ export function BlastRadiusDiagram({ blast }: Props) {
     return Array.from(map.entries()).sort((a, b) => a[0] - b[0]);
   }, [blast.impacted_services]);
 
-  const maxCalls = useMemo(() => {
+  const hasObservedCalls = (blast.total_observed_calls ?? 0) > 0;
+  const totalOpLinks = useMemo(
+    () => (blast.impacted_services ?? []).reduce((sum, h) => sum + (h.operations?.length ?? 0), 0),
+    [blast.impacted_services],
+  );
+  const totalCallSites = useMemo(
+    () => (blast.impacted_services ?? []).reduce((sum, h) => sum + (h.call_sites?.length ?? 0), 0),
+    [blast.impacted_services],
+  );
+
+  const maxBarMetric = useMemo(() => {
     let m = 1;
     for (const h of blast.impacted_services ?? []) {
-      if (h.observed_calls > m) m = h.observed_calls;
+      const value = hasObservedCalls ? h.observed_calls : (h.operations?.length ?? 0);
+      if (value > m) m = value;
     }
     return m;
-  }, [blast.impacted_services]);
+  }, [blast.impacted_services, hasObservedCalls]);
 
   // SVG layered hop topology diagram
   const svgGeom = useMemo(() => {
@@ -77,13 +99,19 @@ export function BlastRadiusDiagram({ blast }: Props) {
           <p className="text-lg font-semibold tabular-nums sm:mt-1 text-red">{blast.total_services}</p>
         </div>
         <div className="flex items-center justify-between gap-2 rounded-lg border border-line bg-bg-surface px-3.5 py-2.5 sm:block">
-          <p className="text-xs font-medium text-t2">Affected Teams</p>
-          <p className="text-lg font-semibold tabular-nums sm:mt-1 text-amber">{blast.total_teams}</p>
+          <p className="text-xs font-medium text-t2">
+            {blast.total_teams > 0 ? "Affected Teams" : "Call Sites at Risk"}
+          </p>
+          <p className="text-lg font-semibold tabular-nums sm:mt-1 text-amber">
+            {blast.total_teams > 0 ? blast.total_teams : formatCompact(totalCallSites)}
+          </p>
         </div>
         <div className="flex items-center justify-between gap-2 rounded-lg border border-line bg-bg-surface px-3.5 py-2.5 sm:block">
-          <p className="text-xs font-medium text-t2">Observed Calls at Risk</p>
+          <p className="text-xs font-medium text-t2">
+            {hasObservedCalls ? "Observed Calls at Risk" : "Operation Links at Risk"}
+          </p>
           <p className="text-lg font-semibold tabular-nums sm:mt-1 text-t1">
-            {formatCompact(blast.total_observed_calls)}
+            {hasObservedCalls ? formatCompact(blast.total_observed_calls) : formatCompact(totalOpLinks)}
           </p>
         </div>
       </div>
@@ -143,7 +171,13 @@ export function BlastRadiusDiagram({ blast }: Props) {
                 fill="none"
                 stroke={isDirect ? "var(--red)" : "var(--amber)"}
                 strokeOpacity={isDirect ? 0.65 : 0.45}
-                strokeWidth={Math.min(3, Math.max(1.3, 1 + Math.log10((hop.observed_calls || 1) + 1) * 0.35))}
+                strokeWidth={Math.min(
+                  3,
+                  Math.max(
+                    1.3,
+                    1 + Math.log10((hasObservedCalls ? hop.observed_calls || 1 : Math.max(1, hop.operations?.length ?? 1)) + 1) * 0.35,
+                  ),
+                )}
                 strokeDasharray={isDirect ? undefined : "4 4"}
                 markerEnd={isDirect ? "url(#blast-arrow-red)" : "url(#blast-arrow-amber)"}
               />
@@ -180,7 +214,12 @@ export function BlastRadiusDiagram({ blast }: Props) {
             const pos = svgGeom.positions.get(hop.service_id);
             if (!pos) return null;
             const teamCol = getTeamColor(hop.owner_team_id || hop.owner_team_name);
-            const barW = ((hop.observed_calls || 0) / maxCalls) * 136;
+            const opCount = hop.operations?.length ?? 0;
+            const barMetric = hasObservedCalls ? hop.observed_calls || 0 : opCount;
+            const barW = (barMetric / maxBarMetric) * 136;
+            const metricLabel = hasObservedCalls
+              ? formatCompact(hop.observed_calls)
+              : `${opCount} ${opCount === 1 ? "op" : "ops"}`;
             return (
               <g key={hop.service_id} transform={`translate(${pos.x - 80}, ${pos.y - 26})`}>
                 <title>{hop.service_name} · {hop.owner_team_name || "Unassigned"}</title>
@@ -201,9 +240,9 @@ export function BlastRadiusDiagram({ blast }: Props) {
                   {svgLabel(hop.owner_team_name || "Unassigned", 13)}
                 </text>
                 <text x={152} y={34} textAnchor="end" fill="var(--text-1)" fontSize="11" className="font-mono">
-                  {formatCompact(hop.observed_calls)}
+                  {metricLabel}
                 </text>
-                {/* Call volume bar */}
+                {/* Relative impact bar */}
                 <rect x={14} y={41} width={136} height={3.5} rx={2} fill="var(--line-strong)" />
                 <rect
                   x={14}
@@ -230,46 +269,90 @@ export function BlastRadiusDiagram({ blast }: Props) {
               <span className="font-mono text-2xs text-t3">{hops.length} {hops.length === 1 ? "service" : "services"}</span>
             </div>
             <div className="grid gap-2 sm:grid-cols-2">
-              {hops.map((hop) => (
-                <Link
-                  key={hop.service_id}
-                  to={`/services/${hop.service_id}`}
-                  className="group flex flex-col justify-between rounded-md border border-line bg-bg px-3 py-2.5 transition-colors hover:border-line-strong"
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex min-w-0 items-center gap-2">
-                      <span
-                        className="h-2 w-2 shrink-0 rounded-full"
-                        style={{ backgroundColor: getTeamColor(hop.owner_team_id || hop.owner_team_name) }}
-                      />
-                      <span className="font-mono text-xs font-medium text-t1 group-hover:text-accent">
-                        {hop.service_name}
+              {hops.map((hop) => {
+                const opCount = hop.operations?.length ?? 0;
+                const callSites = hop.call_sites ?? [];
+                const sources = hop.sources ?? [];
+                const provenance = formatRepoProvenance(hop.repo_path, hop.repo_url);
+                return (
+                  <Link
+                    key={hop.service_id}
+                    to={`/services/${hop.service_id}`}
+                    className="group flex min-w-0 flex-col justify-between gap-2 rounded-md border border-line bg-bg px-3 py-2.5 transition-colors hover:border-line-strong"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex min-w-0 items-center gap-2">
+                        <span
+                          className="h-2 w-2 shrink-0 rounded-full"
+                          style={{ backgroundColor: getTeamColor(hop.owner_team_id || hop.owner_team_name) }}
+                        />
+                        <span className="truncate font-mono text-xs font-medium text-t1 group-hover:text-accent">
+                          {hop.service_name}
+                        </span>
+                      </div>
+                      <span className="shrink-0 font-mono text-2xs text-t2">
+                        {hop.observed_calls > 0
+                          ? `${formatCompact(hop.observed_calls)} calls`
+                          : `${opCount} ${opCount === 1 ? "op link" : "op links"}`}
                       </span>
                     </div>
-                    <span className="shrink-0 font-mono text-2xs text-t2">
-                      {formatCompact(hop.observed_calls)} calls
-                    </span>
-                  </div>
-                  <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 text-2xs text-t3">
-                    <span>{hop.owner_team_name || "Unassigned"}</span>
-                    <div className="flex flex-wrap gap-1">
-                      {(hop.operations ?? []).slice(0, 2).map((op) => (
-                        <span
-                          key={op}
-                          className="rounded bg-bg-surface px-1.5 py-0.5 font-mono text-2xs text-t2"
-                        >
-                          {op}
-                        </span>
-                      ))}
-                      {(hop.operations?.length ?? 0) > 2 && (
-                        <span className="font-mono text-2xs text-t3">
-                          +{hop.operations.length - 2}
-                        </span>
+
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-2xs text-t3">
+                      <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                        <span>{hop.owner_team_name || "Unassigned"}</span>
+                        {provenance && (
+                          <span className="truncate font-mono text-[10px] text-t3" title={provenance}>
+                            · {provenance}
+                          </span>
+                        )}
+                      </div>
+                      {sources.length > 0 && (
+                        <div className="flex flex-wrap gap-1">
+                          {sources.map((src) => (
+                            <span
+                              key={src}
+                              className="rounded border border-line bg-bg-surface px-1.5 py-px font-mono text-[9.5px] uppercase text-t3"
+                            >
+                              {src}
+                            </span>
+                          ))}
+                        </div>
                       )}
                     </div>
-                  </div>
-                </Link>
-              ))}
+
+                    {opCount > 0 && (
+                      <div className="flex flex-wrap gap-1">
+                        {(hop.operations ?? []).slice(0, 3).map((op) => (
+                          <span
+                            key={op}
+                            className="rounded bg-bg-surface px-1.5 py-0.5 font-mono text-2xs text-t2"
+                          >
+                            {op}
+                          </span>
+                        ))}
+                        {opCount > 3 && (
+                          <span className="font-mono text-2xs text-t3">+{opCount - 3}</span>
+                        )}
+                      </div>
+                    )}
+
+                    {callSites.length > 0 && (
+                      <div className="space-y-0.5 border-t border-line/60 pt-1.5 font-mono text-[10px] text-t3">
+                        {callSites.slice(0, 4).map((site) => (
+                          <p key={site} className="truncate" title={site}>
+                            {site}
+                          </p>
+                        ))}
+                        {callSites.length > 4 && (
+                          <p className="text-[9.5px] text-accent">
+                            +{callSites.length - 4} more call {callSites.length - 4 === 1 ? "site" : "sites"}
+                          </p>
+                        )}
+                      </div>
+                    )}
+                  </Link>
+                );
+              })}
             </div>
           </div>
         ))}

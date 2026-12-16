@@ -347,12 +347,20 @@ export interface GraphNode {
   team_name?: string;
   kind?: NodeKind;
   language?: string;
+  repo_url?: string;
+  repo_path?: string;
   inferred_owners?: string[];
   needs_count?: number;
   tier: ServiceTier;
   protocols: Protocol[];
   interface_count: number;
   operation_count: number;
+  consumer_count?: number;
+  dependency_count?: number;
+  incoming_op_count?: number;
+  exposed_route_count?: number;
+  workflow_count?: number;
+  topic_count?: number;
   observed_calls: number;
   observed_errors: number;
   has_pending_breaking: boolean;
@@ -365,6 +373,7 @@ export interface OperationEdgeStat {
   source: string;
   interface_id?: string;
   undeclared?: boolean;
+  call_site?: string;
   call_count: number;
   error_count: number;
   latency_p99_ms: number;
@@ -381,6 +390,7 @@ export interface GraphEdge {
   total_errors: number;
   max_latency_p99_ms: number;
   undeclared: boolean;
+  cross_repo?: boolean;
 }
 
 export interface ServiceGraph {
@@ -393,9 +403,14 @@ export interface BlastRadiusHop {
   service_name: string;
   owner_team_id: string;
   owner_team_name: string;
+  repo_url?: string;
+  repo_path?: string;
+  environment?: string;
   depth: number;
   via_service_id: string;
   operations: string[];
+  call_sites?: string[];
+  sources?: string[];
   observed_calls: number;
 }
 

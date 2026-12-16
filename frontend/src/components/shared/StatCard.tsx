@@ -8,9 +8,11 @@ interface Props {
   alert?: boolean;
   warn?: boolean;
   href?: string;
+  onClick?: () => void;
+  valueClassName?: string;
 }
 
-export function StatCard({ label, value, sublabel, alert, warn, href }: Props) {
+export function StatCard({ label, value, sublabel, alert, warn, href, onClick, valueClassName }: Props) {
   const classes = cn(
     "flex min-w-0 flex-col justify-between gap-1 rounded-xl border px-3.5 py-3 transition-colors",
     alert
@@ -32,6 +34,7 @@ export function StatCard({ label, value, sublabel, alert, warn, href }: Props) {
           className={cn(
             "min-w-0 text-2xl font-semibold tabular-nums tracking-tight [overflow-wrap:anywhere]",
             alert ? "text-red" : warn ? "text-amber" : "text-t1",
+            valueClassName,
           )}
         >
           {value}
@@ -46,6 +49,13 @@ export function StatCard({ label, value, sublabel, alert, warn, href }: Props) {
       <Link to={href} className={classes}>
         {content}
       </Link>
+    );
+  }
+  if (onClick) {
+    return (
+      <button type="button" onClick={onClick} className={cn(classes, "w-full cursor-pointer text-left")}>
+        {content}
+      </button>
     );
   }
   return <div className={classes}>{content}</div>;
