@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"cmp"
 	"fmt"
 	"io"
 	"net/http"
@@ -79,14 +80,14 @@ func localScanTarget(raw string) string {
 }
 
 func newScanCmd() *cobra.Command {
-	var serverURL, apiKey, formatFlag string
+	var serverURL, apiKey, formatFlag, workspaceFile string
 	var doImport, noSynthesize bool
 
 	cmd := &cobra.Command{
 		Use:     "scan [path ... | git-url]",
 		Short:   "Find services, contracts, dependencies and owners across projects",
 		Long:    "Scan local directories and API files together, or scan a single Git URL. With --import, a running Tessera server reads one directory or Git URL and publishes compatible contracts or opens a review. Files are not uploaded.",
-		Example: "  tessera scan .\n  tessera scan ./storefront ./catalog.yaml --format json\n  tessera scan . --import",
+		Example: "  tessera scan .\n  tessera scan ./storefront ./catalog.yaml --format json\n  tessera scan --workspace ./tessera-workspace.yaml --format json\n  tessera scan . --import",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if err := validateFormat(formatFlag); err != nil {
 				return err
@@ -95,7 +96,25 @@ func newScanCmd() *cobra.Command {
 
 			var resp *domain.ScanResponse
 			workspace := false
-			if doImport {
+			if cmd.Flags().Changed("workspace") {
+				if doImport {
+					return fmt.Errorf("--workspace cannot be combined with --import")
+				}
+				if len(args) > 0 {
+					return fmt.Errorf("choose either --workspace or positional paths")
+				}
+				wsCfg, wsInputs, err := discovery.LoadWorkspaceConfig(workspaceFile)
+				if err != nil {
+					return err
+				}
+				detected, err := discovery.AutoDetectWorkspaceInputs(wsInputs, discovery.AutoDetectOptions{SynthesizeContracts: synth})
+				if err != nil {
+					return err
+				}
+				workspace = true
+				resp = detected.ToScanResponse(false, nil)
+				resp.Path = cmp.Or(wsCfg.Name, workspaceName)
+			} else if doImport {
 				if len(args) > 1 {
 					return fmt.Errorf("--import accepts one server-side directory or Git URL. Omit --import to scan a local workspace")
 				}
@@ -176,6 +195,7 @@ func newScanCmd() *cobra.Command {
 	}
 	cmd.Flags().BoolVar(&doImport, "import", false, "Import services and dependencies and submit contracts to the running server")
 	cmd.Flags().BoolVar(&noSynthesize, "no-synthesize", false, "Disable synthesizing draft OpenAPI specs from source routes")
+	cmd.Flags().StringVar(&workspaceFile, "workspace", "", "Path to a tessera-workspace.yaml file listing local directories and API files")
 	addServerFlags(cmd, &serverURL, &apiKey)
 	cmd.Flags().StringVarP(&formatFlag, "format", "f", "table", "Output format (table|json)")
 	return cmd
@@ -347,82 +367,161 @@ func newMapCmd() *cobra.Command {
 }
 
 func newMCPCmd() *cobra.Command {
-	var dbURL, base, head string
+	var dbURL, base, head, workspaceFile string
+	var serverURL, apiKey, environment string
 	var printConfig bool
 	var local []string
 	cmd := &cobra.Command{
 		Use:   "mcp",
 		Args:  cobra.NoArgs,
 		Short: "Run Tessera MCP server over stdio for AI coding agents",
-		Long:  "Generate a local client configuration with --local . --print-config. Without --print-config, the server waits for JSON-RPC messages on stdin. Omit --local only for a database-backed session.",
+		Long:  "Generate a local client configuration with --local . --print-config or --workspace ./tessera-workspace.yaml --print-config. Without --print-config, the server waits for JSON-RPC messages on stdin. Omit --local and --workspace only for a database-backed session.",
 		Example: `  tessera mcp --local . --print-config
   tessera mcp --local ./storefront --local ./catalog.yaml --print-config
+  tessera mcp --workspace ./tessera-workspace.yaml --print-config
+  tessera mcp --local . --server https://tessera.internal --print-config
   tessera mcp --local . --head HEAD`,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if cmd.Flags().Changed("local") {
-				inputs, err := resolveScanInputs(local)
-				if err != nil {
-					return err
-				}
-				if inputs.gitURL != "" {
-					return fmt.Errorf("--local requires local paths. Clone the repository first")
-				}
-				if len(inputs.workspace) > 0 {
-					if cmd.Flags().Changed("base") || cmd.Flags().Changed("head") {
-						return fmt.Errorf("--base and --head require a single Git working directory")
-					}
-					workspace, err := discovery.OpenWorkspace(inputs.workspace)
-					if err != nil {
-						return err
-					}
-					defer workspace.Close()
-					if printConfig {
-						return writeMCPConfig(cmd.OutOrStdout(), inputs.workspace, "", "")
-					}
-					return mcp.ServeLocal(cmd.Context(), cmd.InOrStdin(), cmd.OutOrStdout(), localreview.NewWorkspaceProject(workspace))
-				}
-				project, err := localreview.NewProject(cmd.Context(), inputs.directory, base, head, cmd.Flags().Changed("base"), cmd.Flags().Changed("head"))
-				if err != nil {
-					return err
-				}
+			hasLocal := cmd.Flags().Changed("local")
+			hasWorkspace := cmd.Flags().Changed("workspace")
+			if !hasLocal && !hasWorkspace {
 				if printConfig {
-					// Explicit comparisons stay pinned across restarts. The default
-					// working tree must still follow HEAD on every comparison.
-					var pinned string
-					if cmd.Flags().Changed("base") || cmd.Flags().Changed("head") {
-						pinned = project.Base()
-					}
-					return writeMCPConfig(cmd.OutOrStdout(), []string{project.Dir()}, pinned, project.Head())
+					return fmt.Errorf("--print-config requires --local or --workspace. Try tessera mcp --local . --print-config")
 				}
-				return mcp.ServeLocal(cmd.Context(), cmd.InOrStdin(), cmd.OutOrStdout(), project)
+				if cmd.Flags().Changed("base") || cmd.Flags().Changed("head") {
+					return fmt.Errorf("--base and --head require --local")
+				}
+				if cmd.Flags().Changed("server") || cmd.Flags().Changed("environment") || cmd.Flags().Changed("api-key") {
+					return fmt.Errorf("--server requires --local or --workspace")
+				}
+				cfg := config.LoadFromEnv()
+				if dbURL != "" {
+					cfg.DatabaseURL = dbURL
+				}
+				ctx := cmd.Context()
+				st, err := sqlstore.Open(ctx, cfg.DatabaseURL)
+				if err != nil {
+					return err
+				}
+				defer st.Close()
+				coord := coordinator.New(st, newEngineRegistry(), nil, cfg.AllowZeroTrafficAutoPass)
+				srv := mcp.NewServer(st, coord, cfg.ZombieWindow)
+				return srv.ServeStdio(ctx, cmd.InOrStdin(), cmd.OutOrStdout())
 			}
-			if printConfig {
-				return fmt.Errorf("--print-config requires --local. Try tessera mcp --local . --print-config")
+
+			if printConfig && cmd.Flags().Changed("api-key") {
+				return fmt.Errorf("do not pass --api-key with --print-config; configure TESSERA_API_KEY in your MCP client environment instead")
 			}
-			if cmd.Flags().Changed("base") || cmd.Flags().Changed("head") {
-				return fmt.Errorf("--base and --head require --local")
-			}
-			cfg := config.LoadFromEnv()
-			if dbURL != "" {
-				cfg.DatabaseURL = dbURL
-			}
-			ctx := cmd.Context()
-			st, err := sqlstore.Open(ctx, cfg.DatabaseURL)
+			serverCfg, err := buildOptionalServerConfig(cmd, serverURL, apiKey, environment)
 			if err != nil {
 				return err
 			}
-			defer st.Close()
-			coord := coordinator.New(st, newEngineRegistry(), nil, cfg.AllowZeroTrafficAutoPass)
-			srv := mcp.NewServer(st, coord, cfg.ZombieWindow)
-			return srv.ServeStdio(ctx, cmd.InOrStdin(), cmd.OutOrStdout())
+			var printedServer, printedEnv string
+			if serverCfg != nil {
+				printedServer = serverCfg.URL
+				printedEnv = serverCfg.Environment
+			}
+			emitServerConfigNote := func() {
+				if serverCfg != nil {
+					fmt.Fprintln(cmd.ErrOrStderr(), "Note: --api-key is omitted from the printed config. Set TESSERA_API_KEY in your MCP client environment if the server requires authentication.")
+				}
+			}
+
+			if hasWorkspace {
+				if cmd.Flags().Changed("base") || cmd.Flags().Changed("head") {
+					return fmt.Errorf("--base and --head require a single Git working directory")
+				}
+				_, wsInputs, err := discovery.LoadWorkspaceConfig(workspaceFile)
+				if err != nil {
+					return err
+				}
+				workspace, err := discovery.OpenWorkspaceInputs(wsInputs)
+				if err != nil {
+					return err
+				}
+				defer workspace.Close()
+				if printConfig {
+					if err := writeMCPConfig(cmd.OutOrStdout(), mcpConfigOptions{
+						WorkspaceFile: workspaceFile,
+						Server:        printedServer,
+						Environment:   printedEnv,
+					}); err != nil {
+						return err
+					}
+					emitServerConfigNote()
+					return nil
+				}
+				return mcp.ServeLocal(cmd.Context(), cmd.InOrStdin(), cmd.OutOrStdout(), localreview.NewWorkspaceProject(workspace).WithServer(serverCfg))
+			}
+
+			inputs, err := resolveScanInputs(local)
+			if err != nil {
+				return err
+			}
+			if inputs.gitURL != "" {
+				return fmt.Errorf("--local requires local paths. Clone the repository first")
+			}
+			if len(inputs.workspace) > 0 {
+				if cmd.Flags().Changed("base") || cmd.Flags().Changed("head") {
+					return fmt.Errorf("--base and --head require a single Git working directory")
+				}
+				workspace, err := discovery.OpenWorkspace(inputs.workspace)
+				if err != nil {
+					return err
+				}
+				defer workspace.Close()
+				if printConfig {
+					if err := writeMCPConfig(cmd.OutOrStdout(), mcpConfigOptions{
+						LocalPaths:  inputs.workspace,
+						Server:      printedServer,
+						Environment: printedEnv,
+					}); err != nil {
+						return err
+					}
+					emitServerConfigNote()
+					return nil
+				}
+				return mcp.ServeLocal(cmd.Context(), cmd.InOrStdin(), cmd.OutOrStdout(), localreview.NewWorkspaceProject(workspace).WithServer(serverCfg))
+			}
+			project, err := localreview.NewProject(cmd.Context(), inputs.directory, base, head, cmd.Flags().Changed("base"), cmd.Flags().Changed("head"))
+			if err != nil {
+				return err
+			}
+			if printConfig {
+				// Explicit comparisons stay pinned across restarts. The default
+				// working tree must still follow HEAD on every comparison.
+				var pinned string
+				if cmd.Flags().Changed("base") || cmd.Flags().Changed("head") {
+					pinned = project.Base()
+				}
+				if err := writeMCPConfig(cmd.OutOrStdout(), mcpConfigOptions{
+					LocalPaths:  []string{project.Dir()},
+					Base:        pinned,
+					Head:        project.Head(),
+					Server:      printedServer,
+					Environment: printedEnv,
+				}); err != nil {
+					return err
+				}
+				emitServerConfigNote()
+				return nil
+			}
+			return mcp.ServeLocal(cmd.Context(), cmd.InOrStdin(), cmd.OutOrStdout(), project.WithServer(serverCfg))
 		},
 	}
 	cmd.Flags().StringVar(&dbURL, "db", "", "Database URL (sqlite://./tessera.db or postgres://...)")
 	cmd.Flags().BoolVar(&printConfig, "print-config", false, "Print local mcpServers JSON with absolute paths and exit without starting the server")
 	cmd.Flags().StringArrayVar(&local, "local", nil, "Local project directory or API file. Repeat for cross-project context and impact without Git comparisons")
+	cmd.Flags().StringVar(&workspaceFile, "workspace", "", "Path to a tessera-workspace.yaml file listing local directories and API files")
 	cmd.Flags().StringVar(&base, "base", "HEAD", "Local review baseline (defaults to the first parent with --head)")
 	cmd.Flags().StringVar(&head, "head", "", "Pin local context and review to a Git commit instead of working files")
+	addOptionalServerFlags(cmd, &serverURL, &apiKey, &environment)
 	cmd.MarkFlagsMutuallyExclusive("local", "db")
+	cmd.MarkFlagsMutuallyExclusive("workspace", "db")
+	cmd.MarkFlagsMutuallyExclusive("local", "workspace")
+	cmd.MarkFlagsMutuallyExclusive("server", "db")
+	cmd.MarkFlagsMutuallyExclusive("environment", "db")
+	cmd.MarkFlagsMutuallyExclusive("api-key", "db")
 	return cmd
 }
 

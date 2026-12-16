@@ -140,6 +140,9 @@ func (project *Project) SessionHandler(session string) http.Handler {
 			return
 		}
 		project.callers.annotate(r.Context(), dir, report, routes)
+		if project.server != nil {
+			report.enrichFromServer(r.Context(), dir, &project.callers, project.server)
+		}
 		brief, _ := report.Brief(BriefPage{Limit: 5}, false)
 		// The local viewer pages and searches in memory. Keep the copied
 		// agent brief at five hints and bound the browser response separately.

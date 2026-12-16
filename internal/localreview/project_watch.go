@@ -43,9 +43,10 @@ func (c AgentCall) readMatches(q impactQuery) bool {
 func (c AgentCall) matches(q impactQuery) bool { return q.matches(c.Location) || c.readMatches(q) }
 
 type AgentCall struct {
-	Read     discovery.ResponseRead `json:"possible_read,omitzero"`
-	Consumer string                 `json:"consumer"`
-	Location string                 `json:"location"`
+	Read       discovery.ResponseRead `json:"possible_read,omitzero"`
+	Provenance string                 `json:"provenance,omitempty"`
+	Consumer   string                 `json:"consumer"`
+	Location   string                 `json:"location"`
 }
 
 func (p *Project) Watch(ctx context.Context, request mcp.WatchRequest) (any, error) {

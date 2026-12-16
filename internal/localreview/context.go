@@ -111,12 +111,45 @@ func (p *Project) Context(ctx context.Context, query string, limit, offset int) 
 	} else {
 		result.Unknowns = append(result.Unknowns, "Includes untracked source. Review compares tracked files only.")
 	}
+	q := strings.ToLower(strings.TrimSpace(query))
+	var localProducers []string
 	err := p.scanProject(ctx, func(tree fs.FS, found *discovery.AutoDetectResult) {
-		result.search(tree, found, strings.ToLower(strings.TrimSpace(query)), limit, offset, p.SourceOnly())
+		localProducers = result.collect(tree, found, q)
 	})
 	if err != nil {
 		return nil, err
 	}
+	if p.server != nil && len(localProducers) > 0 {
+		if len(localProducers) > maxServerContextProducers {
+			localProducers = localProducers[:maxServerContextProducers]
+		}
+		byProducer, status := lookupServerConsumers(ctx, p.server, localProducers)
+		if status.Status == "ok" && status.ProducersMatched > 0 && len(result.Unknowns) > 0 {
+			result.Unknowns[0] = "Local static evidence enriched with read-only Tessera server dependencies. Dynamic routes, unregistered services and uninstrumented traffic may still be missing."
+		}
+		for _, g := range status.Gaps {
+			result.Unknowns = appendUnique(result.Unknowns, g)
+		}
+		for _, prod := range localProducers {
+			for _, sc := range byProducer[prod] {
+				hit := ContextHit{
+					Source:   sc.Provenance,
+					Producer: sc.Producer,
+					Consumer: sc.Consumer,
+					Call:     sc.CallSite,
+				}
+				op := sc.OperationKey
+				if sc.ContractOperationKey != "" {
+					op = sc.ContractOperationKey
+				}
+				if op != "" && op != "*" {
+					hit.Operation = op
+				}
+				result.add(hit, q)
+			}
+		}
+	}
+	result.finalize(q, limit, offset, p.SourceOnly())
 	return result, nil
 }
 
@@ -177,7 +210,7 @@ func (p *Project) scanAt(ctx context.Context, commit string, visit func(fs.FS, *
 	return nil
 }
 
-func (r *CheckoutContext) search(tree fs.FS, found *discovery.AutoDetectResult, query string, limit, offset int, sourceOnly bool) {
+func (r *CheckoutContext) collect(tree fs.FS, found *discovery.AutoDetectResult, query string) []string {
 	idx := indexReviewCallers(found)
 	r.Coverage = ContextCoverage{Specs: len(found.Specs), InvalidSpecs: len(idx.unreadable), MatchedOperations: len(found.RouteMatches)}
 	matches := map[reviewOperation]domain.RouteMatch{}
@@ -262,12 +295,32 @@ func (r *CheckoutContext) search(tree fs.FS, found *discovery.AutoDetectResult, 
 			r.add(ContextHit{Source: source, Producer: spec.ServiceName, SpecPath: spec.RelPath}, query)
 		}
 	}
+	producerSet := map[string]bool{}
+	var producers []string
+	addProducer := func(name string) {
+		if name != "" && !producerSet[name] {
+			producerSet[name] = true
+			producers = append(producers, name)
+		}
+	}
 	for _, s := range found.Services {
 		if s.Kind == domain.NodeService {
 			r.Coverage.Services++
 			r.add(ContextHit{Source: "service", Producer: s.Name, ServiceRoot: s.RootPath}, query)
+			addProducer(s.Name)
 		}
 	}
+	for _, spec := range found.Specs {
+		addProducer(spec.ServiceName)
+	}
+	for service := range found.RouteLocations {
+		addProducer(service)
+	}
+	slices.Sort(producers)
+	return producers
+}
+
+func (r *CheckoutContext) finalize(query string, limit, offset int, sourceOnly bool) {
 	slices.SortFunc(r.Results, func(a, b ContextHit) int {
 		return cmp.Or(cmp.Compare(b.rank(query), a.rank(query)), cmp.Compare(a.Producer, b.Producer), cmp.Compare(a.Operation, b.Operation),
 			cmp.Compare(a.Consumer, b.Consumer), cmp.Compare(a.Call, b.Call), cmp.Compare(a.Registration, b.Registration), cmp.Compare(a.SpecPath, b.SpecPath), cmp.Compare(a.Route, b.Route), cmp.Compare(a.Source, b.Source), cmp.Compare(a.Declaration, b.Declaration), cmp.Compare(a.ServiceRoot, b.ServiceRoot), cmp.Compare(a.Handler, b.Handler))

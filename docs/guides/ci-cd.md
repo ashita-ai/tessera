@@ -18,6 +18,19 @@ To render the same bounded summary as GitHub-Flavored Markdown (up to 10 finding
 tessera review --base origin/main --head HEAD -f markdown
 ```
 
+### Enrich reviews with cross-repo server consumers (optional)
+
+When consumers live in other repositories, pass `--server` (and optional `--environment`) to `tessera review`. Authenticate via `TESSERA_API_KEY` (or `--api-key`):
+
+```sh
+TESSERA_API_KEY="$TESSERA_READ_KEY" tessera review \
+  --base origin/main --head HEAD \
+  --server https://tessera.internal --environment production \
+  -f markdown
+```
+
+Tessera queries the server read-only (`GET /api/v1/services` and `GET /api/v1/dependencies`) only for producers with breaking contract changes or removed HTTP routes—clean diffs make zero network calls. Local static callers and server dependencies appear as separate rows labeled by provenance (`local_static`, `server_declared`, `server_observed`, `server_static`). Exact `server_declared` `used_fields` matches elevate priority without ever suppressing unmatched breaks. Server outages, timeouts, or 401/403/5xx responses fail open and record a sanitized coverage gap without failing the review gate.
+
 ### Watch an operation
 
 Run `tessera explore .` in a Git checkout. Switch from **Service map** to **API map**. Select a service to see both its incoming and outgoing calls, or search by operation or file. The map shows the initial scan. A source reference identifies a potential caller. Only traces establish actual traffic. **Spec only** means there was no conclusive match to an HTTP handler in the scan.

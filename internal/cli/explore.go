@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -12,6 +13,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/ashita-ai/tessera/internal/config"
+	"github.com/ashita-ai/tessera/internal/discovery"
 	"github.com/ashita-ai/tessera/internal/domain"
 	"github.com/ashita-ai/tessera/internal/localreview"
 	"github.com/ashita-ai/tessera/internal/store"
@@ -19,12 +21,12 @@ import (
 
 func newExploreCmd() *cobra.Command {
 	var port uint16
-	var manifest, namespace, base, head string
+	var manifest, namespace, base, head, workspaceFile string
 	cmd := &cobra.Command{
 		Use:     "explore [path ...]",
 		Short:   "Map local projects and API files together or preview Kubernetes manifests",
 		Long:    "Scan one or more local directories and API files into a fresh in-memory database and print the local browser URL. Stop with Ctrl+C to discard this session. The server listens only on this computer.",
-		Example: "  tessera explore .\n  tessera explore --head HEAD\n  tessera explore ./storefront ./catalog ./billing.yaml\n  helm template shop ./chart | tessera explore --k8s - -n shop",
+		Example: "  tessera explore .\n  tessera explore --head HEAD\n  tessera explore ./storefront ./catalog ./billing.yaml\n  tessera explore --workspace ./tessera-workspace.yaml\n  helm template shop ./chart | tessera explore --k8s - -n shop",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			var start serverStart
 			historical := cmd.Flags().Changed("head")
@@ -32,7 +34,29 @@ func newExploreCmd() *cobra.Command {
 				return fmt.Errorf("--head requires a local Git revision")
 			}
 			info := &config.ExploreInfo{Source: "repository"}
-			if cmd.Flags().Changed("k8s") {
+			if cmd.Flags().Changed("workspace") {
+				if len(args) > 0 {
+					return fmt.Errorf("choose either --workspace or positional paths")
+				}
+				if cmd.Flags().Changed("k8s") || cmd.Flags().Changed("namespace") {
+					return fmt.Errorf("--workspace cannot be combined with --k8s or --namespace")
+				}
+				if historical {
+					return fmt.Errorf("--head requires a single Git working directory")
+				}
+				if cmd.Flags().Changed("base") {
+					return fmt.Errorf("--base requires a single Git working directory")
+				}
+				wsCfg, wsInputs, err := discovery.LoadWorkspaceConfig(workspaceFile)
+				if err != nil {
+					return err
+				}
+				start.workspace = wsInputs
+				info.Source, info.Name = "workspace", cmp.Or(wsCfg.Name, workspaceName)
+				for _, input := range wsInputs {
+					info.Inputs = append(info.Inputs, cmp.Or(input.Name, filepath.Base(input.Path)))
+				}
+			} else if cmd.Flags().Changed("k8s") {
 				if historical {
 					return fmt.Errorf("--head requires a single Git working directory")
 				}
@@ -71,11 +95,13 @@ func newExploreCmd() *cobra.Command {
 				if cmd.Flags().Changed("base") {
 					return fmt.Errorf("--base requires a single Git working directory")
 				}
-				start.workspace = inputs.workspace
-				info.Source, info.Name = "workspace", workspaceName
-				for _, input := range inputs.workspace {
+				wsInputs := make([]discovery.WorkspaceInput, len(inputs.workspace))
+				for i, input := range inputs.workspace {
+					wsInputs[i] = discovery.WorkspaceInput{Path: input}
 					info.Inputs = append(info.Inputs, filepath.Base(input))
 				}
+				start.workspace = wsInputs
+				info.Source, info.Name = "workspace", workspaceName
 			} else {
 				dir := inputs.directory
 				start.scanTarget = dir
@@ -107,6 +133,7 @@ func newExploreCmd() *cobra.Command {
 	cmd.Flags().StringVar(&head, "head", "", "Map this local commit and compare it with its first parent or --base, ignoring working tree edits")
 	cmd.Flags().StringVar(&manifest, "k8s", "", "Rendered Kubernetes YAML or JSON file, or - for stdin")
 	cmd.Flags().StringVarP(&namespace, "namespace", "n", "", "Limit a rendered map to this Kubernetes namespace")
+	cmd.Flags().StringVar(&workspaceFile, "workspace", "", "Path to a tessera-workspace.yaml file listing local directories and API files")
 	return cmd
 }
 

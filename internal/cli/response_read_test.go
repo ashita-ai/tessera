@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -66,12 +67,12 @@ export async function sku(){
 	}
 	for i := range f.Evidence {
 		page := run("--finding", f.ID, "--offset", fmt.Sprint(i), "--limit", "1", "--freeze")
-		if !slices.Equal(page.Findings[0].Evidence, f.Evidence[i:i+1]) {
+		if !reflect.DeepEqual(page.Findings[0].Evidence, f.Evidence[i:i+1]) {
 			t.Fatalf("page %d: %+v", i, page.Findings)
 		}
 	}
 	p.save()
-	if pinned := run("--head", "HEAD"); pinned.Findings[0].Evidence[0] != first {
+	if pinned := run("--head", "HEAD"); !reflect.DeepEqual(pinned.Findings[0].Evidence[0], first) {
 		t.Fatalf("pinned evidence: %+v", pinned.Findings)
 	}
 }

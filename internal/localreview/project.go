@@ -21,6 +21,7 @@ var _ mcp.LocalProject = (*Project)(nil)
 type Project struct {
 	dir, base, head string
 	workspace       *discovery.Workspace
+	server          *ServerConfig
 	sourceOnly      bool
 	frozenBase      string
 	listed          map[string]string
@@ -31,6 +32,20 @@ type Project struct {
 }
 
 func (p *Project) SourceOnly() bool { return p.workspace != nil || p.sourceOnly }
+
+func (p *Project) HasServer() bool { return p.server != nil }
+
+// WithServer configures optional read-only cross-repo server enrichment on this project.
+func (p *Project) WithServer(cfg *ServerConfig) *Project {
+	if cfg == nil {
+		p.server = nil
+	} else {
+		copied := *cfg
+		p.server = &copied
+	}
+	p.pinnedReview = nil
+	return p
+}
 
 func (p *Project) Dir() string  { return p.dir }
 func (p *Project) Base() string { return p.base }
@@ -118,6 +133,9 @@ func (p *Project) loadReview(ctx context.Context, commit string, freeze bool) (*
 		return nil, errors.New("cannot compare tracked files. Check for a local Git baseline or use tessera_context to inspect the directory")
 	}
 	p.callers.annotate(ctx, p.dir, report, true)
+	if p.server != nil {
+		report.enrichFromServer(ctx, p.dir, &p.callers, p.server)
+	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -136,11 +154,12 @@ func (p *Project) Review(ctx context.Context, commit, findingID string, limit, o
 }
 
 // Broken contracts are reproducible for a fixed pair. A local read,
-// analysis or route scan failure may disappear after the user retries.
+// analysis, route scan or server lookup failure may disappear after the user retries.
 func (r *Report) reusableForPages() bool {
 	return r.HeadCommit != "" && r.RouteScan != nil && r.RouteScan.Error == "" && !r.RouteScan.skippedCallers &&
 		(r.CallerScan == nil || r.CallerScan.Error == "") &&
-		(r.WireScan == nil || r.WireScan.Error == "" && len(r.WireScan.Issues) == 0)
+		(r.WireScan == nil || r.WireScan.Error == "" && len(r.WireScan.Issues) == 0) &&
+		(r.ServerScan == nil || (r.ServerScan.Status != "failed" && r.ServerScan.Status != "partial"))
 }
 
 func historyPriority(e HistoryEntry) int {

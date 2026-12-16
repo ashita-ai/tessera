@@ -16,14 +16,19 @@ var ErrBreaking = localreview.ErrBreaking
 
 func newReviewCmd() *cobra.Command {
 	var base, head, format, findingID string
+	var serverURL, apiKey, environment string
 	var limit, offset int
 	var callers, routes, failWire, freeze bool
 	cmd := &cobra.Command{
 		Use:     "review [directory]",
 		Short:   "Check changed contracts against a local Git revision without a server",
-		Example: "  tessera review --format brief\n  tessera review --base origin/main --head HEAD --format markdown\n  tessera review --base origin/main --freeze --format brief\n  tessera review --head HEAD --routes\n  tessera review --base origin/main --callers --format json",
+		Example: "  tessera review --format brief\n  tessera review --base origin/main --head HEAD --format markdown\n  tessera review --base origin/main --freeze --format brief\n  tessera review --head HEAD --routes\n  tessera review --base origin/main --callers --format json\n  tessera review --base origin/main --server https://tessera.internal --format brief",
 		Args:    cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			serverCfg, err := buildOptionalServerConfig(cmd, serverURL, apiKey, environment)
+			if err != nil {
+				return err
+			}
 			if freeze {
 				if cmd.Flags().Changed("routes") && !routes ||
 					cmd.Flags().Changed("callers") && !callers ||
@@ -91,6 +96,7 @@ func newReviewCmd() *cobra.Command {
 				Callers: callers,
 				Routes:  routes,
 				Freeze:  freeze,
+				Server:  serverCfg,
 			})
 			if err != nil {
 				return err
@@ -132,5 +138,6 @@ func newReviewCmd() *cobra.Command {
 	cmd.Flags().StringVar(&findingID, "finding", "", "Show one brief finding by ID and page through evidence or partial hints")
 	cmd.Flags().IntVar(&limit, "limit", 5, "Findings per brief or markdown report (default 10 for markdown), or items per finding with --finding (1..20)")
 	cmd.Flags().IntVar(&offset, "offset", 0, "Skip ranked findings, or items within --finding")
+	addOptionalServerFlags(cmd, &serverURL, &apiKey, &environment)
 	return cmd
 }

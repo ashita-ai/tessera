@@ -24,14 +24,15 @@ type impactIndex struct {
 }
 
 type ImpactReport struct {
-	Scope      string       `json:"scope"`
-	Commit     string       `json:"commit,omitempty"`
-	Status     string       `json:"status"`
-	Total      int          `json:"total_matches"`
-	NextOffset int          `json:"next_offset,omitempty"`
-	Results    []*ImpactHit `json:"results"`
-	Unknowns   []string     `json:"unknowns"`
-	NextAction string       `json:"next_action"`
+	Scope        string              `json:"scope"`
+	Commit       string              `json:"commit,omitempty"`
+	Status       string              `json:"status"`
+	Total        int                 `json:"total_matches"`
+	NextOffset   int                 `json:"next_offset,omitempty"`
+	ServerStatus *ServerLookupStatus `json:"server_status,omitempty"`
+	Results      []*ImpactHit        `json:"results"`
+	Unknowns     []string            `json:"unknowns"`
+	NextAction   string              `json:"next_action"`
 }
 
 // A write may be to local state. Never infer that the key reaches the
@@ -44,19 +45,20 @@ type HandlerWrite struct {
 }
 
 type ImpactHit struct {
-	writes        map[int]HandlerWrite
-	Write         *HandlerWrite `json:"handler_write,omitempty"`
-	linked        bool
-	ambiguous     bool
-	Service       string               `json:"service"`
-	Operation     string               `json:"operation"`
-	MatchedBy     []string             `json:"matched_by"`
-	Contract      string               `json:"contract_state"`
-	Registrations []ImpactRegistration `json:"registrations,omitempty"`
-	Specs         []ImpactSpec         `json:"contracts,omitempty"`
-	Calls         []AgentCall          `json:"call_sites"`
-	Omitted       int                  `json:"omitted_sites,omitempty"`
-	Watch         *WatchArguments      `json:"watch_arguments,omitempty"`
+	writes          map[int]HandlerWrite
+	Write           *HandlerWrite `json:"handler_write,omitempty"`
+	linked          bool
+	ambiguous       bool
+	Service         string               `json:"service"`
+	Operation       string               `json:"operation"`
+	MatchedBy       []string             `json:"matched_by"`
+	Contract        string               `json:"contract_state"`
+	Registrations   []ImpactRegistration `json:"registrations,omitempty"`
+	Specs           []ImpactSpec         `json:"contracts,omitempty"`
+	Calls           []AgentCall          `json:"call_sites"`
+	ServerConsumers []ServerConsumer     `json:"server_consumers,omitempty"`
+	Omitted         int                  `json:"omitted_sites,omitempty"`
+	Watch           *WatchArguments      `json:"watch_arguments,omitempty"`
 }
 
 type ImpactRegistration struct {
@@ -137,6 +139,9 @@ func (p *Project) impactAt(ctx context.Context, targetCommit, file string, line,
 		}
 	}
 	result.trace(index, impactQuery{file, line}, min(limit, 20), offset)
+	if p.server != nil && len(result.Results) > 0 {
+		result.enrichServerConsumers(ctx, p.server)
+	}
 	if p.SourceOnly() {
 		for _, hit := range result.Results {
 			hit.Watch = nil
@@ -193,7 +198,7 @@ func buildImpactIndex(tree fs.FS, found *discovery.AutoDetectResult) *impactInde
 			hit.Omitted++
 			continue
 		}
-		call := AgentCall{Consumer: dep.Consumer, Location: dep.Evidence}
+		call := AgentCall{Provenance: ProvenanceLocalStatic, Consumer: dep.Consumer, Location: dep.Evidence}
 		if read, ok := found.ResponseReads[dep.Evidence]; ok && dep.Source == "code:http" {
 			call.Read = read
 		}
@@ -516,5 +521,51 @@ func (r *ImpactReport) finish(limit, offset int) {
 	r.Results, r.NextOffset = reviewPage(r.Results, limit, offset)
 	if len(r.Results) == 0 && r.Total > 0 {
 		r.NextAction = "Retry with a smaller offset or omit offset."
+	}
+}
+
+func (r *ImpactReport) enrichServerConsumers(ctx context.Context, cfg *ServerConfig) {
+	producers := make([]string, 0, len(r.Results))
+	for _, hit := range r.Results {
+		if hit.Service != "" {
+			producers = append(producers, hit.Service)
+		}
+	}
+	if len(producers) == 0 {
+		return
+	}
+	byProducer, status := lookupServerConsumers(ctx, cfg, producers)
+	r.ServerStatus = status
+	if status.Status == "ok" && status.ProducersMatched > 0 && len(r.Unknowns) > 0 {
+		r.Unknowns[0] = "Direct local static evidence enriched with read-only Tessera server dependencies. Unregistered services, uninstrumented traffic and undeclared field reads may still be missing."
+	}
+	for _, g := range status.Gaps {
+		r.Unknowns = appendUnique(r.Unknowns, g)
+	}
+	const capSites = 5
+	for _, hit := range r.Results {
+		list := byProducer[hit.Service]
+		if len(list) == 0 {
+			continue
+		}
+		var matched []ServerConsumer
+		for _, sc := range list {
+			ok, _, unmatchedWildcard := serverConsumerMatchesOp(sc, hit.Operation)
+			if ok {
+				matched = append(matched, sc)
+			} else if unmatchedWildcard {
+				r.Unknowns = appendUnique(r.Unknowns, serverWildcardUnknownNote)
+			}
+		}
+		if len(matched) == 0 {
+			continue
+		}
+		slices.SortFunc(matched, compareServerConsumers)
+		matched = compactServerConsumers(matched)
+		if len(matched) > capSites {
+			hit.Omitted += len(matched) - capSites
+			matched = matched[:capSites]
+		}
+		hit.ServerConsumers = matched
 	}
 }

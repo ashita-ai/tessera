@@ -16,6 +16,8 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+
+	"github.com/ashita-ai/tessera/internal/localreview"
 )
 
 func inEnvironment(path, environment string) string {
@@ -33,6 +35,48 @@ func addServerFlags(cmd *cobra.Command, server, key *string) {
 	flags.Lookup("server").DefValue = ""
 	flags.StringVar(key, "api-key", os.Getenv("TESSERA_API_KEY"), "Tessera API key (defaults to TESSERA_API_KEY)")
 	flags.Lookup("api-key").DefValue = ""
+}
+
+// addOptionalServerFlags adds opt-in read-only server enrichment flags for
+// local commands (review, mcp). Unlike addServerFlags, --server defaults to
+// empty so local commands remain strictly offline unless requested.
+func addOptionalServerFlags(cmd *cobra.Command, server, key, environment *string) {
+	flags := cmd.Flags()
+	flags.StringVar(server, "server", "", "Optional Tessera server URL for read-only cross-repo consumer enrichment")
+	flags.StringVar(key, "api-key", os.Getenv("TESSERA_API_KEY"), "Tessera API key for --server (defaults to TESSERA_API_KEY)")
+	flags.Lookup("api-key").DefValue = ""
+	flags.StringVar(environment, "environment", "", "Optional Tessera server environment filter (requires --server)")
+}
+
+func buildOptionalServerConfig(cmd *cobra.Command, serverURL, apiKey, environment string) (*localreview.ServerConfig, error) {
+	if strings.TrimSpace(serverURL) == "" {
+		if cmd.Flags().Changed("server") {
+			return nil, errors.New("--server requires an http:// or https:// Tessera server URL")
+		}
+		if cmd.Flags().Changed("environment") || strings.TrimSpace(environment) != "" {
+			return nil, errors.New("--environment requires --server")
+		}
+		if cmd.Flags().Changed("api-key") {
+			return nil, errors.New("--api-key requires --server")
+		}
+		return nil, nil
+	}
+	normalized, err := localreview.ValidateServerURL(serverURL)
+	if err != nil {
+		return nil, err
+	}
+	if err := localreview.ValidateServerAPIKey(apiKey); err != nil {
+		return nil, err
+	}
+	env, err := localreview.ValidateServerEnvironment(environment)
+	if err != nil {
+		return nil, err
+	}
+	return &localreview.ServerConfig{
+		URL:         normalized,
+		APIKey:      apiKey,
+		Environment: env,
+	}, nil
 }
 
 var displayableServer = regexp.MustCompile(`^https?://[a-zA-Z0-9./:_\[\]-]+$`)

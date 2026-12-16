@@ -79,16 +79,17 @@ func (b *Brief) summarizeRules() {
 }
 
 type BriefCoverage struct {
-	TrackedEdits bool   `json:"tracked_edits"`
-	Contracts    int    `json:"contracts"`
-	Breaking     int    `json:"breaking_changes"`
-	Invalid      int    `json:"invalid_contracts"`
-	GoPackages   int    `json:"go_packages"`
-	Groups       int    `json:"go_json_groups"`
-	WireGaps     int    `json:"go_json_gaps"`
-	Routes       string `json:"route_check"`
-	Missing      int    `json:"missing_registrations"`
-	Callers      string `json:"caller_check"`
+	TrackedEdits    bool   `json:"tracked_edits"`
+	Contracts       int    `json:"contracts"`
+	Breaking        int    `json:"breaking_changes"`
+	Invalid         int    `json:"invalid_contracts"`
+	GoPackages      int    `json:"go_packages"`
+	Groups          int    `json:"go_json_groups"`
+	WireGaps        int    `json:"go_json_gaps"`
+	Routes          string `json:"route_check"`
+	Missing         int    `json:"missing_registrations"`
+	Callers         string `json:"caller_check"`
+	ServerConsumers string `json:"server_consumers,omitempty"`
 }
 
 // Coverage is always reported separately, even if the agent reads only
@@ -130,20 +131,23 @@ type BriefFinding struct {
 // Target refers to the candidate (including its deployment probes).
 // Registration, call and decode locations refer to the base revision.
 type BriefEvidence struct {
-	PossibleRead discovery.ResponseRead `json:"possible_read,omitzero"`
-	FieldUsage   string                 `json:"field_usage,omitempty"`
-	Declaration  string                 `json:"declaration,omitempty"`
-	Kind         string                 `json:"kind"`
-	Base         string                 `json:"base,omitempty"`
-	Target       string                 `json:"target,omitempty"`
-	Symbol       string                 `json:"symbol,omitempty"`
-	Operation    string                 `json:"operation,omitempty"`
-	Producer     string                 `json:"producer,omitempty"`
-	Consumer     string                 `json:"consumer,omitempty"`
-	Call         string                 `json:"call,omitempty"`
-	Registration string                 `json:"registration,omitempty"`
-	Decode       string                 `json:"decode,omitempty"`
-	Encode       string                 `json:"encode,omitempty"`
+	PossibleRead  discovery.ResponseRead `json:"possible_read,omitzero"`
+	FieldUsage    string                 `json:"field_usage,omitempty"`
+	Declaration   string                 `json:"declaration,omitempty"`
+	Provenance    string                 `json:"provenance,omitempty"`
+	UsedFields    []string               `json:"used_fields,omitempty"`
+	ObservedCalls int64                  `json:"observed_calls,omitempty"`
+	Kind          string                 `json:"kind"`
+	Base          string                 `json:"base,omitempty"`
+	Target        string                 `json:"target,omitempty"`
+	Symbol        string                 `json:"symbol,omitempty"`
+	Operation     string                 `json:"operation,omitempty"`
+	Producer      string                 `json:"producer,omitempty"`
+	Consumer      string                 `json:"consumer,omitempty"`
+	Call          string                 `json:"call,omitempty"`
+	Registration  string                 `json:"registration,omitempty"`
+	Decode        string                 `json:"decode,omitempty"`
+	Encode        string                 `json:"encode,omitempty"`
 }
 
 func briefText(s string) string {
@@ -196,7 +200,7 @@ func consumerFirst[T any](rows []T, name func(T) string, emit func(T)) {
 
 func (b *Brief) routeCallers(f *BriefFinding, calls []domain.InferredDepInfo, registration string) {
 	consumerFirst(calls, func(d domain.InferredDepInfo) string { return d.Consumer }, func(d domain.InferredDepInfo) {
-		b.evidence(f, BriefEvidence{Kind: "caller", Operation: d.OperationKey, Consumer: d.Consumer, Producer: d.Producer, Call: d.Evidence, Registration: registration})
+		b.evidence(f, BriefEvidence{Kind: "caller", Provenance: ProvenanceLocalStatic, Operation: d.OperationKey, Consumer: d.Consumer, Producer: d.Producer, Call: d.Evidence, Registration: registration})
 	})
 }
 
@@ -279,6 +283,16 @@ func invalidContract(file File) BriefFinding {
 	return f
 }
 
+func evidenceRank(e BriefEvidence) int {
+	if e.FieldUsage == "declared" {
+		return 0
+	}
+	if e.Provenance == ProvenanceServerObserved || e.PossibleRead.Location != "" {
+		return 1
+	}
+	return 2
+}
+
 // A call proves neither that the client reads a response property nor
 // that it can tolerate its absence. Join positive, exact declarations only.
 // Wildcards, projections of parent objects and stale field lists must never
@@ -304,6 +318,7 @@ func (b *Brief) contractEvidence(file File, ch domain.DiffChange, f *BriefFindin
 			}
 		}
 		row.Operation, row.Consumer, row.Producer = d.OperationKey, d.Consumer, d.Producer
+		row.Provenance = ProvenanceLocalStatic
 		if row.FieldUsage == "" {
 			row.FieldUsage = usage
 		}
@@ -325,18 +340,108 @@ func (b *Brief) contractEvidence(file File, ch domain.DiffChange, f *BriefFindin
 	for _, d := range file.Callers {
 		add(d, false)
 	}
-	ordered := make([]BriefEvidence, 0, len(rows))
+
+	// Server consumers stay separate from local static evidence and from each
+	// other by provenance so agents can distinguish declared, observed and static signals.
+	type serverKey struct{ consumer, producer, operation, provenance string }
+	serverRows := map[serverKey]BriefEvidence{}
+	targetOps := make([]string, 0, 1+len(ch.AffectedOperations))
+	if ch.Operation != "" {
+		targetOps = append(targetOps, ch.Operation)
+	}
+	for _, op := range ch.AffectedOperations {
+		if op != "" && !slices.Contains(targetOps, op) {
+			targetOps = append(targetOps, op)
+		}
+	}
+	for _, sc := range file.ServerConsumers {
+		var matchedOp string
+		var declaredWildcard bool
+		var unmatchedWildcard bool
+		if ch.Code == "CONTRACT_REMOVED" {
+			if sc.OperationKey == "*" {
+				if sc.Provenance == ProvenanceServerDeclared {
+					matchedOp = "*"
+					declaredWildcard = true
+				} else {
+					unmatchedWildcard = true
+				}
+			} else {
+				matchedOp = cmp.Or(sc.ContractOperationKey, sc.OperationKey)
+			}
+		} else {
+			for _, op := range targetOps {
+				ok, dw, uw := serverConsumerMatchesOp(sc, op)
+				if ok {
+					if dw {
+						matchedOp = "*"
+						declaredWildcard = true
+					} else {
+						matchedOp = op
+						declaredWildcard = false
+					}
+					break
+				}
+				if uw {
+					unmatchedWildcard = true
+				}
+			}
+		}
+		if unmatchedWildcard && matchedOp == "" {
+			b.Unknowns = appendUnique(b.Unknowns, serverWildcardUnknownNote)
+			continue
+		}
+		if matchedOp == "" {
+			continue
+		}
+		sk := serverKey{sc.Consumer, sc.Producer, matchedOp, sc.Provenance}
+		row := serverRows[sk]
+		if sc.Provenance == ProvenanceServerDeclared {
+			row.Kind = "declaration"
+		} else {
+			row.Kind = "caller"
+		}
+		row.Provenance = sc.Provenance
+		row.Operation, row.Consumer, row.Producer = matchedOp, sc.Consumer, sc.Producer
+		if sc.CallSite != "" && row.Call == "" {
+			row.Call = sc.CallSite
+		}
+		if sc.Provenance == ProvenanceServerObserved && sc.CallCount > row.ObservedCalls {
+			row.ObservedCalls = sc.CallCount
+		}
+		if row.FieldUsage == "" {
+			row.FieldUsage = usage
+		}
+		if sc.Provenance == ProvenanceServerDeclared && len(sc.UsedFields) > 0 {
+			row.UsedFields = slices.Clone(sc.UsedFields)
+			// Positive used_fields match only for exact operation server_declared on response field removals.
+			if !declaredWildcard && usage != "" && serverUsedFieldMatches(sc.UsedFields, ch.FieldPath) {
+				row.FieldUsage = "declared"
+			}
+		}
+		serverRows[sk] = row
+		if matchedOp != "*" {
+			linked[matchedOp] = true
+		}
+	}
+
+	ordered := make([]BriefEvidence, 0, len(rows)+len(serverRows))
 	for _, row := range rows {
 		ordered = append(ordered, row)
 	}
+	for _, row := range serverRows {
+		ordered = append(ordered, row)
+	}
 	slices.SortFunc(ordered, func(a, d BriefEvidence) int {
-		if a.FieldUsage == d.FieldUsage && (a.PossibleRead.Location == "") != (d.PossibleRead.Location == "") {
-			if a.PossibleRead.Location != "" {
-				return -1
-			}
-			return 1
-		}
-		return cmp.Or(cmp.Compare(a.FieldUsage, d.FieldUsage), cmp.Compare(a.Operation, d.Operation), cmp.Compare(a.Consumer, d.Consumer), cmp.Compare(a.Producer, d.Producer))
+		return cmp.Or(
+			cmp.Compare(evidenceRank(a), evidenceRank(d)),
+			cmp.Compare(d.ObservedCalls, a.ObservedCalls),
+			cmp.Compare(a.FieldUsage, d.FieldUsage),
+			cmp.Compare(a.Operation, d.Operation),
+			cmp.Compare(a.Consumer, d.Consumer),
+			cmp.Compare(a.Producer, d.Producer),
+			cmp.Compare(a.Provenance, d.Provenance),
+		)
 	})
 	f.priority = unlinkedBreak
 	consumerFirst(ordered, func(row BriefEvidence) string { return row.Consumer }, func(row BriefEvidence) {
@@ -360,6 +465,10 @@ func (b *Brief) contractEvidence(file File, ch domain.DiffChange, f *BriefFindin
 		}
 	}
 	if len(ordered) > 0 && ch.Code == "RESPONSE_FIELD_REMOVED" && ch.FieldPath != "" {
+		if ordered[0].FieldUsage == "declared" && ordered[0].Provenance == ProvenanceServerDeclared {
+			f.Action = fmt.Sprintf("Consumer %s declares usage of %q on the Tessera server. Coordinate migration or keep %q populated until %s updates.", ordered[0].Consumer, ch.FieldPath, ch.FieldPath, ordered[0].Consumer)
+			return
+		}
 		if ordered[0].PossibleRead.Location != "" {
 			f.Action = fmt.Sprintf("Omit %q from an otherwise complete response. Verify that %s handles the missing value before removing the field.", ch.FieldPath, ordered[0].Consumer)
 			return
@@ -574,13 +683,63 @@ func (b *Brief) routes(r *Report) {
 			f := BriefFinding{priority: advisory, Kind: "http_route", Rule: "REGISTRATION_MISSING", Path: route.Location, Operation: route.Route, Summary: "Registration missing from tracked source for " + route.ServiceName + " · " + route.Route,
 				Action: "Verify the route moved or is registered dynamically. Restore an alias before removing a route still in use."}
 			f.Watch = s.watches[reviewOperation{route.ServiceName, route.Route}]
-			if len(route.Probes)+len(route.Callers) > 0 {
+			var serverRows []BriefEvidence
+			for _, sc := range s.serverConsumers[reviewOperation{route.ServiceName, route.Route}] {
+				ok, dw, uw := serverConsumerMatchesOp(sc, route.Route)
+				matchedOp := route.Route
+				if !ok && route.Operation != "" && route.Operation != route.Route {
+					ok2, dw2, uw2 := serverConsumerMatchesOp(sc, route.Operation)
+					if ok2 {
+						ok, dw = true, dw2
+						matchedOp = route.Operation
+					} else if uw2 {
+						uw = true
+					}
+				}
+				if !ok {
+					if uw {
+						b.Unknowns = appendUnique(b.Unknowns, serverWildcardUnknownNote)
+					}
+					continue
+				}
+				if dw {
+					matchedOp = "*"
+				}
+				kind := "caller"
+				if sc.Provenance == ProvenanceServerDeclared {
+					kind = "declaration"
+				}
+				ev := BriefEvidence{
+					Kind:       kind,
+					Provenance: sc.Provenance,
+					Operation:  matchedOp,
+					Consumer:   sc.Consumer,
+					Producer:   sc.Producer,
+					Call:       sc.CallSite,
+				}
+				if sc.Provenance == ProvenanceServerObserved && sc.CallCount > 0 {
+					ev.ObservedCalls = sc.CallCount
+				}
+				serverRows = append(serverRows, ev)
+			}
+			slices.SortFunc(serverRows, func(a, d BriefEvidence) int {
+				return cmp.Or(
+					cmp.Compare(evidenceRank(a), evidenceRank(d)),
+					cmp.Compare(d.ObservedCalls, a.ObservedCalls),
+					cmp.Compare(a.Consumer, d.Consumer),
+					cmp.Compare(a.Provenance, d.Provenance),
+				)
+			})
+			if len(route.Probes)+len(route.Callers)+len(serverRows) > 0 {
 				f.priority = linkedOperation
 			}
 			for _, p := range route.Probes {
 				b.evidence(&f, BriefEvidence{Kind: p.Kind, Target: p.Location, Symbol: cmp.Or(p.Workload, p.Chart)})
 			}
 			b.routeCallers(&f, route.Callers, "")
+			consumerFirst(serverRows, func(row BriefEvidence) string { return row.Consumer }, func(row BriefEvidence) {
+				b.evidence(&f, row)
+			})
 			if route.Guidance != "" {
 				f.Action = route.Guidance
 			}
@@ -632,6 +791,15 @@ func (r *Report) fullBrief(page BriefPage, failWire bool) (Brief, bool) {
 	b.wireScan(r)
 	b.callerCoverage(r)
 	b.routes(r)
+	if s := r.ServerScan; s != nil {
+		c.ServerConsumers = s.Status
+		if s.Status == "ok" && s.ProducersMatched > 0 && len(b.Unknowns) > 0 {
+			b.Unknowns[0] = "Local static evidence enriched with read-only Tessera server dependencies. Unregistered services, uninstrumented traffic and undeclared field reads may still be missing."
+		}
+		for _, g := range s.Gaps {
+			b.Unknowns = appendUnique(b.Unknowns, g)
+		}
+	}
 	incomplete := c.Invalid+c.WireGaps > 0 || c.Callers == "failed" || c.Callers == "partial" || c.Routes == "failed"
 	slices.SortStableFunc(b.Findings, func(a, d BriefFinding) int { return cmp.Compare(a.priority, d.priority) })
 	b.Total = len(b.Findings)

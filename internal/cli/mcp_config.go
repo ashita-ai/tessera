@@ -9,27 +9,51 @@ import (
 	"unicode/utf8"
 )
 
+type mcpConfigOptions struct {
+	LocalPaths    []string
+	WorkspaceFile string
+	Base          string
+	Head          string
+	Server        string
+	Environment   string
+}
+
 // Keep paths in individual arguments. A client can start Tessera from any
 // directory, without shell quoting or a shared PATH. Include only local
-// inputs and explicitly selected revisions, never database settings or env.
-func writeMCPConfig(out io.Writer, paths []string, base, head string) error {
+// inputs, explicitly selected revisions, and non-secret read-only server URLs,
+// never API keys, database settings, or environment secrets.
+func writeMCPConfig(out io.Writer, opts mcpConfigOptions) error {
 	executable, err := os.Executable()
 	if err != nil || !filepath.IsAbs(executable) || !utf8.ValidString(executable) {
 		return errors.New("cannot determine the absolute path of the running Tessera executable")
 	}
 	args := []string{"mcp"}
-	for _, path := range paths {
-		absolute, err := filepath.Abs(path)
+	if opts.WorkspaceFile != "" {
+		absolute, err := filepath.Abs(opts.WorkspaceFile)
 		if err != nil || !utf8.ValidString(absolute) {
-			return errors.New("cannot represent the local path as an absolute UTF-8 path")
+			return errors.New("cannot represent the workspace path as an absolute UTF-8 path")
 		}
-		args = append(args, "--local", absolute)
+		args = append(args, "--workspace", absolute)
+	} else {
+		for _, path := range opts.LocalPaths {
+			absolute, err := filepath.Abs(path)
+			if err != nil || !utf8.ValidString(absolute) {
+				return errors.New("cannot represent the local path as an absolute UTF-8 path")
+			}
+			args = append(args, "--local", absolute)
+		}
 	}
-	if base != "" {
-		args = append(args, "--base", base)
+	if opts.Base != "" {
+		args = append(args, "--base", opts.Base)
 	}
-	if head != "" {
-		args = append(args, "--head", head)
+	if opts.Head != "" {
+		args = append(args, "--head", opts.Head)
+	}
+	if opts.Server != "" {
+		args = append(args, "--server", opts.Server)
+	}
+	if opts.Environment != "" {
+		args = append(args, "--environment", opts.Environment)
 	}
 	config := map[string]any{"mcpServers": map[string]any{"tessera": map[string]any{"command": executable, "args": args}}}
 	encoder := json.NewEncoder(out)

@@ -175,6 +175,9 @@ func (s *Server) Handle(ctx context.Context, req rpcRequest) *rpcResponse {
 		} else if s.local != nil {
 			instructions = "Read-only local project. Start with tessera_preflight (pass file and optional line for impact plus matching diff findings, or omit file for tracked changes and recent history). Drill down with tessera_context, tessera_impact, tessera_review, tessera_history or tessera_watch. Static evidence cannot establish live traffic."
 		}
+		if s.local != nil && s.local.HasServer() {
+			instructions += " Cross-repo consumer dependencies are enriched read-only from the configured Tessera server and labeled by provenance."
+		}
 		return &rpcResponse{
 			JSONRPC: "2.0",
 			ID:      req.ID,
