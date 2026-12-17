@@ -92,7 +92,16 @@ func TestLocalReviewRereadsWorkingTreeEvenWhenFrozen(t *testing.T) {
 }
 
 func TestLocalReviewRetriesFailedScans(t *testing.T) {
+	missingPackage := newWireScan()
+	missingPackage.comparePackage(nil, "catalog", nil, nil, true)
+	missingReferences := newWireScan()
+	attachWireUses(t.Context(), t.TempDir(), strings.Repeat("a", 40), nil, missingReferences)
+	if len(missingPackage.Issues) != 1 || len(missingReferences.Issues) != 1 {
+		t.Fatal("expected failed reads")
+	}
 	for _, r := range []*Report{
+		{HeadCommit: "abc", RouteScan: &RouteScan{}, WireScan: missingPackage},
+		{HeadCommit: "abc", RouteScan: &RouteScan{}, WireScan: missingReferences},
 		{HeadCommit: "abc"},
 		{HeadCommit: "abc", RouteScan: &RouteScan{Error: "failed"}},
 		{HeadCommit: "abc", RouteScan: &RouteScan{}, CallerScan: &CallerScan{Error: "failed"}},

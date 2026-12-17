@@ -23,6 +23,9 @@ const (
 )
 
 type WireScan struct {
+	// Issues from wire.Compare depend only on the two package snapshots.
+	// Failed reads may recover on a later request for the same commits.
+	retryRead  bool
 	codecLinks map[string][]codecLink
 	Packages   int          `json:"packages"`
 	Groups     []WireGroup  `json:"groups"`
@@ -66,6 +69,7 @@ func attachWireUses(ctx context.Context, dir, commit string, sites []WireSite, s
 		return nil
 	})
 	if err != nil {
+		scan.retryRead = true
 		scan.Issues = append(scan.Issues, wire.Issue{Location: ".", Message: "Could not scan the base revision for Go field references."})
 	}
 }
@@ -205,6 +209,7 @@ func codecSites(g WireGroup) int {
 
 func (scan *WireScan) comparePackage(sites []WireSite, dir string, a, b map[string][]byte, unavailable bool) []WireSite {
 	if unavailable {
+		scan.retryRead = true
 		scan.Issues = append(scan.Issues, wire.Issue{Location: dir, Message: "Skipped package. Check tracked files and size limits (2 MiB per file, 32 MiB and 2048 files per package)."})
 		return sites
 	}

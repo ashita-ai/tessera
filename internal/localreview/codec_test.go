@@ -1,6 +1,7 @@
 package localreview
 
 import (
+	"reflect"
 	"strings"
 	"testing"
 
@@ -124,13 +125,51 @@ func authors(w http.ResponseWriter, r *http.Request) {
 	if f.Watch == nil || f.Watch.Operation != "GET /orders" || len(f.Evidence) != 2 || f.Evidence[1].Kind != "type_reference" || f.Evidence[1].Target != "services/catalog/routes.go:8" {
 		t.Fatalf("not linked %+v", f)
 	}
-	w, err := pr.Watch(t.Context(), mcp.WatchRequest{ExpectedBase: base, Service: f.Watch.Service, Operation: f.Watch.Operation, ControlOperation: "GET /authors"})
+	watchReq := mcp.WatchRequest{ExpectedBase: base, Service: f.Watch.Service, Operation: f.Watch.Operation, ControlOperation: "GET /authors"}
+	w, err := pr.Watch(t.Context(), watchReq)
 	if err != nil {
 		t.Fatal(err)
 	}
 	report := w.(AgentWatchReport)
 	if report.Target.Signal != "incomplete" || report.Control.Signal != "none" || report.Control.Status != "unchanged" {
 		t.Fatalf("unexpected watch %+v", report)
+	}
+	if pr.pinnedReview != nil || pr.pinnedWatch != nil {
+		t.Fatal("retained working files")
+	}
+	head := p.save()
+	pinned, err := NewProject(t.Context(), p.dir, base, head, true, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.write("wire/codec.go", method)
+	first := runPreflight(t, pinned, mcp.PreflightRequest{Freeze: true, ExpectedBase: base, Limit: 1}).Review
+	stored := pinned.pinnedReview
+	if stored == nil || first.Status != "incomplete" || first.Gate != "fail" || first.Findings[0].ID != f.ID {
+		t.Fatalf("pinned gap %+v", first)
+	}
+	var watch *Report
+	for i := range f.Evidence {
+		raw, err := pinned.Watch(t.Context(), watchReq)
+		if err != nil {
+			t.Fatal(err)
+		}
+		result := raw.(AgentWatchReport)
+		if pinned.pinnedWatch == nil || watch != nil && watch != pinned.pinnedWatch {
+			t.Fatal("lost pinned watch evidence")
+		}
+		if !reflect.DeepEqual(result.Target, report.Target) || !reflect.DeepEqual(result.Control, report.Control) {
+			t.Fatalf("pinned watch %+v", result)
+		}
+		watch = pinned.pinnedWatch
+		page, err := pinned.Review(t.Context(), mcp.ReviewRequest{Freeze: true, ExpectedReview: first.ReviewID, FindingID: f.ID, Limit: 1, Offset: i})
+		if err != nil {
+			t.Fatal(err)
+		}
+		b := page.(Brief)
+		if pinned.pinnedReview != stored || b.Status != "incomplete" || b.Gate != "fail" || !reflect.DeepEqual(b.Findings[0].Evidence, f.Evidence[i:i+1]) {
+			t.Fatalf("page %d %+v", i, b)
+		}
 	}
 }
 

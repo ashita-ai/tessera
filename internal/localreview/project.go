@@ -209,12 +209,12 @@ func (b *Brief) continueReview(commit, finding string, limit int) {
 	}
 }
 
-// Broken contracts are reproducible for a fixed pair. A local read,
-// analysis, route scan or server lookup failure may disappear after the user retries.
+// Broken contracts and unsupported Go encodings are reproducible for a
+// fixed pair. Retry failed reads, route scans and server lookups.
 func (r *Report) reusableForPages() bool {
 	return r.HeadCommit != "" && r.RouteScan != nil && r.RouteScan.Error == "" && !r.RouteScan.skippedCallers && !r.RouteScan.skippedNewCalls &&
 		(r.CallerScan == nil || r.CallerScan.Error == "") &&
-		(r.WireScan == nil || r.WireScan.Error == "" && len(r.WireScan.Issues) == 0) &&
+		(r.WireScan == nil || r.WireScan.Error == "" && !r.WireScan.retryRead) &&
 		(r.ServerScan == nil || (r.ServerScan.Status != "failed" && r.ServerScan.Status != "partial"))
 }
 

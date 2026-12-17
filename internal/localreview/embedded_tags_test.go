@@ -57,6 +57,20 @@ func TestReviewEmbeddedTagAcrossTrackedPackages(t *testing.T) {
 	}
 }
 
+func TestEmbeddedTagLookupRetriesUnavailableSource(t *testing.T) {
+	ref := &wire.EmbeddedSource{File: "store/book.go", Import: "example.test/store/model"}
+	for _, tree := range []fstest.MapFS{
+		{},
+		{"store/go.mod": {Data: []byte("module example.test/store\n")}, "store/model/info.go": {Data: make([]byte, wireFileLimit+1)}},
+	} {
+		scan := &WireScan{Issues: []wire.Issue{{Embedding: ref}}}
+		scan.linkEmbeddedTags(t.Context(), tree)
+		if !scan.retryRead {
+			t.Fatal("kept a failed embedded source lookup")
+		}
+	}
+}
+
 func TestEmbeddedDirectoryStaysInsideModule(t *testing.T) {
 	tree := fstest.MapFS{"store/go.mod": {Data: []byte("module example.test/store\n")}, "store/sub/go.mod": {Data: []byte("module example.test/store/sub\n")}}
 	for imported, want := range map[string]string{"example.test/store/model": "store/model", "example.test/store/sub/model": "", "example.test/store/../outside": "", "other.test/store/model": "", "example.test/store/catalog": ""} {

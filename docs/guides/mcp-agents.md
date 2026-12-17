@@ -319,7 +319,7 @@ This optional check uses simple JSON success objects. It skips ambiguous ownersh
 
 ### Read a large review
 
-When paging through a committed comparison, keep the same local MCP session, revision pair and `freeze` value. Tessera can reuse the most recent comparison to open evidence without scanning both revisions again. A change of revision or freeze mode starts a fresh comparison. Working-tree reviews always read current tracked files, even when the baseline is frozen.
+When paging through a committed comparison, keep the same local MCP session, revision pair and `freeze` value. Tessera can reuse the most recent comparison to open evidence without scanning both revisions again. An unsupported Go encoding still leaves the result incomplete even when Tessera reuses its evidence. Failed package reads and failed route scans are retried. A change of revision or freeze mode starts a fresh comparison. Working-tree reviews always read current tracked files, even when the baseline is frozen.
 
 When more than five breaking changes are detected, `breaking_rules` summarizes the most frequent rules across all pages. Each entry gives the `rule`, its full `count` and a `finding_id` for one ranked example. Use that ID in `tessera_review` with the same comparison and freeze settings. A change to the same field across several operations can produce multiple findings. Use the caller evidence separately to assess impact.
 

@@ -67,10 +67,13 @@ func (scan *WireScan) linkEmbeddedTags(ctx context.Context, tree fs.FS) {
 		lookups++
 		dir := embeddedDirectory(tree, issue.Embedding)
 		if dir == "" {
+			// A missing target and a failed module read are indistinguishable.
+			scan.retryRead = true
 			continue
 		}
 		files, err := readWirePackageLimit(tree, dir, remaining)
 		if err != nil {
+			scan.retryRead = true
 			return
 		}
 		for _, data := range files {
