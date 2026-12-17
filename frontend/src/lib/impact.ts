@@ -12,7 +12,19 @@ interface Declaration {
   method_line?: number;
   responses?: string[];
 }
-export interface ResponseRead { client_call?: string; field: string; body: string; location: string }
+export interface ResponseRead {
+  client_call?: string; field: string; body: string; location: string;
+  method?: string; optional_method?: boolean; fallback?: string; destructured?: boolean;
+}
+
+export interface PathCheck {
+  path: string;
+  line: number;
+  function: string;
+  via?: number[];
+  possible_requests?: { request: string; invocation?: string }[];
+  omitted_requests?: number;
+}
 
 export interface GoResponseKey {
   json_type?: string;
@@ -29,7 +41,12 @@ export interface ImpactHit {
   operation: string;
   matched_by: string[];
   contract_state: "matched" | "conflict" | "invalid" | "ambiguous" | "source_only" | "spec_only" | "unknown";
-  registrations?: { location: string; handler?: { name: string; file: string; start: number; end: number } }[];
+  registrations?: {
+    location: string;
+    handler?: { name: string; file: string; start: number; end: number };
+    path_checks?: PathCheck[];
+    omitted_checks?: number;
+  }[];
   contracts?: { path: string; valid: boolean; definition?: { start: number; end: number }; declarations?: Declaration[] }[];
   call_sites: {
     consumer: string;

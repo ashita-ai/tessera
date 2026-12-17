@@ -50,6 +50,8 @@ function ApiPath({ row, providers, canTrace }: { row: ApiRow; canTrace: boolean;
       <div className="space-y-1">
         <Link className="font-semibold text-t1 hover:underline" to={"/contracts?service=" + encodeURIComponent(provider)}>{provider}</Link>
         {row.location && <p>{coordinate(row.location)}</p>}
+        {canTrace && row.location && parseLocation(row.location) && operation.includes("{") && row.location.includes(".rs:") &&
+          <Link className="inline-block py-1 text-accent hover:underline" to={{ search: traceSearch(params, row.location) }}>Trace handler →</Link>}
       </div>
       <div><WatchButton target={target} /></div>
     </div>

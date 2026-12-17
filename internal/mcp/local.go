@@ -130,7 +130,7 @@ var localTools = []toolSpec{
 		"freeze":        map[string]any{"type": "boolean", "description": "Use the compatibility freeze gate. Missing HTTP registrations, removed or newly optional Go response keys, literal JSON type changes, Go JSON advisories and incomplete comparisons also fail. Pins the working tree baseline on first use for this session."},
 		"limit":         map[string]any{"type": "integer", "minimum": 1, "maximum": 10, "description": "Maximum items to show, default 5."},
 	})},
-	{Name: "tessera_context", Description: "Before editing, locate likely consumers, providers, registered handlers and API files in the selected local inputs. Search by service, file or operation. Static evidence only.", InputSchema: localSchema(map[string]any{
+	{Name: "tessera_context", Description: "Before editing, locate likely consumers, providers, registered handlers and API files in the selected local inputs. Search by service, file, operation or concrete path checked by an Axum handler. Static evidence only.", InputSchema: localSchema(map[string]any{
 		"query": map[string]any{"type": "string", "description": "Case-insensitive substring, e.g. GET /books or services/catalog. Omit for a project overview."},
 	})},
 	{Name: "tessera_review", Description: "After editing, review tracked contract, Go JSON and HTTP route changes. Read the decision, evidence and coverage. Pass watch_arguments directly to tessera_watch when available. Keep the same session. No untracked files or live traffic. Omit commit for the configured comparison.", InputSchema: localSchema(map[string]any{

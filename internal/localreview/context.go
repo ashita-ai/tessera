@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 
@@ -44,20 +45,28 @@ type ContextCoverage struct {
 	FilteredEntries   int `json:"filtered_entries"`
 }
 
+const pathCheckNote = "Path checks are literal URI comparisons in source. A guard may reject the request. Only the parent operation is registered. Possible requests match a method and path with an unknown destination."
+
 // Project only source coordinates and API identities. Discovery also holds
 // raw manifests, parser diagnostics, environment hints and owner identities.
 type ContextHit struct {
-	Declaration  string `json:"declaration,omitempty"`
-	Source       string `json:"source"`
-	Producer     string `json:"producer"`
-	Operation    string `json:"operation,omitempty"`
-	Route        string `json:"route,omitempty"`
-	Consumer     string `json:"consumer,omitempty"`
-	Call         string `json:"call,omitempty"`
-	Registration string `json:"registration,omitempty"`
-	Handler      string `json:"handler,omitempty"`
-	SpecPath     string `json:"spec_path,omitempty"`
-	ServiceRoot  string `json:"service_root,omitempty"`
+	RequestHint    string `json:"possible_request,omitempty"`
+	InvocationHint string `json:"possible_invocation,omitempty"`
+	PathChecks     int    `json:"path_checks,omitempty"`
+	CheckedPath    string `json:"checked_path,omitempty"`
+	CheckLocation  string `json:"check_location,omitempty"`
+	CheckFunction  string `json:"check_function,omitempty"`
+	Declaration    string `json:"declaration,omitempty"`
+	Source         string `json:"source"`
+	Producer       string `json:"producer"`
+	Operation      string `json:"operation,omitempty"`
+	Route          string `json:"route,omitempty"`
+	Consumer       string `json:"consumer,omitempty"`
+	Call           string `json:"call,omitempty"`
+	Registration   string `json:"registration,omitempty"`
+	Handler        string `json:"handler,omitempty"`
+	SpecPath       string `json:"spec_path,omitempty"`
+	ServiceRoot    string `json:"service_root,omitempty"`
 }
 
 // OpenRoot confines accesses, including manifest references. Reject links
@@ -225,6 +234,7 @@ func (r *CheckoutContext) collect(tree fs.FS, found *discovery.AutoDetectResult,
 	}
 	r.Coverage.Registrations = len(locations)
 	handlers := discovery.GoRouteHandlers(tree, locations)
+	rust, checks := discovery.RustRouteEvidence(tree, found.RouteLocations)
 	ops := map[reviewOperation][]ContextHit{}
 	for service, routes := range found.RouteLocations {
 		for route, loc := range routes {
@@ -234,6 +244,32 @@ func (r *CheckoutContext) collect(tree fs.FS, found *discovery.AutoDetectResult,
 				row.Operation, row.SpecPath = m.Operation, m.SpecPath
 				if route != m.Operation {
 					row.Route = route
+				}
+			}
+			if span, ok := rust[loc]; ok {
+				row.Handler = span.Name
+				row.PathChecks = len(checks[loc])
+				if query != "" {
+					method, _, _ := strings.Cut(route, " ")
+					for _, check := range checks[loc] {
+						branch := row
+						branch.Source = "path_check"
+						branch.CheckedPath = check.Path
+						branch.CheckLocation = fmt.Sprintf("%s:%d", span.File, check.Line)
+						branch.CheckFunction = check.Function
+						for _, req := range check.PossibleRequests {
+							if branch.RequestHint == "" || strings.Contains(strings.ToLower(req.Invocation), query) {
+								branch.RequestHint = req.Request
+								branch.InvocationHint = req.Invocation
+							}
+						}
+						for _, field := range []string{method + " " + check.Path, branch.CheckLocation, branch.CheckFunction, branch.RequestHint, branch.InvocationHint} {
+							if strings.Contains(strings.ToLower(field), query) {
+								r.add(branch, "")
+								break
+							}
+						}
+					}
 				}
 			}
 			k := reviewOperation{service, row.Operation}
@@ -323,7 +359,7 @@ func (r *CheckoutContext) collect(tree fs.FS, found *discovery.AutoDetectResult,
 func (r *CheckoutContext) finalize(query string, limit, offset int, sourceOnly bool) {
 	slices.SortFunc(r.Results, func(a, b ContextHit) int {
 		return cmp.Or(cmp.Compare(b.rank(query), a.rank(query)), cmp.Compare(a.Producer, b.Producer), cmp.Compare(a.Operation, b.Operation),
-			cmp.Compare(a.Consumer, b.Consumer), cmp.Compare(a.Call, b.Call), cmp.Compare(a.Registration, b.Registration), cmp.Compare(a.SpecPath, b.SpecPath), cmp.Compare(a.Route, b.Route), cmp.Compare(a.Source, b.Source), cmp.Compare(a.Declaration, b.Declaration), cmp.Compare(a.ServiceRoot, b.ServiceRoot), cmp.Compare(a.Handler, b.Handler))
+			cmp.Compare(a.Consumer, b.Consumer), cmp.Compare(a.Call, b.Call), cmp.Compare(a.Registration, b.Registration), cmp.Compare(a.SpecPath, b.SpecPath), cmp.Compare(a.Route, b.Route), cmp.Compare(a.Source, b.Source), cmp.Compare(a.Declaration, b.Declaration), cmp.Compare(a.ServiceRoot, b.ServiceRoot), cmp.Compare(a.Handler, b.Handler), cmp.Compare(a.CheckedPath, b.CheckedPath), cmp.Compare(a.CheckLocation, b.CheckLocation), cmp.Compare(a.CheckFunction, b.CheckFunction), cmp.Compare(a.PathChecks, b.PathChecks), cmp.Compare(a.RequestHint, b.RequestHint), cmp.Compare(a.InvocationHint, b.InvocationHint))
 	})
 	r.Results = slices.Compact(r.Results)
 	r.TotalMatches = len(r.Results)
@@ -332,6 +368,9 @@ func (r *CheckoutContext) finalize(query string, limit, offset int, sourceOnly b
 	r.NextAction = "Inspect the cited source before editing. Use tessera_impact for an exact file and line."
 	if !sourceOnly {
 		r.NextAction += " Use tessera_watch for an operation."
+	}
+	if slices.ContainsFunc(r.Results, func(h ContextHit) bool { return h.PathChecks > 0 }) {
+		r.Unknowns = append(r.Unknowns, pathCheckNote)
 	}
 	if r.Coverage.InvalidSpecs > 0 {
 		r.Unknowns = append(r.Unknowns, "Some API files could not be parsed. Their operations may be missing.")
@@ -354,7 +393,10 @@ func (r *CheckoutContext) finalize(query string, limit, offset int, sourceOnly b
 func (h ContextHit) rank(query string) int {
 	score := 0
 	if query != "" {
-		_, path, _ := strings.Cut(h.Operation, " ")
+		method, path, _ := strings.Cut(h.Operation, " ")
+		if h.CheckedPath != "" && (strings.EqualFold(h.CheckedPath, query) || strings.EqualFold(method+" "+h.CheckedPath, query)) {
+			return 64
+		}
 		switch {
 		case strings.EqualFold(h.Operation, query), strings.EqualFold(h.Route, query), strings.EqualFold(path, query), strings.EqualFold(h.Handler, query):
 			score = 32
@@ -383,12 +425,12 @@ func safeContextHit(hit ContextHit) bool {
 	if !contextName.MatchString(hit.Producer) || hit.Consumer != "" && !contextName.MatchString(hit.Consumer) {
 		return false
 	}
-	for _, name := range []string{hit.Call, hit.Registration, hit.SpecPath, hit.ServiceRoot, hit.Declaration} {
+	for _, name := range []string{hit.RequestHint, hit.InvocationHint, hit.CheckLocation, hit.Call, hit.Registration, hit.SpecPath, hit.ServiceRoot, hit.Declaration} {
 		if name != "" && (!fs.ValidPath(name) || strings.Contains(name, "\\")) {
 			return false
 		}
 	}
-	for _, v := range []string{hit.Producer, hit.Consumer, hit.Operation, hit.Route, hit.Call, hit.Registration, hit.Handler, hit.SpecPath, hit.ServiceRoot, hit.Declaration} {
+	for _, v := range []string{hit.RequestHint, hit.InvocationHint, hit.CheckedPath, hit.CheckFunction, hit.CheckLocation, hit.Producer, hit.Consumer, hit.Operation, hit.Route, hit.Call, hit.Registration, hit.Handler, hit.SpecPath, hit.ServiceRoot, hit.Declaration} {
 		// /@me is a common route segment. Reject URL authorities,
 		// credentials, query strings and addresses elsewhere.
 		if len(v) > 256 || strings.ContainsAny(v, "?#=") || strings.Contains(v, "://") ||
@@ -405,7 +447,7 @@ func (r *CheckoutContext) add(hit ContextHit, query string) {
 		return
 	}
 	match := query == ""
-	for _, v := range []string{hit.Producer, hit.Consumer, hit.Operation, hit.Route, hit.Call, hit.Registration, hit.Handler, hit.SpecPath, hit.ServiceRoot, hit.Declaration} {
+	for _, v := range []string{hit.RequestHint, hit.InvocationHint, hit.CheckedPath, hit.CheckFunction, hit.CheckLocation, hit.Producer, hit.Consumer, hit.Operation, hit.Route, hit.Call, hit.Registration, hit.Handler, hit.SpecPath, hit.ServiceRoot, hit.Declaration} {
 		if !match && strings.Contains(strings.ToLower(v), query) {
 			match = true
 		}

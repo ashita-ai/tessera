@@ -75,8 +75,10 @@ type ImpactHit struct {
 }
 
 type ImpactRegistration struct {
-	Location string                 `json:"location"`
-	Handler  *discovery.HandlerSpan `json:"handler,omitempty"`
+	PathChecks    []discovery.PathCheck  `json:"path_checks,omitempty"`
+	OmittedChecks int                    `json:"omitted_checks,omitempty"`
+	Location      string                 `json:"location"`
+	Handler       *discovery.HandlerSpan `json:"handler,omitempty"`
 }
 
 type OperationRange struct {
@@ -132,6 +134,10 @@ type impactQuery struct {
 func (q impactQuery) matches(location string) bool {
 	file, line := routeLocation(location)
 	return q.file == file && (q.line == 0 || q.line == line)
+}
+
+func (q impactQuery) matchesRequest(r discovery.RequestHint) bool {
+	return q.matches(r.Request) || r.Invocation != "" && q.matches(r.Invocation)
 }
 
 func validImpactFile(file string) bool {
@@ -282,7 +288,8 @@ func buildImpactIndex(tree fs.FS, found *discovery.AutoDetectResult, queries []i
 	for loc, span := range discovery.JSRouteSpans(tree, locations) {
 		spans[loc] = span
 	}
-	for loc, span := range discovery.RustRouteSpans(tree, locations) {
+	rust, checks := discovery.RustRouteEvidence(tree, found.RouteLocations)
+	for loc, span := range rust {
 		spans[loc] = span
 	}
 	for service, routes := range found.RouteLocations {
@@ -294,7 +301,7 @@ func buildImpactIndex(tree fs.FS, found *discovery.AutoDetectResult, queries []i
 			}
 			hit := get(k)
 			hit.goKeys = append(hit.goKeys, found.GoResponseKeys(service, route)...)
-			reg := ImpactRegistration{Location: loc}
+			reg := ImpactRegistration{Location: loc, PathChecks: checks[loc]}
 			if span, ok := spans[loc]; ok {
 				reg.Handler = &span
 			}
@@ -532,6 +539,21 @@ func (r *ImpactReport) trace(index *impactIndex, q impactQuery, limit, offset in
 			if q.matches(reg.Location) {
 				h.mark("registration")
 			}
+			for _, check := range reg.PathChecks {
+				if slices.ContainsFunc(check.PossibleRequests, q.matchesRequest) {
+					h.mark("possible_request")
+				}
+			}
+			if reg.Handler != nil && q.file == reg.Handler.File && q.line > 0 {
+				for _, check := range reg.PathChecks {
+					if q.line == check.Line {
+						h.mark("path_check")
+					}
+					if slices.Contains(check.Via, q.line) {
+						h.mark("path_forward")
+					}
+				}
+			}
 			if span := reg.Handler; span != nil && q.file == span.File && (q.line == 0 || q.line >= span.Start && q.line <= span.End) {
 				h.mark("handler")
 			}
@@ -595,6 +617,9 @@ func (r *ImpactReport) trace(index *impactIndex, q impactQuery, limit, offset in
 					h.addResponseKey(key)
 				}
 			}
+		}
+		if slices.ContainsFunc(h.Registrations, func(reg ImpactRegistration) bool { return len(reg.PathChecks) > 0 }) {
+			r.Unknowns = appendUnique(r.Unknowns, pathCheckNote)
 		}
 		h.prepare(q)
 		if write, ok := h.writes[q.line]; ok && h.Contract == "matched" && slices.Contains(h.MatchedBy, "handler") {
@@ -736,6 +761,13 @@ func (h *ImpactHit) safe() bool {
 		return false
 	}
 	for _, reg := range h.Registrations {
+		for _, c := range reg.PathChecks {
+			for _, hint := range c.PossibleRequests {
+				if !safeContextHit(ContextHit{Producer: h.Service, RequestHint: hint.Request, InvocationHint: hint.Invocation}) {
+					return false
+				}
+			}
+		}
 		row.Registration = reg.Location
 		if reg.Handler != nil {
 			row.Handler, row.ServiceRoot = reg.Handler.Name, reg.Handler.File
@@ -795,6 +827,49 @@ func (h *ImpactHit) prepare(q impactQuery) {
 		h.Calls[i].focusReads(q, h.ResponseKeys)
 	}
 	h.Registrations = h.Registrations[:trim(len(h.Registrations))]
+	for i := range h.Registrations {
+		reg := &h.Registrations[i]
+		if len(reg.PathChecks) == 0 || reg.Handler == nil {
+			continue
+		}
+		reg.PathChecks = slices.Clone(reg.PathChecks)
+		if q.line > 0 || q.file != reg.Handler.File {
+			slices.SortStableFunc(reg.PathChecks, func(a, b discovery.PathCheck) int {
+				rank := func(p discovery.PathCheck) int {
+					if slices.ContainsFunc(p.PossibleRequests, q.matchesRequest) {
+						return 0
+					}
+					if q.file != reg.Handler.File {
+						return 2
+					}
+					if p.Line == q.line {
+						return 0
+					}
+					if slices.Contains(p.Via, q.line) {
+						return 1
+					}
+					return 2
+				}
+				return cmp.Compare(rank(a), rank(b))
+			})
+		}
+		const limit = 12
+		if len(reg.PathChecks) > limit {
+			reg.OmittedChecks = len(reg.PathChecks) - limit
+			reg.PathChecks = reg.PathChecks[:limit]
+		}
+		for j := range reg.PathChecks {
+			check := &reg.PathChecks[j]
+			if len(check.PossibleRequests) > 3 {
+				hints := slices.Clone(check.PossibleRequests)
+				if k := slices.IndexFunc(hints, q.matchesRequest); k >= 3 {
+					hints[0], hints[k] = hints[k], hints[0]
+				}
+				check.OmittedRequests = len(hints) - 3
+				check.PossibleRequests = hints[:3]
+			}
+		}
+	}
 	h.Specs = h.Specs[:trim(len(h.Specs))]
 	for i := range h.Specs {
 		d := h.Specs[i].Declarations
@@ -828,6 +903,9 @@ func (r *ImpactReport) finish(limit, offset int) {
 	case r.Results[0].Contract == "conflict":
 		r.Status = "conflict"
 		r.NextAction = "Compare repeated path or method declarations against the handler and callers. Reconcile the contract and rerun before relying on a watch."
+	case slices.ContainsFunc(r.Results, func(h *ImpactHit) bool { return len(h.MatchedBy) == 1 && h.MatchedBy[0] == "possible_request" }):
+		r.Status = "incomplete"
+		r.NextAction = "Check the configured base URL. The request matches a path check but its destination is unknown."
 	case rank(r.Results[0]) == 2:
 		r.Status = "incomplete"
 		r.NextAction = "Verify contract ownership and validation before attributing callers to a specific interface."

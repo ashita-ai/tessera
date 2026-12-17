@@ -72,6 +72,22 @@ func writePreflightText(w io.Writer, r localreview.PreflightReport) error {
 			for _, reg := range h.Registrations {
 				if handler := reg.Handler; handler != nil {
 					line("    %s at %s:%d–%d", handler.Name, handler.File, handler.Start, handler.End)
+					for _, check := range reg.PathChecks {
+						line("      Checks %s in %s at %s:%d", check.Path, check.Function, handler.File, check.Line)
+						for _, hint := range check.PossibleRequests {
+							at := hint.Request
+							if hint.Invocation != "" {
+								at = hint.Invocation + " → " + at
+							}
+							line("        Possible request at %s (destination unknown)", at)
+						}
+						if check.OmittedRequests > 0 {
+							line("        %d more possible requests omitted", check.OmittedRequests)
+						}
+					}
+					if reg.OmittedChecks > 0 {
+						line("      %d more path checks omitted", reg.OmittedChecks)
+					}
 				} else {
 					line("    Registered at %s", reg.Location)
 				}

@@ -160,7 +160,7 @@ Start with **`tessera_preflight`** as the one-call entry point, then drill down 
 | Starting any check (1-call entry point) | `tessera_preflight` | Pass `{"file":"services/catalog/routes.go","line":42}` for impact plus correlated diff findings and ready `watch_targets`, or `{}` to review tracked changes (and recent breaking history on a clean tree). Accepts optional `commit`, `freeze` and `limit` (1–10, default 5). |
 | [Checking several locations](#check-a-caller-handler-and-control-together) | `tessera_preflight` | Pass `locations` with up to eight file and optional line pairs. Match each row’s `finding_ids` to the shared review. |
 | At a specific line (drill-down) | `tessera_impact` | Pass `{"file":"services/catalog/routes.go","line":42}`. Omit the line to see all direct matches for the file. |
-| Searching the repo | `tessera_context` | Start with `{}` or narrow by `{"query":"GET /books"}`. Search service names, operations, files and supported Go handler symbols. |
+| Searching the repo | `tessera_context` | Start with `{}` or narrow by `{"query":"GET /books"}`. Search service names, operations, files and supported Go or Rust handler symbols. |
 | For one operation | `tessera_watch` | Pass `service` and `operation` from the producer side (or copy an entry from `watch_targets`). Add a `control_operation` to test an expected unaffected neighbor in the same comparison. |
 | With a clean tree (full list) | `tessera_history` | `{"limit":3}` ranks recent contract edits, Go JSON changes and missing HTTP registrations. Look in `history.entries`. |
 | After editing (full brief) | `tessera_review` | `{}` checks the configured comparison. Use `{"commit":"<full head_commit>"}` for a pair returned by `tessera_preflight` or `tessera_history` in this process. |
@@ -216,6 +216,18 @@ Substitute the file and one-based line from your checkout. In a local source pre
 | `unresolved` | Check `dynamic_path` for candidate registrations. Retry without `line` or search with `tessera_context`. A missing match says nothing about safety. |
 
 For an unresolved line with `dynamic_path`, inspect the client request at `call`. Count path segments from one after the leading slash. For example, in `/orders/{id}/assign/{kind}`, segment 4 might be `team` or `user`. Compare the runtime value with the listed registrations. These candidates never establish a caller or generate a watch. The diagnostic covers a single varying literal on one service, with two to five possible registrations and no explicit host or environment binding.
+
+### Follow a request through an Axum dispatcher
+
+One registration can serve several paths. For example, a handler for `POST /parcel/{op}` can pass `uri.path()` to a function that checks `"/parcel/ship"`. Try these requests in a project with that structure.
+
+1. Search `tessera_context` for `{"query":"POST /parcel/ship"}`. A `path_check` result lists the parent operation, registration, handler, checked path and comparison location. Keep the parent key for watches. The overview reports the number of checks on its registration.
+2. Pass the comparison's file and line to `tessera_impact`. Follow `registrations[].path_checks[].via` in order from the handler to the comparison. All these lines belong to the handler file. A comparison may be a guard that rejects the request. Check the return and an unrelated branch.
+3. Inspect `possible_requests` for a matching method and path. A typed reqwest client can build a URL with `join` using a literal or a formatted segment supplied by a method invocation. Check that the configured base URL points to this service before attributing the call. A match on this evidence alone has status `incomplete`. These hints never add caller links or change a contract verdict.
+
+Tracing covers simple, named Axum handlers with a `Uri` parameter and up to two same-file forwarding calls. It looks for literal equality checks and match arms. Client hints cover sibling Rust files with explicit client and URL fields and at most one forwarding method. Arbitrary data flow, macros, runtime branches and traffic remain unverified. Impact shows up to 12 checks and three possible requests per check. Search by concrete path or trace a specific line to prioritize it.
+
+### Interpret source coordinates
 
 The tool uses physical source coordinates. It recognizes direct call and registration lines, supported same-package Go handlers, decorated Python endpoints, explicit OpenAPI path and method declarations, Protobuf RPCs and GraphQL root fields. A shared Protobuf file can declare methods on different services. Each result uses the original file’s physical lines and the fully qualified method name. A matching method and path establish a route link only. Shared schemas, helpers, aliases, generated code and dynamic calls can be missed. A spec-only file lookup also works for other supported protocols. Each operation shows up to five locations of each kind, prioritizing the requested caller and distinct consumers. Search the operation in `tessera_context` for more call sites.
 
