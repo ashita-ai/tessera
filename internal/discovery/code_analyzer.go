@@ -105,7 +105,6 @@ var (
 	rePyEnvIdx = regexp.MustCompile(`os\.environ\[\s*['"]([A-Z][A-Z0-9_]{1,})['"]\s*\]`)
 
 	reJSImportLine = regexp.MustCompile(`(?m)(?:from\s+|require\(\s*)['"]([^'"]+)['"]`)
-	rePyImportLine = regexp.MustCompile(`(?m)^\s*(?:from\s+([a-zA-Z0-9_.]+)\s+import|import\s+([a-zA-Z0-9_.,\s]+))`)
 	reFrontendAPI  = regexp.MustCompile(`(?:fetch\(\s*['"\x60]/(api|v1)/|proxy\s*:\s*\{)`)
 )
 
@@ -319,8 +318,10 @@ func analyzeCodebase(
 			sig := signalsBySvc[rec.name]
 			if isCode {
 				grpcCalls.observe(rec.name, rel, content)
-				queueContracts.observe(rec.name, rel, content)
-				workflowContracts.observe(rec.name, rel, content)
+				if ext != ".py" {
+					queueContracts.observe(rec.name, rel, content)
+					workflowContracts.observe(rec.name, rel, content)
+				}
 			}
 
 			switch {
@@ -365,7 +366,9 @@ func analyzeCodebase(
 					rec.language = "python"
 				}
 				observePythonSDK(sig, rel, content)
-				analyzePythonSource(sig, rel, content)
+				py := analyzePythonSource(sig, rel, content)
+				queueContracts.observePython(rec.name, rel, py)
+				workflowContracts.observePython(rec.name, rel, py)
 			case ext == ".java":
 				if rec.language == "" {
 					rec.language = "java"
@@ -834,7 +837,12 @@ func analyzeJSSource(sig *codeSignals, relPath, content string) {
 	scanURIsAndURLs(sig, content)
 }
 
-func analyzePythonSource(sig *codeSignals, relPath, content string) {
+type pythonSource struct {
+	masked  string
+	imports map[string]bool
+}
+
+func analyzePythonSource(sig *codeSignals, relPath, content string) pythonSource {
 	analyzePythonHTTP(sig, relPath, content)
 	sig.python.read(sig, relPath, content)
 	sig.pyModels.readFile(relPath, content)
@@ -844,22 +852,45 @@ func analyzePythonSource(sig *codeSignals, relPath, content string) {
 		scanEnvKeys(sig, masked, rePyEnv, rePyEnvIdx)
 	}
 
-	// Imports
-	for _, m := range rePyImportLine.FindAllStringSubmatch(masked, -1) {
-		if m[1] != "" {
-			matchPackageToInfra(sig, strings.TrimSpace(m[1]))
+	scanURIsAndURLs(sig, masked)
+	return pythonSource{masked: masked, imports: pythonImports(sig, masked)}
+}
+
+// Queue and workflow detection use module roots. Infrastructure matching
+// needs the full package. Keep the import scan on one physical line so a
+// plain import cannot consume the next statement as whitespace.
+var rePyImportLine = regexp.MustCompile(`^(?:from[ \t]+([a-zA-Z0-9_.]+)[ \t]+import\b|import[ \t]+([a-zA-Z0-9_., \t]+))`)
+
+func pythonImports(sig *codeSignals, masked string) map[string]bool {
+	roots := map[string]bool{}
+	add := func(pkg string) {
+		root, _, _ := strings.Cut(pkg, ".")
+		if root == "" {
+			return
 		}
-		if m[2] != "" {
-			for _, part := range strings.Split(m[2], ",") {
-				pkg := strings.Fields(strings.TrimSpace(part))
-				if len(pkg) > 0 {
-					matchPackageToInfra(sig, pkg[0])
-				}
+		roots[root] = true
+		matchPackageToInfra(sig, pkg)
+	}
+	for line := range strings.Lines(masked) {
+		line = strings.TrimLeft(line, " \t")
+		if !strings.HasPrefix(line, "import") && !strings.HasPrefix(line, "from") {
+			continue
+		}
+		m := rePyImportLine.FindStringSubmatch(line)
+		if m == nil {
+			continue
+		}
+		if m[1] != "" {
+			add(m[1])
+			continue
+		}
+		for part := range strings.SplitSeq(m[2], ",") {
+			if fields := strings.Fields(part); len(fields) > 0 {
+				add(fields[0])
 			}
 		}
 	}
-
-	scanURIsAndURLs(sig, masked)
+	return roots
 }
 
 func isTestFile(pathOrBase string) bool {

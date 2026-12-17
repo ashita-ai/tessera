@@ -134,8 +134,6 @@ func (idx *queueContractIndex) observe(svcName, relPath, content string) {
 			return
 		}
 		idx.observeGo(svcName, relPath, content, svcEnvs)
-	case ".py":
-		idx.observePython(svcName, relPath, content, svcEnvs)
 	case ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs":
 		idx.observeJS(svcName, relPath, content, svcEnvs)
 	case ".java", ".kt":
@@ -1412,12 +1410,13 @@ var (
 	rePyCallStart   = regexp.MustCompile(`\b(produce|send|send_and_wait|subscribe|KafkaConsumer|AIOKafkaConsumer|basic_publish|queue_bind|basic_consume|send_message|send_message_batch|receive_message|publish)\s*\(`)
 )
 
-func (idx *queueContractIndex) observePython(svcName, relPath, content string, svcEnvs map[string]string) {
-	masked := maskPythonCommentsAndDocstrings(content)
-	hasKafka := hasPyImport(masked, "confluent_kafka", "kafka", "aiokafka")
-	hasPika := hasPyImport(masked, "pika", "aio_pika")
-	hasNATS := hasPyImport(masked, "nats")
-	hasBotoSQS := hasPyImport(masked, "boto3") && (strings.Contains(masked, "'sqs'") || strings.Contains(masked, `"sqs"`))
+func (idx *queueContractIndex) observePython(svcName, relPath string, py pythonSource) {
+	svcEnvs := idx.serviceEnvs[svcName]
+	masked := py.masked
+	hasKafka := py.imports["confluent_kafka"] || py.imports["kafka"] || py.imports["aiokafka"]
+	hasPika := py.imports["pika"] || py.imports["aio_pika"]
+	hasNATS := py.imports["nats"]
+	hasBotoSQS := py.imports["boto3"] && (strings.Contains(masked, "'sqs'") || strings.Contains(masked, `"sqs"`))
 	if !hasKafka && !hasPika && !hasNATS && !hasBotoSQS {
 		return
 	}
@@ -1621,31 +1620,6 @@ func (idx *queueContractIndex) observePython(svcName, relPath, content string, s
 		}
 		emit("rabbitmq", "queue", "consumer", c.q, c.line)
 	}
-}
-
-var rePyImportSingleLine = regexp.MustCompile(`(?m)^[ \t]*(?:from[ \t]+([a-zA-Z0-9_.]+)[ \t]+import|import[ \t]+([a-zA-Z0-9_., \t]+))`)
-
-func hasPyImport(masked string, pkgs ...string) bool {
-	for _, m := range rePyImportSingleLine.FindAllStringSubmatch(masked, -1) {
-		if m[1] != "" {
-			root := strings.SplitN(strings.TrimSpace(m[1]), ".", 2)[0]
-			if slices.Contains(pkgs, root) {
-				return true
-			}
-		}
-		if m[2] != "" {
-			for _, part := range strings.Split(m[2], ",") {
-				fields := strings.Fields(strings.TrimSpace(part))
-				if len(fields) > 0 {
-					root := strings.SplitN(fields[0], ".", 2)[0]
-					if slices.Contains(pkgs, root) {
-						return true
-					}
-				}
-			}
-		}
-	}
-	return false
 }
 
 func parsePythonQueueExpr(expr string, bindings map[string]queueBinding) queueBinding {
