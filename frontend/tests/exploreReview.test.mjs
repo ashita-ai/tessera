@@ -481,3 +481,12 @@ test("response type changes need distinct types and both key locations", () => {
     assert.ok(result(invalid).error);
   }
 });
+
+test("new route rollout checks require both updated source locations", () => {
+  const call = { producer: "catalog", consumer: "storefront", operation: "GET /page", call: "client.ts:3", registration: "main.go:6" };
+  const result = new_route_calls => routeResult({ ...empty, route_scan: { ...routeScan, removed: [], new_route_calls } });
+  assert.equal(routeAdvisory(result([call]).scan), "Advisory · 1 call to a new route");
+  for (const invalid of [{}, [null], [{ ...call, registration: "" }], [{ ...call, operation: 42 }]]) {
+    assert.ok(result(invalid).error);
+  }
+});

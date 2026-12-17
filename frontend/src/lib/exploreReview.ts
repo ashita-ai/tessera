@@ -141,6 +141,11 @@ export function routeResult(report: ExploreReview) {
       return { error: "The review returned incomplete evidence for a possible route move." };
     }
   }
+  if (scan.new_route_calls !== undefined && (!Array.isArray(scan.new_route_calls) ||
+    scan.new_route_calls.some(c => !c || [c.producer, c.consumer, c.call, c.operation, c.registration]
+      .some(value => typeof value !== "string" || !value.trim())))) {
+    return { error: "The review returned incomplete evidence for a new route call." };
+  }
   if (scan.response_maps !== undefined && (!Array.isArray(scan.response_maps) ||
     scan.response_maps.some((item) => {
       if (!item?.route || (item.removed !== undefined && !Array.isArray(item.removed)) ||
@@ -290,6 +295,7 @@ export function freezeHeading(report: ExploreReview) {
 export function routeAdvisory(scan?: ExploreReview["route_scan"]) {
   if (!scan) return;
   const routes = scan.removed.length;
+  const calls = scan.new_route_calls?.length ?? 0;
   const keys = scan.response_maps?.reduce((sum, row) => sum + (row.removed?.length ?? 0), 0) ?? 0;
   const types = scan.response_maps?.reduce((sum, row) => sum + (row.changed_types?.length ?? 0), 0) ?? 0;
   const optional = scan.response_maps?.reduce((sum, row) => sum + (row.made_optional?.length ?? 0), 0) ?? 0;
@@ -297,6 +303,7 @@ export function routeAdvisory(scan?: ExploreReview["route_scan"]) {
   const gaps = scan.response_maps?.filter((row) => row.unresolved).length ?? 0;
   const labels = [
     routes && `${routes} possible route ${routes === 1 ? "removal" : "removals"}`,
+    calls && `${calls} ${calls === 1 ? "call to a new route" : "calls to new routes"}`,
     keys && `${keys} removed response ${keys === 1 ? "key" : "keys"}`,
     types && `${types} response type ${types === 1 ? "change" : "changes"}`,
     optional && `${optional} newly optional ${optional === 1 ? "key" : "keys"}`,

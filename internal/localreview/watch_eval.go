@@ -207,6 +207,14 @@ func (w *watchEvaluation) registration(r *Report) {
 		w.gap("Cannot compare HTTP registrations")
 		return
 	}
+	if rule.registrationAdded && rule.Mode != "breaking" {
+		for _, call := range scan.NewCalls {
+			if call.Producer == rule.Service && call.Operation == rule.Operation && w.registrationMatches(r, call.Registration) {
+				w.hints = append(w.hints, watchReason("NEW_ROUTE_CALL", "", call.Call))
+				w.caller(call.Consumer)
+			}
+		}
+	}
 	if !w.baseEvidence {
 		return
 	}

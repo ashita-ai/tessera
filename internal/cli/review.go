@@ -136,7 +136,7 @@ func newReviewCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&freeze, "freeze", false, "Enforce a compatibility freeze. Also block Go JSON findings, missing HTTP registrations, removed or newly optional Go response keys, literal JSON type changes and incomplete checks (includes --fail-on-wire, --routes and --callers)")
 	cmd.Flags().BoolVar(&failWire, "fail-on-wire", false, "Fail on Go JSON field advisories or incomplete Go JSON comparison")
 	cmd.Flags().BoolVar(&callers, "callers", false, "Scan base callers of breaking operations and link Go JSON decodes to HTTP calls")
-	cmd.Flags().BoolVar(&routes, "routes", false, "Also check for missing HTTP registrations, removed or newly optional Go response keys and literal JSON type changes in tracked source (advisory, includes --callers)")
+	cmd.Flags().BoolVar(&routes, "routes", false, "Also check for missing registrations, new route calls and changed Go response keys or JSON types in tracked source (advisory, includes --callers)")
 	cmd.Flags().StringVarP(&format, "format", "f", "table", "Output format (table|json|brief|markdown). Brief and markdown include callers and routes")
 	cmd.Flags().StringVar(&expectedReview, "expected-review", "", "Reject a changed brief when paging with the previous review_id")
 	cmd.Flags().StringVar(&findingID, "finding", "", "Show one brief finding by ID and page through evidence or partial hints")

@@ -197,7 +197,7 @@ func (b *Brief) continueReview(commit, finding string, limit int) {
 // Broken contracts are reproducible for a fixed pair. A local read,
 // analysis, route scan or server lookup failure may disappear after the user retries.
 func (r *Report) reusableForPages() bool {
-	return r.HeadCommit != "" && r.RouteScan != nil && r.RouteScan.Error == "" && !r.RouteScan.skippedCallers &&
+	return r.HeadCommit != "" && r.RouteScan != nil && r.RouteScan.Error == "" && !r.RouteScan.skippedCallers && !r.RouteScan.skippedNewCalls &&
 		(r.CallerScan == nil || r.CallerScan.Error == "") &&
 		(r.WireScan == nil || r.WireScan.Error == "" && len(r.WireScan.Issues) == 0) &&
 		(r.ServerScan == nil || (r.ServerScan.Status != "failed" && r.ServerScan.Status != "partial"))
@@ -207,7 +207,7 @@ func historyPriority(e HistoryEntry) int {
 	switch {
 	case e.Breaking > 0:
 		return 0
-	case e.Groups > 0 || e.Missing > 0 || e.RemovedKeys > 0 || e.ChangedTypes > 0 || e.OptionalKeys > 0 || e.NewReads > 0:
+	case e.Groups > 0 || e.Missing > 0 || e.RemovedKeys > 0 || e.ChangedTypes > 0 || e.OptionalKeys > 0 || e.NewReads > 0 || e.NewCalls > 0:
 		return 1
 	case e.PartialHints > 0:
 		return 2

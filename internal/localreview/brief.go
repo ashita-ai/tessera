@@ -85,6 +85,7 @@ func (b *Brief) summarizeRules() {
 }
 
 type BriefCoverage struct {
+	NewCalls            int    `json:"new_route_calls,omitempty"`
 	NewReads            int    `json:"new_response_reads,omitempty"`
 	ChangedTypes        int    `json:"changed_response_types,omitempty"`
 	OptionalKeys        int    `json:"response_keys_made_optional,omitempty"`
@@ -151,6 +152,7 @@ type BriefEvidence struct {
 	JSONKey       string                     `json:"json_key,omitempty"`
 	Changed       bool                       `json:"changed,omitempty"`
 	Ambiguous     bool                       `json:"ambiguous,omitempty"`
+	CandidateCall *NewRouteCall              `json:"candidate_call,omitempty"`
 	CandidateRead *discovery.NewResponseRead `json:"candidate_read,omitempty"`
 	PossibleRead  discovery.ResponseRead     `json:"possible_read,omitzero"`
 	FieldUsage    string                     `json:"field_usage,omitempty"`
@@ -922,6 +924,13 @@ func (b *Brief) routes(r *Report) {
 				f.Action += " Inspect changed tests for the same method and path to verify service and intent."
 			}
 			b.appendFinding(f, registrationFindingID(route))
+		}
+		if s.skippedNewCalls {
+			b.Unknowns = appendUnique(b.Unknowns, "Could not verify caller and registration lines for new routes. Check client-first deployments manually.")
+		}
+		c.NewCalls = len(s.NewCalls)
+		for _, call := range s.NewCalls {
+			b.newRouteCall(call)
 		}
 		if s.skippedCallers {
 			b.Unknowns = append(b.Unknowns, "Could not check which base caller lines changed alongside route files. This optional check does not affect the freeze gate.")

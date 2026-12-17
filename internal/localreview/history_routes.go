@@ -44,13 +44,13 @@ func reviewHistoryRoutes(ctx context.Context, dir string, batch *historyBatch, e
 		report := &Report{BaseCommit: entry.Base, HeadCommit: entry.Head, edits: batch.edits[entry.Head]}
 		var callers reviewCallerIndex
 		callers.annotate(ctx, dir, report, true)
-		if ctx.Err() != nil || report.RouteScan == nil || report.RouteScan.Error != "" {
+		if ctx.Err() != nil || report.RouteScan == nil || report.RouteScan.Error != "" || report.RouteScan.skippedNewCalls {
 			pending = append(pending, pair)
 			continue
 		}
 		search.Checked++
 		removed := report.RouteScan.Removed
-		if len(removed) == 0 && len(report.RouteScan.Responses) == 0 {
+		if len(removed) == 0 && len(report.RouteScan.Responses) == 0 && len(report.RouteScan.NewCalls) == 0 {
 			continue
 		}
 		entry.Missing = len(removed)
@@ -62,6 +62,18 @@ func reviewHistoryRoutes(ctx context.Context, dir string, batch *historyBatch, e
 			entry.Example = HistoryExample{FindingID: registrationFindingID(r), Rule: "REGISTRATION_MISSING"}
 			if safeContextHit(ContextHit{Producer: "local", Operation: r.Route}) {
 				entry.Example.Operation = r.Route
+			}
+		}
+		entry.NewCalls = len(report.RouteScan.NewCalls)
+		if entry.NewCalls > 0 {
+			if entry.Summary == "" {
+				entry.Summary = "Updated client calls a newly registered HTTP route"
+			}
+			if entry.Example.FindingID == "" {
+				var sample Brief
+				sample.newRouteCall(report.RouteScan.NewCalls[0])
+				f := sample.Findings[0]
+				entry.Example = HistoryExample{FindingID: f.ID, Rule: f.Rule, Operation: f.Operation}
 			}
 		}
 		for _, change := range report.RouteScan.Responses {
@@ -145,7 +157,7 @@ func (b *historyBatch) routeCandidates(ctx context.Context, dir string, entries 
 	}
 	var candidates []int
 	for i, entry := range entries {
-		// New keys are only a rollout lead when client source changed too.
+		// Added keys and routes need a client edit before checking rollout order.
 		// Confirm the specific read on the complete snapshots.
 		clientEdit := false
 		for _, e := range b.edits[entry.Head] {
@@ -161,7 +173,7 @@ func (b *historyBatch) routeCandidates(ctx context.Context, dir string, entries 
 			after := files[registrationFile{e.after, e.name}]
 			newKey := clientEdit && slices.ContainsFunc(after, func(key string) bool {
 				_, found := slices.BinarySearch(before, key)
-				return !found && strings.HasPrefix(key, "key:")
+				return !found && (strings.HasPrefix(key, "key:") || strings.Contains(key, " /"))
 			})
 			if newKey || slices.ContainsFunc(before, func(route string) bool { _, ok := slices.BinarySearch(after, route); return !ok }) {
 				candidates = append(candidates, i)

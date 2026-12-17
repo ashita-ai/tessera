@@ -317,6 +317,19 @@ function ReviewRoutes({ report, sharedFailure }: { report: ExploreReview; shared
         </div>
       )}
       <div id={id} hidden={!open} className="space-y-2">
+        {!!scan.new_route_calls?.length && (
+          <section className="space-y-1 rounded-md bg-bg p-3 [overflow-wrap:anywhere]">
+            <h4 className="font-semibold text-t1">Calls to newly registered routes</h4>
+            <p>Try the updated client against the previous server. Verify the fallback before deploying the client first or rolling back the server.</p>
+            <ReviewPage rows={scan.new_route_calls} label="calls to new routes">
+              {(calls) => calls.map(c => (
+                <p key={JSON.stringify([c.producer, c.operation, c.consumer])}>
+                  {c.consumer} at <code>{c.call}</code> → <code className="text-amber">{c.operation}</code> on {c.producer} at <code>{c.registration}</code>
+                </p>
+              ))}
+            </ReviewPage>
+          </section>
+        )}
         {!!scan.response_maps?.length && (
           <ReviewPage rows={scan.response_maps} label="response changes">
             {(visible) => visible.map((change) => (

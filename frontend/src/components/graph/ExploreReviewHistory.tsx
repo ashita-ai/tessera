@@ -45,8 +45,8 @@ export function ReviewHistory({ history, error, retry, select }: Props) {
         {history.entries.some(hasResponseOrRouteRisk) && (
           <p>Missing registrations, removed or newly optional response keys, JSON type changes and lost response evidence block a freeze.</p>
         )}
-        {history.entries.some(entry => entry.new_response_reads) && (
-          <p>New client reads suggest a rollout test. They do not block a freeze on their own.</p>
+        {history.entries.some(entry => entry.new_response_reads || entry.new_route_calls) && (
+          <p>New client reads and calls to new routes suggest a rollout test. They do not block a freeze on their own.</p>
         )}
         {history.truncated && <p className="text-amber">Scan limit reached. Older commits may be missing.</p>}
         {history.incomplete_count > 0 && <p className="text-amber">Incomplete checks may miss changes.</p>}
@@ -72,7 +72,7 @@ export function ReviewHistory({ history, error, retry, select }: Props) {
                       <p className="text-t2" title={entry.example.rule}>Example · {historyExample(entry)}</p>
                     )}
                     <p className={cn("text-[11px]", entry.breaking_count || entry.invalid_count ? "text-red"
-                      : entry.warning_count || hasResponseOrRouteRisk(entry) || entry.new_response_reads || entry.wire_count || entry.wire_issue_count || entry.error ? "text-amber" : "text-t2")}>
+                      : entry.warning_count || hasResponseOrRouteRisk(entry) || entry.new_response_reads || entry.new_route_calls || entry.wire_count || entry.wire_issue_count || entry.error ? "text-amber" : "text-t2")}>
                       {historyFindings(entry)}
                     </p>
                     {entry.error && <p className="text-amber">{entry.error}</p>}

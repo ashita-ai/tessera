@@ -335,6 +335,13 @@ func findingMatchesImpactOps(f BriefFinding, hits []*ImpactHit) bool {
 }
 
 func evidenceMatchesFile(e BriefEvidence, file string, line int) bool {
+	if c := e.CandidateCall; c != nil {
+		for _, loc := range []string{c.Call, c.Registration} {
+			if name, n := splitFileLine(loc); name == file && (line == 0 || line == n) {
+				return true
+			}
+		}
+	}
 	for _, loc := range []string{
 		e.Base, e.Target, e.Call, e.Registration, e.Decode, e.Encode,
 		e.Declaration, e.PossibleRead.Body, e.PossibleRead.Location, e.PossibleRead.ClientCall,

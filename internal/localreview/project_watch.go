@@ -178,6 +178,8 @@ func watchNextAction(report AgentWatchReport) string {
 		return "Confirm the route still resolves in the running service. Test a request from each known caller before removing it."
 	case report.Target.Signal == "breaking_contract":
 		return "Run the baseline callers against the candidate API. Inspect the exact incompatibility with tessera_review."
+	case report.Target.Signal == "new_registration" && len(report.Target.Calls) > 0:
+		return "Test the updated caller against the previous server. Verify a fallback or deploy the server first and check a rollback."
 	case len(report.Target.CandidateReads) > 0:
 		return "Run the updated client against the previous server. Verify its fallback for the added field and test a server rollback."
 	case report.Target.Status == "unchanged":

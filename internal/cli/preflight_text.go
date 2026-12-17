@@ -140,6 +140,10 @@ func writePreflightText(w io.Writer, r localreview.PreflightReport) error {
 			if e.Kind == "custom_codec" {
 				line("    %s", codecLabel(e.Symbol, e.Base, e.Target, e.Changed, e.Ambiguous))
 			}
+			if call := e.CandidateCall; call != nil {
+				line("    Updated registration %s  ·  test the new client against the previous server", call.Registration)
+				break
+			}
 			if added := e.CandidateRead; added != nil {
 				line("    Possible updated read %q at %s via %s", added.Key.Field, added.Read.Location, added.Call)
 				line("    Base response %s  ·  updated key %s", e.Base, added.Key.Location)

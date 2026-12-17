@@ -291,3 +291,23 @@ func (base *RouteIndex) ResponseChanges(current *AutoDetectResult) (changes []Re
 	}
 	return
 }
+
+// AddedRouteCallers selects new uncontracted registrations on known
+// providers. A path parameter rename alone preserves the route shape.
+func (base *RouteIndex) AddedRouteCallers(current *RouteIndex) []RouteCallers {
+	known := map[string]bool{}
+	seen := map[calledOperation]bool{}
+	for _, r := range base.routes {
+		known[r.ServiceName] = true
+		seen[calledOperation{r.ServiceName, reviewRouteShape(r.Route)}] = true
+	}
+	var out []RouteCallers
+	for _, i := range current.unmatched {
+		r := current.routes[i]
+		if len(r.Callers) == 0 || !known[r.ServiceName] || seen[calledOperation{r.ServiceName, reviewRouteShape(r.Route)}] {
+			continue
+		}
+		out = append(out, RouteCallers{r.ServiceName, r.Route, r.Location, cloneRouteCallers(r.Callers)})
+	}
+	return out
+}

@@ -13,6 +13,8 @@ import (
 // Source discovery can miss dynamic registrations. Keep these findings
 // separate from verified compatibility changes and the breaking exit code.
 type RouteScan struct {
+	NewCalls          []NewRouteCall `json:"new_route_calls,omitempty"`
+	skippedNewCalls   bool
 	ResponsesCompared int                           `json:"response_maps_compared,omitempty"`
 	Responses         []discovery.ResponseMapChange `json:"response_maps,omitempty"`
 	watches           map[reviewOperation]*WatchArguments
@@ -45,8 +47,12 @@ func (r *Report) compareRoutes(ctx context.Context, dir string, base *reviewCall
 			return err
 		}
 		r.WireScan.linkCodecs(tree, current)
+		var target *discovery.RouteIndex
 		if candidate != nil {
 			*candidate = indexReviewCallers(current)
+			target = candidate.routes
+		} else {
+			target = discovery.NewRouteIndex(current)
 		}
 		if len(removed) > 0 {
 			annotateRouteMoves(ctx, dir, scan.Commit, tree, base.registrations, current.RouteLocations, removed)
@@ -59,6 +65,7 @@ func (r *Report) compareRoutes(ctx context.Context, dir string, base *reviewCall
 			discovery.AnnotateRouteTests(ctx, tree, removed, files)
 		}
 		scan.Removed = append(scan.Removed, removed...)
+		r.newRouteCalls(ctx, dir, base, target)
 		scan.Responses, scan.ResponsesCompared = base.routes.ResponseChanges(current)
 		for i := range scan.Responses {
 			change := &scan.Responses[i]

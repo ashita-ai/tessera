@@ -540,6 +540,22 @@ func renderEvidence(e BriefEvidence) string {
 			sb.WriteString(mdCode(s, false))
 		}
 
+	case "candidate_call":
+		if c := e.CandidateCall; c != nil {
+			sb.WriteString("Updated client at ")
+			sb.WriteString(mdCode(sanitizeSingleLine(c.Call), false))
+			sb.WriteString(" · new registration at ")
+			sb.WriteString(mdCode(sanitizeSingleLine(c.Registration), false))
+		}
+
+	case "candidate_read":
+		if c := e.CandidateRead; c != nil {
+			sb.WriteString("Possible updated read at ")
+			sb.WriteString(mdCode(sanitizeSingleLine(c.Read.Location), false))
+			sb.WriteString(" · added key at ")
+			sb.WriteString(mdCode(sanitizeSingleLine(c.Key.Location), false))
+		}
+
 	case "test_reference":
 		if s := sanitizeSingleLine(e.Target); s != "" {
 			sb.WriteString("Changed test reference: ")

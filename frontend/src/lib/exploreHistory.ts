@@ -49,6 +49,7 @@ export function historyFindings(row: HistoryEntry) {
     row.removed_response_keys && count(row.removed_response_keys, "removed response key"),
     row.changed_response_types && count(row.changed_response_types, "response type change"),
     row.response_keys_made_optional && count(row.response_keys_made_optional, "newly optional key"),
+    row.new_route_calls && `${count(row.new_route_calls, "call")} to new routes`,
     row.new_response_reads && count(row.new_response_reads, "new client read"),
     row.response_maps_unresolved && count(row.response_maps_unresolved, "unresolved response"),
     row.wire_count && count(row.wire_count, "Go JSON group"),

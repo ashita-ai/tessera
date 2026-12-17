@@ -181,7 +181,7 @@ A history request considers up to 100 local first-parent pairs within 30 seconds
 4. For additional pairs, pass `unchecked_routes.next_arguments` to `tessera_history` in the same session. Read the returned `unchecked_routes.preflight_arguments` and follow `next_arguments` until absent. The cursor keeps the original candidate list even if the branch advances. Refreshing history can invalidate it. Replaying a pair leaves the original search counts intact.
 5. For a row with `missing_registrations`, pass `head_commit` as `commit` to `tessera_review`. If `example.rule` is `REGISTRATION_MISSING`, include `example.finding_id` as `finding_id` to jump to the evidence. Check the previous provider and callers before deciding how to respond.
 
-Rows with `removed_response_keys`, `response_keys_made_optional`, `changed_response_types`, `new_response_reads` or `response_maps_unresolved` also support replay with `commit` and `example.finding_id`. A helper edit alone may escape candidate selection. History can miss changes to mounts, ownership or dynamic routes. An empty list cannot establish compatibility. For a specific revision, start a local session with `--head <commit>` and use `tessera_review` directly. Add `freeze: true` to fail the gate on missing registrations.
+Rows with `removed_response_keys`, `response_keys_made_optional`, `changed_response_types`, `new_response_reads`, `new_route_calls` or `response_maps_unresolved` also support replay with `commit` and `example.finding_id`. A helper edit alone may escape candidate selection. History can miss changes to mounts, ownership or dynamic routes. An empty list cannot establish compatibility. For a specific revision, start a local session with `--head <commit>` and use `tessera_review` directly. Add `freeze: true` to fail the gate on missing registrations.
 
 For a contract edit, read `breaking_count` and `warning_count` separately. A warning can warrant a test even if the gate passes. A missing warning count means zero. If the entry includes `example`, you can open one concrete finding in the same MCP session.
 
@@ -281,6 +281,14 @@ For Gin, start from a direct method such as `r.GET` on an engine created by `gin
 For literal values in `map[string]any`, `map[string]interface{}` and `gin.H`, `json_type` describes the outer JSON value. Byte slices encode as strings. Integers and floats both count as numbers. Nested edits, variables, conversions, shadowed built-ins and custom encoders can leave gaps. An unknown type on either side skips the type check for that key.
 
 The coverage counters `response_maps_compared` and `response_maps_unresolved` include structs. Check `removed_response_keys`, `response_keys_made_optional` and `changed_response_types` for field counts. Only previously recognized responses on surviving routes qualify. Each of these findings blocks a freeze. An `any` watch returns `source_hint` for a key change and `incomplete` for a lost comparison. A breaking-only watch checks contracts.
+
+### Check a call to a new route
+
+A client can switch to a new route while its old route still works. For example, a search page can switch from `GET /search` to `GET /search/page`. The old client may work with both servers, yet deploying the new client first can return a 404.
+
+`NEW_ROUTE_CALL` links an edited client line to a newly registered route on a known provider without a matching contract. Both `evidence[].candidate_call.call` and `registration` point to the updated revision. Tessera checks the changed lines on the target side of the Git diff and samples one call per consumer and operation. A parameter rename, a line number shift or a new registration alone is insufficient. Dynamic routes can still serve the request.
+
+Run the new client against the old server and assert the response body. Keep one unrelated operation as a control. Try `watch_arguments` in an `any` watch. Look for `new_registration`, candidate call sites and the new registration location. The rollout advisory alone passes a freeze. Check `new_route_calls` in coverage and history. History checks selected pairs and can miss new files and client languages. Replay a specific commit for a full comparison.
 
 ### Test a new client against the previous server
 

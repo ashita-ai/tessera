@@ -268,6 +268,13 @@ func printRouteScan(w io.Writer, scan *localreview.RouteScan) {
 		fmt.Fprintf(w, "HTTP route check failed. %s\n", scan.Error)
 		return
 	}
+	for i, c := range scan.NewCalls {
+		if i == 20 {
+			fmt.Fprintln(w, "  Use --format json for every new route call.")
+			break
+		}
+		fmt.Fprintf(w, "Updated %s at %s calls %s on %s, newly registered at %s. Test against the previous server.\n", c.Consumer, c.Call, c.Operation, c.Producer, c.Registration)
+	}
 	for i, change := range scan.Responses {
 		if i == 20 {
 			fmt.Fprintln(w, "  Use --format json for every response change.")

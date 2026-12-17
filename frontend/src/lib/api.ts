@@ -178,6 +178,7 @@ export interface ExploreReview {
     commit: string;
     summary: string;
     removed: ExploreReviewRoute[];
+    new_route_calls?: { producer: string; operation: string; consumer: string; call: string; registration: string }[];
     response_maps?: ResponseMapChange[];
     error?: string;
   };
@@ -188,6 +189,7 @@ export interface HistoryEntry {
   removed_response_keys?: number;
   changed_response_types?: number;
   response_keys_made_optional?: number;
+  new_route_calls?: number;
   new_response_reads?: number;
   response_maps_unresolved?: number;
   head_commit: string;

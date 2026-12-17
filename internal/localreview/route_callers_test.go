@@ -15,14 +15,14 @@ func TestFreezeCallerLinesRespectLiteralPathsAndOldHunks(t *testing.T) {
 	p.write(other, "new\n")
 	p.git("rm", "-q", deleted)
 	p.git("config", "diff.interHunkContext", "8")
-	got, err := changedCallerLines(t.Context(), p.dir, base, "", map[string][]int{quoted: {5, 2, 4, 1, 3}, deleted: {1}})
+	got, err := changedCallerLines(t.Context(), p.dir, base, "", map[string][]int{quoted: {5, 2, 4, 1, 3}, deleted: {1}}, false)
 	if err != nil || len(got) != 4 || !got[quoted+":2"] || !got[quoted+":3"] || !got[quoted+":5"] || !got[deleted+":1"] {
 		t.Fatalf("wrong base lines: %+v %v", got, err)
 	}
-	if _, err := changedCallerLines(t.Context(), p.dir, "HEAD", "", map[string][]int{quoted: {1}}); err == nil {
+	if _, err := changedCallerLines(t.Context(), p.dir, "HEAD", "", map[string][]int{quoted: {1}}, false); err == nil {
 		t.Fatal("caller diff accepted a mutable ref")
 	}
-	if _, err := changedCallerLines(t.Context(), p.dir, base, "", map[string][]int{".": {1}}); err == nil {
+	if _, err := changedCallerLines(t.Context(), p.dir, base, "", map[string][]int{".": {1}}, false); err == nil {
 		t.Fatal("caller diff accepted a project-wide path")
 	}
 }
