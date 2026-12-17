@@ -10,11 +10,14 @@ An agent with shell access can get the same preflight JSON as a local MCP sessio
 
 ```sh
 tessera preflight
+tessera preflight -f text services/storefront/client.ts:4
 tessera preflight services/storefront/client.ts:4 --expected-base "$(git rev-parse HEAD)"
 tessera preflight --head HEAD --freeze
 ```
 
 The last command needs a commit with a parent. Use `--local DIR` to select another project. Paths are relative to its root. Use `--limit` to show 1–10 results. Stage new files before review. A failed gate prints the report to stdout and exits nonzero. A passing gate can still accompany a source warning or an unresolved location.
+
+JSON is the default. The text view uses the same comparison, result limits and exit status. For a located working-tree query, `impact.query_tracked` indicates whether Git tracks the queried file in the index. If false, the current contents can supply a local trace while being absent from review. Other files in the trace can have different tracking status.
 
 For a line query, inspect `impact`, `matched_review.matched_total` and `matched_review.other_findings`. A location can have zero matches while another change fails the repository gate. Rerun without a location to find it. To page through evidence in a shell, use `tessera review -f brief --finding ID` with the same comparison options.
 
@@ -200,6 +203,24 @@ The three locations identify the request, response body and property access. Tra
 In `tessera_review`, look for `possible_read` on the caller evidence for an affected top-level property of a documented JSON success response. These locations refer to the **base revision**. Check the caller with a complete response where the property is absent or null. The hint cannot establish runtime usage, change `field_usage` or narrow the gate.
 
 For JavaScript and TypeScript calls, Tessera also follows one same-file helper that passes the URL straight to global `fetch`. A literal method, a simple options factory and certain forwarded option spreads can identify the verb. A rewritten URL or an unknown method can leave the call unresolved. Verify the client actually reads a field before claiming that a change breaks it.
+
+### Follow an imported HTTP client
+
+In the Tessera checkout, trace the line containing `usePendingReviews(detail?.service.id)` in `frontend/src/pages/ServiceDetailPage.tsx`. The service page imports `api`, passes a callback to TanStack Query and reads a property on the result. Follow the coordinates in the trace.
+
+| Evidence | What to check |
+|---|---|
+| `call_sites[].location` | The HTTP request in the client module |
+| `possible_read.client_call` | The component's call or query function reference |
+| `possible_read.body` | The result variable or destructured query data |
+| `possible_read.location` | The top-level property access, here `service` |
+| `response_keys` | A matching literal key in a Go response and its encoder, when available |
+
+Try the adjacent `detail?.interfaces?.length` line. It uses the same HTTP operation and a different field. Removing only `service` produces an advisory for the first read. On the second read it counts under `other_findings` when the field is unambiguous. A freeze still fails for the repository. A property read is a lead for a test. It does not prove how the client behaves when the property disappears.
+
+A shared request may have multiple readers. The requested line takes priority. Inspect `additional_reads` and `omitted_reads` on a call site for the rest of the sample. Impact uses the selected source tree. Review uses the base revision for caller evidence. A watch labels the revision with `evidence_from`. These hints do not change the watch rule or its signal.
+
+The scanner follows one named import within a service. It supports relative paths and simple wildcard paths from a literal JSON `tsconfig.json`. It recognizes an exported async function returning a fetch response's JSON, or an exported arrow function or object method forwarding a JSON helper. Consumers can await the call or destructure `data` from a simple TanStack `useQuery`. Transformations, dynamic keys, re-exports, conflicting bindings, nested callbacks, generated clients and ambiguous paths can leave gaps. The search inspects up to 512 tokens from a binding, collects up to 16 reads per binding and retains up to 64 per HTTP call. The displayed sample shows up to four per site.
 
 ### Check a Go response map
 

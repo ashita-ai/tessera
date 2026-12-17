@@ -15,19 +15,22 @@ import (
 // The command and MCP share one report and the same repository-wide gate.
 // A narrow query must never hide the failure of an unrelated operation.
 func newPreflightCmd() *cobra.Command {
-	var dir, base, head string
+	var dir, base, head, format string
 	var req mcp.PreflightRequest
 	cmd := &cobra.Command{
 		Use:   "preflight [file[:line]]",
-		Short: "Trace one source location or review local changes as compact JSON",
-		Long:  "Print the local agent preflight as JSON. Use project-relative paths. With no file, review tracked changes or inspect recent history in a clean checkout. Replay a history entry with --head. A failed repository gate exits nonzero even when the requested line is unaffected. Check status for unresolved locations.",
+		Short: "Trace one source location or review local changes",
+		Long:  "Print the local agent preflight as JSON or concise text. Use project-relative paths. With no file, review tracked changes or inspect recent history in a clean checkout. Replay a history entry with --head. A failed repository gate exits nonzero even when the requested line is unaffected. Check status for unresolved locations.",
 		Example: `  tessera preflight
-  tessera preflight services/storefront/client.ts:4
+  tessera preflight -f text services/storefront/client.ts:4
   tessera preflight --local ./shop --head HEAD --freeze
   tessera preflight --expected-base "$(git rev-parse HEAD)"`,
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			flags := cmd.Flags()
+			if format != "json" && format != "text" {
+				return errors.New("--format must be json or text")
+			}
 			if req.Limit < 1 || req.Limit > 10 {
 				return errors.New("--limit must be between 1 and 10")
 			}
@@ -56,7 +59,12 @@ func newPreflightCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if err = json.NewEncoder(cmd.OutOrStdout()).Encode(report); err != nil {
+			if format == "text" {
+				err = writePreflightText(cmd.OutOrStdout(), report)
+			} else {
+				err = json.NewEncoder(cmd.OutOrStdout()).Encode(report)
+			}
+			if err != nil {
 				return err
 			}
 			if report.Gate == "fail" {
@@ -65,6 +73,7 @@ func newPreflightCmd() *cobra.Command {
 			return nil
 		},
 	}
+	cmd.Flags().StringVarP(&format, "format", "f", "json", "Output format (json or text)")
 	cmd.Flags().StringVar(&dir, "local", ".", "Local project directory")
 	cmd.Flags().StringVar(&base, "base", "HEAD", "Local Git baseline (defaults to the first parent with --head)")
 	cmd.Flags().StringVar(&head, "head", "", "Compare a commit instead of tracked working files")

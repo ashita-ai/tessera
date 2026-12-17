@@ -1,0 +1,122 @@
+package cli
+
+import (
+	"fmt"
+	"io"
+	"strings"
+	"unicode"
+
+	"github.com/ashita-ai/tessera/internal/localreview"
+)
+
+// Keep the gate, location status and provenance separate. The source trace
+// is for the target, while a comparison can cite readers in the base.
+func writePreflightText(w io.Writer, r localreview.PreflightReport) error {
+	var out strings.Builder
+	line := func(format string, args ...any) {
+		// A finding or a commit summary can contain repository text.
+		out.WriteString(strings.Map(func(c rune) rune {
+			if !unicode.IsPrint(c) {
+				return ' '
+			}
+			return c
+		}, fmt.Sprintf(format, args...)))
+		out.WriteByte('\n')
+	}
+	gate := "no Git comparison"
+	if r.Gate != "" {
+		gate = "repository gate " + r.Gate
+		if r.Freeze {
+			gate += " (freeze)"
+		}
+	}
+	line("%s  ·  %s  ·  %s", r.Status, r.Scope, gate)
+	if r.Base != "" {
+		head := r.Head
+		if head == "" {
+			head = "tracked working files"
+		}
+		line("%s → %s", r.Base, head)
+	}
+	if r.GateReason != "" {
+		line("Gate reason  %s", r.GateReason)
+	}
+	if impact := r.Impact; impact != nil {
+		line("Trace  %s  ·  %d of %d operations", impact.Status, len(impact.Results), impact.Total)
+		for _, h := range impact.Results {
+			line("  %s  ·  %s  ·  %s", h.Operation, h.Service, h.Contract)
+			for _, c := range h.Calls {
+				line("    %s calls at %s", c.Consumer, c.Location)
+				if read := c.Read; read.Location != "" {
+					if read.ClientCall != "" {
+						line("      Client call %s  ·  result %s", read.ClientCall, read.Body)
+					}
+					line("      Possible read %q at %s", read.Field, read.Location)
+					if n := len(c.AdditionalReads) + c.OmittedReads; n > 0 {
+						line("      %d other possible reads", n)
+					}
+				}
+			}
+			for _, reg := range h.Registrations {
+				if handler := reg.Handler; handler != nil {
+					line("    %s at %s:%d–%d", handler.Name, handler.File, handler.Start, handler.End)
+				} else {
+					line("    Registered at %s", reg.Location)
+				}
+			}
+			for _, k := range h.ResponseKeys {
+				line("    Response key %q at %s  ·  encoded at %s", k.Field, k.Location, k.Encode)
+			}
+			for _, spec := range h.Specs {
+				line("    Contract %s", spec.Path)
+			}
+			if h.Omitted+h.OmittedKeys > 0 {
+				line("    %d more sites or keys", h.Omitted+h.OmittedKeys)
+			}
+		}
+	}
+	var findings []localreview.BriefFinding
+	if m := r.MatchedReview; m != nil {
+		line("Findings  %d of %d matching  ·  %d elsewhere", len(m.Findings), m.MatchedTotal, m.OtherFindings)
+		findings = m.Findings
+	} else if b := r.Review; b != nil {
+		line("Findings  %d of %d  ·  routes %s  ·  callers %s", len(b.Findings), b.Total, b.Coverage.Routes, b.Coverage.Callers)
+		findings = b.Findings
+	}
+	for _, f := range findings {
+		line("  %s  [%s]  %s", f.Rule, f.ID, f.Summary)
+		if f.Path != "" {
+			line("    %s", f.Path)
+		}
+		for _, e := range f.Evidence {
+			if read := e.PossibleRead; read.Location != "" {
+				line("    Possible base read %q at %s via %s", read.Field, read.Location, e.Call)
+				break
+			}
+		}
+	}
+	next := r.NextAction
+	if h := r.RecentHistory; h != nil {
+		line("History  %d pairs  ·  %d incomplete  ·  routes checked on %d of %d candidates", h.Compared, h.Incomplete, h.Routes.Checked, h.Routes.Candidates)
+		for _, e := range h.Entries {
+			line("  %s  %s", e.Head, e.Summary)
+		}
+		if len(h.Entries) > 0 {
+			next = "Replay with tessera preflight -f text --head " + h.Entries[0].Head
+		}
+	}
+	if overview := r.Overview; overview != nil {
+		line("Overview  %d of %d matches", len(overview.Results), overview.TotalMatches)
+		for _, h := range overview.Results {
+			line("  %s  %s  %s", h.Producer, h.Operation, h.Call)
+		}
+	}
+	for _, u := range r.Unknowns {
+		line("  ! %s", u)
+	}
+	if next != "" {
+		line("Next  %s", next)
+	}
+	_, err := io.WriteString(w, out.String())
+	return err
+}

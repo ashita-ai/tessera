@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/ashita-ai/tessera/internal/localreview"
@@ -57,5 +58,60 @@ func list(w http.ResponseWriter, r *http.Request){
 		if got := run(true, args...); got.Gate != "" {
 			t.Fatalf("unexpected gate %+v", got)
 		}
+	}
+}
+
+func TestPreflightText(t *testing.T) {
+	p := newRangeFixture(t)
+	const src = "services/catalog/routes.go"
+	const code = `package main
+import ("net/http"; "encoding/json")
+func routes(){ http.HandleFunc("GET /items",list) }
+func list(w http.ResponseWriter, r *http.Request){
+ json.NewEncoder(w).Encode(map[string]any{"items":1})
+}
+`
+	p.write(src, code)
+	p.write("services/browser/api.ts", `export async function list(){
+ const r=await fetch("/items");
+ return r.json();
+}`)
+	const page = "services/browser/page.ts"
+	p.write(page, `import { list } from "./api";
+async function run(){
+ const data=await list();
+ return data.items;
+}`)
+	base := p.save()
+	run := func(wantError bool, args ...string) string {
+		t.Helper()
+		cmd := NewRootCmd()
+		cmd.SetArgs(append([]string{"preflight", "--local", p.dir}, args...))
+		var out bytes.Buffer
+		cmd.SetOut(&out)
+		if err := cmd.ExecuteContext(t.Context()); (err != nil) != wantError {
+			t.Fatalf("%v: %v %s", args, err, out.String())
+		}
+		return out.String()
+	}
+	if out := run(true, "--format", "html"); out != "" {
+		t.Fatal(out)
+	}
+	trace := run(false, "-f", "text", page+":4")
+	for _, s := range []string{base, "repository gate pass", "GET /items", page + ":3", page + ":4", `Response key "items"`, src + ":5"} {
+		if !strings.Contains(trace, s) {
+			t.Errorf("missing %s in %s", s, trace)
+		}
+	}
+	p.write(src, strings.Replace(code, `"items"`, `"products"`, 1))
+	review := run(true, "--freeze", "--format=text", page+":4")
+	for _, s := range []string{"repository gate fail (freeze)", "GO_RESPONSE_KEY_REMOVED", "1 of 1 matching", "Possible base read", "Next"} {
+		if !strings.Contains(review, s) {
+			t.Errorf("missing %s in %s", s, review)
+		}
+	}
+	var out bytes.Buffer
+	if err := writePreflightText(&out, localreview.PreflightReport{NextAction: "line\n\x1b[2Jtest\u202e"}); err != nil || strings.ContainsAny(out.String(), "\x1b\u202e") || strings.Count(out.String(), "\n") != 2 {
+		t.Fatalf("unsafe output %q: %v", out.String(), err)
 	}
 }

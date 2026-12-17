@@ -34,7 +34,7 @@ cd /path/to/project
 tessera preflight
 ```
 
-Read the JSON report. It checks tracked edits against `HEAD` or looks for recent changes on a clean checkout. To follow a call, run `tessera preflight path/to/client.ts:42` with a real file and line. Look at `impact` for source locations and `matched_review` for related findings. The gate covers the entire comparison.
+Read the JSON report. It checks tracked edits against `HEAD` or looks for recent changes on a clean checkout. To follow a call, run `tessera preflight path/to/client.ts:42` with a real file and line. Look at `impact` for source locations and `matched_review` for related findings. The gate covers the entire comparison. Add `-f text` for a terminal view. In this checkout, try `./bin/tessera preflight -f text frontend/src/pages/ServiceDetailPage.tsx:158` to follow a React property read through the HTTP client to its Go response key.
 
 For a browser view, run `tessera explore .` and open the printed URL. Use **API map → Trace code** to follow a call from a file and line, or **Recent changes** to investigate a clean Git checkout. Stop the temporary server with Ctrl+C. No live traffic, database setup or running application is required.
 
