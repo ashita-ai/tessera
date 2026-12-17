@@ -296,6 +296,11 @@ func findingMatchesImpactOps(f BriefFinding, hits []*ImpactHit) bool {
 		}
 		return false
 	}
+	for _, link := range f.codecLinks {
+		if matchOp(link.watch.Service, link.watch.Operation) {
+			return true
+		}
+	}
 	if f.Watch != nil && matchOp(f.Watch.Service, f.Watch.Operation) {
 		return true
 	}

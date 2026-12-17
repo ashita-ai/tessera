@@ -387,6 +387,8 @@ A finding includes a rule, finding ID, summary, suggested action and up to three
 
 For a `GO_JSON_GAP` with `custom_codec` evidence, inspect the method at `base` and `target`. A changed Go JSON or text method can alter the wire format even when all tags stay the same. Tessera lists edited methods first and flags ambiguous declarations. It compares the methods directly on tagged models, including local alias receivers. Changes confined to helpers or dependencies can escape this check. Exercise the full request in both rollout orders and assert decoded values. A successful HTTP status can hide a zero value.
 
+A `wire_codec` match connects a method on an exported Go struct to operations that reference its type. Check the exact handler and call sites. A `type_reference` on the gap points to a candidate registration. A watch can report `incomplete` when this link crosses Go packages. The link cannot establish that the method runs for a particular payload or build variant.
+
 A source call establishes the operation only. For response field changes, read `evidence[].field_usage`. The value `declared` requires an exact `used_fields` entry for that consumer, producer and operation in the base revision’s `tessera.yaml`. Otherwise the read remains `unverified`. Check the reader and test it against a response without the field. Neither label changes the contract verdict.
 
 When asking a human for a decision, lead with the most consequential verified issue, its consumer, one source reference and the smallest useful next check. Include unknowns that could change that decision. Keep routine findings available for follow-up.

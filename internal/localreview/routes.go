@@ -33,7 +33,8 @@ func newReviewRouteScan(commit string) *RouteScan {
 	}
 }
 
-func (scan *RouteScan) compare(ctx context.Context, dir, head string, base *reviewCallerIndex, candidate *reviewCallerIndex, edits gitEdits) error {
+func (r *Report) compareRoutes(ctx context.Context, dir string, base *reviewCallerIndex) error {
+	scan, head, candidate, edits := r.RouteScan, r.HeadCommit, r.candidate, r.edits
 	project, err := filepath.Abs(dir)
 	if err != nil {
 		return err
@@ -43,6 +44,7 @@ func (scan *RouteScan) compare(ctx context.Context, dir, head string, base *revi
 		if err != nil {
 			return err
 		}
+		r.WireScan.linkCodecs(tree, current)
 		if candidate != nil {
 			*candidate = indexReviewCallers(current)
 		}

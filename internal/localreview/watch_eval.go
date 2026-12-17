@@ -297,6 +297,10 @@ func (w *watchEvaluation) wire(r *Report) {
 		w.gap("Cannot verify Go JSON links to HTTP operations")
 	}
 	for _, issue := range scan.Issues {
+		if slices.ContainsFunc(scan.codecLinks[wireGapID(issue)], func(link codecLink) bool { return link.matches(r, rule) }) {
+			w.gap("A referenced Go type has custom encoding methods. Test the decoded values in both rollout orders")
+			continue
+		}
 		dir := issue.Location
 		if file, _ := routeLocation(dir); file != "" {
 			dir = path.Dir(file)

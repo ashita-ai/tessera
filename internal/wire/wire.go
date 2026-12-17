@@ -34,6 +34,7 @@ type Change struct {
 
 // Issue explains why a package or message could not be compared reliably.
 type Issue struct {
+	Type     string        `json:"-"`
 	TypeEnd  int           `json:"-"`
 	Location string        `json:"location"`
 	Message  string        `json:"message"`
@@ -58,14 +59,15 @@ func Compare(before, after map[string][]byte) Result {
 		a, b := old.message(name), next.message(name)
 		if a.problem != "" || b.problem != "" {
 			methods := compareCodecs(old, next, name)
-			if a.problem == b.problem && a.problem != duplicateType && (len(methods) == 0 || !methods[0].Changed) && declaration(old.types[name]) == declaration(next.types[name]) {
+			codecChanged := len(methods) > 0 && methods[0].Changed
+			if !codecChanged && a.problem == b.problem && a.problem != duplicateType && declaration(old.types[name]) == declaration(next.types[name]) {
 				continue // An unrelated edit in a package with a custom codec.
 			}
 			result.Issues = append(result.Issues, Issue{
 				Location: cmp.Or(b.location, a.location),
-				TypeEnd:  next.files.PositionFor(next.types[name].End(), false).Line,
-				Codecs:   methods,
-				Message:  "Skipped " + name + ": " + cmp.Or(b.problem, a.problem),
+				Type:     name, TypeEnd: next.files.PositionFor(next.types[name].End(), false).Line,
+				Codecs:  methods,
+				Message: "Skipped " + name + ": " + cmp.Or(b.problem, a.problem),
 			})
 			continue
 		}

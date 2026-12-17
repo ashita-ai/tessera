@@ -23,10 +23,11 @@ const (
 )
 
 type WireScan struct {
-	Packages int          `json:"packages"`
-	Groups   []WireGroup  `json:"groups"`
-	Issues   []wire.Issue `json:"issues"`
-	Error    string       `json:"error,omitempty"`
+	codecLinks map[string][]codecLink
+	Packages   int          `json:"packages"`
+	Groups     []WireGroup  `json:"groups"`
+	Issues     []wire.Issue `json:"issues"`
+	Error      string       `json:"error,omitempty"`
 }
 
 func newWireScan() *WireScan {

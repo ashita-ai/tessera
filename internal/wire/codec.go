@@ -18,6 +18,18 @@ type CodecMethod struct {
 	TargetEnd int    `json:"-"`
 }
 
+// CodecReceiver identifies potential JSON or text methods without requiring
+// type checking. The receiver name may refer to a package-local alias.
+func CodecReceiver(d *ast.FuncDecl) string {
+	if d.Recv != nil && len(d.Recv.List) == 1 {
+		switch d.Name.Name {
+		case "MarshalJSON", "UnmarshalJSON", "MarshalText", "UnmarshalText", "MarshalJSONTo", "UnmarshalJSONFrom":
+			return localName(d.Recv.List[0].Type)
+		}
+	}
+	return ""
+}
+
 // A method on a local alias belongs to the original type. Resolve after
 // collecting all files so declaration order cannot affect the result.
 func (p *sourcePackage) recordCodecs(methods []*ast.FuncDecl) {

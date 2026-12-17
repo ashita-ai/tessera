@@ -576,7 +576,7 @@ func (r *ImpactReport) trace(index *impactIndex, q impactQuery, limit, offset in
 		}
 		r.Results = append(r.Results, &h)
 	}
-	var matchedWireType, matchedWireConst bool
+	var matchedWireType, matchedWireConst, matchedCodec bool
 	if len(r.Results) == 0 {
 		if defs := index.wireDefs[q.file]; len(defs) > 0 {
 			wireKinds := map[reviewOperation][]string{}
@@ -600,6 +600,8 @@ func (r *ImpactReport) trace(index *impactIndex, q impactQuery, limit, offset in
 					h.mark(kind)
 					if kind == "wire_type" {
 						matchedWireType = true
+					} else if kind == "wire_codec" {
+						matchedCodec = true
 					} else if kind == "wire_const" {
 						matchedWireConst = true
 					}
@@ -615,6 +617,9 @@ func (r *ImpactReport) trace(index *impactIndex, q impactQuery, limit, offset in
 	}
 	if matchedWireType {
 		r.Unknowns = appendUnique(r.Unknowns, wireTypeUnknownNote)
+	}
+	if matchedCodec {
+		r.Unknowns = appendUnique(r.Unknowns, wireCodecUnknownNote)
 	}
 	if matchedWireConst {
 		r.Unknowns = appendUnique(r.Unknowns, wireConstUnknownNote)

@@ -71,11 +71,7 @@ func parsePackage(files map[string][]byte, version string, result *Result) *sour
 					p.addType(spec.(*ast.TypeSpec))
 				}
 			case *ast.FuncDecl:
-				if d.Recv == nil || len(d.Recv.List) != 1 {
-					continue
-				}
-				switch d.Name.Name {
-				case "MarshalJSON", "UnmarshalJSON", "MarshalText", "UnmarshalText", "MarshalJSONTo", "UnmarshalJSONFrom":
+				if CodecReceiver(d) != "" {
 					methods = append(methods, d)
 				}
 			}

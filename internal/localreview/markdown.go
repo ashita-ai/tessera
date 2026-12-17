@@ -546,8 +546,10 @@ func renderEvidence(e BriefEvidence) string {
 			sb.WriteString(mdCode(s, false))
 		}
 
-	case "field", "decode", "encode", "response", "handler", "custom_codec":
+	case "field", "decode", "encode", "response", "handler", "custom_codec", "type_reference":
 		switch e.Kind {
+		case "type_reference":
+			sb.WriteString("Type reference · target registration")
 		case "custom_codec":
 			if e.Changed {
 				sb.WriteString("Changed custom method")

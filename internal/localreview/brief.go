@@ -115,6 +115,7 @@ const (
 )
 
 type BriefFinding struct {
+	codecLinks   []codecLink
 	codecIssue   *wire.Issue
 	PossibleMove *discovery.RouteMove `json:"possible_move,omitempty"`
 	Watch        *WatchArguments      `json:"watch_arguments,omitempty"`
@@ -676,6 +677,13 @@ func (b *Brief) wireScan(r *Report) {
 				f.Action = "Inspect the custom encoding methods. Send full requests in both rollout orders and assert decoded values, including missing and null fields."
 				for _, method := range issue.Codecs {
 					b.evidence(&f, BriefEvidence{Kind: "custom_codec", Symbol: method.Method, Base: method.Base, Target: method.Target, Changed: method.Changed, Ambiguous: method.Ambiguous})
+				}
+				f.codecLinks = w.codecLinks[wireGapID(issue)]
+				if len(f.codecLinks) == 1 {
+					f.Watch = &f.codecLinks[0].watch
+				}
+				for _, link := range f.codecLinks {
+					b.evidence(&f, BriefEvidence{Kind: "type_reference", Provenance: ProvenanceLocalStatic, Producer: link.watch.Service, Operation: link.watch.Operation, Target: link.registration})
 				}
 			}
 			b.appendFinding(f, wireGapID(issue))

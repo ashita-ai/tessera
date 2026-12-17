@@ -68,3 +68,120 @@ func (b *Item) UnmarshalJSON(data []byte) error {
 		t.Fatal("changed replay")
 	}
 }
+
+func TestCodecInAnotherPackageLeadsToOperation(t *testing.T) {
+	p := newRangeFixture(t)
+	p.write("go.mod", "module example.test/shop\n")
+	p.write("compose.yaml", preflightBookshopCompose)
+	p.write("wire/item.go", "package wire\ntype Item struct { ID int `json:\"id\"` }\n")
+	const method = `package wire
+func (i Item) MarshalJSON() ([]byte,error){
+	return encode(i.ID,"id")
+}
+func (i Item) String() string {return ""}
+`
+	p.write("wire/codec.go", method)
+	p.write("services/catalog/routes.go", `package catalog
+import (
+	"net/http"
+	"encoding/json"
+	"example.test/shop/wire"
+)
+func register(){
+	http.HandleFunc("GET /orders", orders)
+	http.HandleFunc("GET /authors", authors)
+}
+func orders(w http.ResponseWriter, r *http.Request) {
+	json.NewEncoder(w).Encode(wire.Item{ID:42})
+}
+func authors(w http.ResponseWriter, r *http.Request) {
+	json.NewEncoder(w).Encode([]string{"author"})
+}
+`)
+	p.write("services/storefront/client.js", "fetch('/orders')\nfetch('/authors')\n")
+	base := p.save()
+	pr, err := NewProject(t.Context(), p.dir, "HEAD", "", false, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := mcp.PreflightRequest{ExpectedBase: base, Locations: []mcp.SourceLocation{
+		{File: "wire/codec.go", Line: 3}, {File: "services/catalog/routes.go", Line: 12},
+		{File: "services/storefront/client.js", Line: 1}, {File: "services/storefront/client.js", Line: 2}, {File: "wire/codec.go", Line: 5},
+	}}
+	clean := runPreflight(t, pr, req)
+	got := clean.Locations[0].Impact
+	if got.Total != 1 || len(got.Results) != 1 || got.Results[0].Operation != "GET /orders" || got.Results[0].MatchedBy[0] != "wire_codec" || clean.Locations[4].Impact.Total != 0 {
+		t.Fatalf("unexpected codec impact %+v", got)
+	}
+	p.write("wire/codec.go", strings.Replace(method, "id", "number", 1))
+	out := runPreflight(t, pr, req)
+	for i, loc := range out.Locations {
+		if (i < 3) != (loc.MatchedTotal == 1) {
+			t.Fatalf("location %d %+v", i, loc)
+		}
+	}
+	f := out.MatchedReview.Findings[0]
+	if f.Watch == nil || f.Watch.Operation != "GET /orders" || len(f.Evidence) != 2 || f.Evidence[1].Kind != "type_reference" || f.Evidence[1].Target != "services/catalog/routes.go:8" {
+		t.Fatalf("not linked %+v", f)
+	}
+	w, err := pr.Watch(t.Context(), mcp.WatchRequest{ExpectedBase: base, Service: f.Watch.Service, Operation: f.Watch.Operation, ControlOperation: "GET /authors"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	report := w.(AgentWatchReport)
+	if report.Target.Signal != "incomplete" || report.Control.Signal != "none" || report.Control.Status != "unchanged" {
+		t.Fatalf("unexpected watch %+v", report)
+	}
+}
+
+func TestCodecLinksExcludeUntrackedCodeAndAmbiguousMethods(t *testing.T) {
+	p := newRangeFixture(t)
+	p.write("go.mod", "module example.test/catalog\n")
+	p.write("main.go", `package main
+import (
+ "net/http"
+ "encoding/json"
+ "example.test/catalog/model"
+)
+func register(){
+ http.HandleFunc("GET /items",items)
+ http.HandleFunc("GET /authors",authors)
+}
+func items(w http.ResponseWriter,r *http.Request){json.NewEncoder(w).Encode(model.Item{})}
+func authors(w http.ResponseWriter,r *http.Request){json.NewEncoder(w).Encode(model.Author{})}
+`)
+	// Both declarations share one physical line.
+	p.write("model/types.go", "package model\ntype Item struct { ID int `json:\"id\"` }; type Author struct { Name string `json:\"name\"` }\n")
+	const method = "package model\nfunc (i Item) MarshalJSON()([]byte,error){return encode(i.ID,\"id\")}\n"
+	p.write("model/item.go", method)
+	base := p.save()
+	p.write("model/item.go", strings.Replace(method, "id", "item_id", 1))
+	p.write("model/variant.go", method)
+	p.write("preview.go", `package main
+import ("net/http"; "encoding/json"; "example.test/catalog/model")
+func additional(){http.HandleFunc("GET /preview", preview)}
+func preview(w http.ResponseWriter,r *http.Request){json.NewEncoder(w).Encode(model.Item{})}
+`)
+	pr, err := NewProject(t.Context(), p.dir, "HEAD", "", false, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := runPreflight(t, pr, mcp.PreflightRequest{ExpectedBase: base, Locations: []mcp.SourceLocation{
+		{File: "model/item.go", Line: 2}, {File: "main.go", Line: 11}, {File: "main.go", Line: 12}, {File: "preview.go", Line: 4},
+	}})
+	if r.Locations[0].Impact.Total != 0 || r.Locations[0].MatchedTotal != 1 {
+		t.Fatalf("ambiguous method impact %+v", r.Locations[0])
+	}
+	for i, loc := range r.Locations[1:] {
+		if loc.Impact.Total != 1 || (i == 0) != (loc.MatchedTotal == 1) {
+			t.Fatalf("location %d %+v", i, loc)
+		}
+	}
+	if len(r.MatchedReview.Findings) != 1 {
+		t.Fatal(r.MatchedReview)
+	}
+	f := r.MatchedReview.Findings[0]
+	if f.Watch == nil || f.Watch.Operation != "GET /items" || len(f.Evidence) != 2 || f.Evidence[0].Ambiguous {
+		t.Fatalf("untracked evidence contaminated the comparison %+v", f)
+	}
+}
