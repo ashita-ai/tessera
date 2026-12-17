@@ -40,6 +40,7 @@ type OperationWatch struct {
 }
 
 type WatchResult struct {
+	possibleMove   *discovery.RouteMove
 	candidateReads []discovery.NewResponseRead
 	omittedReads   int
 	Signal         string         `json:"signal"`

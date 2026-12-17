@@ -231,6 +231,7 @@ func (w *watchEvaluation) registration(r *Report) {
 			continue
 		}
 		w.missing = true
+		w.possibleMove = route.PossibleMove
 		w.breaks = append(w.breaks, watchReason("REGISTRATION_MISSING", "", route.Location))
 		for _, d := range route.Callers {
 			if d.Producer == rule.Service {

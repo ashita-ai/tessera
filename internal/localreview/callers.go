@@ -106,7 +106,7 @@ func (idx *reviewCallerIndex) annotate(ctx context.Context, dir string, r *Repor
 			*r.candidate = *idx
 			return
 		}
-		if err := r.RouteScan.compare(ctx, dir, r.HeadCommit, idx.routes, r.candidate, r.edits); err != nil {
+		if err := r.RouteScan.compare(ctx, dir, r.HeadCommit, idx, r.candidate, r.edits); err != nil {
 			r.RouteScan.Error = err.Error()
 		} else if r.freeze {
 			r.compareRouteCallers(ctx, dir, idx.routes)

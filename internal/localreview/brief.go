@@ -115,22 +115,23 @@ const (
 )
 
 type BriefFinding struct {
-	Watch     *WatchArguments `json:"watch_arguments,omitempty"`
-	Reference *ReferenceSites `json:"unresolved_reference,omitempty"`
-	Partial   *PartialReview  `json:"partial_review,omitempty"`
-	FieldTest *wire.Witness   `json:"field_test,omitempty"`
-	priority  int
-	ID        string          `json:"id"`
-	Kind      string          `json:"kind"`
-	Rule      string          `json:"rule"`
-	Summary   string          `json:"summary"`
-	Action    string          `json:"action"`
-	Path      string          `json:"path,omitempty"`
-	Operation string          `json:"operation,omitempty"`
-	Direction string          `json:"direction,omitempty"`
-	Field     string          `json:"field_path,omitempty"`
-	Evidence  []BriefEvidence `json:"evidence,omitempty"`
-	More      int             `json:"other_evidence,omitempty"`
+	PossibleMove *discovery.RouteMove `json:"possible_move,omitempty"`
+	Watch        *WatchArguments      `json:"watch_arguments,omitempty"`
+	Reference    *ReferenceSites      `json:"unresolved_reference,omitempty"`
+	Partial      *PartialReview       `json:"partial_review,omitempty"`
+	FieldTest    *wire.Witness        `json:"field_test,omitempty"`
+	priority     int
+	ID           string          `json:"id"`
+	Kind         string          `json:"kind"`
+	Rule         string          `json:"rule"`
+	Summary      string          `json:"summary"`
+	Action       string          `json:"action"`
+	Path         string          `json:"path,omitempty"`
+	Operation    string          `json:"operation,omitempty"`
+	Direction    string          `json:"direction,omitempty"`
+	Field        string          `json:"field_path,omitempty"`
+	Evidence     []BriefEvidence `json:"evidence,omitempty"`
+	More         int             `json:"other_evidence,omitempty"`
 }
 
 // Target and CandidateRead refer to the candidate (including its deployment probes).
@@ -788,7 +789,11 @@ func (b *Brief) routes(r *Report) {
 		}
 		for _, route := range s.Removed {
 			f := BriefFinding{priority: advisory, Kind: "http_route", Rule: "REGISTRATION_MISSING", Path: route.Location, Operation: route.Route, Summary: "Registration missing from tracked source for " + route.ServiceName + " · " + route.Route,
-				Action: "Verify the route moved or is registered dynamically. Restore an alias before removing a route still in use."}
+				Action: "Check for a moved or dynamic registration. Verify that existing callers can still reach the service."}
+			if route.PossibleMove != nil {
+				f.PossibleMove = route.PossibleMove
+				f.Action = routeMoveAction(route.PossibleMove)
+			}
 			f.Watch = s.watches[reviewOperation{route.ServiceName, route.Route}]
 			var serverRows []BriefEvidence
 			for _, sc := range s.serverConsumers[reviewOperation{route.ServiceName, route.Route}] {
@@ -849,6 +854,9 @@ func (b *Brief) routes(r *Report) {
 			})
 			if route.Guidance != "" {
 				f.Action = route.Guidance
+				if route.PossibleMove != nil {
+					f.Action += " " + routeMoveAction(route.PossibleMove)
+				}
 			}
 			if len(route.TestReferences) > 0 {
 				for _, site := range route.TestReferences {

@@ -129,6 +129,15 @@ export function routeResult(report: ExploreReview) {
   if (scan?.error) return { error: scan.error };
   if (!scan || !Array.isArray(scan.removed)) return { error: "The review did not include route results." };
   if (!scan.commit || scan.commit !== report.base_commit) return { error: "The route scan used a different Git base." };
+  for (const row of scan.removed) {
+    const move = row?.possible_move;
+    if (move === undefined) continue;
+    const from = move?.base_handler, to = move?.target_handler;
+    if (!move?.route || !move.registration || !from?.file || !from?.name || !to || to.file !== from.file ||
+      to.name !== from.name || ![from.start, to.start].every(line => Number.isSafeInteger(line) && line > 0)) {
+      return { error: "The review returned incomplete evidence for a possible route move." };
+    }
+  }
   if (scan.response_maps !== undefined && (!Array.isArray(scan.response_maps) ||
     scan.response_maps.some((item) => {
       if (!item?.route || (item.removed !== undefined && !Array.isArray(item.removed)) ||
@@ -171,7 +180,10 @@ export function filterReviewRoutes(routes: ExploreReviewRoute[], query: string) 
       return [{ ...route, probes, callers: callers ?? route.callers }];
     }
     if (callers) return [{ ...route, callers }];
-    return [route.service_name, route.route, route.location, route.operation, route.spec_path, ...(route.test_references ?? [])].some(matches) ? [route] : [];
+    const move = route.possible_move;
+    return [route.service_name, route.route, route.location, route.operation, route.spec_path,
+      move?.route, move?.registration, move?.target_handler?.file, move?.target_handler?.name,
+      ...(route.test_references ?? [])].some(matches) ? [route] : [];
   });
 }
 

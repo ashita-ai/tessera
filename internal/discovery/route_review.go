@@ -8,10 +8,20 @@ import (
 	"github.com/ashita-ai/tessera/internal/domain"
 )
 
+// RouteMove links two registrations to the same named handler location.
+// Matching names cannot establish that requests still behave alike.
+type RouteMove struct {
+	Route         string      `json:"route"`
+	Registration  string      `json:"registration"`
+	BaseHandler   HandlerSpan `json:"base_handler"`
+	TargetHandler HandlerSpan `json:"target_handler"`
+}
+
 // RouteRemoval describes a base registration absent from the current source
 // scan. Service renames and dynamic registrations can also cause a disappearance.
 // This evidence is advisory and does not establish a breaking contract change.
 type RouteRemoval struct {
+	PossibleMove   *RouteMove               `json:"possible_move,omitempty"`
 	ServiceName    string                   `json:"service_name"`
 	Route          string                   `json:"route"`
 	Location       string                   `json:"location"`

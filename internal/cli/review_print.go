@@ -271,6 +271,9 @@ func printRouteScan(w io.Writer, scan *localreview.RouteScan) {
 			break
 		}
 		fmt.Fprintf(w, "  %s  %s  %s\n", r.ServiceName, r.Route, r.Location)
+		if m := r.PossibleMove; m != nil {
+			fmt.Fprintf(w, "    Possible move to %s at %s. Check %s in %s:%d.\n", m.Route, m.Registration, m.TargetHandler.Name, m.TargetHandler.File, m.TargetHandler.Start)
+		}
 		if r.SpecPath != "" {
 			fmt.Fprintf(w, "    Documented in %s as %s\n", r.SpecPath, r.Operation)
 		}

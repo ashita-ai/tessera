@@ -306,6 +306,8 @@ The summary lists up to five rules. `other_breaking_rules` counts additional rul
 
 ### Verify a missing route
 
+A `REGISTRATION_MISSING` finding may include `possible_move` when one named handler has a single registration in each version and its method or path changed. The handler name and source file must match in the same service. Compare `base_handler` and `target_handler` and follow the updated `registration`. Run a request from the original client and one from a migrated client. Check the method, request body, permissions and returned values. A matching name cannot prove equivalent behavior. The finding ID, caller evidence and watch still describe the original registration. Its removal still blocks a freeze.
+
 On a `REGISTRATION_MISSING` finding, look for `test_reference` in `evidence`. Its `target` names a line in a changed test file on the candidate side. Read the assertion before deciding whether the removal was intentional. For example, a test might explicitly expect 404. A test mention is separate from a caller, and it cannot make a freeze pass. [See how test references are sampled](ci-cd.md#review-changes-in-http-handlers).
 
 ### Review a file with duplicate paths or missing schemas {#review-a-file-with-duplicate-paths}

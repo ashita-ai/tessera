@@ -234,6 +234,18 @@ func preflightMatchesFinding(f BriefFinding, file string, line int, impact Impac
 	if impact.Total > 0 && findingMatchesImpactOps(f, hits) {
 		return true
 	}
+	if m := f.PossibleMove; m != nil {
+		// Only the new registration and handler are leads. A caller of
+		// the new route is not evidence that it used the removed route.
+		path, n := splitFileLine(m.Registration)
+		h := m.TargetHandler
+		if path == file && (line == 0 || n == line) || h.File == file && (line == 0 || line >= h.Start && line <= h.End) {
+			return true
+		}
+		if impact.Total > 0 {
+			return false
+		}
+	}
 	fFile, fLine := splitFileLine(f.Path)
 	if fFile == file {
 		switch {

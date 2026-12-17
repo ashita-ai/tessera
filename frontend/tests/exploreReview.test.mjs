@@ -443,3 +443,18 @@ test("a client reading an added field gets a rollout advisory with candidate coo
     assert.ok(result(reads).error);
   }
 });
+
+test("route move keeps the old path searchable and requires both named handlers", () => {
+  const from = { file: "app.go", name: "loadCatalog", start: 4, end: 8 };
+  const move = { route: "POST /search", registration: "main.go:42", base_handler: from, target_handler: { ...from, start: 5 } };
+  const moved = { ...route, possible_move: move };
+  for (const query of [route.route, "search", "app.go", "main.go:42", "loadCatalog"]) {
+    assert.deepEqual(filterReviewRoutes([moved], query), [moved]);
+  }
+  const check = possible_move => routeResult({ ...empty, route_scan: { ...routeScan, removed: [{ ...route, possible_move }] } });
+  assert.ok(check(move).scan);
+  for (const invalid of [null, {}, { ...move, registration: "" }, { ...move, target_handler: null },
+    { ...move, base_handler: { ...from, name: "other" } }]) {
+    assert.ok(check(invalid).error);
+  }
+});

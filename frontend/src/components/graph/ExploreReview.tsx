@@ -518,7 +518,7 @@ function ReviewRoutes({ report, sharedFailure }: { report: ExploreReview; shared
           <p>Check the base handlers and callers below for moves, renames or dynamic routes.</p>
           <ReviewList rows={scan.removed} label="routes" placeholder="Search routes, tests, probes or callers" filter={filterReviewRoutes}
             showSearch={scan.removed.some((route) =>
-              !!route.test_references?.length || (route.callers?.length ?? 0) > pageSize || (route.probes?.length ?? 0) > pageSize)}>
+              !!route.possible_move || !!route.test_references?.length || (route.callers?.length ?? 0) > pageSize || (route.probes?.length ?? 0) > pageSize)}>
             {(visible) => visible.map((route, index) => <RouteEvidence key={index} route={route} head={report.head_commit} />)}
           </ReviewList>
         </>}
@@ -535,7 +535,16 @@ function RouteEvidence({ route, head }: { route: ExploreReviewRoute; head?: stri
         <code>{route.route}</code>
         <span>{route.service_name}</span>
       </h4>
-      <p>Previous handler · <code className="select-all">{route.location}</code></p>
+      <p>Previous registration · <code className="select-all">{route.location}</code></p>
+      {route.possible_move && (
+        <div className="space-y-1 border-l-2 border-amber/50 pl-3 [overflow-wrap:anywhere]">
+          <p className="font-medium text-amber">Possible move to <code>{route.possible_move.route}</code></p>
+          <p>Updated registration · <code className="select-all">{route.possible_move.registration}</code></p>
+          <p>Both versions register <code>{route.possible_move.target_handler.name}</code> in{" "}
+            <code>{route.possible_move.target_handler.file}</code> · Line {route.possible_move.base_handler.start} → {route.possible_move.target_handler.start}</p>
+          <p>Test both requests. A matching handler name cannot establish compatibility.</p>
+        </div>
+      )}
       {route.probes?.length ? (
         <>
           <p className="text-amber">{head ? "Check whether these probes at the head commit still need the previous handler."

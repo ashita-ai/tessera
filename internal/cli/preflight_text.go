@@ -127,6 +127,9 @@ func writePreflightText(w io.Writer, r localreview.PreflightReport) error {
 		if f.Path != "" {
 			line("    %s", f.Path)
 		}
+		if m := f.PossibleMove; m != nil {
+			line("    Possible move to %s at %s  ·  %s in %s:%d", m.Route, m.Registration, m.TargetHandler.Name, m.TargetHandler.File, m.TargetHandler.Start)
+		}
 		for _, e := range f.Evidence {
 			if added := e.CandidateRead; added != nil {
 				line("    Possible updated read %q at %s via %s", added.Key.Field, added.Read.Location, added.Call)

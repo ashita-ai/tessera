@@ -56,7 +56,15 @@ export interface ExploreReviewFile {
   caller_note?: string;
 }
 
+interface RouteMove {
+  route: string;
+  registration: string;
+  base_handler: { name: string; file: string; start: number; end: number };
+  target_handler: { name: string; file: string; start: number; end: number };
+}
+
 export interface ExploreReviewRoute {
+  possible_move?: RouteMove;
   test_references?: string[];
   probes?: { kind: string; location: string; workload?: string; namespace?: string; chart?: string }[];
   guidance?: string;
@@ -140,6 +148,7 @@ export interface ReviewBrief {
   findings: Array<{
     id: string;
     kind: string;
+    possible_move?: RouteMove;
     unresolved_reference?: ExploreReviewFile["unresolved_reference"];
     partial_review?: ExploreReviewFile["partial_review"];
     summary: string;

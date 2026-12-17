@@ -35,7 +35,7 @@ async function render() {
   return show(title, data.author);
 }
 `);
-    writeFileSync(handler, "router.get('/books/:id', read)\nrouter.get('/ready', ready)\n");
+    writeFileSync(handler, "router.get('/books/:id', read)\nrouter.get('/ready', ready)\nfunction read(req, res) { return res.json({}) }\n");
     writeFileSync(join(cwd, "services/catalog/deploy.yaml"), `apiVersion: apps/v1
 kind: Deployment
 metadata: {name: catalog, namespace: shop}
@@ -109,13 +109,16 @@ def progress():
     await dialog.getByText(/No tracked contract changes/).first().waitFor();
     assert.doesNotMatch(await dialog.innerText(), /client\.ts:1/);
     // The contract can stay the same while the source registration goes away.
-    writeFileSync(handler, "");
+    writeFileSync(handler, "router.post('/search', read)\nfunction read(req, res) { return res.json({}) }\n");
     await dialog.getByRole("button", { name: "Check HTTP routes" }).click();
     await dialog.getByRole("heading", { name: /2 possible route removals/ }).waitFor();
     assert.doesNotMatch(await dialog.innerText(), /HTTP routes are unchecked/);
     assert.equal(await dialog.getByText(/2 possible route removals/).count(), 1);
     assert.match(await dialog.innerText(), /No tracked contract changes/);
     assert.match(await dialog.innerText(), /routes\.ts:1/);
+    await dialog.getByText(/Possible move to/).first().waitFor();
+    assert.match(await dialog.innerText(), /POST \/search/);
+    assert.equal(await dialog.evaluate(el => el.scrollWidth - el.clientWidth), 0);
     assert.match(await dialog.innerText(), /client\.ts:1/);
     assert.match(await dialog.innerText(), /readinessProbe · shop\/Deployment\/catalog · services\/catalog\/deploy\.yaml:10/);
     restore();

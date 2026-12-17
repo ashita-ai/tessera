@@ -33,13 +33,13 @@ func newReviewRouteScan(commit string) *RouteScan {
 	}
 }
 
-func (scan *RouteScan) compare(ctx context.Context, dir, head string, base *discovery.RouteIndex, candidate *reviewCallerIndex, edits gitEdits) error {
+func (scan *RouteScan) compare(ctx context.Context, dir, head string, base *reviewCallerIndex, candidate *reviewCallerIndex, edits gitEdits) error {
 	project, err := filepath.Abs(dir)
 	if err != nil {
 		return err
 	}
 	compare := func(tree fs.FS) error {
-		removed, current, err := base.CompareRoutesFS(project, tree)
+		removed, current, err := base.routes.CompareRoutesFS(project, tree)
 		if err != nil {
 			return err
 		}
@@ -47,6 +47,7 @@ func (scan *RouteScan) compare(ctx context.Context, dir, head string, base *disc
 			*candidate = indexReviewCallers(current)
 		}
 		if len(removed) > 0 {
+			annotateRouteMoves(ctx, dir, scan.Commit, tree, base.registrations, current.RouteLocations, removed)
 			var files []string
 			for _, e := range edits {
 				if e.after != "" && validImpactFile(e.name) {
@@ -56,7 +57,7 @@ func (scan *RouteScan) compare(ctx context.Context, dir, head string, base *disc
 			discovery.AnnotateRouteTests(ctx, tree, removed, files)
 		}
 		scan.Removed = append(scan.Removed, removed...)
-		scan.Responses, scan.ResponsesCompared = base.ResponseChanges(current)
+		scan.Responses, scan.ResponsesCompared = base.routes.ResponseChanges(current)
 		for i := range scan.Responses {
 			change := &scan.Responses[i]
 			change.NewReads = slices.DeleteFunc(change.NewReads, func(read discovery.NewResponseRead) bool {

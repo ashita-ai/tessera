@@ -24,6 +24,7 @@ type AgentWatchReport struct {
 }
 
 type AgentWatchCheck struct {
+	PossibleMove          *discovery.RouteMove        `json:"possible_move,omitempty"`
 	OmittedCandidateReads int                         `json:"omitted_candidate_reads,omitempty"`
 	CandidateReads        []discovery.NewResponseRead `json:"candidate_reads,omitempty"`
 	Signal                string                      `json:"signal"`
@@ -151,6 +152,7 @@ func (p *Project) Watch(ctx context.Context, request mcp.WatchRequest) (any, err
 		check.Status = preview.Results[i].Status
 		check.Signal = preview.Results[i].Signal
 		check.Reasons = preview.Results[i].Reasons
+		check.PossibleMove = preview.Results[i].possibleMove
 		check.CandidateReads = preview.Results[i].candidateReads
 		check.OmittedCandidateReads = preview.Results[i].omittedReads
 	}
@@ -167,6 +169,8 @@ func watchNextAction(report AgentWatchReport) string {
 		return "Resolve incomplete evidence with tessera_review before relying on this comparison."
 	case report.Control != nil && report.Control.Status == "changed":
 		return "The control also changed. Inspect shared schemas and registrations before narrowing the impact."
+	case report.Target.Signal == "missing_registration" && report.Target.PossibleMove != nil:
+		return routeMoveAction(report.Target.PossibleMove)
 	case report.Target.Signal == "missing_registration":
 		return "Confirm the route still resolves in the running service. Test a request from each known caller before removing it."
 	case report.Target.Signal == "breaking_contract":
