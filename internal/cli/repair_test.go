@@ -78,7 +78,7 @@ func TestList(t *testing.T) {
 			t.Fatalf("report %+v search %+v", got, got.Search)
 		}
 		c := got.Tasks[0].Candidates
-		if c[0].File != suite || c[0].Line != 5 || c[0].Dir != "services/catalog" || strings.Join(c[0].Args, " ") != "go test -count=1 -run ^TestCreate$ ." || c[1].File != "web/test_api.py" || c[1].Line != 1 || len(c[1].Args) > 0 {
+		if c[0].Basis != "method_and_path" || c[1].Basis != "method_call" || c[0].File != suite || c[0].Line != 5 || c[0].Dir != "services/catalog" || strings.Join(c[0].Args, " ") != "go test -count=1 -run ^TestCreate$ ." || c[1].File != "web/test_api.py" || c[1].Line != 1 || len(c[1].Args) > 0 {
 			t.Fatal(c)
 		}
 	}

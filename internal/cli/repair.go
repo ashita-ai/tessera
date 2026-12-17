@@ -146,7 +146,7 @@ func writeRepairText(w io.Writer, p localreview.RepairReport) error {
 		}
 		fmt.Fprintln(w, "  Check ", task.Test)
 		for _, c := range task.Candidates {
-			fmt.Fprintf(w, "  Possible test  %s:%d", c.File, c.Line)
+			fmt.Fprintf(w, "  Possible test  %s:%d  (%s)", c.File, c.Line, c.Basis)
 			if len(c.Args) > 0 {
 				fmt.Fprintf(w, "  cwd %q  argv %q", c.Dir, c.Args)
 			}

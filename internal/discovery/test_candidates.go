@@ -13,10 +13,11 @@ import (
 // TestCandidate is an exact literal in a test file. A fixture or a different
 // service can use the same route. Never add these sites to the caller index.
 type TestCandidate struct {
-	File string   `json:"file"`
-	Line int      `json:"line"`
-	Dir  string   `json:"cwd,omitempty"`
-	Args []string `json:"argv,omitempty"`
+	Basis string   `json:"basis"`
+	File  string   `json:"file"`
+	Line  int      `json:"line"`
+	Dir   string   `json:"cwd,omitempty"`
+	Args  []string `json:"argv,omitempty"`
 }
 
 const RouteTestBytes = 256 << 10
@@ -32,12 +33,23 @@ func MatchRouteTests(tree fs.FS, file string, budget int, hits map[string][]Test
 		return 0, false
 	}
 	var tests []goTestSpan
-	visitTestRouteLiterals(file, data, func(key string, line int) {
+	visitTestRouteLiterals(file, data, func(key string, line int, basis string) {
 		list, wanted := hits[key]
-		if !wanted || len(list) >= 3 || len(list) > 0 && list[len(list)-1].File == file {
+		if !wanted {
 			return
 		}
-		c := TestCandidate{File: file, Line: line}
+		// A suite name is often followed by the request itself. Prefer
+		// the first method/path pair in this file, even in the last slot.
+		if n := len(list); n > 0 && list[n-1].File == file {
+			prev := list[n-1].Basis
+			if prev == "method_call" || prev == "method_and_path" || (basis != "method_call" && basis != "method_and_path") {
+				return
+			}
+			list = list[:n-1]
+		} else if n >= 3 {
+			return
+		}
+		c := TestCandidate{File: file, Line: line, Basis: basis}
 		if strings.HasSuffix(file, "_test.go") {
 			if tests == nil {
 				tests = goTestFunctions(data)

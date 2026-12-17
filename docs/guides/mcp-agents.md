@@ -432,6 +432,8 @@ If many blocked contracts reference the same sibling file, the short plan shows 
 
 To find existing tests, pass `{"tests":true}` to `tessera_repair` or run `tessera repair --tests -f text`. The optional search reads tracked Go, Python, JavaScript and TypeScript test files from the candidate revision. It looks for the exact method and path in each displayed task. A literal may belong to a fixture or a different service. Dynamic URLs and concrete IDs in place of path parameters can be missed.
 
+Check each candidate’s `basis`. A JavaScript `suite_title` or `test_title` and a standalone `route_literal` can help locate tests. Within each file Tessera prefers a `method_call` such as `client.get("/books")` or an adjacent `method_and_path` pair. A call may configure a mock. Read the assertion and run the test before claiming coverage.
+
 Check `test_search` for skipped files. The search reads up to 128 eligible files, 256 KiB each and 4 MiB total, and returns at most three sites per route. In a trusted checkout at the same revision, use a Go candidate’s `cwd` and `argv` as separate arguments without shell interpolation. Verify that the named test actually ran and asserted the affected behavior. Test matches never change the gate.
 
 For a shell workflow, save a JSON snapshot outside the checkout. The first command can return a failing exit status and still write the complete comparison.

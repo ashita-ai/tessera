@@ -114,6 +114,7 @@ try {
     assert.equal(task.rule, "RESPONSE_ENUM_VALUE_ADDED");
     assert.equal(task.operation, "GET /api/v2/triggers");
     const test = task.test_candidates[0];
+    assert.equal(test.basis, "method_call");
     assert.match(line(test.file + ":" + test.line), /http\.get\("\/api\/v2\/triggers"/);
     const detail = await call("review", { finding_id: task.finding_id, expected_review: plan.review_id });
     assert.equal(detail.findings[0].operation, "GET /api/v2/triggers");

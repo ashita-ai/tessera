@@ -45,3 +45,33 @@ func TestRouteCandidateLimits(t *testing.T) {
 		t.Fatal(hits)
 	}
 }
+
+func TestCandidateBasis(t *testing.T) {
+	for _, tc := range []struct {
+		body, basis string
+		line        int
+	}{
+		{"describe('GET /books', ()=>{})", "suite_title", 1},
+		{"test.only('GET /books', ()=>{})", "test_title", 1},
+		{"describe.skip('GET /books', ()=>{})", "suite_title", 1},
+		{"const fixture='GET /books'", "route_literal", 1},
+		{"client.request('GET','/books')", "method_and_path", 1},
+		{"describe('GET /books', ()=>{\n client.get('/books')\n client.get('/books')\n})", "method_call", 2},
+		{"describe('GET /books', ()=>{\n client.get('/books' + suffix)\n})", "suite_title", 1},
+		{"const fake = prefix + 'GET /books'", "", 0},
+		{"const fake = 'GET /books' + suffix", "", 0},
+	} {
+		const file = "books.spec.ts"
+		tree := fstest.MapFS{file: {Data: []byte(tc.body)}}
+		hits := map[string][]TestCandidate{"GET /books": {{File: "first"}, {File: "second"}}}
+		MatchRouteTests(tree, file, RouteTestBytes, hits)
+		list := hits["GET /books"]
+		if tc.line == 0 {
+			if len(list) != 2 {
+				t.Fatal(tc.body, list)
+			}
+		} else if len(list) != 3 || list[2].Line != tc.line || list[2].Basis != tc.basis {
+			t.Fatal(tc.body, list)
+		}
+	}
+}
