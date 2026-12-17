@@ -29,16 +29,18 @@ export PATH="$HOME/.local/bin:$PATH"
 
 # From the project you want to understand
 cd /path/to/project
-tessera explore .
+tessera preflight
 ```
 
-Open the URL printed in that terminal. Use **API map → Trace code** to follow a call from a file and line, or **Recent changes** to investigate a clean Git checkout. Stop the temporary server with Ctrl+C. No live traffic, database setup or running application is required.
+Read the JSON report. It checks tracked edits against `HEAD` or looks for recent changes on a clean checkout. To follow a call, run `tessera preflight path/to/client.ts:42` with a real file and line. Look at `impact` for source locations and `matched_review` for related findings. The gate covers the entire comparison.
+
+For a browser view, run `tessera explore .` and open the printed URL. Use **API map → Trace code** to follow a call from a file and line, or **Recent changes** to investigate a clean Git checkout. Stop the temporary server with Ctrl+C. No live traffic, database setup or running application is required.
 
 **Want a known result first?** [Trace a broken bookshop client](docs/getting-started/first-review.md) in a disposable checkout. To try a team approval flow without any files, run `tessera demo`.
 
 | Question | Where to start |
 |---|---|
-| Who could break if I edit this line? | [Connect a coding agent](#mcp-for-ai-agents) and ask for a trace. |
+| Who could break if I edit this line? | Run `tessera preflight file:line` or [connect a coding agent](#mcp-for-ai-agents). |
 | What changed in my working tree? | `tessera review -f brief` compares tracked files with `HEAD`. Stage new files first. |
 | What changed in the latest commit? | `tessera review --head HEAD -f brief` compares with the first parent. |
 | How do I gate pull requests in CI? | Add `ashita-ai/tessera@v2` for [sticky PR comments without a server](docs/guides/ci-cd.md#github-action-no-server-required), or run `tessera review -f markdown`. |

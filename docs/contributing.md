@@ -78,6 +78,8 @@ mkdocs build --strict
 
 ## Measuring discovery changes
 
+With Node 22, `make test-client` calls every method of Tessera’s frontend API against a local fetch stub. It compares the resulting HTTP methods and normalized paths with the static scan. It makes no requests to a running server. Add argument fixtures in `scripts/check-client.mjs` for methods that require structured inputs.
+
 `make test-projects` scans each pinned public repository twice and checks expected calls, handlers and contract changes. It requires Git, jq and Helm. Set `TESSERA_SAMPLES_DIR` to a directory of checkouts named after the repositories to reuse local copies. The [CI workflow](https://github.com/ashita-ai/tessera/actions/workflows/ci.yml) also offers the `public_projects` input for manual runs.
 
 Run `go test -run '^$' -bench '^BenchmarkAutoDetect$' -benchmem ./internal/discovery` to scan a synthetic catalog and a client with 120 distinct calls. To use an existing checkout, prefix the command with `TESSERA_BENCH_REPO=/path/to/project`. The benchmark reports the number of nodes, contracts and operation-level caller links alongside runtime and allocations. Check the counts before drawing conclusions about performance.

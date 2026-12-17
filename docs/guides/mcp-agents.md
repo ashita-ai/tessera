@@ -4,6 +4,20 @@ Start with the question “If I change this field, who could break?” An agent 
 
 [Try a complete example](../getting-started/first-review.md) with one broken caller and an unchanged operation for comparison.
 
+## Start from a shell
+
+An agent with shell access can get the same preflight JSON as a local MCP session. In the [bookshop checkout](../getting-started/first-review.md), try these checks.
+
+```sh
+tessera preflight
+tessera preflight services/storefront/client.ts:4 --expected-base "$(git rev-parse HEAD)"
+tessera preflight --head HEAD --freeze
+```
+
+The last command needs a commit with a parent. Use `--local DIR` to select another project. Paths are relative to its root. Use `--limit` to show 1–10 results. Stage new files before review. A failed gate prints the report to stdout and exits nonzero. A passing gate can still accompany a source warning or an unresolved location.
+
+For a line query, inspect `impact`, `matched_review.matched_total` and `matched_review.other_findings`. A location can have zero matches while another change fails the repository gate. Rerun without a location to find it. To page through evidence in a shell, use `tessera review -f brief --finding ID` with the same comparison options.
+
 ## Connect a checkout
 
 In the checkout the agent should read, run the following command with the installed binary.
@@ -28,6 +42,8 @@ The command prints JSON with absolute paths and exits. Review the paths before s
 If the client accepts `mcpServers`, merge just the `tessera` entry into its settings. Keep existing servers. Otherwise enter `command` and each `args` item separately in its stdio settings. Restart the client connection and look for `tessera_preflight`. The client runs the process and sends JSON-RPC over standard input. Running the command without `--print-config` in a terminal waits for those messages.
 
 This configuration reads one directory selected at startup. It works offline without importing a map, opening a database or starting the application. Git is required for comparisons. A directory without a local commit offers preflight, context and impact. Restart the client after creating the first commit to enable Git tools. For a fixed comparison, add `"--base", "origin/main", "--head", "HEAD"` to the arguments. Tessera resolves explicit revisions at startup. Without `--head`, context and review reread local files on each call. Without either flag, the baseline follows local `HEAD`.
+
+To catch a stale connection, pass the full SHA you expect as `expected_base` to `tessera_preflight`, `tessera_review` or `tessera_watch`. A mismatch stops the check before a freeze can pin the wrong base. The assertion leaves revision selection to the configured comparison or `commit`. For a history row use its `base_commit`. This checks only the base. Verify `head_commit` too and recheck after working files change.
 
 Try this prompt on a clean repository.
 
@@ -123,11 +139,11 @@ Start with **`tessera_preflight`** as the one-call entry point, then drill down 
 
 ### Find a removed HTTP registration
 
-1. Inspect `history.route_search`. Tessera looks for disappearing routes in changed Go, Java, JavaScript, TypeScript and Python files. It compares both service snapshots for up to three of the newest candidate pairs. A move within one service can leave the same route available.
+1. Inspect `history.route_search`. Tessera looks for disappearing routes in changed Go, Java, JavaScript, TypeScript and Python files. A disappearing literal key in a Go response is also a candidate. Tessera compares both service snapshots for up to three of the newest candidate pairs. A move within one service can leave the same route available.
 2. Compare `checked_pairs` with `candidate_pairs`. If `limited` is true, some checks were skipped. Zero candidates with `limited: true` means the search was unavailable. The search has an 18-second budget inside the history deadline, with limits of 4,096 file versions, 2 MiB per file and 64 MiB total.
 3. For a row with `missing_registrations`, pass `head_commit` as `commit` to `tessera_review`. If `example.rule` is `REGISTRATION_MISSING`, include `example.finding_id` as `finding_id` to jump to the evidence. Check the previous provider and callers before deciding how to respond.
 
-History can miss changes to mounts, ownership or dynamic routes. An empty list cannot establish compatibility. For a specific revision, start a local session with `--head <commit>` and use `tessera_review` directly. Add `freeze: true` to fail the gate on missing registrations.
+Rows with `removed_response_keys` or `response_maps_unresolved` also support replay with `commit` and `example.finding_id`. A helper edit alone may escape candidate selection. History can miss changes to mounts, ownership or dynamic routes. An empty list cannot establish compatibility. For a specific revision, start a local session with `--head <commit>` and use `tessera_review` directly. Add `freeze: true` to fail the gate on missing registrations.
 
 For a contract edit, read `breaking_count` and `warning_count` separately. A warning can warrant a test even if the gate passes. A missing warning count means zero. If the entry includes `example`, you can open one concrete finding in the same MCP session.
 
@@ -182,6 +198,17 @@ In the [bookshop](../getting-started/first-review.md), call `tessera_impact` wit
 The three locations identify the request, response body and property access. Trace any of them. Tessera recognizes a narrow set of JavaScript and TypeScript patterns, including an awaited `fetch` followed by `response.json()` and a direct return, or an imported Axios method with a direct `response.data` access. It can also follow an inline React Query function that returns that body. Aliases, transformations, dynamically selected keys and multiple calls on one line can leave gaps.
 
 In `tessera_review`, look for `possible_read` on the caller evidence for an affected top-level property of a documented JSON success response. These locations refer to the **base revision**. Check the caller with a complete response where the property is absent or null. The hint cannot establish runtime usage, change `field_usage` or narrow the gate.
+
+For JavaScript and TypeScript calls, Tessera also follows one same-file helper that passes the URL straight to global `fetch`. A literal method, a simple options factory and certain forwarded option spreads can identify the verb. A rewritten URL or an unknown method can leave the call unresolved. Verify the client actually reads a field before claiming that a change breaks it.
+
+### Check a Go response map
+
+Trace a literal key in a Go `net/http` handler. Look for `response_keys` with the key and encoder locations. Tessera follows a top-level `json.NewEncoder(w).Encode` or one same-package writer helper, including a forwarded HTTP 200 status. It checks up to 128 literal top-level keys in a string-keyed map. Nested fields, value changes and arbitrary control flow are outside this check.
+
+* `GO_RESPONSE_KEY_REMOVED` means the old map had a key the new one lacks. Read the base and target locations. A matching `possible_read` on a caller can help select a test. Field usage remains unverified. Run the old client against a complete response from the new handler and check an unchanged operation.
+* `GO_RESPONSE_MAP_UNRESOLVED` means the route remains but its previous response map can no longer be compared. Inspect both versions. A computed key is one example.
+
+Check `coverage.response_maps_compared`, `removed_response_keys` and `response_maps_unresolved` when present. Only previously recognized maps on surviving routes qualify. Both findings block a freeze. On a watch in `any` mode they produce `source_hint` and `incomplete` respectively. A breaking-only watch checks contracts.
 
 ### Check a response key before deleting it
 
