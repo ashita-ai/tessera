@@ -133,6 +133,7 @@ export interface GoJSONScan {
   issues: {
     location: string;
     message: string;
+    removed_tags?: { key: string; symbol: string; base: string }[];
     codecs?: { method: string; base?: string; target?: string; changed: boolean; ambiguous?: boolean }[];
   }[];
   error?: string;

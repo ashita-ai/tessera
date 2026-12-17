@@ -116,7 +116,7 @@ const (
 
 type BriefFinding struct {
 	codecLinks   []codecLink
-	codecIssue   *wire.Issue
+	goIssue      *wire.Issue
 	PossibleMove *discovery.RouteMove `json:"possible_move,omitempty"`
 	Watch        *WatchArguments      `json:"watch_arguments,omitempty"`
 	Reference    *ReferenceSites      `json:"unresolved_reference,omitempty"`
@@ -139,6 +139,7 @@ type BriefFinding struct {
 // Target and CandidateRead refer to the candidate (including its deployment probes).
 // Registration, call and decode locations refer to the base revision.
 type BriefEvidence struct {
+	JSONKey       string                     `json:"json_key,omitempty"`
 	Changed       bool                       `json:"changed,omitempty"`
 	Ambiguous     bool                       `json:"ambiguous,omitempty"`
 	CandidateRead *discovery.NewResponseRead `json:"candidate_read,omitempty"`
@@ -673,7 +674,7 @@ func (b *Brief) wireScan(r *Report) {
 		for _, issue := range w.Issues {
 			f := BriefFinding{priority: skippedPackage, Kind: "incomplete", Rule: "GO_JSON_GAP", Path: issue.Location, Summary: issue.Message, Action: "Inspect this Go package manually before relying on its JSON compatibility."}
 			if len(issue.Codecs) > 0 {
-				f.codecIssue = &issue
+				f.goIssue = &issue
 				f.Action = "Inspect the custom encoding methods. Send full requests in both rollout orders and assert decoded values, including missing and null fields."
 				for _, method := range issue.Codecs {
 					b.evidence(&f, BriefEvidence{Kind: "custom_codec", Symbol: method.Method, Base: method.Base, Target: method.Target, Changed: method.Changed, Ambiguous: method.Ambiguous})
@@ -684,6 +685,13 @@ func (b *Brief) wireScan(r *Report) {
 				}
 				for _, link := range f.codecLinks {
 					b.evidence(&f, BriefEvidence{Kind: "type_reference", Provenance: ProvenanceLocalStatic, Producer: link.watch.Service, Operation: link.watch.Operation, Target: link.registration})
+				}
+			}
+			if len(issue.RemovedTags) > 0 {
+				f.goIssue = &issue
+				f.Action = "Check whether embedded fields or encoding methods still supply these keys. Test both rollout orders and assert decoded values."
+				for _, tag := range issue.RemovedTags {
+					b.evidence(&f, BriefEvidence{Kind: "removed_json_tag", Provenance: ProvenanceLocalStatic, Base: tag.Base, Symbol: tag.Symbol, JSONKey: briefText(tag.Key), FieldUsage: "unverified"})
 				}
 			}
 			b.appendFinding(f, wireGapID(issue))

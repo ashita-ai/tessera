@@ -185,3 +185,37 @@ func preview(w http.ResponseWriter,r *http.Request){json.NewEncoder(w).Encode(mo
 		t.Fatalf("untracked evidence contaminated the comparison %+v", f)
 	}
 }
+
+func TestOpaqueEmbeddedModelShowsOnlyDeclarationEvidence(t *testing.T) {
+	p := newRangeFixture(t)
+	p.write("model.go", "package model\ntype Book struct {\n other.Metadata\n ID int `json:\"book_id\"`\n Title string `json:\"title\"`\n}\n")
+	base := p.save()
+	p.write("model.go", "package model\ntype Book struct {\n other.Metadata\n}\ntype Author struct { Name string }\n")
+	pr, err := NewProject(t.Context(), p.dir, "HEAD", "", false, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := mcp.PreflightRequest{ExpectedBase: base, Locations: []mcp.SourceLocation{{File: "model.go", Line: 3}, {File: "model.go", Line: 5}}}
+	r := runPreflight(t, pr, req)
+	if r.Gate != "pass" || r.Status != "incomplete" || r.MatchedReview.MatchedTotal != 1 || r.Locations[1].MatchedTotal != 0 || r.MatchedReview.Coverage.Breaking != 0 || r.MatchedReview.Coverage.Groups != 0 {
+		t.Fatalf("gap %+v", r)
+	}
+	f := r.MatchedReview.Findings[0]
+	if f.Rule != "GO_JSON_GAP" || f.FieldTest != nil || f.Watch != nil || len(f.Evidence) != 2 || !strings.Contains(r.NextAction, "embedded fields") {
+		t.Fatalf("unexpected finding %+v", f)
+	}
+	for i, key := range []string{"book_id", "title"} {
+		raw, err := pr.Review(t.Context(), mcp.ReviewRequest{ExpectedBase: base, FindingID: f.ID, Limit: 1, Offset: i, Freeze: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		page := raw.(Brief)
+		if page.Gate != "fail" || page.Status != "incomplete" || len(page.Findings) != 1 || len(page.Findings[0].Evidence) != 1 || page.Next != 1-i {
+			t.Fatalf("page %d %+v", i, page)
+		}
+		e := page.Findings[0].Evidence[0]
+		if e.Kind != "removed_json_tag" || e.Base != []string{"model.go:4", "model.go:5"}[i] || e.FieldUsage != "unverified" || e.JSONKey != key || e.Target != "" || !strings.HasPrefix(e.Symbol, "Book.") {
+			t.Fatalf("tag %d %+v", i, e)
+		}
+	}
+}

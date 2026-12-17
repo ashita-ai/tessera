@@ -18,7 +18,7 @@ export function prepareReview(cwd) {
   const handler = join(cwd, "services/catalog/routes.ts");
   const codec = join(cwd, "services/catalog/codec.go");
   const writeCodec = key => writeFileSync(codec, `package catalog
-type Label struct { Value string \`json:"value"\` }
+type Label struct { Value string \`json:"${key}"\` }
 func (v Label) MarshalJSON() ([]byte, error) { return encode(v.Value, "${key}") }
 `);
   const restore = () => {
@@ -116,6 +116,8 @@ def progress():
     await dialog.getByText("MarshalJSON changed").waitFor();
     const gap = dialog.getByRole("region", { name: "Go JSON changes" });
     assert.match(await gap.innerText(), /Target · services\/catalog\/codec.go:3/);
+    assert.match(await gap.innerText(), /value on Label.Value · Base services\/catalog\/codec.go:2/);
+    assert.match(await gap.innerText(), /may still supply these keys/);
     assert.equal(await gap.evaluate(el => el.scrollWidth - el.clientWidth), 0);
     restore();
     await dialog.getByRole("button", { name: "Check again" }).click();

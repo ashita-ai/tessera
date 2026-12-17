@@ -546,8 +546,12 @@ func renderEvidence(e BriefEvidence) string {
 			sb.WriteString(mdCode(s, false))
 		}
 
-	case "field", "decode", "encode", "response", "handler", "custom_codec", "type_reference":
+	case "field", "decode", "encode", "response", "handler", "custom_codec", "type_reference", "removed_json_tag":
 		switch e.Kind {
+		case "removed_json_tag":
+			sb.WriteString("Removed tag ")
+			sb.WriteString(mdCode(sanitizeSingleLine(e.JSONKey), false))
+			sb.WriteString(" (wire effect unknown) on")
 		case "type_reference":
 			sb.WriteString("Type reference · target registration")
 		case "custom_codec":

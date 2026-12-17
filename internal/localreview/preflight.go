@@ -240,7 +240,7 @@ func preflightMatchesFinding(f BriefFinding, file string, line int, impact Impac
 	if impact.Total > 0 && findingMatchesImpactOps(f, hits) {
 		return true
 	}
-	if issue := f.codecIssue; issue != nil {
+	if issue := f.goIssue; issue != nil {
 		// Match the target method body even if its evidence is on another
 		// page. An old line number could now point to unrelated code.
 		inSpan := func(loc string, end int) bool {

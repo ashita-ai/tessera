@@ -110,9 +110,9 @@ test("Go JSON gaps can be found by custom method and either revision", () => {
   const issue = { location: "item.go:12", message: "Skipped Item", codecs: [
     { method: "UnmarshalJSON", base: "old.go:9", target: "new.go:4", changed: true },
     { method: "MarshalText", ambiguous: true, changed: false },
-  ] };
+  ], removed_tags: [{ key: "order_id", symbol: "Item.OrderID", base: "fields.go:8" }] };
   const issues = [{ location: "other.go:2", message: "Cannot parse" }, issue];
-  for (const query of [" UNMARSHALJSON ", "old.go", "new.go:4", "marshaltext"]) {
+  for (const query of [" UNMARSHALJSON ", "old.go", "new.go:4", "marshaltext", "order_id", "item.orderid", "fields.go:8"]) {
     assert.deepEqual(filterWireIssues(issues, query), [issue]);
   }
   assert.deepEqual(filterWireIssues(issues, "unrelated"), []);

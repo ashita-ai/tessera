@@ -64,7 +64,9 @@ function ScanIssues({ scan }: { scan: GoJSONScan }) {
       <p role="alert" className="text-amber">
         {scan.error && <>{scan.error} </>}
         {count > 0 && <>{count} scan {count === 1 ? "issue" : "issues"}. </>}
-        Some Go JSON changes may be missing. Check the source and Git base, then choose Check again.
+        {scan.error || scan.issues.some(issue => !issue.codecs?.length && !issue.removed_tags?.length)
+          ? "Some Go JSON changes may be missing. Check the source and Git base, then choose Check again."
+          : "Check the actual payloads. The Go declarations alone cannot establish compatibility."}
       </p>
       {count > 1 && (
         <button type="button" className="py-1 font-medium text-accent hover:underline" aria-expanded={open}
@@ -86,7 +88,18 @@ function ScanIssues({ scan }: { scan: GoJSONScan }) {
                     {codec.ambiguous && <p>Multiple declarations. Check build variants.</p>}
                   </div>
                 ))}
-                {!!issue.codecs?.length && <p>Test both rollout orders and verify the decoded values.</p>}
+                {!!issue.removed_tags?.length && (
+                  <div className="space-y-1">
+                    <p className="font-medium text-t1">Removed JSON tags</p>
+                    <ReviewPage rows={issue.removed_tags} label="removed tags">
+                      {tags => tags.map(tag => (
+                        <p key={tag.key}><code className="select-all text-t1">{tag.key}</code> on {tag.symbol} · Base <code className="select-all">{tag.base}</code></p>
+                      ))}
+                    </ReviewPage>
+                    <p>Embedded fields or custom methods may still supply these keys.</p>
+                  </div>
+                )}
+                {(!!issue.codecs?.length || !!issue.removed_tags?.length) && <p>Test both rollout orders and verify the decoded values.</p>}
               </div>
             ))}
           </ReviewList>

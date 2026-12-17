@@ -131,6 +131,9 @@ func writePreflightText(w io.Writer, r localreview.PreflightReport) error {
 			line("    Possible move to %s at %s  ·  %s in %s:%d", m.Route, m.Registration, m.TargetHandler.Name, m.TargetHandler.File, m.TargetHandler.Start)
 		}
 		for _, e := range f.Evidence {
+			if e.Kind == "removed_json_tag" {
+				line("    Removed tag %q on %s  ·  base %s  ·  wire effect unknown", e.JSONKey, e.Symbol, e.Base)
+			}
 			if e.Kind == "type_reference" {
 				line("    Type reference for %s  ·  %s registered at %s", e.Producer, e.Operation, e.Target)
 			}

@@ -180,6 +180,13 @@ func printWireScan(w io.Writer, scan *localreview.WireScan) {
 			break
 		}
 		fmt.Fprintf(w, "  [incomplete] %s  %s\n", issue.Location, issue.Message)
+		for j, tag := range issue.RemovedTags {
+			if j >= 3 {
+				fmt.Fprintf(w, "    %d more removed tags. Use --format json.\n", len(issue.RemovedTags)-j)
+				break
+			}
+			fmt.Fprintf(w, "    Removed tag %q on %s  ·  base %s  ·  wire effect unknown\n", tag.Key, tag.Symbol, tag.Base)
+		}
 		for _, m := range issue.Codecs {
 			fmt.Fprintln(w, "   ", codecLabel(m.Method, m.Base, m.Target, m.Changed, m.Ambiguous))
 		}
