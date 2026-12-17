@@ -2,7 +2,7 @@ import { useMemo, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { api, type GraphNode } from "@/lib/api";
-import { ExploreReviewAction } from "./ExploreReview";
+import { ExploreReviewAction } from "./ExploreReviewAction";
 import { TraceCode } from "./TraceCode";
 import { parseLocation, traceExample, traceSearch } from "@/lib/impact";
 import { cachedHealthQuery, initialScanQuery } from "@/lib/explore";
