@@ -35,6 +35,7 @@ type codeSignals struct {
 	locations        map[string]string
 	duplicateRoutes  map[string]bool
 	calls            []httpCall
+	sdkMethods       map[string][]SDKMethod
 	sdkOperations    map[string]bool // generated SDK surface, never evidence of a call
 	envVars          map[string]bool
 	databases        map[string]bool
@@ -749,6 +750,12 @@ func analyzeCodebase(
 
 		sig.responses.resolveAliases()
 		res.RouteLocations[rec.name] = sig.locations
+		if len(sig.sdkMethods) > 0 {
+			if res.SDKMethods == nil {
+				res.SDKMethods = map[string]map[string][]SDKMethod{}
+			}
+			res.SDKMethods[rec.name] = sig.sdkMethods
+		}
 		for key, location := range sig.locations {
 			// HEAD shares a handler with GET in many routers but never returns a body.
 			if strings.HasPrefix(key, "HEAD ") {

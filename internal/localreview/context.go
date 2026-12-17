@@ -35,6 +35,7 @@ type CheckoutContext struct {
 }
 
 type ContextCoverage struct {
+	SDKMethods          int `json:"generated_sdk_methods,omitempty"`
 	MessageDeclarations int `json:"message_declarations,omitempty"`
 	ServiceLinks        int `json:"service_links"`
 	Services            int `json:"services"`
@@ -46,11 +47,14 @@ type ContextCoverage struct {
 	FilteredEntries     int `json:"filtered_entries"`
 }
 
+const sdkNote = "Generated SDK methods describe possible requests only. Check imports and actual invocations before claiming usage."
+
 const pathCheckNote = "Path checks are literal URI comparisons in source. A guard may reject the request. Only the parent operation is registered. Possible requests match a method and path with an unknown destination."
 
 // Project only source coordinates and API identities. Discovery also holds
 // raw manifests, parser diagnostics, environment hints and owner identities.
 type ContextHit struct {
+	SDK            *SDKSurface            `json:"generated_sdk,omitempty"`
 	Message        discovery.MessageCodec `json:"message,omitzero"`
 	RequestHint    string                 `json:"possible_request,omitempty"`
 	InvocationHint string                 `json:"possible_invocation,omitempty"`
@@ -261,6 +265,9 @@ func (index *contextIndex) search(query string) CheckoutContext {
 	r.Results = []ContextHit{}
 	for _, hit := range index.base.Results {
 		if query == "" || hit.matches(query) {
+			if query == "" {
+				hit.SDK = nil
+			}
 			r.Results = append(r.Results, hit)
 		}
 	}
@@ -340,6 +347,16 @@ func (index *contextIndex) collect(tree fs.FS, found *discovery.AutoDetectResult
 		for _, k := range keys {
 			if !slices.ContainsFunc(ops[k], func(hit ContextHit) bool { return hit.SpecPath == file }) {
 				ops[k] = append(ops[k], ContextHit{Source: "contract", Producer: k.service, Operation: k.key, SpecPath: file})
+			}
+		}
+	}
+	// Attach SDK coordinates only to an unambiguous, verified operation
+	// from the same service. Do not manufacture a call or an extra row.
+	for k, rows := range ops {
+		if len(rows) == 1 && rows[0].SpecPath != "" {
+			rows[0].SDK = matchingSDK(found, k)
+			if sdk := rows[0].SDK; sdk != nil {
+				r.Coverage.SDKMethods += len(sdk.Methods)
 			}
 		}
 	}
@@ -449,6 +466,11 @@ func (r *CheckoutContext) finalize(query string, limit, offset int, sourceOnly b
 			r.NextAction = "Inspect the enum and codec source. Check both encode and decode at the deployed protocol version."
 		}
 	}
+	if slices.ContainsFunc(r.Results, func(h ContextHit) bool { return h.SDK != nil }) {
+		r.Unknowns = append(r.Unknowns, sdkNote)
+	} else if query == "" && r.Coverage.SDKMethods > 0 {
+		r.Unknowns = append(r.Unknowns, "Search by operation or generated SDK method for serializer locations. Generated methods do not establish usage.")
+	}
 	if r.Coverage.InvalidSpecs > 0 {
 		r.Unknowns = append(r.Unknowns, "Some API files failed validation. Unverified declarations are literal method locations only. Inspect the document before relying on them.")
 	}
@@ -469,6 +491,9 @@ func (r *CheckoutContext) finalize(query string, limit, offset int, sourceOnly b
 
 func (h ContextHit) rank(query string) int {
 	score := 0
+	if h.SDK != nil && query != "" && slices.ContainsFunc(h.SDK.Methods, func(m discovery.SDKMethod) bool { return strings.EqualFold(m.Name, query) }) {
+		score = 32
+	}
 	if h.Source == "message_codec" && query != "" {
 		if strings.EqualFold(h.Message.Name, query) || strings.EqualFold(h.Message.Codec, query) || query == fmt.Sprintf("opcode %d", h.Message.Opcode) {
 			return 32
@@ -534,6 +559,13 @@ func (r *CheckoutContext) add(hit ContextHit) {
 	r.Results = append(r.Results, hit)
 }
 func (hit ContextHit) matches(query string) bool {
+	if hit.SDK != nil {
+		for _, m := range hit.SDK.Methods {
+			if strings.Contains(strings.ToLower(m.Name), query) || strings.Contains(strings.ToLower(m.Definition), query) || strings.Contains(strings.ToLower(m.Serializer), query) {
+				return true
+			}
+		}
+	}
 	if hit.Source == "message_codec" && strings.HasPrefix(query, "opcode ") {
 		return query == fmt.Sprintf("opcode %d", hit.Message.Opcode)
 	}
@@ -546,4 +578,30 @@ func (hit ContextHit) matches(query string) bool {
 		}
 	}
 	return false
+}
+
+type SDKSurface struct {
+	Methods []discovery.SDKMethod `json:"methods"`
+	Omitted int                   `json:"omitted,omitempty"`
+}
+
+// Filter locations independently. An unsafe path should not suppress the
+// underlying contract or an unrelated caller.
+func matchingSDK(found *discovery.AutoDetectResult, k reviewOperation) *SDKSurface {
+	items := found.SDKMethods[k.service][k.key]
+	if len(items) == 0 {
+		return nil
+	}
+	var result SDKSurface
+	for _, m := range items {
+		if len(result.Methods) >= 4 || !safeContextHit(ContextHit{Producer: k.service, Handler: m.Name, Declaration: m.Definition, Call: m.Serializer}) {
+			result.Omitted++
+			continue
+		}
+		result.Methods = append(result.Methods, m)
+	}
+	if len(result.Methods) == 0 {
+		return nil
+	}
+	return &result
 }

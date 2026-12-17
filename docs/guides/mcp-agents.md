@@ -264,6 +264,12 @@ In addition to Spring mappings, Tessera recognizes concrete classes directly ext
 
 When a pinned discovery snapshot exceeds 512 MiB, Tessera retries without common media, font and archive extensions. The same size and entry limits apply. Use the relevant source subtree if the remaining inputs are still too large.
 
+### Trace a generated Python SDK method
+
+When coverage includes `generated_sdk_methods`, search `tessera_context` for an operation or a Python method such as `Books.get_book`. The overview omits per-method details. A match can include up to four entries in `generated_sdk.methods`. Pass either the definition or the serializer location to `tessera_impact` to trace the corresponding operation. Check `omitted` for additional methods.
+
+This lookup recognizes OpenAPI Generator classes with literal `param_serialize` calls and direct forwarding from the primary method. It requires a unique validated contract for the same service and operation. Generated bindings show what the client can request. Check imports, method calls and real assertions separately. A generated test with only a docstring and `pass` exercises nothing.
+
 ### Follow a Java message to its codec
 
 For a native protocol, try `tessera_context` with `{"query":"opcode 7"}`, the enum constant or a codec symbol. An exact decimal opcode lookup keeps 1 separate from 10. The scanner recognizes Java enum tables with literal opcode, request or response direction and a static codec member, in files assigned to a service. It retains up to 4,096 declarations. A build file alone does not establish a service.

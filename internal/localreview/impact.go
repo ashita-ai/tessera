@@ -54,6 +54,7 @@ type HandlerWrite struct {
 }
 
 type ImpactHit struct {
+	SDK             *SDKSurface `json:"generated_sdk,omitempty"`
 	readFields      map[string]bool
 	goKeys          []discovery.GoResponseKey
 	ResponseKeys    []discovery.GoResponseKey `json:"response_keys,omitempty"`
@@ -389,6 +390,11 @@ func buildImpactIndex(tree fs.FS, found *discovery.AutoDetectResult, queries []i
 	if index.invalid {
 		joinInvalidRoutes(hits)
 	}
+	for k, hit := range hits {
+		if len(hit.Specs) == 1 && hit.Specs[0].Valid {
+			hit.SDK = matchingSDK(found, k)
+		}
+	}
 	index.wireDefs, index.wireTruncated = indexGoWireDefs(tree, hits)
 	if index.wireTruncated {
 		checked := map[string]bool{}
@@ -535,6 +541,9 @@ func (r *ImpactReport) trace(index *impactIndex, q impactQuery, limit, offset in
 	filtered := false
 	for _, entry := range index.hits {
 		h := *entry
+		if h.SDK != nil && slices.ContainsFunc(h.SDK.Methods, func(m discovery.SDKMethod) bool { return q.matches(m.Definition) || q.matches(m.Serializer) }) {
+			h.mark("generated_sdk")
+		}
 		for _, reg := range h.Registrations {
 			if q.matches(reg.Location) {
 				h.mark("registration")
@@ -680,6 +689,9 @@ func (r *ImpactReport) trace(index *impactIndex, q impactQuery, limit, offset in
 	}
 	if slices.ContainsFunc(r.Results, func(h *ImpactHit) bool { return h.Omitted > 0 }) {
 		r.Unknowns = append(r.Unknowns, "Some locations are omitted. Search tessera_context by operation to page through call sites.")
+	}
+	if slices.ContainsFunc(r.Results, func(h *ImpactHit) bool { return h.SDK != nil }) {
+		r.Unknowns = appendUnique(r.Unknowns, sdkNote)
 	}
 	if index.invalid {
 		r.Unknowns = append(r.Unknowns, "Some contracts failed validation. Literal declarations in those files are unverified.")
