@@ -261,7 +261,7 @@ func runServer(cmd *cobra.Command, cfg config.Config, start serverStart) error {
 				"edges", len(scanResp.Dependencies),
 			)
 		} else if info := cfg.Explore; info != nil && info.ReviewHead != "" {
-			err = localreview.WithSnapshot(ctx, primaryScan, info.ReviewHead, func(tree fs.FS) error {
+			err = localreview.DiscoverySnapshot(ctx, primaryScan, info.ReviewHead, func(tree fs.FS) error {
 				var scanErr error
 				scanResp, scanErr = syncer.ExploreRevision(ctx, primaryScan, info.ReviewHead, tree)
 				return scanErr

@@ -78,7 +78,7 @@ func (r *Report) compareRoutes(ctx context.Context, dir string, base *reviewCall
 		return ctx.Err()
 	}
 	if head != "" {
-		return WithSnapshot(ctx, dir, head, compare)
+		return DiscoverySnapshot(ctx, dir, head, compare)
 	}
 	root, err := os.OpenRoot(project)
 	if err != nil {

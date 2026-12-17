@@ -22,6 +22,8 @@ const (
 	reviewSnapshotBytes = 512 << 20
 )
 
+var errSnapshotBytes = fmt.Errorf("review snapshot exceeds %d MiB", reviewSnapshotBytes>>20)
+
 var reviewObjectID = regexp.MustCompile(`^(?:[a-fA-F0-9]{40}|[a-fA-F0-9]{64})$`)
 
 type reviewBlob struct {
@@ -35,6 +37,26 @@ type reviewBlob struct {
 // filters, replacement refs and export-ignore/export-subst attributes.
 func WithSnapshot(ctx context.Context, dir, commit string, visit func(fs.FS) error) error {
 	return withSelectedSnapshot(ctx, dir, commit, nil, visit)
+}
+
+// DiscoverySnapshot is for repository discovery only. If media and archives
+// push the full revision over the byte budget, retry selection before opening
+// a single blob. Keep the same size, entry, path and collision limits.
+func DiscoverySnapshot(ctx context.Context, dir, commit string, visit func(fs.FS) error) error {
+	visited := false
+	err := WithSnapshot(ctx, dir, commit, func(tree fs.FS) error { visited = true; return visit(tree) })
+	if visited || !errors.Is(err, errSnapshotBytes) {
+		return err
+	}
+	return withSelectedSnapshot(ctx, dir, commit, discoveryInput, visit)
+}
+
+func discoveryInput(name string) bool {
+	switch strings.ToLower(path.Ext(name)) {
+	case ".png", ".jpg", ".jpeg", ".webp", ".gif", ".mp4", ".mov", ".gz", ".zip", ".jar", ".tar", ".xz", ".zst", ".pdf", ".woff", ".woff2":
+		return false
+	}
+	return true
 }
 
 // Select paths before requesting any blob. A source-only review should work
@@ -147,7 +169,7 @@ func readSelectedTree(r *bufio.Reader, include func(string) bool) ([]reviewBlob,
 			return nil, fmt.Errorf("invalid or unavailable Git blob %q. Check that the repository is complete locally", name)
 		}
 		if size > remaining {
-			return nil, fmt.Errorf("review snapshot exceeds %d MiB", reviewSnapshotBytes>>20)
+			return nil, errSnapshotBytes
 		}
 		remaining -= size
 		_, err = filepath.Localize(name)

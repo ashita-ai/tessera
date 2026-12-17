@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
-
 	"regexp"
 	"slices"
 	"strings"
@@ -15,6 +14,7 @@ import (
 
 	"github.com/ashita-ai/tessera/internal/discovery"
 	"github.com/ashita-ai/tessera/internal/domain"
+	"github.com/ashita-ai/tessera/internal/engine/openapi"
 	"github.com/ashita-ai/tessera/internal/sourcefs"
 )
 
@@ -184,7 +184,7 @@ func (p *Project) scanAt(ctx context.Context, commit string, visit func(fs.FS, *
 	}
 	var err error
 	if commit != "" {
-		err = WithSnapshot(ctx, p.dir, commit, func(tree fs.FS) error { return scan(&contextTree{ctx: ctx, snapshot: tree}) })
+		err = DiscoverySnapshot(ctx, p.dir, commit, func(tree fs.FS) error { return scan(&contextTree{ctx: ctx, snapshot: tree}) })
 	} else {
 		info, statErr := os.Lstat(p.dir)
 		if statErr != nil || !info.IsDir() {
@@ -299,6 +299,9 @@ func (index *contextIndex) collect(tree fs.FS, found *discovery.AutoDetectResult
 	}
 	r.Coverage.Registrations = len(locations)
 	handlers := discovery.GoRouteHandlers(tree, locations)
+	for loc, span := range discovery.JavaRouteSpans(tree, locations) {
+		handlers[loc] = span.Name
+	}
 	rust, checks := discovery.RustRouteEvidence(tree, found.RouteLocations)
 	ops := map[reviewOperation][]ContextHit{}
 	for service, routes := range found.RouteLocations {
@@ -378,6 +381,17 @@ func (index *contextIndex) collect(tree fs.FS, found *discovery.AutoDetectResult
 			source := "contract"
 			if idx.unreadable[spec.RelPath] != nil {
 				source = "unreadable_spec"
+				// Preserve literal coordinates even when full validation failed.
+				// Never add provisional declarations to caller attribution or watches.
+				if spec.Protocol == domain.ProtocolOpenAPI {
+					for operation, sites := range openapi.OperationSites(spec.Content) {
+						for _, site := range sites {
+							if site.MethodLine > 0 {
+								r.add(ContextHit{Source: "unverified_declaration", Producer: spec.ServiceName, Operation: operation, SpecPath: spec.RelPath, Declaration: fmt.Sprintf("%s:%d", spec.RelPath, site.MethodLine)})
+							}
+						}
+					}
+				}
 			}
 			r.add(ContextHit{Source: source, Producer: spec.ServiceName, SpecPath: spec.RelPath})
 		}
@@ -424,7 +438,7 @@ func (r *CheckoutContext) finalize(query string, limit, offset int, sourceOnly b
 		r.Unknowns = append(r.Unknowns, pathCheckNote)
 	}
 	if r.Coverage.InvalidSpecs > 0 {
-		r.Unknowns = append(r.Unknowns, "Some API files could not be parsed. Their operations may be missing.")
+		r.Unknowns = append(r.Unknowns, "Some API files failed validation. Unverified declarations are literal method locations only. Inspect the document before relying on them.")
 	}
 	if r.Coverage.FilteredEntries > 0 {
 		r.Unknowns = append(r.Unknowns, "Some entries were filtered before search because their identifiers or paths were too long or unsafe to display.")
@@ -454,6 +468,9 @@ func (h ContextHit) rank(query string) int {
 		case strings.Contains(strings.ToLower(h.Operation), query+"/"):
 			score = 16
 		}
+	}
+	if h.Source == "unverified_declaration" {
+		return score - 1
 	}
 	if h.SpecPath != "" {
 		score++

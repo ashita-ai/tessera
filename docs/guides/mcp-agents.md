@@ -254,6 +254,16 @@ One registration can serve several paths. For example, a handler for `POST /parc
 
 Tracing covers simple, named Axum handlers with a `Uri` parameter and up to two same-file forwarding calls. It looks for literal equality checks and match arms. Client hints cover sibling Rust files with explicit client and URL fields and at most one forwarding method. Arbitrary data flow, macros, runtime branches and traffic remain unverified. Impact shows up to 12 checks and three possible requests per check. Search by concrete path or trace a specific line to prioritize it.
 
+### Find an operation in a rejected document
+
+Search `tessera_context` by method and path. A result with `source: "unverified_declaration"` points to a literal OpenAPI method even if the document failed validation. Trace its `declaration` with `tessera_impact` and check for duplicate paths or methods. A document may need bundling if its references live in other files. Keep the document blocked until it validates. These coordinates do not establish contract ownership or a caller.
+
+### Trace a Java REST handler
+
+In addition to Spring mappings, Tessera recognizes concrete classes directly extending `BaseRestHandler` or implementing `RestHandler` that return a literal `List.of(new Route(...))` from `routes()`. Trace a registration line into a unique `prepareRequest` implementation. One handler may implement several methods, including GET and HEAD. Check each separately. Inherited handlers, computed paths and imported path constants can be missing.
+
+When a pinned discovery snapshot exceeds 512 MiB, Tessera retries without common media, font and archive extensions. The same size and entry limits apply. Use the relevant source subtree if the remaining inputs are still too large.
+
 ### Interpret source coordinates
 
 The tool uses physical source coordinates. It recognizes direct call and registration lines, supported same-package Go handlers, decorated Python endpoints, explicit OpenAPI path and method declarations, Protobuf RPCs and GraphQL root fields. A shared Protobuf file can declare methods on different services. Each result uses the original file’s physical lines and the fully qualified method name. A matching method and path establish a route link only. Shared schemas, helpers, aliases, generated code and dynamic calls can be missed. A spec-only file lookup also works for other supported protocols. Each operation shows up to five locations of each kind, prioritizing the requested caller and distinct consumers. Search the operation in `tessera_context` for more call sites.

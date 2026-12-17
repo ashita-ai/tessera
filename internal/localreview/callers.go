@@ -41,7 +41,7 @@ type reviewCallerIndex struct {
 
 func (idx *reviewCallerIndex) indexBase(ctx context.Context, dir, commit string, wire bool) error {
 	var next reviewCallerIndex
-	err := WithSnapshot(ctx, dir, commit, func(tree fs.FS) error {
+	err := DiscoverySnapshot(ctx, dir, commit, func(tree fs.FS) error {
 		project, err := filepath.Abs(dir)
 		if err != nil {
 			return err
