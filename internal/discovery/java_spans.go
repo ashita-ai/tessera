@@ -53,9 +53,15 @@ func JavaRouteSpans(tree fs.FS, locations []string) map[string]HandlerSpan {
 func indexJavaSpans(file, src string, locations map[int]string, out map[string]HandlerSpan) {
 	tokens := javaTokens(src)
 	if strings.Contains(src, "RestHandler") {
-		javaRestHandlers(file, tokens, func(route javaRoute, span HandlerSpan) {
-			if loc := locations[route.line]; loc != "" && span.Name != "" {
-				out[loc] = span
+		visitRestClasses(file, tokens, func(_ string, abstract bool, u restUnit) {
+			if abstract || !u.direct {
+				return
+			}
+			span := u.spans["prepareRequest"]
+			for _, route := range u.routes {
+				if loc := locations[route.line]; loc != "" && span.Name != "" {
+					out[loc] = span
+				}
 			}
 		})
 	}

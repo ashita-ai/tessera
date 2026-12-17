@@ -11,11 +11,9 @@ import (
 // Only index concrete methods directly inside a Spring controller. Import
 // resolution and class prefixes stay local to the compilation unit.
 func analyzeJavaRoutes(sig *codeSignals, relPath, content string) {
-	if strings.Contains(content, "RestHandler") && strings.Contains(content, "routes") && javaApplicationSource(relPath) {
-		javaRestHandlers(relPath, javaTokens(content), func(route javaRoute, _ HandlerSpan) {
-			sig.addRoute(route.method, route.path, relPath, route.line)
-		})
-	}
+	sig.rest.observe(relPath, content, func(route javaRoute, _ HandlerSpan) {
+		sig.addRoute(route.method, route.path, relPath, route.line)
+	})
 	if !strings.Contains(content, "org.springframework.") || !strings.Contains(content, "Mapping") ||
 		!strings.Contains(content, "Controller") || !javaApplicationSource(relPath) {
 		return

@@ -286,6 +286,9 @@ func buildImpactIndex(tree fs.FS, found *discovery.AutoDetectResult, queries []i
 	for loc, span := range discovery.JavaRouteSpans(tree, locations) {
 		spans[loc] = span
 	}
+	for loc, span := range found.InheritedHandlers {
+		spans[loc] = span
+	}
 	for loc, span := range discovery.JSRouteSpans(tree, locations) {
 		spans[loc] = span
 	}

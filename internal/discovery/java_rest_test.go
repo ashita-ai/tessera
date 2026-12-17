@@ -66,3 +66,61 @@ class Other {
 		t.Fatal(s.locations)
 	}
 }
+
+const baseHandler = `package web;
+public abstract class Parent extends BaseRestHandler {
+    public final RestChannelConsumer prepareRequest(RestRequest request, Client c) {
+        if (request != null) { return dispatch(request, c); }
+        return fallback();
+    }
+    protected abstract RestChannelConsumer dispatch(RestRequest request, Client c);
+}`
+
+const leafHandler = `package feature;
+import web.Parent;
+class Items extends Parent {
+    public List<Route> routes() {
+        return List.of(new Route(GET, "/items"));
+    }
+    @Override
+    public RestChannelConsumer dispatch(RestRequest request, Client c) {
+        return answer();
+    }
+}`
+
+func TestInheritedJavaRESTHandlers(t *testing.T) {
+	for _, tc := range []struct {
+		name, base, leaf, extra string
+		want, span              bool
+	}{
+		{"explicit parent", baseHandler, leafHandler, "", true, true},
+		{"unimported", baseHandler, strings.Replace(leafHandler, "import web.Parent;", "", 1), "", false, false},
+		{"local", baseHandler, strings.Replace(leafHandler, "feature;\nimport web.Parent;", "web;", 1), "", true, true},
+		{"overload", baseHandler, strings.Replace(leafHandler, "return answer();", "return answer(); }\n public RestChannelConsumer dispatch(RestRequest r) {return null;", 1), "", true, false},
+		{"two parents", baseHandler, strings.Replace(leafHandler, "extends Parent", "extends Middle", 1), "package feature; import web.Parent; abstract class Middle extends Parent {}", true, true},
+		{"duplicate", baseHandler, leafHandler, baseHandler, false, false},
+		{"wrong import", baseHandler, strings.Replace(leafHandler, "import web.Parent", "import other.Parent", 1), "", false, false},
+		{"wildcard", baseHandler, strings.Replace(leafHandler, "import web.Parent", "import web.*", 1), "", false, false},
+		{"cycle", "package web; abstract class Parent extends Cycle {}", leafHandler, "package web; abstract class Cycle extends Parent {}", false, false},
+		{"abstract leaf", baseHandler, strings.Replace(leafHandler, "class Items", "abstract class Items", 1), "", false, false},
+		{"unrelated", strings.Replace(baseHandler, "BaseRestHandler", "SomethingElse", 1), leafHandler, "", false, false},
+		{"no delegation", strings.Replace(baseHandler, "return dispatch(", "return elsewhere(", 1), leafHandler, "", true, false},
+		{"only constructor", baseHandler, strings.Replace(leafHandler, "routes()", "other()", 1), "", false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sig := newCodeSignals()
+			analyzeJavaRoutes(sig, "Items.java", tc.leaf)
+			analyzeJavaRoutes(sig, "Parent.java", tc.base)
+			analyzeJavaRoutes(sig, "Extra.java", tc.extra)
+			var res AutoDetectResult
+			sig.rest.resolve(sig, &res)
+			got := sig.locations["GET /items"]
+			if (got != "") != tc.want || (len(res.InheritedHandlers) > 0) != tc.span {
+				t.Fatal(sig.locations, res.InheritedHandlers)
+			}
+			if tc.span && res.InheritedHandlers[got].Name != "dispatch" {
+				t.Fatal(res.InheritedHandlers)
+			}
+		})
+	}
+}

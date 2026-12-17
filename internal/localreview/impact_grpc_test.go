@@ -328,3 +328,38 @@ app.get("/orders", async (req, res) => {
 		t.Fatalf("expected handler match + web caller: %+v", jsRep.Results[0])
 	}
 }
+
+func TestInheritedJavaRegistrationImpact(t *testing.T) {
+	p := newRangeFixture(t)
+	p.write("tessera.yaml", "service: receipts\n")
+	p.write("src/main/java/api/Root.java", `package api;
+public abstract class Root extends BaseRestHandler {
+ public RestChannelConsumer prepareRequest(RestRequest req, Client c) {
+   return perform(req,c);
+ }
+ protected abstract RestChannelConsumer perform(RestRequest req,Client c);
+}`)
+	const file = "src/main/java/api/Receipts.java"
+	p.write(file, `package api;
+class Receipts extends Root {
+ public List<Route> routes() {
+  return List.of(new Route(POST, "/receipts"));
+ }
+ public RestChannelConsumer perform(RestRequest req,Client c) {
+  return accept(req);
+ }
+}`)
+	p.save()
+	project, err := NewProject(t.Context(), p.dir, "HEAD", "", false, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := readContext(t, project, "POST /receipts", 5)
+	if r.TotalMatches != 1 || r.Results[0].Handler != "perform" || r.Results[0].Registration != file+":4" {
+		t.Fatal(r)
+	}
+	impact, err := project.impactAt(t.Context(), "", file, 7, 5, 0)
+	if err != nil || impact.Total != 1 || !slices.Contains(impact.Results[0].MatchedBy, "handler") || impact.Results[0].Operation != "POST /receipts" {
+		t.Fatal(impact, err)
+	}
+}

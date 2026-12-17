@@ -315,6 +315,9 @@ func (index *contextIndex) collect(tree fs.FS, found *discovery.AutoDetectResult
 	for loc, span := range discovery.JavaRouteSpans(tree, locations) {
 		handlers[loc] = span.Name
 	}
+	for loc, span := range found.InheritedHandlers {
+		handlers[loc] = span.Name
+	}
 	rust, checks := discovery.RustRouteEvidence(tree, found.RouteLocations)
 	ops := map[reviewOperation][]ContextHit{}
 	for service, routes := range found.RouteLocations {

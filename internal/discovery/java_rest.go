@@ -1,26 +1,126 @@
 package discovery
 
-import "strings"
+import (
+	"fmt"
+	"strings"
+)
 
-// Some Java REST handlers enumerate their registrations in routes() and
-// implement a single prepareRequest method for the entire list. A standalone
-// Route constructor in a client, helper or test is not a registration.
+// A standalone Route constructor in a client, helper or test is not a
+// registration. Require a concrete handler and an explicit routes() list.
 type javaRoute struct {
 	method, path string
 	line         int
 }
 
-func javaRestHandlers(file string, tokens []jsToken, emit func(javaRoute, HandlerSpan)) {
-	// Only inspect top-level concrete classes. Skip nested classes and method
-	// bodies as units so a literal inside an unrelated method cannot leak in.
+type restBase struct {
+	parent   string
+	direct   bool
+	prepares bool
+	hook     string
+}
+type restUnit struct {
+	restBase
+	file   string
+	routes []javaRoute
+	spans  map[string]HandlerSpan
+}
+type javaRestIndex struct {
+	bases   map[string]restBase
+	pending []restUnit
+}
+
+func (idx *javaRestIndex) observe(file, src string, emit func(javaRoute, HandlerSpan)) {
+	if !javaApplicationSource(file) || (!strings.Contains(src, "routes") && !strings.Contains(src, "abstract")) ||
+		(!strings.Contains(src, "extends") && !strings.Contains(src, "implements")) {
+		return
+	}
+	visitRestClasses(file, javaTokens(src), func(key string, abstract bool, u restUnit) {
+		if abstract {
+			if idx.bases == nil {
+				idx.bases = map[string]restBase{}
+			}
+			if _, dup := idx.bases[key]; dup {
+				idx.bases[key] = restBase{}
+			} else {
+				idx.bases[key] = u.restBase
+			}
+			return
+		}
+		if u.direct {
+			for _, r := range u.routes {
+				emit(r, u.spans["prepareRequest"])
+			}
+		} else if len(u.routes) > 0 {
+			idx.pending = append(idx.pending, u)
+		}
+	})
+}
+
+// Only join classes in this service. A direct prepareRequest implementation
+// takes precedence over the hook called by an abstract parent.
+func (idx *javaRestIndex) resolve(sig *codeSignals, res *AutoDetectResult) {
+	for _, u := range idx.pending {
+		b := u.restBase
+		hook := ""
+		prepares := false
+		for depth := 0; !b.direct && depth < 8; depth++ {
+			parent, ok := idx.bases[b.parent]
+			if !ok {
+				break
+			}
+			if parent.prepares && !prepares {
+				hook = parent.hook
+				prepares = true
+			}
+			b = parent
+		}
+		if !b.direct {
+			continue
+		}
+		span := u.spans["prepareRequest"]
+		if !u.prepares && hook != "" {
+			span = u.spans[hook]
+		}
+		for _, r := range u.routes {
+			sig.addRoute(r.method, r.path, u.file, r.line)
+			if span.Name != "" {
+				if res.InheritedHandlers == nil {
+					res.InheritedHandlers = map[string]HandlerSpan{}
+				}
+				res.InheritedHandlers[fmt.Sprintf("%s:%d", u.file, r.line)] = span
+			}
+		}
+	}
+}
+
+// Skip nested classes and method bodies as units. Names from wildcard or
+// conflicting imports do not establish a parent outside the local package.
+func visitRestClasses(file string, tokens []jsToken, visit func(string, bool, restUnit)) {
 	start := 0
-	for i := 0; i < len(tokens); i++ {
-		t := tokens[i]
-		if t.literal || t.skipped {
+	pkg := ""
+	imports := map[string]string{}
+	for i, t := range tokens {
+		if i < start || t.literal || t.skipped {
 			continue
 		}
 		switch t.value {
 		case ";":
+			header := tokens[start:i]
+			if len(header) > 1 {
+				name := javaName(header[1:])
+				switch header[0].value {
+				case "package":
+					pkg = name + "."
+				case "import":
+					if header[1].value != "static" {
+						short := name[strings.LastIndexByte(name, '.')+1:]
+						if _, dup := imports[short]; dup {
+							name = ""
+						}
+						imports[short] = name
+					}
+				}
+			}
 			start = i + 1
 		case "{":
 			end := javaMatchBrace(tokens, i)
@@ -28,71 +128,103 @@ func javaRestHandlers(file string, tokens []jsToken, emit func(javaRoute, Handle
 				return
 			}
 			header := tokens[start:i]
-			if restClass(header) {
-				routes, span := restMethods(file, tokens[i+1:end])
-				for _, r := range routes {
-					emit(r, span)
+			start = end + 1
+			abstract := false
+			for n, token := range header {
+				if token.literal {
+					continue
 				}
+				if token.value == "abstract" {
+					abstract = true
+				}
+				if token.value != "class" || n+3 >= len(header) || (header[n+2].value != "extends" && header[n+2].value != "implements") {
+					continue
+				}
+				name, parent := header[n+1].value, header[n+3].value
+				if !javaIdentifier.MatchString(name) || !javaIdentifier.MatchString(parent) || n+4 < len(header) && header[n+4].value == "." {
+					continue
+				}
+				u := restUnit{file: file}
+				u.direct = parent == "BaseRestHandler" || parent == "RestHandler"
+				var ok bool
+				u.parent, ok = imports[parent]
+				if !ok && pkg != "" {
+					u.parent = pkg + parent
+				}
+				u.methods(tokens[i+1 : end])
+				visit(pkg+name, abstract, u)
+				break
 			}
-			i, start = end, end+1
 		}
 	}
 }
 
-func restClass(header []jsToken) bool {
-	class := -1
-	for i, t := range header {
-		if t.literal {
-			continue
-		}
-		switch t.value {
-		case "abstract":
-			return false
-		case "class":
-			class = i
-		case "extends", "implements":
-			if class >= 0 && i == class+2 && i+1 < len(header) && (header[i+1].value == "BaseRestHandler" || header[i+1].value == "RestHandler") {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-func restMethods(file string, tokens []jsToken) ([]javaRoute, HandlerSpan) {
-	var span HandlerSpan
-	var routes []javaRoute
+func (u *restUnit) methods(tokens []jsToken) {
 	start := 0
-	handlers := 0
+	abstract := map[string]bool{}
+	returned := map[string]bool{}
+	u.spans = map[string]HandlerSpan{}
 	for i := 0; i < len(tokens); i++ {
 		t := tokens[i]
-		if t.literal || t.skipped {
+		if t.literal || t.skipped || (t.value != ";" && t.value != "{") {
 			continue
 		}
-		switch t.value {
-		case ";":
+		header := tokens[start:i]
+		name := restConsumerName(header)
+		if t.value == ";" {
+			if name != "" && strings.Contains(javaName(header), "abstractRestChannelConsumer") {
+				abstract[name] = true
+			}
 			start = i + 1
-		case "{":
-			end := javaMatchBrace(tokens, i)
-			if end < 0 {
-				return nil, HandlerSpan{}
+			continue
+		}
+		end := javaMatchBrace(tokens, i)
+		if end < 0 {
+			return
+		}
+		body := tokens[i+1 : end]
+		if strings.HasSuffix(javaName(header), "publicList<Route>routes()") {
+			u.routes = append(u.routes, restRouteList(body)...)
+		}
+		if name != "" {
+			if _, dup := u.spans[name]; dup {
+				u.spans[name] = HandlerSpan{}
+			} else {
+				u.spans[name] = HandlerSpan{File: u.file, Name: name, Start: header[0].line, End: tokens[end].line}
 			}
-			header := tokens[start:i]
-			signature := javaName(header)
-			switch {
-			case strings.HasSuffix(signature, "publicList<Route>routes()"):
-				routes = append(routes, restRouteList(tokens[i+1:end])...)
-			case strings.Contains(signature, "RestChannelConsumerprepareRequest(") && strings.Contains(signature, "RestRequest"):
-				handlers++
-				span = HandlerSpan{File: file, Name: "prepareRequest", Start: header[0].line, End: tokens[end].line}
+			if name == "prepareRequest" {
+				u.prepares = true
+				for j := 0; j+2 < len(body); j++ {
+					if body[j].value == "return" && !body[j].literal && !body[j+1].literal && body[j+2].value == "(" {
+						returned[body[j+1].value] = true
+					}
+				}
 			}
-			i, start = end, end+1
+		}
+		i, start = end, end+1
+	}
+	if u.spans["prepareRequest"].Name == "" {
+		return
+	}
+	for name := range returned {
+		if abstract[name] {
+			if u.hook != "" {
+				u.hook = ""
+				return
+			}
+			u.hook = name
 		}
 	}
-	if handlers != 1 {
-		span = HandlerSpan{}
+}
+
+func restConsumerName(header []jsToken) string {
+	for i := 0; i+2 < len(header); i++ {
+		if header[i].value == "RestChannelConsumer" && header[i+2].value == "(" && !header[i].literal && !header[i+1].literal &&
+			javaIdentifier.MatchString(header[i+1].value) && strings.Contains(javaName(header[i+2:]), "RestRequest") {
+			return header[i+1].value
+		}
 	}
-	return routes, span
+	return ""
 }
 
 func restRouteList(body []jsToken) []javaRoute {

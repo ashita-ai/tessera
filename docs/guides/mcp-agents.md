@@ -260,7 +260,9 @@ Search `tessera_context` by method and path. A result with `source: "unverified_
 
 ### Trace a Java REST handler
 
-In addition to Spring mappings, Tessera recognizes concrete classes directly extending `BaseRestHandler` or implementing `RestHandler` that return a literal `List.of(new Route(...))` from `routes()`. Trace a registration line into a unique `prepareRequest` implementation. One handler may implement several methods, including GET and HEAD. Check each separately. Inherited handlers, computed paths and imported path constants can be missing.
+In addition to Spring mappings, Tessera recognizes concrete classes directly extending `BaseRestHandler` or implementing `RestHandler` that return a literal `List.of(new Route(...))` from `routes()`. The full project scan can also follow up to eight abstract parents in the same service, using explicit imports or local package names. A registration can lead to a unique `prepareRequest` implementation or to a method implementing an abstract hook returned by the parent. The parent may handle some requests itself.
+
+One handler may implement several methods, including GET and HEAD. Check each separately. Computed paths, imported path constants, duplicate parent declarations and wildcard imports can leave gaps. The single-file history search can miss inherited registrations. Replay a specific commit for a full scan.
 
 When a pinned discovery snapshot exceeds 512 MiB, Tessera retries without common media, font and archive extensions. The same size and entry limits apply. Use the relevant source subtree if the remaining inputs are still too large.
 

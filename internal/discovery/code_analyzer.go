@@ -23,6 +23,7 @@ type AutoDetectOptions struct {
 
 // codeSignals accumulates everything detected from source code and config files for one service.
 type codeSignals struct {
+	rest             javaRestIndex
 	goRoutes         *goRouteIndex
 	responses        goResponses
 	python           pythonRoutes
@@ -406,6 +407,7 @@ func analyzeCodebase(
 	sort.Slice(appServices, func(i, j int) bool { return appServices[i].name < appServices[j].name })
 	for _, rec := range appServices {
 		sig := signalsBySvc[rec.name]
+		sig.rest.resolve(sig, res)
 		sig.python.resolve(sig, rec.name, res.Specs)
 		sig.js.resolve(sig)
 		sig.clients.resolve()
