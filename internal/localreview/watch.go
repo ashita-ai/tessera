@@ -13,6 +13,8 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/ashita-ai/tessera/internal/discovery"
 )
 
 const (
@@ -38,11 +40,13 @@ type OperationWatch struct {
 }
 
 type WatchResult struct {
-	Signal  string         `json:"signal"`
-	Watch   OperationWatch `json:"watch"`
-	Status  string         `json:"status"`
-	Reasons []string       `json:"reasons"`
-	Callers []string       `json:"callers"`
+	candidateReads []discovery.NewResponseRead
+	omittedReads   int
+	Signal         string         `json:"signal"`
+	Watch          OperationWatch `json:"watch"`
+	Status         string         `json:"status"`
+	Reasons        []string       `json:"reasons"`
+	Callers        []string       `json:"callers"`
 }
 
 type WatchNotification struct {

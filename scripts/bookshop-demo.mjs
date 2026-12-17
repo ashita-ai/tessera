@@ -8,10 +8,10 @@ import { join, resolve } from "node:path";
 
 const html = resolve("docs/bookshop.html");
 const binary = resolve("bin/tessera");
-const cases = ["original", "rename", "source", "optional", "both"];
+const cases = ["original", "rename", "source", "optional", "both", "reader"];
 const [, , mode = "--check", example] = process.argv;
 if (!["--check", "--write", "--example"].includes(mode) || (mode === "--example" ? !cases.includes(example) : example !== undefined)) {
-  throw Error("Use --check, --write or --example original|rename|source|optional|both");
+  throw Error("Use --check, --write or --example original|rename|source|optional|both|reader");
 }
 const temp = mkdtempSync(join(tmpdir(), "tessera-lab-"));
 const env = { ...process.env, TMPDIR: temp, GOWORK: "off", GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
@@ -51,8 +51,8 @@ func authors(w http.ResponseWriter, r *http.Request) {
 const runner = `package main
 
 import (
+	"fmt"
 	"io"
-	"net/http"
 	"net/http/httptest"
 	"os"
 )
@@ -63,38 +63,67 @@ func main() {
 	if len(os.Args) == 2 && os.Args[1] == "--empty" { seededTitle = "" }
 	server := httptest.NewServer(routes())
 	defer server.Close()
-	for _, path := range []string{"/books/42", "/authors"} {
-		response, err := http.Get(server.URL + path)
-		if err != nil { panic(err) }
-		if response.StatusCode != 200 { panic(response.Status) }
-		if _, err := io.Copy(os.Stdout, response.Body); err != nil { panic(err) }
-		response.Body.Close()
-	}
+	fmt.Println(server.URL)
+	io.Copy(io.Discard, os.Stdin)
 }
 `;
 
-// Keep this runnable in --example so an agent can verify the old reader
-// independently of the static result. Only the fixture client is imported.
-const replay = `import { execFileSync } from "node:child_process";
+// The example imports only its own fixture client. Resolve relative URLs
+// against the Go test server and keep the real HTTP response for json().
+const replay = `import { execFileSync, spawn } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createInterface } from "node:readline";
 import { bookTitle } from "./services/storefront/client.ts";
 
-const output = execFileSync("go", ["run", "main.go", "run.go", ...process.argv.slice(2)], {
-  cwd: new URL("./services/catalog/", import.meta.url),
-  encoding: "utf8"
-});
-const [book, authors] = output.trim().split("\\n").map(body => JSON.parse(body));
-globalThis.fetch = async path => {
-  if (path !== "/books/42") throw Error("Unexpected request");
-  return Response.json(book);
-};
-let storefront;
+const catalog = new URL("./services/catalog/", import.meta.url);
+const base = process.argv.includes("--base");
+const dir = mkdtempSync(join(tmpdir(), "bookshop-server-"));
 try {
-  storefront = await bookTitle();
-} catch (error) {
-  if (!(error instanceof TypeError)) throw error;
-  storefront = error.name;
+  if (base) {
+    for (const file of ["main.go", "run.go"]) {
+      const content = execFileSync("git", ["show", "HEAD:services/catalog/" + file], { cwd: catalog });
+      writeFileSync(join(dir, file), content);
+    }
+  }
+  const server = join(dir, "catalog");
+  execFileSync("go", ["build", "-o", server, "main.go", "run.go"], { cwd: base ? dir : catalog });
+  const child = spawn(server, process.argv.includes("--empty") ? ["--empty"] : [], { stdio: ["pipe", "pipe", "inherit"] });
+  const done = new Promise((resolve, reject) => {
+    child.on("error", reject);
+    child.on("close", resolve);
+  });
+  try {
+    const lines = createInterface({ input: child.stdout });
+    const { value: url } = await lines[Symbol.asyncIterator]().next();
+    if (!url) throw Error("Server did not start");
+    const request = globalThis.fetch;
+    let book, storefront;
+    globalThis.fetch = async path => {
+      if (path !== "/books/42") throw Error("Unexpected request");
+      const response = await request(new URL(path, url));
+      if (response.status !== 200) throw Error("Book HTTP " + response.status);
+      book = await response.clone().json();
+      return response;
+    };
+    try {
+      storefront = await bookTitle();
+    } catch (error) {
+      if (!(error instanceof TypeError) || !book) throw error;
+      storefront = error.name;
+    }
+    const control = await request(new URL("/authors", url));
+    if (control.status !== 200) throw Error("Authors HTTP " + control.status);
+    const authors = await control.json();
+    console.log(JSON.stringify({ book, authors, storefront }, null, 2));
+  } finally {
+    child.stdin.end();
+    if (await done !== 0) throw Error("Server failed");
+  }
+} finally {
+  rmSync(dir, { recursive: true, force: true });
 }
-console.log(JSON.stringify({ book, authors, storefront }, null, 2));
 `;
 
 function build(shop) {
@@ -117,9 +146,12 @@ function build(shop) {
   const title = '"title": "The Glass Sea",';
   const name = '"name":  "The Glass Sea",';
   const client = readFileSync(join(shop, "services/storefront/client.ts"), "utf8").trimEnd();
-  const results = { client };
+  const setClient = expression => writeFileSync(join(shop, "services/storefront/client.ts"), client.replace("book.title", expression) + "\n");
+  const results = { client, rollout: {} };
   for (const scenario of example ? [example] : cases) {
-    const both = scenario === "both";
+    const reader = scenario === "reader";
+    const both = scenario === "both" || reader;
+    setClient(reader ? "book.name" : "book.title");
     const rename = scenario === "rename";
     const optional = scenario === "optional";
     const handler = optional ? main.replace(/map\[string\]string\{[^}]*\}/, `struct {
@@ -149,6 +181,27 @@ function build(shop) {
     assert.equal(book.title, both || optional || scenario === "original" ? "The Glass Sea" : undefined);
     assert.equal(book.name, optional || scenario === "original" ? undefined : "The Glass Sea");
 
+    if (["original", "rename", "both"].includes(scenario)) {
+      setClient("book.name");
+      const updated = runClient();
+      setClient("(book.name ?? book.title)");
+      const fallback = runClient();
+      setClient("book.title");
+      for (const run of [updated, fallback]) {
+        assert.deepEqual(run.book, book);
+        assert.deepEqual(run.authors, authors);
+      }
+      assert.equal(updated.storefront, scenario === "original" ? "TypeError" : "THE GLASS SEA");
+      assert.equal(fallback.storefront, "THE GLASS SEA");
+      results.rollout[scenario] = { old: storefront, new: updated.storefront, fallback: fallback.storefront };
+    }
+    if (reader) {
+      const rollback = runClient("--base");
+      assert.deepEqual(rollback.book, results.original.book);
+      assert.deepEqual(rollback.authors, authors);
+      assert.equal(rollback.storefront, results.rollout.original.new);
+    }
+
     const preflight = freeze => {
       const args = ["preflight", location, "--expected-base", base, ...(freeze ? ["--freeze"] : [])];
       const run = spawnSync(binary, args, options);
@@ -164,7 +217,7 @@ function build(shop) {
     const hit = report.impact.results[0];
     const call = hit.call_sites[0];
     assert.equal(call.possible_read.location, location);
-    assert.equal(call.possible_read.field, "title");
+    assert.equal(call.possible_read.field, reader ? "name" : "title");
     assert.equal(hit.operation, "GET /books/{id}");
     const args = { ...hit.watch_arguments, mode: "any", control_operation: "GET /authors", expected_base: base };
     const request = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "tessera_watch", arguments: args } });
@@ -172,14 +225,23 @@ function build(shop) {
     const watch = JSON.parse(reply).result.structuredContent;
     assert.equal(watch.base_commit, base);
     assert.equal(watch.control.status, "unchanged");
-    assert.equal(watch.target.signal, { original: "none", rename: "breaking_contract", source: "source_hint", optional: "source_hint", both: "contract_change" }[scenario]);
+    assert.equal(watch.target.signal, { original: "none", rename: "breaking_contract", source: "source_hint", optional: "source_hint", both: "contract_change", reader: "contract_change" }[scenario]);
     assert.equal(report.gate, rename ? "fail" : "pass");
     assert.equal(frozen.gate, rename || optional || scenario === "source" ? "fail" : "pass");
     const findings = report.matched_review?.findings ?? [];
     assert.deepEqual(findings.map(f => f.rule), {
       original: [], rename: ["RESPONSE_FIELD_REMOVED", "GO_RESPONSE_KEY_REMOVED"],
-      source: ["GO_RESPONSE_KEY_REMOVED"], optional: ["GO_RESPONSE_KEY_MADE_OPTIONAL"], both: [],
+      source: ["GO_RESPONSE_KEY_REMOVED"], optional: ["GO_RESPONSE_KEY_MADE_OPTIONAL"], both: [], reader: ["GO_RESPONSE_READER_FIRST"],
     }[scenario]);
+    if (reader) {
+      const { candidate_read: read, base: previous } = findings[0].evidence[0];
+      assert.equal(read.possible_read.location, location);
+      assert.equal(read.key.location, catalog + "main.go:20");
+      assert.equal(previous, catalog + "main.go:17");
+      assert.deepEqual(watch.target.candidate_reads, [read]);
+      results.reader = { rule: findings[0].rule, action: findings[0].action, gate: frozen.gate, previous, read };
+      continue;
+    }
     // Keep the actual sections the lesson uses. Omit transient Git IDs and local paths.
     results[scenario] = {
       book, authors, storefront, empty,
@@ -212,7 +274,7 @@ try {
     const after = before.replace(marker, (_, start, end) => start + "\n" + data + "\n" + end);
     if (mode === "--write") writeFileSync(html, after);
     else assert.ok(after === before, "The bookshop demo changed. Run node scripts/bookshop-demo.mjs --write and inspect the diff.");
-    console.log("Verified five bookshop scenarios and six HTTP responses, preflights, freeze gates and operation watches.");
+    console.log("Verified six bookshop scenarios, nine client/server pairs, rollback, preflights, freeze gates and operation watches.");
   }
 } finally {
   if (!keep) rmSync(temp, { recursive: true, force: true });

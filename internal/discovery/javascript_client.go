@@ -98,21 +98,27 @@ func (c *jsClientIndex) imported(file, spec string) string {
 	}
 }
 
+// A direct read and a read through a named export both belong to the
+// underlying HTTP call. Keep a single bounded list for each location.
+func (c *jsClientIndex) record(call string, read ResponseRead) {
+	if call == "" || len(c.reads[call]) >= 64 {
+		return
+	}
+	if c.reads == nil {
+		c.reads = map[string][]ResponseRead{}
+	}
+	reads := c.reads[call]
+	if len(reads) == 0 || reads[len(reads)-1] != read {
+		c.reads[call] = append(reads, read)
+	}
+}
+
 func (c *jsClientIndex) resolve() {
 	for _, use := range c.uses {
 		key := use.method
 		key.file = c.imported(use.file, key.file)
 		call := c.methods[key]
-		if call == "" || len(c.reads[call]) >= 64 {
-			continue
-		}
-		if c.reads == nil {
-			c.reads = map[string][]ResponseRead{}
-		}
-		reads := c.reads[call]
-		if len(reads) == 0 || reads[len(reads)-1] != use.read {
-			c.reads[call] = append(reads, use.read)
-		}
+		c.record(call, use.read)
 	}
 	c.modules, c.aliases, c.methods, c.uses = nil, nil, nil, nil
 }

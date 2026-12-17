@@ -46,9 +46,21 @@ try {
       await freeze.uncheck();
       await next.click();
     }
-    await page.getByText("book.name", { exact: true }).click();
-    assert.equal(await text("test-original"), "TypeError");
-    await page.getByText("book.name ?? book.title", { exact: true }).click();
+    for (const reader of ["old", "new", "fallback"]) {
+      await page.locator('input[name="reader"][value="' + reader + '"]').check();
+      for (const server of ["original", "rename", "both"]) {
+        const expected = data.rollout[server][reader];
+        assert.equal(await text("test-" + server), expected === "THE GLASS SEA" ? "Pass" : expected);
+      }
+      assert.equal(await page.locator("#reader-first").isVisible(), reader === "new");
+      if (reader === "new") {
+        assert.equal(await text("test-original"), "TypeError");
+        assert.equal(await text("reader-rule"), "GO_RESPONSE_READER_FIRST");
+        assert.match(await text("reader-evidence"), /client.ts:4.*main.go:20.*TypeError/);
+        assert.match(await text("reader-commands"), /--example reader[\s\S]*--base/);
+      }
+      await noOverflow();
+    }
     assert.equal(await text("score"), "3 of 3 responses render correctly");
     await page.getByRole("button", { name: /Change code only/ }).click();
     for (const summary of await page.locator("summary").all()) await summary.click();

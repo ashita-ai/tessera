@@ -3,7 +3,9 @@ package localreview
 import (
 	"context"
 	"maps"
+	"path"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/ashita-ai/tessera/internal/discovery"
@@ -61,6 +63,7 @@ func reviewHistoryRoutes(ctx context.Context, dir string, batch *historyBatch, e
 		for _, change := range report.RouteScan.Responses {
 			entry.RemovedKeys += len(change.Removed)
 			entry.OptionalKeys += len(change.MadeOptional)
+			entry.NewReads += len(change.NewReads)
 			if change.Unresolved {
 				entry.ResponsesUnresolved++
 			}
@@ -137,10 +140,25 @@ func (b *historyBatch) routeCandidates(ctx context.Context, dir string, entries 
 	}
 	var candidates []int
 	for i, entry := range entries {
+		// New keys are only a rollout lead when client source changed too.
+		// Confirm the specific read on the complete snapshots.
+		clientEdit := false
+		for _, e := range b.edits[entry.Head] {
+			if e.after != "" && discovery.RegistrationFile(e.name) {
+				switch strings.ToLower(path.Ext(e.name)) {
+				case ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs":
+					clientEdit = true
+				}
+			}
+		}
 		for _, e := range b.edits[entry.Head] {
 			before := files[registrationFile{e.before, e.oldName}]
 			after := files[registrationFile{e.after, e.name}]
-			if slices.ContainsFunc(before, func(route string) bool { _, ok := slices.BinarySearch(after, route); return !ok }) {
+			newKey := clientEdit && slices.ContainsFunc(after, func(key string) bool {
+				_, found := slices.BinarySearch(before, key)
+				return !found && strings.HasPrefix(key, "key:")
+			})
+			if newKey || slices.ContainsFunc(before, func(route string) bool { _, ok := slices.BinarySearch(after, route); return !ok }) {
 				candidates = append(candidates, i)
 				break
 			}

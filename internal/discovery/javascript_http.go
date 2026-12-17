@@ -1828,13 +1828,15 @@ func analyzeJSHTTP(sig *codeSignals, path, content string) string {
 				}
 				jsonCalls[i] = sig.calls[start].location
 			case readJSON && t.value == "fetch":
-				sig.calls[start].read = jsFetchRead(path, tokens, i, args, rest)
+				sig.clients.fetchReads(sig.calls[start].location, path, tokens, i, args, rest)
 				if fetches == nil {
 					fetches = map[int]string{}
 				}
 				fetches[i] = sig.calls[start].location
 			case axiosRead && len(parts) == 1:
-				sig.calls[start].read = jsAxiosRead(path, tokens, i, args, rest, callScope.lookup("useQuery").queryHook)
+				if read := jsAxiosRead(path, tokens, i, args, rest, callScope.lookup("useQuery").queryHook); read != nil {
+					sig.clients.record(sig.calls[start].location, *read)
+				}
 			}
 		}
 	}

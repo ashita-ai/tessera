@@ -5,6 +5,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 
 	"github.com/ashita-ai/tessera/internal/discovery"
 )
@@ -56,6 +57,13 @@ func (scan *RouteScan) compare(ctx context.Context, dir, head string, base *disc
 		}
 		scan.Removed = append(scan.Removed, removed...)
 		scan.Responses, scan.ResponsesCompared = base.ResponseChanges(current)
+		for i := range scan.Responses {
+			change := &scan.Responses[i]
+			change.NewReads = slices.DeleteFunc(change.NewReads, func(read discovery.NewResponseRead) bool {
+				return !safeResponseRead(read.Read) || !safeContextHit(ContextHit{Producer: change.ServiceName, Operation: change.Route, Consumer: read.Consumer, Call: read.Call, Declaration: read.Key.Location, Registration: read.Key.Encode, ServiceRoot: read.Key.Writer})
+			})
+		}
+		scan.Responses = slices.DeleteFunc(scan.Responses, func(c discovery.ResponseMapChange) bool { return !c.WriterRisk() && len(c.NewReads) == 0 })
 		return ctx.Err()
 	}
 	if head != "" {

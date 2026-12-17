@@ -93,19 +93,23 @@ func (r *AutoDetectResult) GoResponseKeys(service, route string) []GoResponseKey
 	return r.envelopes[service][route].responseKeys()
 }
 
+func (env responseEnvelope) responseKey(key string) GoResponseKey {
+	k := GoResponseKey{Field: key, Location: env.literal.keys[key], Encode: env.location}
+	if env.literal.declared {
+		k.Declared = true
+		k.Optional = env.literal.optional[key]
+		k.Writer = env.caller
+	}
+	return k
+}
+
 func (env responseEnvelope) responseKeys() []GoResponseKey {
 	if env.literal == nil {
 		return nil
 	}
 	var keys []GoResponseKey
 	for _, key := range sortedKeys(env.literal.keys) {
-		k := GoResponseKey{Field: key, Location: env.literal.keys[key], Encode: env.location}
-		if env.literal.declared {
-			k.Declared = true
-			k.Optional = env.literal.optional[key]
-			k.Writer = env.caller
-		}
-		keys = append(keys, k)
+		keys = append(keys, env.responseKey(key))
 	}
 	return keys
 }

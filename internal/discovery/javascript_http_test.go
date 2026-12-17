@@ -427,7 +427,7 @@ shortApi.get('health')
 		t.Fatalf("got calls %+v, want %+v", sig.calls, want)
 	}
 	for _, c := range sig.calls {
-		if c.read != nil {
+		if len(sig.clients.reads[c.location]) > 0 {
 			t.Errorf("custom axios instance must never infer ResponseRead: %+v", c)
 		}
 	}
@@ -444,8 +444,8 @@ shortApi.get('health')
 	if !slices.Equal(cjs.calls, wantCJS) {
 		t.Fatalf("cjs calls %+v, want %+v", cjs.calls, wantCJS)
 	}
-	if cjs.calls[0].read != nil {
-		t.Fatalf("custom axios instance inferred ResponseRead: %+v", cjs.calls[0].read)
+	if len(cjs.clients.reads) > 0 {
+		t.Fatalf("custom axios instance inferred ResponseRead: %+v", cjs.clients.reads)
 	}
 }
 

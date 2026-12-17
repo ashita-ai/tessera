@@ -144,3 +144,9 @@ test("history keeps optional keys searchable separately from removals", () => {
   assert.equal(historyFindings(row), "2 newly optional keys");
   assert.deepEqual(filterHistory([row], "newly optional"), [row]);
 });
+
+test("find new client reads without counting a removal", () => {
+  const row = { ...entry, wire_count: 0, wire_issue_count: 0, new_response_reads: 1 };
+  assert.equal(historyFindings(row), "1 new client read");
+  assert.deepEqual(filterHistory([row], "new client"), [row]);
+});

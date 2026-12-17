@@ -27,8 +27,9 @@ async function display(){
 		t.Fatal(sig.calls)
 	}
 	for i, c := range sig.calls {
-		if c.read == nil || *c.read != want[i] {
-			t.Fatalf("call %d: %+v", i, c.read)
+		reads := sig.clients.reads[c.location]
+		if len(reads) != 1 || reads[0] != want[i] {
+			t.Fatalf("call %d: %+v", i, reads)
 		}
 	}
 }
@@ -66,8 +67,8 @@ func TestJSFetchReadRequiresDirectDataFlow(t *testing.T) {
 		src := strings.Replace(direct, tc[0], tc[1], 1)
 		analyzeJSHTTP(sig, "test.js", src)
 		for _, c := range sig.calls {
-			if c.read != nil {
-				t.Errorf("unexpected read %+v for %q", c.read, src)
+			if reads := sig.clients.reads[c.location]; len(reads) > 0 {
+				t.Errorf("unexpected read %+v for %q", reads, src)
 			}
 		}
 	}
@@ -152,13 +153,49 @@ func TestJSFetchReadGuardsAnnotationsAndOptionalChaining(t *testing.T) {
 			analyzeJSHTTP(sig, "a.ts", tc.src)
 			var reads []ResponseRead
 			for _, c := range sig.calls {
-				if c.read != nil {
-					reads = append(reads, *c.read)
-				}
+				reads = append(reads, sig.clients.reads[c.location]...)
 			}
 			if len(reads) != 1 || reads[0].Field != tc.want {
 				t.Fatalf("got reads %+v (calls=%+v), want field %q", reads, sig.calls, tc.want)
 			}
 		})
+	}
+}
+
+func TestFetchConsecutiveReads(t *testing.T) {
+	const prefix = `async function load() {
+ const res=await fetch("/books");
+ const book=await res.json()
+`
+	for _, tc := range []struct {
+		body   string
+		fields []string
+	}{
+		{"const id:number=book.id\nconst price=book?.price;\nreturn book.title.trim()", []string{"id", "price", "title"}},
+		{"const id=book.id; book.title='local'; return book.title", []string{"id"}},
+		{"const id=book.id; if (ok) return book.title", []string{"id"}},
+		{"const id=book.id\nreturn\nbook.title", []string{"id"}},
+		{"const id=book.id; const alias=book; return alias.title", []string{"id"}},
+		{"const id=book.id\n++book.title", nil},
+		{"const id=book.id = 7; return book.title", nil},
+		{"const id=book.id++; return book.title", nil},
+		{"const id=book[key]; return book.title", nil},
+		{"const id=other.id; return book.title", nil},
+		{"const id=book.author.id; return book.title", nil},
+		{"const book=book.id; return book.title", nil},
+		{"const id=book.id; const book=other; return book.title", []string{"id"}},
+	} {
+		sig := newCodeSignals()
+		analyzeJSHTTP(sig, "client.ts", prefix+tc.body+"\n}")
+		got := sig.clients.reads["client.ts:2"]
+		if len(got) != len(tc.fields) {
+			t.Errorf("%s: got %+v, want %v", tc.body, got, tc.fields)
+			continue
+		}
+		for i, r := range got {
+			if r.Field != tc.fields[i] || r.Body != "client.ts:3" {
+				t.Errorf("%s: read %d %+v", tc.body, i, r)
+			}
+		}
 	}
 }

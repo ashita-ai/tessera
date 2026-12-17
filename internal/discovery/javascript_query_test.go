@@ -46,7 +46,7 @@ async function read() {
 	} {
 		sig := newCodeSignals()
 		analyzeJSHTTP(sig, "ui.ts", tc.src)
-		if len(sig.calls) != 1 || sig.calls[0].read == nil || *sig.calls[0].read != tc.want {
+		if len(sig.calls) != 1 || len(sig.clients.reads[sig.calls[0].location]) != 1 || sig.clients.reads[sig.calls[0].location][0] != tc.want {
 			t.Errorf("wrong response read for %s: %+v", tc.src, sig.calls)
 		}
 	}
@@ -83,8 +83,8 @@ func TestAxiosNoImplicitDataFlow(t *testing.T) {
 		}
 		analyzeJSHTTP(sig, "component.tsx", src)
 		for _, call := range sig.calls {
-			if call.read != nil {
-				t.Errorf("unexpected read %+v for %q", call.read, repl)
+			if reads := sig.clients.reads[call.location]; len(reads) > 0 {
+				t.Errorf("unexpected read %+v for %q", reads, repl)
 			}
 		}
 	}

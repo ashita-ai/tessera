@@ -148,6 +148,10 @@ details[open] summary:after {content:"−"}
 .test {min-height:47px; display:flex; gap:12px; justify-content:space-between; align-items:center; border-bottom:1px solid var(--line); font-size:15px}
 .tests .eyebrow {margin-bottom:9px}
 .tests p {margin-top:13px; font-size:14px}
+#reader-first {margin-top:16px; overflow-wrap:anywhere; padding:20px; border-left:3px solid var(--pine)}
+#reader-first h3 {margin:5px 0 10px}
+#reader-first pre {background:var(--card); border-radius:7px; padding:14px}
+#reader-first .row {margin-top:14px}
 footer {margin:50px auto 0; padding:21px 0 40px; font-size:13px; color:var(--muted); border-top:1px solid var(--line)}
 footer a {flex:none}
 [hidden] {display:none!important}
@@ -401,7 +405,7 @@ footer a {flex:none}
   <section id="rollout" class="chapter" aria-labelledby="rolloutTitle">
     <div class="eyebrow">Rollout test</div>
     <h2 id="rolloutTitle">Which client can ship first?</h2>
-    <p class="lede">Try a reader against every response shape, including the old server you might roll back to. The empty-title case tests a separate data condition. The two rename scenarios send identical JSON, so they share a test.</p>
+    <p class="lede">Try each storefront against three servers. We ran all nine combinations with the TypeScript client and a Go HTTP server. This page repeats the property reads on those responses.</p>
     <div class="lab">
       <div role="radiogroup" aria-labelledby="choose">
         <h3 class="eyebrow" id="choose">Choose a client</h3>
@@ -420,6 +424,18 @@ footer a {flex:none}
         <p id="advice"></p>
       </div>
     </div>
+    <div class="snip" id="reader-first" hidden>
+      <span class="eyebrow" id="reader-rule"></span>
+      <h3>Freeze passes. A server rollback still breaks this client.</h3>
+      <p id="reader-evidence"></p>
+      <p style="margin-top:10px">Run this in the Tessera checkout with Go, Git and Node 22. The last two commands use the same updated client. Only the server changes.</p>
+      <div class="row between"><b class="eyebrow">Try the rollback</b><button class="link" data-copy="reader-commands">Copy commands</button></div>
+      <pre id="reader-commands">make build
+shop=$(node scripts/bookshop-demo.mjs --example reader)
+./bin/tessera preflight --local "$shop" --freeze -f text services/storefront/client.ts:4
+node --experimental-strip-types "$shop/try.mjs"
+node --experimental-strip-types "$shop/try.mjs" --base</pre>
+    </div>
     <p class="fine" style="margin-top:14px">This test covers one storefront. Keep the old key until every dependent client has migrated and the API’s compatibility policy permits removal.</p>
   </section>
 </main>
@@ -430,6 +446,23 @@ footer a {flex:none}
 <script id="captures" type="application/json">
 {
   "client": "export async function bookTitle() {\n  const response = await fetch(\"/books/42\")\n  const book = await response.json()\n  return book.title.toUpperCase()\n}",
+  "rollout": {
+    "original": {
+      "old": "THE GLASS SEA",
+      "new": "TypeError",
+      "fallback": "THE GLASS SEA"
+    },
+    "rename": {
+      "old": "TypeError",
+      "new": "THE GLASS SEA",
+      "fallback": "THE GLASS SEA"
+    },
+    "both": {
+      "old": "THE GLASS SEA",
+      "new": "THE GLASS SEA",
+      "fallback": "THE GLASS SEA"
+    }
+  },
   "original": {
     "book": {
       "id": "42",
@@ -1033,6 +1066,26 @@ footer a {flex:none}
         "unknown": "No static caller located. This does not establish that the operation is unused."
       }
     }
+  },
+  "reader": {
+    "rule": "GO_RESPONSE_READER_FIRST",
+    "action": "Run the updated client against the base response without \"name\". Verify its fallback or deploy the provider first. Test rollback too.",
+    "gate": "pass",
+    "previous": "services/catalog/main.go:17",
+    "read": {
+      "consumer": "storefront",
+      "call": "services/storefront/client.ts:2",
+      "possible_read": {
+        "field": "name",
+        "body": "services/storefront/client.ts:3",
+        "location": "services/storefront/client.ts:4"
+      },
+      "key": {
+        "field": "name",
+        "location": "services/catalog/main.go:20",
+        "encode": "services/catalog/main.go:17"
+      }
+    }
   }
 }
 </script>
@@ -1206,15 +1259,21 @@ function rollout() {
   let count = 0;
   for (const name of ["original", "rename", "both"]) {
     const run = runClient(captures[name].book, choice);
-    const pass = run.passed && run.text === "THE GLASS SEA";
+    const pass = run.passed && run.text === captures.rollout[name][choice] && run.text === "THE GLASS SEA";
     badge($("test-" + name), pass, pass ? "Pass" : run.text);
     if (pass) count++;
   }
+  const { rule, read, previous } = captures.reader;
+  $("reader-first").hidden = choice !== "new";
+  $("reader-rule").textContent = rule;
+  $("reader-evidence").textContent = "Tessera matched the new read in " + read.possible_read.location +
+    " to the key added at " + read.key.location + ". The previous server at " + previous +
+    " sends only id and title. The real request returned HTTP 200, then the client threw " + captures.rollout.original.new + ".";
   $("score").textContent = count + " of 3 responses render correctly";
   $("advice").textContent = {
     old: "The old client can stay deployed while the server returns both keys. Removing title now breaks it.",
     new: "A client that only reads name fails on an old server. Deploying both keys first works until you roll the server back.",
-    fallback: "This client can ship first. It prefers name and falls back to title, so it also works during a server rollback.",
+    fallback: "This client can ship first for these three responses. It prefers name and falls back to title. Neither key is guaranteed in the empty-title example.",
   }[choice];
 }
 function goTo(section) {

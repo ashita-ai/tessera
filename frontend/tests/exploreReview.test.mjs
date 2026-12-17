@@ -431,3 +431,15 @@ test("route review separates newly optional keys from removals and rejects missi
     assert.ok(routeResult({ ...empty, route_scan: bad }).error);
   }
 });
+
+test("a client reading an added field gets a rollout advisory with candidate coordinates", () => {
+  const key = { field: "name", location: "types.go:2", encode: "main.go:9" };
+  const read = { consumer: "web", call: "read.ts:1", key, possible_read: { field: "name", body: "read.ts:2", location: "read.ts:3" } };
+  const result = new_reads => routeResult({ ...empty,
+    route_scan: { ...routeScan, removed: [], response_maps: [{ route: route.route, new_reads }] } });
+  assert.equal(routeAdvisory(result([read]).scan), "Advisory · 1 new client read");
+  for (const reads of [{}, [], [null], [{ ...read, call: "" }], [{ ...read, key: null }],
+    [{ ...read, possible_read: null }], [{ ...read, key: { ...key, field: "other" } }]]) {
+    assert.ok(result(reads).error);
+  }
+});

@@ -24,16 +24,18 @@ type AgentWatchReport struct {
 }
 
 type AgentWatchCheck struct {
-	Signal       string      `json:"signal"`
-	Operation    string      `json:"operation"`
-	Status       string      `json:"status"`
-	Reasons      []string    `json:"reasons"`
-	EvidenceFrom string      `json:"evidence_from"`
-	Registration string      `json:"registration,omitempty"`
-	SpecPath     string      `json:"spec_path,omitempty"`
-	Calls        []AgentCall `json:"call_sites"`
-	Omitted      int         `json:"omitted_sites,omitempty"`
-	Unknown      string      `json:"unknown,omitempty"`
+	OmittedCandidateReads int                         `json:"omitted_candidate_reads,omitempty"`
+	CandidateReads        []discovery.NewResponseRead `json:"candidate_reads,omitempty"`
+	Signal                string                      `json:"signal"`
+	Operation             string                      `json:"operation"`
+	Status                string                      `json:"status"`
+	Reasons               []string                    `json:"reasons"`
+	EvidenceFrom          string                      `json:"evidence_from"`
+	Registration          string                      `json:"registration,omitempty"`
+	SpecPath              string                      `json:"spec_path,omitempty"`
+	Calls                 []AgentCall                 `json:"call_sites"`
+	Omitted               int                         `json:"omitted_sites,omitempty"`
+	Unknown               string                      `json:"unknown,omitempty"`
 }
 
 func (c AgentCall) readMatches(q impactQuery) bool {
@@ -145,6 +147,8 @@ func (p *Project) Watch(ctx context.Context, request mcp.WatchRequest) (any, err
 		check.Status = preview.Results[i].Status
 		check.Signal = preview.Results[i].Signal
 		check.Reasons = preview.Results[i].Reasons
+		check.CandidateReads = preview.Results[i].candidateReads
+		check.OmittedCandidateReads = preview.Results[i].omittedReads
 	}
 	out.WatchFile = WatchFile{Version: 1, Watches: rules[:1]}
 	preview.Results = preview.Results[:1]
@@ -163,6 +167,8 @@ func watchNextAction(report AgentWatchReport) string {
 		return "Confirm the route still resolves in the running service. Test a request from each known caller before removing it."
 	case report.Target.Signal == "breaking_contract":
 		return "Run the baseline callers against the candidate API. Inspect the exact incompatibility with tessera_review."
+	case len(report.Target.CandidateReads) > 0:
+		return "Run the updated client against the previous server. Verify its fallback for the added field and test a server rollback."
 	case report.Target.Status == "unchanged":
 		return "No matching signal under this policy. Check unmodeled behavior with a caller test before concluding compatibility."
 	}

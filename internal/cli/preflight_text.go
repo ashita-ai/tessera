@@ -116,6 +116,11 @@ func writePreflightText(w io.Writer, r localreview.PreflightReport) error {
 			line("    %s", f.Path)
 		}
 		for _, e := range f.Evidence {
+			if added := e.CandidateRead; added != nil {
+				line("    Possible updated read %q at %s via %s", added.Key.Field, added.Read.Location, added.Call)
+				line("    Base response %s  ·  updated key %s", e.Base, added.Key.Location)
+				break
+			}
 			if read := e.PossibleRead; read.Location != "" {
 				line("    Possible base read %q at %s via %s", read.Field, read.Location, e.Call)
 				break

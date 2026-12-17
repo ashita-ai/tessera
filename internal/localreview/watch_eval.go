@@ -258,6 +258,15 @@ func (w *watchEvaluation) registration(r *Report) {
 		for _, key := range change.Removed {
 			w.hints = append(w.hints, watchReason("GO_RESPONSE_KEY_REMOVED", key.Field, key.Location))
 		}
+		for _, read := range change.NewReads {
+			w.hints = append(w.hints, watchReason("GO_RESPONSE_READER_FIRST", read.Key.Field, read.Read.Location))
+			w.caller(read.Consumer)
+			if len(w.candidateReads) < 5 {
+				w.candidateReads = append(w.candidateReads, read)
+			} else {
+				w.omittedReads++
+			}
+		}
 		for _, d := range change.Callers {
 			w.caller(d.Consumer)
 		}

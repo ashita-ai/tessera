@@ -14,7 +14,6 @@ import (
 // include the request URL, body, or argument expressions in scan evidence.
 type httpCall struct {
 	key, host, env, location string
-	read                     *ResponseRead
 }
 
 func isProbe(key string) bool {
@@ -363,9 +362,6 @@ func addHTTPDependencies(apps []*serviceRecord, svcs map[string]*serviceRecord, 
 				// JS calls arrive in source order. The location has no column,
 				// so skip hints when several requests occupy the same line.
 				reads := signals[rec.name].clients.reads[call.location]
-				if call.read != nil {
-					reads = []ResponseRead{*call.read}
-				}
 				if len(reads) != 0 && (i == 0 || calls[i-1].location != call.location) && (i+1 == len(calls) || calls[i+1].location != call.location) {
 					if res.ResponseReads == nil {
 						res.ResponseReads = map[string][]ResponseRead{}

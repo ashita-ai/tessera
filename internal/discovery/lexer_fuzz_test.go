@@ -1,6 +1,7 @@
 package discovery
 
 import (
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -235,23 +236,13 @@ function useBook() {
 		f.Add(s)
 	}
 
-	equalCalls := func(a, b []httpCall) bool {
-		if len(a) != len(b) {
-			return false
-		}
-		for i := range a {
-			if a[i].key != b[i].key || a[i].host != b[i].host || a[i].env != b[i].env || a[i].location != b[i].location {
-				return false
-			}
-			if (a[i].read == nil) != (b[i].read == nil) {
-				return false
-			}
-			if a[i].read != nil && *a[i].read != *b[i].read {
-				return false
-			}
-		}
-		return true
-	}
+	f.Add(`async function load(){
+ const r=await fetch("/books")
+ const book=await r.json()
+ const id:number=book.id
+ const price=book?.price;
+ return book.title.toUpperCase()
+}`)
 
 	f.Fuzz(func(t *testing.T, src string) {
 		if len(src) > 32<<10 {
@@ -261,18 +252,17 @@ function useBook() {
 		analyzeJSHTTP(sig1, "client.ts", src)
 		sig2 := newCodeSignals()
 		analyzeJSHTTP(sig2, "client.ts", src)
-		if !equalCalls(sig1.calls, sig2.calls) {
+		if !slices.Equal(sig1.calls, sig2.calls) || !maps.EqualFunc(sig1.clients.reads, sig2.clients.reads, slices.Equal[[]ResponseRead]) {
 			t.Fatal("non-deterministic analyzeJSHTTP / jsFetchRead output")
 		}
-		for _, c := range sig1.calls {
-			if c.read == nil {
-				continue
+		for _, reads := range sig1.clients.reads {
+			if len(reads) > 64 {
+				t.Fatal("unbounded read list")
 			}
-			if c.read.Field == "" || len(c.read.Field) > 128 || !jsName.MatchString(c.read.Field) {
-				t.Fatalf("invalid ResponseRead field: %+v", c.read)
-			}
-			if !strings.HasPrefix(c.read.Body, "client.ts:") || !strings.HasPrefix(c.read.Location, "client.ts:") {
-				t.Fatalf("invalid ResponseRead coordinates: %+v", c.read)
+			for _, read := range reads {
+				if !jsPlainProperty(jsToken{value: read.Field}) || !strings.HasPrefix(read.Body, "client.ts:") || !strings.HasPrefix(read.Location, "client.ts:") {
+					t.Fatalf("invalid ResponseRead: %+v", read)
+				}
 			}
 		}
 	})

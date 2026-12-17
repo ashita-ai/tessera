@@ -132,10 +132,13 @@ export function routeResult(report: ExploreReview) {
   if (scan.response_maps !== undefined && (!Array.isArray(scan.response_maps) ||
     scan.response_maps.some((item) => {
       if (!item?.route || (item.removed !== undefined && !Array.isArray(item.removed)) ||
+        (item.new_reads !== undefined && !Array.isArray(item.new_reads)) ||
         (item.made_optional !== undefined && !Array.isArray(item.made_optional))) return true;
       if (item.removed?.some(key => !key?.field) ||
         item.made_optional?.some(key => !key?.field || !key.location || !key.target)) return true;
-      return !item.unresolved && !item.removed?.length && !item.made_optional?.length;
+      if (item.new_reads?.some(read => !read?.consumer || !read.call || !read.key?.field || !read.key.location ||
+        !read.key.encode || !read.possible_read?.location || !read.possible_read.body || read.key.field !== read.possible_read.field)) return true;
+      return !item.unresolved && !item.removed?.length && !item.made_optional?.length && !item.new_reads?.length;
     }))) {
     return { error: "The review returned invalid response key evidence." };
   }
@@ -270,11 +273,13 @@ export function routeAdvisory(scan?: ExploreReview["route_scan"]) {
   const routes = scan.removed.length;
   const keys = scan.response_maps?.reduce((sum, row) => sum + (row.removed?.length ?? 0), 0) ?? 0;
   const optional = scan.response_maps?.reduce((sum, row) => sum + (row.made_optional?.length ?? 0), 0) ?? 0;
+  const reads = scan.response_maps?.reduce((sum, row) => sum + (row.new_reads?.length ?? 0), 0) ?? 0;
   const gaps = scan.response_maps?.filter((row) => row.unresolved).length ?? 0;
   const labels = [
     routes && `${routes} possible route ${routes === 1 ? "removal" : "removals"}`,
     keys && `${keys} removed response ${keys === 1 ? "key" : "keys"}`,
     optional && `${optional} newly optional ${optional === 1 ? "key" : "keys"}`,
+    reads && `${reads} new client ${reads === 1 ? "read" : "reads"}`,
     gaps && `${gaps} unresolved ${gaps === 1 ? "response" : "responses"}`,
   ].filter(Boolean);
   if (labels.length) return `Advisory · ${labels.join(" · ")}`;

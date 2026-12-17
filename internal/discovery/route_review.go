@@ -181,6 +181,7 @@ func (base *RouteIndex) MissingFrom(current *AutoDetectResult) []RouteRemoval {
 // ResponseMapChange retains shared evidence once per registered operation.
 // A caller of this operation need not use any of the missing keys.
 type ResponseMapChange struct {
+	NewReads      []NewResponseRead         `json:"new_reads,omitempty"`
 	BaseDeclared  bool                      `json:"base_declared,omitempty"`
 	MadeOptional  []OptionalResponseKey     `json:"made_optional,omitempty"`
 	PossibleReads map[string][]ResponseRead `json:"-"`
@@ -194,6 +195,13 @@ type ResponseMapChange struct {
 	Unresolved    bool                      `json:"unresolved,omitempty"`
 	Removed       []GoResponseKey           `json:"removed,omitempty"`
 	Callers       []domain.InferredDepInfo  `json:"callers,omitempty"`
+}
+
+// WriterRisk covers losses and gaps in the base client's response.
+// A client reading an added key warrants a rollout test, even though
+// publishing the compatible addition can proceed independently.
+func (c ResponseMapChange) WriterRisk() bool {
+	return c.Unresolved || len(c.Removed) > 0 || len(c.MadeOptional) > 0
 }
 
 // OptionalResponseKey was always included by the old writer. The new
@@ -225,6 +233,7 @@ func (base *RouteIndex) ResponseChanges(current *AutoDetectResult) (changes []Re
 			}
 		}
 	}
+	var rollout rolloutIndex
 	for _, r := range base.routes {
 		before := base.responses[r.ServiceName][r.Route]
 		if before.literal == nil {
@@ -249,12 +258,15 @@ func (base *RouteIndex) ResponseChanges(current *AutoDetectResult) (changes []Re
 					change.MadeOptional = append(change.MadeOptional, OptionalResponseKey{key, after.keys[key.Field]})
 				}
 			}
-			if len(change.Removed)+len(change.MadeOptional) == 0 {
+			change.NewReads = rollout.addedReads(base, r, target, current)
+			if len(change.Removed)+len(change.MadeOptional)+len(change.NewReads) == 0 {
 				continue
 			}
 		}
-		change.Callers = cloneRouteCallers(r.Callers)
-		change.PossibleReads = base.reads
+		if change.WriterRisk() {
+			change.Callers = cloneRouteCallers(r.Callers)
+			change.PossibleReads = base.reads
+		}
 		changes = append(changes, change)
 	}
 	return

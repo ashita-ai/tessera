@@ -86,7 +86,7 @@ function ReviewDialog({ sessionId, project, base, head, graph }: { sessionId: st
   };
   const showEntry = (entry: HistoryEntry, trigger: HTMLButtonElement) => {
     entryButton.current = trigger;
-    void check(!!(entry.missing_registrations || entry.removed_response_keys || entry.response_keys_made_optional || entry.response_maps_unresolved), entry);
+    void check(!!(entry.missing_registrations || entry.removed_response_keys || entry.response_keys_made_optional || entry.new_response_reads || entry.response_maps_unresolved), entry);
     requestAnimationFrame(() => backToHistory.current?.focus());
   };
   const showList = !!history && !selected;
@@ -494,7 +494,19 @@ function ReviewRoutes({ report, sharedFailure }: { report: ExploreReview; shared
                         ))}
                       </ReviewPage>
                     </>}
-                    <p>Test the old client with these keys absent. Call sites alone cannot prove field usage.</p>
+                    {(!!change.removed?.length || !!change.made_optional?.length) && (
+                      <p>Test the old client with these keys absent. Call sites alone cannot prove field usage.</p>
+                    )}
+                    {!!change.new_reads?.length && <>
+                      <p>Test the updated client against the previous server at <code>{change.base}</code>. Check the fallback before deploying the client first.</p>
+                      <ReviewPage rows={change.new_reads} label="new client reads">
+                        {(reads) => reads.map(({ consumer, possible_read: read, key }) => (
+                          <p key={JSON.stringify([consumer, key.field])}>
+                            {consumer} may read <code className="text-amber">{key.field}</code> at <code>{read.location}</code> · Added at <code>{key.location}</code>
+                          </p>
+                        ))}
+                      </ReviewPage>
+                    </>}
                   </>
                 )}
                 {!!change.callers?.length && <CallerList callers={change.callers} />}

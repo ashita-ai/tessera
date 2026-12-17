@@ -110,6 +110,18 @@ async function run(){
 			t.Errorf("missing %s in %s", s, review)
 		}
 	}
+	p.write(src, strings.Replace(code, `"items":1`, `"items":1, "products":2`, 1))
+	p.write(page, `import { list } from "./api";
+async function run(){
+ const data=await list();
+ return data.products;
+}`)
+	rollout := run(false, "--freeze", "-f", "text", page+":4")
+	for _, part := range []string{"repository gate pass (freeze)", "GO_RESPONSE_READER_FIRST", "Possible updated read", page + ":4", "Base response", src + ":5"} {
+		if !strings.Contains(rollout, part) {
+			t.Errorf("missing %q in %s", part, rollout)
+		}
+	}
 	var out bytes.Buffer
 	if err := writePreflightText(&out, localreview.PreflightReport{NextAction: "line\n\x1b[2Jtest\u202e"}); err != nil || strings.ContainsAny(out.String(), "\x1b\u202e") || strings.Count(out.String(), "\n") != 2 {
 		t.Fatalf("unsafe output %q: %v", out.String(), err)

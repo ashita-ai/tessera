@@ -68,7 +68,15 @@ export interface ExploreReviewRoute {
   callers?: ExploreReviewCaller[];
 }
 
+export interface NewResponseRead {
+  consumer: string;
+  call: string;
+  possible_read: ResponseRead;
+  key: GoResponseKey;
+}
+
 export interface ResponseMapChange {
+  new_reads?: NewResponseRead[];
   service_name: string;
   route: string;
   registration: string;
@@ -137,7 +145,7 @@ export interface ReviewBrief {
     summary: string;
     operation?: string;
     path?: string;
-    evidence?: Array<{ operation?: string; consumer?: string; producer?: string; decode?: string; call?: string; possible_read?: ResponseRead; registration?: string }>;
+    evidence?: Array<{ operation?: string; consumer?: string; producer?: string; decode?: string; call?: string; possible_read?: ResponseRead; candidate_read?: NewResponseRead; registration?: string }>;
   }>;
 }
 
@@ -164,6 +172,7 @@ export interface HistoryEntry {
   missing_registrations?: number;
   removed_response_keys?: number;
   response_keys_made_optional?: number;
+  new_response_reads?: number;
   response_maps_unresolved?: number;
   head_commit: string;
   base_commit: string;

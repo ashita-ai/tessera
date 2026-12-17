@@ -48,16 +48,16 @@ func directFetchOnly(tokens []jsToken) bool {
 
 // Match direct const bindings from fetch() to r.json() to a property read,
 // allowing an optional single early-exit status guard and simple TS annotations.
-func jsFetchRead(path string, tokens []jsToken, i int, args, rest []jsToken) *ResponseRead {
+func (c *jsClientIndex) fetchReads(call, path string, tokens []jsToken, i int, args, rest []jsToken) {
 	if i < 4 || len(args) == 0 || len(rest) == 0 || !startsTokens(tokens[i+1:], "(") {
-		return nil
+		return
 	}
 	if !startsTokens(tokens[i-2:], "=", "await", "fetch") {
-		return nil
+		return
 	}
 	response, ok := jsConstBindingBefore(tokens, i-2)
 	if !ok {
-		return nil
+		return
 	}
 	rest = jsNextStatement(rest, tokens[i+2+len(args)].line)
 	if afterGuard, guarded := jsSkipStatusGuard(rest, response); guarded {
@@ -65,20 +65,58 @@ func jsFetchRead(path string, tokens []jsToken, i int, args, rest []jsToken) *Re
 	}
 	object, init, ok := jsConstBinding(rest)
 	if !ok || object == response || !startsTokens(init, "await", response, ".", "json", "(", ")") {
-		return nil
+		return
 	}
 	decode := init[3].line
 	rest = jsNextStatement(init[6:], init[5].line)
-	var field []jsToken
-	switch {
-	case len(rest) >= 5 && startsTokens(rest, "return", object, ".") && rest[1].line == rest[0].line:
-		field = rest[3:]
-	case len(rest) >= 6 && startsTokens(rest, "return", object, "?", ".") && rest[1].line == rest[0].line:
-		field = rest[4:]
-	default:
-		return nil
+	// Stay in a straight line. Stop at the first expression that can
+	// transform the response, mutate it or change control flow.
+	for range 16 {
+		returning := startsTokens(rest, "return")
+		var expr []jsToken
+		if returning {
+			if len(rest) < 2 || rest[0].line != rest[1].line {
+				return
+			}
+			expr = rest[1:]
+		} else {
+			alias, rhs, ok := jsConstBinding(rest)
+			if !ok || alias == object {
+				return
+			}
+			expr = rhs
+		}
+		switch {
+		case startsTokens(expr, object, "."):
+			expr = expr[2:]
+		case startsTokens(expr, object, "?", "."):
+			expr = expr[3:]
+		default:
+			return
+		}
+		if returning {
+			if read := jsReadField(path, decode, expr); read != nil {
+				c.record(call, *read)
+			}
+			return
+		}
+		if len(expr) < 2 || !jsPlainProperty(expr[0]) {
+			return
+		}
+		rest = jsNextStatement(expr[1:], expr[0].line)
+		if !startsTokens(expr[1:], ";") && !startsTokens(expr[1:], "}") && !startsTokens(rest, "const") && !startsTokens(rest, "return") {
+			return
+		}
+		c.record(call, jsResponseRead(path, decode, expr[0]))
 	}
-	return jsReadField(path, decode, field)
+}
+
+func jsPlainProperty(t jsToken) bool {
+	return !t.literal && !t.skipped && len(t.value) <= 128 && jsName.MatchString(t.value)
+}
+
+func jsResponseRead(path string, body int, field jsToken) ResponseRead {
+	return ResponseRead{Field: field.value, Body: fmt.Sprintf("%s:%d", path, body), Location: fmt.Sprintf("%s:%d", path, field.line)}
 }
 
 // Never treat assignment or update targets as reads. Accept only a complete
@@ -88,7 +126,7 @@ func jsReadField(path string, body int, rest []jsToken) *ResponseRead {
 		return nil
 	}
 	field := rest[0]
-	if field.literal || field.skipped || len(field.value) > 128 || !jsName.MatchString(field.value) {
+	if !jsPlainProperty(field) {
 		return nil
 	}
 	switch rest[1].value {
@@ -104,7 +142,8 @@ func jsReadField(path string, body int, rest []jsToken) *ResponseRead {
 	default:
 		return nil
 	}
-	return &ResponseRead{Field: field.value, Body: fmt.Sprintf("%s:%d", path, body), Location: fmt.Sprintf("%s:%d", path, field.line)}
+	read := jsResponseRead(path, body, field)
+	return &read
 }
 
 func jsNextStatement(tokens []jsToken, line int) []jsToken {

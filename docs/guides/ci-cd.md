@@ -85,7 +85,7 @@ The watch covers one Git project per comparison, with up to 100 watches per file
 
 Run `tessera explore . --head HEAD`, choose **Explore contracts** and select **Test contract freeze**. The catalog separates API files, inferred drafts and HTTP routes found in source. A route outside OpenAPI can be intentional. Filter to **With source callers** to see who depends on it.
 
-A freeze checks compatibility across the selected project. It allows compatible additions. In addition to the ordinary gate, it fails on missing HTTP registrations, [removed, newly optional or unresolved Go response keys](mcp-agents.md#check-a-go-response-map), Go JSON advisories and reported route or Go JSON comparison errors. Verify inferred changes with both versions of the reader and writer. The freeze can block a change even when `breaking_count` is zero.
+A freeze checks compatibility across the selected project. It allows compatible additions. If the updated client may read an added key, [test a server rollback](mcp-agents.md#test-a-new-client-against-the-previous-server) before shipping it. This advisory alone leaves both gates open. In addition to the ordinary gate, it fails on missing HTTP registrations, [removed, newly optional or unresolved Go response keys](mcp-agents.md#check-a-go-response-map), Go JSON advisories and reported route or Go JSON comparison errors. Verify inferred changes with both versions of the reader and writer. The freeze can block a change even when `breaking_count` is zero.
 
 For a long-lived baseline, resolve a known good revision once and save the full commit ID as `BASELINE_SHA` in CI. Fetch that commit and run this in the same project directory on each candidate.
 

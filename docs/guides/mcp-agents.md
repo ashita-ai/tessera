@@ -173,7 +173,7 @@ Start with **`tessera_preflight`** as the one-call entry point, then drill down 
 2. Compare `checked_pairs` with `candidate_pairs`. If `limited` is true, some checks were skipped. Zero candidates with `limited: true` means the search was unavailable. The search has an 18-second budget inside the history deadline, with limits of 4,096 file versions, 2 MiB per file and 64 MiB total.
 3. For a row with `missing_registrations`, pass `head_commit` as `commit` to `tessera_review`. If `example.rule` is `REGISTRATION_MISSING`, include `example.finding_id` as `finding_id` to jump to the evidence. Check the previous provider and callers before deciding how to respond.
 
-Rows with `removed_response_keys` or `response_maps_unresolved` also support replay with `commit` and `example.finding_id`. A helper edit alone may escape candidate selection. History can miss changes to mounts, ownership or dynamic routes. An empty list cannot establish compatibility. For a specific revision, start a local session with `--head <commit>` and use `tessera_review` directly. Add `freeze: true` to fail the gate on missing registrations.
+Rows with `removed_response_keys`, `response_keys_made_optional`, `new_response_reads` or `response_maps_unresolved` also support replay with `commit` and `example.finding_id`. A helper edit alone may escape candidate selection. History can miss changes to mounts, ownership or dynamic routes. An empty list cannot establish compatibility. For a specific revision, start a local session with `--head <commit>` and use `tessera_review` directly. Add `freeze: true` to fail the gate on missing registrations.
 
 For a contract edit, read `breaking_count` and `warning_count` separately. A warning can warrant a test even if the gate passes. A missing warning count means zero. If the entry includes `example`, you can open one concrete finding in the same MCP session.
 
@@ -247,6 +247,8 @@ Try the adjacent `detail?.interfaces?.length` line. It uses the same HTTP operat
 
 A shared request may have multiple readers. The requested line takes priority. Inspect `additional_reads` and `omitted_reads` on a call site for the rest of the sample. Impact uses the selected source tree. Review uses the base revision for caller evidence. A watch labels the revision with `evidence_from`. These hints do not change the watch rule or its signal.
 
+After a direct `const book = await response.json()`, Tessera can follow consecutive bindings such as `const id = book.id` and a final `return book.title`. It stops at a transformation, mutation or branch.
+
 The scanner follows one named import within a service. It supports relative paths and simple wildcard paths from a literal JSON `tsconfig.json`. It recognizes an exported async function returning a fetch response's JSON, or an exported arrow function or object method forwarding a JSON helper. Consumers can await the call or destructure `data` from a simple TanStack `useQuery`. Transformations, dynamic keys, re-exports, conflicting bindings, nested callbacks, generated clients and ambiguous paths can leave gaps. The search inspects up to 512 tokens from a binding, collects up to 16 reads per binding and retains up to 64 per HTTP call. The displayed sample shows up to four per site.
 
 ### Check a Go response map
@@ -262,6 +264,23 @@ For Gin, start from a direct method such as `r.GET` on an engine created by `gin
 * `GO_RESPONSE_MAP_UNRESOLVED` and `GO_RESPONSE_TYPE_UNRESOLVED` mean the route remains but its previous response can no longer be compared. Inspect both versions before judging compatibility.
 
 The existing coverage counters `response_maps_compared` and `response_maps_unresolved` include structs. Check `removed_response_keys` and `response_keys_made_optional` for field counts. Only previously recognized responses on surviving routes qualify. All four findings block a freeze. An `any` watch returns `source_hint` for a key change and `incomplete` for a lost comparison. A breaking-only watch checks contracts.
+
+### Test a new client against the previous server
+
+`GO_RESPONSE_READER_FIRST` links a newly detected JavaScript or TypeScript read to a top-level key added to a Go response in the same comparison. Trace `evidence[].candidate_read` from `call` through `possible_read` to `key`. These locations all refer to the updated code. The outer `base` points to the previous response. `new_response_reads` counts distinct client services and fields per route. Tessera samples one read for each pair. Check fallback behavior explicitly.
+
+A compatible addition can pass both gates while this advisory still warrants a rollout test. An `any` watch includes up to five `candidate_reads`, separate from its original call sites. A simultaneous contract change takes priority over the source hint in `signal`. History looks for new Go keys alongside client edits in selected commits. Replay a specific commit to check it directly.
+
+Choose **book.name** in the [rollout test](../bookshop.html#rollout) or run the same check with Go, Git and Node 22 from a built checkout.
+
+```sh
+shop=$(node scripts/bookshop-demo.mjs --example reader)
+./bin/tessera preflight --local "$shop" -f text --freeze services/storefront/client.ts:4
+node --experimental-strip-types "$shop/try.mjs"
+node --experimental-strip-types "$shop/try.mjs" --base
+```
+
+The updated client renders the book when both keys are present. With the previous server, it receives HTTP 200 and throws `TypeError`. Try a fallback to the old field before shipping the client first.
 
 ### Check a response key before deleting it
 

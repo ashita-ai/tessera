@@ -193,7 +193,7 @@ func historyPriority(e HistoryEntry) int {
 	switch {
 	case e.Breaking > 0:
 		return 0
-	case e.Groups > 0 || e.Missing > 0 || e.RemovedKeys > 0 || e.OptionalKeys > 0:
+	case e.Groups > 0 || e.Missing > 0 || e.RemovedKeys > 0 || e.OptionalKeys > 0 || e.NewReads > 0:
 		return 1
 	case e.PartialHints > 0:
 		return 2

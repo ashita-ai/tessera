@@ -104,8 +104,13 @@ async function info(id) {
 	// client from the base revision still can.
 	p.write(page, strings.Replace(component, "detail?.item", "detail?.product", 1))
 	out = at(page, 8)
-	if out.MatchedReview.MatchedTotal != 0 || out.Impact.Results[0].Calls[0].Read.Field != "product" {
+	// Only the rollout advisory matches the new read. The removed item
+	// still blocks the full freeze on behalf of already deployed clients.
+	if out.Gate != "fail" || out.MatchedReview.MatchedTotal != 1 || out.MatchedReview.OtherFindings != 1 || out.Impact.Results[0].Calls[0].Read.Field != "product" {
 		t.Fatalf("fresh target %+v", out)
+	}
+	if f := out.MatchedReview.Findings[0]; f.Rule != "GO_RESPONSE_READER_FIRST" || f.Field != "product" || f.Evidence[0].CandidateRead.Read.ClientCall != page+":6" {
+		t.Fatalf("expected updated reader only: %+v", f)
 	}
 	review := runPreflight(t, project, mcp.PreflightRequest{Freeze: true})
 	if read := review.Review.Findings[0].Evidence[1].PossibleRead; read != call.Read {

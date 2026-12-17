@@ -79,6 +79,7 @@ func (b *Brief) summarizeRules() {
 }
 
 type BriefCoverage struct {
+	NewReads            int    `json:"new_response_reads,omitempty"`
 	OptionalKeys        int    `json:"response_keys_made_optional,omitempty"`
 	ResponsesCompared   int    `json:"response_maps_compared,omitempty"`
 	ResponsesUnresolved int    `json:"response_maps_unresolved,omitempty"`
@@ -132,26 +133,27 @@ type BriefFinding struct {
 	More      int             `json:"other_evidence,omitempty"`
 }
 
-// Target refers to the candidate (including its deployment probes).
+// Target and CandidateRead refer to the candidate (including its deployment probes).
 // Registration, call and decode locations refer to the base revision.
 type BriefEvidence struct {
-	PossibleRead  discovery.ResponseRead `json:"possible_read,omitzero"`
-	FieldUsage    string                 `json:"field_usage,omitempty"`
-	Declaration   string                 `json:"declaration,omitempty"`
-	Provenance    string                 `json:"provenance,omitempty"`
-	UsedFields    []string               `json:"used_fields,omitempty"`
-	ObservedCalls int64                  `json:"observed_calls,omitempty"`
-	Kind          string                 `json:"kind"`
-	Base          string                 `json:"base,omitempty"`
-	Target        string                 `json:"target,omitempty"`
-	Symbol        string                 `json:"symbol,omitempty"`
-	Operation     string                 `json:"operation,omitempty"`
-	Producer      string                 `json:"producer,omitempty"`
-	Consumer      string                 `json:"consumer,omitempty"`
-	Call          string                 `json:"call,omitempty"`
-	Registration  string                 `json:"registration,omitempty"`
-	Decode        string                 `json:"decode,omitempty"`
-	Encode        string                 `json:"encode,omitempty"`
+	CandidateRead *discovery.NewResponseRead `json:"candidate_read,omitempty"`
+	PossibleRead  discovery.ResponseRead     `json:"possible_read,omitzero"`
+	FieldUsage    string                     `json:"field_usage,omitempty"`
+	Declaration   string                     `json:"declaration,omitempty"`
+	Provenance    string                     `json:"provenance,omitempty"`
+	UsedFields    []string                   `json:"used_fields,omitempty"`
+	ObservedCalls int64                      `json:"observed_calls,omitempty"`
+	Kind          string                     `json:"kind"`
+	Base          string                     `json:"base,omitempty"`
+	Target        string                     `json:"target,omitempty"`
+	Symbol        string                     `json:"symbol,omitempty"`
+	Operation     string                     `json:"operation,omitempty"`
+	Producer      string                     `json:"producer,omitempty"`
+	Consumer      string                     `json:"consumer,omitempty"`
+	Call          string                     `json:"call,omitempty"`
+	Registration  string                     `json:"registration,omitempty"`
+	Decode        string                     `json:"decode,omitempty"`
+	Encode        string                     `json:"encode,omitempty"`
 }
 
 func briefText(s string) string {
@@ -740,6 +742,17 @@ func (b *Brief) responseMap(change discovery.ResponseMapChange, watch *WatchArgu
 		b.evidence(&f, evidence)
 		b.routeCallers(&f, change.Callers, change.Location, change.PossibleReads)
 		b.add(f, change.ServiceName, key.Field)
+	}
+	b.Coverage.NewReads += len(change.NewReads)
+	for _, read := range change.NewReads {
+		f := BriefFinding{priority: advisory, Kind: "http_route", Rule: "GO_RESPONSE_READER_FIRST",
+			Path: read.Read.Location, Operation: change.Route, Field: read.Key.Field, Direction: "response", Watch: watch,
+			Summary: fmt.Sprintf("The updated %s client may read %q before %s serves it", read.Consumer, read.Key.Field, change.ServiceName),
+			Action:  fmt.Sprintf("Run the updated client against the base response without %q. Verify its fallback or deploy the provider first. Test rollback too.", read.Key.Field)}
+		b.evidence(&f, BriefEvidence{Kind: "candidate_read", Provenance: ProvenanceLocalStatic, FieldUsage: "unverified",
+			Producer: change.ServiceName, Consumer: read.Consumer, Operation: change.Route, Registration: change.Location,
+			Base: change.Base, Target: read.Key.Location, CandidateRead: &read})
+		b.add(f, change.ServiceName, read.Consumer, read.Key.Field)
 	}
 }
 
