@@ -516,7 +516,7 @@ func inventoryProject(absRoot string, root fs.FS, opts AutoDetectOptions) (*scan
 				return nil
 			}
 			dir := filepath.Dir(rel)
-			if parseDockerCompose(root, data, dir, dotEnv, ensureSvc, &compose) && composeFileNames[lowerBase] {
+			if parseDockerCompose(root, data, rel, dotEnv, ensureSvc, &compose) && composeFileNames[lowerBase] {
 				composeRoots[dir] = true
 			}
 			return nil
@@ -575,8 +575,19 @@ func inventoryProject(absRoot string, root fs.FS, opts AutoDetectOptions) (*scan
 		}
 		if !composeRoots[ancestor] {
 			if data, err := fs.ReadFile(root, rel); err == nil {
-				parseDockerCompose(root, data, dir, dotEnv, ensureSvc, &compose)
+				parseDockerCompose(root, data, rel, dotEnv, ensureSvc, &compose)
 			}
+		}
+	}
+
+	// A referenced file might be scanned later or absent. Preserve external
+	// services without letting an alias claim the entire source tree.
+	for _, ref := range compose.forwarded {
+		if compose.templates[ref] || svcs[ref.service] != nil {
+			continue
+		}
+		if rec := ensureSvc(ref.service, "", "docker-compose", domain.NodeService); rec != nil {
+			rec.imageOnly = true
 		}
 	}
 
@@ -585,13 +596,13 @@ func inventoryProject(absRoot string, root fs.FS, opts AutoDetectOptions) (*scan
 	eligibleSpec := func(rel string) bool {
 		return !manifestSpecPaths[rel] && (len(normSpecPaths) == 0 || matchesAnyPrefix(rel, normSpecPaths))
 	}
-	var specDirs []string
+	var markerSpecs []DiscoveredSpec
 	for _, sp := range rawSpecs {
 		if sp.Protocol != domain.ProtocolGRPC && eligibleSpec(sp.RelPath) {
-			specDirs = append(specDirs, normalizeRelPath(filepath.Dir(sp.RelPath)))
+			markerSpecs = append(markerSpecs, sp)
 		}
 	}
-	unclaimed := discoverCodeMarkerServices(root, absRoot, svcs, ensureSvc, specDirs)
+	unclaimed := discoverCodeMarkerServices(root, absRoot, svcs, ensureSvc, markerSpecs)
 	reconcileComposeDirectoryDuplicates(svcs, &compose, explicitDeps, res)
 	compose.classifyDatabases(svcs)
 	var kubeDeps []domain.InferredDepInfo
@@ -1247,13 +1258,14 @@ func isComposeTestRunner(svcName, dockerfilePath, image string) bool {
 func parseDockerCompose(
 	root fs.FS,
 	data []byte,
-	composeDir string,
+	composeFile string,
 	dotEnv map[string]string,
 	ensureSvc func(name, rootPath, source string, kind domain.NodeKind) *serviceRecord,
 	compose *composeEvidence,
 ) bool {
 	var doc struct {
 		Services map[string]struct {
+			Extends     any    `yaml:"extends"`
 			Image       string `yaml:"image"`
 			Build       any    `yaml:"build"`
 			Restart     string `yaml:"restart"`
@@ -1265,8 +1277,39 @@ func parseDockerCompose(
 		return false
 	}
 
+	composeDir := filepath.Dir(composeFile)
+	// A buildless, imageless base referenced by a local extends clause
+	// supplies configuration. It cannot own the entire repository.
+	bases := map[string]bool{}
+	for _, svc := range doc.Services {
+		switch ext := svc.Extends.(type) {
+		case string:
+			bases[ext] = true
+		case map[string]any:
+			if name, ok := ext["service"].(string); ok && ext["file"] == nil {
+				bases[name] = true
+			}
+		}
+	}
 	databases := map[string]bool{}
 	for svcName, svcDef := range doc.Services {
+		if svcDef.Build == nil && svcDef.Image == "" {
+			if bases[svcName] && svcDef.Extends == nil {
+				if compose.templates == nil {
+					compose.templates = map[composeReference]bool{}
+				}
+				compose.templates[composeReference{composeFile, svcName}] = true
+				continue
+			}
+			// An override can re-export a base from a different file.
+			// Do not recreate it from an otherwise empty forwarding entry.
+			ext, _ := svcDef.Extends.(map[string]any)
+			file, _ := ext["file"].(string)
+			if file != "" && ext["service"] == svcName && svcDef.Environment == nil && svcDef.DependsOn == nil && svcDef.Restart == "" {
+				compose.forwarded = append(compose.forwarded, composeReference{path.Join(composeDir, file), svcName})
+				continue
+			}
+		}
 		image := expandComposeEnv(svcDef.Image, dotEnv)
 		if svcDef.Build == nil && isOneShotComposeHelper(image, svcDef.Restart) {
 			continue

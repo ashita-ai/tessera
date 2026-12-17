@@ -8,7 +8,11 @@ import (
 
 type composeDependency struct{ consumer, producer string }
 
+type composeReference struct{ file, service string }
+
 type composeEvidence struct {
+	templates map[composeReference]bool
+	forwarded []composeReference
 	depends   []composeDependency
 	databases map[string]bool
 }

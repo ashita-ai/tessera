@@ -27,7 +27,7 @@ var ignoredMarkerDirs = map[string]bool{
 
 // discoverCodeMarkerServices inspects directories for go.mod, package.json, pyproject.toml,
 // requirements.txt, and Dockerfile to detect services and languages even with zero tessera.yaml/compose/openapi.
-func discoverCodeMarkerServices(root fs.FS, absRoot string, svcs map[string]*serviceRecord, ensureSvc func(name, rootPath, source string, kind domain.NodeKind) *serviceRecord, specDirs []string) map[string]bool {
+func discoverCodeMarkerServices(root fs.FS, absRoot string, svcs map[string]*serviceRecord, ensureSvc func(name, rootPath, source string, kind domain.NodeKind) *serviceRecord, specs []DiscoveredSpec) map[string]bool {
 	entryDirs := map[string]bool{}
 	rustMainDirs := map[string]bool{}
 	var rootMain, cmdMain, rootRustMain bool
@@ -150,9 +150,19 @@ func discoverCodeMarkerServices(root fs.FS, absRoot string, svcs map[string]*ser
 		}
 		return nil
 	}
-	for _, dir := range specDirs {
-		if m := nearest(dir); m != nil {
+	specNames := map[string]bool{}
+	for _, spec := range specs {
+		if m := nearest(normalizeRelPath(filepath.Dir(spec.RelPath))); m != nil {
 			m.contract = true
+		}
+		if spec.Protocol == domain.ProtocolOpenAPI {
+			stem := strings.ToLower(spec.Name)
+			specNames[stem] = true
+			for _, suffix := range []string{"-openapi", "-swagger"} {
+				if name, tail, ok := strings.Cut(stem, suffix); ok && (tail == "" || strings.HasPrefix(tail, "-")) {
+					specNames[name] = true
+				}
+			}
 		}
 	}
 	for dir := range entryDirs {
@@ -194,6 +204,13 @@ func discoverCodeMarkerServices(root fs.FS, absRoot string, svcs map[string]*ser
 
 	// Build lookup of already-claimed rootPaths
 	claimedRoots := map[string]*serviceRecord{}
+	for name, dir := range sharedComposePackages(svcs, markers, specNames) {
+		if dir != "" {
+			if rec := ensureSvc(name, dir, "code-marker", domain.NodeService); rec != nil {
+				rec.language = markers[dir].lang
+			}
+		}
+	}
 	appServiceCount := 0
 	hasRoot := false
 	for _, rec := range svcs {

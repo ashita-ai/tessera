@@ -115,7 +115,14 @@ check_project() {
             ] and all(.nodes[]; .namespace == "airflow") and
             any(.nodes[]; .name == "airflow-postgresql" and .kind == "database" and
                 .service_aliases == ["airflow-postgresql-hl"]) and
-            ([.nodes[].secret_refs] | add) == 51 and (.edges | length) == 0' \
+            ([.nodes[].secret_refs] | add) == 51 and
+            all(.edges[]; .source == "kubernetes:configmap" and .operation_key == "*" and
+                .evidence == "mounted configmap") and
+            ([.edges[] | [.consumer, .producer]] | sort) ==
+              (["airflow-api-server", "airflow-dag-processor", "airflow-scheduler",
+                "airflow-triggerer", "airflow-worker"] |
+               [.[] as $from | ("airflow-api-server", "airflow-statsd") |
+                select(. != $from) | [$from, .]] | sort)' \
             "$work/airflow.json" > /dev/null || {
             echo "Incorrect Airflow workloads, aliases, Secret references or inferred connections" >&2
             exit 1
@@ -222,7 +229,9 @@ check_project GoogleCloudPlatform/bank-of-anthos dd38d6c30705b8a2a3cab1f6338b962
      edge("frontend"; "userservice"; "POST /users") and
      edge("frontend"; "balancereader"; "*") and
      edge("frontend"; "transactionhistory"; "*") and
-     edge("ledgerwriter"; "balancereader"; "*") and
+     any(.dependencies[]; .consumer == "ledgerwriter" and .producer == "balancereader" and
+         .operation_key == "GET /balances/{accountId}" and .source == "code:http" and
+         (.evidence | endswith("/LedgerWriterController.java:215"))) and
      any(.dependencies[]; .consumer == "frontend" and .producer == "contacts" and
          .source == "code:http" and .evidence == "src/frontend/frontend.py:374") and
      ([.dependencies[] | select(.source == "code:database") | [.consumer, .producer]] | sort) == [
