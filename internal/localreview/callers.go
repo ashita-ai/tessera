@@ -24,7 +24,8 @@ type CallerScan struct {
 // Each explore session owns one index for its fixed project directory.
 // Only the base commit is reusable. Parse the working tree on every request.
 type reviewCallerIndex struct {
-	reads         map[string]discovery.ResponseRead
+	sourceReads   map[string][]discovery.ResponseRead // Unfiltered static hints, independent of contract ownership.
+	reads         map[string][]discovery.ResponseRead
 	registrations map[string]map[string]string
 	matches       []domain.RouteMatch
 	declarations  map[reviewOperation][]domain.InferredDepInfo
@@ -178,18 +179,22 @@ func indexReviewCallers(found *discovery.AutoDetectResult) reviewCallerIndex {
 			declarations[key] = append(declarations[key], d)
 		}
 	}
-	reads := map[string]discovery.ResponseRead{}
+	reads := map[string][]discovery.ResponseRead{}
 	for _, d := range found.SourceCalls() {
 		key := reviewOperation{d.Producer, d.OperationKey}
 		byOperation[key] = append(byOperation[key], d)
 		// A possible source read never narrows a consumer's declared projection.
-		read, ok := found.ResponseReads[d.Evidence]
-		if ok && d.Source == "code:http" && owners[key] == 1 && shapes[key].Fields[read.Field] && safeContextHit(ContextHit{Producer: key.service, Call: read.Location, Operation: key.key}) {
-			reads[d.Evidence] = read
+		if d.Source != "code:http" || owners[key] != 1 || !safeContextHit(ContextHit{Producer: key.service, Operation: key.key}) {
+			continue
+		}
+		for _, read := range found.ResponseReads[d.Evidence] {
+			if shapes[key].Fields[read.Field] && safeResponseRead(read) {
+				reads[d.Evidence] = append(reads[d.Evidence], read)
+			}
 		}
 	}
 	return reviewCallerIndex{
-		reads: reads, registrations: found.RouteLocations, matches: found.RouteMatches,
+		sourceReads: found.ResponseReads, reads: reads, registrations: found.RouteLocations, matches: found.RouteMatches,
 		routes: discovery.NewRouteIndex(found), declarations: declarations,
 		owners: owners, operations: operations, unreadable: unreadable, byOperation: byOperation,
 	}

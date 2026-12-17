@@ -453,6 +453,7 @@ type jsBinding struct {
 	segments      []string
 	forward       string
 	fetchArgs     int
+	returnsJSON   bool
 	querySuffix   bool
 	initMethod    string
 	axios         jsAxiosSource
@@ -1559,7 +1560,9 @@ func jsNeedsFullScan(path, content string) bool {
 }
 
 func analyzeJSHTTP(sig *codeSignals, path, content string) string {
-	if !jsNeedsFullScan(path, content) {
+	sig.clients.module(path)
+	clientSource := strings.Contains(content, "import") && (strings.Contains(content, "await") || strings.Contains(content, "@tanstack/react-query"))
+	if !jsNeedsFullScan(path, content) && !clientSource {
 		if !strings.Contains(content, "//") && !strings.Contains(content, "/*") {
 			return content
 		}
@@ -1573,6 +1576,10 @@ func analyzeJSHTTP(sig *codeSignals, path, content string) string {
 	// Reject JavaScript line separators that cannot be represented by
 	// the file:line coordinates used for reviews.
 	readable := !strings.ContainsAny(content, "\u2028\u2029") && strings.Count(content, "\r") == strings.Count(content, "\r\n")
+	if clientSource && readable && !generatedSDK {
+		sig.clients.consumer(path, tokens)
+	}
+	var jsonCalls, fetches map[int]string
 	directFetch := readable && !generatedSDK && strings.Contains(content, "fetch") && directFetchOnly(tokens)
 	readJSON := directFetch && strings.Contains(content, "json")
 	readAxios := readable && !generatedSDK && !strings.Contains(content, "interceptors") && !strings.Contains(content, ".defaults")
@@ -1815,12 +1822,24 @@ func analyzeJSHTTP(sig *codeSignals, path, content string) string {
 		}
 		if len(urls) == 1 && len(sig.calls) == start+1 {
 			switch {
+			case readJSON && fetchArgs != 0 && callScope.lookup(t.value).returnsJSON:
+				if jsonCalls == nil {
+					jsonCalls = map[int]string{}
+				}
+				jsonCalls[i] = sig.calls[start].location
 			case readJSON && t.value == "fetch":
 				sig.calls[start].read = jsFetchRead(path, tokens, i, args, rest)
+				if fetches == nil {
+					fetches = map[int]string{}
+				}
+				fetches[i] = sig.calls[start].location
 			case axiosRead && len(parts) == 1:
 				sig.calls[start].read = jsAxiosRead(path, tokens, i, args, rest, callScope.lookup("useQuery").queryHook)
 			}
 		}
+	}
+	if len(jsonCalls)+len(fetches) > 0 {
+		sig.clients.exports(path, tokens, jsonCalls, fetches)
 	}
 	return content
 }

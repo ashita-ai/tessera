@@ -46,7 +46,7 @@ type File struct {
 	watches          map[string]*WatchArguments
 	emptyRange       *openapi.EmptyRangeError
 	Reference        *ReferenceSites `json:"unresolved_reference,omitempty"`
-	reads            map[string]discovery.ResponseRead
+	reads            map[string][]discovery.ResponseRead
 	Partial          *PartialReview `json:"partial_review,omitempty"`
 	declarations     []domain.InferredDepInfo
 	callerIncomplete bool

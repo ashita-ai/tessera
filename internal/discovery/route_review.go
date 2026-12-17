@@ -26,7 +26,7 @@ type RouteRemoval struct {
 // RouteIndex retains only source registrations and their base evidence.
 type RouteIndex struct {
 	responses map[string]map[string]responseEnvelope
-	reads     map[string]ResponseRead
+	reads     map[string][]ResponseRead
 	routes    []RouteRemoval
 	unmatched []int
 }
@@ -181,17 +181,17 @@ func (base *RouteIndex) MissingFrom(current *AutoDetectResult) []RouteRemoval {
 // ResponseMapChange retains shared evidence once per registered operation.
 // A caller of this operation need not use any of the missing keys.
 type ResponseMapChange struct {
-	PossibleReads map[string]ResponseRead  `json:"-"`
-	ServiceName   string                   `json:"service_name"`
-	Route         string                   `json:"route"`
-	Location      string                   `json:"registration"`
-	Operation     string                   `json:"operation,omitempty"`
-	SpecPath      string                   `json:"spec_path,omitempty"`
-	Base          string                   `json:"base"`
-	Target        string                   `json:"target,omitempty"`
-	Unresolved    bool                     `json:"unresolved,omitempty"`
-	Removed       []GoResponseKey          `json:"removed,omitempty"`
-	Callers       []domain.InferredDepInfo `json:"callers,omitempty"`
+	PossibleReads map[string][]ResponseRead `json:"-"`
+	ServiceName   string                    `json:"service_name"`
+	Route         string                    `json:"route"`
+	Location      string                    `json:"registration"`
+	Operation     string                    `json:"operation,omitempty"`
+	SpecPath      string                    `json:"spec_path,omitempty"`
+	Base          string                    `json:"base"`
+	Target        string                    `json:"target,omitempty"`
+	Unresolved    bool                      `json:"unresolved,omitempty"`
+	Removed       []GoResponseKey           `json:"removed,omitempty"`
+	Callers       []domain.InferredDepInfo  `json:"callers,omitempty"`
 }
 
 // ResponseChanges compares literal maps on surviving registrations only.

@@ -26,6 +26,7 @@ type impactIndex struct {
 }
 
 type ImpactReport struct {
+	QueryTracked *bool               `json:"query_tracked,omitempty"`
 	Scope        string              `json:"scope"`
 	Commit       string              `json:"commit,omitempty"`
 	Status       string              `json:"status"`
@@ -47,6 +48,7 @@ type HandlerWrite struct {
 }
 
 type ImpactHit struct {
+	readFields      map[string]bool
 	goKeys          []discovery.GoResponseKey
 	ResponseKeys    []discovery.GoResponseKey `json:"response_keys,omitempty"`
 	OmittedKeys     int                       `json:"omitted_response_keys,omitempty"`
@@ -145,6 +147,20 @@ func (p *Project) impactAt(ctx context.Context, targetCommit, file string, line,
 		}
 	}
 	result.trace(index, impactQuery{file, line}, min(limit, 20), offset)
+	if !p.SourceOnly() && targetCommit == "" && result.Total > 0 {
+		// A local trace can discover an untracked caller that the Git
+		// comparison cannot see. Report the queried file's index status.
+		out, err := reviewGitCommand(ctx, p.dir, "--literal-pathspecs", "ls-files", "--cached", "-z", "--", file).Output()
+		if err != nil {
+			result.Unknowns = append(result.Unknowns, "Could not check whether Git tracks the queried file.")
+		} else {
+			tracked := strings.HasPrefix(string(out), file+"\x00")
+			result.QueryTracked = &tracked
+			if !tracked {
+				result.Unknowns = append(result.Unknowns, "Git does not track the queried file. Its current contents are excluded from review and watches.")
+			}
+		}
+	}
 	if p.server != nil && len(result.Results) > 0 {
 		result.enrichServerConsumers(ctx, p.server)
 	}
@@ -224,8 +240,8 @@ func buildImpactIndex(tree fs.FS, found *discovery.AutoDetectResult, targetFile 
 			continue
 		}
 		call := AgentCall{Provenance: ProvenanceLocalStatic, Consumer: dep.Consumer, Location: dep.Evidence}
-		if read, ok := found.ResponseReads[dep.Evidence]; ok && dep.Source == "code:http" {
-			call.Read = read
+		if dep.Source == "code:http" {
+			call.addReads(found.ResponseReads[dep.Evidence])
 		}
 		hit.Calls = append(hit.Calls, call)
 	}
@@ -439,11 +455,7 @@ func (r *ImpactReport) trace(index *impactIndex, q impactQuery, limit, offset in
 			for _, key := range h.goKeys {
 				if q.matches(key.Location) && safeContextHit(ContextHit{Producer: h.Service, Call: key.Encode}) {
 					h.mark("response_key")
-					if len(h.ResponseKeys) < 5 {
-						h.ResponseKeys = append(h.ResponseKeys, key)
-					} else {
-						h.OmittedKeys++
-					}
+					h.addResponseKey(key)
 				}
 			}
 		}
@@ -467,8 +479,11 @@ func (r *ImpactReport) trace(index *impactIndex, q impactQuery, limit, offset in
 			if q.matches(call.Location) {
 				h.mark("caller")
 			}
-			if q.line > 0 && call.readMatches(q) {
+			if call.readMatches(q) {
 				h.mark("response_read")
+				if q.line > 0 {
+					h.matchReads(q, call)
+				}
 			}
 		}
 		if len(h.MatchedBy) == 0 {
@@ -477,6 +492,13 @@ func (r *ImpactReport) trace(index *impactIndex, q impactQuery, limit, offset in
 		if !h.safe() {
 			filtered = true
 			continue
+		}
+		if len(h.readFields) > 0 && len(h.Registrations) == 1 && !slices.Contains(h.MatchedBy, "response_key") {
+			for _, key := range h.goKeys {
+				if h.readFields[key.Field] && safeContextHit(ContextHit{Producer: h.Service, Call: key.Encode, Declaration: key.Location}) {
+					h.addResponseKey(key)
+				}
+			}
 		}
 		h.prepare(q)
 		if write, ok := h.writes[q.line]; ok && h.Contract == "matched" && slices.Contains(h.MatchedBy, "handler") {
@@ -559,6 +581,31 @@ func (r *ImpactReport) trace(index *impactIndex, q impactQuery, limit, offset in
 	}
 }
 
+func (h *ImpactHit) addResponseKey(key discovery.GoResponseKey) {
+	if len(h.ResponseKeys) < 5 {
+		h.ResponseKeys = append(h.ResponseKeys, key)
+	} else {
+		h.OmittedKeys++
+	}
+}
+
+// Only a property access identifies a field. A client invocation or query
+// binding may feed many different reads, even across files.
+func (h *ImpactHit) matchReads(q impactQuery, call AgentCall) {
+	match := func(read discovery.ResponseRead) {
+		if q.matches(read.Location) {
+			if h.readFields == nil {
+				h.readFields = map[string]bool{}
+			}
+			h.readFields[read.Field] = true
+		}
+	}
+	match(call.Read)
+	for _, read := range call.AdditionalReads {
+		match(read)
+	}
+}
+
 func (h *ImpactHit) mark(kind string) {
 	if !slices.Contains(h.MatchedBy, kind) {
 		h.MatchedBy = append(h.MatchedBy, kind)
@@ -626,6 +673,9 @@ func (h *ImpactHit) prepare(q impactQuery) {
 		return min(n, capSites)
 	}
 	h.Calls = h.Calls[:trim(len(h.Calls))]
+	for i := range h.Calls {
+		h.Calls[i].focusReads(q, h.ResponseKeys)
+	}
 	h.Registrations = h.Registrations[:trim(len(h.Registrations))]
 	h.Specs = h.Specs[:trim(len(h.Specs))]
 	for i := range h.Specs {

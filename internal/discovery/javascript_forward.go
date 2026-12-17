@@ -31,7 +31,7 @@ func jsFetchBinding(params, rest []jsToken) (jsBinding, bool) {
 	}
 	args := jsCallParts(params)
 	if jsFetchForwarder(args, body) {
-		return jsBinding{fetchArgs: len(args)}, true
+		return jsBinding{fetchArgs: len(args), returnsJSON: jsJSONFetch(body) >= 0}, true
 	}
 	return jsBinding{}, false
 }

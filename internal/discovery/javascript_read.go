@@ -6,9 +6,10 @@ import "fmt"
 // separate from declared projections. Execution, response status and how a
 // caller handles missing data are all unknown.
 type ResponseRead struct {
-	Field    string `json:"field"`
-	Body     string `json:"body"`
-	Location string `json:"location"`
+	ClientCall string `json:"client_call,omitempty"`
+	Field      string `json:"field"`
+	Body       string `json:"body"`
+	Location   string `json:"location"`
 }
 
 // Only use the global fetch spelling in files with no conflicting binding.

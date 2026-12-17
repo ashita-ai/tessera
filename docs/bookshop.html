@@ -441,6 +441,13 @@ footer a {flex:none}
       "status": "located",
       "gate": "pass",
       "impact": {
+        "response_keys": [
+          {
+            "field": "title",
+            "location": "services/catalog/main.go:19",
+            "encode": "services/catalog/main.go:17"
+          }
+        ],
         "service": "catalog",
         "operation": "GET /books/{id}",
         "matched_by": [
@@ -508,6 +515,11 @@ footer a {flex:none}
         "spec_path": "services/catalog/openapi.yaml",
         "call_sites": [
           {
+            "possible_read": {
+              "field": "title",
+              "body": "services/storefront/client.ts:3",
+              "location": "services/storefront/client.ts:4"
+            },
             "consumer": "storefront",
             "location": "services/storefront/client.ts:2"
           }
@@ -605,7 +617,7 @@ footer a {flex:none}
           "path": "services/catalog/main.go:19",
           "field_path": "title",
           "summary": "Go response map for GET /books/{id} no longer includes \"title\"",
-          "action": "Run the old client against the updated handler. Check whether it reads \"title\" and assert the value it receives."
+          "action": "Test the base client at services/storefront/client.ts:4 against the updated handler. Omit \"title\" from a complete response and assert the result."
         }
       ]
     },
@@ -628,6 +640,11 @@ footer a {flex:none}
         "spec_path": "services/catalog/openapi.yaml",
         "call_sites": [
           {
+            "possible_read": {
+              "field": "title",
+              "body": "services/storefront/client.ts:3",
+              "location": "services/storefront/client.ts:4"
+            },
             "consumer": "storefront",
             "location": "services/storefront/client.ts:2"
           }
@@ -718,7 +735,7 @@ footer a {flex:none}
           "path": "services/catalog/main.go:19",
           "field_path": "title",
           "summary": "Go response map for GET /books/{id} no longer includes \"title\"",
-          "action": "Run the old client against the updated handler. Check whether it reads \"title\" and assert the value it receives."
+          "action": "Test the base client at services/storefront/client.ts:4 against the updated handler. Omit \"title\" from a complete response and assert the result."
         }
       ]
     },
@@ -739,6 +756,11 @@ footer a {flex:none}
         "spec_path": "services/catalog/openapi.yaml",
         "call_sites": [
           {
+            "possible_read": {
+              "field": "title",
+              "body": "services/storefront/client.ts:3",
+              "location": "services/storefront/client.ts:4"
+            },
             "consumer": "storefront",
             "location": "services/storefront/client.ts:2"
           }
@@ -774,6 +796,13 @@ footer a {flex:none}
       "status": "located",
       "gate": "pass",
       "impact": {
+        "response_keys": [
+          {
+            "field": "title",
+            "location": "services/catalog/main.go:19",
+            "encode": "services/catalog/main.go:17"
+          }
+        ],
         "service": "catalog",
         "operation": "GET /books/{id}",
         "matched_by": [
@@ -843,6 +872,11 @@ footer a {flex:none}
         "spec_path": "services/catalog/openapi.yaml",
         "call_sites": [
           {
+            "possible_read": {
+              "field": "title",
+              "body": "services/storefront/client.ts:3",
+              "location": "services/storefront/client.ts:4"
+            },
             "consumer": "storefront",
             "location": "services/storefront/client.ts:2"
           }

@@ -2,17 +2,28 @@ package localreview
 
 import (
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/ashita-ai/tessera/internal/discovery"
 	"github.com/ashita-ai/tessera/internal/domain"
 )
 
+func safeResponseRead(read discovery.ResponseRead) bool {
+	return read.Location != "" && safeContextHit(ContextHit{Producer: "local", Call: read.Location, Declaration: read.Body, Registration: read.ClientCall})
+}
+
 var jsonBody = regexp.MustCompile(`^2([0-9]{2}|XX)\.body\.([a-zA-Z_$][a-zA-Z_$0-9]*)$`)
 
 func (file File) possibleRead(d domain.InferredDepInfo, ch domain.DiffChange) discovery.ResponseRead {
-	read, ok := file.reads[d.Evidence]
-	if !ok || read.Field != ch.FieldPath || d.Source != "code:http" || ch.Direction != "response" || d.OperationKey != ch.Operation || len(ch.AffectedOperations) > 1 {
+	var read discovery.ResponseRead
+	for _, candidate := range file.reads[d.Evidence] {
+		if candidate.Field == ch.FieldPath {
+			read = candidate
+			break
+		}
+	}
+	if read.Location == "" || d.Source != "code:http" || ch.Direction != "response" || d.OperationKey != ch.Operation || len(ch.AffectedOperations) > 1 {
 		return discovery.ResponseRead{}
 	}
 	switch ch.Code {
@@ -27,4 +38,42 @@ func (file File) possibleRead(d domain.InferredDepInfo, ch domain.DiffChange) di
 		return discovery.ResponseRead{}
 	}
 	return read
+}
+
+func (c *AgentCall) addReads(reads []discovery.ResponseRead) {
+	for _, read := range reads {
+		if !safeResponseRead(read) {
+			continue
+		}
+		if c.Read.Location == "" {
+			c.Read = read
+		} else {
+			c.AdditionalReads = append(c.AdditionalReads, read)
+		}
+	}
+}
+
+// Preserve the primary possible_read for older clients. Keep the queried
+// reader first even when the same wrapper is called from many components.
+func (c *AgentCall) focusReads(q impactQuery, keys []discovery.GoResponseKey) {
+	if len(c.AdditionalReads) == 0 {
+		return
+	}
+	score := func(read discovery.ResponseRead) int {
+		switch {
+		case q.file != "" && q.matches(read.Location):
+			return 0
+		case q.file != "" && (q.matches(read.ClientCall) || q.matches(read.Body)):
+			return 1
+		case slices.ContainsFunc(keys, func(k discovery.GoResponseKey) bool { return k.Field == read.Field }):
+			return 2
+		}
+		return 3
+	}
+	reads := append([]discovery.ResponseRead{c.Read}, c.AdditionalReads...)
+	slices.SortStableFunc(reads, func(a, b discovery.ResponseRead) int { return score(a) - score(b) })
+	const limit = 4
+	c.Read = reads[0]
+	c.AdditionalReads = reads[1:min(len(reads), limit)]
+	c.OmittedReads = max(len(reads)-limit, 0)
 }

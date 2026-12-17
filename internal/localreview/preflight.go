@@ -306,6 +306,20 @@ func (p *Project) preflightReview(ctx context.Context, req mcp.PreflightRequest,
 }
 
 func preflightMatchesFinding(f BriefFinding, file string, line int, impact ImpactReport) bool {
+	// A line that reads a different top-level key is still a caller of
+	// this operation. Keep the unrelated finding in the repository gate
+	// and other_findings. For a contract, require evidence that the field
+	// is an exact JSON success property before narrowing the line match.
+	if impact.Status == "located" && impact.Total == 1 && len(impact.Results) == 1 && f.Field != "" && f.Direction == "response" {
+		h := impact.Results[0]
+		if len(h.MatchedBy) == 1 && h.MatchedBy[0] == "response_read" && len(h.readFields) > 0 && !h.readFields[f.Field] {
+			if f.Rule == "GO_RESPONSE_KEY_REMOVED" || slices.ContainsFunc(f.Evidence, func(e BriefEvidence) bool {
+				return e.PossibleRead.Field == f.Field && e.Operation == h.Operation && e.Producer == h.Service
+			}) {
+				return false
+			}
+		}
+	}
 	if impact.Total > 0 && findingMatchesImpactOps(f, impact.Results) {
 		return true
 	}
@@ -370,7 +384,7 @@ func findingMatchesImpactOps(f BriefFinding, hits []*ImpactHit) bool {
 func evidenceMatchesFile(e BriefEvidence, file string, line int) bool {
 	for _, loc := range []string{
 		e.Base, e.Target, e.Call, e.Registration, e.Decode, e.Encode,
-		e.Declaration, e.PossibleRead.Body, e.PossibleRead.Location,
+		e.Declaration, e.PossibleRead.Body, e.PossibleRead.Location, e.PossibleRead.ClientCall,
 	} {
 		if loc == "" {
 			continue

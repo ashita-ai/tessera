@@ -12,7 +12,7 @@ import (
 func TestPossibleReadRequiresExactSuccessProperty(t *testing.T) {
 	const op = "GET /items/{id}"
 	d := domain.InferredDepInfo{OperationKey: op, Evidence: "client.ts:1", Source: "code:http"}
-	f := File{reads: map[string]discovery.ResponseRead{d.Evidence: {Location: "client.ts:3", Field: "sku"}}}
+	f := File{reads: map[string][]discovery.ResponseRead{d.Evidence: {{Location: "client.ts:3", Field: "sku"}}}}
 	ch := domain.DiffChange{Code: "RESPONSE_FIELD_REMOVED", FieldPath: "sku", Operation: op, Direction: "response"}
 	for _, suffix := range []string{"200.body.sku", "2XX.body.sku", "201.body.sku", "204.body.sku", "205.body.sku", "400.body.sku", "2zz.body.sku", "default.body.sku", "200.body[].sku", "200.body.product.sku", "200.body.skus", "200.headers.sku"} {
 		ch.Path = op + ".response." + suffix
@@ -50,7 +50,7 @@ func TestResponseReadRequiresUniqueBaseJSONContract(t *testing.T) {
 		{strings.Replace(readSpec, "sku:", "other:", 1), 1, false},
 		{strings.Replace(readSpec, "200", "400", 1), 1, false},
 	} {
-		res := &discovery.AutoDetectResult{CallSites: []domain.InferredDepInfo{call}, ResponseReads: map[string]discovery.ResponseRead{call.Evidence: {Field: "sku", Location: "client.js:3"}}}
+		res := &discovery.AutoDetectResult{CallSites: []domain.InferredDepInfo{call}, ResponseReads: map[string][]discovery.ResponseRead{call.Evidence: {{Field: "sku", Location: "client.js:3"}}}}
 		for n := range tc.copies {
 			res.Specs = append(res.Specs, discovery.AutoDetectSpec{Content: tc.content, Protocol: domain.ProtocolOpenAPI, ServiceName: "a", RelPath: fmt.Sprint(n) + path})
 		}

@@ -37,16 +37,21 @@ type AgentWatchCheck struct {
 }
 
 func (c AgentCall) readMatches(q impactQuery) bool {
-	return c.Read.Location != "" && (q.matches(c.Read.Body) || q.matches(c.Read.Location))
+	matches := func(read discovery.ResponseRead) bool {
+		return read.Location != "" && (q.matches(read.Location) || q.matches(read.Body) || read.ClientCall != "" && q.matches(read.ClientCall))
+	}
+	return matches(c.Read) || slices.ContainsFunc(c.AdditionalReads, matches)
 }
 
 func (c AgentCall) matches(q impactQuery) bool { return q.matches(c.Location) || c.readMatches(q) }
 
 type AgentCall struct {
-	Read       discovery.ResponseRead `json:"possible_read,omitzero"`
-	Provenance string                 `json:"provenance,omitempty"`
-	Consumer   string                 `json:"consumer"`
-	Location   string                 `json:"location"`
+	AdditionalReads []discovery.ResponseRead `json:"additional_reads,omitempty"`
+	OmittedReads    int                      `json:"omitted_reads,omitempty"`
+	Read            discovery.ResponseRead   `json:"possible_read,omitzero"`
+	Provenance      string                   `json:"provenance,omitempty"`
+	Consumer        string                   `json:"consumer"`
+	Location        string                   `json:"location"`
 }
 
 func (p *Project) Watch(ctx context.Context, request mcp.WatchRequest) (any, error) {
@@ -97,14 +102,23 @@ func (p *Project) Watch(ctx context.Context, request mcp.WatchRequest) (any, err
 		// still publishes the same operation or has moved it to another file.
 		idx := &p.callers
 		check.Operation, check.EvidenceFrom = op, "base"
-		found, err := idx.resolveWatch(&rule, check)
+		var removed []discovery.GoResponseKey
+		if report.RouteScan != nil {
+			for _, change := range report.RouteScan.Responses {
+				if change.ServiceName == rule.Service && (change.Route == op || change.Operation == op) &&
+					(rule.SpecPath == "" || rule.SpecPath == change.SpecPath) {
+					removed = append(removed, change.Removed...)
+				}
+			}
+		}
+		found, err := idx.resolveWatch(&rule, check, removed)
 		if err != nil {
 			return nil, err
 		}
 		if !found {
 			idx = report.candidate
 			check.EvidenceFrom = "candidate"
-			found, err = idx.resolveWatch(&rule, check)
+			found, err = idx.resolveWatch(&rule, check, nil)
 			if err != nil {
 				return nil, err
 			}
@@ -164,7 +178,7 @@ func watchNextAction(report AgentWatchReport) string {
 	}
 }
 
-func (idx *reviewCallerIndex) resolveWatch(rule *OperationWatch, check *AgentWatchCheck) (bool, error) {
+func (idx *reviewCallerIndex) resolveWatch(rule *OperationWatch, check *AgentWatchCheck, removed []discovery.GoResponseKey) (bool, error) {
 	key := reviewOperation{rule.Service, rule.Operation}
 	if rule.SpecPath != "" && !slices.Contains(idx.operations[rule.SpecPath], key) {
 		return false, nil
@@ -215,7 +229,12 @@ func (idx *reviewCallerIndex) resolveWatch(rule *OperationWatch, check *AgentWat
 		if dep.Consumer == "" || dep.Evidence == "" || !safeContextHit(ContextHit{Producer: key.service, Consumer: dep.Consumer, Call: dep.Evidence}) {
 			continue
 		}
-		check.Calls = append(check.Calls, AgentCall{Consumer: dep.Consumer, Location: dep.Evidence})
+		call := AgentCall{Consumer: dep.Consumer, Location: dep.Evidence}
+		if dep.Source == "code:http" {
+			call.addReads(idx.sourceReads[dep.Evidence])
+			call.focusReads(impactQuery{}, removed)
+		}
+		check.Calls = append(check.Calls, call)
 	}
 	check.Calls = sampleCalls(check.Calls, impactQuery{})
 	const limit = 5
@@ -241,7 +260,7 @@ func sampleCalls(calls []AgentCall, q impactQuery) []AgentCall {
 		}
 		return cmp.Or(strings.Compare(a.Consumer, b.Consumer), strings.Compare(a.Location, b.Location))
 	})
-	calls = slices.Compact(calls)
+	calls = slices.CompactFunc(calls, func(a, b AgentCall) bool { return a.Location == b.Location && a.Consumer == b.Consumer })
 	result := make([]AgentCall, 0, len(calls))
 	consumerFirst(calls, func(c AgentCall) string { return c.Consumer }, func(c AgentCall) { result = append(result, c) })
 	return result

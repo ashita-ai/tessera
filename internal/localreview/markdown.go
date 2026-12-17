@@ -523,6 +523,10 @@ func renderEvidence(e BriefEvidence) string {
 				sb.WriteString(" at ")
 				sb.WriteString(mdCode(s, false))
 			}
+			if s := sanitizeSingleLine(e.PossibleRead.ClientCall); s != "" && s != e.PossibleRead.Body {
+				sb.WriteString(" via ")
+				sb.WriteString(mdCode(s, false))
+			}
 			if s := sanitizeSingleLine(e.PossibleRead.Body); s != "" {
 				sb.WriteString(" (body ")
 				sb.WriteString(mdCode(s, false))

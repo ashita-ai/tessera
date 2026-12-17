@@ -80,8 +80,8 @@ type AutoDetectResult struct {
 
 	// CallSites retains every distinct HTTP and gRPC operation location for
 	// source review. Dependencies and the public scan keep one edge per key.
-	CallSites     []domain.InferredDepInfo `json:"-"`
-	ResponseReads map[string]ResponseRead  `json:"-"` // Caller location to possible response read.
+	CallSites     []domain.InferredDepInfo  `json:"-"`
+	ResponseReads map[string][]ResponseRead `json:"-"` // HTTP call location to possible response reads.
 }
 
 func namedSourceCall(d domain.InferredDepInfo) bool {

@@ -362,11 +362,15 @@ func addHTTPDependencies(apps []*serviceRecord, svcs map[string]*serviceRecord, 
 			if producer != "" && producer != rec.name {
 				// JS calls arrive in source order. The location has no column,
 				// so skip hints when several requests occupy the same line.
-				if call.read != nil && (i == 0 || calls[i-1].location != call.location) && (i+1 == len(calls) || calls[i+1].location != call.location) {
+				reads := signals[rec.name].clients.reads[call.location]
+				if call.read != nil {
+					reads = []ResponseRead{*call.read}
+				}
+				if len(reads) != 0 && (i == 0 || calls[i-1].location != call.location) && (i+1 == len(calls) || calls[i+1].location != call.location) {
 					if res.ResponseReads == nil {
-						res.ResponseReads = map[string]ResponseRead{}
+						res.ResponseReads = map[string][]ResponseRead{}
 					}
-					res.ResponseReads[call.location] = *call.read
+					res.ResponseReads[call.location] = reads
 				}
 				edges = append(edges, domain.InferredDepInfo{
 					Consumer: rec.name, Producer: producer, OperationKey: op, Source: "code:http", Evidence: call.location,

@@ -201,17 +201,37 @@ func consumerFirst[T any](rows []T, name func(T) string, emit func(T)) {
 	}
 }
 
-func (b *Brief) routeCallers(f *BriefFinding, calls []domain.InferredDepInfo, registration string, reads map[string]discovery.ResponseRead) {
-	consumerFirst(calls, func(d domain.InferredDepInfo) string { return d.Consumer }, func(d domain.InferredDepInfo) {
-		usage := ""
-		var possible discovery.ResponseRead
+func (b *Brief) routeCallers(f *BriefFinding, calls []domain.InferredDepInfo, registration string, reads map[string][]discovery.ResponseRead) {
+	// Put a field-specific lead before other sites for that operation.
+	// Keep the first lead stable when a caller requests another page.
+	type site struct {
+		call domain.InferredDepInfo
+		read discovery.ResponseRead
+	}
+	var matched, other []site
+	for _, d := range calls {
+		before := len(matched)
 		if f.Field != "" {
-			usage = "unverified"
-			if read := reads[d.Evidence]; read.Field == f.Field && safeContextHit(ContextHit{Producer: d.Producer, Operation: d.OperationKey, Call: read.Location, Declaration: read.Body}) {
-				possible = read
+			for _, read := range reads[d.Evidence] {
+				if read.Field == f.Field && safeResponseRead(read) {
+					matched = append(matched, site{d, read})
+				}
 			}
 		}
-		b.evidence(f, BriefEvidence{Kind: "caller", FieldUsage: usage, PossibleRead: possible, Provenance: ProvenanceLocalStatic, Operation: d.OperationKey, Consumer: d.Consumer, Producer: d.Producer, Call: d.Evidence, Registration: registration})
+		if len(matched) == before {
+			other = append(other, site{call: d})
+		}
+	}
+	if len(matched) > 0 {
+		f.Action = fmt.Sprintf("Test the base client at %s against the updated handler. Omit %q from a complete response and assert the result.", matched[0].read.Location, f.Field)
+	}
+	consumerFirst(append(matched, other...), func(s site) string { return s.call.Consumer }, func(s site) {
+		d := s.call
+		row := BriefEvidence{Kind: "caller", Provenance: ProvenanceLocalStatic, Operation: d.OperationKey, Consumer: d.Consumer, Producer: d.Producer, Call: d.Evidence, Registration: registration, PossibleRead: s.read}
+		if f.Field != "" {
+			row.FieldUsage = "unverified"
+		}
+		b.evidence(f, row)
 	})
 }
 
@@ -315,7 +335,6 @@ func (b *Brief) contractEvidence(file File, ch domain.DiffChange, f *BriefFindin
 	if ch.Direction == "response" && ch.FieldPath != "" && ch.Path != ch.Operation {
 		usage = "unverified"
 	}
-	repeated := false
 	add := func(d domain.InferredDepInfo, declared bool) {
 		if ch.Code != "CONTRACT_REMOVED" && ch.Operation != d.OperationKey && !slices.Contains(ch.AffectedOperations, d.OperationKey) {
 			return
@@ -323,7 +342,6 @@ func (b *Brief) contractEvidence(file File, ch domain.DiffChange, f *BriefFindin
 		k := key{d.Consumer, d.Producer, d.OperationKey}
 		row := rows[k]
 		if !declared && row.Kind == "caller" {
-			repeated = true
 			if row.PossibleRead.Location != "" || file.possibleRead(d, ch).Location == "" {
 				return
 			}
@@ -463,15 +481,26 @@ func (b *Brief) contractEvidence(file File, ch domain.DiffChange, f *BriefFindin
 		}
 		b.evidence(f, row)
 	})
-	// Join the declaration once. Additional locations are evidence of a
-	// call, without proving field access at that specific line.
-	if repeated {
-		for _, d := range file.Callers {
-			row, ok := rows[key{d.Consumer, d.Producer, d.OperationKey}]
-			if ok && row.Call != d.Evidence {
-				row.Call, row.Declaration, row.FieldUsage = d.Evidence, "", usage
-				row.PossibleRead = file.possibleRead(d, ch)
-				b.evidence(f, row)
+	// Show one lead per consumer first, then page through additional
+	// request sites and readers. Only the lead carries any declaration.
+	for _, d := range file.Callers {
+		row, ok := rows[key{d.Consumer, d.Producer, d.OperationKey}]
+		if !ok {
+			continue
+		}
+		primary := row.Call == d.Evidence
+		row.Call, row.Declaration, row.FieldUsage = d.Evidence, "", usage
+		if !primary {
+			row.PossibleRead = file.possibleRead(d, ch)
+			b.evidence(f, row)
+		}
+		// possibleRead validates the operation, status and JSON path.
+		if first := row.PossibleRead; first.Location != "" {
+			for _, read := range file.reads[d.Evidence] {
+				if read.Field == first.Field && read != first {
+					row.PossibleRead = read
+					b.evidence(f, row)
+				}
 			}
 		}
 	}
