@@ -3,7 +3,7 @@ import { Link, useSearchParams } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { api } from "@/lib/api";
 import { cn, extractErrorMessage } from "@/lib/utils";
-import { impactHandoff, lineLabel, parseLocation, responseDifferences, traceOptions, tracePage, traceSearch, type ImpactHit, type ImpactQuery, type ImpactReport, type PathCheck, type ResponseRead } from "@/lib/impact";
+import { impactHandoff, lineLabel, parseLocation, referenceTrail, responseDifferences, traceOptions, tracePage, traceSearch, type ImpactHit, type ImpactQuery, type ImpactReport, type PathCheck, type ResponseRead } from "@/lib/impact";
 import { CopyIcon } from "@/components/shared/Icons";
 import { useToast } from "@/components/shared/Toast";
 import { WatchButton } from "./OperationWatches";
@@ -120,13 +120,30 @@ function Evidence({ hit, input }: { hit: ImpactHit; input: ImpactQuery }) {
             </div>)}
             {!!hit.omitted_response_keys && <p>{hit.omitted_response_keys} more keys omitted.</p>}
           </div>}
-          {hit.contracts?.map(({ path, declarations, definition, valid }) => {
+          {hit.contracts?.map(spec => {
+            const { path, declarations, definition, valid, document_issue: issue } = spec;
+            const trail = referenceTrail(spec, input);
             const differences = responseDifferences(declarations ?? []);
             return <div key={path}>
               <h3 className={eyebrow}>Contract{!valid && <span className="text-amber"> · failed validation</span>}</h3>
               {definition ? <Coordinate file={path + ":" + definition.start}>
                 {path + ":" + definition.start + (definition.end !== definition.start ? "–" + definition.end : "")}
               </Coordinate> : <code className="text-t1">{path}</code>}
+              {trail.length > 0 && <div className="mt-2 flex flex-wrap items-center gap-1" role="group" aria-label="Component references">
+                <span>Follow $ref</span>
+                {trail.map((location, i) => (
+                  <span key={i}>→ <Coordinate file={location}>{lineLabel(i ? trail[i-1] : path, location)}</Coordinate></span>
+                ))}
+              </div>}
+              {issue && <div className="mt-2 rounded-lg bg-amber-dim p-2">
+                <p className="font-medium text-amber">Document issue · {issue.kind === "duplicate_key" ? "Duplicate key" :
+                  issue.kind === "sibling_component" ? "Unresolved file reference" : "Unresolved schema"}</p>
+                <div className="flex flex-wrap gap-x-2">
+                  {issue.lines.map((line, i) => <Coordinate key={i} file={path + ":" + line}>{"Line " + line}</Coordinate>)}
+                  {!!issue.omitted && <span>and {issue.omitted} more</span>}
+                </div>
+                <p>This can affect validation even when the issue is in another operation.</p>
+              </div>}
               {declarations?.map((site, i) => (
                 <div key={i} className="mt-2 flex flex-wrap items-center gap-1">
                   <span className="mr-2">

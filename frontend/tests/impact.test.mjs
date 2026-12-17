@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { QueryClient, QueryObserver } from "@tanstack/react-query";
-import { traceExample, lineLabel, parseLocation, responseDifferences, impactHandoff, traceOptions, tracePage, traceSearch } from "../src/lib/impact.ts";
+import { traceExample, lineLabel, parseLocation, referenceTrail, responseDifferences, impactHandoff, traceOptions, tracePage, traceSearch } from "../src/lib/impact.ts";
 
 test("source input is a checkout path and optional one-based line", () => {
   assert.deepEqual(parseLocation(" routes/books.go:12 "), { file: "routes/books.go", line: 12 });
@@ -76,4 +76,12 @@ test("response links abbreviate only lines in the caller's own file", () => {
   assert.equal(lineLabel(origin, "other/api.ts:31"), "other/api.ts:31");
   assert.equal(lineLabel(origin, "client/api.ts"), "client/api.ts");
   assert.equal(lineLabel(origin, "client/api.ts:0"), "client/api.ts:0");
+});
+
+test("reference links switch to the queried sibling only after the referring contract", () => {
+  const spec = { path: "svc/api.yaml", reference_lines: [7, 32], sibling_lines: [12] };
+  const input = { file: "svc/shared.yaml", line: 3 };
+  assert.deepEqual(referenceTrail(spec, input), ["svc/api.yaml:7", "svc/api.yaml:32", "svc/shared.yaml:12"]);
+  assert.deepEqual(referenceTrail({ path: spec.path, reference_lines: [9] }, input), ["svc/api.yaml:9"]);
+  assert.deepEqual(referenceTrail({ path: spec.path }, input), []);
 });

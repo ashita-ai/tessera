@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"slices"
 	"strings"
 
@@ -20,6 +21,7 @@ import (
 // Only immutable, pinned projects reuse an impact index. Hold coordinates
 // and identifiers, never the source tree, documents or parser diagnostics.
 type impactIndex struct {
+	components    openapi.ComponentIndex
 	dynamic       map[string]*DynamicPath
 	hits          map[reviewOperation]*ImpactHit
 	wireDefs      map[string][]wireDefHit
@@ -89,12 +91,14 @@ type OperationRange struct {
 }
 
 type ImpactSpec struct {
-	Issue        *DocumentIssue          `json:"document_issue,omitempty"`
-	Definition   *OperationRange         `json:"definition,omitempty"`
-	Path         string                  `json:"path"`
-	Valid        bool                    `json:"valid"`
-	Declarations []openapi.OperationSite `json:"declarations,omitempty"`
-	typeRanges   []OperationRange
+	SiblingLines   []int                   `json:"sibling_lines,omitempty"`
+	ReferenceLines []int                   `json:"reference_lines,omitempty"`
+	Issue          *DocumentIssue          `json:"document_issue,omitempty"`
+	Definition     *OperationRange         `json:"definition,omitempty"`
+	Path           string                  `json:"path"`
+	Valid          bool                    `json:"valid"`
+	Declarations   []openapi.OperationSite `json:"declarations,omitempty"`
+	typeRanges     []OperationRange
 }
 
 // WatchArguments can be passed directly to tessera_watch. Only a listed
@@ -338,6 +342,11 @@ func buildImpactIndex(tree fs.FS, found *discovery.AutoDetectResult, queries []i
 		hit.Calls = append(hit.Calls, call)
 	}
 	index := &impactIndex{hits: hits, dynamic: dynamicPaths(found)}
+	var components openapi.ComponentBuilder
+	for _, file := range slices.Sorted(maps.Keys(found.ComponentFragments)) {
+		components.AddFragment(file, found.ComponentFragments[file])
+	}
+	docs := map[string]map[string][]openapi.OperationSite{}
 	reg := newEngineRegistry()
 	protos := map[string]protoFileSites{}
 	writes := map[string]map[int]string{}
@@ -349,7 +358,11 @@ func buildImpactIndex(tree fs.FS, found *discovery.AutoDetectResult, queries []i
 		var fields map[string]graphqlengine.OperationSite
 		switch spec.Protocol {
 		case domain.ProtocolOpenAPI:
-			sites = openapi.OperationSites(spec.Content)
+			var ok bool
+			if sites, ok = docs[spec.RelPath]; !ok {
+				sites = components.AddDocument(spec.RelPath, spec.Content)
+				docs[spec.RelPath] = sites
+			}
 			// Literal declarations from a rejected document are diagnostic
 			// only. Never insert them into the scanner or the watch index.
 			if err != nil {
@@ -394,6 +407,7 @@ func buildImpactIndex(tree fs.FS, found *discovery.AutoDetectResult, queries []i
 			hit.Specs = append(hit.Specs, contract)
 		}
 	}
+	index.components = components.Index()
 	if index.invalid {
 		joinInvalidRoutes(hits)
 	}
@@ -546,6 +560,7 @@ func joinInvalidRoutes(hits map[reviewOperation]*ImpactHit) {
 // handler may select several operations. Work on a copy for each query.
 func (r *ImpactReport) trace(index *impactIndex, q impactQuery, limit, offset int) {
 	filtered := false
+	uses := index.components.Uses(q.file, q.line)
 	for _, entry := range index.hits {
 		h := *entry
 		if h.SDK != nil && slices.ContainsFunc(h.SDK.Methods, func(m discovery.SDKMethod) bool { return q.matches(m.Definition) || q.matches(m.Serializer) }) {
@@ -595,6 +610,21 @@ func (r *ImpactReport) trace(index *impactIndex, q impactQuery, limit, offset in
 		}
 		clonedSpecs := false
 		for i, spec := range h.Specs {
+			if use, ok := uses[spec.Path][h.Operation]; ok && (spec.Path != q.file || !spec.contains(q.line)) {
+				if !clonedSpecs {
+					h.Specs = slices.Clone(h.Specs)
+					clonedSpecs = true
+				}
+				h.Specs[i].ReferenceLines = use.Lines
+				if spec.Path == q.file {
+					h.mark("contract_component")
+					h.Specs[i].Definition = &OperationRange{Start: use.Start, End: use.End}
+				} else {
+					h.mark("sibling_reference")
+					h.Specs[i].SiblingLines = use.SiblingLines
+				}
+				continue
+			}
 			if spec.Path != q.file {
 				continue
 			}
@@ -641,6 +671,13 @@ func (r *ImpactReport) trace(index *impactIndex, q impactQuery, limit, offset in
 			r.Unknowns = appendUnique(r.Unknowns, pathCheckNote)
 		}
 		h.prepare(q)
+		if slices.Contains(h.MatchedBy, "sibling_reference") {
+			h.Watch = nil
+			r.Unknowns = appendUnique(r.Unknowns, "A literal reference names the queried sibling file. Check sibling_lines in that file. A passing gate does not verify changes to shared components in separate files.")
+		}
+		if slices.Contains(h.MatchedBy, "contract_component") {
+			r.Unknowns = appendUnique(r.Unknowns, "Reference lines trace one literal path from an operation to the component. Other paths and caller field use are unknown.")
+		}
 		if write, ok := h.writes[q.line]; ok && h.Contract == "matched" && slices.Contains(h.MatchedBy, "handler") {
 			h.Write = &write
 		}
@@ -930,6 +967,9 @@ func (r *ImpactReport) finish(limit, offset int) {
 	case r.Results[0].Contract == "conflict":
 		r.Status = "conflict"
 		r.NextAction = "Compare repeated path or method declarations against the handler and callers. Reconcile the contract and rerun before relying on a watch."
+	case slices.ContainsFunc(r.Results, func(h *ImpactHit) bool { return slices.Contains(h.MatchedBy, "sibling_reference") }):
+		r.Status = "incomplete"
+		r.NextAction = "Check reference_lines in each referring contract. Bundle each revision with its own dependencies and repeat the comparison."
 	case slices.ContainsFunc(r.Results, func(h *ImpactHit) bool { return len(h.MatchedBy) == 1 && h.MatchedBy[0] == "possible_request" }):
 		r.Status = "incomplete"
 		r.NextAction = "Check the configured base URL. The request matches a path check but its destination is unknown."
@@ -943,7 +983,7 @@ func (r *ImpactReport) finish(limit, offset int) {
 	r.Results, r.NextOffset = reviewPage(r.Results, limit, offset)
 	if len(r.Results) == 0 && r.Total > 0 {
 		r.NextAction = "Retry with a smaller offset or omit offset."
-	} else if r.Status == "incomplete" && len(r.Results) > 0 && r.Results[0].Contract == "invalid" &&
+	} else if r.Status == "incomplete" && len(r.Results) > 0 && r.Results[0].Contract == "invalid" && !slices.Contains(r.Results[0].MatchedBy, "sibling_reference") &&
 		slices.ContainsFunc(r.Results[0].Specs, func(s ImpactSpec) bool { return s.Issue != nil }) {
 		r.NextAction = checkDocumentIssue
 	}

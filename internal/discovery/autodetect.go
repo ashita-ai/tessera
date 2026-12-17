@@ -61,6 +61,10 @@ type DiscoveredOutboundCall struct {
 
 // AutoDetectResult is the complete output of scanning a directory or cloned repository.
 type AutoDetectResult struct {
+	// Standalone OpenAPI components are source hints only. They are never
+	// added to Specs or resolved by the compatibility engine.
+	ComponentFragments     map[string]string `json:"-"`
+	fragmentBytes          int
 	InheritedHandlers      map[string]HandlerSpan            `json:"-"`
 	RouteConstants         map[string]map[string][]string    `json:"-"` // registration -> operation -> literal field locations
 	SDKMethods             map[string]map[string][]SDKMethod `json:"-"`
@@ -550,6 +554,9 @@ func inventoryProject(absRoot string, root fs.FS, opts AutoDetectOptions) (*scan
 						Content:  content,
 					})
 					return nil
+				}
+				if (ext == ".yaml" || ext == ".yml" || ext == ".json") && strings.Contains(content, "components") && componentRoot.MatchString(content) {
+					res.addFragment(normalizeRelPath(rel), content)
 				}
 			}
 
@@ -1742,4 +1749,19 @@ func readCandidate(root fs.FS, rel string, limit int64) ([]byte, bool) {
 		return nil, false
 	}
 	return buf, true
+}
+
+// Only consider files the scanner already read. Ignore inline strings and
+// nested component maps in arbitrary JSON and YAML.
+var componentRoot = regexp.MustCompile(`^(?:\x{feff})?(?:\s|#[^\n]*\n|---\s)*(?:\{\s*)?(?:components|"components"|'components')\s*:`)
+
+func (r *AutoDetectResult) addFragment(file, content string) {
+	if r.fragmentBytes+len(content) > 8<<20 {
+		return
+	}
+	if r.ComponentFragments == nil {
+		r.ComponentFragments = map[string]string{}
+	}
+	r.ComponentFragments[file] = content
+	r.fragmentBytes += len(content)
 }

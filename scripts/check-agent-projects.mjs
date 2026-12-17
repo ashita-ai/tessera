@@ -119,7 +119,7 @@ try {
     const detail = await call("review", { finding_id: task.finding_id, expected_review: plan.review_id });
     assert.equal(detail.findings[0].operation, "GET /api/v2/triggers");
   });
-  await replay("snowflakedb/snowflake-rest-api-specs", "42671a90c8d81760351a956f68e41ad228b1c93c", async ({ call, first }) => {
+  await replay("snowflakedb/snowflake-rest-api-specs", "42671a90c8d81760351a956f68e41ad228b1c93c", async ({ call, first, line, impact }) => {
     const plan = await call("repair", { expected_review: first.review.review_id });
     assert.equal(plan.gate, "fail");
     assert.equal(plan.total_findings, 46);
@@ -131,15 +131,37 @@ try {
     assert.equal(blocked.document_issue.kind, "sibling_component");
     assert.deepEqual(blocked.document_issue.lines, plan.tasks[0].unresolved_reference.lines);
     const again = await call("repair", plan.recheck_arguments);
+    const parameter = "specifications/common.yaml:341";
+    assert.match(line(parameter), /rootOnly:/);
+    const trace = await impact(parameter);
+    assert.equal(trace.status, "incomplete");
+    assert.equal(trace.total_matches, 1);
+    const [list] = trace.results;
+    assert.equal(list.operation, "GET /api/v2/databases/{database}/schemas/{schema}/tasks");
+    assert.deepEqual(list.matched_by, ["sibling_reference"]);
+    assert(!list.watch_arguments);
+    const [spec] = list.contracts;
+    assert.match(line(spec.path + ":" + spec.reference_lines[0]), /common\.yaml#\/components\/parameters\/rootOnly/);
     assert.equal(again.delta.remaining, 46);
     assert.equal(again.delta.resolved, 0);
   });
-  await replay("apache/iceberg", "e9d67625c4d1e24bee9af20b9448b2e7840e69b3", async ({ call, line }) => {
+  await replay("apache/iceberg", "e9d67625c4d1e24bee9af20b9448b2e7840e69b3", async ({ call, line, impact }) => {
     const response = await call("context", { query: "GET /v1/config" });
     const row = response.results.find(r => r.operation === "GET /v1/config");
     assert.equal(row.source, "unverified_declaration");
     assert.match(line(row.declaration), /^\s*get:/);
     assert(!row.registration);
+    const file = "open-api/rest-catalog-open-api.yaml";
+    assert.match(line(file + ":4499"), /CommitTableRequest:/);
+    const trace = await impact(file + ":4499");
+    assert.equal(trace.status, "incomplete");
+    assert.equal(trace.total_matches, 2);
+    const transaction = trace.results.find(r => r.operation === "POST /v1/{prefix}/transactions/commit");
+    assert.deepEqual(transaction.matched_by, ["contract_component"]);
+    assert(!transaction.watch_arguments);
+    const [first, second] = transaction.contracts[0].reference_lines;
+    assert.match(line(file + ":" + first), /schemas\/CommitTransactionRequest/);
+    assert.match(line(file + ":" + second), /schemas\/CommitTableRequest/);
   });
   await replay("apache/cassandra", "3445acb757036cbedcb9c96f5db4aac4248a331f", async ({ call, line }) => {
     const result = await call("context", { query: "opcode 7" });

@@ -257,6 +257,20 @@ One registration can serve several paths. For example, a handler for `POST /parc
 
 Tracing covers simple, named Axum handlers with a `Uri` parameter and up to two same-file forwarding calls. It looks for literal equality checks and match arms. Client hints cover sibling Rust files with explicit client and URL fields and at most one forwarding method. Arbitrary data flow, macros, runtime branches and traffic remain unverified. Impact shows up to 12 checks and three possible requests per check. Search by concrete path or trace a specific line to prioritize it.
 
+### Find operations that reference a shared OpenAPI component
+
+Pass a line inside a reusable schema, response, parameter, header, media type or request body to `tessera_impact`. For example, in Apache Iceberg at `e9d67625c`, try the definition of `CommitTableRequest`.
+
+```json
+{"file":"open-api/rest-catalog-open-api.yaml","line":4499}
+```
+
+Two operations reference this schema. The table update points to it at line 1202. The transaction operation goes through `CommitTransactionRequest`. Follow `contracts[].reference_lines` in order, first line 1630 and then 4543. Both results have `matched_by: ["contract_component"]`. This revision fails contract validation, so treat the locations as leads. No operation watch is available until the document validates.
+
+If several files in one directory refer to a shared file, query the shared file by itself to see the referring operations. Add a line to narrow the result to a component definition the scanner found. For `sibling_reference`, follow `reference_lines` in the referring document, then `sibling_lines` in the queried file when present. A file-only lookup can match a literal spelling even if the file is missing. The status remains `incomplete`. **A passing gate cannot verify edits confined to a shared fragment.** Bundle each revision with its own dependencies before comparing the contracts.
+
+The trace shows one path of up to 16 literal references per operation and document. It can cross one sibling boundary. The scanner considers standalone `components` maps in ordinary YAML and JSON inputs, up to 2 MiB per file and 8 MiB of fragment candidates per scan. It does not read files named by pointers or fetch remote documents. Path-level parameters, alias targets, nested resource IDs, arbitrary JSON pointers and links through examples are outside this trace. A reference to a schema alone cannot tell you which properties a client reads.
+
 ### Find an operation in a rejected document
 
 Search `tessera_context` by method and path. A result with `source: "unverified_declaration"` points to a literal OpenAPI method even if the document failed validation. Trace its `declaration` with `tessera_impact` and check for duplicate paths or methods. A document may need bundling if its references live in other files. Keep the document blocked until it validates. These coordinates do not establish contract ownership or a caller.

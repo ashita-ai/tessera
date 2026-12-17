@@ -24,6 +24,16 @@ var literalStatus = regexp.MustCompile(`^([1-5]([0-9]{2}|XX)|default)$`)
 // OperationSites keeps duplicate keys visible even when Parse rejects a
 // document. Do not follow aliases or references into unrelated source ranges.
 func OperationSites(raw string) map[string][]OperationSite {
+	return operationSites(nil, "", raw)
+}
+
+// AddDocument builds the reverse component index from the same syntax tree.
+// Context lookups only need the operation sites.
+func (b *ComponentBuilder) AddDocument(file, raw string) map[string][]OperationSite {
+	return operationSites(b, file, raw)
+}
+
+func operationSites(b *ComponentBuilder, file, raw string) map[string][]OperationSite {
 	var doc yaml.Node
 	if UnmarshalDocument(raw, &doc) != nil || doc.Kind != yaml.DocumentNode || len(doc.Content) != 1 {
 		return nil
@@ -38,6 +48,7 @@ func OperationSites(raw string) map[string][]OperationSite {
 			methods = methods32
 		}
 	}
+	refs := b != nil && len(raw) <= partialDocumentLimit && strings.Contains(raw, "components") && b.addDefinitions(file, doc.Content[0])
 	paths := map[string][]item{}
 	for path, body := range literalPaths(doc.Content[0]) {
 		p := item{path.Line, map[string][]OperationSite{}}
@@ -45,11 +56,10 @@ func OperationSites(raw string) map[string][]OperationSite {
 			if !slices.Contains(methods, method.Value) {
 				continue
 			}
-			last := op
-			for len(last.Content) > 0 {
-				last = last.Content[len(last.Content)-1]
+			if refs && len(path.Value) <= 256 {
+				b.walk(op, "operation", componentEdge{file: file, operation: strings.ToUpper(method.Value) + " " + path.Value}, 0)
 			}
-			site := OperationSite{PathLine: path.Line, MethodLine: method.Line, LastLine: last.Line}
+			site := OperationSite{PathLine: path.Line, MethodLine: method.Line, LastLine: lastSourceLine(op)}
 			for k, v := range literalEntries(op) {
 				if k.Value != "responses" {
 					continue
@@ -83,6 +93,13 @@ func OperationSites(raw string) map[string][]OperationSite {
 		}
 	}
 	return out
+}
+
+func lastSourceLine(n *yaml.Node) int {
+	for len(n.Content) > 0 {
+		n = n.Content[len(n.Content)-1]
+	}
+	return n.Line
 }
 
 // Decoding into a struct would reject repeated top-level paths keys before

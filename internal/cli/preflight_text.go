@@ -107,6 +107,12 @@ func writePreflightText(w io.Writer, r localreview.PreflightReport) error {
 			}
 			for _, spec := range h.Specs {
 				line("    Contract %s", spec.Path)
+				if len(spec.ReferenceLines) > 0 {
+					line("      Follow $ref lines %v", spec.ReferenceLines)
+					if len(spec.SiblingLines) > 0 {
+						line("      Then follow lines %v in the queried file", spec.SiblingLines)
+					}
+				}
 			}
 			if h.Omitted+h.OmittedKeys > 0 {
 				line("    %d more sites or keys", h.Omitted+h.OmittedKeys)

@@ -36,6 +36,23 @@ export interface GoResponseKey {
   optional?: boolean;
 }
 
+interface ContractSite {
+  path: string;
+  valid: boolean;
+  definition?: { start: number; end: number };
+  declarations?: Declaration[];
+  reference_lines?: number[];
+  sibling_lines?: number[];
+  document_issue?: { kind: "duplicate_key" | "sibling_component" | "unresolved_schema"; lines: number[]; omitted?: number };
+}
+
+export function referenceTrail(spec: ContractSite, input: ImpactQuery) {
+  return [
+    ...(spec.reference_lines ?? []).map(line => spec.path + ":" + line),
+    ...(spec.sibling_lines ?? []).map(line => input.file + ":" + line),
+  ];
+}
+
 export interface ImpactHit {
   service: string;
   operation: string;
@@ -47,7 +64,7 @@ export interface ImpactHit {
     path_checks?: PathCheck[];
     omitted_checks?: number;
   }[];
-  contracts?: { path: string; valid: boolean; definition?: { start: number; end: number }; declarations?: Declaration[] }[];
+  contracts?: ContractSite[];
   call_sites: {
     consumer: string;
     location: string;
