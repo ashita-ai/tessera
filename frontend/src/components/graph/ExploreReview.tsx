@@ -333,6 +333,16 @@ function ReviewRoutes({ report, sharedFailure }: { report: ExploreReview; shared
                         </p>
                       ))}
                     </ReviewPage>}
+                    {!!change.changed_types?.length && <>
+                      <p>Test both rollout orders. Check the decoded value even on HTTP 200.</p>
+                      <ReviewPage rows={change.changed_types} label="response type changes">
+                        {(keys) => keys.map((key) => (
+                          <p key={key.field}>
+                            <code className="text-amber">{key.field}</code> · {key.json_type} at <code>{key.location}</code> → {key.target_type} at <code>{key.target}</code>
+                          </p>
+                        ))}
+                      </ReviewPage>
+                    </>}
                     {!!change.made_optional?.length && <>
                       <p>Check whether zero or empty values omit these fields.</p>
                       <ReviewPage rows={change.made_optional} label="newly optional keys">

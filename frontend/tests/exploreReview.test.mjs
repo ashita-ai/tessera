@@ -470,3 +470,14 @@ test("route move keeps the old path searchable and requires both named handlers"
     assert.ok(check(invalid).error);
   }
 });
+
+test("response type changes need distinct types and both key locations", () => {
+  const key = { field: "price", location: "main.go:4", target: "main.go:9", json_type: "number", target_type: "string" };
+  const result = changed_types => routeResult({ ...empty, route_scan: {
+    ...routeScan, removed: [], response_maps: [{ route: route.route, changed_types }],
+  } });
+  assert.equal(routeAdvisory(result([key]).scan), "Advisory · 1 response type change");
+  for (const invalid of [{}, [], [null], [{ ...key, target: "" }], [{ ...key, json_type: "string" }], [{ ...key, target_type: {} }]]) {
+    assert.ok(result(invalid).error);
+  }
+});

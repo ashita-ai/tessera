@@ -72,6 +72,9 @@ func HistoryHTTPKeys(file, src string) []string {
 		}
 		for key := range m.keys {
 			out["key:"+name+":"+key] = true
+			if typ := m.jsonTypes[key]; typ != "" {
+				out["json:"+name+":"+key+":"+typ] = true
+			}
 			if m.declared && !m.optional[key] {
 				out["required:"+name+":"+key] = true
 			}

@@ -111,7 +111,7 @@ var localTools = []toolSpec{
 		"file":          preflightFile,
 		"line":          preflightLine,
 		"commit":        textArg("Optional full head_commit returned by tessera_history or tessera_preflight in this session. Compares that commit to its first parent."),
-		"freeze":        map[string]any{"type": "boolean", "description": "Use the compatibility freeze gate. Missing HTTP registrations, removed or newly optional Go response keys, Go JSON advisories and incomplete comparisons also fail. Pins the working tree baseline on first use for this session."},
+		"freeze":        map[string]any{"type": "boolean", "description": "Use the compatibility freeze gate. Missing HTTP registrations, removed or newly optional Go response keys, literal JSON type changes, Go JSON advisories and incomplete comparisons also fail. Pins the working tree baseline on first use for this session."},
 		"limit":         map[string]any{"type": "integer", "minimum": 1, "maximum": 10, "description": "Maximum items to show, default 5."},
 	})},
 	{Name: "tessera_context", Description: "Before editing, locate likely consumers, providers, registered handlers and API files in the selected local inputs. Search by service, file or operation. Static evidence only.", InputSchema: localSchema(map[string]any{
@@ -119,7 +119,7 @@ var localTools = []toolSpec{
 	})},
 	{Name: "tessera_review", Description: "After editing, review tracked contract, Go JSON and HTTP route changes. Read the decision, evidence and coverage. Pass watch_arguments to tessera_watch with the same commit selection when available. No untracked files or live traffic. Omit commit for the configured comparison.", InputSchema: localSchema(map[string]any{
 		"expected_base": expectedBaseArg,
-		"freeze":        map[string]any{"type": "boolean", "description": "Use the compatibility freeze gate. Missing HTTP registrations, removed or newly optional Go response keys, Go JSON advisories and incomplete comparisons also fail. Pins the working tree baseline on first use for this session. Listed commit pairs remain independent."},
+		"freeze":        map[string]any{"type": "boolean", "description": "Use the compatibility freeze gate. Missing HTTP registrations, removed or newly optional Go response keys, literal JSON type changes, Go JSON advisories and incomplete comparisons also fail. Pins the working tree baseline on first use for this session. Listed commit pairs remain independent."},
 		"finding_id":    textArg("Use findings[].id or breaking_rules[].finding_id from the previous review to page through its evidence or partial_review hints with limit and offset. Repeat the original commit selection."),
 		"commit":        map[string]any{"type": "string", "description": "Optional full head_commit returned by tessera_history or tessera_preflight in this session. Compares that commit to its first parent."},
 	})},

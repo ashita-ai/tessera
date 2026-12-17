@@ -92,6 +92,7 @@ export interface ResponseMapChange {
   target?: string;
   unresolved?: boolean;
   removed?: GoResponseKey[];
+  changed_types?: (GoResponseKey & { json_type: string; target_type: string; target: string })[];
   made_optional?: (GoResponseKey & { target: string })[];
   callers?: ExploreReviewCaller[];
 }
@@ -185,6 +186,7 @@ export interface ExploreReview {
 export interface HistoryEntry {
   missing_registrations?: number;
   removed_response_keys?: number;
+  changed_response_types?: number;
   response_keys_made_optional?: number;
   new_response_reads?: number;
   response_maps_unresolved?: number;

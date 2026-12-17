@@ -253,6 +253,9 @@ func (w *watchEvaluation) registration(r *Report) {
 			w.gap("Cannot trace the previously identified Go response keys")
 			continue
 		}
+		for _, key := range change.ChangedTypes {
+			w.hints = append(w.hints, watchReason("GO_RESPONSE_TYPE_CHANGED", key.Field, key.Target))
+		}
 		for _, key := range change.MadeOptional {
 			w.hints = append(w.hints, watchReason("GO_RESPONSE_KEY_MADE_OPTIONAL", key.Field, key.Target))
 		}

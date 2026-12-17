@@ -3,7 +3,7 @@ import { GitBranchIcon } from "@/components/shared/Icons";
 import { Modal } from "@/components/shared/Modal";
 import { api, type ExploreSession, type ExploreHistory, type HistoryEntry, type ServiceGraph, type ExploreReview } from "@/lib/api";
 import { reviewBase, reviewMatchesSession, reviewSubtitle } from "@/lib/exploreReview";
-import { historyMapContext, historyMatchesSession } from "@/lib/exploreHistory";
+import { historyMapContext, historyMatchesSession, hasResponseOrRouteRisk } from "@/lib/exploreHistory";
 import { extractErrorMessage } from "@/lib/utils";
 import { ReviewHistory } from "./ExploreReviewHistory";
 
@@ -83,7 +83,7 @@ function ReviewDialog({ sessionId, project, base, head, graph }: { sessionId: st
   };
   const showEntry = (entry: HistoryEntry, trigger: HTMLButtonElement) => {
     entryButton.current = trigger;
-    void check(!!(entry.missing_registrations || entry.removed_response_keys || entry.response_keys_made_optional || entry.new_response_reads || entry.response_maps_unresolved), entry);
+    void check(hasResponseOrRouteRisk(entry) || !!entry.new_response_reads, entry);
     requestAnimationFrame(() => backToHistory.current?.focus());
   };
   const showList = !!history && !selected;

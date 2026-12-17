@@ -80,6 +80,7 @@ func (b *Brief) summarizeRules() {
 
 type BriefCoverage struct {
 	NewReads            int    `json:"new_response_reads,omitempty"`
+	ChangedTypes        int    `json:"changed_response_types,omitempty"`
 	OptionalKeys        int    `json:"response_keys_made_optional,omitempty"`
 	ResponsesCompared   int    `json:"response_maps_compared,omitempty"`
 	ResponsesUnresolved int    `json:"response_maps_unresolved,omitempty"`
@@ -139,6 +140,8 @@ type BriefFinding struct {
 // Target and CandidateRead refer to the candidate (including its deployment probes).
 // Registration, call and decode locations refer to the base revision.
 type BriefEvidence struct {
+	BaseType      string                     `json:"base_type,omitempty"`
+	TargetType    string                     `json:"target_type,omitempty"`
 	JSONKey       string                     `json:"json_key,omitempty"`
 	Changed       bool                       `json:"changed,omitempty"`
 	Ambiguous     bool                       `json:"ambiguous,omitempty"`
@@ -748,6 +751,19 @@ func (b *Brief) responseMap(change discovery.ResponseMapChange, watch *WatchArgu
 		b.routeCallers(&f, change.Callers, change.Location, change.PossibleReads)
 		b.add(f, change.ServiceName)
 		return
+	}
+	b.Coverage.ChangedTypes += len(change.ChangedTypes)
+	for _, key := range change.ChangedTypes {
+		f := BriefFinding{priority: advisory, Kind: "http_route", Rule: "GO_RESPONSE_TYPE_CHANGED",
+			Path: key.Location, Operation: change.Route, Field: key.Field, Direction: "response", Watch: watch,
+			Summary: fmt.Sprintf("Go response for %s changed %q from %s to %s", change.Route, key.Field, key.JSONType, key.TargetType),
+			Action:  fmt.Sprintf("Test both rollout orders. Assert the decoded value of %q and check for a decoder error even on HTTP 200.", key.Field)}
+		e := evidence
+		e.Base, e.Target, e.Encode = key.Location, key.Target, key.Encode
+		e.BaseType, e.TargetType = key.JSONType, key.TargetType
+		b.evidence(&f, e)
+		b.routeCallers(&f, change.Callers, change.Location, change.PossibleReads)
+		b.add(f, change.ServiceName, key.Field, key.JSONType, key.TargetType)
 	}
 	b.Coverage.OptionalKeys += len(change.MadeOptional)
 	for _, key := range change.MadeOptional {

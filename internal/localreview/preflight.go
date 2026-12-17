@@ -226,7 +226,7 @@ func preflightMatchesFinding(f BriefFinding, file string, line int, impact Impac
 	if impact.Status == "located" && impact.Total == 1 && len(impact.Results) == 1 && f.Field != "" && f.Direction == "response" {
 		h := impact.Results[0]
 		if len(h.MatchedBy) == 1 && h.MatchedBy[0] == "response_read" && len(h.readFields) > 0 && !h.readFields[f.Field] {
-			if f.Rule == "GO_RESPONSE_KEY_REMOVED" || f.Rule == "GO_RESPONSE_KEY_MADE_OPTIONAL" || f.Rule == "GO_RESPONSE_READER_FIRST" || slices.ContainsFunc(f.Evidence, func(e BriefEvidence) bool {
+			if f.Rule == "GO_RESPONSE_KEY_REMOVED" || f.Rule == "GO_RESPONSE_TYPE_CHANGED" || f.Rule == "GO_RESPONSE_KEY_MADE_OPTIONAL" || f.Rule == "GO_RESPONSE_READER_FIRST" || slices.ContainsFunc(f.Evidence, func(e BriefEvidence) bool {
 				return e.PossibleRead.Field == f.Field && e.Operation == h.Operation && e.Producer == h.Service
 			}) {
 				return false

@@ -15,6 +15,7 @@ interface Declaration {
 export interface ResponseRead { client_call?: string; field: string; body: string; location: string }
 
 export interface GoResponseKey {
+  json_type?: string;
   field: string;
   location: string;
   encode: string;

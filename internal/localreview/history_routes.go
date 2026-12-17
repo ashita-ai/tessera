@@ -66,13 +66,14 @@ func reviewHistoryRoutes(ctx context.Context, dir string, batch *historyBatch, e
 		}
 		for _, change := range report.RouteScan.Responses {
 			entry.RemovedKeys += len(change.Removed)
+			entry.ChangedTypes += len(change.ChangedTypes)
 			entry.OptionalKeys += len(change.MadeOptional)
 			entry.NewReads += len(change.NewReads)
 			if change.Unresolved {
 				entry.ResponsesUnresolved++
 			}
 			if entry.Summary == "" {
-				entry.Summary = "Go HTTP response keys changed"
+				entry.Summary = "Go HTTP response changed"
 			}
 			if entry.Example.FindingID == "" {
 				var sample Brief

@@ -191,6 +191,7 @@ func (base *RouteIndex) MissingFrom(current *AutoDetectResult) []RouteRemoval {
 // ResponseMapChange retains shared evidence once per registered operation.
 // A caller of this operation need not use any of the missing keys.
 type ResponseMapChange struct {
+	ChangedTypes  []ResponseTypeChange      `json:"changed_types,omitempty"`
 	NewReads      []NewResponseRead         `json:"new_reads,omitempty"`
 	BaseDeclared  bool                      `json:"base_declared,omitempty"`
 	MadeOptional  []OptionalResponseKey     `json:"made_optional,omitempty"`
@@ -211,7 +212,14 @@ type ResponseMapChange struct {
 // A client reading an added key warrants a rollout test, even though
 // publishing the compatible addition can proceed independently.
 func (c ResponseMapChange) WriterRisk() bool {
-	return c.Unresolved || len(c.Removed) > 0 || len(c.MadeOptional) > 0
+	return c.Unresolved || len(c.Removed) > 0 || len(c.MadeOptional) > 0 || len(c.ChangedTypes) > 0
+}
+
+// ResponseTypeChange compares JSON value types at the same top-level key.
+type ResponseTypeChange struct {
+	GoResponseKey
+	Target     string `json:"target"`
+	TargetType string `json:"target_type"`
 }
 
 // OptionalResponseKey was always included by the old writer. The new
@@ -266,10 +274,12 @@ func (base *RouteIndex) ResponseChanges(current *AutoDetectResult) (changes []Re
 					change.Removed = append(change.Removed, key)
 				} else if !key.Optional && after.optional[key.Field] {
 					change.MadeOptional = append(change.MadeOptional, OptionalResponseKey{key, after.keys[key.Field]})
+				} else if typ := after.jsonTypes[key.Field]; typ != "" && key.JSONType != "" && typ != key.JSONType {
+					change.ChangedTypes = append(change.ChangedTypes, ResponseTypeChange{key, after.keys[key.Field], typ})
 				}
 			}
 			change.NewReads = rollout.addedReads(base, r, target, current)
-			if len(change.Removed)+len(change.MadeOptional)+len(change.NewReads) == 0 {
+			if !change.WriterRisk() && len(change.NewReads) == 0 {
 				continue
 			}
 		}

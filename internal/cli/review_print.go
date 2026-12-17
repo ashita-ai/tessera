@@ -279,6 +279,9 @@ func printRouteScan(w io.Writer, scan *localreview.RouteScan) {
 		for _, read := range change.NewReads {
 			fmt.Fprintf(w, "Updated %s client may read %q at %s before %s serves it on %s. Test against the base response at %s.\n", read.Consumer, read.Key.Field, read.Read.Location, change.ServiceName, change.Route, change.Base)
 		}
+		for _, k := range change.ChangedTypes {
+			fmt.Fprintf(w, "Go response key %q changed from %s to %s in %s  %s  %s → %s. Test both rollout orders.\n", k.Field, k.JSONType, k.TargetType, change.ServiceName, change.Route, k.Location, k.Target)
+		}
 		for _, k := range change.MadeOptional {
 			fmt.Fprintf(w, "Go response key %q newly optional in %s  %s  %s → %s. Test empty and populated values.\n", k.Field, change.ServiceName, change.Route, k.Location, k.Target)
 		}

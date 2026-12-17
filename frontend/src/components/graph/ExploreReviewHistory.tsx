@@ -1,6 +1,6 @@
 import { useState } from "react";
 import type { ExploreHistory, HistoryEntry } from "@/lib/api";
-import { filterHistory, historyCounts, historyExample, historyFindings } from "@/lib/exploreHistory";
+import { filterHistory, historyCounts, historyExample, historyFindings, hasResponseOrRouteRisk } from "@/lib/exploreHistory";
 import { cn } from "@/lib/utils";
 import { ReviewList } from "./ExploreReviewList";
 
@@ -42,8 +42,8 @@ export function ReviewHistory({ history, error, retry, select }: Props) {
             {routes.limited ? " Coverage is limited." : " Only selected source changes are checked."}
           </p>
         )}
-        {history.entries.some(entry => entry.missing_registrations || entry.removed_response_keys || entry.response_keys_made_optional || entry.response_maps_unresolved) && (
-          <p>Missing registrations, removed or newly optional response keys and lost response evidence block a freeze.</p>
+        {history.entries.some(hasResponseOrRouteRisk) && (
+          <p>Missing registrations, removed or newly optional response keys, JSON type changes and lost response evidence block a freeze.</p>
         )}
         {history.entries.some(entry => entry.new_response_reads) && (
           <p>New client reads suggest a rollout test. They do not block a freeze on their own.</p>
@@ -72,7 +72,7 @@ export function ReviewHistory({ history, error, retry, select }: Props) {
                       <p className="text-t2" title={entry.example.rule}>Example · {historyExample(entry)}</p>
                     )}
                     <p className={cn("text-[11px]", entry.breaking_count || entry.invalid_count ? "text-red"
-                      : entry.warning_count || entry.missing_registrations || entry.removed_response_keys || entry.response_keys_made_optional || entry.response_maps_unresolved || entry.new_response_reads || entry.wire_count || entry.wire_issue_count || entry.error ? "text-amber" : "text-t2")}>
+                      : entry.warning_count || hasResponseOrRouteRisk(entry) || entry.new_response_reads || entry.wire_count || entry.wire_issue_count || entry.error ? "text-amber" : "text-t2")}>
                       {historyFindings(entry)}
                     </p>
                     {entry.error && <p className="text-amber">{entry.error}</p>}

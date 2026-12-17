@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { api, ApiError } from "../src/lib/api.ts";
 import {
-  filterHistory, historyCounts, historyExample, historyFindings, historyMapContext, historyMatchesSession,
+  filterHistory, hasResponseOrRouteRisk, historyCounts, historyExample, historyFindings, historyMapContext, historyMatchesSession,
 } from "../src/lib/exploreHistory.ts";
 import { reviewMatchesSession } from "../src/lib/exploreReview.ts";
 
@@ -149,4 +149,12 @@ test("find new client reads without counting a removal", () => {
   const row = { ...entry, wire_count: 0, wire_issue_count: 0, new_response_reads: 1 };
   assert.equal(historyFindings(row), "1 new client read");
   assert.deepEqual(filterHistory([row], "new client"), [row]);
+});
+
+test("JSON type changes prompt a route comparison on history replay", () => {
+  const row = { ...entry, wire_count: 0, wire_issue_count: 0, changed_response_types: 1 };
+  assert.equal(historyFindings(row), "1 response type change");
+  assert.deepEqual(filterHistory([row], "response type"), [row]);
+  assert.ok(hasResponseOrRouteRisk(row));
+  assert.equal(hasResponseOrRouteRisk({ ...entry, new_response_reads: 1 }), false);
 });

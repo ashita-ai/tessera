@@ -155,7 +155,7 @@ func inspectGinResponse(fs *token.FileSet, fn *ast.FuncDecl, imports map[string]
 	out.location = goResponseLocation(fs, writer)
 	value := responseInitializer(writer.Args[1], direct, uses)
 	if lit, ok := value.(*ast.CompositeLit); ok && fromPackage(lit.Type, imports, ginPackage, "H") {
-		out.literal = literalMapKeys(fs, lit)
+		out.literal = literalMapKeys(fs, lit, true)
 	} else if m := literalResponseMap(fs, value); m != nil {
 		out.literal = m
 	} else {

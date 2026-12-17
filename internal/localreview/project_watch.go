@@ -115,6 +115,9 @@ func (p *Project) Watch(ctx context.Context, request mcp.WatchRequest) (any, err
 				if change.ServiceName == rule.Service && (change.Route == op || change.Operation == op) &&
 					(rule.SpecPath == "" || rule.SpecPath == change.SpecPath) {
 					changedKeys = append(changedKeys, change.Removed...)
+					for _, key := range change.ChangedTypes {
+						changedKeys = append(changedKeys, key.GoResponseKey)
+					}
 					for _, key := range change.MadeOptional {
 						changedKeys = append(changedKeys, key.GoResponseKey)
 					}
@@ -182,6 +185,8 @@ func watchNextAction(report AgentWatchReport) string {
 	}
 	reason := report.Target.Reasons[0]
 	switch {
+	case strings.HasPrefix(reason, "GO_RESPONSE_TYPE_CHANGED"):
+		return "Test both rollout orders. Check for decoder errors and assert the decoded value even on HTTP 200."
 	case strings.HasPrefix(reason, "GO_RESPONSE_KEY_MADE_OPTIONAL"):
 		return "Test the previous client with a zero value and a nonzero value. Check whether the key disappears from the updated response."
 	case strings.HasPrefix(reason, "GO_RESPONSE_KEY_REMOVED"):

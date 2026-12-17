@@ -145,12 +145,16 @@ export function routeResult(report: ExploreReview) {
     scan.response_maps.some((item) => {
       if (!item?.route || (item.removed !== undefined && !Array.isArray(item.removed)) ||
         (item.new_reads !== undefined && !Array.isArray(item.new_reads)) ||
+        (item.changed_types !== undefined && !Array.isArray(item.changed_types)) ||
         (item.made_optional !== undefined && !Array.isArray(item.made_optional))) return true;
       if (item.removed?.some(key => !key?.field) ||
+        item.changed_types?.some(key => !key?.field || !key.location || !key.target ||
+          typeof key.json_type !== "string" || typeof key.target_type !== "string" ||
+          !key.json_type || !key.target_type || key.json_type === key.target_type) ||
         item.made_optional?.some(key => !key?.field || !key.location || !key.target)) return true;
       if (item.new_reads?.some(read => !read?.consumer || !read.call || !read.key?.field || !read.key.location ||
         !read.key.encode || !read.possible_read?.location || !read.possible_read.body || read.key.field !== read.possible_read.field)) return true;
-      return !item.unresolved && !item.removed?.length && !item.made_optional?.length && !item.new_reads?.length;
+      return !item.unresolved && !item.removed?.length && !item.changed_types?.length && !item.made_optional?.length && !item.new_reads?.length;
     }))) {
     return { error: "The review returned invalid response key evidence." };
   }
@@ -287,12 +291,14 @@ export function routeAdvisory(scan?: ExploreReview["route_scan"]) {
   if (!scan) return;
   const routes = scan.removed.length;
   const keys = scan.response_maps?.reduce((sum, row) => sum + (row.removed?.length ?? 0), 0) ?? 0;
+  const types = scan.response_maps?.reduce((sum, row) => sum + (row.changed_types?.length ?? 0), 0) ?? 0;
   const optional = scan.response_maps?.reduce((sum, row) => sum + (row.made_optional?.length ?? 0), 0) ?? 0;
   const reads = scan.response_maps?.reduce((sum, row) => sum + (row.new_reads?.length ?? 0), 0) ?? 0;
   const gaps = scan.response_maps?.filter((row) => row.unresolved).length ?? 0;
   const labels = [
     routes && `${routes} possible route ${routes === 1 ? "removal" : "removals"}`,
     keys && `${keys} removed response ${keys === 1 ? "key" : "keys"}`,
+    types && `${types} response type ${types === 1 ? "change" : "changes"}`,
     optional && `${optional} newly optional ${optional === 1 ? "key" : "keys"}`,
     reads && `${reads} new client ${reads === 1 ? "read" : "reads"}`,
     gaps && `${gaps} unresolved ${gaps === 1 ? "response" : "responses"}`,

@@ -33,6 +33,11 @@ export function historyCounts(history: ExploreHistory) {
 
 // Go JSON counts describe groups of changes, separate from the counted
 // fields in the full review and from the compatibility verdict.
+export function hasResponseOrRouteRisk(entry: HistoryEntry) {
+  return !!(entry.missing_registrations || entry.removed_response_keys || entry.changed_response_types ||
+    entry.response_keys_made_optional || entry.response_maps_unresolved);
+}
+
 export function historyFindings(row: HistoryEntry) {
   return [
     row.breaking_count && count(row.breaking_count, "breaking change"),
@@ -42,6 +47,7 @@ export function historyFindings(row: HistoryEntry) {
     row.contract_count && count(row.contract_count, "contract file"),
     row.missing_registrations && count(row.missing_registrations, "missing registration"),
     row.removed_response_keys && count(row.removed_response_keys, "removed response key"),
+    row.changed_response_types && count(row.changed_response_types, "response type change"),
     row.response_keys_made_optional && count(row.response_keys_made_optional, "newly optional key"),
     row.new_response_reads && count(row.new_response_reads, "new client read"),
     row.response_maps_unresolved && count(row.response_maps_unresolved, "unresolved response"),

@@ -44,6 +44,8 @@ func alertReason(reason string) string {
 		detail = strings.TrimPrefix(detail, "in ")
 	case "GO_RESPONSE_READER_FIRST":
 		title = "New client read. Test the updated client against the previous server."
+	case "GO_RESPONSE_TYPE_CHANGED":
+		title = "Go response value changed JSON type. Test both rollout orders."
 	case "GO_RESPONSE_KEY_MADE_OPTIONAL":
 		title = "Go response can omit this key. Check zero values."
 	case "GO_RESPONSE_KEY_REMOVED":
