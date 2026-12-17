@@ -16,6 +16,7 @@ type LocalProject interface {
 	Impact(ctx context.Context, file string, line, limit, offset int) (any, error)
 	Review(ctx context.Context, request ReviewRequest) (any, error)
 	History(ctx context.Context, limit, offset int) (any, error)
+	UncheckedRoutes(ctx context.Context, cursor string, limit, offset int) (any, error)
 	Watch(ctx context.Context, request WatchRequest) (any, error)
 }
 
@@ -122,7 +123,13 @@ var localTools = []toolSpec{
 		"finding_id":    textArg("Use findings[].id or breaking_rules[].finding_id from the previous review to page through its evidence or partial_review hints with limit and offset. Repeat the original commit selection."),
 		"commit":        map[string]any{"type": "string", "description": "Optional full head_commit returned by tessera_history or tessera_preflight in this session. Compares that commit to its first parent."},
 	})},
-	{Name: "tessera_history", Description: "Find contract edits, Go JSON risks, changed response keys and missing HTTP registrations on a clean checkout. Up to 100 first-parent comparisons with targeted route checks. Offset zero refreshes history. partial_hint_count flags provisional leads in invalid files. Pass head_commit as commit to tessera_review. Add example.finding_id as finding_id to open one finding directly.", InputSchema: localSchema(map[string]any{})},
+	{
+		Name:        "tessera_history",
+		Description: "Find contract edits, Go JSON risks, changed response keys and missing HTTP registrations in up to 100 first-parent pairs. Offset zero without a route_cursor refreshes history. Pass a head_commit as commit to tessera_review and example.finding_id as finding_id for details. partial_hint_count flags provisional leads. Use unchecked_routes.next_arguments for unverified pairs.",
+		InputSchema: localSchema(map[string]any{
+			"route_cursor": textArg("Page through unverified pairs using unchecked_routes.next_arguments from this session. Pass each preflight_arguments item to tessera_preflight."),
+		}),
+	},
 	{Name: "tessera_watch", Description: "Check one exact operation against tracked changes. Returns static caller locations, a suggested check, a reusable rule and a simulated notification. Optional control_operation tests an expected unaffected neighbor. Never writes files, subscribes or delivers.", InputSchema: schema(map[string]any{
 		"expected_base":     expectedBaseArg,
 		"service":           textArg("Exact producer from tessera_context or watch_arguments.service on an impact or review finding."),
@@ -176,6 +183,9 @@ func (s *Server) callLocal(ctx context.Context, name string, args map[string]any
 		str := func(key string) string { v, _ := args[key].(string); return v }
 		return s.local.Watch(ctx, WatchRequest{ExpectedBase: expectedBase, Service: str("service"), Operation: str("operation"), ControlOperation: str("control_operation"), Mode: str("mode"), Destination: str("destination"), SpecPath: str("spec_path"), Commit: str("commit")})
 	case "tessera_history":
+		if cursor, ok := args["route_cursor"].(string); ok {
+			return s.local.UncheckedRoutes(ctx, cursor, limit, int(offset))
+		}
 		return s.local.History(ctx, limit, int(offset))
 	}
 	return nil, fmt.Errorf("unknown local tool %q", name)

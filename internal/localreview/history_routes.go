@@ -21,27 +21,31 @@ type HistoryRouteSearch struct {
 
 // A literal edit is a reason to inspect a commit, never evidence of a
 // service-level removal. Check both complete trees before listing a result.
-func reviewHistoryRoutes(ctx context.Context, dir string, batch *historyBatch, entries []HistoryEntry) HistoryRouteSearch {
+func reviewHistoryRoutes(ctx context.Context, dir string, batch *historyBatch, entries []HistoryEntry) (HistoryRouteSearch, []RouteReplay) {
 	search := HistoryRouteSearch{Limited: true}
 	if batch == nil {
-		return search
+		return search, nil
 	}
 	ctx, cancel := context.WithTimeout(ctx, 18*time.Second)
 	defer cancel()
 	candidates, err := batch.routeCandidates(ctx, dir, entries)
 	if err != nil {
-		return search
+		return search, nil
 	}
 	search.Candidates = len(candidates)
-	for _, index := range candidates[:min(len(candidates), historyRouteLimit)] {
-		if ctx.Err() != nil {
-			break
-		}
+	var pending []RouteReplay
+	for pos, index := range candidates {
 		entry := &entries[index]
+		pair := RouteReplay{Commit: entry.Head, ExpectedBase: entry.Base}
+		if pos >= historyRouteLimit || ctx.Err() != nil {
+			pending = append(pending, pair)
+			continue
+		}
 		report := &Report{BaseCommit: entry.Base, HeadCommit: entry.Head, edits: batch.edits[entry.Head]}
 		var callers reviewCallerIndex
 		callers.annotate(ctx, dir, report, true)
 		if ctx.Err() != nil || report.RouteScan == nil || report.RouteScan.Error != "" {
+			pending = append(pending, pair)
 			continue
 		}
 		search.Checked++
@@ -83,7 +87,7 @@ func reviewHistoryRoutes(ctx context.Context, dir string, batch *historyBatch, e
 		}
 	}
 	search.Limited = search.Checked < search.Candidates
-	return search
+	return search, pending
 }
 
 type registrationFile struct{ id, name string }

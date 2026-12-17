@@ -225,6 +225,9 @@ func (p *Project) History(ctx context.Context, limit, offset int) (any, error) {
 		p.historyWindow = window
 	}
 	h := *p.historyWindow
+	if offset == 0 && len(h.pending) > 0 {
+		h.Unchecked = p.pendingRoutes(1, 0)
+	}
 	total := len(h.Entries)
 	var next int
 	h.Entries, next = reviewPage(h.Entries, limit, offset)

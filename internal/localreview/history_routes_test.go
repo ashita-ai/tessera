@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+
+	"github.com/ashita-ai/tessera/internal/mcp"
 )
 
 func TestHistoryVerifiesRegistrationPerService(t *testing.T) {
@@ -98,9 +100,73 @@ func TestHistorySkippedRegistrationSearch(t *testing.T) {
 		blobs: map[string][]byte{"a": make([]byte, (2<<20)+1)},
 	}
 	for _, batch := range []*historyBatch{nil, large} {
-		got := reviewHistoryRoutes(t.Context(), t.TempDir(), batch, entries)
-		if got != (HistoryRouteSearch{Limited: true}) || entries[0].Summary != "Contract edit" {
+		got, pending := reviewHistoryRoutes(t.Context(), t.TempDir(), batch, entries)
+		if len(pending) != 0 || got != (HistoryRouteSearch{Limited: true}) || entries[0].Summary != "Contract edit" {
 			t.Fatalf("skipped: %+v %+v", got, entries)
 		}
+	}
+}
+
+func TestUncheckedRoutesArePagedSeparately(t *testing.T) {
+	p := newRangeFixture(t)
+	var heads []string
+	for i := 0; i < historyRouteLimit+5; i++ {
+		p.write(freezeRoutes, fmt.Sprintf("router.get('/books/v%d', read)\nrouter.get('/control', ok)\n", i))
+		heads = append(heads, p.save())
+	}
+	project, err := NewProject(t.Context(), p.dir, "HEAD", "", false, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := project.UncheckedRoutes(t.Context(), "unknown", 1, 0); err == nil {
+		t.Fatal("accepted unknown cursor")
+	}
+	out := runPreflight(t, project, mcp.PreflightRequest{Limit: 1})
+	h := out.RecentHistory
+	if h == nil || h.TotalMatches != historyRouteLimit || len(h.Entries) != 1 || h.Unchecked == nil || h.Unchecked.Total != 4 || len(h.Unchecked.Checks) != 1 || h.Unchecked.Next == nil {
+		t.Fatalf("unexpected coverage %+v", h)
+	}
+	first := h.Unchecked.Checks[0]
+	if first != (RouteReplay{Commit: heads[4], ExpectedBase: heads[3]}) {
+		t.Fatalf("first %+v", first)
+	}
+	if _, _, err := project.comparison(heads[3]); err == nil {
+		t.Fatal("unseen candidate was selectable")
+	}
+	p.write(freezeRoutes, freezeGet)
+	p.save()
+	// A branch advance must not invalidate the cached snapshot. A refresh must.
+	cursor := h.Unchecked.Next.Cursor
+	next := h.Unchecked.Next
+	for i := 3; i >= 1; i-- {
+		if next == nil || next.Cursor != cursor || next.Offset != 4-i {
+			t.Fatalf("cursor %d %+v", i, next)
+		}
+		raw, err := project.UncheckedRoutes(t.Context(), next.Cursor, 1, next.Offset)
+		if err != nil {
+			t.Fatal(err)
+		}
+		page := raw.(map[string]any)["unchecked_routes"].(*UncheckedRoutes)
+		if len(page.Checks) != 1 || page.Total != 4 || page.Checks[0] != (RouteReplay{Commit: heads[i], ExpectedBase: heads[i-1]}) {
+			t.Fatalf("page %d %+v", i, page)
+		}
+		if _, _, err := project.comparison(heads[i]); err != nil {
+			t.Fatal(err)
+		}
+		next = page.Next
+	}
+	if next != nil {
+		t.Fatal("extra page")
+	}
+	if _, err := project.History(t.Context(), 1, 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := project.UncheckedRoutes(t.Context(), cursor, 1, 1); err == nil {
+		t.Fatal("accepted stale cursor")
+	}
+	// Full comparisons still select the exact listed pair, independent of a new HEAD.
+	report := runPreflight(t, project, mcp.PreflightRequest{Commit: first.Commit, ExpectedBase: first.ExpectedBase, Freeze: true})
+	if report.Head != heads[4] || report.Base != heads[3] || report.Gate != "fail" || report.Review.Coverage.Missing != 1 || report.Review.Findings[0].Operation != "GET /books/v3" {
+		t.Fatalf("incorrect replay %+v", report)
 	}
 }

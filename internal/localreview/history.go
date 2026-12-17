@@ -17,6 +17,8 @@ import (
 const recentLimit = 100
 
 type History struct {
+	pending    []RouteReplay
+	Unchecked  *UncheckedRoutes   `json:"unchecked_routes,omitempty"`
 	Routes     HistoryRouteSearch `json:"route_search"`
 	Head       string             `json:"head_commit"`
 	Compared   int                `json:"compared_count"`
@@ -120,7 +122,7 @@ func RecentHistory(ctx context.Context, dir, head string) (*History, error) {
 		compared = append(compared, e)
 	}
 	if len(compared) > 0 {
-		h.Routes = reviewHistoryRoutes(ctx, dir, batch, compared)
+		h.Routes, h.pending = reviewHistoryRoutes(ctx, dir, batch, compared)
 	}
 	for _, e := range compared {
 		if e.Error != "" || e.Invalid > 0 || e.Issues > 0 || e.ResponsesUnresolved > 0 {

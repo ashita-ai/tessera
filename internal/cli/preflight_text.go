@@ -154,6 +154,17 @@ func writePreflightText(w io.Writer, r localreview.PreflightReport) error {
 		for _, e := range h.Entries {
 			line("  %s  %s", e.Head, e.Summary)
 		}
+		if page := h.Unchecked; page != nil && len(page.Checks) > 0 {
+			pair := page.Checks[0]
+			label := "unverified route candidates"
+			if page.Total == 1 {
+				label = "unverified route candidate"
+			}
+			line("  %d %s  ·  first %s", page.Total, label, pair.Commit)
+			if len(h.Entries) == 0 {
+				next = "Verify with tessera preflight -f text --head " + pair.Commit + " --expected-base " + pair.ExpectedBase
+			}
+		}
 		if len(h.Entries) > 0 {
 			next = "Replay with tessera preflight -f text --head " + h.Entries[0].Head
 		}

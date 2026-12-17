@@ -49,6 +49,7 @@ type PreflightMatchedReview struct {
 
 // PreflightHistory summarizes recent Git comparisons when the working tree is clean.
 type PreflightHistory struct {
+	Unchecked    *UncheckedRoutes   `json:"unchecked_routes,omitempty"`
 	Compared     int                `json:"compared_count"`
 	Incomplete   int                `json:"incomplete_count"`
 	Truncated    bool               `json:"truncated"`
@@ -180,6 +181,7 @@ func (p *Project) preflightReview(ctx context.Context, req mcp.PreflightRequest,
 	omitted, _ := histMap["omitted"].(int)
 	note, _ := histMap["note"].(string)
 	recent := PreflightHistory{
+		Unchecked:    h.Unchecked,
 		Compared:     h.Compared,
 		Incomplete:   h.Incomplete,
 		Truncated:    h.Truncated,
@@ -196,14 +198,18 @@ func (p *Project) preflightReview(ctx context.Context, req mcp.PreflightRequest,
 	if recent.Truncated {
 		out.Unknowns = appendUnique(out.Unknowns, "Recent history was truncated at the scan limit. Check tessera_history or compare explicit commits with --head.")
 	}
-	if recent.Routes.Limited {
-		out.Unknowns = appendUnique(out.Unknowns, "History route checks covered only selected candidate pairs. Use tessera_review with --head for a specific commit.")
+	if recent.Unchecked != nil {
+		out.Unknowns = appendUnique(out.Unknowns, "History route checks covered only selected candidate pairs. Pass unchecked_routes.preflight_arguments items to tessera_preflight for full comparisons and next_arguments to tessera_history for more candidates.")
+	} else if recent.Routes.Limited {
+		out.Unknowns = appendUnique(out.Unknowns, "History route checks were incomplete. Use tessera preflight --head with a specific local commit.")
 	}
 	switch {
 	case len(recent.Entries) > 0 && recent.Entries[0].PartialHints > 0:
 		out.NextAction = fmt.Sprintf("Working tree is clean. Pass commit %q to tessera_preflight or tessera_review to inspect provisional hints in the top recent change. Hints are provisional; repair invalid contracts before judging compatibility.", recent.Entries[0].Head)
 	case len(recent.Entries) > 0:
 		out.NextAction = fmt.Sprintf("Working tree is clean. Pass commit %q to tessera_preflight or tessera_review to inspect the top recent change, or pass a file to trace impact.", recent.Entries[0].Head)
+	case recent.Unchecked != nil:
+		out.NextAction = "Working tree is clean. Check the first unverified route candidate with tessera_preflight using recent_history.unchecked_routes.preflight_arguments[0]."
 	case recent.Compared == 0:
 		out.NextAction = "Working tree is clean and no prior commit pairs were available. Pass a file to tessera_preflight or search with tessera_context."
 	default:
