@@ -257,6 +257,7 @@ footer a {flex:none}
   </div>
   <nav class="row" aria-label="Guide">
     <a href="#agent">Agent evidence</a>
+    <a href="#repair">Repair replay</a>
     <a href="#rollout">Rollout test</a>
     <button id="resetDemo" class="link"><svg class="icon" aria-hidden="true"><use href="#reset"/></svg>Reset</button>
   </nav>
@@ -405,6 +406,38 @@ footer a {flex:none}
       </div>
     </details>
   </section>
+  <section id="repair" class="chapter" aria-labelledby="repairTitle">
+    <div class="eyebrow">Repair replay · one MCP session</div>
+    <h2 id="repairTitle">Did the fix work?</h2>
+    <p class="lede">Follow four edits to the same bookshop. Each step compares the tracked files with the original commit under strict freeze. The change counts compare consecutive steps in this recording.</p>
+    <div class="lab">
+      <div role="radiogroup" aria-labelledby="editTitle">
+        <h3 class="eyebrow" id="editTitle">Choose an edit</h3>
+        <div class="choices">
+          <label class="choice"><input type="radio" name="edit" value="rename" checked>1. Rename the field everywhere except the client</label>
+          <label class="choice"><input type="radio" name="edit" value="source">2. Restore just the OpenAPI spec</label>
+          <label class="choice"><input type="radio" name="edit" value="both">3. Serve and document both keys</label>
+          <label class="choice"><input type="radio" name="edit" value="reader">4. Switch the client to the new key</label>
+        </div>
+        <p class="fine">The agent calls <code>tessera_repair</code> with <code>{"freeze":true}</code>. After each edit, it calls the same tool with the previous reply’s <code>recheck_arguments</code>.</p>
+      </div>
+      <div class="tests" role="status" aria-atomic="true">
+        <h3 class="eyebrow" id="repairCount"></h3>
+        <div class="test"><span>Strict freeze</span><span class="badge" id="repairGate"></span></div>
+        <div class="test"><span>Client with edited server</span><span class="badge" id="repairClient"></span></div>
+        <div class="test"><span>Client after server rollback</span><span class="badge" id="repairRollback"></span></div>
+        <p id="repairDelta"></p>
+        <p id="repairAdvice"></p>
+      </div>
+    </div>
+    <details>
+      <summary>Inspect the recorded repair plan</summary>
+      <div class="inside">
+        <p>These excerpts omit temporary IDs. The client results above come from HTTP tests. Tessera only reads the files.</p>
+        <div class="snip"><pre id="repairRaw" tabindex="0" aria-label="Repair JSON"></pre></div>
+      </div>
+    </details>
+  </section>
   <section id="rollout" class="chapter" aria-labelledby="rolloutTitle">
     <div class="eyebrow">Rollout test</div>
     <h2 id="rolloutTitle">Which client can ship first?</h2>
@@ -464,6 +497,75 @@ node --experimental-strip-types "$shop/try.mjs" --base</pre>
       "old": "THE GLASS SEA",
       "new": "THE GLASS SEA",
       "fallback": "THE GLASS SEA"
+    }
+  },
+  "repairs": {
+    "rename": {
+      "gate": "fail",
+      "total_findings": 2,
+      "tasks": [
+        {
+          "rule": "RESPONSE_FIELD_REMOVED",
+          "path": "services/catalog/openapi.yaml",
+          "rollout": "consumer_first",
+          "test": "Run services/storefront/client.ts:4 with both complete responses. Assert toUpperCase() returns the expected value even on HTTP 200."
+        },
+        {
+          "rule": "GO_RESPONSE_KEY_REMOVED",
+          "path": "services/catalog/main.go:19",
+          "rollout": "consumer_first",
+          "test": "Run services/storefront/client.ts:4 with both complete responses. Assert toUpperCase() returns the expected value even on HTTP 200."
+        }
+      ]
+    },
+    "source": {
+      "gate": "fail",
+      "total_findings": 1,
+      "delta": {
+        "resolved": 1,
+        "remaining": 1,
+        "introduced": 0,
+        "unverified": 0
+      },
+      "tasks": [
+        {
+          "rule": "GO_RESPONSE_KEY_REMOVED",
+          "state": "remaining",
+          "path": "services/catalog/main.go:19",
+          "rollout": "consumer_first",
+          "test": "Run services/storefront/client.ts:4 with both complete responses. Assert toUpperCase() returns the expected value even on HTTP 200."
+        }
+      ]
+    },
+    "both": {
+      "gate": "pass",
+      "total_findings": 0,
+      "delta": {
+        "resolved": 1,
+        "remaining": 0,
+        "introduced": 0,
+        "unverified": 0
+      },
+      "tasks": []
+    },
+    "reader": {
+      "gate": "pass",
+      "total_findings": 1,
+      "delta": {
+        "resolved": 0,
+        "remaining": 0,
+        "introduced": 1,
+        "unverified": 0
+      },
+      "tasks": [
+        {
+          "rule": "GO_RESPONSE_READER_FIRST",
+          "state": "introduced",
+          "path": "services/storefront/client.ts:4",
+          "rollout": "provider_first",
+          "test": "Run services/storefront/client.ts:4 with both complete responses. Assert toUpperCase() returns the expected value even on HTTP 200."
+        }
+      ]
     }
   },
   "original": {
@@ -1444,6 +1546,34 @@ function showCase(name) {
   $("watchRaw").textContent = JSON.stringify(watch, null, 2);
   $("raw").scrollTop = $("watchRaw").scrollTop = 0;
 }
+function replayRepair() {
+  const edit = document.querySelector('input[name="edit"]:checked').value;
+  const plan = captures.repairs[edit];
+  const n = plan.total_findings;
+  const reader = edit === "reader" ? "new" : "old";
+  const current = edit === "reader" ? captures.rollout.both.new : captures[edit].storefront;
+  const previous = captures.rollout.original[reader];
+  $("repairCount").textContent = n + (n === 1 ? " finding" : " findings");
+  badge($("repairGate"), plan.gate === "pass", plan.gate === "pass" ? "Pass" : "Block");
+  for (const [id, value] of [["repairClient", current], ["repairRollback", previous]]) {
+    const ok = value === "THE GLASS SEA";
+    badge($(id), ok, ok ? "Pass" : value);
+  }
+  const d = plan.delta;
+  $("repairDelta").textContent = d
+    ? d.resolved + " resolved · " + d.remaining + " remaining · " + d.introduced + " introduced"
+    : "First check · the spec and the handler both dropped title.";
+  $("repairAdvice").textContent = {
+    rename: "The request returns HTTP 200. The old client still reads title and throws before it can render the book.",
+    source: "The spec now promises title again. The handler still sends only name, so the client still throws.",
+    both: "The old client renders the book with either server. Keep title available while clients migrate.",
+    reader: "Freeze passes with a new advisory. This client needs name. A rollback takes that key away. Try a fallback in the rollout test below."
+  }[edit];
+  $("repairRaw").textContent = JSON.stringify(plan, null, 2);
+  $("repairRaw").scrollTop = 0;
+}
+document.querySelectorAll('input[name="edit"]').forEach(radio => radio.addEventListener("change", replayRepair));
+replayRepair();
 function rollout() {
   const choice = document.querySelector('input[name="reader"]:checked').value;
   let count = 0;
@@ -1484,6 +1614,8 @@ $("next").addEventListener("click", () => {
 document.querySelectorAll('input[name="reader"]').forEach(radio => radio.addEventListener("change", rollout));
 $("resetDemo").addEventListener("click", () => {
   $("freeze").checked = false;
+  document.querySelector('input[name="edit"][value="rename"]').checked = true;
+  replayRepair();
   document.querySelector('input[value="old"]').checked = true;
   document.querySelectorAll("details").forEach(item => item.open = false);
   showCase("original");

@@ -1,7 +1,9 @@
 // Refresh the portable demo from real Git comparisons and Go HTTP responses.
 // Run from the repository root after make build. No network beyond loopback.
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
+import { createInterface } from "node:readline";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -126,7 +128,31 @@ try {
 }
 `;
 
-function build(shop) {
+async function capture(shop) {
+  // Keep the same MCP process while the tracked files change. Checkpoints
+  // live in that process and cannot be replayed in another session.
+  const child = spawn(binary, ["mcp", "--local", shop], { cwd: shop, env, stdio: ["pipe", "pipe", "inherit"] });
+  const closed = once(child, "close");
+  const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
+  let id = 0;
+  const call = async (name, args) => {
+    child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: ++id, method: "tools/call", params: { name, arguments: args } }) + "\n");
+    const reply = JSON.parse((await lines.next()).value);
+    assert.equal(reply.id, id);
+    assert(!reply.result.isError, reply.result.content[0].text);
+    assert.deepEqual(JSON.parse(reply.result.content[0].text), reply.result.structuredContent);
+    return reply.result.structuredContent;
+  };
+  try {
+    return await build(shop, call);
+  } finally {
+    child.stdin.end();
+    const [code] = await closed;
+    assert.equal(code, 0);
+  }
+}
+
+async function build(shop, call) {
   const options = { cwd: shop, env, encoding: "utf8" };
   const git = (...args) => execFileSync("git", ["-c", "core.hooksPath=/dev/null", ...args], options).trim();
   const write = (file, content) => writeFileSync(join(shop, catalog, file), content);
@@ -147,7 +173,8 @@ function build(shop) {
   const name = '"name":  "The Glass Sea",';
   const client = readFileSync(join(shop, "services/storefront/client.ts"), "utf8").trimEnd();
   const setClient = expression => writeFileSync(join(shop, "services/storefront/client.ts"), client.replace("book.title", expression) + "\n");
-  const results = { client, rollout: {} };
+  const results = { client, rollout: {}, repairs: {} };
+  let recheck = { freeze: true, expected_base: base };
   for (const scenario of example ? [example] : cases) {
     const reader = scenario === "reader";
     const both = scenario === "both" || reader;
@@ -217,17 +244,15 @@ function build(shop) {
     const report = preflight(false);
     const frozen = preflight(true);
     const hit = report.impact.results[0];
-    const call = hit.call_sites[0];
-    assert.equal(call.possible_read.location, location);
-    assert.equal(call.possible_read.field, reader ? "name" : "title");
+    const site = hit.call_sites[0];
+    assert.equal(site.possible_read.location, location);
+    assert.equal(site.possible_read.field, reader ? "name" : "title");
     assert.equal(hit.operation, "GET /books/{id}");
     const { expected_base: expectedBase, ...watchArguments } = hit.watch_arguments;
     assert.equal(expectedBase, base);
     assert.equal(watchArguments.expected_head, "working_tree");
     const args = { ...hit.watch_arguments, mode: "any", control_operation: "GET /authors" };
-    const request = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "tessera_watch", arguments: args } });
-    const reply = execFileSync(binary, ["mcp", "--local", shop], { ...options, input: request + "\n" });
-    const watch = JSON.parse(reply).result.structuredContent;
+    const watch = await call("tessera_watch", args);
     assert.equal(watch.base_commit, base);
     assert.equal(watch.control.status, "unchanged");
     assert.equal(watch.target.signal, { original: "none", rename: "breaking_contract", source: "source_hint", array: "source_hint", optional: "source_hint", both: "contract_change", reader: "contract_change" }[scenario]);
@@ -239,6 +264,28 @@ function build(shop) {
       source: ["GO_RESPONSE_KEY_REMOVED"], array: ["GO_RESPONSE_TYPE_CHANGED"],
       optional: ["GO_RESPONSE_KEY_MADE_OPTIONAL"], both: [], reader: ["GO_RESPONSE_READER_FIRST"],
     }[scenario]);
+    if (["rename", "source", "both", "reader"].includes(scenario)) {
+      const plan = await call("tessera_repair", recheck);
+      assert.equal(plan.base_commit, base);
+      assert.equal(plan.gate, frozen.gate);
+      assert.equal(plan.total_findings, findings.length);
+      assert.deepEqual(plan.tasks.map(t => t.rule), findings.map(f => f.rule));
+      assert.equal(plan.delta?.since, recheck.since);
+      const { resolved, remaining, introduced, unverified } = plan.delta ?? {};
+      const delta = plan.delta && { resolved, remaining, introduced, unverified };
+      if (delta) {
+        assert.equal(unverified, 0);
+        assert.deepEqual([resolved, remaining, introduced], {
+          source: [1, 1, 0], both: [1, 0, 0], reader: [0, 0, 1],
+        }[scenario]);
+      }
+      results.repairs[scenario] = {
+        gate: plan.gate, total_findings: plan.total_findings, delta,
+        tasks: plan.tasks.map(({ rule, state, path, rollout, test }) => ({ rule, state, path, rollout, test })),
+      };
+      recheck = plan.recheck_arguments;
+      assert.equal(recheck.since, plan.review_id);
+    }
     if (array) {
       const [writer, caller] = findings[0].evidence;
       assert.deepEqual([writer.base_type, writer.target_type], ["string", "array"]);
@@ -277,7 +324,7 @@ function build(shop) {
 let keep = false;
 try {
   const shop = execFileSync("sh", ["docs/getting-started/bookshop.sh"], { env, encoding: "utf8" }).trim();
-  const results = build(shop);
+  const results = mode === "--example" ? await build(shop) : await capture(shop);
   if (mode === "--example") {
     keep = true;
     console.log(shop);
@@ -289,7 +336,7 @@ try {
     const after = before.replace(marker, (_, start, end) => start + "\n" + data + "\n" + end);
     if (mode === "--write") writeFileSync(html, after);
     else assert.ok(after === before, "The bookshop demo changed. Run node scripts/bookshop-demo.mjs --write and inspect the diff.");
-    console.log("Verified seven bookshop scenarios, nine client/server pairs, rollback, preflights, freeze gates and operation watches.");
+    console.log("Verified seven bookshop scenarios, nine client/server pairs, rollback, preflights, freeze gates, operation watches and repair deltas.");
   }
 } finally {
   if (!keep) rmSync(temp, { recursive: true, force: true });

@@ -70,12 +70,29 @@ try {
       await noOverflow();
     }
     assert.equal(await text("score"), "3 of 3 responses render correctly");
+    for (const [edit, expected, gate, current, rollback] of [
+      ["rename", 2, "Block", "TypeError", "Pass"],
+      ["source", 1, "Block", "TypeError", "Pass"],
+      ["both", 0, "Pass", "Pass", "Pass"],
+      ["reader", 1, "Pass", "Pass", "TypeError"],
+    ]) {
+      await page.locator('input[name="edit"][value="' + edit + '"]').check();
+      const plan = JSON.parse(await text("repairRaw"));
+      assert.equal(plan.total_findings, expected);
+      assert.equal(await text("repairGate"), gate);
+      assert.equal(await text("repairClient"), current);
+      assert.equal(await text("repairRollback"), rollback);
+      if (edit === "source") assert.match(await text("repairDelta"), /1 resolved · 1 remaining/);
+      if (edit === "reader") assert.equal(plan.tasks[0].rule, "GO_RESPONSE_READER_FIRST");
+      await noOverflow();
+    }
     await page.getByRole("button", { name: /Change code only/ }).click();
     for (const summary of await page.locator("summary").all()) await summary.click();
     await noOverflow();
-    assert.equal(await page.locator("details[open]").count(), 3);
+    assert.equal(await page.locator("details[open]").count(), 4);
     await page.getByRole("button", { name: "Reset" }).click();
     assert.equal(await text("score"), "2 of 3 responses render correctly");
+    assert.equal(await text("repairCount"), "2 findings");
     assert.equal(await text("bookTitle"), "THE GLASS SEA");
     assert.equal(await page.locator("details[open]").count(), 0);
     await page.goto(new URL("../../docs/bookshop.html?case=array", import.meta.url).href);
