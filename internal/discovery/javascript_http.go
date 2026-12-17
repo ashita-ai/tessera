@@ -10,10 +10,11 @@ import (
 // This small lexer handles call argument boundaries and template strings. It
 // never runs a package manager, a compiler plugin, or a repository script.
 type jsToken struct {
-	value   string
-	line    int
-	literal bool
-	skipped bool // consumed non-string literal (JS regex, Python multiline string, Go rune)
+	suffixCall string // final template interpolation, only a simple helper call
+	value      string
+	line       int
+	literal    bool
+	skipped    bool // consumed non-string literal (JS regex, Python multiline string, Go rune)
 }
 
 func startsTokens(tokens []jsToken, parts ...string) bool {
@@ -34,6 +35,10 @@ var jsName = regexp.MustCompile(`^[a-zA-Z_$][a-zA-Z_$0-9]*$`)
 var jsSegment = regexp.MustCompile(`^([a-zA-Z_$][a-zA-Z_$0-9]*)\[([a-zA-Z_$][a-zA-Z_$0-9]*)(?:\.[a-zA-Z_$][a-zA-Z_$0-9]*)*\]$`)
 
 func jsString(src string, start, depth int) (string, int) {
+	return jsTemplate(src, start, depth, nil)
+}
+
+func jsTemplate(src string, start, depth int, suffix *string) (string, int) {
 	quote := src[start]
 	var value strings.Builder
 	if depth > 12 {
@@ -66,6 +71,12 @@ func jsString(src string, start, depth int) (string, int) {
 				return "", len(src)
 			}
 			expr := strings.TrimSpace(src[begin : i-1])
+			if suffix != nil && i < len(src) && src[i] == quote && value.Len() > 0 {
+				// Do not retain argument contents or evaluate an arbitrary expression.
+				if name, args, ok := strings.Cut(expr, "("); ok && jsName.MatchString(name) && strings.HasSuffix(args, ")") && !strings.ContainsAny(args[:len(args)-1], "()") {
+					*suffix = name
+				}
+			}
 			if value.Len() == 0 && reJSEnvDot.MatchString(expr) {
 				value.WriteString("{" + reJSEnvDot.FindStringSubmatch(expr)[1] + "}")
 			} else if value.Len() == 0 && jsName.MatchString(expr) {
@@ -314,7 +325,7 @@ func jsTokens(src string) ([]jsToken, string) {
 			}
 		case src[i] == '"' || src[i] == '\'' || src[i] == '`':
 			t.literal = true
-			t.value, i = jsString(src, i, 0)
+			t.value, i = jsTemplate(src, i, 0, &t.suffixCall)
 			if strings.Contains(t.value, "://") && jsxPlaceholder(tokens, src[i:]) && !strings.Contains(src[start:i], "${") {
 				masked = maskComment(src, masked, start, i)
 			}
@@ -441,6 +452,9 @@ type jsBinding struct {
 	queryVariant  bool
 	segments      []string
 	forward       string
+	fetchArgs     int
+	querySuffix   bool
+	initMethod    string
 	axios         jsAxiosSource
 	axiosBase     string
 	openAPICtor   bool
@@ -1040,7 +1054,7 @@ func jsURLBindingUnmutated(name string, rest []jsToken) bool {
 	return true
 }
 
-func (s *jsScope) declaration(tokens []jsToken, overrides map[string]bool) {
+func (s *jsScope) declaration(tokens []jsToken, overrides map[string]bool, directFetch, async bool) {
 	if s.bindDestructuredEnv(tokens) {
 		return
 	}
@@ -1052,6 +1066,12 @@ func (s *jsScope) declaration(tokens []jsToken, overrides map[string]bool) {
 	switch tokens[0].value {
 	case "function":
 		params, body := jsArguments(tokens[2:])
+		if directFetch {
+			if binding, ok := jsFetchBinding(params, body); ok && (!async || binding.fetchArgs > 0) {
+				s.bind(name, binding)
+				return
+			}
+		}
 		if len(body) >= 2 && body[0].value == ":" && body[1].value == "string" {
 			body = body[2:]
 		}
@@ -1276,6 +1296,9 @@ func (s *jsScope) argumentURLs(arg []jsToken) []string {
 	}
 	urls := b.urls
 	if t.literal {
+		if len(arg) == 1 && t.suffixCall != "" && s.lookup(t.suffixCall).querySuffix {
+			t.value = strings.TrimSuffix(t.value, "{}")
+		}
 		urls = s.expand(t.value, "")
 	}
 	if len(arg) == 1 {
@@ -1550,7 +1573,8 @@ func analyzeJSHTTP(sig *codeSignals, path, content string) string {
 	// Reject JavaScript line separators that cannot be represented by
 	// the file:line coordinates used for reviews.
 	readable := !strings.ContainsAny(content, "\u2028\u2029") && strings.Count(content, "\r") == strings.Count(content, "\r\n")
-	readJSON := readable && !generatedSDK && strings.Contains(content, "json") && directFetchOnly(tokens)
+	directFetch := readable && !generatedSDK && strings.Contains(content, "fetch") && directFetchOnly(tokens)
+	readJSON := directFetch && strings.Contains(content, "json")
 	readAxios := readable && !generatedSDK && !strings.Contains(content, "interceptors") && !strings.Contains(content, ".defaults")
 	var overrides map[string]bool
 	if strings.Contains(content, "axios") && strings.Contains(content, "defaults") {
@@ -1630,11 +1654,25 @@ func analyzeJSHTTP(sig *codeSignals, path, content string) string {
 			}
 			continue
 		case "const", "let", "var", "function":
-			scope.declaration(tokens[i:], overrides)
+			async := i > 0 && startsTokens(tokens[i-1:], "async")
+			scope.declaration(tokens[i:], overrides, directFetch, async)
 			continue
 		}
+		if directFetch && (i == 0 || tokens[i-1].value != ".") && startsTokens(tokens[i+1:], "=") && !startsTokens(tokens[i+2:], "=") && !startsTokens(tokens[i+2:], ">") {
+			// A reassigned helper no longer proves anything about its calls.
+			b := scope.lookup(t.value)
+			if b.fetchArgs != 0 || b.initMethod != "" || b.querySuffix {
+				scope.bind(t.value, jsBinding{})
+			}
+		}
 		var method string
+		fetchArgs := 0
 		callScope := scope
+		if i >= 2 && tokens[i-2].value == "=" && tokens[i-1].value == ">" {
+			// An expression-bodied arrow function has no opening brace.
+			callScope = &jsScope{parent: scope}
+			callScope.shadowParams(tokens[:i])
+		}
 		axiosClient := false
 		axiosBase := ""
 		axiosRead := false
@@ -1702,12 +1740,13 @@ func analyzeJSHTTP(sig *codeSignals, path, content string) string {
 				}
 				continue
 			}
-			method = scope.lookup(t.value).forward
+			binding := callScope.lookup(t.value)
+			method, fetchArgs = binding.forward, binding.fetchArgs
 		}
-		if method == "" && !jsRequestName(t.value) {
+		if fetchArgs == 0 && method == "" && !jsRequestName(t.value) {
 			continue
 		}
-		firstOnly := method != "" || t.value == "fetch"
+		firstOnly := fetchArgs != 0 || method != "" || t.value == "fetch"
 		args, rest := jsArguments(tokens[i+1:])
 		parts := jsCallParts(args)
 		// Handle object-config OpenAPI calls:
@@ -1745,14 +1784,18 @@ func analyzeJSHTTP(sig *codeSignals, path, content string) string {
 				}
 			}
 		}
+		if fetchArgs != 0 {
+			if len(parts) == 0 || len(parts) > fetchArgs {
+				continue
+			}
+			method = callScope.fetchMethod(parts)
+			if method == "" {
+				continue
+			}
+		}
 		method = jsRequestMethod(args, method)
 		if method == "" {
 			continue
-		}
-		if i >= 2 && tokens[i-2].value == "=" && tokens[i-1].value == ">" {
-			// An expression-bodied arrow function has no opening brace.
-			callScope = &jsScope{parent: scope}
-			callScope.shadowParams(tokens[:i])
 		}
 		basePrefix := axiosBase
 		if openAPIClient {

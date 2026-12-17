@@ -100,6 +100,11 @@ jobs:
         run: go test -race -count=1 ./...
       - name: Build static binary
         run: make build && bin/tessera --version
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22'
+      - name: Compare the static map with requests from the frontend client
+        run: node --experimental-strip-types scripts/check-client.mjs
       - name: Test user installation and the documented first review
         run: bash scripts/check-bookshop.sh
       - name: Prepare disposable repo for GitHub Action smoke test
