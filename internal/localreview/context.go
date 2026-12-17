@@ -35,14 +35,15 @@ type CheckoutContext struct {
 }
 
 type ContextCoverage struct {
-	ServiceLinks      int `json:"service_links"`
-	Services          int `json:"services"`
-	Specs             int `json:"specs"`
-	InvalidSpecs      int `json:"invalid_specs"`
-	Registrations     int `json:"registrations"`
-	MatchedOperations int `json:"matched_operations"`
-	CallerLinks       int `json:"caller_links"`
-	FilteredEntries   int `json:"filtered_entries"`
+	MessageDeclarations int `json:"message_declarations,omitempty"`
+	ServiceLinks        int `json:"service_links"`
+	Services            int `json:"services"`
+	Specs               int `json:"specs"`
+	InvalidSpecs        int `json:"invalid_specs"`
+	Registrations       int `json:"registrations"`
+	MatchedOperations   int `json:"matched_operations"`
+	CallerLinks         int `json:"caller_links"`
+	FilteredEntries     int `json:"filtered_entries"`
 }
 
 const pathCheckNote = "Path checks are literal URI comparisons in source. A guard may reject the request. Only the parent operation is registered. Possible requests match a method and path with an unknown destination."
@@ -50,23 +51,24 @@ const pathCheckNote = "Path checks are literal URI comparisons in source. A guar
 // Project only source coordinates and API identities. Discovery also holds
 // raw manifests, parser diagnostics, environment hints and owner identities.
 type ContextHit struct {
-	RequestHint    string `json:"possible_request,omitempty"`
-	InvocationHint string `json:"possible_invocation,omitempty"`
-	PathChecks     int    `json:"path_checks,omitempty"`
-	CheckedPath    string `json:"checked_path,omitempty"`
-	CheckLocation  string `json:"check_location,omitempty"`
-	CheckFunction  string `json:"check_function,omitempty"`
-	Declaration    string `json:"declaration,omitempty"`
-	Source         string `json:"source"`
-	Producer       string `json:"producer"`
-	Operation      string `json:"operation,omitempty"`
-	Route          string `json:"route,omitempty"`
-	Consumer       string `json:"consumer,omitempty"`
-	Call           string `json:"call,omitempty"`
-	Registration   string `json:"registration,omitempty"`
-	Handler        string `json:"handler,omitempty"`
-	SpecPath       string `json:"spec_path,omitempty"`
-	ServiceRoot    string `json:"service_root,omitempty"`
+	Message        discovery.MessageCodec `json:"message,omitzero"`
+	RequestHint    string                 `json:"possible_request,omitempty"`
+	InvocationHint string                 `json:"possible_invocation,omitempty"`
+	PathChecks     int                    `json:"path_checks,omitempty"`
+	CheckedPath    string                 `json:"checked_path,omitempty"`
+	CheckLocation  string                 `json:"check_location,omitempty"`
+	CheckFunction  string                 `json:"check_function,omitempty"`
+	Declaration    string                 `json:"declaration,omitempty"`
+	Source         string                 `json:"source"`
+	Producer       string                 `json:"producer"`
+	Operation      string                 `json:"operation,omitempty"`
+	Route          string                 `json:"route,omitempty"`
+	Consumer       string                 `json:"consumer,omitempty"`
+	Call           string                 `json:"call,omitempty"`
+	Registration   string                 `json:"registration,omitempty"`
+	Handler        string                 `json:"handler,omitempty"`
+	SpecPath       string                 `json:"spec_path,omitempty"`
+	ServiceRoot    string                 `json:"service_root,omitempty"`
 }
 
 // OpenRoot confines accesses, including manifest references. Reject links
@@ -287,6 +289,10 @@ func (index *contextIndex) collect(tree fs.FS, found *discovery.AutoDetectResult
 	r := &index.base
 	idx := indexReviewCallers(found)
 	r.Coverage = ContextCoverage{Specs: len(found.Specs), InvalidSpecs: len(idx.unreadable), MatchedOperations: len(found.RouteMatches)}
+	r.Coverage.MessageDeclarations = len(found.MessageSites)
+	for _, site := range found.MessageSites {
+		r.add(ContextHit{Source: "message_codec", Producer: site.Service, Declaration: site.Location, Message: site.Message})
+	}
 	matches := map[reviewOperation]domain.RouteMatch{}
 	for _, m := range found.RouteMatches {
 		matches[reviewOperation{m.ServiceName, m.Route}] = m
@@ -424,7 +430,7 @@ func (index *contextIndex) collect(tree fs.FS, found *discovery.AutoDetectResult
 func (r *CheckoutContext) finalize(query string, limit, offset int, sourceOnly bool) {
 	slices.SortFunc(r.Results, func(a, b ContextHit) int {
 		return cmp.Or(cmp.Compare(b.rank(query), a.rank(query)), cmp.Compare(a.Producer, b.Producer), cmp.Compare(a.Operation, b.Operation),
-			cmp.Compare(a.Consumer, b.Consumer), cmp.Compare(a.Call, b.Call), cmp.Compare(a.Registration, b.Registration), cmp.Compare(a.SpecPath, b.SpecPath), cmp.Compare(a.Route, b.Route), cmp.Compare(a.Source, b.Source), cmp.Compare(a.Declaration, b.Declaration), cmp.Compare(a.ServiceRoot, b.ServiceRoot), cmp.Compare(a.Handler, b.Handler), cmp.Compare(a.CheckedPath, b.CheckedPath), cmp.Compare(a.CheckLocation, b.CheckLocation), cmp.Compare(a.CheckFunction, b.CheckFunction), cmp.Compare(a.PathChecks, b.PathChecks), cmp.Compare(a.RequestHint, b.RequestHint), cmp.Compare(a.InvocationHint, b.InvocationHint))
+			cmp.Compare(a.Consumer, b.Consumer), cmp.Compare(a.Call, b.Call), cmp.Compare(a.Registration, b.Registration), cmp.Compare(a.SpecPath, b.SpecPath), cmp.Compare(a.Route, b.Route), cmp.Compare(a.Source, b.Source), cmp.Compare(a.Message.Opcode, b.Message.Opcode), cmp.Compare(a.Message.Name, b.Message.Name), cmp.Compare(a.Declaration, b.Declaration), cmp.Compare(a.ServiceRoot, b.ServiceRoot), cmp.Compare(a.Handler, b.Handler), cmp.Compare(a.CheckedPath, b.CheckedPath), cmp.Compare(a.CheckLocation, b.CheckLocation), cmp.Compare(a.CheckFunction, b.CheckFunction), cmp.Compare(a.PathChecks, b.PathChecks), cmp.Compare(a.RequestHint, b.RequestHint), cmp.Compare(a.InvocationHint, b.InvocationHint))
 	})
 	r.Results = slices.Compact(r.Results)
 	r.TotalMatches = len(r.Results)
@@ -436,6 +442,12 @@ func (r *CheckoutContext) finalize(query string, limit, offset int, sourceOnly b
 	}
 	if slices.ContainsFunc(r.Results, func(h ContextHit) bool { return h.PathChecks > 0 }) {
 		r.Unknowns = append(r.Unknowns, pathCheckNote)
+	}
+	if slices.ContainsFunc(r.Results, func(h ContextHit) bool { return h.Source == "message_codec" }) {
+		r.Unknowns = append(r.Unknowns, "Message codecs are Java enum declarations only. Support, versions and actual messages are unverified. No compatibility watch is available for a codec.")
+		if !slices.ContainsFunc(r.Results, func(h ContextHit) bool { return h.Source != "message_codec" }) {
+			r.NextAction = "Inspect the enum and codec source. Check both encode and decode at the deployed protocol version."
+		}
 	}
 	if r.Coverage.InvalidSpecs > 0 {
 		r.Unknowns = append(r.Unknowns, "Some API files failed validation. Unverified declarations are literal method locations only. Inspect the document before relying on them.")
@@ -457,6 +469,11 @@ func (r *CheckoutContext) finalize(query string, limit, offset int, sourceOnly b
 
 func (h ContextHit) rank(query string) int {
 	score := 0
+	if h.Source == "message_codec" && query != "" {
+		if strings.EqualFold(h.Message.Name, query) || strings.EqualFold(h.Message.Codec, query) || query == fmt.Sprintf("opcode %d", h.Message.Opcode) {
+			return 32
+		}
+	}
 	if query != "" {
 		method, path, _ := strings.Cut(h.Operation, " ")
 		if h.CheckedPath != "" && (strings.EqualFold(h.CheckedPath, query) || strings.EqualFold(method+" "+h.CheckedPath, query)) {
@@ -493,12 +510,12 @@ func safeContextHit(hit ContextHit) bool {
 	if !contextName.MatchString(hit.Producer) || hit.Consumer != "" && !contextName.MatchString(hit.Consumer) {
 		return false
 	}
-	for _, name := range []string{hit.RequestHint, hit.InvocationHint, hit.CheckLocation, hit.Call, hit.Registration, hit.SpecPath, hit.ServiceRoot, hit.Declaration} {
+	for _, name := range []string{hit.Message.Definition, hit.RequestHint, hit.InvocationHint, hit.CheckLocation, hit.Call, hit.Registration, hit.SpecPath, hit.ServiceRoot, hit.Declaration} {
 		if name != "" && (!fs.ValidPath(name) || strings.Contains(name, "\\")) {
 			return false
 		}
 	}
-	for _, v := range []string{hit.RequestHint, hit.InvocationHint, hit.CheckedPath, hit.CheckFunction, hit.CheckLocation, hit.Producer, hit.Consumer, hit.Operation, hit.Route, hit.Call, hit.Registration, hit.Handler, hit.SpecPath, hit.ServiceRoot, hit.Declaration} {
+	for _, v := range []string{hit.Message.Definition, hit.Message.Codec, hit.Message.Name, hit.Message.Direction, hit.RequestHint, hit.InvocationHint, hit.CheckedPath, hit.CheckFunction, hit.CheckLocation, hit.Producer, hit.Consumer, hit.Operation, hit.Route, hit.Call, hit.Registration, hit.Handler, hit.SpecPath, hit.ServiceRoot, hit.Declaration} {
 		// /@me is a common route segment. Reject URL authorities,
 		// credentials, query strings and addresses elsewhere.
 		if len(v) > 256 || strings.ContainsAny(v, "?#=") || strings.Contains(v, "://") ||
@@ -517,10 +534,13 @@ func (r *CheckoutContext) add(hit ContextHit) {
 	r.Results = append(r.Results, hit)
 }
 func (hit ContextHit) matches(query string) bool {
+	if hit.Source == "message_codec" && strings.HasPrefix(query, "opcode ") {
+		return query == fmt.Sprintf("opcode %d", hit.Message.Opcode)
+	}
 	if query == "" {
 		return true
 	}
-	for _, v := range []string{hit.RequestHint, hit.InvocationHint, hit.CheckedPath, hit.CheckFunction, hit.CheckLocation, hit.Producer, hit.Consumer, hit.Operation, hit.Route, hit.Call, hit.Registration, hit.Handler, hit.SpecPath, hit.ServiceRoot, hit.Declaration} {
+	for _, v := range []string{hit.Message.Definition, hit.Message.Codec, hit.Message.Name, hit.Message.Direction, hit.RequestHint, hit.InvocationHint, hit.CheckedPath, hit.CheckFunction, hit.CheckLocation, hit.Producer, hit.Consumer, hit.Operation, hit.Route, hit.Call, hit.Registration, hit.Handler, hit.SpecPath, hit.ServiceRoot, hit.Declaration} {
 		if strings.Contains(strings.ToLower(v), query) {
 			return true
 		}

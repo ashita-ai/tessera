@@ -61,6 +61,7 @@ type DiscoveredOutboundCall struct {
 
 // AutoDetectResult is the complete output of scanning a directory or cloned repository.
 type AutoDetectResult struct {
+	MessageSites           []MessageSite `json:"-"`
 	serviceBindings        repoBindings
 	envelopes              map[string]map[string]responseEnvelope
 	ClientSnapshots        []domain.ClientSnapshot

@@ -195,3 +195,47 @@ func register(){
 		t.Fatal("returned unsafe or unbounded entries")
 	}
 }
+
+func TestMessageCodecLookup(t *testing.T) {
+	p := newRangeFixture(t)
+	p.write("tessera.yaml", "service: bus\n")
+	p.write("build.gradle", "plugins { id 'java' }")
+	const table = `package demo;
+enum Frame {
+  SEND(1, Side.REQUEST, FrameCodec.reader),
+  ACK(10, Side.RESPONSE, FrameCodec.writer);
+  final int opcode;
+  final Side direction;
+  final Codec codec;
+}`
+	p.write("src/main/java/demo/Frame.java", table)
+	p.write("src/test/java/demo/Other.java", table)
+	p.write("src/main/java/demo/FrameCodec.java", `package demo;
+class FrameCodec {
+ static final Codec reader = receive();
+ static final Codec writer = send();
+}`)
+	p.save()
+	p.write("note.txt", "second revision")
+	head := p.save()
+	project, err := NewProject(t.Context(), p.dir, "", head, false, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.write("src/main/java/demo/Frame.java", "")
+	for _, query := range []string{"opcode 1", "send", "FrameCodec.reader", "FrameCodec.java:3"} {
+		r := readContext(t, project, query, 5)
+		if r.Commit != head || r.Coverage.MessageDeclarations != 2 || r.Coverage.CallerLinks != 0 ||
+			r.Coverage.Registrations != 0 || r.TotalMatches != 1 || len(r.Results) != 1 {
+			t.Fatalf("query %s: %+v", query, r)
+		}
+		row := r.Results[0]
+		if row.Source != "message_codec" || row.Operation != "" || row.Registration != "" || row.Declaration != "src/main/java/demo/Frame.java:3" ||
+			row.Message.Opcode != 1 || row.Message.Definition != "src/main/java/demo/FrameCodec.java:3" || strings.Contains(r.NextAction, "watch") {
+			t.Fatalf("query %s: %+v", query, r)
+		}
+	}
+	if r := readContext(t, project, "opcode 0", 5); r.TotalMatches != 0 {
+		t.Fatal(r)
+	}
+}

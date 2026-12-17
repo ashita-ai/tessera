@@ -264,6 +264,12 @@ In addition to Spring mappings, Tessera recognizes concrete classes directly ext
 
 When a pinned discovery snapshot exceeds 512 MiB, Tessera retries without common media, font and archive extensions. The same size and entry limits apply. Use the relevant source subtree if the remaining inputs are still too large.
 
+### Follow a Java message to its codec
+
+For a native protocol, try `tessera_context` with `{"query":"opcode 7"}`, the enum constant or a codec symbol. An exact decimal opcode lookup keeps 1 separate from 10. The scanner recognizes Java enum tables with literal opcode, request or response direction and a static codec member, in files assigned to a service. It retains up to 4,096 declarations. A build file alone does not establish a service.
+
+Check the returned `declaration` and, when available, `message.codec_declaration`. The latter requires a unique static field in the same package or an explicitly imported class within that service. A placeholder codec may reject every message. Verify encoding, decoding and support for both deployed versions separately. These declarations do not create HTTP registrations, callers, compatibility verdicts or watches.
+
 ### Interpret source coordinates
 
 The tool uses physical source coordinates. It recognizes direct call and registration lines, supported same-package Go handlers, decorated Python endpoints, explicit OpenAPI path and method declarations, Protobuf RPCs and GraphQL root fields. A shared Protobuf file can declare methods on different services. Each result uses the original file’s physical lines and the fully qualified method name. A matching method and path establish a route link only. Shared schemas, helpers, aliases, generated code and dynamic calls can be missed. A spec-only file lookup also works for other supported protocols. Each operation shows up to five locations of each kind, prioritizing the requested caller and distinct consumers. Search the operation in `tessera_context` for more call sites.

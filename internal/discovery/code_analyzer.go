@@ -264,6 +264,7 @@ func analyzeCodebase(
 		return nil
 	}
 
+	var messages javaMessages
 	grpcCalls := newGRPCCalls(res.Specs, svcs)
 	queueContracts := newQueueContractIndex(svcs)
 	workflowContracts := newWorkflowContractIndex(svcs)
@@ -375,6 +376,7 @@ func analyzeCodebase(
 				if rec.language == "" {
 					rec.language = "java"
 				}
+				messages.observe(rec.name, rel, content)
 				analyzeJavaRoutes(sig, rel, content)
 				analyzeJavaHTTP(sig, rel, content)
 			case ext == ".cs":
@@ -397,6 +399,8 @@ func analyzeCodebase(
 		}
 		return nil
 	})
+
+	res.MessageSites = messages.resolve()
 
 	sort.Slice(appServices, func(i, j int) bool { return appServices[i].name < appServices[j].name })
 	for _, rec := range appServices {
