@@ -34,7 +34,7 @@ func HistoryHTTPKeys(file, src string) []string {
 	sig := newCodeSignals()
 	switch path.Ext(strings.ToLower(file)) {
 	case ".go":
-		if !maybeRegistration.MatchString(src) && !strings.Contains(src, "json:") && !strings.Contains(src, "ResponseWriter") {
+		if !maybeRegistration.MatchString(src) && !strings.Contains(src, "json:") && !strings.Contains(src, "ResponseWriter") && !strings.Contains(src, ginPackage) {
 			return nil
 		}
 		analyzeGoHTTP(sig, file, src)
@@ -82,9 +82,9 @@ func HistoryHTTPKeys(file, src string) []string {
 			}
 		}
 	}
-	for name, fn := range sig.responses.functions {
+	addFunc := func(name string, fn *responseFunc) {
 		if fn == nil {
-			continue
+			return
 		}
 		payload := func(m *responseMap, typ *structPayload) {
 			add(name, m)
@@ -97,6 +97,14 @@ func HistoryHTTPKeys(file, src string) []string {
 			for _, arg := range helper.args {
 				payload(arg.literal, arg.typed)
 			}
+		}
+	}
+	for name, fn := range sig.responses.functions {
+		addFunc(name, fn)
+	}
+	for route, location := range sig.locations {
+		if inline := sig.responses.registrations[location].inline; inline != nil {
+			addFunc("route:"+route, inline)
 		}
 	}
 	return slices.Sorted(maps.Keys(out))

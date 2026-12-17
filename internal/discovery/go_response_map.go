@@ -20,7 +20,7 @@ type responseMap struct {
 
 func literalResponseMap(fset *token.FileSet, expr ast.Expr) *responseMap {
 	lit, ok := expr.(*ast.CompositeLit)
-	if !ok || len(lit.Elts) > 128 {
+	if !ok {
 		return nil
 	}
 	typ, ok := lit.Type.(*ast.MapType)
@@ -29,6 +29,13 @@ func literalResponseMap(fset *token.FileSet, expr ast.Expr) *responseMap {
 	}
 	key, ok := typ.Key.(*ast.Ident)
 	if !ok || key.Name != "string" || key.Obj != nil {
+		return nil
+	}
+	return literalMapKeys(fset, lit)
+}
+
+func literalMapKeys(fset *token.FileSet, lit *ast.CompositeLit) *responseMap {
+	if len(lit.Elts) > 128 {
 		return nil
 	}
 	m := &responseMap{location: goResponseLocation(fset, lit), keys: map[string]string{}}

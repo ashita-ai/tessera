@@ -29,6 +29,8 @@ type goResponses struct {
 }
 
 type responseHandler struct {
+	inline                  *responseFunc
+	gin                     bool
 	name, receiver, factory string
 	method                  bool
 }
@@ -45,6 +47,7 @@ type responseField struct {
 }
 
 type responseFunc struct {
+	gin                       bool
 	typed                     *structPayload
 	literal                   *responseMap
 	statusParam, payloadParam int
@@ -71,6 +74,26 @@ func (g *goResponses) module(file, content string) {
 }
 
 func (g *goResponses) register(file string, line int, handler ast.Expr, imports map[string]string) {
+	g.bind(file, line, responseHandlerRef(file, handler, imports))
+}
+
+func (g *goResponses) registerGin(fs *token.FileSet, file string, line int, handler ast.Expr, imports map[string]string) {
+	ref := responseHandler{gin: true}
+	switch h := handler.(type) {
+	case *ast.FuncLit:
+		ref.inline = inspectGinResponse(fs, &ast.FuncDecl{Type: h.Type, Body: h.Body}, imports)
+	case *ast.Ident, *ast.SelectorExpr:
+		ref = responseHandlerRef(file, handler, imports)
+		// A method name alone cannot identify the receiver.
+		if ref.method && ref.receiver == "" && ref.factory == "" {
+			ref.name = ""
+		}
+		ref.gin = true
+	}
+	g.bind(file, line, ref)
+}
+
+func responseHandlerRef(file string, handler ast.Expr, imports map[string]string) responseHandler {
 	// A handler is often wrapped by middleware or http.HandlerFunc.
 	for {
 		call, ok := handler.(*ast.CallExpr)
@@ -97,6 +120,10 @@ func (g *goResponses) register(file string, line int, handler ast.Expr, imports 
 			}
 		}
 	}
+	return ref
+}
+
+func (g *goResponses) bind(file string, line int, ref responseHandler) {
 	if g.registrations == nil {
 		g.registrations = map[string]responseHandler{}
 	}
@@ -184,14 +211,19 @@ func (g *goResponses) inspect(fset *token.FileSet, file *ast.File, filename stri
 				continue
 			}
 			first := decl.Type.Params.List[0]
-			if len(first.Names) != 1 || !fromPackage(first.Type, imports, "net/http", "ResponseWriter") {
+			gin := ginContext(decl, imports) != nil
+			if !gin && (len(first.Names) != 1 || !fromPackage(first.Type, imports, "net/http", "ResponseWriter")) {
 				continue
 			}
 			if _, dup := g.functions[key]; dup {
 				g.functions[key] = nil
 				continue
 			}
-			g.functions[key] = inspectResponse(fset, decl, first.Names[0].Obj, imports)
+			if gin {
+				g.functions[key] = inspectGinResponse(fset, decl, imports)
+			} else {
+				g.functions[key] = inspectResponse(fset, decl, first.Names[0].Obj, imports)
+			}
 		}
 	}
 	return imports
@@ -385,7 +417,10 @@ func inspectResponse(fset *token.FileSet, fn *ast.FuncDecl, writer *ast.Object, 
 func (g *goResponses) envelope(location string) responseEnvelope {
 	ref := g.registrations[location]
 	handler := g.functions[ref.name]
-	if handler == nil || (handler.receiver != "") != ref.method {
+	if ref.inline != nil {
+		handler = ref.inline
+	}
+	if handler == nil || handler.gin != ref.gin || (handler.receiver != "") != ref.method {
 		return responseEnvelope{}
 	}
 	dir := path.Dir(ref.name)
@@ -399,7 +434,7 @@ func (g *goResponses) envelope(location string) responseEnvelope {
 	var call writerCall
 	for _, helper := range handler.helpers {
 		fn := g.functions[path.Join(dir, helper.name)]
-		if fn == nil || fn.receiver != "" || fn.location == "" {
+		if fn == nil || fn.gin || fn.receiver != "" || fn.location == "" {
 			continue
 		}
 		if literal.location != "" {

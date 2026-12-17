@@ -741,6 +741,10 @@ func analyzeCodebase(
 		sig.responses.resolveAliases()
 		res.RouteLocations[rec.name] = sig.locations
 		for key, location := range sig.locations {
+			// HEAD shares a handler with GET in many routers but never returns a body.
+			if strings.HasPrefix(key, "HEAD ") {
+				continue
+			}
 			env := sig.responses.envelope(location)
 			if sig.duplicateRoutes[key] {
 				env.literal = nil

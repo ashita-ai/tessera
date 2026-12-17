@@ -1343,7 +1343,7 @@ func (v goHTTPValues) composeRouteTemplate(fn *ast.FuncDecl, c *ast.CallExpr, in
 }
 
 func analyzeGoHTTP(sig *codeSignals, path, content string) string {
-	httpSource := strings.Contains(content, "http") || strings.Contains(content, "Handle") || strings.Contains(content, "Getenv") ||
+	httpSource := strings.Contains(content, "http") || strings.Contains(content, ginPackage) || strings.Contains(content, "Handle") || strings.Contains(content, "Getenv") ||
 		strings.Contains(content, "Env(") || strings.Contains(content, "mux") || strings.Contains(content, "url.Parse") ||
 		strings.Contains(content, `"/`) || reGoFramework.MatchString(content)
 	inspect := httpSource || hasGoResponseSignals(content)
@@ -1389,6 +1389,7 @@ func analyzeGoHTTP(sig *codeSignals, path, content string) string {
 		return content
 	}
 	values := collectGoValues(file, sig.goRoutes, path, imports)
+	hasGin := hasImportPrefix(imports, ginPackage)
 	var helpers map[string][]goRouteTemplate
 	if strings.Contains(content, "Handle") || strings.Contains(content, "Methods") || reGoFramework.MatchString(content) {
 		helpers = values.registrations(file)
@@ -1587,6 +1588,17 @@ func analyzeGoHTTP(sig *codeSignals, path, content string) string {
 			method = strings.ToUpper(name)
 			raw := values.routePath(c.Args[0])
 			sel, ok := goUnwrapFun(c.Fun).(*ast.SelectorExpr)
+			if hasGin && ok && name == method && len(c.Args) >= 2 {
+				if base, gin := values.ginBase(sel.X, 0); gin {
+					if route := values.ginPath(base, c.Args[0]); route != "" {
+						sig.addRoute(method, route, path, line)
+						if len(c.Args) == 2 {
+							sig.responses.registerGin(fset, path, line, c.Args[1], imports)
+						}
+					}
+					return true
+				}
+			}
 			client := ok && values.fromPackage(sel, "net/http")
 			if !client && strings.HasPrefix(raw, "/") && len(c.Args) >= 2 {
 				sig.addRoute(method, raw, path, line)
