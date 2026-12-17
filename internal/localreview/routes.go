@@ -47,6 +47,7 @@ func (r *Report) compareRoutes(ctx context.Context, dir string, base *reviewCall
 			return err
 		}
 		r.WireScan.linkCodecs(tree, current)
+		r.WireScan.linkEmbeddedTags(ctx, tree)
 		var target *discovery.RouteIndex
 		if candidate != nil {
 			*candidate = indexReviewCallers(current)

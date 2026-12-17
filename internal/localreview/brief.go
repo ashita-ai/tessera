@@ -147,6 +147,7 @@ type BriefFinding struct {
 // Target and CandidateRead refer to the candidate (including its deployment probes).
 // Registration, call and decode locations refer to the base revision.
 type BriefEvidence struct {
+	Embedded      *wire.EmbeddedTag          `json:"embedded,omitempty"`
 	BaseType      string                     `json:"base_type,omitempty"`
 	TargetType    string                     `json:"target_type,omitempty"`
 	JSONKey       string                     `json:"json_key,omitempty"`
@@ -706,7 +707,10 @@ func (b *Brief) wireScan(r *Report) {
 				f.goIssue = &issue
 				f.Action = "Check whether embedded fields or encoding methods still supply these keys. Test both rollout orders and assert decoded values."
 				for _, tag := range issue.RemovedTags {
-					b.evidence(&f, BriefEvidence{Kind: "removed_json_tag", Provenance: ProvenanceLocalStatic, Base: tag.Base, Symbol: tag.Symbol, JSONKey: briefText(tag.Key), FieldUsage: "unverified"})
+					if tag.Embedded != nil {
+						f.Action = "A matching tag exists on an embedded type. Check promotion, collisions and nil pointers. Verify the decoded value with both reader and writer versions."
+					}
+					b.evidence(&f, BriefEvidence{Kind: "removed_json_tag", Provenance: ProvenanceLocalStatic, Base: tag.Base, Symbol: tag.Symbol, JSONKey: briefText(tag.Key), FieldUsage: "unverified", Embedded: tag.Embedded})
 				}
 			}
 			b.appendFinding(f, wireGapID(issue))

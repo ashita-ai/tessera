@@ -16,6 +16,7 @@ import (
 )
 
 type sourcePackage struct {
+	imports  map[string][]*ast.ImportSpec
 	name     string
 	files    *token.FileSet
 	types    map[string]*ast.TypeSpec
@@ -34,7 +35,7 @@ const (
 
 func parsePackage(files map[string][]byte, version string, result *Result) *sourcePackage {
 	p := &sourcePackage{
-		files: token.NewFileSet(), types: map[string]*ast.TypeSpec{},
+		imports: map[string][]*ast.ImportSpec{}, files: token.NewFileSet(), types: map[string]*ast.TypeSpec{},
 		problems: map[string]string{}, tagged: map[string]bool{},
 	}
 	var methods []*ast.FuncDecl
@@ -61,6 +62,7 @@ func parsePackage(files map[string][]byte, version string, result *Result) *sour
 			continue
 		}
 		p.name = file.Name.Name
+		p.imports[path] = file.Imports
 		for _, decl := range file.Decls {
 			switch d := decl.(type) {
 			case *ast.GenDecl:

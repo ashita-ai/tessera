@@ -252,6 +252,13 @@ func preflightMatchesFinding(f BriefFinding, file string, line int, impact Impac
 		if inSpan(issue.Location, issue.TypeEnd) {
 			return true
 		}
+		for _, tag := range issue.RemovedTags {
+			if e := tag.Embedded; e != nil {
+				if path, n := splitFileLine(e.Declaration); path == file && (line == 0 || line == n) {
+					return true
+				}
+			}
+		}
 		for _, m := range issue.Codecs {
 			if inSpan(m.Target, m.TargetEnd) || (line == 0 && m.Target == "" && inSpan(m.Base, 0)) {
 				return true

@@ -134,7 +134,10 @@ export interface GoJSONScan {
   issues: {
     location: string;
     message: string;
-    removed_tags?: { key: string; symbol: string; base: string }[];
+    removed_tags?: {
+      key: string; symbol: string; base: string;
+      embedded?: { embedding: string; symbol: string; declaration: string };
+    }[];
     codecs?: { method: string; base?: string; target?: string; changed: boolean; ambiguous?: boolean }[];
   }[];
   error?: string;

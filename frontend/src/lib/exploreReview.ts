@@ -68,7 +68,8 @@ export function filterWireIssues(issues: GoJSONScan["issues"], query: string) {
   const matches = (value?: string) => value?.toLowerCase().includes(term);
   return term ? issues.filter(({ location, message, codecs, removed_tags }) =>
     matches(location) || matches(message) ||
-    removed_tags?.some(tag => matches(tag.key) || matches(tag.symbol) || matches(tag.base)) ||
+    removed_tags?.some(tag => matches(tag.key) || matches(tag.symbol) || matches(tag.base) ||
+      matches(tag.embedded?.embedding) || matches(tag.embedded?.symbol) || matches(tag.embedded?.declaration)) ||
     codecs?.some(c => matches(c.method) || matches(c.base) || matches(c.target))) : issues;
 }
 

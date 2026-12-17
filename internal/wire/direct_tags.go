@@ -8,9 +8,10 @@ import (
 // RemovedTag is declaration evidence only. An embedded field or custom
 // method can still provide the same JSON key.
 type RemovedTag struct {
-	Key    string `json:"key"`
-	Symbol string `json:"symbol"`
-	Base   string `json:"base"`
+	Embedded *EmbeddedTag `json:"embedded,omitempty"`
+	Key      string       `json:"key"`
+	Symbol   string       `json:"symbol"`
+	Base     string       `json:"base"`
 }
 
 // Compare only direct declarations when a complete wire comparison is

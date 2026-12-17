@@ -93,7 +93,10 @@ function ScanIssues({ scan }: { scan: GoJSONScan }) {
                     <p className="font-medium text-t1">Removed JSON tags</p>
                     <ReviewPage rows={issue.removed_tags} label="removed tags">
                       {tags => tags.map(tag => (
-                        <p key={tag.key}><code className="select-all text-t1">{tag.key}</code> on {tag.symbol} · Base <code className="select-all">{tag.base}</code></p>
+                        <div key={tag.key}>
+                          <p><code className="select-all text-t1">{tag.key}</code> on {tag.symbol} · Base <code className="select-all">{tag.base}</code></p>
+                          {tag.embedded && <p>Matching tag on {tag.embedded.symbol} at <code>{tag.embedded.declaration}</code> · Embedded at <code>{tag.embedded.embedding}</code>. Verify promotion.</p>}
+                        </div>
                       ))}
                     </ReviewPage>
                     <p>Embedded fields or custom methods may still supply these keys.</p>

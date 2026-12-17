@@ -594,6 +594,14 @@ func renderEvidence(e BriefEvidence) string {
 			sb.WriteByte(' ')
 			sb.WriteString(mdCode(s, false))
 		}
+		if t := e.Embedded; t != nil {
+			sb.WriteString(" · matching tag on ")
+			sb.WriteString(mdCode(sanitizeSingleLine(t.Symbol), false))
+			sb.WriteString(" at ")
+			sb.WriteString(mdCode(sanitizeSingleLine(t.Declaration), false))
+			sb.WriteString(" · embedded at ")
+			sb.WriteString(mdCode(sanitizeSingleLine(t.Embedding), false))
+		}
 		base := sanitizeSingleLine(e.Base)
 		target := sanitizeSingleLine(e.Target)
 		switch {

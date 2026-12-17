@@ -186,6 +186,9 @@ func printWireScan(w io.Writer, scan *localreview.WireScan) {
 				break
 			}
 			fmt.Fprintf(w, "    Removed tag %q on %s  ·  base %s  ·  wire effect unknown\n", tag.Key, tag.Symbol, tag.Base)
+			if t := tag.Embedded; t != nil {
+				fmt.Fprintf(w, "      Matching tag on %s at %s  ·  embedded at %s  ·  verify promotion\n", t.Symbol, t.Declaration, t.Embedding)
+			}
 		}
 		for _, m := range issue.Codecs {
 			fmt.Fprintln(w, "   ", codecLabel(m.Method, m.Base, m.Target, m.Changed, m.Ambiguous))

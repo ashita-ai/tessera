@@ -85,6 +85,10 @@ func wireFile(name string) bool {
 // Read siblings as a unit. A method on a different file can change the
 // encoding of an otherwise ordinary struct. Never substitute an untracked file.
 func readWirePackage(tree fs.FS, dir string) (map[string][]byte, error) {
+	return readWirePackageLimit(tree, dir, wirePackageLimit)
+}
+
+func readWirePackageLimit(tree fs.FS, dir string, remaining int) (map[string][]byte, error) {
 	entries, err := fs.ReadDir(tree, dir)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
@@ -93,7 +97,6 @@ func readWirePackage(tree fs.FS, dir string) (map[string][]byte, error) {
 		return nil, err
 	}
 	files := make(map[string][]byte)
-	remaining := wirePackageLimit
 	for _, entry := range entries {
 		name := path.Join(dir, entry.Name())
 		if !entry.Type().IsRegular() || !wireFile(name) {

@@ -133,6 +133,9 @@ func writePreflightText(w io.Writer, r localreview.PreflightReport) error {
 		for _, e := range f.Evidence {
 			if e.Kind == "removed_json_tag" {
 				line("    Removed tag %q on %s  ·  base %s  ·  wire effect unknown", e.JSONKey, e.Symbol, e.Base)
+				if t := e.Embedded; t != nil {
+					line("    Matching tag on %s at %s  ·  embedded at %s  ·  verify promotion", t.Symbol, t.Declaration, t.Embedding)
+				}
 			}
 			if e.Kind == "type_reference" {
 				line("    Type reference for %s  ·  %s registered at %s", e.Producer, e.Operation, e.Target)

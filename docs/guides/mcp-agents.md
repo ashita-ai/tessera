@@ -408,6 +408,10 @@ For a `GO_JSON_GAP` with `custom_codec` evidence, inspect the method at `base` a
 
 A `removed_json_tag` on a coverage gap points to a previously declared JSON key and its Go field in the base revision. Inspect the embedded types and custom methods before treating it as a removal. They can still supply the same key. This evidence leaves the comparison incomplete and does not generate a synthetic field test.
 
+With route scanning enabled, look for `embedded` on the removed tag. Start at `embedding` on the updated struct and follow `declaration` to the matching tag. Both locations refer to the tracked target. For example, an old `Book.Title` tag can reappear on `details.Info.Title` after `Book` embeds `*details.Info`. Test a populated pointer and a nil pointer with the previous reader. Confirm whether the field is promoted and what value the client receives.
+
+This lookup follows one anonymous imported field into the same Go module. It checks up to eight imports and 32 MiB of package source. It skips competing embeddings, named nesting, ambiguous matches and custom codecs. Missing evidence cannot prove that a field disappeared.
+
 A `wire_codec` match connects a method on an exported Go struct to operations that reference its type. Check the exact handler and call sites. A `type_reference` on the gap points to a candidate registration. A watch can report `incomplete` when this link crosses Go packages. The link cannot establish that the method runs for a particular payload or build variant.
 
 A source call establishes the operation only. For response field changes, read `evidence[].field_usage`. The value `declared` requires an exact `used_fields` entry for that consumer, producer and operation in the base revision’s `tessera.yaml`. Otherwise the read remains `unverified`. Check the reader and test it against a response without the field. Neither label changes the contract verdict.
