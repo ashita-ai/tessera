@@ -132,3 +132,9 @@ test("missing HTTP registrations are searchable independently of contract change
     assert.deepEqual(filterHistory([contract, route], term), [route]);
   }
 });
+
+test("HTTP response evidence stays separate from contract and Go struct changes", () => {
+  const row = { ...entry, wire_count: 0, wire_issue_count: 0, removed_response_keys: 2, response_maps_unresolved: 1 };
+  assert.equal(historyFindings(row), "2 removed response keys · 1 unresolved response map");
+  assert.deepEqual(filterHistory([row], "unresolved response"), [row]);
+});

@@ -88,6 +88,13 @@ func (sig *codeSignals) addRoute(method, path, file string, line int) {
 	if !sig.routes[key] {
 		sig.locations[key] = fmt.Sprintf("%s:%d", file, line)
 		sig.routes[key] = true
+	} else if sig.locations[key] != fmt.Sprintf("%s:%d", file, line) {
+		// One representative registration cannot establish the response
+		// shape of several different handlers for the same operation.
+		if sig.duplicateRoutes == nil {
+			sig.duplicateRoutes = map[string]bool{}
+		}
+		sig.duplicateRoutes[key] = true
 	}
 }
 

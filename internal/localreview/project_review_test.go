@@ -5,6 +5,8 @@ import (
 	"errors"
 	"reflect"
 	"testing"
+
+	"github.com/ashita-ai/tessera/internal/mcp"
 )
 
 func TestLocalReviewReusesOnlyTheLastPinnedPairAndPolicy(t *testing.T) {
@@ -25,7 +27,7 @@ func TestLocalReviewReusesOnlyTheLastPinnedPairAndPolicy(t *testing.T) {
 	}
 	read := func(commit, id string, freeze bool) Brief {
 		t.Helper()
-		result, err := project.Review(t.Context(), commit, id, 1, 0, freeze)
+		result, err := project.Review(t.Context(), mcp.ReviewRequest{Commit: commit, FindingID: id, Limit: 1, Freeze: freeze})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -42,10 +44,10 @@ func TestLocalReviewReusesOnlyTheLastPinnedPairAndPolicy(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if _, err = project.Review(ctx, "", "", 1, 0, false); !errors.Is(err, context.Canceled) {
+	if _, err = project.Review(ctx, mcp.ReviewRequest{Limit: 1}); !errors.Is(err, context.Canceled) {
 		t.Fatalf("served a canceled request: %v", err)
 	}
-	if _, err = project.Review(t.Context(), head, "", 1, 0, false); err == nil {
+	if _, err = project.Review(t.Context(), mcp.ReviewRequest{Commit: head, Limit: 1}); err == nil {
 		t.Fatal("cached result bypassed history selection")
 	}
 	if b := read("", "", true); !b.Freeze || b.Gate != "fail" || project.pinnedReview == stored {
@@ -77,7 +79,7 @@ func TestLocalReviewRereadsWorkingTreeEvenWhenFrozen(t *testing.T) {
 	for _, freeze := range []bool{false, true} {
 		for _, body := range []string{callerSpec, "openapi: 3.0.3\npaths: {}\n", callerSpec} {
 			p.write(file, body)
-			got, err := project.Review(t.Context(), "", "", 1, 0, freeze)
+			got, err := project.Review(t.Context(), mcp.ReviewRequest{Limit: 1, Freeze: freeze})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -98,5 +100,46 @@ func TestLocalReviewRetriesFailedScans(t *testing.T) {
 		if r.reusableForPages() {
 			t.Fatalf("should retry scan failure: %+v", r)
 		}
+	}
+}
+
+func TestExpectedBaseWithMovingHead(t *testing.T) {
+	p := newRangeFixture(t)
+	p.write("note", "one")
+	old := p.save()
+	project, err := NewProject(t.Context(), p.dir, "HEAD", "", false, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := mcp.ReviewRequest{ExpectedBase: old, Freeze: true, Limit: 1}
+	p.write("note", "two")
+	next := p.save()
+	if _, err = project.Review(t.Context(), req); err == nil || project.frozenBase != "" {
+		t.Fatalf("mismatch pinned baseline %q: %v", project.frozenBase, err)
+	}
+	req.ExpectedBase = next
+	if _, err = project.Review(t.Context(), req); err != nil || project.frozenBase != next {
+		t.Fatalf("failed to pin %q: %v", project.frozenBase, err)
+	}
+	p.write("note", "three")
+	head := p.save()
+	if _, err = project.Review(t.Context(), req); err != nil {
+		t.Fatal(err)
+	}
+	req.Freeze = false
+	if _, err = project.Review(t.Context(), req); err == nil {
+		t.Fatal("accepted moved HEAD")
+	}
+	req.Commit = head
+	if _, err = project.Review(t.Context(), req); err == nil {
+		t.Fatal("accepted unlisted comparison")
+	}
+	project.listed[head] = next
+	if _, err = project.Review(t.Context(), req); err != nil {
+		t.Fatal(err)
+	}
+	req.ExpectedBase = old
+	if _, err = project.Review(t.Context(), req); err == nil {
+		t.Fatal("stale page from cached comparison")
 	}
 }

@@ -103,7 +103,7 @@ func TestWatchReusesOnlyCommittedIndexes(t *testing.T) {
 	if old == project.pinnedReview {
 		t.Fatal("reused a different baseline")
 	}
-	if _, err := project.Review(t.Context(), "", "", 1, 0, true); err != nil || project.pinnedReview == nil || project.pinnedReview.candidate != nil {
+	if _, err := project.Review(t.Context(), mcp.ReviewRequest{Limit: 1, Freeze: true}); err != nil || project.pinnedReview == nil || project.pinnedReview.candidate != nil {
 		t.Fatal("confused a freeze with a watch")
 	}
 	project, err = NewProject(t.Context(), p.dir, base, "", true, false)

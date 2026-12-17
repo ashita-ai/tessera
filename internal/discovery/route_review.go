@@ -25,6 +25,8 @@ type RouteRemoval struct {
 
 // RouteIndex retains only source registrations and their base evidence.
 type RouteIndex struct {
+	responses map[string]map[string]responseEnvelope
+	reads     map[string]ResponseRead
 	routes    []RouteRemoval
 	unmatched []int
 }
@@ -46,6 +48,8 @@ func NewRouteIndex(result *AutoDetectResult) *RouteIndex {
 		return index
 	}
 
+	index.responses = result.envelopes
+	index.reads = result.ResponseReads
 	type registration struct{ service, route string }
 	matches := map[registration]domain.RouteMatch{}
 	for _, m := range result.RouteMatches {
@@ -172,4 +176,75 @@ func (base *RouteIndex) MissingFrom(current *AutoDetectResult) []RouteRemoval {
 		missing = append(missing, r)
 	}
 	return missing
+}
+
+// ResponseMapChange retains shared evidence once per registered operation.
+// A caller of this operation need not use any of the missing keys.
+type ResponseMapChange struct {
+	PossibleReads map[string]ResponseRead  `json:"-"`
+	ServiceName   string                   `json:"service_name"`
+	Route         string                   `json:"route"`
+	Location      string                   `json:"registration"`
+	Operation     string                   `json:"operation,omitempty"`
+	SpecPath      string                   `json:"spec_path,omitempty"`
+	Base          string                   `json:"base"`
+	Target        string                   `json:"target,omitempty"`
+	Unresolved    bool                     `json:"unresolved,omitempty"`
+	Removed       []GoResponseKey          `json:"removed,omitempty"`
+	Callers       []domain.InferredDepInfo `json:"callers,omitempty"`
+}
+
+// ResponseChanges compares literal maps on surviving registrations only.
+// Losing track of a writer is a coverage gap, never evidence of key loss.
+func (base *RouteIndex) ResponseChanges(current *AutoDetectResult) (changes []ResponseMapChange, compared int) {
+	if base == nil || current == nil || len(base.responses) == 0 {
+		return nil, 0
+	}
+	// Match the registration comparison even if a path parameter was
+	// renamed. Multiple candidates for one shape make the writer unknown.
+	targets := map[calledOperation]string{}
+	for service, routes := range current.RouteLocations {
+		if len(base.responses[service]) == 0 {
+			continue
+		}
+		for route := range routes {
+			key := calledOperation{service, reviewRouteShape(route)}
+			if _, exists := targets[key]; exists {
+				targets[key] = ""
+			} else {
+				targets[key] = route
+			}
+		}
+	}
+	for _, r := range base.routes {
+		before := base.responses[r.ServiceName][r.Route]
+		if before.literal == nil {
+			continue
+		}
+		target, present := targets[calledOperation{r.ServiceName, reviewRouteShape(r.Route)}]
+		if !present {
+			continue // Reported separately as a removed registration.
+		}
+		change := ResponseMapChange{ServiceName: r.ServiceName, Route: r.Route, Location: r.Location,
+			Operation: r.Operation, SpecPath: r.SpecPath, Base: before.literal.location}
+		after := current.envelopes[r.ServiceName][target].literal
+		if after == nil {
+			change.Unresolved = true
+		} else {
+			compared++
+			change.Target = after.location
+			for _, key := range before.responseKeys() {
+				if after.keys[key.Field] == "" {
+					change.Removed = append(change.Removed, key)
+				}
+			}
+			if len(change.Removed) == 0 {
+				continue
+			}
+		}
+		change.Callers = cloneRouteCallers(r.Callers)
+		change.PossibleReads = base.reads
+		changes = append(changes, change)
+	}
+	return
 }

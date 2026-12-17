@@ -3,7 +3,7 @@ import test from "node:test";
 import { api, ApiError } from "../src/lib/api.ts";
 import {
   filesWithBreakingRule, filterReviewChanges, filterReviewFiles, filterReviewRoutes, filterWireGroups, filterWireIssues, reviewBase, projectRoots, relatedProjects, mappedCall,
-  reviewChanges, reviewMatchesSession, reviewSubtitle, reviewSummary, routeResult, wireGuidance,
+  reviewChanges, reviewMatchesSession, reviewSubtitle, reviewSummary, routeAdvisory, routeResult, wireGuidance,
 } from "../src/lib/exploreReview.ts";
 
 const empty = { base: "HEAD", base_commit: "abc", files: [], invalid_count: 0, breaking_count: 0 };
@@ -365,4 +365,14 @@ test("a freeze carries the active preview session outside the URL", async (t) =>
     return Response.json(empty);
   });
   assert.deepEqual(await api.exploreFreeze(signal, "active"), empty);
+});
+
+test("route checks distinguish response keys, missing registrations and coverage gaps", () => {
+  const scan = { ...routeScan, removed: [], response_maps: [{ route: route.route, removed: [{ field: "item" }] }] };
+  assert.equal(routeAdvisory(routeResult({ ...empty, route_scan: scan }).scan), "Advisory · 1 removed response key");
+  assert.equal(routeAdvisory({ ...scan, removed: [route], response_maps: [...scan.response_maps, { unresolved: true }] }),
+    "Advisory · 1 possible route removal · 1 removed response key · 1 unresolved response");
+  assert.equal(routeAdvisory({ ...routeScan, removed: [] }), undefined);
+  assert.ok(routeResult({ ...empty, route_scan: { ...scan, response_maps: {} } }).error);
+  assert.equal(routeAdvisory(routeResult({ ...empty, route_scan: { ...scan, commit: "wrong" } }).scan), undefined);
 });

@@ -241,6 +241,24 @@ func (w *watchEvaluation) registration(r *Report) {
 	if rule.Mode == "breaking" {
 		return
 	}
+	for _, change := range scan.Responses {
+		if change.ServiceName != rule.Service || change.Route != key || !w.registrationMatches(r, change.Location) {
+			continue
+		}
+		if change.SpecPath != "" && rule.SpecPath != "" && !watchPathMatches(r, change.SpecPath, rule.SpecPath) {
+			continue
+		}
+		if change.Unresolved {
+			w.gap("Cannot compare the previously literal Go response map")
+			continue
+		}
+		for _, key := range change.Removed {
+			w.hints = append(w.hints, watchReason("GO_RESPONSE_KEY_REMOVED", key.Field, key.Location))
+		}
+		for _, d := range change.Callers {
+			w.caller(d.Consumer)
+		}
+	}
 	if scan.skippedCallers && edited && rule.SpecPath == "" {
 		w.gap("Cannot check changes to caller lines alongside the registration file")
 	}

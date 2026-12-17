@@ -79,17 +79,20 @@ func (b *Brief) summarizeRules() {
 }
 
 type BriefCoverage struct {
-	TrackedEdits    bool   `json:"tracked_edits"`
-	Contracts       int    `json:"contracts"`
-	Breaking        int    `json:"breaking_changes"`
-	Invalid         int    `json:"invalid_contracts"`
-	GoPackages      int    `json:"go_packages"`
-	Groups          int    `json:"go_json_groups"`
-	WireGaps        int    `json:"go_json_gaps"`
-	Routes          string `json:"route_check"`
-	Missing         int    `json:"missing_registrations"`
-	Callers         string `json:"caller_check"`
-	ServerConsumers string `json:"server_consumers,omitempty"`
+	ResponsesCompared   int    `json:"response_maps_compared,omitempty"`
+	ResponsesUnresolved int    `json:"response_maps_unresolved,omitempty"`
+	RemovedKeys         int    `json:"removed_response_keys,omitempty"`
+	TrackedEdits        bool   `json:"tracked_edits"`
+	Contracts           int    `json:"contracts"`
+	Breaking            int    `json:"breaking_changes"`
+	Invalid             int    `json:"invalid_contracts"`
+	GoPackages          int    `json:"go_packages"`
+	Groups              int    `json:"go_json_groups"`
+	WireGaps            int    `json:"go_json_gaps"`
+	Routes              string `json:"route_check"`
+	Missing             int    `json:"missing_registrations"`
+	Callers             string `json:"caller_check"`
+	ServerConsumers     string `json:"server_consumers,omitempty"`
 }
 
 // Coverage is always reported separately, even if the agent reads only
@@ -198,9 +201,17 @@ func consumerFirst[T any](rows []T, name func(T) string, emit func(T)) {
 	}
 }
 
-func (b *Brief) routeCallers(f *BriefFinding, calls []domain.InferredDepInfo, registration string) {
+func (b *Brief) routeCallers(f *BriefFinding, calls []domain.InferredDepInfo, registration string, reads map[string]discovery.ResponseRead) {
 	consumerFirst(calls, func(d domain.InferredDepInfo) string { return d.Consumer }, func(d domain.InferredDepInfo) {
-		b.evidence(f, BriefEvidence{Kind: "caller", Provenance: ProvenanceLocalStatic, Operation: d.OperationKey, Consumer: d.Consumer, Producer: d.Producer, Call: d.Evidence, Registration: registration})
+		usage := ""
+		var possible discovery.ResponseRead
+		if f.Field != "" {
+			usage = "unverified"
+			if read := reads[d.Evidence]; read.Field == f.Field && safeContextHit(ContextHit{Producer: d.Producer, Operation: d.OperationKey, Call: read.Location, Declaration: read.Body}) {
+				possible = read
+			}
+		}
+		b.evidence(f, BriefEvidence{Kind: "caller", FieldUsage: usage, PossibleRead: possible, Provenance: ProvenanceLocalStatic, Operation: d.OperationKey, Consumer: d.Consumer, Producer: d.Producer, Call: d.Evidence, Registration: registration})
 	})
 }
 
@@ -656,6 +667,33 @@ func registrationFindingID(route discovery.RouteRemoval) string {
 	return findingID("http_route", "REGISTRATION_MISSING", route.Location, route.Route, route.ServiceName)
 }
 
+func (b *Brief) responseMap(change discovery.ResponseMapChange, watch *WatchArguments) {
+	evidence := BriefEvidence{Kind: "encode", Provenance: ProvenanceLocalStatic, Producer: change.ServiceName,
+		Operation: change.Route, Registration: change.Location, Base: change.Base, Target: change.Target}
+	if change.Unresolved {
+		b.Coverage.ResponsesUnresolved++
+		f := BriefFinding{priority: skippedPackage, Kind: "incomplete", Rule: "GO_RESPONSE_MAP_UNRESOLVED",
+			Path: change.Base, Operation: change.Route, Direction: "response", Watch: watch,
+			Summary: "The previous Go response map could not be traced in the updated handler.",
+			Action:  "Compare complete responses from both handler versions. A missing source match cannot establish key loss."}
+		b.evidence(&f, evidence)
+		b.routeCallers(&f, change.Callers, change.Location, change.PossibleReads)
+		b.add(f, change.ServiceName)
+		return
+	}
+	b.Coverage.RemovedKeys += len(change.Removed)
+	for _, key := range change.Removed {
+		f := BriefFinding{priority: advisory, Kind: "http_route", Rule: "GO_RESPONSE_KEY_REMOVED",
+			Path: key.Location, Operation: change.Route, Field: key.Field, Direction: "response", Watch: watch,
+			Summary: fmt.Sprintf("Go response map for %s no longer includes %q", change.Route, key.Field),
+			Action:  fmt.Sprintf("Run the old client against the updated handler. Check whether it reads %q and assert the value it receives.", key.Field)}
+		evidence.Base, evidence.Encode = key.Location, key.Encode
+		b.evidence(&f, evidence)
+		b.routeCallers(&f, change.Callers, change.Location, change.PossibleReads)
+		b.add(f, change.ServiceName, key.Field)
+	}
+}
+
 func (b *Brief) routes(r *Report) {
 	c := &b.Coverage
 	c.Routes = "not_requested"
@@ -679,6 +717,13 @@ func (b *Brief) routes(r *Report) {
 			}
 		}
 		c.Missing = len(s.Removed)
+		c.ResponsesCompared = s.ResponsesCompared
+		if (c.Missing > 0 || len(s.Responses) > 0) && c.Callers == "not_applicable" {
+			c.Callers = "base_revision"
+		}
+		for _, change := range s.Responses {
+			b.responseMap(change, s.watches[reviewOperation{change.ServiceName, change.Route}])
+		}
 		for _, route := range s.Removed {
 			f := BriefFinding{priority: advisory, Kind: "http_route", Rule: "REGISTRATION_MISSING", Path: route.Location, Operation: route.Route, Summary: "Registration missing from tracked source for " + route.ServiceName + " · " + route.Route,
 				Action: "Verify the route moved or is registered dynamically. Restore an alias before removing a route still in use."}
@@ -736,7 +781,7 @@ func (b *Brief) routes(r *Report) {
 			for _, p := range route.Probes {
 				b.evidence(&f, BriefEvidence{Kind: p.Kind, Target: p.Location, Symbol: cmp.Or(p.Workload, p.Chart)})
 			}
-			b.routeCallers(&f, route.Callers, "")
+			b.routeCallers(&f, route.Callers, "", nil)
 			consumerFirst(serverRows, func(row BriefEvidence) string { return row.Consumer }, func(row BriefEvidence) {
 				b.evidence(&f, row)
 			})
@@ -761,7 +806,7 @@ func (b *Brief) routes(r *Report) {
 			f := BriefFinding{priority: routeEditHint, Kind: "http_route", Rule: "CALLER_AND_ROUTE_FILE_EDITED", Path: route.Location, Operation: route.Route,
 				Summary: "A caller line changed or was deleted and the file containing the base route registration changed. No base spec matched this route.",
 				Action:  "Test the old caller against the updated service. A registration still appears in source. File edits alone do not establish a change in handler behavior."}
-			b.routeCallers(&f, route.Callers, route.Location)
+			b.routeCallers(&f, route.Callers, route.Location, nil)
 			b.add(f, route.ServiceName)
 		}
 	}
@@ -800,7 +845,7 @@ func (r *Report) fullBrief(page BriefPage, failWire bool) (Brief, bool) {
 			b.Unknowns = appendUnique(b.Unknowns, g)
 		}
 	}
-	incomplete := c.Invalid+c.WireGaps > 0 || c.Callers == "failed" || c.Callers == "partial" || c.Routes == "failed"
+	incomplete := c.Invalid+c.WireGaps+c.ResponsesUnresolved > 0 || c.Callers == "failed" || c.Callers == "partial" || c.Routes == "failed"
 	slices.SortStableFunc(b.Findings, func(a, d BriefFinding) int { return cmp.Compare(a.priority, d.priority) })
 	b.Total = len(b.Findings)
 	b.summarizeRules()

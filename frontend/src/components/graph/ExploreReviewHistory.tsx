@@ -38,12 +38,12 @@ export function ReviewHistory({ history, error, retry, select }: Props) {
           <p className={routes.limited ? "text-amber" : undefined}>
             {routes.candidate_pairs
               ? `HTTP routes checked in ${routes.checked_pairs} of ${routes.candidate_pairs} candidate commit${routes.candidate_pairs === 1 ? "" : "s"}.`
-              : routes.limited ? "HTTP registration search unavailable." : "No likely HTTP removals found in edited files."}
+              : routes.limited ? "HTTP source search unavailable." : "No likely HTTP removals found in edited files."}
             {routes.limited ? " Coverage is limited." : " Only likely removals are checked."}
           </p>
         )}
-        {history.entries.some(entry => entry.missing_registrations) && (
-          <p>Missing registrations are advisory by default and block a freeze.</p>
+        {history.entries.some(entry => entry.missing_registrations || entry.removed_response_keys || entry.response_maps_unresolved) && (
+          <p>Missing registrations, removed response keys and lost response evidence block a freeze.</p>
         )}
         {history.truncated && <p className="text-amber">Scan limit reached. Older commits may be missing.</p>}
         {history.incomplete_count > 0 && <p className="text-amber">Incomplete checks may miss changes.</p>}
@@ -69,7 +69,7 @@ export function ReviewHistory({ history, error, retry, select }: Props) {
                       <p className="text-t2" title={entry.example.rule}>Example · {historyExample(entry)}</p>
                     )}
                     <p className={cn("text-[11px]", entry.breaking_count || entry.invalid_count ? "text-red"
-                      : entry.warning_count || entry.missing_registrations || entry.wire_count || entry.wire_issue_count || entry.error ? "text-amber" : "text-t2")}>
+                      : entry.warning_count || entry.missing_registrations || entry.removed_response_keys || entry.response_maps_unresolved || entry.wire_count || entry.wire_issue_count || entry.error ? "text-amber" : "text-t2")}>
                       {historyFindings(entry)}
                     </p>
                     {entry.error && <p className="text-amber">{entry.error}</p>}

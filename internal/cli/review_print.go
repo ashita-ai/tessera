@@ -241,6 +241,18 @@ func printRouteScan(w io.Writer, scan *localreview.RouteScan) {
 		fmt.Fprintf(w, "HTTP route check failed. %s\n", scan.Error)
 		return
 	}
+	for i, change := range scan.Responses {
+		if i == 20 {
+			fmt.Fprintln(w, "  Use --format json for every response map.")
+			break
+		}
+		if change.Unresolved {
+			fmt.Fprintf(w, "Could not trace the Go response map for %s  %s  %s. Compare the response bodies.\n", change.ServiceName, change.Route, change.Base)
+		}
+		for _, k := range change.Removed {
+			fmt.Fprintf(w, "Go response key %q missing from %s  %s  %s → %s. Test the old client.\n", k.Field, change.ServiceName, change.Route, k.Location, change.Target)
+		}
+	}
 	if len(scan.Removed) == 0 {
 		fmt.Fprintln(w, "No missing HTTP registrations detected.")
 		return

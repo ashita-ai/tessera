@@ -4,7 +4,7 @@ import { ProtocolBadge } from "@/components/shared/Badges";
 import { GitBranchIcon, RefreshIcon } from "@/components/shared/Icons";
 import { Modal } from "@/components/shared/Modal";
 import { api, type ExploreSession, type ExploreHistory, type HistoryEntry, type ServiceGraph, type ExploreReview, type ExploreReviewCaller, type ExploreReviewFile, type ExploreReviewRoute } from "@/lib/api";
-import { freezeHeading, filesWithBreakingRule, filterReviewChanges, filterReviewFiles, filterReviewRoutes, reviewBase, reviewChanges, reviewMatchesSession, reviewSubtitle, reviewSummary, routeResult, type ReviewRow } from "@/lib/exploreReview";
+import { freezeHeading, filesWithBreakingRule, filterReviewChanges, filterReviewFiles, filterReviewRoutes, reviewBase, reviewChanges, reviewMatchesSession, reviewSubtitle, reviewSummary, routeAdvisory, routeResult, type ReviewRow } from "@/lib/exploreReview";
 import { historyMapContext, historyMatchesSession } from "@/lib/exploreHistory";
 import { cn, extractErrorMessage } from "@/lib/utils";
 import { pageSize, ReviewList, ReviewPage } from "./ExploreReviewList";
@@ -86,7 +86,7 @@ function ReviewDialog({ sessionId, project, base, head, graph }: { sessionId: st
   };
   const showEntry = (entry: HistoryEntry, trigger: HTMLButtonElement) => {
     entryButton.current = trigger;
-    void check(!!entry.missing_registrations, entry);
+    void check(!!(entry.missing_registrations || entry.removed_response_keys || entry.response_maps_unresolved), entry);
     requestAnimationFrame(() => backToHistory.current?.focus());
   };
   const showList = !!history && !selected;
@@ -176,7 +176,7 @@ export function Comparison({ state, base, head, graph, check, historyAction }: C
   const summary = useMemo(() => report && reviewSummary(report), [report]);
   const checking = state.routes ? "Checking changes and HTTP routes…" : "Checking changes…";
   const sharedFailure = state.routes && !!summary?.callerError && summary.callerError === report?.route_scan?.error;
-  const routeOnly = state.routes && report && !summary?.rows.length ? routeResult(report).scan?.removed.length : 0;
+  const routeOnly = state.routes && report && !summary?.rows.length ? routeAdvisory(routeResult(report).scan) : undefined;
   const contractRisk = !!(summary?.breaking || summary?.invalid);
   const freeze = report?.brief?.freeze;
   const wireFirst = !!summary?.wire?.advisory && !contractRisk && !routeOnly && !freeze;
@@ -184,7 +184,7 @@ export function Comparison({ state, base, head, graph, check, historyAction }: C
   const advisory = routeOnly || wireFirst || report?.brief?.status === "needs_review";
   const heading = state.status === "pending" ? checking :
     freeze ? freezeHeading(report) :
-    routeOnly ? routeAdvisory(routeOnly) : summary?.headline ?? "Review unavailable";
+    routeOnly ?? summary?.headline ?? "Review unavailable";
 
   return (
     <>
@@ -241,7 +241,7 @@ export function Comparison({ state, base, head, graph, check, historyAction }: C
       {summary && report && (summary.rows.length ? (
         <ReviewFiles rows={summary.rows} report={report} callerError={!!summary.callerError} />
       ) : !state.routes && !report.brief && (
-        <p>Changed a handler without editing its contract? Choose <strong>Check HTTP routes</strong> to find missing registrations.</p>
+        <p>Changed a handler without editing its contract? Choose <strong>Check HTTP routes</strong> to find missing registrations and removed Go response keys.</p>
       ))}
     </>
   );
@@ -442,10 +442,6 @@ function CallerList({ callers }: { callers: ExploreReviewCaller[] }) {
   );
 }
 
-function routeAdvisory(count: number) {
-  return `Advisory · ${count} possible route ${count === 1 ? "removal" : "removals"}`;
-}
-
 function ReviewRoutes({ report, sharedFailure }: { report: ExploreReview; sharedFailure?: boolean }) {
   const { scan, error } = routeResult(report);
   const [open, setOpen] = useState(!report.files?.length);
@@ -458,13 +454,13 @@ function ReviewRoutes({ report, sharedFailure }: { report: ExploreReview; shared
       </div>
     );
   }
-  const count = scan.removed.length;
-  if (!count) return <p role="status">No missing HTTP route registrations detected in tracked source.</p>;
+  const heading = routeAdvisory(scan);
+  if (!heading) return <p role="status">No missing HTTP route registrations detected in tracked source.</p>;
   return (
     <section aria-label="HTTP route check" className="rounded-lg border border-line-strong bg-amber-dim p-3">
       {!!report.files?.length && (
         <div className="flex flex-wrap items-center justify-between gap-x-2">
-          <h3 aria-live="polite" className="font-semibold text-amber">{routeAdvisory(count)}</h3>
+          <h3 aria-live="polite" className="font-semibold text-amber">{heading}</h3>
           <button type="button" className="py-1 font-medium text-accent hover:underline" aria-expanded={open}
             aria-controls={id} onClick={() => setOpen(!open)}>
             {open ? "Hide routes" : "Show routes"}
@@ -472,12 +468,39 @@ function ReviewRoutes({ report, sharedFailure }: { report: ExploreReview; shared
         </div>
       )}
       <div id={id} hidden={!open} className="space-y-2">
-        <p>Check the base handlers and callers below for moves, renames or dynamic routes.</p>
-        <ReviewList rows={scan.removed} label="routes" placeholder="Search routes, tests, probes or callers" filter={filterReviewRoutes}
-          showSearch={scan.removed.some((route) =>
-            !!route.test_references?.length || (route.callers?.length ?? 0) > pageSize || (route.probes?.length ?? 0) > pageSize)}>
-          {(visible) => visible.map((route, index) => <RouteEvidence key={index} route={route} head={report.head_commit} />)}
-        </ReviewList>
+        {!!scan.response_maps?.length && (
+          <ReviewPage rows={scan.response_maps} label="response maps">
+            {(visible) => visible.map((change) => (
+              <section key={JSON.stringify([change.service_name, change.route])} className="space-y-1 rounded-md bg-bg p-3 [overflow-wrap:anywhere]">
+                <h4 className="font-semibold text-t1"><code>{change.route}</code> · {change.service_name}</h4>
+                {change.unresolved ? (
+                  <p className="text-amber">Could not trace the Go response map from {change.base}. Compare the actual responses.</p>
+                ) : (
+                  <>
+                    <p>The Go response map no longer includes the following keys.</p>
+                    <ReviewPage rows={change.removed ?? []} label="removed keys">
+                      {(keys) => keys.map((key) => (
+                        <p key={key.field} className="font-mono text-[11px]">
+                          <span className="text-amber">{key.field}</span> · Base {key.location} → Updated map {change.target}
+                        </p>
+                      ))}
+                    </ReviewPage>
+                    <p>Test the old client with these keys absent. Call sites alone cannot prove field usage.</p>
+                  </>
+                )}
+                {!!change.callers?.length && <CallerList callers={change.callers} />}
+              </section>
+            ))}
+          </ReviewPage>
+        )}
+        {!!scan.removed.length && <>
+          <p>Check the base handlers and callers below for moves, renames or dynamic routes.</p>
+          <ReviewList rows={scan.removed} label="routes" placeholder="Search routes, tests, probes or callers" filter={filterReviewRoutes}
+            showSearch={scan.removed.some((route) =>
+              !!route.test_references?.length || (route.callers?.length ?? 0) > pageSize || (route.probes?.length ?? 0) > pageSize)}>
+            {(visible) => visible.map((route, index) => <RouteEvidence key={index} route={route} head={report.head_commit} />)}
+          </ReviewList>
+        </>}
       </div>
     </section>
   );

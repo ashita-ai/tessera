@@ -32,6 +32,7 @@ type codeSignals struct {
 	language         string
 	routes           map[string]bool
 	locations        map[string]string
+	duplicateRoutes  map[string]bool
 	calls            []httpCall
 	sdkOperations    map[string]bool // generated SDK surface, never evidence of a call
 	envVars          map[string]bool
@@ -736,7 +737,10 @@ func analyzeCodebase(
 		res.RouteLocations[rec.name] = sig.locations
 		for key, location := range sig.locations {
 			env := sig.responses.envelope(location)
-			if len(env.fields) > 0 {
+			if sig.duplicateRoutes[key] {
+				env.literal = nil
+			}
+			if len(env.fields) > 0 || env.literal != nil {
 				if res.envelopes[rec.name] == nil {
 					res.envelopes[rec.name] = map[string]responseEnvelope{}
 				}

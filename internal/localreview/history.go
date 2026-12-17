@@ -35,20 +35,22 @@ type HistoryExample struct {
 }
 
 type HistoryEntry struct {
-	Missing      int            `json:"missing_registrations,omitempty"`
-	Warnings     int            `json:"warning_count,omitempty"`
-	Example      HistoryExample `json:"example,omitzero"`
-	Head         string         `json:"head_commit"`
-	Base         string         `json:"base_commit"`
-	At           time.Time      `json:"committed_at"`
-	Breaking     int            `json:"breaking_count"`
-	Invalid      int            `json:"invalid_count"`
-	PartialHints int            `json:"partial_hint_count,omitempty"`
-	Contracts    int            `json:"contract_count"`
-	Groups       int            `json:"wire_count"`
-	Issues       int            `json:"wire_issue_count"`
-	Summary      string         `json:"summary"`
-	Error        string         `json:"error,omitempty"`
+	RemovedKeys         int            `json:"removed_response_keys,omitempty"`
+	ResponsesUnresolved int            `json:"response_maps_unresolved,omitempty"`
+	Missing             int            `json:"missing_registrations,omitempty"`
+	Warnings            int            `json:"warning_count,omitempty"`
+	Example             HistoryExample `json:"example,omitzero"`
+	Head                string         `json:"head_commit"`
+	Base                string         `json:"base_commit"`
+	At                  time.Time      `json:"committed_at"`
+	Breaking            int            `json:"breaking_count"`
+	Invalid             int            `json:"invalid_count"`
+	PartialHints        int            `json:"partial_hint_count,omitempty"`
+	Contracts           int            `json:"contract_count"`
+	Groups              int            `json:"wire_count"`
+	Issues              int            `json:"wire_issue_count"`
+	Summary             string         `json:"summary"`
+	Error               string         `json:"error,omitempty"`
 }
 
 // Enumerate once before reviewing. A moving branch must not mix revisions.
@@ -113,15 +115,15 @@ func RecentHistory(ctx context.Context, dir, head string) (*History, error) {
 		} else {
 			e.summarize(report)
 		}
-		if e.Error != "" || e.Invalid > 0 || e.Issues > 0 {
-			h.Incomplete++
-		}
 		compared = append(compared, e)
 	}
 	if len(compared) > 0 {
 		h.Routes = reviewHistoryRoutes(ctx, dir, batch, compared)
 	}
 	for _, e := range compared {
+		if e.Error != "" || e.Invalid > 0 || e.Issues > 0 || e.ResponsesUnresolved > 0 {
+			h.Incomplete++
+		}
 		if e.Summary != "" {
 			h.Entries = append(h.Entries, e)
 		}

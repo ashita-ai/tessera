@@ -12,20 +12,22 @@ import (
 // Source discovery can miss dynamic registrations. Keep these findings
 // separate from verified compatibility changes and the breaking exit code.
 type RouteScan struct {
-	watches         map[reviewOperation]*WatchArguments
-	serverConsumers map[reviewOperation][]ServerConsumer
-	editedCallers   []discovery.RouteCallers
-	skippedCallers  bool
-	Commit          string                   `json:"commit"`
-	Summary         string                   `json:"summary"`
-	Removed         []discovery.RouteRemoval `json:"removed"`
-	Error           string                   `json:"error,omitempty"`
+	ResponsesCompared int                           `json:"response_maps_compared,omitempty"`
+	Responses         []discovery.ResponseMapChange `json:"response_maps,omitempty"`
+	watches           map[reviewOperation]*WatchArguments
+	serverConsumers   map[reviewOperation][]ServerConsumer
+	editedCallers     []discovery.RouteCallers
+	skippedCallers    bool
+	Commit            string                   `json:"commit"`
+	Summary           string                   `json:"summary"`
+	Removed           []discovery.RouteRemoval `json:"removed"`
+	Error             string                   `json:"error,omitempty"`
 }
 
 func newReviewRouteScan(commit string) *RouteScan {
 	return &RouteScan{
 		Commit:  commit,
-		Summary: "Previously registered HTTP routes missing from tracked source. Verify service renames, dynamic routes and moved handlers before updating callers.",
+		Summary: "HTTP registrations and Go response maps compared in tracked source. Verify apparent removals against the handlers and callers.",
 		Removed: []discovery.RouteRemoval{},
 	}
 }
@@ -53,6 +55,7 @@ func (scan *RouteScan) compare(ctx context.Context, dir, head string, base *disc
 			discovery.AnnotateRouteTests(ctx, tree, removed, files)
 		}
 		scan.Removed = append(scan.Removed, removed...)
+		scan.Responses, scan.ResponsesCompared = base.ResponseChanges(current)
 		return ctx.Err()
 	}
 	if head != "" {

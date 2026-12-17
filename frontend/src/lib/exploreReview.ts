@@ -129,6 +129,10 @@ export function routeResult(report: ExploreReview) {
   if (scan?.error) return { error: scan.error };
   if (!scan || !Array.isArray(scan.removed)) return { error: "The review did not include route results." };
   if (!scan.commit || scan.commit !== report.base_commit) return { error: "The route scan used a different Git base." };
+  if (scan.response_maps !== undefined && (!Array.isArray(scan.response_maps) ||
+    scan.response_maps.some((item) => !item?.route || (!item.unresolved && (!Array.isArray(item.removed) || !item.removed.length))))) {
+    return { error: "The review returned invalid response key evidence." };
+  }
   return { scan };
 }
 
@@ -253,4 +257,17 @@ export function freezeHeading(report: ExploreReview) {
   if (report.brief?.status === "needs_review") return "Freeze passes · Review the evidence";
   if (report.brief?.coverage.route_check === "no_edits") return "No tracked edits against the baseline";
   return "Freeze passes within the checks below";
+}
+
+export function routeAdvisory(scan?: ExploreReview["route_scan"]) {
+  if (!scan) return;
+  const routes = scan.removed.length;
+  const keys = scan.response_maps?.reduce((sum, row) => sum + (row.removed?.length ?? 0), 0) ?? 0;
+  const gaps = scan.response_maps?.filter((row) => row.unresolved).length ?? 0;
+  const labels = [
+    routes && `${routes} possible route ${routes === 1 ? "removal" : "removals"}`,
+    keys && `${keys} removed response ${keys === 1 ? "key" : "keys"}`,
+    gaps && `${gaps} unresolved ${gaps === 1 ? "response" : "responses"}`,
+  ].filter(Boolean);
+  if (labels.length) return `Advisory · ${labels.join(" · ")}`;
 }

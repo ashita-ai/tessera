@@ -14,23 +14,32 @@ type LocalProject interface {
 	Preflight(ctx context.Context, request PreflightRequest) (any, error)
 	Context(ctx context.Context, query string, limit, offset int) (any, error)
 	Impact(ctx context.Context, file string, line, limit, offset int) (any, error)
-	Review(ctx context.Context, commit, findingID string, limit, offset int, freeze bool) (any, error)
+	Review(ctx context.Context, request ReviewRequest) (any, error)
 	History(ctx context.Context, limit, offset int) (any, error)
 	Watch(ctx context.Context, request WatchRequest) (any, error)
 }
 
 // PreflightRequest scopes a one-call local preflight check.
 type PreflightRequest struct {
-	File   string
-	Line   int
-	Commit string
-	Freeze bool
-	Limit  int
+	ExpectedBase string
+	File         string
+	Line         int
+	Commit       string
+	Freeze       bool
+	Limit        int
+}
+
+// ReviewRequest selects a page of one local comparison.
+type ReviewRequest struct {
+	Commit, ExpectedBase, FindingID string
+	Limit, Offset                   int
+	Freeze                          bool
 }
 
 // WatchRequest identifies operations within a startup-bound project.
 // SpecPath can only disambiguate files already present in the scan.
 type WatchRequest struct {
+	ExpectedBase                                                              string
 	Service, Operation, ControlOperation, Mode, Destination, SpecPath, Commit string
 }
 
@@ -75,24 +84,29 @@ var sourcePreflightTool = toolSpec{
 	}),
 }
 
+var expectedBaseArg = textArg("Optional full Git SHA to check against base_commit. Rejects a different baseline. Does not select a revision or pin working files.")
+
 var localTools = []toolSpec{
-	{Name: "tessera_preflight", Description: "Start here for a one-call coding-agent preflight. Pass file (and optional line) to trace handlers, contracts, callers and matching tracked diff findings together. Omit file to review tracked changes, or on a clean checkout to inspect recent breaking history. Static evidence only.", InputSchema: schema(map[string]any{
-		"file":   textArg("Optional project-relative source or contract path. Forward slashes only. Keep any workspace prefix."),
-		"line":   map[string]any{"type": "integer", "minimum": 1, "maximum": 2147483647, "description": "Optional 1-based physical line inside file. Requires file."},
-		"commit": textArg("Optional full head_commit returned by tessera_history or tessera_preflight in this session. Compares that commit to its first parent."),
-		"freeze": map[string]any{"type": "boolean", "description": "Use the compatibility freeze gate. Missing HTTP registrations, Go JSON advisories and incomplete comparisons also fail. Pins the working tree baseline on first use for this session."},
-		"limit":  map[string]any{"type": "integer", "minimum": 1, "maximum": 10, "description": "Maximum items to show, default 5."},
+	{Name: "tessera_preflight", Description: "Start here for a one-call coding-agent preflight. Pass file (and optional line) to trace handlers, contracts, callers and matching tracked diff findings together. Omit file to review tracked changes, or on a clean checkout to inspect recent findings. Static evidence only.", InputSchema: schema(map[string]any{
+		"expected_base": expectedBaseArg,
+		"file":          textArg("Optional project-relative source or contract path. Forward slashes only. Keep any workspace prefix."),
+		"line":          map[string]any{"type": "integer", "minimum": 1, "maximum": 2147483647, "description": "Optional 1-based physical line inside file. Requires file."},
+		"commit":        textArg("Optional full head_commit returned by tessera_history or tessera_preflight in this session. Compares that commit to its first parent."),
+		"freeze":        map[string]any{"type": "boolean", "description": "Use the compatibility freeze gate. Missing HTTP registrations, removed Go response keys, Go JSON advisories and incomplete comparisons also fail. Pins the working tree baseline on first use for this session."},
+		"limit":         map[string]any{"type": "integer", "minimum": 1, "maximum": 10, "description": "Maximum items to show, default 5."},
 	})},
 	{Name: "tessera_context", Description: "Before editing, locate likely consumers, providers, registered handlers and API files in the selected local inputs. Search by service, file or operation. Static evidence only.", InputSchema: localSchema(map[string]any{
 		"query": map[string]any{"type": "string", "description": "Case-insensitive substring, e.g. GET /books or services/catalog. Omit for a project overview."},
 	})},
 	{Name: "tessera_review", Description: "After editing, review tracked contract, Go JSON and HTTP route changes. Read the decision, evidence and coverage. Pass watch_arguments to tessera_watch with the same commit selection when available. No untracked files or live traffic. Omit commit for the configured comparison.", InputSchema: localSchema(map[string]any{
-		"freeze":     map[string]any{"type": "boolean", "description": "Use the compatibility freeze gate. Missing HTTP registrations, Go JSON advisories and incomplete comparisons also fail. Pins the working tree baseline on first use for this session. Listed commit pairs remain independent."},
-		"finding_id": textArg("Use findings[].id or breaking_rules[].finding_id from the previous review to page through its evidence or partial_review hints with limit and offset. Repeat the original commit selection."),
-		"commit":     map[string]any{"type": "string", "description": "Optional full head_commit returned by tessera_history or tessera_preflight in this session. Compares that commit to its first parent."},
+		"expected_base": expectedBaseArg,
+		"freeze":        map[string]any{"type": "boolean", "description": "Use the compatibility freeze gate. Missing HTTP registrations, removed Go response keys, Go JSON advisories and incomplete comparisons also fail. Pins the working tree baseline on first use for this session. Listed commit pairs remain independent."},
+		"finding_id":    textArg("Use findings[].id or breaking_rules[].finding_id from the previous review to page through its evidence or partial_review hints with limit and offset. Repeat the original commit selection."),
+		"commit":        map[string]any{"type": "string", "description": "Optional full head_commit returned by tessera_history or tessera_preflight in this session. Compares that commit to its first parent."},
 	})},
-	{Name: "tessera_history", Description: "Find contract edits, Go JSON risks and possible missing HTTP registrations on a clean checkout. Up to 100 first-parent comparisons with targeted route checks. Offset zero refreshes history. partial_hint_count flags provisional leads in invalid files. Pass head_commit as commit to tessera_review. Add example.finding_id as finding_id to open one finding directly.", InputSchema: localSchema(map[string]any{})},
+	{Name: "tessera_history", Description: "Find contract edits, Go JSON risks, removed response keys and missing HTTP registrations on a clean checkout. Up to 100 first-parent comparisons with targeted route checks. Offset zero refreshes history. partial_hint_count flags provisional leads in invalid files. Pass head_commit as commit to tessera_review. Add example.finding_id as finding_id to open one finding directly.", InputSchema: localSchema(map[string]any{})},
 	{Name: "tessera_watch", Description: "Check one exact operation against tracked changes. Returns static caller locations, a suggested check, a reusable rule and a simulated notification. Optional control_operation tests an expected unaffected neighbor. Never writes files, subscribes or delivers.", InputSchema: schema(map[string]any{
+		"expected_base":     expectedBaseArg,
 		"service":           textArg("Exact producer from tessera_context or watch_arguments.service on an impact or review finding."),
 		"operation":         textArg("Exact operation key, for example GET /books or shop.Cart/GetCart."),
 		"control_operation": textArg("A different operation on the same provider expected to remain unaffected. Excluded from the exported rule and message."),
@@ -101,7 +115,7 @@ var localTools = []toolSpec{
 		"spec_path":         textArg("Exact scanned spec_path for the target if multiple interfaces expose the same key."),
 		"commit":            textArg("Optional full head_commit previously returned by tessera_history or tessera_preflight. Defaults to the configured comparison."),
 	}, "service", "operation")},
-	{Name: "tessera_impact", Description: "Before editing a file or line, trace registered handlers, source calls and API definitions to operations and callers. Follow supported JavaScript fetch calls to JSON property reads. Check conflicting OpenAPI declarations and Python dictionary writes against documented response keys. Static scope only. No match does not imply safety.", InputSchema: localSchema(map[string]any{
+	{Name: "tessera_impact", Description: "Before editing a file or line, trace registered handlers, source calls and API definitions to operations and callers. Follow same-file fetch wrappers to routes and direct fetch calls to possible JSON reads. Trace literal Go response keys to encoders. Check conflicting OpenAPI declarations and Python dictionary writes against documented response keys. Static scope only. No match does not imply safety.", InputSchema: localSchema(map[string]any{
 		"file": textArg("Exact project-relative source or contract path from tessera_context. Keep any workspace prefix. Forward slashes only."),
 		"line": map[string]any{"type": "integer", "minimum": 1, "maximum": 2147483647, "description": "Optional 1-based physical line. Matches direct registration and caller locations, supported Go and Python handler bodies and explicit OpenAPI, Protobuf RPC and GraphQL root field declarations."},
 	}, "file")},
@@ -113,13 +127,14 @@ func (s *Server) callLocal(ctx context.Context, name string, args map[string]any
 		limit = int(n)
 	}
 	offset, _ := args["offset"].(float64)
+	expectedBase, _ := args["expected_base"].(string)
 	switch name {
 	case "tessera_preflight":
 		file, _ := args["file"].(string)
 		line, _ := args["line"].(float64)
 		commit, _ := args["commit"].(string)
 		freeze, _ := args["freeze"].(bool)
-		return s.local.Preflight(ctx, PreflightRequest{File: file, Line: int(line), Commit: commit, Freeze: freeze, Limit: limit})
+		return s.local.Preflight(ctx, PreflightRequest{ExpectedBase: expectedBase, File: file, Line: int(line), Commit: commit, Freeze: freeze, Limit: limit})
 	case "tessera_context":
 		query, _ := args["query"].(string)
 		return s.local.Context(ctx, query, limit, int(offset))
@@ -131,10 +146,10 @@ func (s *Server) callLocal(ctx context.Context, name string, args map[string]any
 		commit, _ := args["commit"].(string)
 		id, _ := args["finding_id"].(string)
 		freeze, _ := args["freeze"].(bool)
-		return s.local.Review(ctx, commit, id, limit, int(offset), freeze)
+		return s.local.Review(ctx, ReviewRequest{Commit: commit, ExpectedBase: expectedBase, FindingID: id, Limit: limit, Offset: int(offset), Freeze: freeze})
 	case "tessera_watch":
 		str := func(key string) string { v, _ := args[key].(string); return v }
-		return s.local.Watch(ctx, WatchRequest{Service: str("service"), Operation: str("operation"), ControlOperation: str("control_operation"), Mode: str("mode"), Destination: str("destination"), SpecPath: str("spec_path"), Commit: str("commit")})
+		return s.local.Watch(ctx, WatchRequest{ExpectedBase: expectedBase, Service: str("service"), Operation: str("operation"), ControlOperation: str("control_operation"), Mode: str("mode"), Destination: str("destination"), SpecPath: str("spec_path"), Commit: str("commit")})
 	case "tessera_history":
 		return s.local.History(ctx, limit, int(offset))
 	}

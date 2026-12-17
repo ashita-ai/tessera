@@ -646,7 +646,7 @@ func TestServerBridgeEnrichesRemovedRouteImpactContextAndPreflight(t *testing.T)
 	}
 
 	// First Review fails server lookup -> must NOT pin the failed report in pinnedReview!
-	firstRaw, err := proj.Review(t.Context(), "", "", 5, 0, false)
+	firstRaw, err := proj.Review(t.Context(), mcp.ReviewRequest{Limit: 5})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -660,7 +660,7 @@ func TestServerBridgeEnrichesRemovedRouteImpactContextAndPreflight(t *testing.T)
 
 	// Now server recovers -> second Review re-queries and enriches REGISTRATION_MISSING!
 	failFirst.Store(false)
-	secondRaw, err := proj.Review(t.Context(), "", "", 5, 0, false)
+	secondRaw, err := proj.Review(t.Context(), mcp.ReviewRequest{Limit: 5})
 	if err != nil {
 		t.Fatal(err)
 	}

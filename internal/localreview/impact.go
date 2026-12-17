@@ -47,6 +47,9 @@ type HandlerWrite struct {
 }
 
 type ImpactHit struct {
+	goKeys          []discovery.GoResponseKey
+	ResponseKeys    []discovery.GoResponseKey `json:"response_keys,omitempty"`
+	OmittedKeys     int                       `json:"omitted_response_keys,omitempty"`
 	writes          map[int]HandlerWrite
 	Write           *HandlerWrite `json:"handler_write,omitempty"`
 	linked          bool
@@ -196,6 +199,7 @@ func buildImpactIndex(tree fs.FS, found *discovery.AutoDetectResult, targetFile 
 				get(k).linked = true
 			}
 			hit := get(k)
+			hit.goKeys = append(hit.goKeys, found.GoResponseKeys(service, route)...)
 			reg := ImpactRegistration{Location: loc}
 			if span, ok := spans[loc]; ok {
 				reg.Handler = &span
@@ -431,6 +435,18 @@ func (r *ImpactReport) trace(index *impactIndex, q impactQuery, limit, offset in
 				h.mark("handler")
 			}
 		}
+		if q.line > 0 && len(h.Registrations) == 1 {
+			for _, key := range h.goKeys {
+				if q.matches(key.Location) && safeContextHit(ContextHit{Producer: h.Service, Call: key.Encode}) {
+					h.mark("response_key")
+					if len(h.ResponseKeys) < 5 {
+						h.ResponseKeys = append(h.ResponseKeys, key)
+					} else {
+						h.OmittedKeys++
+					}
+				}
+			}
+		}
 		clonedSpecs := false
 		for i, spec := range h.Specs {
 			if spec.Path != q.file {
@@ -527,6 +543,12 @@ func (r *ImpactReport) trace(index *impactIndex, q impactQuery, limit, offset in
 		r.Unknowns = append(r.Unknowns, "A possible JSON property read is a source hint. The response status, actual execution and handling of missing data are unknown.")
 		if r.Status == "located" && len(r.Results) == 1 && slices.Contains(r.Results[0].MatchedBy, "response_read") {
 			r.NextAction = "Test the caller with the property present, absent and null. Check the actual response status before relying on the result."
+		}
+	}
+	if slices.ContainsFunc(r.Results, func(h *ImpactHit) bool { return len(h.ResponseKeys) > 0 }) {
+		r.Unknowns = append(r.Unknowns, "A literal Go response key does not establish which clients read it.")
+		if r.Status == "located" {
+			r.NextAction = "Check the cited encoder and run the client with the key present, absent and null."
 		}
 	}
 	if slices.ContainsFunc(r.Results, func(h *ImpactHit) bool { return h.Write != nil }) {

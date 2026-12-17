@@ -66,14 +66,19 @@ type PreflightWatchTarget struct {
 }
 
 func (p *Project) Preflight(ctx context.Context, req mcp.PreflightRequest) (any, error) {
+	return p.Check(ctx, req)
+}
+
+// Check runs the same bounded preflight for CLI and MCP clients.
+func (p *Project) Check(ctx context.Context, req mcp.PreflightRequest) (PreflightReport, error) {
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return PreflightReport{}, err
 	}
 	if req.Line < 0 || (req.Line > 0 && req.File == "") {
-		return nil, errors.New("line requires a project-relative file path and a positive line number")
+		return PreflightReport{}, errors.New("line requires a project-relative file path and a positive line number")
 	}
-	if p.SourceOnly() && (req.Commit != "" || req.Freeze) {
-		return nil, errors.New("commit and freeze require a local Git repository")
+	if p.SourceOnly() && (req.Commit != "" || req.ExpectedBase != "" || req.Freeze) {
+		return PreflightReport{}, errors.New("commit, expected_base and freeze require a local Git repository")
 	}
 	limit := req.Limit
 	if limit <= 0 {
@@ -81,24 +86,19 @@ func (p *Project) Preflight(ctx context.Context, req mcp.PreflightRequest) (any,
 	}
 	limit = min(limit, 10)
 	if req.File != "" && !validImpactFile(req.File) {
-		return nil, errors.New("use a project-relative file path and an optional one-based line")
+		return PreflightReport{}, errors.New("use a project-relative file path and an optional one-based line")
 	}
-	var head string
-	if !p.SourceOnly() {
-		var err error
-		_, head, err = p.comparison(req.Commit)
-		if err != nil {
-			return nil, err
-		}
-	}
-
 	if p.SourceOnly() {
 		return p.preflightSourceOnly(ctx, req, limit)
 	}
-	if req.File != "" {
-		return p.preflightImpact(ctx, req, head, limit)
+	report, err := p.loadReview(ctx, req.Commit, req.ExpectedBase, req.Freeze)
+	if err != nil {
+		return PreflightReport{}, err
 	}
-	return p.preflightReview(ctx, req, limit)
+	if req.File != "" {
+		return p.preflightImpact(ctx, req, report, limit)
+	}
+	return p.preflightReview(ctx, req, report, limit)
 }
 
 func (p *Project) preflightSourceOnly(ctx context.Context, req mcp.PreflightRequest, limit int) (PreflightReport, error) {
@@ -137,12 +137,8 @@ func (p *Project) preflightSourceOnly(ctx context.Context, req mcp.PreflightRequ
 	}, nil
 }
 
-func (p *Project) preflightImpact(ctx context.Context, req mcp.PreflightRequest, head string, limit int) (PreflightReport, error) {
-	impact, err := p.impactAt(ctx, head, req.File, req.Line, limit, 0)
-	if err != nil {
-		return PreflightReport{}, err
-	}
-	report, err := p.loadReview(ctx, req.Commit, req.Freeze)
+func (p *Project) preflightImpact(ctx context.Context, req mcp.PreflightRequest, report *Report, limit int) (PreflightReport, error) {
+	impact, err := p.impactAt(ctx, report.HeadCommit, req.File, req.Line, limit, 0)
 	if err != nil {
 		return PreflightReport{}, err
 	}
@@ -159,7 +155,7 @@ func (p *Project) preflightImpact(ctx context.Context, req mcp.PreflightRequest,
 		Unknowns:   slices.Clone(impact.Unknowns),
 		NextAction: impact.NextAction,
 	}
-	if len(report.edits) == 0 && head == "" && !req.Freeze && report.GateError(false) == nil {
+	if len(report.edits) == 0 && report.HeadCommit == "" && !req.Freeze && report.GateError(false) == nil {
 		out.WatchTargets = collectWatchTargets(req.Commit, limit, nil, impact.Results)
 		return out, nil
 	}
@@ -218,11 +214,7 @@ func (p *Project) preflightImpact(ctx context.Context, req mcp.PreflightRequest,
 	return out, nil
 }
 
-func (p *Project) preflightReview(ctx context.Context, req mcp.PreflightRequest, limit int) (PreflightReport, error) {
-	report, err := p.loadReview(ctx, req.Commit, req.Freeze)
-	if err != nil {
-		return PreflightReport{}, err
-	}
+func (p *Project) preflightReview(ctx context.Context, req mcp.PreflightRequest, report *Report, limit int) (PreflightReport, error) {
 	brief, err := report.Brief(BriefPage{Limit: limit, Offset: 0}, false)
 	if err != nil {
 		return PreflightReport{}, err
@@ -322,17 +314,15 @@ func preflightMatchesFinding(f BriefFinding, file string, line int, impact Impac
 		switch {
 		case f.Rule == "INVALID_CONTRACT", f.Rule == "CONTRACT_REMOVED", f.Rule == "GO_JSON_GAP":
 			return true
-		case f.Rule == "REGISTRATION_MISSING":
-			if line == 0 || impact.Total == 0 || fLine == 0 || fLine == line {
+		case f.Rule == "REGISTRATION_MISSING", impact.Total == 0:
+			if line == 0 || fLine == 0 || fLine == line {
 				return true
 			}
-		case impact.Total == 0:
-			return true
 		}
 	}
 	if f.Kind == "go_json" || impact.Total == 0 {
 		for _, e := range f.Evidence {
-			if evidenceMatchesFile(e, file, line, impact.Total == 0) {
+			if evidenceMatchesFile(e, file, line) {
 				return true
 			}
 		}
@@ -377,7 +367,7 @@ func findingMatchesImpactOps(f BriefFinding, hits []*ImpactHit) bool {
 	return false
 }
 
-func evidenceMatchesFile(e BriefEvidence, file string, line int, unresolvedImpact bool) bool {
+func evidenceMatchesFile(e BriefEvidence, file string, line int) bool {
 	for _, loc := range []string{
 		e.Base, e.Target, e.Call, e.Registration, e.Decode, e.Encode,
 		e.Declaration, e.PossibleRead.Body, e.PossibleRead.Location,
@@ -389,7 +379,7 @@ func evidenceMatchesFile(e BriefEvidence, file string, line int, unresolvedImpac
 		if locFile != file {
 			continue
 		}
-		if unresolvedImpact || line == 0 || locLine == 0 || locLine == line {
+		if line == 0 || locLine == 0 || locLine == line {
 			return true
 		}
 	}

@@ -23,7 +23,7 @@ export function ReviewWire({ wire, lead, head, graph }: Props) {
   ), [snapshot.data, snapshot.error, snapshot.isFetchedAfterMount, graph]);
   const coverage = `${scan.packages} Go ${scan.packages === 1 ? "package" : "packages"} scanned`;
   if (!advisory) {
-    return <p role="status">{scan.packages ? `${coverage} · No JSON field changes flagged.` : "No Go packages compared."}</p>;
+    return <p role="status">{scan.packages ? `${coverage} · No Go struct field changes flagged.` : "No Go packages compared."}</p>;
   }
   return (
     <section aria-label="Go JSON changes" className="space-y-2 rounded-lg border border-line-strong bg-amber-dim p-3">

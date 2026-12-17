@@ -288,3 +288,33 @@ func TestMCPPreflightValidationErrors(t *testing.T) {
 		}
 	}
 }
+
+func TestMCPExpectedBase(t *testing.T) {
+	p := newRangeFixture(t)
+	p.write("services/catalog/openapi.yaml", callerSpec)
+	old := p.save()
+	p.write("services/reader/calls.ts", "fetch('/books/42')\n")
+	current := p.save()
+	p.write("services/catalog/openapi.yaml", strings.Replace(callerSpec, "    get: {}\n", "", 1))
+	for _, tc := range []struct{ name, extra string }{
+		{"tessera_preflight", `,"file":"services/reader/calls.ts","line":1,"freeze":true`},
+		{"tessera_review", `,"freeze":true`},
+		{"tessera_watch", `,"service":"catalog","operation":"GET /books/{id}"`},
+	} {
+		request := func(base string) string {
+			return fmt.Sprintf(`{"name":%q,"arguments":{"expected_base":%q%s}}`, tc.name, base, tc.extra)
+		}
+		rows := localSession(t, p.dir, []string{request("HEAD"), request(old), request(current)})
+		for i, row := range rows[:2] {
+			if !row.Result.Failed || len(row.Result.Structured) != 0 || len(row.Result.Content) != 1 || !strings.Contains(row.Result.Content[0].Text, "expected_base") {
+				t.Fatalf("%s unsafe result %d: %+v", tc.name, i, row)
+			}
+		}
+		var result struct {
+			Base string `json:"base_commit"`
+		}
+		if rows[2].Result.Failed || json.Unmarshal(rows[2].Result.Structured, &result) != nil || result.Base != current {
+			t.Fatalf("%s valid request %+v", tc.name, rows[2])
+		}
+	}
+}

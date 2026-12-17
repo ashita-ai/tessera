@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -107,8 +108,34 @@ func NewProject(ctx context.Context, dir, base, head string, baseSet, headSet bo
 	return &Project{dir: dir, base: base, head: head, sourceOnly: sourceOnly, listed: make(map[string]string)}, nil
 }
 
-func (p *Project) loadReview(ctx context.Context, commit string, freeze bool) (*Report, error) {
-	base, head, selectionErr := p.comparison(commit)
+// A supplied SHA is an assertion, never a revision selector. Resolve the
+// configured ref once and use that object for the rest of this comparison.
+// A mismatch must not establish a new freeze baseline or reuse a cached page.
+func (p *Project) checkedComparison(ctx context.Context, commit, expected string, freeze bool) (string, string, error) {
+	base, head, err := p.comparison(commit)
+	if err != nil || expected == "" {
+		return base, head, err
+	}
+	if !reviewObjectID.MatchString(expected) {
+		return "", "", errors.New("expected_base requires a full Git commit SHA")
+	}
+	if freeze && head == "" && p.frozenBase != "" {
+		base = p.frozenBase
+	}
+	if !reviewObjectID.MatchString(base) {
+		base, err = ResolveBase(ctx, p.dir, base)
+		if err != nil {
+			return "", "", errors.New("cannot resolve the configured Git baseline")
+		}
+	}
+	if !strings.EqualFold(expected, base) {
+		return "", "", fmt.Errorf("expected_base mismatch. This session uses base_commit %s. Verify the checkout and comparison before retrying", base)
+	}
+	return base, head, nil
+}
+
+func (p *Project) loadReview(ctx context.Context, commit, expectedBase string, freeze bool) (*Report, error) {
+	base, head, selectionErr := p.checkedComparison(ctx, commit, expectedBase, freeze)
 	if selectionErr != nil {
 		return nil, selectionErr
 	}
@@ -145,12 +172,12 @@ func (p *Project) loadReview(ctx context.Context, commit string, freeze bool) (*
 	return report, nil
 }
 
-func (p *Project) Review(ctx context.Context, commit, findingID string, limit, offset int, freeze bool) (any, error) {
-	report, err := p.loadReview(ctx, commit, freeze)
+func (p *Project) Review(ctx context.Context, req mcp.ReviewRequest) (any, error) {
+	report, err := p.loadReview(ctx, req.Commit, req.ExpectedBase, req.Freeze)
 	if err != nil {
 		return nil, err
 	}
-	return report.Brief(BriefPage{Limit: limit, Offset: offset, ID: findingID}, false)
+	return report.Brief(BriefPage{Limit: req.Limit, Offset: req.Offset, ID: req.FindingID}, false)
 }
 
 // Broken contracts are reproducible for a fixed pair. A local read,
@@ -166,11 +193,11 @@ func historyPriority(e HistoryEntry) int {
 	switch {
 	case e.Breaking > 0:
 		return 0
-	case e.Groups > 0 || e.Missing > 0:
+	case e.Groups > 0 || e.Missing > 0 || e.RemovedKeys > 0:
 		return 1
 	case e.PartialHints > 0:
 		return 2
-	case e.Error != "" || e.Invalid > 0:
+	case e.Error != "" || e.Invalid > 0 || e.ResponsesUnresolved > 0:
 		return 3
 	case e.Warnings > 0:
 		return 4

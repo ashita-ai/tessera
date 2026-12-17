@@ -41,6 +41,8 @@ export function historyFindings(row: HistoryEntry) {
     row.invalid_count && count(row.invalid_count, "invalid file"),
     row.contract_count && count(row.contract_count, "contract file"),
     row.missing_registrations && count(row.missing_registrations, "missing registration"),
+    row.removed_response_keys && count(row.removed_response_keys, "removed response key"),
+    row.response_maps_unresolved && count(row.response_maps_unresolved, "unresolved response map"),
     row.wire_count && count(row.wire_count, "Go JSON group"),
     row.wire_issue_count && count(row.wire_issue_count, "Go scan issue"),
     row.error && "Review incomplete",

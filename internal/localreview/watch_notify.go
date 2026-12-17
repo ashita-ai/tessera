@@ -42,6 +42,8 @@ func alertReason(reason string) string {
 			title = "Possible JSON field rename"
 		}
 		detail = strings.TrimPrefix(detail, "in ")
+	case "GO_RESPONSE_KEY_REMOVED":
+		title = "Go response key disappeared. Test the previous client."
 	case "REGISTRATION_MISSING":
 		title = "HTTP registration disappeared. Check the caller before deploying."
 	case "REGISTRATION_ADDED":

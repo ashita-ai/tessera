@@ -5,7 +5,7 @@ import (
 	"testing"
 )
 
-func TestRegistrationShapes(t *testing.T) {
+func TestHistoryHTTPKeys(t *testing.T) {
 	for file, source := range map[string]string{
 		"app.go": `package app
   func routes() { mux.HandleFunc("GET /books", read) }`,
@@ -20,7 +20,7 @@ def books(): pass`,
 		"app/routes.ts": `router.get('/books', list)`,
 	} {
 		t.Run(file, func(t *testing.T) {
-			got := RegistrationShapes(file, source)
+			got := HistoryHTTPKeys(file, source)
 			if !RegistrationFile(file) || len(got) != 1 || !strings.Contains(got[0], "/books") {
 				t.Fatalf("routes: %v", got)
 			}

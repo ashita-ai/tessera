@@ -30,6 +30,7 @@ type responseHandler struct {
 }
 
 type writerCall struct {
+	direct         bool
 	name, location string
 	args           []responseValue
 }
@@ -40,15 +41,18 @@ type responseField struct {
 }
 
 type responseFunc struct {
-	location string
-	receiver string
-	helpers  []writerCall
+	literal                   *responseMap
+	statusParam, payloadParam int
+	location                  string
+	receiver                  string
+	helpers                   []writerCall
 	// Only a direct literal encoded to the handler's ResponseWriter qualifies.
 	typ, importPath string
 	fields          map[string]responseValue
 }
 
 type responseEnvelope struct {
+	literal               *responseMap
 	location, caller, typ string
 	fields                map[string]responseField
 }
@@ -230,10 +234,20 @@ func inspectResponse(fset *token.FileSet, fn *ast.FuncDecl, writer *ast.Object, 
 	}
 	values := responseParams(fn)
 	direct := map[ast.Stmt]bool{}
+	topLevel := map[ast.Expr]bool{}
 	for _, stmt := range fn.Body.List {
 		direct[stmt] = true
+		switch s := stmt.(type) {
+		case *ast.ExprStmt:
+			topLevel[s.X] = true
+		case *ast.AssignStmt:
+			if len(s.Rhs) == 1 {
+				topLevel[s.Rhs[0]] = true
+			}
+		}
 	}
 	valid := true
+	wroteHeader := false
 	isWriter := func(x ast.Expr) bool { id, ok := x.(*ast.Ident); return ok && id.Obj == writer }
 	ast.Inspect(fn.Body, func(node ast.Node) bool {
 		if _, nested := node.(*ast.FuncLit); nested {
@@ -253,9 +267,14 @@ func inspectResponse(fset *token.FileSet, fn *ast.FuncDecl, writer *ast.Object, 
 		}
 		if helper, ok := c.Fun.(*ast.Ident); ok && isWriter(c.Args[0]) && localFunction(helper) {
 			pos := fset.PositionFor(c.Pos(), false)
-			call := writerCall{name: helper.Name, location: fmt.Sprintf("%s:%d", pos.Filename, pos.Line)}
+			call := writerCall{direct: topLevel[c], name: helper.Name, location: fmt.Sprintf("%s:%d", pos.Filename, pos.Line)}
 			for _, arg := range c.Args {
-				call.args = append(call.args, values.source(arg))
+				value := values.source(arg)
+				if topLevel[c] {
+					value.literal = literalResponseMap(fset, arg)
+				}
+				value.okStatus = responseOK(arg, imports)
+				call.args = append(call.args, value)
 			}
 			result.helpers = append(result.helpers, call)
 		}
@@ -268,8 +287,13 @@ func inspectResponse(fset *token.FileSet, fn *ast.FuncDecl, writer *ast.Object, 
 			valid = false
 		}
 		if sel.Sel.Name == "WriteHeader" && isWriter(sel.X) {
-			status, lit := c.Args[0].(*ast.BasicLit)
-			if !(lit && status.Value == "200") && !fromPackage(c.Args[0], imports, "net/http", "StatusOK") {
+			if wroteHeader || result.location != "" {
+				valid = false
+			}
+			wroteHeader = true
+			if status := values.source(c.Args[0]).statusParam; status > 0 {
+				result.statusParam = status
+			} else if !responseOK(c.Args[0], imports) {
 				valid = false
 			}
 		}
@@ -286,6 +310,10 @@ func inspectResponse(fset *token.FileSet, fn *ast.FuncDecl, writer *ast.Object, 
 		obj := c.Args[0]
 		if addr, ok := obj.(*ast.UnaryExpr); ok && addr.Op == token.AND {
 			obj = addr.X
+		}
+		if topLevel[c] {
+			result.payloadParam = values.source(obj).parameter
+			result.literal = literalResponseMap(fset, obj)
 		}
 		lit, ok := obj.(*ast.CompositeLit)
 		if !ok {
@@ -341,13 +369,16 @@ func (g *goResponses) envelope(location string) responseEnvelope {
 		if fn == nil || fn.receiver != "" || fn.location == "" {
 			continue
 		}
-		if literal.location != "" || fn.typ == "" {
+		if literal.location != "" {
 			return responseEnvelope{}
 		}
 		literal = fn
 		call = helper
 	}
-	if literal.typ == "" {
+	if m := literal.mapAt(call); m != nil && (literal == handler || call.direct) {
+		return responseEnvelope{literal: m, location: literal.location, caller: call.location}
+	}
+	if literal.typ == "" || literal.statusParam != 0 {
 		return responseEnvelope{}
 	}
 	modelDir := dir

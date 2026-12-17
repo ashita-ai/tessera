@@ -124,6 +124,9 @@ func (report *Report) GateError(failWire bool) error {
 	if report.freeze && len(report.RouteScan.Removed) > 0 {
 		return errors.New("compatibility freeze blocks missing HTTP registrations")
 	}
+	if report.freeze && len(report.RouteScan.Responses) > 0 {
+		return errors.New("compatibility freeze requires review of removed keys or unresolved Go response maps")
+	}
 	return nil
 }
 

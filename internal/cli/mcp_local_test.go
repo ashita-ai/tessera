@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/ashita-ai/tessera/internal/localreview"
+	"github.com/ashita-ai/tessera/internal/mcp"
 )
 
 type localReply struct {
@@ -230,7 +231,7 @@ func TestLocalFreeze(t *testing.T) {
 	}
 	check := func(commit string, freeze bool, wantBase, gate string) {
 		t.Helper()
-		result, err := project.Review(t.Context(), commit, "", 5, 0, freeze)
+		result, err := project.Review(t.Context(), mcp.ReviewRequest{Commit: commit, Limit: 5, Freeze: freeze})
 		if err != nil {
 			t.Fatal(err)
 		}

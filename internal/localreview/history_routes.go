@@ -44,18 +44,37 @@ func reviewHistoryRoutes(ctx context.Context, dir string, batch *historyBatch, e
 		}
 		search.Checked++
 		removed := report.RouteScan.Removed
-		if len(removed) == 0 {
+		if len(removed) == 0 && len(report.RouteScan.Responses) == 0 {
 			continue
 		}
 		entry.Missing = len(removed)
-		if entry.Summary == "" {
+		if len(removed) > 0 && entry.Summary == "" {
 			entry.Summary = "HTTP registration missing from tracked source"
 		}
-		if entry.Example.FindingID == "" {
+		if len(removed) > 0 && entry.Example.FindingID == "" {
 			r := removed[0]
 			entry.Example = HistoryExample{FindingID: registrationFindingID(r), Rule: "REGISTRATION_MISSING"}
 			if safeContextHit(ContextHit{Producer: "local", Operation: r.Route}) {
 				entry.Example.Operation = r.Route
+			}
+		}
+		for _, change := range report.RouteScan.Responses {
+			entry.RemovedKeys += len(change.Removed)
+			if change.Unresolved {
+				entry.ResponsesUnresolved++
+			}
+			if entry.Summary == "" {
+				entry.Summary = "Go HTTP response map changed"
+			}
+			if entry.Example.FindingID == "" {
+				var sample Brief
+				change.Callers = nil
+				sample.responseMap(change, nil)
+				f := sample.Findings[0]
+				entry.Example = HistoryExample{FindingID: f.ID, Rule: f.Rule, Field: f.Field}
+				if safeContextHit(ContextHit{Producer: change.ServiceName, Operation: f.Operation}) {
+					entry.Example.Operation = f.Operation
+				}
 			}
 		}
 	}
@@ -98,7 +117,7 @@ func (b *historyBatch) routeCandidates(ctx context.Context, dir string, entries 
 				budget = -1
 				return
 			}
-			files[registrationFile{id, name}] = discovery.RegistrationShapes(name, string(raw))
+			files[registrationFile{id, name}] = discovery.HistoryHTTPKeys(name, string(raw))
 		}
 	}
 	for id := range read {

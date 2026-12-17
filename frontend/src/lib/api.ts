@@ -68,6 +68,17 @@ export interface ExploreReviewRoute {
   callers?: ExploreReviewCaller[];
 }
 
+export interface ResponseMapChange {
+  service_name: string;
+  route: string;
+  registration: string;
+  base: string;
+  target?: string;
+  unresolved?: boolean;
+  removed?: { field: string; location: string; encode: string }[];
+  callers?: ExploreReviewCaller[];
+}
+
 export interface GoJSONCall {
   role: "handler" | "response";
   operation: string;
@@ -139,11 +150,19 @@ export interface ExploreReview {
   invalid_count: number;
   caller_scan?: { commit: string; summary: string; error?: string };
   wire_scan?: GoJSONScan;
-  route_scan?: { commit: string; summary: string; removed: ExploreReviewRoute[]; error?: string };
+  route_scan?: {
+    commit: string;
+    summary: string;
+    removed: ExploreReviewRoute[];
+    response_maps?: ResponseMapChange[];
+    error?: string;
+  };
 }
 
 export interface HistoryEntry {
   missing_registrations?: number;
+  removed_response_keys?: number;
+  response_maps_unresolved?: number;
   head_commit: string;
   base_commit: string;
   committed_at: string;

@@ -28,13 +28,13 @@ func RegistrationFile(file string) bool {
 
 var maybeRegistration = regexp.MustCompile("(?i)[.](?:handle(?:func)?|get|post|put|delete|patch|head|options|trace)\\s*[(]")
 
-// RegistrationShapes returns sorted, file-local HTTP method and path shapes.
+// HistoryHTTPKeys collects file-local registration shapes and potential Go response keys.
 // Confirm ownership and mounted paths against the full service before reporting.
-func RegistrationShapes(file, src string) []string {
+func HistoryHTTPKeys(file, src string) []string {
 	sig := newCodeSignals()
 	switch path.Ext(strings.ToLower(file)) {
 	case ".go":
-		if !maybeRegistration.MatchString(src) {
+		if !maybeRegistration.MatchString(src) && !(strings.Contains(src, "ResponseWriter") && strings.Contains(src, "map[")) {
 			return nil
 		}
 		analyzeGoHTTP(sig, file, src)
@@ -60,6 +60,26 @@ func RegistrationShapes(file, src string) []string {
 	for route := range sig.locations {
 		if key := reviewRouteShape(route); key != "" {
 			out[key] = true
+		}
+	}
+	// A map passed to a local helper could belong to a response.
+	// Confirm the registration and writer in the full comparison.
+	for name, fn := range sig.responses.functions {
+		if fn == nil {
+			continue
+		}
+		add := func(m *responseMap) {
+			if m != nil {
+				for key := range m.keys {
+					out["key:"+name+":"+key] = true
+				}
+			}
+		}
+		add(fn.literal)
+		for _, helper := range fn.helpers {
+			for _, arg := range helper.args {
+				add(arg.literal)
+			}
 		}
 	}
 	return slices.Sorted(maps.Keys(out))

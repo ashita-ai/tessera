@@ -50,7 +50,7 @@ type AgentCall struct {
 }
 
 func (p *Project) Watch(ctx context.Context, request mcp.WatchRequest) (any, error) {
-	base, head, err := p.comparison(request.Commit)
+	base, head, err := p.checkedComparison(ctx, request.Commit, request.ExpectedBase, false)
 	if err != nil {
 		return nil, err
 	}
@@ -151,6 +151,8 @@ func watchNextAction(report AgentWatchReport) string {
 	}
 	reason := report.Target.Reasons[0]
 	switch {
+	case strings.HasPrefix(reason, "GO_RESPONSE_KEY_REMOVED"):
+		return "Test the previous client against the updated response. Check whether the missing key changes the decoded value."
 	case strings.HasPrefix(reason, "CALLER_AND_ROUTE_FILE_EDITED"):
 		return "Replay the caller against both handler versions. Check the returned data, including completeness across pages."
 	case strings.Contains(reason, "JSON_"):
