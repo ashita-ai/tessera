@@ -63,10 +63,12 @@ type PreflightHistory struct {
 
 // PreflightWatchTarget carries arguments ready to pass directly to tessera_watch.
 type PreflightWatchTarget struct {
-	Service   string `json:"service"`
-	Operation string `json:"operation"`
-	SpecPath  string `json:"spec_path,omitempty"`
-	Commit    string `json:"commit,omitempty"`
+	ExpectedBase     string `json:"expected_base"`
+	ControlOperation string `json:"control_operation,omitempty"`
+	Service          string `json:"service"`
+	Operation        string `json:"operation"`
+	SpecPath         string `json:"spec_path,omitempty"`
+	Commit           string `json:"commit,omitempty"`
 }
 
 func (p *Project) Preflight(ctx context.Context, req mcp.PreflightRequest) (any, error) {
@@ -142,7 +144,7 @@ func (p *Project) preflightReview(ctx context.Context, req mcp.PreflightRequest,
 			Freeze:       brief.Freeze,
 			GateReason:   brief.GateReason,
 			Review:       &brief,
-			WatchTargets: collectWatchTargets(req.Commit, limit, brief.Findings, nil),
+			WatchTargets: collectWatchTargets(brief.Base, req.Commit, limit, brief.Findings, nil),
 			Unknowns:     slices.Clone(brief.Unknowns),
 			NextAction:   brief.NextAction,
 		}, nil
@@ -374,7 +376,7 @@ func splitFileLine(loc string) (string, int) {
 	return loc, 0
 }
 
-func collectWatchTargets(commit string, limit int, findings []BriefFinding, hits []*ImpactHit) []PreflightWatchTarget {
+func collectWatchTargets(base, commit string, limit int, findings []BriefFinding, hits []*ImpactHit) []PreflightWatchTarget {
 	type key struct{ service, op, spec, commit string }
 	seen := map[key]bool{}
 	var out []PreflightWatchTarget
@@ -388,10 +390,11 @@ func collectWatchTargets(commit string, limit int, findings []BriefFinding, hits
 		}
 		seen[k] = true
 		out = append(out, PreflightWatchTarget{
-			Service:   w.Service,
-			Operation: w.Operation,
-			SpecPath:  w.SpecPath,
-			Commit:    commit,
+			ExpectedBase: base,
+			Service:      w.Service,
+			Operation:    w.Operation,
+			SpecPath:     w.SpecPath,
+			Commit:       commit,
 		})
 	}
 	for _, f := range findings {

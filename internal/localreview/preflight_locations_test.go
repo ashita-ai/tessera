@@ -104,3 +104,60 @@ func TestBatchPreflightGuardsAndIndependentLimits(t *testing.T) {
 		t.Fatal("wrong base accepted")
 	}
 }
+
+func TestWatchControlsRequireIndependentTrackedOperation(t *testing.T) {
+	p := newRangeFixture(t)
+	const src = "services/catalog/main.go"
+	const client = "services/storefront/api.ts"
+	const other = "services/storefront/extra.ts"
+	p.write("compose.yaml", preflightBookshopCompose)
+	const calls = `export async function detail() {
+ const r=await fetch("/items/1");
+ const body=await r.json();
+ const other=body.id;
+ return body.item;
+}
+fetch("/items");
+`
+	p.write(client, calls)
+	p.write(src, responseWriterFixture)
+	base := p.save()
+	p.write(other, `fetch("/items")`)
+	changed := strings.Replace(responseWriterFixture, `"item": 42`, `"item": "42"`, 1)
+	p.write(src, changed)
+	project, err := NewProject(t.Context(), p.dir, "HEAD", "", false, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := func(commit string, loc mcp.SourceLocation, want string) {
+		t.Helper()
+		req := mcp.PreflightRequest{Commit: commit, ExpectedBase: base, Limit: 1, Locations: []mcp.SourceLocation{{File: client, Line: 5}, loc}}
+		out := runPreflight(t, project, req)
+		if len(out.WatchTargets) != 1 {
+			t.Fatalf("%+v", out.WatchTargets)
+		}
+		w := out.WatchTargets[0]
+		if w.ExpectedBase != base || w.Operation != "GET /items/{id}" || w.Commit != commit || w.ControlOperation != want {
+			t.Fatalf("%+v got %+v want control %q", loc, w, want)
+		}
+	}
+	run("", mcp.SourceLocation{File: client, Line: 4}, "")
+	run("", mcp.SourceLocation{File: other, Line: 1}, "")
+	run("", mcp.SourceLocation{File: client}, "")
+	run("", mcp.SourceLocation{File: client, Line: 7}, "GET /items")
+	p.write(src, strings.Replace(changed, `"items"`, `"rows"`, 1))
+	both := runPreflight(t, project, mcp.PreflightRequest{ExpectedBase: base, Limit: 2, Locations: []mcp.SourceLocation{{File: client, Line: 5}, {File: client, Line: 7}}})
+	if len(both.WatchTargets) != 2 || both.WatchTargets[0].ControlOperation != "" || both.WatchTargets[1].ControlOperation != "" {
+		t.Fatalf("paired changed operations %+v", both.WatchTargets)
+	}
+	p.write(src, changed)
+	p.git("add", src)
+	p.git("commit", "-qm", "change detail")
+	head := p.git("rev-parse", "HEAD")
+	project.listed[head] = base
+	run(head, mcp.SourceLocation{File: client, Line: 7}, "GET /items")
+	_, err = project.Watch(t.Context(), mcp.WatchRequest{ExpectedBase: base, Service: "catalog", Operation: "GET /items/{id}", ControlOperation: "GET /items"})
+	if err == nil || !strings.Contains(err.Error(), "expected_base mismatch") {
+		t.Fatalf("watch moved to new HEAD: %v", err)
+	}
+}

@@ -41,9 +41,11 @@ For MCP, pass the following arguments to `tessera_preflight`. Use `locations` on
 }
 ```
 
-In `mode: batch`, read `locations` in request order. The first two rows have status `breaking` and share a finding ID. Look it up once in `matched_review.findings`. The authors row is `located` with zero matches. Confirm it with a watch using `control_operation`. If a row is `unresolved`, investigate the missing evidence before using it as a control. The repository gate still fails.
+In `mode: batch`, read `locations` in request order. The first two rows have status `breaking` and share a finding ID. Look it up once in `matched_review.findings`. The authors row is `located` with zero matches. Pass the matching `watch_targets` entry directly to `tessera_watch`. Look for `control_operation` and verify that `control.status` is `unchanged`. If a row is `unresolved`, investigate the missing evidence before using it as a control. The repository gate still fails.
 
 A request can trace up to eight distinct locations in one source scan. Omit a row’s line to trace the file. The comparison and source trace read working files separately, so rerun after concurrent edits. A commit selection pins both. In a source-only workspace there is no review or gate. With server enrichment enabled, `server_status` summarizes the shared lookup. Each operation lists its own matching consumers.
+
+Each watch target carries the reviewed `expected_base` and any selected history commit. A batch can suggest a control from another location you supplied. It uses the first tracked location that resolves to a different operation on the same service, has a unique base match, and passes a check of the whole operation. A read of a different field on the affected endpoint is insufficient. Verify the suggestion against the actual watch. Uncommitted files can change between calls even with the same baseline. The control stays out of the exported watch rule.
 
 The limit applies per location to operations and finding IDs. Counts include matches beyond the display limit. Each row has its own `impact` and `matched_total`. The shared review counts each matching finding once, with `other_findings` for the rest of the comparison. To see more operations, call `tessera_impact` with the location and its `impact.next_offset` on the same tree.
 

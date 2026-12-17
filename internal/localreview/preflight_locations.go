@@ -51,9 +51,10 @@ func (p *Project) preflightLocations(ctx context.Context, req mcp.PreflightReque
 	}
 	out := PreflightReport{Version: 1, Mode: "batch", Unknowns: []string{}}
 	var full *Brief
+	var report *Report
 	var incomplete bool
 	if !p.SourceOnly() {
-		report, err := p.loadReview(ctx, req.Commit, req.ExpectedBase, req.Freeze)
+		report, err = p.loadReview(ctx, req.Commit, req.ExpectedBase, req.Freeze)
 		if err != nil {
 			return PreflightReport{}, err
 		}
@@ -101,7 +102,10 @@ func (p *Project) preflightLocations(ctx context.Context, req mcp.PreflightReque
 		}
 	}
 	if !p.SourceOnly() {
-		out.WatchTargets = collectWatchTargets(req.Commit, limit, findings, hits)
+		out.WatchTargets = collectWatchTargets(out.Base, req.Commit, limit, findings, hits)
+		if len(locations) > 1 && len(findings) > 0 && !incomplete {
+			p.callers.suggestControls(report, out.WatchTargets, locations, findings)
+		}
 	}
 	for i := range locations {
 		loc := &locations[i]
@@ -183,5 +187,49 @@ func preflightPriority(status string) int {
 		return 2
 	default:
 		return 1
+	}
+}
+
+// Offer a control only from locations the agent provided. A field read
+// can have no matching findings even when the operation itself changed.
+// Evaluate the whole operation against the same report before suggesting it.
+func (idx *reviewCallerIndex) suggestControls(r *Report, targets []PreflightWatchTarget, locations []PreflightLocation, findings []BriefFinding) {
+	if idx.commit != r.BaseCommit || r.RouteScan == nil || r.RouteScan.skippedCallers || r.RouteScan.skippedNewCalls {
+		return
+	}
+	for _, loc := range locations {
+		hit := loc.Impact
+		if loc.Status != "located" || loc.MatchedTotal != 0 || hit.Total != 1 || len(hit.Results) != 1 ||
+			(r.HeadCommit == "" && (hit.QueryTracked == nil || !*hit.QueryTracked)) {
+			continue
+		}
+		w := hit.Results[0].Watch
+		if w == nil {
+			continue
+		}
+		rule := OperationWatch{Service: w.Service, Operation: w.Operation, Mode: "any"}
+		var check AgentWatchCheck
+		found, err := idx.resolveWatch(&rule, &check, nil)
+		if err != nil || !found || rule.SpecPath != w.SpecPath {
+			continue
+		}
+		op, ok := idx.watchScope(rule)
+		if !ok {
+			continue
+		}
+		rule.registrationOperation = op
+		if evaluateWatch(r, rule, true, nil).Status != "unchanged" {
+			continue
+		}
+		for i, t := range targets {
+			if t.ControlOperation != "" || t.Service != w.Service || t.Operation == w.Operation {
+				continue
+			}
+			if slices.ContainsFunc(findings, func(f BriefFinding) bool {
+				return f.Watch != nil && f.Watch.Service == t.Service && f.Watch.Operation == t.Operation && f.Watch.SpecPath == t.SpecPath
+			}) {
+				targets[i].ControlOperation = w.Operation
+			}
+		}
 	}
 }

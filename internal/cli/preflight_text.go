@@ -158,6 +158,11 @@ func writePreflightText(w io.Writer, r localreview.PreflightReport) error {
 			}
 		}
 	}
+	for _, target := range r.WatchTargets {
+		if target.ControlOperation != "" {
+			line("Watch %s  ·  %s  ·  suggested control %s", target.Service, target.Operation, target.ControlOperation)
+		}
+	}
 	next := r.NextAction
 	if h := r.RecentHistory; h != nil {
 		line("History  %d pairs  ·  %d incomplete  ·  routes checked on %d of %d candidates", h.Compared, h.Incomplete, h.Routes.Checked, h.Routes.Candidates)

@@ -109,7 +109,7 @@ var sourcePreflightTool = toolSpec{
 var expectedBaseArg = textArg("Optional full Git SHA to check against base_commit. Rejects a different baseline. Does not select a revision or pin working files.")
 
 var localTools = []toolSpec{
-	{Name: "tessera_preflight", Description: "Start here for a one-call coding-agent preflight. Pass file (and optional line) or locations to trace handlers, contracts, callers and matching tracked diff findings together. Omit both to review tracked changes, or on a clean checkout to inspect recent findings. Static evidence only.", InputSchema: schema(map[string]any{
+	{Name: "tessera_preflight", Description: "Start here for a one-call coding-agent preflight. Pass watch_targets entries to tessera_watch. A batch can suggest a control from another requested location. Pass file (and optional line) or locations to trace handlers, contracts, callers and matching tracked diff findings together. Omit both to review tracked changes, or on a clean checkout to inspect recent findings. Static evidence only.", InputSchema: schema(map[string]any{
 		"expected_base": expectedBaseArg,
 		"locations":     preflightLocations,
 		"file":          preflightFile,

@@ -210,6 +210,19 @@ paths:
 		len(batch.Locations[0].FindingIDs) != 1 || batch.Locations[0].FindingIDs[0] != broken.MatchedReview.Findings[0].ID {
 		t.Fatalf("wrong batch: %+v", batch)
 	}
+	if len(batch.WatchTargets) == 0 || batch.WatchTargets[0].ExpectedBase != batch.Base || batch.WatchTargets[0].ControlOperation != "GET /authors" {
+		t.Fatalf("control %+v", batch.WatchTargets)
+	}
+	args, err := json.Marshal(batch.WatchTargets[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	preview := localSession(t, p.dir, []string{`{"name":"tessera_watch","arguments":` + string(args) + `}`})[0].Result
+	var w localreview.AgentWatchReport
+	if err := json.Unmarshal(preview.Structured, &w); err != nil || w.BaseCommit != batch.Base || w.Target.Signal != "breaking_contract" || w.Control == nil || w.Control.Status != "unchanged" || len(w.WatchFile.Watches) != 1 {
+		t.Fatalf("watch %+v", preview)
+	}
+
 	for _, format := range []string{"json", "text"} {
 		cmd := NewRootCmd()
 		cmd.SetArgs([]string{"preflight", "--local", p.dir, "--format", format, "services/storefront/client.ts:4", "./services/catalog/main.py:8"})
@@ -224,7 +237,7 @@ paths:
 				t.Fatalf("CLI batch differs from MCP: %v %s", err, output.String())
 			}
 		} else {
-			for _, part := range []string{"repository gate fail", "services/storefront/client.ts:4  ·  breaking", "services/catalog/main.py:8  ·  located", "RESPONSE_FIELD_REMOVED", batch.Locations[0].FindingIDs[0]} {
+			for _, part := range []string{"repository gate fail", "suggested control GET /authors", "services/storefront/client.ts:4  ·  breaking", "services/catalog/main.py:8  ·  located", "RESPONSE_FIELD_REMOVED", batch.Locations[0].FindingIDs[0]} {
 				if !strings.Contains(output.String(), part) {
 					t.Errorf("missing %q in %s", part, output.String())
 				}
