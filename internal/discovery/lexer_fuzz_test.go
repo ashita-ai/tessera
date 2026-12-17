@@ -244,6 +244,17 @@ function useBook() {
  return book.title.toUpperCase()
 }`)
 
+	f.Add(`async function load(){
+ const r=await fetch("/books")
+ const {title: label = "untitled", id}: Book = await r.json()
+ return label
+}`)
+	f.Add(`async function load(){
+ const r=await fetch("/books")
+ const value=await r.json()
+ return value.name ?? value.title
+}`)
+
 	f.Fuzz(func(t *testing.T, src string) {
 		if len(src) > 32<<10 {
 			return

@@ -259,8 +259,9 @@ func (c *jsClientIndex) consumer(file string, tokens []jsToken) {
 	if len(imports) == 0 {
 		return
 	}
+	boundAwait := -1
 	for i, t := range tokens {
-		if t.literal || t.skipped {
+		if t.literal || t.skipped || i == boundAwait {
 			continue
 		}
 		window := tokens[i:min(len(tokens), i+512)]
@@ -282,6 +283,15 @@ func (c *jsClientIndex) consumer(file string, tokens []jsToken) {
 		}
 		var b jsClientBinding
 		if startsTokens(window, "const", "{") {
+			if pattern, rhs := jsObjectBinding(window); pattern != nil && startsTokens(rhs, "await") {
+				if m, n := jsClientRef(rhs[1:], imports, false); n > 0 && jsClientStatementEnd(rhs, n+1) {
+					line := rhs[1].line
+					c.uses = append(c.uses, jsClientUse{method: m, file: file, line: line, reads: jsBoundReads(file, pattern, line, line)})
+					// Skip this await, preserving any other calls in its arguments.
+					boundAwait = i + len(window) - len(rhs)
+				}
+				continue
+			}
 			b = jsClientQuery(window, imports)
 		} else {
 			b = jsClientAwait(window, imports)
@@ -369,6 +379,7 @@ func (b jsClientBinding) fields(file string) []ResponseRead {
 			return reads
 		}
 		read := ResponseRead{Field: field.value, Location: fmt.Sprintf("%s:%d", file, field.line), Body: fmt.Sprintf("%s:%d", file, b.bodyLine), ClientCall: fmt.Sprintf("%s:%d", file, b.callLine)}
+		read.describeUse(rest[2:])
 		reads = append(reads, read)
 	}
 	return reads

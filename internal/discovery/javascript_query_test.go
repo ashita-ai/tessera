@@ -38,10 +38,10 @@ async function read() {
 async function read() {
  const result = await client.get('/widgets/3')
  return result.data?.code?.trim();
-}`, ResponseRead{Field: "code", Body: "ui.ts:4", Location: "ui.ts:4"}},
+}`, ResponseRead{Method: "trim", Optional: true, Field: "code", Body: "ui.ts:4", Location: "ui.ts:4"}},
 		{strings.Replace(queryClient, "if(data){\n  display(data.sku);\n }", "if (!data) return null;\n return data.sku;", 1), ResponseRead{Field: "sku", Body: "ui.ts:8", Location: "ui.ts:12"}},
 		{strings.Replace(queryClient, "if(data){\n  display(data.sku);\n }", "if (!data) { return <Loading />; }\n display(data?.sku);", 1), ResponseRead{Field: "sku", Body: "ui.ts:8", Location: "ui.ts:12"}},
-		{strings.Replace(queryClient, "if(data){\n  display(data.sku);\n }", "if (!data) return <div className=\"loading\" />;\n return data?.sku?.trim();", 1), ResponseRead{Field: "sku", Body: "ui.ts:8", Location: "ui.ts:12"}},
+		{strings.Replace(queryClient, "if(data){\n  display(data.sku);\n }", "if (!data) return <div className=\"loading\" />;\n return data?.sku?.trim();", 1), ResponseRead{Method: "trim", Optional: true, Field: "sku", Body: "ui.ts:8", Location: "ui.ts:12"}},
 		{strings.Replace(queryClient, "useQuery<{sku: string}>", "useQuery<() => {sku: string}>", 1), ResponseRead{Field: "sku", Body: "ui.ts:8", Location: "ui.ts:12"}},
 	} {
 		sig := newCodeSignals()

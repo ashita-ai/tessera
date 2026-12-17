@@ -20,7 +20,7 @@ async function display(){
 	sig := newCodeSignals()
 	analyzeJSHTTP(sig, "a.ts", src)
 	want := []ResponseRead{
-		{Field: "title", Body: "a.ts:5", Location: "a.ts:6"},
+		{Field: "title", Method: "toUpperCase", Body: "a.ts:5", Location: "a.ts:6"},
 		{Field: "amount", Body: "a.ts:10", Location: "a.ts:10"},
 	}
 	if len(sig.calls) != len(want) {
@@ -60,7 +60,7 @@ func TestJSFetchReadRequiresDirectDataFlow(t *testing.T) {
 		{"const book", "if (other) return null;\n  const book"},
 		{"const book", "if (!resp.ok) return (resp = other);\n  const book"},
 		{"book.title", "book?.title?.nested"},
-		{"book.title", "book?.title ?? 'default'"},
+		{"book.title", "book.title ??= 'default'"},
 		{"book.title", "book?.title = 'new'"},
 	} {
 		sig := newCodeSignals()

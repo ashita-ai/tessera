@@ -6,10 +6,14 @@ import "fmt"
 // separate from declared projections. Execution, response status and how a
 // caller handles missing data are all unknown.
 type ResponseRead struct {
-	ClientCall string `json:"client_call,omitempty"`
-	Field      string `json:"field"`
-	Body       string `json:"body"`
-	Location   string `json:"location"`
+	Method       string `json:"method,omitempty"`
+	Optional     bool   `json:"optional_method,omitempty"`
+	Fallback     string `json:"fallback,omitempty"`
+	Destructured bool   `json:"destructured,omitempty"`
+	ClientCall   string `json:"client_call,omitempty"`
+	Field        string `json:"field"`
+	Body         string `json:"body"`
+	Location     string `json:"location"`
 }
 
 // Only use the global fetch spelling in files with no conflicting binding.
@@ -63,6 +67,14 @@ func (c *jsClientIndex) fetchReads(call, path string, tokens []jsToken, i int, a
 	if afterGuard, guarded := jsSkipStatusGuard(rest, response); guarded {
 		rest = afterGuard
 	}
+	if pattern, rhs := jsObjectBinding(rest); pattern != nil {
+		if startsTokens(rhs, "await", response, ".", "json", "(", ")") && jsClientStatementEnd(rhs, 6) {
+			for _, read := range jsBoundReads(path, pattern, rhs[3].line, 0) {
+				c.record(call, read)
+			}
+		}
+		return
+	}
 	object, init, ok := jsConstBinding(rest)
 	if !ok || object == response || !startsTokens(init, "await", response, ".", "json", "(", ")") {
 		return
@@ -72,6 +84,14 @@ func (c *jsClientIndex) fetchReads(call, path string, tokens []jsToken, i int, a
 	// Stay in a straight line. Stop at the first expression that can
 	// transform the response, mutate it or change control flow.
 	for range 16 {
+		if pattern, rhs := jsObjectBinding(rest); pattern != nil {
+			if startsTokens(rhs, object) && jsClientStatementEnd(rhs, 1) {
+				for _, read := range jsBoundReads(path, pattern, decode, 0) {
+					c.record(call, read)
+				}
+			}
+			return
+		}
 		returning := startsTokens(rest, "return")
 		var expr []jsToken
 		if returning {
@@ -92,6 +112,12 @@ func (c *jsClientIndex) fetchReads(call, path string, tokens []jsToken, i int, a
 		case startsTokens(expr, object, "?", "."):
 			expr = expr[3:]
 		default:
+			return
+		}
+		if len(expr) >= 4 && jsPlainProperty(expr[0]) && startsTokens(expr[1:], "?", "?") && !startsTokens(expr[3:], "=") {
+			read := jsResponseRead(path, decode, expr[0])
+			read.describeUse(expr[1:])
+			c.record(call, read)
 			return
 		}
 		if returning {
@@ -143,6 +169,7 @@ func jsReadField(path string, body int, rest []jsToken) *ResponseRead {
 		return nil
 	}
 	read := jsResponseRead(path, body, field)
+	read.describeUse(rest[1:])
 	return &read
 }
 

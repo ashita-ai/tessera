@@ -50,14 +50,14 @@ func TestJSClientReads(t *testing.T) {
 		reads      []ResponseRead
 	}{
 		{"query", jsPageFixture, "7", []ResponseRead{
-			{ClientCall: file + "6", Body: file + "4", Location: file + "9", Field: "title"},
+			{ClientCall: file + "6", Body: file + "4", Location: file + "9", Field: "title", Fallback: "nullish"},
 			{ClientCall: file + "6", Body: file + "4", Location: file + "10", Field: "owner"},
 		}},
 		{"await", `import {store} from "../client"
 async function Page(){
  const response = await store.one("123");
  return response.title.toUpperCase();
-}`, "7", []ResponseRead{{ClientCall: file + "3", Body: file + "3", Location: file + "4", Field: "title"}}},
+}`, "7", []ResponseRead{{ClientCall: file + "3", Body: file + "3", Location: file + "4", Field: "title", Method: "toUpperCase"}}},
 		{"named", `import {getBook as lookup} from "../client.ts";
 async function Page(){
  const row = await lookup(id);
@@ -66,7 +66,7 @@ async function Page(){
 		{"reference", `import { store } from "@/client";
 import { useQuery } from "@tanstack/react-query";
 const { data } = useQuery({queryKey:["all"], queryFn:store.all});
-const names = data?.items ?? [];`, "8", []ResponseRead{{ClientCall: file + "3", Body: file + "3", Location: file + "4", Field: "items"}}},
+const names = data?.items ?? [];`, "8", []ResponseRead{{ClientCall: file + "3", Body: file + "3", Location: file + "4", Field: "items", Fallback: "nullish"}}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
