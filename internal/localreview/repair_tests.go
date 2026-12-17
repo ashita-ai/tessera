@@ -27,10 +27,11 @@ func (p *Project) findTests(ctx context.Context, report *RepairReport) error {
 	routes := map[string][]discovery.TestCandidate{}
 	near := map[string]bool{}
 	for _, task := range report.Tasks {
-		if !logTemplate.MatchString(task.operation) {
+		op := task.OperationKey()
+		if !logTemplate.MatchString(op) {
 			continue
 		}
-		routes[task.operation] = nil
+		routes[op] = nil
 		for _, loc := range []string{task.Path, task.Caller} {
 			file, _ := routeLocation(loc)
 			if file == "" {
@@ -122,7 +123,7 @@ func (p *Project) findTests(ctx context.Context, report *RepairReport) error {
 	}
 	for i := range report.Tasks {
 		t := &report.Tasks[i]
-		t.Candidates = routes[t.operation]
+		t.Candidates = routes[t.OperationKey()]
 	}
 	return nil
 }

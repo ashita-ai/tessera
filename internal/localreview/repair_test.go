@@ -165,3 +165,22 @@ paths:
 		t.Fatal(updated, err)
 	}
 }
+
+func TestRepairOperationScope(t *testing.T) {
+	f := BriefFinding{Operation: "GET /books", Rule: "RESPONSE_ENUM_VALUE_ADDED", Kind: "warning"}
+	task := repairTask(f)
+	if task.Operation != f.Operation || task.OperationKey() != f.Operation || !strings.Contains(task.Test, "known value") || task.Order != "" {
+		t.Fatalf("single operation %+v", task)
+	}
+	f.Watch = &WatchArguments{Operation: f.Operation}
+	task = repairTask(f)
+	if task.Operation != "" || task.OperationKey() != f.Operation {
+		t.Fatalf("watch should already carry the operation %+v", task)
+	}
+	f.Watch, f.Operation = nil, ""
+	f.Evidence = []BriefEvidence{{Kind: "operation", Operation: "GET /books"}, {Kind: "operation", Operation: "GET /authors"}}
+	task = repairTask(f)
+	if task.OperationKey() != "" || len(task.Examples) != 2 || task.Examples[1] != "GET /authors" {
+		t.Fatalf("group %+v", task)
+	}
+}

@@ -124,6 +124,12 @@ func writeRepairText(w io.Writer, p localreview.RepairReport) error {
 	}
 	for _, task := range p.Tasks {
 		fmt.Fprintf(w, "\n%s  %s  %s\n%s\n", task.Rule, task.ID, task.State, task.Summary)
+		if op := task.OperationKey(); op != "" {
+			fmt.Fprintln(w, "  Operation ", op)
+		}
+		for _, op := range task.Examples {
+			fmt.Fprintln(w, "  Example operation ", op)
+		}
 		if task.Path != "" {
 			fmt.Fprintln(w, "  Source ", task.Path)
 		}

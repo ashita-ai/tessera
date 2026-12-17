@@ -419,6 +419,8 @@ Run `tessera repair -f text` in a Git checkout or call `tessera_repair` in a loc
 2. Exercise both orders. For `consumer_first`, keep the existing provider behavior while readers learn both shapes. For `provider_first`, first add support to the provider while preserving older clients. Test rollback too. These are proposed sequences. Confirm the deployed versions separately.
 3. Change the code. Submit the returned `recheck_arguments` directly to `tessera_repair`. The session retains the two most recent distinct repair comparisons. It stores identifiers in memory. A new session requires a fresh comparison. Use the same baseline and policy.
 
+Look for the operation in `watch_arguments.operation` or the task’s own `operation`. A shared warning can show several `example_operations`. Page through its review evidence to check the rest. Test search skips groups with no single operation.
+
 If many blocked contracts reference the same sibling file, the short plan shows one example per revision and delta state. `other_blocked_contracts` counts the other files in that group. Check `unresolved_reference.side` and `lines` in the example. The full review and delta retain every finding, and a focused `finding_id` still works for each file. Resolving one reference can reveal further blockers.
 
 To find existing tests, pass `{"tests":true}` to `tessera_repair` or run `tessera repair --tests -f text`. The optional search reads tracked Go, Python, JavaScript and TypeScript test files from the candidate revision. It looks for the exact method and path in each displayed task. A literal may belong to a fixture or a different service. Dynamic URLs and concrete IDs in place of path parameters can be missed.

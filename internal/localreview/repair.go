@@ -34,7 +34,8 @@ type RepairReport struct {
 }
 
 type RepairTask struct {
-	operation  string
+	Operation  string                    `json:"operation,omitempty"`
+	Examples   []string                  `json:"example_operations,omitempty"`
 	Reference  *ReferenceSites           `json:"unresolved_reference,omitempty"`
 	Related    int                       `json:"other_blocked_contracts,omitempty"`
 	Candidates []discovery.TestCandidate `json:"test_candidates,omitempty"`
@@ -53,6 +54,15 @@ type RepairTask struct {
 	Test       string                    `json:"test"`
 	Fixture    *RepairFixture            `json:"synthetic_fields,omitempty"`
 	Witness    *wire.Witness             `json:"field_test,omitempty"`
+}
+
+// OperationKey returns the single operation, including when the watch
+// already carries it. A group of operations has no single test target.
+func (t RepairTask) OperationKey() string {
+	if t.Operation == "" && t.Watch != nil {
+		return t.Watch.Operation
+	}
+	return t.Operation
 }
 
 type RepairFixture struct {
@@ -79,11 +89,17 @@ func fixtureValue(kind string) (any, bool) {
 }
 
 func repairTask(f BriefFinding) RepairTask {
-	t := RepairTask{operation: f.Operation, Reference: f.Reference, ID: f.ID, Kind: f.Kind, Rule: f.Rule, Summary: f.Summary, Path: f.Path, Test: f.Action, Watch: f.Watch, Witness: f.FieldTest}
+	t := RepairTask{Reference: f.Reference, ID: f.ID, Kind: f.Kind, Rule: f.Rule, Summary: f.Summary, Path: f.Path, Test: f.Action, Watch: f.Watch, Witness: f.FieldTest}
+	if t.Watch == nil || t.Watch.Operation != f.Operation {
+		t.Operation = f.Operation
+	}
 	if key := repairKey(f); key != f.ID {
 		t.Key = key
 	}
 	for _, e := range f.Evidence {
+		if e.Kind == "operation" && t.OperationKey() == "" && e.Operation != "" {
+			t.Examples = append(t.Examples, e.Operation)
+		}
 		if e.Kind == "encode" && f.Rule == "GO_RESPONSE_TYPE_CHANGED" && f.Field != "" {
 			old, ok := fixtureValue(e.BaseType)
 			next, known := fixtureValue(e.TargetType)
@@ -109,6 +125,8 @@ func repairTask(f BriefFinding) RepairTask {
 		}
 	}
 	switch f.Rule {
+	case "RESPONSE_ENUM_VALUE_ADDED":
+		t.Test = "Send complete responses with the new value and a known value to the old client. Assert decoding and the selected branch in each case."
 	case "GO_RESPONSE_READER_FIRST", "NEW_ROUTE_CALL":
 		t.Order = "provider_first"
 	case "GO_RESPONSE_TYPE_CHANGED", "GO_RESPONSE_KEY_REMOVED", "GO_RESPONSE_KEY_MADE_OPTIONAL", "REGISTRATION_MISSING", "RESPONSE_FIELD_REMOVED", "RESPONSE_FIELD_MADE_OPTIONAL":
