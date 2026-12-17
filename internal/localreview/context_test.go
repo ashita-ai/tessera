@@ -189,7 +189,7 @@ func register(){
 		t.Fatalf("literal or address incorrectly handled: %+v", got)
 	}
 	for _, v := range []string{"GET https://user:password@example.org", "GET /member/@me?token=sensitive", "GET /" + strings.Repeat("x", 256)} {
-		got.add(ContextHit{Producer: "accounts", Operation: v}, "")
+		got.add(ContextHit{Producer: "accounts", Operation: v})
 	}
 	if len(got.Results) != 1 || got.Coverage.FilteredEntries != 4 {
 		t.Fatal("returned unsafe or unbounded entries")

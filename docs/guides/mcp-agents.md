@@ -217,6 +217,33 @@ Substitute the file and one-based line from your checkout. In a local source pre
 
 For an unresolved line with `dynamic_path`, inspect the client request at `call`. Count path segments from one after the leading slash. For example, in `/orders/{id}/assign/{kind}`, segment 4 might be `team` or `user`. Compare the runtime value with the listed registrations. These candidates never establish a caller or generate a watch. The diagnostic covers a single varying literal on one service, with two to five possible registrations and no explicit host or environment binding.
 
+### Compare request logs with source
+
+Use `tessera_context` when a log or trace tool has supplied **aggregate counts** for a single service, environment and time window. Group only request completion events by registered route template, method and status. A request can produce many other log lines. Keep missing route labels in a separate group per status. Avoid raw URLs, identifiers, headers and log messages. Tessera makes no telemetry queries and stores no counts.
+
+```json
+{
+  "traffic": [
+    {"service":"catalog","route":"GET /books/{id}","status":200,"count":240},
+    {"service":"catalog","route":"GET /books/{id}","status":404,"count":3},
+    {"service":"catalog","route":"POST /books","status":202,"count":12},
+    {"status":401,"count":8}
+  ]
+}
+```
+
+Send 1–100 groups. Include the method once in `route`. Use `service` to narrow to a known local producer. Omit search and pagination arguments. Results group identical service and route pairs, preserve counts by status, and reference zero-based input indices in `rows`. Unmatched values are omitted from the response.
+
+- `matched` counts records with one candidate registration. `parameter_shape` allows different names in brace parameters. A literal ID does not match a parameter.
+- `ambiguous` counts records with several candidates. Check service ownership before attributing a call.
+- `unmatched` counts labeled records with no local registration. Check the deployed SHA, proxy rewrites and gaps in discovery.
+- `without_route` counts records lacking a route label. Investigate why instrumentation lacks a label separately.
+
+For a pinned comparison, start the local MCP server with `--base <old-sha> --head <new-sha>` and add `"compare_base":true`. An unmatched route with a single registration in the base returns `base_registration` and `watch_arguments`. Pass these arguments to `tessera_watch` and add an unaffected `control_operation` on the same service. Verify both SHAs. The `baseline_only` count is a subset of `unmatched`.
+
+The counts describe the submitted records. Duplicate events, sampling and suppression of routine successes can distort rates. Confirm deployment and logging coverage before claiming a regression. This lookup neither establishes a caller dependency nor changes a review decision.
+
+
 ### Follow a request through an Axum dispatcher
 
 One registration can serve several paths. For example, a handler for `POST /parcel/{op}` can pass `uri.path()` to a function that checks `"/parcel/ship"`. Try these requests in a project with that structure.

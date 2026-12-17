@@ -1,0 +1,174 @@
+package localreview
+
+import (
+	"context"
+	"fmt"
+	"regexp"
+	"strings"
+
+	"github.com/ashita-ai/tessera/internal/discovery"
+	"github.com/ashita-ai/tessera/internal/mcp"
+)
+
+// TrafficReport accounts for the supplied records, including missing route
+// labels. Counts are never persisted as telemetry or used by the review gate.
+type TrafficReport struct {
+	Base         string          `json:"base_commit,omitempty"`
+	BaselineOnly int64           `json:"baseline_only,omitempty"`
+	Scope        string          `json:"scope"`
+	Commit       string          `json:"commit,omitempty"`
+	Coverage     ContextCoverage `json:"coverage"`
+	Records      int64           `json:"records"`
+	Matched      int64           `json:"matched"`
+	Ambiguous    int64           `json:"ambiguous"`
+	Unmatched    int64           `json:"unmatched"`
+	WithoutRoute int64           `json:"without_route"`
+	Results      []TrafficMatch  `json:"results"`
+	Unknowns     []string        `json:"unknowns"`
+}
+
+type TrafficMatch struct {
+	BaseMatch        string          `json:"base_match,omitempty"`
+	BaseRegistration string          `json:"base_registration,omitempty"`
+	Watch            *WatchArguments `json:"watch_arguments,omitempty"`
+	Rows             []int           `json:"rows"`
+	StatusCounts     map[int]int64   `json:"status_counts"`
+	Match            string          `json:"match"`
+	Candidates       int             `json:"candidates,omitempty"`
+	Producer         string          `json:"producer,omitempty"`
+	Operation        string          `json:"operation,omitempty"`
+	Registration     string          `json:"registration,omitempty"`
+	Handler          string          `json:"handler,omitempty"`
+	SpecPath         string          `json:"spec_path,omitempty"`
+}
+
+var logTemplate = regexp.MustCompile(`^(GET|HEAD|POST|PUT|PATCH|DELETE|OPTIONS|TRACE|CONNECT) /[a-zA-Z0-9_./:@{}~-]*$`)
+
+func (p *Project) Traffic(ctx context.Context, rows []mcp.TrafficRow, compareBase bool) (any, error) {
+	if compareBase && (p.SourceOnly() || p.head == "" || p.base == "") {
+		return nil, fmt.Errorf("compare_base requires a Git project started with --head")
+	}
+	for i, r := range rows {
+		if r.Service != "" && !contextName.MatchString(r.Service) || len(r.Service) > 256 ||
+			r.Route != "" && (!logTemplate.MatchString(r.Route) || strings.Contains(r.Route, "//") || !safeContextHit(ContextHit{Producer: "local", Operation: r.Route})) {
+			return nil, fmt.Errorf("traffic[%d] requires a service name and a method plus registered path template when provided. Omit the route if unavailable. Exclude URLs, arguments and personal data", i)
+		}
+	}
+	idx, err := p.localContext(ctx)
+	if err != nil {
+		return nil, err
+	}
+	report := matchTraffic(idx.base, rows)
+	if !compareBase {
+		return report, nil
+	}
+	report.Base = p.base
+	if report.Unmatched == 0 {
+		return report, nil
+	}
+	baseline := Project{dir: p.dir, head: p.base}
+	before, err := baseline.localContext(ctx)
+	if err != nil {
+		return nil, err
+	}
+	previous := matchTraffic(before.base, rows)
+	// Both reports group the same input in first-occurrence order.
+	for i, old := range previous.Results {
+		hit := &report.Results[i]
+		if hit.Match != "unmatched" {
+			continue
+		}
+		hit.BaseMatch = old.Match
+		if old.Registration == "" {
+			continue
+		}
+		hit.BaseRegistration = old.Registration
+		hit.Watch = &WatchArguments{ExpectedBase: p.base, ExpectedHead: p.head, Service: old.Producer, Operation: old.Operation, SpecPath: old.SpecPath}
+		for _, n := range hit.StatusCounts {
+			report.BaselineOnly += n
+		}
+	}
+	if report.BaselineOnly > 0 {
+		report.Unknowns = append(report.Unknowns, "Baseline-only records are included in unmatched. Run tessera_watch and verify the deployed revision before inferring removal.")
+	}
+	return report, nil
+}
+
+type routeIdentity struct{ producer, operation, registration string }
+
+func matchTraffic(source CheckoutContext, rows []mcp.TrafficRow) TrafficReport {
+	result := TrafficReport{Scope: source.Scope, Commit: source.Commit, Coverage: source.Coverage, Unknowns: []string{
+		"Counts reflect supplied log records only. Sampling, omitted successes and duplicates can skew rates. The deployed revision and caller are unverified.",
+		"Rows are zero-based input indices. Only local registrations are compared. Check unmatched and ambiguous patterns before attributing traffic.",
+	}}
+	if source.Scope == "working_tree" {
+		result.Unknowns = append(result.Unknowns, "Working files may include untracked changes.")
+	}
+	if source.Coverage.FilteredEntries > 0 || source.Coverage.InvalidSpecs > 0 {
+		result.Unknowns = append(result.Unknowns, "Filtered entries or invalid contracts limit coverage.")
+	}
+	// Deduplicate repeated caller hits without combining different producers,
+	// routes or source locations. Never infer an endpoint from a concrete ID.
+	index := map[string]map[routeIdentity]ContextHit{}
+	for _, hit := range source.Results {
+		if hit.Registration == "" {
+			continue
+		}
+		op := hit.Route
+		if op == "" {
+			op = hit.Operation
+		}
+		shape := discovery.NamedRouteShape(op)
+		if index[shape] == nil {
+			index[shape] = map[routeIdentity]ContextHit{}
+		}
+		index[shape][routeIdentity{hit.Producer, op, hit.Registration}] = hit
+	}
+	groups := map[reviewOperation]int{}
+	for i, row := range rows {
+		result.Records += row.Count
+		key := reviewOperation{row.Service, row.Route}
+		n, ok := groups[key]
+		if !ok {
+			n = len(result.Results)
+			groups[key] = n
+			m := TrafficMatch{Match: "unmatched", StatusCounts: map[int]int64{}}
+			var candidate ContextHit
+			for id, hit := range index[discovery.NamedRouteShape(row.Route)] {
+				if row.Service == "" || row.Service == id.producer {
+					candidate = hit
+					m.Candidates++
+				}
+			}
+			switch {
+			case row.Route == "":
+				m.Match = "without_route"
+			case m.Candidates > 1:
+				m.Match = "ambiguous"
+			case m.Candidates == 1:
+				m.Match = "exact"
+				if candidate.Operation != row.Route && candidate.Route != row.Route {
+					m.Match = "parameter_shape"
+				}
+				m.Producer, m.Operation, m.Registration = candidate.Producer, candidate.Operation, candidate.Registration
+				m.Handler, m.SpecPath = candidate.Handler, candidate.SpecPath
+				m.Candidates = 0
+			}
+			result.Results = append(result.Results, m)
+		}
+		m := &result.Results[n]
+		m.Rows = append(m.Rows, i)
+		m.StatusCounts[row.Status] += row.Count
+		switch m.Match {
+		case "without_route":
+			result.WithoutRoute += row.Count
+		case "ambiguous":
+			result.Ambiguous += row.Count
+		case "unmatched":
+			result.Unmatched += row.Count
+		default:
+			result.Matched += row.Count
+		}
+	}
+	return result
+}

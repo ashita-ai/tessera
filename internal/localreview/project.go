@@ -28,6 +28,7 @@ type Project struct {
 	listed          map[string]string
 	callers         reviewCallerIndex
 	impact          *impactIndex
+	pinnedContext   *contextIndex
 	pinnedReview    *Report
 	pinnedWatch     *Report
 	historyWindow   *History

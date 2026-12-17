@@ -108,26 +108,13 @@ func (p *Project) Context(ctx context.Context, query string, limit, offset int) 
 		return nil, errors.New("offset must be nonnegative")
 	}
 	limit = min(limit, 20)
-	result := CheckoutContext{Scope: "working_tree", Commit: p.head, Results: []ContextHit{},
-		Unknowns: []string{"Static evidence only. Dynamic routes, external callers and live traffic may be missing."}}
-	if p.workspace != nil {
-		result.Scope = "workspace"
-		result.Unknowns = append(result.Unknowns, workspaceScopeNote)
-	} else if p.SourceOnly() {
-		result.Unknowns = append(result.Unknowns, directoryScopeNote)
-	} else if p.head != "" {
-		result.Scope = "commit"
-	} else {
-		result.Unknowns = append(result.Unknowns, "Includes untracked source. Review compares tracked files only.")
-	}
-	q := strings.ToLower(strings.TrimSpace(query))
-	var localProducers []string
-	err := p.scanProject(ctx, func(tree fs.FS, found *discovery.AutoDetectResult) {
-		localProducers = result.collect(tree, found, q)
-	})
+	idx, err := p.localContext(ctx)
 	if err != nil {
 		return nil, err
 	}
+	q := strings.ToLower(strings.TrimSpace(query))
+	result := idx.search(q)
+	localProducers := idx.producers
 	if p.server != nil && len(localProducers) > 0 {
 		if len(localProducers) > maxServerContextProducers {
 			localProducers = localProducers[:maxServerContextProducers]
@@ -154,7 +141,9 @@ func (p *Project) Context(ctx context.Context, query string, limit, offset int) 
 				if op != "" && op != "*" {
 					hit.Operation = op
 				}
-				result.add(hit, q)
+				if hit.matches(q) {
+					result.add(hit)
+				}
 			}
 		}
 	}
@@ -219,7 +208,83 @@ func (p *Project) scanAt(ctx context.Context, commit string, visit func(fs.FS, *
 	return nil
 }
 
-func (r *CheckoutContext) collect(tree fs.FS, found *discovery.AutoDetectResult, query string) []string {
+// Keep only the projected local entries for a fixed commit. A search owns its
+// display slices. Live server data and working files must be read again.
+type contextIndex struct {
+	base      CheckoutContext
+	producers []string
+	paths     []pathEntry
+}
+type pathEntry struct {
+	hit      ContextHit
+	requests []discovery.RequestHint
+}
+
+func (p *Project) localContext(ctx context.Context) (*contextIndex, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if p.pinnedContext != nil && p.head != "" && p.pinnedContext.base.Commit == p.head {
+		return p.pinnedContext, nil
+	}
+	result := CheckoutContext{Scope: "working_tree", Commit: p.head, Results: []ContextHit{},
+		Unknowns: []string{"Static evidence only. Dynamic routes, external callers and live traffic may be missing."}}
+	if p.workspace != nil {
+		result.Scope = "workspace"
+		result.Unknowns = append(result.Unknowns, workspaceScopeNote)
+	} else if p.SourceOnly() {
+		result.Unknowns = append(result.Unknowns, directoryScopeNote)
+	} else if p.head != "" {
+		result.Scope = "commit"
+	} else {
+		result.Unknowns = append(result.Unknowns, "Includes untracked source. Review compares tracked files only.")
+	}
+
+	index := &contextIndex{base: result}
+	err := p.scanProject(ctx, func(tree fs.FS, found *discovery.AutoDetectResult) {
+		index.producers = index.collect(tree, found)
+	})
+	if err != nil {
+		return nil, err
+	}
+	if p.head != "" && len(index.base.Results)+len(index.paths) <= 50000 {
+		p.pinnedContext = index
+	}
+	return index, nil
+}
+
+func (index *contextIndex) search(query string) CheckoutContext {
+	r := index.base
+	r.Unknowns = slices.Clone(r.Unknowns)
+	r.Results = []ContextHit{}
+	for _, hit := range index.base.Results {
+		if query == "" || hit.matches(query) {
+			r.Results = append(r.Results, hit)
+		}
+	}
+	if query == "" {
+		return r
+	}
+	for _, entry := range index.paths {
+		branch := entry.hit
+		method, _, _ := strings.Cut(branch.Operation, " ")
+		for _, req := range entry.requests {
+			if branch.RequestHint == "" || strings.Contains(strings.ToLower(req.Invocation), query) || strings.Contains(strings.ToLower(req.Request), query) {
+				branch.RequestHint, branch.InvocationHint = req.Request, req.Invocation
+			}
+		}
+		for _, field := range []string{method + " " + branch.CheckedPath, branch.CheckLocation, branch.CheckFunction, branch.RequestHint, branch.InvocationHint} {
+			if strings.Contains(strings.ToLower(field), query) {
+				r.add(branch)
+				break
+			}
+		}
+	}
+	return r
+}
+
+func (index *contextIndex) collect(tree fs.FS, found *discovery.AutoDetectResult) []string {
+	r := &index.base
 	idx := indexReviewCallers(found)
 	r.Coverage = ContextCoverage{Specs: len(found.Specs), InvalidSpecs: len(idx.unreadable), MatchedOperations: len(found.RouteMatches)}
 	matches := map[reviewOperation]domain.RouteMatch{}
@@ -249,27 +314,13 @@ func (r *CheckoutContext) collect(tree fs.FS, found *discovery.AutoDetectResult,
 			if span, ok := rust[loc]; ok {
 				row.Handler = span.Name
 				row.PathChecks = len(checks[loc])
-				if query != "" {
-					method, _, _ := strings.Cut(route, " ")
-					for _, check := range checks[loc] {
-						branch := row
-						branch.Source = "path_check"
-						branch.CheckedPath = check.Path
-						branch.CheckLocation = fmt.Sprintf("%s:%d", span.File, check.Line)
-						branch.CheckFunction = check.Function
-						for _, req := range check.PossibleRequests {
-							if branch.RequestHint == "" || strings.Contains(strings.ToLower(req.Invocation), query) {
-								branch.RequestHint = req.Request
-								branch.InvocationHint = req.Invocation
-							}
-						}
-						for _, field := range []string{method + " " + check.Path, branch.CheckLocation, branch.CheckFunction, branch.RequestHint, branch.InvocationHint} {
-							if strings.Contains(strings.ToLower(field), query) {
-								r.add(branch, "")
-								break
-							}
-						}
-					}
+				for _, check := range checks[loc] {
+					branch := row
+					branch.Source = "path_check"
+					branch.CheckedPath = check.Path
+					branch.CheckLocation = fmt.Sprintf("%s:%d", span.File, check.Line)
+					branch.CheckFunction = check.Function
+					index.paths = append(index.paths, pathEntry{branch, check.PossibleRequests})
 				}
 			}
 			k := reviewOperation{service, row.Operation}
@@ -295,7 +346,7 @@ func (r *CheckoutContext) collect(tree fs.FS, found *discovery.AutoDetectResult,
 			hit := base
 			hit.Source, hit.Consumer, hit.Call = d.Source, d.Consumer, d.Evidence
 			r.Coverage.CallerLinks++
-			r.add(hit, query)
+			r.add(hit)
 		}
 	}
 	// Service-level dependencies explain architecture without claiming
@@ -312,14 +363,14 @@ func (r *CheckoutContext) collect(tree fs.FS, found *discovery.AutoDetectResult,
 			}
 		}
 		r.Coverage.ServiceLinks++
-		r.add(hit, query)
+		r.add(hit)
 	}
 	if r.Coverage.ServiceLinks > 0 {
 		r.Unknowns = append(r.Unknowns, "Service links without a call site are declarations or inferences. They do not prove an operation was called.")
 	}
 	for _, rows := range ops {
 		for _, hit := range rows {
-			r.add(hit, query)
+			r.add(hit)
 		}
 	}
 	for _, spec := range found.Specs {
@@ -328,7 +379,7 @@ func (r *CheckoutContext) collect(tree fs.FS, found *discovery.AutoDetectResult,
 			if idx.unreadable[spec.RelPath] != nil {
 				source = "unreadable_spec"
 			}
-			r.add(ContextHit{Source: source, Producer: spec.ServiceName, SpecPath: spec.RelPath}, query)
+			r.add(ContextHit{Source: source, Producer: spec.ServiceName, SpecPath: spec.RelPath})
 		}
 	}
 	producerSet := map[string]bool{}
@@ -342,7 +393,7 @@ func (r *CheckoutContext) collect(tree fs.FS, found *discovery.AutoDetectResult,
 	for _, s := range found.Services {
 		if s.Kind == domain.NodeService {
 			r.Coverage.Services++
-			r.add(ContextHit{Source: "service", Producer: s.Name, ServiceRoot: s.RootPath}, query)
+			r.add(ContextHit{Source: "service", Producer: s.Name, ServiceRoot: s.RootPath})
 			addProducer(s.Name)
 		}
 	}
@@ -441,18 +492,21 @@ func safeContextHit(hit ContextHit) bool {
 	return true
 }
 
-func (r *CheckoutContext) add(hit ContextHit, query string) {
+func (r *CheckoutContext) add(hit ContextHit) {
 	if !safeContextHit(hit) {
 		r.Coverage.FilteredEntries++
 		return
 	}
-	match := query == ""
+	r.Results = append(r.Results, hit)
+}
+func (hit ContextHit) matches(query string) bool {
+	if query == "" {
+		return true
+	}
 	for _, v := range []string{hit.RequestHint, hit.InvocationHint, hit.CheckedPath, hit.CheckFunction, hit.CheckLocation, hit.Producer, hit.Consumer, hit.Operation, hit.Route, hit.Call, hit.Registration, hit.Handler, hit.SpecPath, hit.ServiceRoot, hit.Declaration} {
-		if !match && strings.Contains(strings.ToLower(v), query) {
-			match = true
+		if strings.Contains(strings.ToLower(v), query) {
+			return true
 		}
 	}
-	if match {
-		r.Results = append(r.Results, hit)
-	}
+	return false
 }
