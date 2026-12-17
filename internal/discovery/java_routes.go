@@ -114,7 +114,9 @@ func javaTokens(src string) []jsToken {
 	s.Init(strings.NewReader(src))
 	s.Mode = scanner.ScanIdents | scanner.ScanStrings | scanner.ScanChars | scanner.ScanComments | scanner.SkipComments
 	s.Error = func(*scanner.Scanner, string) {}
-	var tokens []jsToken
+	// Reserve a typical token stream once. Bound the initial allocation
+	// for text blocks, long comments and invalid input.
+	tokens := make([]jsToken, 0, min(len(src)/6, 4096))
 	for kind := s.Scan(); kind != scanner.EOF; kind = s.Scan() {
 		if s.ErrorCount != 0 || len(tokens) >= 65536 {
 			return nil

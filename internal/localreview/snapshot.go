@@ -105,11 +105,12 @@ func visitSnapshot(ctx context.Context, dir string, blobs []reviewBlob, visit fu
 			ids.WriteByte('\n')
 		}
 		err = snapshotGit(ctx, dir, []string{"cat-file", "--batch"}, strings.NewReader(ids.String()), func(r *bufio.Reader) error {
+			buf := make([]byte, 32<<10)
 			for _, b := range blobs {
 				if err := ctx.Err(); err != nil {
 					return err
 				}
-				if err := b.write(archive, r); err != nil {
+				if err := b.write(archive, r, buf); err != nil {
 					return fmt.Errorf("read %q: %w", b.name, err)
 				}
 			}
@@ -211,7 +212,7 @@ func readSelectedTree(r *bufio.Reader, include func(string) bool) ([]reviewBlob,
 	}
 }
 
-func (b reviewBlob) write(archive *zip.Writer, r *bufio.Reader) error {
+func (b reviewBlob) write(archive *zip.Writer, r *bufio.Reader, buf []byte) error {
 	header, err := r.ReadSlice('\n')
 	if err != nil || string(header) != fmt.Sprintf("%s blob %d\n", b.oid, b.size) {
 		return errors.New("Git blob is missing or inconsistent. Check that the repository is complete locally")
@@ -222,8 +223,10 @@ func (b reviewBlob) write(archive *zip.Writer, r *bufio.Reader) error {
 	if err != nil {
 		return err
 	}
-	if _, err := io.CopyN(file, r, b.size); err != nil {
+	if n, err := io.CopyBuffer(file, io.LimitReader(r, b.size), buf); err != nil {
 		return err
+	} else if n != b.size {
+		return io.ErrUnexpectedEOF
 	}
 	if delim, err := r.ReadByte(); err != nil || delim != '\n' {
 		return errors.New("invalid Git blob terminator")

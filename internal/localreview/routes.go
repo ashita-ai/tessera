@@ -35,7 +35,9 @@ func newReviewRouteScan(commit string) *RouteScan {
 	}
 }
 
-func (r *Report) compareRoutes(ctx context.Context, dir string, base *reviewCallerIndex) error {
+type targetVisitor func(fs.FS, *discovery.AutoDetectResult)
+
+func (r *Report) compareRoutes(ctx context.Context, dir string, base *reviewCallerIndex, visit targetVisitor) error {
 	scan, head, candidate, edits := r.RouteScan, r.HeadCommit, r.candidate, r.edits
 	project, err := filepath.Abs(dir)
 	if err != nil {
@@ -75,6 +77,9 @@ func (r *Report) compareRoutes(ctx context.Context, dir string, base *reviewCall
 			})
 		}
 		scan.Responses = slices.DeleteFunc(scan.Responses, func(c discovery.ResponseMapChange) bool { return !c.WriterRisk() && len(c.NewReads) == 0 })
+		if visit != nil && ctx.Err() == nil {
+			visit(&contextTree{ctx: ctx, snapshot: tree}, current)
+		}
 		return ctx.Err()
 	}
 	if head != "" {

@@ -1964,6 +1964,9 @@ var (
 )
 
 func (idx *queueContractIndex) observeJVM(svcName, relPath, content string, isKotlin bool, svcEnvs map[string]string) {
+	if !strings.Contains(content, ".kafka.") {
+		return
+	}
 	masked := maskCStyleComments(content)
 	hasKafka := false
 	for _, m := range reJVMImport.FindAllStringSubmatch(masked, -1) {

@@ -1924,6 +1924,10 @@ var (
 )
 
 func (idx *workflowContractIndex) observeJava(svcName, relPath, content string, svcEnvs map[string]string) {
+	// The import matcher below requires a contiguous package prefix.
+	if !strings.Contains(content, "io.temporal.") && !strings.Contains(content, "dev.dbos.") {
+		return
+	}
 	masked := maskCStyleComments(content)
 	var hasTemporal, hasDBOS bool
 	for _, m := range reJVMImport.FindAllStringSubmatch(masked, -1) {

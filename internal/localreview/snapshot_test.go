@@ -189,7 +189,7 @@ func TestReviewSnapshotInvalidBatch(t *testing.T) {
 	b := reviewBlob{"a", strings.Repeat("b", 40), 3}
 	header := b.oid + " blob 3\n"
 	for _, data := range []string{b.oid + " missing\n", b.oid + " blob 4\ntext\n", header + "a", header + "abc!", strings.Repeat("f", 40) + " blob 3\nabc\n"} {
-		err := b.write(zip.NewWriter(io.Discard), bufio.NewReader(strings.NewReader(data)))
+		err := b.write(zip.NewWriter(io.Discard), bufio.NewReader(strings.NewReader(data)), make([]byte, 2))
 		if err == nil {
 			t.Fatalf("accepted corrupt batch %q", data)
 		}

@@ -27,12 +27,11 @@ type Project struct {
 	frozenBase      string
 	listed          map[string]string
 	callers         reviewCallerIndex
-	impact          *impactIndex
-	pinnedContext   *contextIndex
-	pinnedReview    *Report
-	pinnedWatch     *Report
-	historyWindow   *History
-	repairs         [2]*RepairSnapshot
+	sourceIndexes
+	pinnedReview  *Report
+	pinnedWatch   *Report
+	historyWindow *History
+	repairs       [2]*RepairSnapshot
 }
 
 func (p *Project) SourceOnly() bool { return p.workspace != nil || p.sourceOnly }
@@ -177,7 +176,14 @@ func (p *Project) loadReview(ctx context.Context, commit, expectedBase string, f
 	if err != nil {
 		return nil, errors.New("cannot compare tracked files. Check for a local Git baseline or use tessera_context to inspect the directory")
 	}
-	p.callers.annotate(ctx, p.dir, report, true)
+	// Reuse the candidate discovery pass only for the session's configured
+	// commit. History selections and working trees must never seed it.
+	var visit targetVisitor
+	indexes := p.sourceIndexes
+	if p.pinnedTarget(report.HeadCommit) {
+		visit = indexes.collect(p, nil)
+	}
+	p.callers.annotateTarget(ctx, p.dir, report, true, visit)
 	if p.server != nil {
 		report.enrichFromServer(ctx, p.dir, &p.callers, p.server)
 	}
@@ -186,6 +192,9 @@ func (p *Project) loadReview(ctx context.Context, commit, expectedBase string, f
 	}
 	if report.reusableForPages() {
 		p.pinnedReview = report
+		if visit != nil {
+			p.retainIndexes(indexes)
+		}
 	}
 	return report, nil
 }

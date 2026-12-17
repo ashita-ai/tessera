@@ -170,21 +170,21 @@ func (p *Project) impactMany(ctx context.Context, targetCommit string, queries [
 		limit = 5
 	}
 	var index *impactIndex
-	pinned := targetCommit != "" && targetCommit == p.head
-	if pinned {
+	if p.pinnedTarget(targetCommit) {
 		index = p.impact
-	}
-	if index == nil {
+		if index == nil {
+			indexes, err := p.scanIndexes(ctx, queries)
+			if err != nil {
+				return nil, err
+			}
+			index = indexes.impact
+		}
+	} else {
 		err := p.scanAt(ctx, targetCommit, func(tree fs.FS, found *discovery.AutoDetectResult) {
 			index = buildImpactIndex(tree, found, queries)
 		})
 		if err != nil {
 			return nil, err
-		}
-		// The fallback for a truncated Go index depends on the requested
-		// files. Reusing it would silently miss later locations.
-		if pinned && !index.wireTruncated {
-			p.impact = index
 		}
 	}
 	reports := make([]ImpactReport, len(queries))

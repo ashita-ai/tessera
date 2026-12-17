@@ -233,6 +233,18 @@ func (p *Project) localContext(ctx context.Context) (*contextIndex, error) {
 	if p.pinnedContext != nil && p.head != "" && p.pinnedContext.base.Commit == p.head {
 		return p.pinnedContext, nil
 	}
+	if p.pinnedTarget(p.head) {
+		idx, err := p.scanIndexes(ctx, nil)
+		return idx.pinnedContext, err
+	}
+	var index *contextIndex
+	err := p.scanProject(ctx, func(tree fs.FS, found *discovery.AutoDetectResult) {
+		index = p.buildContext(tree, found)
+	})
+	return index, err
+}
+
+func (p *Project) buildContext(tree fs.FS, found *discovery.AutoDetectResult) *contextIndex {
 	result := CheckoutContext{Scope: "working_tree", Commit: p.head, Results: []ContextHit{},
 		Unknowns: []string{"Static evidence only. Dynamic routes, external callers and live traffic may be missing."}}
 	if p.workspace != nil {
@@ -247,16 +259,8 @@ func (p *Project) localContext(ctx context.Context) (*contextIndex, error) {
 	}
 
 	index := &contextIndex{base: result}
-	err := p.scanProject(ctx, func(tree fs.FS, found *discovery.AutoDetectResult) {
-		index.producers = index.collect(tree, found)
-	})
-	if err != nil {
-		return nil, err
-	}
-	if p.head != "" && len(index.base.Results)+len(index.paths) <= 50000 {
-		p.pinnedContext = index
-	}
-	return index, nil
+	index.producers = index.collect(tree, found)
+	return index
 }
 
 func (index *contextIndex) search(query string) CheckoutContext {

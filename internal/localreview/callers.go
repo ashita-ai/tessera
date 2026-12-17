@@ -65,6 +65,10 @@ func (idx *reviewCallerIndex) indexBase(ctx context.Context, dir, commit string,
 }
 
 func (idx *reviewCallerIndex) annotate(ctx context.Context, dir string, r *Report, routes bool) {
+	idx.annotateTarget(ctx, dir, r, routes, nil)
+}
+
+func (idx *reviewCallerIndex) annotateTarget(ctx context.Context, dir string, r *Report, routes bool, visit targetVisitor) {
 	routes = routes || r.freeze
 	if routes {
 		r.RouteScan = newReviewRouteScan(r.BaseCommit)
@@ -106,7 +110,7 @@ func (idx *reviewCallerIndex) annotate(ctx context.Context, dir string, r *Repor
 			*r.candidate = *idx
 			return
 		}
-		if err := r.compareRoutes(ctx, dir, idx); err != nil {
+		if err := r.compareRoutes(ctx, dir, idx, visit); err != nil {
 			r.RouteScan.Error = err.Error()
 		} else if r.freeze {
 			r.compareRouteCallers(ctx, dir, idx.routes)
