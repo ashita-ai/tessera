@@ -28,7 +28,8 @@ type Project struct {
 	listed          map[string]string
 	callers         reviewCallerIndex
 	impact          *impactIndex
-	pinnedReview    *Report // last comparison, with candidate index only for watches
+	pinnedReview    *Report
+	pinnedWatch     *Report
 	historyWindow   *History
 }
 
@@ -44,7 +45,7 @@ func (p *Project) WithServer(cfg *ServerConfig) *Project {
 		copied := *cfg
 		p.server = &copied
 	}
-	p.pinnedReview = nil
+	p.pinnedReview, p.pinnedWatch = nil, nil
 	return p
 }
 
@@ -134,6 +135,19 @@ func (p *Project) checkedComparison(ctx context.Context, commit, expected string
 	return base, head, nil
 }
 
+// Agents alternate between finding pages and operation checks. Retain
+// at most one immutable pair, with a separate report for each use. A
+// watch requires candidate indexes and must never inherit server data
+// or the review's gate. Working files always require a fresh comparison.
+func (p *Project) retainPair(base, head string) {
+	for _, last := range []*Report{p.pinnedReview, p.pinnedWatch} {
+		if last != nil && (head == "" || last.HeadCommit != head || last.BaseCommit != base) {
+			p.pinnedReview, p.pinnedWatch = nil, nil
+			return
+		}
+	}
+}
+
 func (p *Project) loadReview(ctx context.Context, commit, expectedBase string, freeze bool) (*Report, error) {
 	base, head, selectionErr := p.checkedComparison(ctx, commit, expectedBase, freeze)
 	if selectionErr != nil {
@@ -145,7 +159,8 @@ func (p *Project) loadReview(ctx context.Context, commit, expectedBase string, f
 	// Local stdio requests are serialized. Only full Git object IDs can
 	// reuse the last comparison. Recompute the brief for each page and
 	// never reuse a working tree, even with a frozen baseline.
-	if last := p.pinnedReview; last != nil && last.candidate == nil && last.HeadCommit == head && last.BaseCommit == base && last.freeze == freeze {
+	p.retainPair(base, head)
+	if last := p.pinnedReview; last != nil && last.freeze == freeze {
 		return last, nil
 	}
 	p.pinnedReview = nil

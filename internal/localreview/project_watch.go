@@ -80,12 +80,13 @@ func (p *Project) Watch(ctx context.Context, request mcp.WatchRequest) (any, err
 	// Reuse both source indexes when checking multiple operations in the
 	// same committed range. A review has no candidate index. The policy,
 	// control, destination and preview are evaluated for every request.
-	report := p.pinnedReview
-	if report == nil || report.candidate == nil || report.HeadCommit != head || report.BaseCommit != base {
-		p.pinnedReview = nil
+	p.retainPair(base, head)
+	report := p.pinnedWatch
+	if report == nil || p.callers.commit != base {
+		p.pinnedWatch = nil
 		report, err = p.callers.watchComparison(ctx, p.dir, base, head)
 		if err == nil && report.reusableForPages() && p.callers.commit == report.BaseCommit {
-			p.pinnedReview = report
+			p.pinnedWatch = report
 		}
 	}
 	if err != nil || report.RouteScan == nil || report.RouteScan.Error != "" || p.callers.commit != report.BaseCommit {
