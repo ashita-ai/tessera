@@ -221,7 +221,10 @@ function build(shop) {
     assert.equal(call.possible_read.location, location);
     assert.equal(call.possible_read.field, reader ? "name" : "title");
     assert.equal(hit.operation, "GET /books/{id}");
-    const args = { ...hit.watch_arguments, mode: "any", control_operation: "GET /authors", expected_base: base };
+    const { expected_base: expectedBase, ...watchArguments } = hit.watch_arguments;
+    assert.equal(expectedBase, base);
+    assert.equal(watchArguments.expected_head, "working_tree");
+    const args = { ...hit.watch_arguments, mode: "any", control_operation: "GET /authors" };
     const request = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "tessera_watch", arguments: args } });
     const reply = execFileSync(binary, ["mcp", "--local", shop], { ...options, input: request + "\n" });
     const watch = JSON.parse(reply).result.structuredContent;
@@ -258,7 +261,7 @@ function build(shop) {
       schemaLine: schema.slice(0, schema.indexOf("required: [")).split("\n").length,
       schema: schema.slice(schema.indexOf("required: ["), schema.indexOf("  /authors:")).trimEnd().replaceAll("\n                ", "\n"),
       preflight: {
-        status: report.status, gate: report.gate, impact: report.impact.results[0],
+        status: report.status, gate: report.gate, impact: { ...hit, watch_arguments: watchArguments },
         findings: findings.map(({ rule, path, field_path, summary, action, evidence }) => ({
           rule, path, field_path, summary, action, evidence: array ? evidence : undefined,
         })),
@@ -267,6 +270,7 @@ function build(shop) {
       watch: { target: watch.target, control: watch.control },
     };
   }
+  assert.ok(!JSON.stringify(results).includes(base), "The offline lesson must omit temporary Git IDs.");
   return results;
 }
 
