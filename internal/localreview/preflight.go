@@ -273,7 +273,7 @@ func preflightMatchesFinding(f BriefFinding, file string, line int, impact Impac
 	fFile, fLine := splitFileLine(f.Path)
 	if fFile == file {
 		switch {
-		case f.Rule == "INVALID_CONTRACT", f.Rule == "CONTRACT_REMOVED", f.Rule == "GO_JSON_GAP":
+		case f.Rule == "SHARED_COMPONENT_CHANGED", f.Rule == "INVALID_CONTRACT", f.Rule == "CONTRACT_REMOVED", f.Rule == "GO_JSON_GAP":
 			return true
 		case f.Rule == "REGISTRATION_MISSING", impact.Total == 0:
 			if line == 0 || fLine == 0 || fLine == line {

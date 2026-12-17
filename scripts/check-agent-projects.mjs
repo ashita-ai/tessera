@@ -145,6 +145,22 @@ try {
     assert.equal(again.delta.remaining, 46);
     assert.equal(again.delta.resolved, 0);
   });
+  await replay("snowflakedb/snowflake-rest-api-specs", "356c7550dbbd89730bdf6107b7d9dbb2547aecec", async ({ first, call, line }) => {
+    assert.equal(first.gate, "pass");
+    assert.equal(first.status, "incomplete");
+    assert.equal(first.review.coverage.shared_component_gaps, 1);
+    assert.equal(first.review.coverage.breaking_changes, 0);
+    const [gap] = first.review.findings;
+    assert.equal(gap.rule, "SHARED_COMPONENT_CHANGED");
+    assert.equal(gap.path, "specifications/common.yaml");
+    assert.match(gap.summary, /35 unchanged contracts/);
+    assert.match(line("specifications/account.yaml:23"), /common\.yaml#\/components\//);
+    const frozen = await call("repair", { freeze: true });
+    assert.equal(frozen.gate, "fail");
+    assert.equal(frozen.incomplete, true);
+    assert.equal(frozen.tasks[0].finding_id, gap.id);
+    assert(!frozen.tasks[0].watch_arguments);
+  });
   await replay("apache/iceberg", "e9d67625c4d1e24bee9af20b9448b2e7840e69b3", async ({ call, line, impact }) => {
     const response = await call("context", { query: "GET /v1/config" });
     const row = response.results.find(r => r.operation === "GET /v1/config");

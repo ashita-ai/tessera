@@ -121,6 +121,11 @@ func (w *watchEvaluation) contract(r *Report) {
 	if rule.SpecPath == "" {
 		return
 	}
+	for _, g := range r.SharedComponents {
+		if _, ok := g.uses[rule.SpecPath][rule.Operation]; ok {
+			w.gap("A shared OpenAPI file referenced by this operation changed. Bundle both revisions before comparing.")
+		}
+	}
 	found := false
 	for _, f := range r.Files {
 		if f.beforeName != rule.SpecPath && f.Path != rule.SpecPath {

@@ -44,6 +44,7 @@ export function historyFindings(row: HistoryEntry) {
     row.warning_count && count(row.warning_count, "warning"),
     row.partial_hint_count && count(row.partial_hint_count, "provisional hint"),
     row.invalid_count && count(row.invalid_count, "invalid file"),
+    row.shared_component_gaps && count(row.shared_component_gaps, "shared component gap"),
     row.contract_count && count(row.contract_count, "contract file"),
     row.missing_registrations && count(row.missing_registrations, "missing registration"),
     row.removed_response_keys && count(row.removed_response_keys, "removed response key"),

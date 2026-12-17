@@ -25,12 +25,13 @@ export function Comparison({ state, base, head, graph, check, historyAction }: C
   const summary = useMemo(() => report && reviewSummary(report), [report]);
   const checking = state.routes ? "Checking changes and HTTP routes…" : "Checking changes…";
   const sharedFailure = state.routes && !!summary?.callerError && summary.callerError === report?.route_scan?.error;
-  const routeOnly = state.routes && report && !summary?.rows.length ? routeAdvisory(routeResult(report).scan) : undefined;
+  const shared = report?.shared_component_gaps;
+  const routeOnly = state.routes && report && !shared?.length && !summary?.rows.length ? routeAdvisory(routeResult(report).scan) : undefined;
   const contractRisk = !!(summary?.breaking || summary?.invalid);
   const freeze = report?.brief?.freeze;
-  const wireFirst = !!summary?.wire?.advisory && !contractRisk && !routeOnly && !freeze;
+  const wireFirst = !!summary?.wire?.advisory && !shared?.length && !contractRisk && !routeOnly && !freeze;
   const blocked = contractRisk || report?.brief?.gate === "fail";
-  const advisory = routeOnly || wireFirst || report?.brief?.status === "needs_review";
+  const advisory = shared?.length || routeOnly || wireFirst || report?.brief?.status === "needs_review";
   const heading = state.status === "pending" ? checking :
     freeze ? freezeHeading(report) :
     routeOnly ?? summary?.headline ?? "Review unavailable";
@@ -70,7 +71,7 @@ export function Comparison({ state, base, head, graph, check, historyAction }: C
       {report?.brief?.freeze && (
         <div className="space-y-2">
           {report.brief.gate_reason && <p className="font-medium text-t1">{report.brief.gate_reason}</p>}
-          {!report.files.length && !routeOnly && <p>No tracked API specification changed. The catalog may include inferred drafts.</p>}
+          {!report.files.length && !shared?.length && !routeOnly && <p>No tracked API specification changed. The catalog may include inferred drafts.</p>}
           <p>Route checks look for missing handlers. They cannot verify behavior such as pagination or field use.</p>
           <details>
             <summary className="cursor-pointer font-medium text-accent">Use this baseline in CI</summary>
@@ -80,6 +81,14 @@ export function Comparison({ state, base, head, graph, check, historyAction }: C
         </div>
       )}
       {report?.brief && <ReviewFocus brief={report.brief} />}
+      {!!shared?.length && <section className="space-y-2 rounded-lg bg-amber-dim p-3 [overflow-wrap:anywhere]" aria-label="Shared OpenAPI files">
+        <h3 className="font-semibold text-amber">Shared OpenAPI files</h3>
+        <p>These files changed outside the referring contracts. Bundle each revision separately before comparing.</p>
+        {shared.map(gap => <p key={gap.path}>
+          <code className="select-all">{gap.path}</code> · {gap.referring_contracts} unchanged {gap.referring_contracts === 1 ? "contract" : "contracts"}
+          {" · "}<code className="select-all">{gap.example_reference}</code>
+        </p>)}
+      </section>}
       {summary?.wire && <ReviewWire graph={graph} wire={summary.wire} lead={wireFirst} head={head} />}
       {report && state.routes && <ReviewRoutes report={report} sharedFailure={sharedFailure} />}
       {summary?.callerError && !sharedFailure && (
@@ -89,7 +98,7 @@ export function Comparison({ state, base, head, graph, check, historyAction }: C
       )}
       {summary && report && (summary.rows.length ? (
         <ReviewFiles rows={summary.rows} report={report} callerError={!!summary.callerError} />
-      ) : !state.routes && !report.brief && (
+      ) : !shared?.length && !state.routes && !report.brief && (
         <p>Changed a handler without editing its contract? Choose <strong>Check HTTP routes</strong> to find missing registrations and changed Go response keys.</p>
       ))}
     </>

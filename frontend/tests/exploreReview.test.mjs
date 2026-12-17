@@ -491,3 +491,9 @@ test("new route rollout checks require both updated source locations", () => {
     assert.ok(result(invalid).error);
   }
 });
+
+test("a changed component shared by unchanged documents keeps the comparison incomplete", () => {
+  const gaps = [{ path: "common.yaml", referring_contracts: 1, example_reference: "api.yaml:7" }];
+  assert.equal(reviewSummary({ ...empty, shared_component_gaps: gaps }).headline, "Shared OpenAPI comparison incomplete");
+  assert.match(reviewSummary({ ...mixed, shared_component_gaps: gaps }).headline, /3 breaking changes.*1 invalid file.*incomplete/);
+});

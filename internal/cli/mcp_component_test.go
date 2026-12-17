@@ -49,11 +49,15 @@ paths:
 		`{"name":"tessera_impact","arguments":{"file":"services/shop/shared.yaml","line":6}}`,
 		`{"name":"tessera_impact","arguments":{"file":"services/shop/api.yaml","line":9}}`,
 		`{"name":"tessera_impact","arguments":{"file":"services/shop/shared.yaml"}}`,
+		`{"name":"tessera_repair","arguments":{}}`,
 	}
 	replies := localSession(t, p.dir, batch, "--head", head)
 	first := preflightReply(t, replies[0])
-	if first.Impact == nil || first.Status != "incomplete" || first.Impact.Total != 1 || first.Head != head {
+	if first.Impact == nil || first.Status != "incomplete" || first.Impact.Total != 1 || first.Gate != "fail" || first.MatchedReview == nil || first.MatchedReview.MatchedTotal != 1 || first.MatchedReview.Findings[0].Rule != "SHARED_COMPONENT_CHANGED" || first.Head != head {
 		t.Fatal(first)
+	}
+	if raw := string(replies[5].Result.Structured); !strings.Contains(raw, `"rule":"SHARED_COMPONENT_CHANGED"`) || !strings.Contains(raw, `"gate":"pass"`) || !strings.Contains(raw, `"incomplete":true`) || strings.Contains(raw, "hidden-private") {
+		t.Fatal(raw)
 	}
 	for _, i := range []int{1, 4} {
 		r := impactReply(t, replies[i])

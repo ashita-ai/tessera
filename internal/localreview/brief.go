@@ -86,6 +86,7 @@ func (b *Brief) summarizeRules() {
 }
 
 type BriefCoverage struct {
+	SharedComponents    int    `json:"shared_component_gaps,omitempty"`
 	NewCalls            int    `json:"new_route_calls,omitempty"`
 	NewReads            int    `json:"new_response_reads,omitempty"`
 	ChangedTypes        int    `json:"changed_response_types,omitempty"`
@@ -972,6 +973,11 @@ func (r *Report) fullBrief(page BriefPage, failWire bool) (Brief, bool) {
 	c := &b.Coverage
 	c.TrackedEdits, c.Contracts, c.Breaking, c.Invalid = len(r.edits) > 0, len(r.Files), r.Breaking, r.Invalid
 	b.contracts(r.Files)
+	c.SharedComponents = len(r.SharedComponents)
+	for _, gap := range r.SharedComponents {
+		b.add(BriefFinding{priority: invalidCandidate, Kind: "incomplete", Rule: "SHARED_COMPONENT_CHANGED", Path: gap.Path,
+			Summary: gap.summary(), Action: "Trace the edited definition with tessera_impact. Bundle both revisions with their own dependencies and compare the referring contracts."})
+	}
 	if c.Invalid > 0 {
 		for _, f := range b.Findings {
 			if f.Rule == "INVALID_CONTRACT" {
@@ -992,7 +998,7 @@ func (r *Report) fullBrief(page BriefPage, failWire bool) (Brief, bool) {
 			b.Unknowns = appendUnique(b.Unknowns, g)
 		}
 	}
-	incomplete := c.Invalid+c.WireGaps+c.ResponsesUnresolved > 0 || c.Callers == "failed" || c.Callers == "partial" || c.Routes == "failed"
+	incomplete := c.SharedComponents+c.Invalid+c.WireGaps+c.ResponsesUnresolved > 0 || c.Callers == "failed" || c.Callers == "partial" || c.Routes == "failed"
 	slices.SortStableFunc(b.Findings, func(a, d BriefFinding) int { return cmp.Compare(a.priority, d.priority) })
 	b.Total = len(b.Findings)
 	b.summarizeRules()

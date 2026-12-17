@@ -555,7 +555,7 @@ func inventoryProject(absRoot string, root fs.FS, opts AutoDetectOptions) (*scan
 					})
 					return nil
 				}
-				if (ext == ".yaml" || ext == ".yml" || ext == ".json") && strings.Contains(content, "components") && componentRoot.MatchString(content) {
+				if (ext == ".yaml" || ext == ".yml" || ext == ".json") && ComponentCandidate(content) {
 					res.addFragment(normalizeRelPath(rel), content)
 				}
 			}
@@ -1753,7 +1753,11 @@ func readCandidate(root fs.FS, rel string, limit int64) ([]byte, bool) {
 
 // Only consider files the scanner already read. Ignore inline strings and
 // nested component maps in arbitrary JSON and YAML.
-var componentRoot = regexp.MustCompile(`^(?:\x{feff})?(?:\s|#[^\n]*\n|---\s)*(?:\{\s*)?(?:components|"components"|'components')\s*:`)
+var componentRoot = regexp.MustCompile(`^(?:\x{feff})?(?:\s|#[^\n]*\n|---\s)*(?:\{\s*)?(?:components|security|"components"|"security"|'components'|'security')\s*:`)
+
+func ComponentCandidate(content string) bool {
+	return strings.Contains(content, "components") && componentRoot.MatchString(content)
+}
 
 func (r *AutoDetectResult) addFragment(file, content string) {
 	if r.fragmentBytes+len(content) > 8<<20 {

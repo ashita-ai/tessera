@@ -117,14 +117,55 @@ var componentPointer = regexp.MustCompile(`^#/components/(schemas|responses|para
 
 // AddFragment accepts standalone components maps with no operation surface.
 func (b *ComponentBuilder) AddFragment(file, raw string) {
-	var doc yaml.Node
-	if len(raw) > partialDocumentLimit || UnmarshalDocument(raw, &doc) != nil || len(doc.Content) != 1 {
-		return
-	}
-	root := doc.Content[0]
-	if root.Kind == yaml.MappingNode && len(root.Content) == 2 && root.Content[0].Value == "components" {
+	if root := fragmentRoot(raw); root != nil {
 		b.addDefinitions(file, root)
 	}
+}
+
+func fragmentRoot(raw string) *yaml.Node {
+	var doc yaml.Node
+	if len(raw) > partialDocumentLimit || UnmarshalDocument(raw, &doc) != nil || len(doc.Content) != 1 {
+		return nil
+	}
+	root := doc.Content[0]
+	// Fragments can also carry a top-level security requirement. Do not
+	// interpret paths or arbitrary application configuration as a fragment.
+	found := false
+	for k, v := range literalEntries(root) {
+		switch k.Value {
+		case "security":
+			if v.Kind != yaml.SequenceNode {
+				return nil
+			}
+		case "components":
+			if found || v.Kind != yaml.MappingNode {
+				return nil
+			}
+			for kind, entries := range literalEntries(v) {
+				if entries.Kind == yaml.MappingNode && componentGroup(kind.Value) {
+					found = true
+					break
+				}
+			}
+		default:
+			return nil
+		}
+	}
+	if found {
+		return root
+	}
+	return nil
+}
+
+// IsComponentFragment excludes configuration files with unrelated keys.
+func IsComponentFragment(raw string) bool { return fragmentRoot(raw) != nil }
+
+func componentGroup(kind string) bool {
+	switch kind {
+	case "schemas", "responses", "parameters", "headers", "requestBodies", "mediaTypes":
+		return true
+	}
+	return false
 }
 
 func (b *ComponentBuilder) addDefinitions(file string, root *yaml.Node) bool {
@@ -138,9 +179,7 @@ func (b *ComponentBuilder) addDefinitions(file string, root *yaml.Node) bool {
 			continue
 		}
 		for kind, group := range literalEntries(section) {
-			switch kind.Value {
-			case "schemas", "responses", "parameters", "headers", "requestBodies", "mediaTypes":
-			default:
+			if !componentGroup(kind.Value) {
 				continue
 			}
 			for name, body := range literalEntries(group) {

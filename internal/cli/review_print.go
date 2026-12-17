@@ -38,6 +38,12 @@ func printReport(w io.Writer, r *localreview.Report) {
 			fmt.Fprintf(w, "  [server gap] %s\n", gap)
 		}
 	}
+	for _, gap := range r.SharedComponents {
+		fmt.Fprintf(w, "%s  [incomplete] %d unchanged OpenAPI contract(s) reference this file, including %s. Bundle each revision before comparing.\n", gap.Path, gap.Contracts, gap.Example)
+	}
+	if len(r.Files) == 0 && len(r.SharedComponents) > 0 {
+		return
+	}
 	if len(r.Files) == 0 {
 		if r.WireScan != nil || r.HeadCommit != "" {
 			fmt.Fprintln(w, "No tracked API specification changes.")

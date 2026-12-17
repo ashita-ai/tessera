@@ -42,9 +42,11 @@ export function reviewSummary(report: ExploreReview) {
   const invalid = Math.max(report.invalid_count ?? 0, rows.filter((row) => row.kind === "invalid").length);
   const breaking = Math.max(report.breaking_count ?? 0,
     rows.reduce((sum, row) => sum + (row.kind === "breaking" ? row.file.diff?.breaking_count || 1 : 0), 0));
+  const shared = report.shared_component_gaps?.length ?? 0;
   const headline = [
     breaking && `${breaking} breaking ${breaking === 1 ? "change" : "changes"}`,
     invalid && `${invalid} invalid ${invalid === 1 ? "file" : "files"}`,
+    shared && "Shared OpenAPI comparison incomplete",
   ].filter(Boolean).join(" · ");
   const wire = report.wire_scan && wireSummary(report.wire_scan);
   return {

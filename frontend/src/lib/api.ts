@@ -168,6 +168,7 @@ export interface ReviewBrief {
 }
 
 export interface ExploreReview {
+  shared_component_gaps?: { path: string; referring_contracts: number; example_reference: string }[];
   brief?: ReviewBrief;
   base: string;
   base_commit: string;
@@ -188,6 +189,7 @@ export interface ExploreReview {
 }
 
 export interface HistoryEntry {
+  shared_component_gaps?: number;
   missing_registrations?: number;
   removed_response_keys?: number;
   changed_response_types?: number;

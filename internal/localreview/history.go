@@ -37,6 +37,7 @@ type HistoryExample struct {
 }
 
 type HistoryEntry struct {
+	SharedComponents    int            `json:"shared_component_gaps,omitempty"`
 	ChangedTypes        int            `json:"changed_response_types,omitempty"`
 	OptionalKeys        int            `json:"response_keys_made_optional,omitempty"`
 	RemovedKeys         int            `json:"removed_response_keys,omitempty"`
@@ -127,7 +128,7 @@ func RecentHistory(ctx context.Context, dir, head string) (*History, error) {
 		h.Routes, h.pending = reviewHistoryRoutes(ctx, dir, batch, compared)
 	}
 	for _, e := range compared {
-		if e.Error != "" || e.Invalid > 0 || e.Issues > 0 || e.ResponsesUnresolved > 0 {
+		if e.Error != "" || e.Invalid > 0 || e.SharedComponents > 0 || e.Issues > 0 || e.ResponsesUnresolved > 0 {
 			h.Incomplete++
 		}
 		if e.Summary != "" {
@@ -166,6 +167,7 @@ func (e *HistoryEntry) addContractExample(file File) {
 }
 
 func (e *HistoryEntry) summarize(r *Report) {
+	e.SharedComponents = len(r.SharedComponents)
 	e.Breaking, e.Invalid, e.Contracts = r.Breaking, r.Invalid, len(r.Files)
 	// Hints come only from unambiguous paths in an invalid file. Keep
 	// them separate from verified breaks, including in mixed commits.
@@ -212,6 +214,8 @@ func (e *HistoryEntry) summarize(r *Report) {
 			e.Summary += " · " + first.Summary
 		case e.Invalid > 0:
 			e.Summary = "Contract validation failed"
+		case e.SharedComponents > 0:
+			e.Summary = "Shared OpenAPI component comparison incomplete"
 		case e.Issues > 0:
 			e.Summary = "Go JSON comparison incomplete"
 			for _, issue := range r.WireScan.Issues {

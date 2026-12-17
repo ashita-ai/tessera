@@ -27,19 +27,20 @@ func newEngineRegistry() *engine.Registry {
 var ErrBreaking = errors.New("breaking changes detected")
 
 type Report struct {
-	candidate  *reviewCallerIndex
-	edits      gitEdits
-	freeze     bool
-	HeadCommit string              `json:"head_commit,omitempty"`
-	WireScan   *WireScan           `json:"wire_scan,omitempty"`
-	RouteScan  *RouteScan          `json:"route_scan,omitempty"`
-	BaseCommit string              `json:"base_commit"`
-	CallerScan *CallerScan         `json:"caller_scan,omitempty"`
-	ServerScan *ServerLookupStatus `json:"server_scan,omitempty"`
-	Base       string              `json:"base"`
-	Files      []File              `json:"files"`
-	Breaking   int                 `json:"breaking_count"`
-	Invalid    int                 `json:"invalid_count"`
+	SharedComponents []SharedComponentGap `json:"shared_component_gaps,omitempty"`
+	candidate        *reviewCallerIndex
+	edits            gitEdits
+	freeze           bool
+	HeadCommit       string              `json:"head_commit,omitempty"`
+	WireScan         *WireScan           `json:"wire_scan,omitempty"`
+	RouteScan        *RouteScan          `json:"route_scan,omitempty"`
+	BaseCommit       string              `json:"base_commit"`
+	CallerScan       *CallerScan         `json:"caller_scan,omitempty"`
+	ServerScan       *ServerLookupStatus `json:"server_scan,omitempty"`
+	Base             string              `json:"base"`
+	Files            []File              `json:"files"`
+	Breaking         int                 `json:"breaking_count"`
+	Invalid          int                 `json:"invalid_count"`
 }
 
 type File struct {
@@ -106,6 +107,9 @@ func (report *Report) GateError(failWire bool) error {
 	}
 	if report.Breaking > 0 {
 		return ErrBreaking
+	}
+	if report.freeze && len(report.SharedComponents) > 0 {
+		return errors.New("compatibility freeze requires comparison of changed shared OpenAPI components")
 	}
 	if report.freeze && report.RouteScan == nil {
 		return errors.New("compatibility freeze requires an HTTP route comparison")
@@ -297,6 +301,12 @@ func (report *Report) reviewSpecs(ctx context.Context, root *os.Root, edits gitE
 	reg := newEngineRegistry()
 	report.Files = []File{}
 	var protoEdits []protoEdit
+	fragments := map[string]bool{}
+	considerFragment := func(file, raw string) {
+		if specKind(file) == domain.ProtocolOpenAPI && discovery.ComponentCandidate(raw) && openapi.IsComponentFragment(raw) {
+			fragments[file] = true
+		}
+	}
 	var err error
 	for _, edit := range edits {
 		oldPath, path := edit.oldName, edit.name
@@ -338,6 +348,8 @@ func (report *Report) reviewSpecs(ctx context.Context, root *os.Root, edits gitE
 			}
 			report.record(file, err)
 		}
+		considerFragment(oldPath, before)
+		considerFragment(path, after)
 		oldProtocol, wasSpec := discovery.DetectSpec(oldPath, before)
 		if oldFile && wasSpec {
 			if newFile && specKind(path) == oldProtocol {
@@ -352,6 +364,11 @@ func (report *Report) reviewSpecs(ctx context.Context, root *os.Root, edits gitE
 			if protocol, ok := discovery.DetectSpec(path, after); ok {
 				compare(protocol, path, path, false, true)
 			}
+		}
+	}
+	if len(fragments) > 0 {
+		if err := report.sharedComponents(ctx, root.Name(), edits, fragments); err != nil {
+			return fmt.Errorf("check shared OpenAPI components: %w", err)
 		}
 	}
 	if len(protoEdits) > 0 {
