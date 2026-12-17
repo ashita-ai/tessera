@@ -2,6 +2,8 @@ package discovery
 
 import (
 	"fmt"
+	"io/fs"
+	"slices"
 	"strings"
 )
 
@@ -10,6 +12,7 @@ import (
 type javaRoute struct {
 	method, path string
 	line         int
+	expr         []jsToken
 }
 
 type restBase struct {
@@ -20,17 +23,24 @@ type restBase struct {
 }
 type restUnit struct {
 	restBase
-	file   string
-	routes []javaRoute
-	spans  map[string]HandlerSpan
+	file             string
+	routes           []javaRoute
+	spans            map[string]HandlerSpan
+	fields           routeFields
+	imports, statics map[string]string
 }
 type javaRestIndex struct {
-	bases   map[string]restBase
-	pending []restUnit
+	constants routeFieldIndex
+	bases     map[string]restBase
+	pending   []restUnit
 }
 
 func (idx *javaRestIndex) observe(file, src string, emit func(javaRoute, HandlerSpan)) {
-	if !javaApplicationSource(file) || (!strings.Contains(src, "routes") && !strings.Contains(src, "abstract")) ||
+	if !javaApplicationSource(file) {
+		return
+	}
+	idx.constants.remember(file)
+	if (!strings.Contains(src, "routes") && !strings.Contains(src, "abstract")) ||
 		(!strings.Contains(src, "extends") && !strings.Contains(src, "implements")) {
 		return
 	}
@@ -47,10 +57,15 @@ func (idx *javaRestIndex) observe(file, src string, emit func(javaRoute, Handler
 			return
 		}
 		if u.direct {
-			for _, r := range u.routes {
+			u.routes = slices.DeleteFunc(u.routes, func(r javaRoute) bool {
+				if len(r.expr) > 0 {
+					return false
+				}
 				emit(r, u.spans["prepareRequest"])
-			}
-		} else if len(u.routes) > 0 {
+				return true
+			})
+		}
+		if len(u.routes) > 0 {
 			idx.pending = append(idx.pending, u)
 		}
 	})
@@ -58,7 +73,7 @@ func (idx *javaRestIndex) observe(file, src string, emit func(javaRoute, Handler
 
 // Only join classes in this service. A direct prepareRequest implementation
 // takes precedence over the hook called by an abstract parent.
-func (idx *javaRestIndex) resolve(sig *codeSignals, res *AutoDetectResult) {
+func (idx *javaRestIndex) resolve(tree fs.FS, sig *codeSignals, res *AutoDetectResult) {
 	for _, u := range idx.pending {
 		b := u.restBase
 		hook := ""
@@ -82,8 +97,25 @@ func (idx *javaRestIndex) resolve(sig *codeSignals, res *AutoDetectResult) {
 			span = u.spans[hook]
 		}
 		for _, r := range u.routes {
+			if len(r.expr) > 0 {
+				value, sites := idx.constants.expand(tree, u, r.expr)
+				if !validRestPath(value) {
+					continue
+				}
+				r.path = value
+				if len(sites) > 0 {
+					if res.RouteConstants == nil {
+						res.RouteConstants = map[string]map[string][]string{}
+					}
+					loc := fmt.Sprintf("%s:%d", u.file, r.line)
+					if res.RouteConstants[loc] == nil {
+						res.RouteConstants[loc] = map[string][]string{}
+					}
+					res.RouteConstants[loc][r.method+" "+normalizeRoutePath(r.path)] = sites
+				}
+			}
 			sig.addRoute(r.method, r.path, u.file, r.line)
-			if span.Name != "" {
+			if !u.direct && span.Name != "" {
 				if res.InheritedHandlers == nil {
 					res.InheritedHandlers = map[string]HandlerSpan{}
 				}
@@ -99,6 +131,7 @@ func visitRestClasses(file string, tokens []jsToken, visit func(string, bool, re
 	start := 0
 	pkg := ""
 	imports := map[string]string{}
+	statics := map[string]string{}
 	for i, t := range tokens {
 		if i < start || t.literal || t.skipped {
 			continue
@@ -112,7 +145,16 @@ func visitRestClasses(file string, tokens []jsToken, visit func(string, bool, re
 				case "package":
 					pkg = name + "."
 				case "import":
-					if header[1].value != "static" {
+					if header[1].value == "static" {
+						full := javaName(header[2:])
+						if dot := strings.LastIndexByte(full, '.'); dot > 0 {
+							key, owner := full[dot+1:], full[:dot]
+							if _, dup := statics[key]; dup {
+								owner = ""
+							}
+							statics[key] = owner
+						}
+					} else {
 						short := name[strings.LastIndexByte(name, '.')+1:]
 						if _, dup := imports[short]; dup {
 							name = ""
@@ -144,14 +186,14 @@ func visitRestClasses(file string, tokens []jsToken, visit func(string, bool, re
 				if !javaIdentifier.MatchString(name) || !javaIdentifier.MatchString(parent) || n+4 < len(header) && header[n+4].value == "." {
 					continue
 				}
-				u := restUnit{file: file}
+				u := restUnit{file: file, imports: imports, statics: statics, fields: routeFields{}}
 				u.direct = parent == "BaseRestHandler" || parent == "RestHandler"
 				var ok bool
 				u.parent, ok = imports[parent]
 				if !ok && pkg != "" {
 					u.parent = pkg + parent
 				}
-				u.methods(tokens[i+1 : end])
+				u.scanMembers(tokens[i+1 : end])
 				visit(pkg+name, abstract, u)
 				break
 			}
@@ -159,7 +201,7 @@ func visitRestClasses(file string, tokens []jsToken, visit func(string, bool, re
 	}
 }
 
-func (u *restUnit) methods(tokens []jsToken) {
+func (u *restUnit) scanMembers(tokens []jsToken) {
 	start := 0
 	abstract := map[string]bool{}
 	returned := map[string]bool{}
@@ -172,6 +214,7 @@ func (u *restUnit) methods(tokens []jsToken) {
 		header := tokens[start:i]
 		name := restConsumerName(header)
 		if t.value == ";" {
+			u.fields.observe(u.file, header)
 			if name != "" && strings.Contains(javaName(header), "abstractRestChannelConsumer") {
 				abstract[name] = true
 			}
@@ -227,6 +270,10 @@ func restConsumerName(header []jsToken) string {
 	return ""
 }
 
+func validRestPath(value string) bool {
+	return strings.HasPrefix(value, "/") && !strings.ContainsAny(value, "?#\\ \n\t")
+}
+
 func restRouteList(body []jsToken) []javaRoute {
 	if len(body) < 7 || javaName(body[:5]) != "returnList.of(" || javaMatchParen(body, 4) != len(body)-2 || body[len(body)-1].value != ";" {
 		return nil
@@ -237,15 +284,23 @@ func restRouteList(body []jsToken) []javaRoute {
 			continue
 		}
 		parts := jsCallParts(arg[3 : len(arg)-1])
-		if len(parts) != 2 || len(parts[1]) != 1 || !parts[1][0].literal {
+		if len(parts) != 2 || len(parts[1]) == 0 || len(parts[1]) > 31 {
 			continue
 		}
 		verb := strings.TrimPrefix(javaName(parts[0]), "RestRequest.Method.")
-		path := parts[1][0].value
-		if !isHTTPMethod(verb) || !strings.HasPrefix(path, "/") || strings.ContainsAny(path, "?#\\ \n\t") {
+		if !isHTTPMethod(verb) {
 			continue
 		}
-		routes = append(routes, javaRoute{verb, path, arg[0].line})
+		route := javaRoute{method: verb, line: arg[0].line}
+		if len(parts[1]) == 1 && parts[1][0].literal {
+			route.path = parts[1][0].value
+			if !validRestPath(route.path) {
+				continue
+			}
+		} else {
+			route.expr = slices.Clone(parts[1])
+		}
+		routes = append(routes, route)
 	}
 	return routes
 }

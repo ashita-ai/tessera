@@ -267,7 +267,9 @@ Look for `document_issue` on the context result or an impact result’s `contrac
 
 In addition to Spring mappings, Tessera recognizes concrete classes directly extending `BaseRestHandler` or implementing `RestHandler` that return a literal `List.of(new Route(...))` from `routes()`. The full project scan can also follow up to eight abstract parents in the same service, using explicit imports or local package names. A registration can lead to a unique `prepareRequest` implementation or to a method implementing an abstract hook returned by the parent. The parent may handle some requests itself.
 
-One handler may implement several methods, including GET and HEAD. Check each separately. Computed paths, imported path constants, duplicate parent declarations and wildcard imports can leave gaps. The single-file history search can miss inherited registrations. Replay a specific commit for a full scan.
+One handler may implement several methods, including GET and HEAD. Check each separately. The full scan can join short path expressions made from literals and uppercase `static final String` fields in the same class or an explicitly imported class. Check a registration’s `route_constants` in `tessera_impact`. Trace a listed field line to find the operations that use it. Look for `matched_by` containing `route_constant`.
+
+Tessera only looks for imported constants in uniquely named Java files already seen in the service. It reads up to 8 MiB of those files per service. Method calls, object conversions, ambiguous declarations and wildcard imports can leave gaps. Single-file history checks can miss inherited registrations or path constants. Replay a specific commit for a full scan.
 
 When a pinned discovery snapshot exceeds 512 MiB, Tessera retries without common media, font and archive extensions. The same size and entry limits apply. Use the relevant source subtree if the remaining inputs are still too large.
 

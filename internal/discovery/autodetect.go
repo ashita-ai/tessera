@@ -62,6 +62,7 @@ type DiscoveredOutboundCall struct {
 // AutoDetectResult is the complete output of scanning a directory or cloned repository.
 type AutoDetectResult struct {
 	InheritedHandlers      map[string]HandlerSpan            `json:"-"`
+	RouteConstants         map[string]map[string][]string    `json:"-"` // registration -> operation -> literal field locations
 	SDKMethods             map[string]map[string][]SDKMethod `json:"-"`
 	MessageSites           []MessageSite                     `json:"-"`
 	serviceBindings        repoBindings

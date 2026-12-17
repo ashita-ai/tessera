@@ -113,7 +113,7 @@ func TestInheritedJavaRESTHandlers(t *testing.T) {
 			analyzeJavaRoutes(sig, "Parent.java", tc.base)
 			analyzeJavaRoutes(sig, "Extra.java", tc.extra)
 			var res AutoDetectResult
-			sig.rest.resolve(sig, &res)
+			sig.rest.resolve(nil, sig, &res)
 			got := sig.locations["GET /items"]
 			if (got != "") != tc.want || (len(res.InheritedHandlers) > 0) != tc.span {
 				t.Fatal(sig.locations, res.InheritedHandlers)
@@ -123,4 +123,119 @@ func TestInheritedJavaRESTHandlers(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestJavaStringRouteFields(t *testing.T) {
+	const source = `package api;
+import endpoints.Paths;
+import static endpoints.Paths.ROOT;
+public class Books extends BaseRestHandler {
+ public List<Route> routes() {
+  return List.of(new Route(GET, ROOT + "books/{" + ID + "}"),
+    new Route(POST, Paths.ROOT + "books"),
+    new Route(PUT, ROOT + dynamic()),
+    new Route(DELETE, Paths.UNKNOWN),
+    new Route(PATCH, Paths.ROOT + OBJECT),
+    new Route(GET, "/literal" + "/only"));
+ }
+ private static final String ID = "isbn";
+ private static final Field OBJECT = new Field("isbn");
+}`
+	const fields = `package endpoints;
+public class Paths {
+ public static final String ROOT = "/v2/";
+ private static class Nested { public static final String UNKNOWN = "/nested"; }
+}`
+	for _, tc := range []struct {
+		name, handler, paths string
+		duplicate, get, post bool
+	}{
+		{"both", source, fields, false, true, true},
+		{"duplicate owner", source, fields, true, false, false},
+		{"other package", source, strings.Replace(fields, "endpoints", "other", 1), false, false, false},
+		{"dynamic field", source, strings.Replace(fields, `"/v2/"`, "load()", 1), false, false, false},
+		{"mutable", source, strings.ReplaceAll(fields, "static final", "static"), false, false, false},
+		{"shadow", strings.Replace(source, "public List", "String ROOT = load(); public List", 1), fields, false, false, true},
+		{"wildcard", strings.Replace(source, "Paths.ROOT;", "Paths.*;", 1), fields, false, false, true},
+		{"conflict", strings.Replace(source, "Paths.ROOT;", "Paths.ROOT; import static other.Paths.ROOT;", 1), fields, false, false, true},
+		{"unknown suffix", strings.Replace(source, `"isbn"`, "key()", 1), fields, false, false, true},
+		{"unsafe value", source, strings.Replace(fields, `"/v2/"`, `"/v2/?q="`, 1), false, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const file = "src/main/java/api/Books.java"
+			const other = "src/main/java/endpoints/Paths.java"
+			tree := fstest.MapFS{file: {Data: []byte(tc.handler)}, other: {Data: []byte(tc.paths)}}
+			sig := newCodeSignals()
+			analyzeJavaRoutes(sig, file, tc.handler)
+			analyzeJavaRoutes(sig, other, tc.paths)
+			if tc.duplicate {
+				analyzeJavaRoutes(sig, "duplicate/Paths.java", fields)
+			}
+			var result AutoDetectResult
+			sig.rest.resolve(tree, sig, &result)
+			want := map[string]string{"GET /literal/only": file + ":11"}
+			if tc.get {
+				want["GET /v2/books/{isbn}"] = file + ":6"
+			}
+			if tc.post {
+				want["POST /v2/books"] = file + ":7"
+			}
+			if !maps.Equal(sig.locations, want) {
+				t.Fatalf("routes %+v want %+v", sig.locations, want)
+			}
+			if tc.get && !slices.Equal(result.RouteConstants[file+":6"]["GET /v2/books/{isbn}"], []string{other + ":3", file + ":13"}) {
+				t.Fatal(result.RouteConstants)
+			}
+		})
+	}
+}
+
+func FuzzJavaRouteConstants(f *testing.F) {
+	f.Add("ROOT", `public static final String ROOT="/books";`)
+	f.Add(`Paths.ROOT + "/{id}"`, `static final String ROOT = "/books";`)
+	f.Add("Paths.ROOT.getName()", `class Other { static final String ROOT = "/other"; }`)
+	f.Add(`"/a" + ROOT`, "public final static String ROOT = dynamic();")
+	f.Fuzz(func(t *testing.T, expression, declarations string) {
+		if len(expression) > 4096 || len(declarations) > 8192 {
+			t.Skip()
+		}
+		const file = "app/Paths.java"
+		const handler = "web/Handler.java"
+		fields := "package app; public class Paths { " + declarations + " }"
+		src := `package web;
+import app.Paths;
+import static app.Paths.ROOT;
+public class Handler extends BaseRestHandler {
+ public List<Route> routes() { return List.of(new Route(GET, ` + expression + `)); }
+}`
+		tree := fstest.MapFS{file: {Data: []byte(fields)}, handler: {Data: []byte(src)}}
+		scan := func(reverse bool) map[string]string {
+			sig := newCodeSignals()
+			if reverse {
+				analyzeJavaRoutes(sig, file, fields)
+			}
+			analyzeJavaRoutes(sig, handler, src)
+			if !reverse {
+				analyzeJavaRoutes(sig, file, fields)
+			}
+			var res AutoDetectResult
+			sig.rest.resolve(tree, sig, &res)
+			for _, ops := range res.RouteConstants {
+				for key, refs := range ops {
+					if !sig.routes[key] || len(refs) > 16 {
+						t.Fatal("unregistered constant or unbounded expression")
+					}
+					for _, ref := range refs {
+						if !strings.HasPrefix(ref, file+":") && !strings.HasPrefix(ref, handler+":") {
+							t.Fatal("unknown field site")
+						}
+					}
+				}
+			}
+			return sig.locations
+		}
+		if !maps.Equal(scan(false), scan(true)) {
+			t.Fatal("discovery depends on walk order")
+		}
+	})
 }

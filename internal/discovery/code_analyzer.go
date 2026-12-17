@@ -407,7 +407,7 @@ func analyzeCodebase(
 	sort.Slice(appServices, func(i, j int) bool { return appServices[i].name < appServices[j].name })
 	for _, rec := range appServices {
 		sig := signalsBySvc[rec.name]
-		sig.rest.resolve(sig, res)
+		sig.rest.resolve(root, sig, res)
 		sig.python.resolve(sig, rec.name, res.Specs)
 		sig.js.resolve(sig)
 		sig.clients.resolve()

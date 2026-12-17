@@ -159,6 +159,13 @@ try {
       const trace = await impact(row.registration);
       assert(trace.results.some(r => r.operation === query && r.registrations.some(s => s.handler?.name === handler)));
     }
+    const query = "GET /_sql/translate";
+    const row = (await call("context", { query })).results.find(r => r.operation === query);
+    const trace = await impact(row.registration);
+    const [field] = trace.results.find(r => r.operation === query).registrations[0].route_constants;
+    assert.match(line(field), /SQL_TRANSLATE_REST_ENDPOINT\s*=\s*"\/_sql\/translate"/);
+    const uses = (await impact(field)).results.filter(r => r.matched_by.includes("route_constant"));
+    assert.deepEqual(uses.map(r => r.operation).sort(), [query, "POST /_sql/translate"]);
   });
   console.error("Verified", calls, "MCP replies,", bytes, "bytes of JSON text.");
 } finally {

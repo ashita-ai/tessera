@@ -76,6 +76,7 @@ type ImpactHit struct {
 }
 
 type ImpactRegistration struct {
+	Constants     []string               `json:"route_constants,omitempty"`
 	PathChecks    []discovery.PathCheck  `json:"path_checks,omitempty"`
 	OmittedChecks int                    `json:"omitted_checks,omitempty"`
 	Location      string                 `json:"location"`
@@ -306,7 +307,7 @@ func buildImpactIndex(tree fs.FS, found *discovery.AutoDetectResult, queries []i
 			}
 			hit := get(k)
 			hit.goKeys = append(hit.goKeys, found.GoResponseKeys(service, route)...)
-			reg := ImpactRegistration{Location: loc, PathChecks: checks[loc]}
+			reg := ImpactRegistration{Location: loc, PathChecks: checks[loc], Constants: found.RouteConstants[loc][route]}
 			if span, ok := spans[loc]; ok {
 				reg.Handler = &span
 			}
@@ -551,6 +552,9 @@ func (r *ImpactReport) trace(index *impactIndex, q impactQuery, limit, offset in
 			h.mark("generated_sdk")
 		}
 		for _, reg := range h.Registrations {
+			if slices.ContainsFunc(reg.Constants, q.matches) {
+				h.mark("route_constant")
+			}
 			if q.matches(reg.Location) {
 				h.mark("registration")
 			}
@@ -779,6 +783,11 @@ func (h *ImpactHit) safe() bool {
 		return false
 	}
 	for _, reg := range h.Registrations {
+		for _, site := range reg.Constants {
+			if !safeContextHit(ContextHit{Producer: h.Service, Declaration: site}) {
+				return false
+			}
+		}
 		for _, c := range reg.PathChecks {
 			for _, hint := range c.PossibleRequests {
 				if !safeContextHit(ContextHit{Producer: h.Service, RequestHint: hint.Request, InvocationHint: hint.Invocation}) {
