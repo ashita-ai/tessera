@@ -3,6 +3,7 @@ package localreview
 import (
 	"cmp"
 	"crypto/sha256"
+	"encoding/json"
 	"fmt"
 	"regexp"
 	"slices"
@@ -11,35 +12,40 @@ import (
 
 	"github.com/ashita-ai/tessera/internal/discovery"
 	"github.com/ashita-ai/tessera/internal/domain"
+	"github.com/ashita-ai/tessera/internal/mcp"
 	"github.com/ashita-ai/tessera/internal/wire"
 )
 
 // Gate failures and review priorities answer different questions. Always
 // compute both over the full report before limiting the agent's context.
 type BriefPage struct {
-	Limit, Offset int
-	ID            string
+	Limit, Offset  int
+	ID             string
+	ExpectedReview string
 }
 
 type Brief struct {
 	page          BriefPage
-	Version       int            `json:"version"`
-	Status        string         `json:"status"`
-	Gate          string         `json:"gate"`
-	Freeze        bool           `json:"freeze,omitempty"`
-	GateReason    string         `json:"gate_reason,omitempty"`
-	Base          string         `json:"base_commit"`
-	Head          string         `json:"head_commit,omitempty"`
-	Scope         string         `json:"scope"`
-	Coverage      BriefCoverage  `json:"coverage"`
-	Unknowns      []string       `json:"unknowns"`
-	Findings      []BriefFinding `json:"findings"`
-	BreakingRules []BriefRule    `json:"breaking_rules,omitempty"`
-	OtherRules    int            `json:"other_breaking_rules,omitempty"`
-	Total         int            `json:"total_findings"`
-	Omitted       int            `json:"omitted"`
-	Next          int            `json:"next_offset,omitempty"`
-	NextAction    string         `json:"next_action"`
+	evidenceHash  *json.Encoder
+	ReviewID      string             `json:"review_id,omitempty"`
+	NextArguments *mcp.ReviewRequest `json:"next_arguments,omitempty"`
+	Version       int                `json:"version"`
+	Status        string             `json:"status"`
+	Gate          string             `json:"gate"`
+	Freeze        bool               `json:"freeze,omitempty"`
+	GateReason    string             `json:"gate_reason,omitempty"`
+	Base          string             `json:"base_commit"`
+	Head          string             `json:"head_commit,omitempty"`
+	Scope         string             `json:"scope"`
+	Coverage      BriefCoverage      `json:"coverage"`
+	Unknowns      []string           `json:"unknowns"`
+	Findings      []BriefFinding     `json:"findings"`
+	BreakingRules []BriefRule        `json:"breaking_rules,omitempty"`
+	OtherRules    int                `json:"other_breaking_rules,omitempty"`
+	Total         int                `json:"total_findings"`
+	Omitted       int                `json:"omitted"`
+	Next          int                `json:"next_offset,omitempty"`
+	NextAction    string             `json:"next_action"`
 }
 
 // Counts describe the full comparison. The example points to the first
@@ -178,6 +184,10 @@ func briefText(s string) string {
 }
 
 func (b *Brief) evidence(f *BriefFinding, e BriefEvidence) {
+	// Include rows beyond the preview without retaining them in memory.
+	if b.evidenceHash != nil {
+		_ = b.evidenceHash.Encode(e)
+	}
 	limit, offset := 3, 0
 	if b.page.ID != "" {
 		limit, offset = b.page.Limit, b.page.Offset
@@ -935,6 +945,8 @@ func (r *Report) fullBrief(page BriefPage, failWire bool) (Brief, bool) {
 	if r.HeadCommit != "" {
 		b.Scope = "committed files only"
 	}
+	h := sha256.New()
+	b.evidenceHash = json.NewEncoder(h)
 	if err := r.GateError(failWire); err != nil {
 		b.Gate = "fail"
 		b.GateReason = err.Error()
@@ -976,11 +988,37 @@ func (r *Report) fullBrief(page BriefPage, failWire bool) (Brief, bool) {
 	default:
 		b.Status = "no_findings"
 	}
+	// A finding ID intentionally survives caller edits. Pagination needs
+	// a separate identity for the entire ranked comparison, including
+	// evidence, partial hints and the gate, independent of page selection.
+	b.hashReview()
+	b.ReviewID = fmt.Sprintf("%x", h.Sum(nil)[:16])
 	return b, incomplete
+}
+
+func (b *Brief) hashReview() {
+	enc := b.evidenceHash
+	b.evidenceHash = nil
+	header := *b
+	header.Findings, header.BreakingRules, header.OtherRules = nil, nil, 0
+	_ = enc.Encode(header)
+	for _, f := range b.Findings {
+		// Evidence has already been streamed in full. Keep its count
+		// to distinguish different groupings of the same ordered rows.
+		f.More += len(f.Evidence)
+		f.Evidence = nil
+		_ = enc.Encode(f)
+		if f.Partial != nil {
+			_ = enc.Encode(f.Partial.all)
+		}
+	}
 }
 
 func (r *Report) Brief(page BriefPage, failWire bool) (Brief, error) {
 	b, incomplete := r.fullBrief(page, failWire)
+	if page.ExpectedReview != "" && b.ReviewID != page.ExpectedReview {
+		return Brief{}, fmt.Errorf("expected_review mismatch. The comparison, gate or evidence changed. Restart at offset zero without expected_review and discard earlier pages")
+	}
 	if page.ID != "" {
 		i := slices.IndexFunc(b.Findings, func(f BriefFinding) bool { return f.ID == page.ID })
 		if i < 0 {

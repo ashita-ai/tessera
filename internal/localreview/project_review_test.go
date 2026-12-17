@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/ashita-ai/tessera/internal/mcp"
@@ -141,5 +142,66 @@ func TestExpectedBaseWithMovingHead(t *testing.T) {
 	req.ExpectedBase = old
 	if _, err = project.Review(t.Context(), req); err == nil {
 		t.Fatal("stale page from cached comparison")
+	}
+}
+
+func TestReviewContinuationRejectsStalePages(t *testing.T) {
+	p := newRangeFixture(t)
+	const src = "services/catalog/main.go"
+	p.write("compose.yaml", preflightBookshopCompose)
+	p.write(src, responseWriterFixture)
+	p.write("services/storefront/api.ts", `fetch("/items/1")`)
+	base := p.save()
+	project, err := NewProject(t.Context(), p.dir, "HEAD", "", false, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	review := func(req mcp.ReviewRequest) Brief {
+		t.Helper()
+		raw, err := project.Review(t.Context(), req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return raw.(Brief)
+	}
+	change := strings.NewReplacer(`"item"`, `"amount"`, `"id"`, `"key"`).Replace(responseWriterFixture)
+	p.write(src, change)
+	req := mcp.PreflightRequest{Limit: 1, Freeze: true, ExpectedBase: base}
+	first := runPreflight(t, project, req).Review
+	if first.ReviewID == "" || first.NextArguments == nil || first.NextArguments.ExpectedReview != first.ReviewID || first.NextArguments.ExpectedBase != base || !first.NextArguments.Freeze || first.NextArguments.Offset != 1 {
+		t.Fatalf("continuation %+v", first)
+	}
+	second := review(*first.NextArguments)
+	if second.ReviewID != first.ReviewID || second.NextArguments != nil || second.Findings[0].ID == first.Findings[0].ID {
+		t.Fatalf("page two %+v", second)
+	}
+	req.File, req.Line = src, 9
+	loc := runPreflight(t, project, req).MatchedReview
+	if loc == nil || loc.ReviewID != first.ReviewID {
+		t.Fatalf("location %+v", loc)
+	}
+	detail := review(mcp.ReviewRequest{FindingID: first.Findings[0].ID, Limit: 1, Freeze: true, ExpectedReview: loc.ReviewID})
+	if detail.NextArguments == nil || detail.NextArguments.FindingID != first.Findings[0].ID || len(review(*detail.NextArguments).Findings[0].Evidence) != 1 {
+		t.Fatalf("detail %+v", detail)
+	}
+	checkStale := func(req mcp.ReviewRequest) {
+		t.Helper()
+		raw, err := project.Review(t.Context(), req)
+		if raw != nil || err == nil || !strings.Contains(err.Error(), "expected_review mismatch") {
+			t.Fatalf("stale review %+v %v", raw, err)
+		}
+	}
+	changedPolicy := *first.NextArguments
+	changedPolicy.Freeze = false
+	checkStale(changedPolicy)
+	p.write(src, strings.Replace(change, `"key"`, `"id"`, 1))
+	checkStale(*first.NextArguments)
+	checkStale(*detail.NextArguments)
+	p.write(src, change)
+	head := p.save()
+	project.listed[head] = base
+	historical := review(mcp.ReviewRequest{Commit: head, Limit: 1, Freeze: true})
+	if historical.ReviewID == first.ReviewID || historical.NextArguments.Commit != head || review(*historical.NextArguments).Head != head {
+		t.Fatalf("history %+v", historical)
 	}
 }

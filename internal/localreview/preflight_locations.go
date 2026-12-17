@@ -124,7 +124,7 @@ func (p *Project) preflightLocations(ctx context.Context, req mcp.PreflightReque
 func matchLocations(full *Brief, incomplete bool, locations []PreflightLocation, limit int) *PreflightMatchedReview {
 	m := &PreflightMatchedReview{
 		Status: "no_findings", Gate: full.Gate, Freeze: full.Freeze, GateReason: full.GateReason,
-		Base: full.Base, Head: full.Head, Coverage: full.Coverage, Findings: []BriefFinding{},
+		Base: full.Base, Head: full.Head, ReviewID: full.ReviewID, Coverage: full.Coverage, Findings: []BriefFinding{},
 	}
 	if incomplete && full.Total == 0 {
 		m.Status = "incomplete"

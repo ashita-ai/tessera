@@ -15,7 +15,7 @@ import (
 var ErrBreaking = localreview.ErrBreaking
 
 func newReviewCmd() *cobra.Command {
-	var base, head, format, findingID string
+	var base, head, format, findingID, expectedReview string
 	var serverURL, apiKey, environment string
 	var limit, offset int
 	var callers, routes, failWire, freeze bool
@@ -36,6 +36,9 @@ func newReviewCmd() *cobra.Command {
 					return errors.New("--freeze requires route, caller and Go JSON checks. Remove the conflicting false flag")
 				}
 				routes, callers = true, true
+			}
+			if cmd.Flags().Changed("expected-review") && (format != "brief" || strings.TrimSpace(expectedReview) == "") {
+				return errors.New("--expected-review requires --format brief and the previous review_id")
 			}
 			switch format {
 			case "brief":
@@ -103,7 +106,7 @@ func newReviewCmd() *cobra.Command {
 			}
 			switch format {
 			case "brief":
-				brief, err := report.Brief(localreview.BriefPage{Limit: limit, Offset: offset, ID: findingID}, failWire)
+				brief, err := report.Brief(localreview.BriefPage{Limit: limit, Offset: offset, ID: findingID, ExpectedReview: expectedReview}, failWire)
 				if err != nil {
 					return err
 				}
@@ -135,6 +138,7 @@ func newReviewCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&callers, "callers", false, "Scan base callers of breaking operations and link Go JSON decodes to HTTP calls")
 	cmd.Flags().BoolVar(&routes, "routes", false, "Also check for missing HTTP registrations, removed or newly optional Go response keys and literal JSON type changes in tracked source (advisory, includes --callers)")
 	cmd.Flags().StringVarP(&format, "format", "f", "table", "Output format (table|json|brief|markdown). Brief and markdown include callers and routes")
+	cmd.Flags().StringVar(&expectedReview, "expected-review", "", "Reject a changed brief when paging with the previous review_id")
 	cmd.Flags().StringVar(&findingID, "finding", "", "Show one brief finding by ID and page through evidence or partial hints")
 	cmd.Flags().IntVar(&limit, "limit", 5, "Findings per brief or markdown report (default 10 for markdown), or items per finding with --finding (1..20)")
 	cmd.Flags().IntVar(&offset, "offset", 0, "Skip ranked findings, or items within --finding")

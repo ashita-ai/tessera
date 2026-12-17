@@ -165,7 +165,13 @@ Start with **`tessera_preflight`** as the one-call entry point, then drill down 
 | To test a [compatibility freeze](ci-cd.md#test-a-contract-freeze) | `tessera_preflight` or `tessera_review` | Pass `{"freeze":true}` on each check. The first working-tree freeze pins the base commit for this process. A listed historical comparison keeps its own pair. Check `freeze`, `gate`, `status` and `coverage` together. |
 | To verify more callers | `tessera_review` | Repeat the comparison with `finding_id` set to the finding's `id`. `limit` and `offset` now apply to evidence. |
 
-`tessera_context`, `tessera_impact`, `tessera_history` and `tessera_review` accept `limit` (1–20, default 5) and `offset` (default 0). Use `next_offset` for the next page. Counts cover the full comparison. Refresh from page one if working files change. A history request considers up to 100 local first-parent pairs within 30 seconds. Check `compared_count`, `incomplete_count` and `truncated`. A shallow clone can have no available pairs. Paging keeps the same ranked history window even if `HEAD` moves. Start again with `offset: 0` and no route cursor to refresh it.
+`tessera_context`, `tessera_impact`, `tessera_history` and `tessera_review` accept `limit` (1–20, default 5) and `offset` (default 0). Use `next_offset` for the next page. Counts cover the full comparison. Refresh from page one if working files change.
+
+For a review, pass `next_arguments` directly to `tessera_review`. In a repository preflight, start with `review.next_arguments`. The arguments preserve the selected commit, baseline, freeze mode and any finding ID. A finding ID stays stable when callers change. The separate `review_id` covers the ranked findings, evidence beyond the preview, provisional hints, revisions, coverage and gate. An edit that leaves the report unchanged can keep the same ID.
+
+To inspect a single finding, pass its ID as `finding_id` and the original `review_id` as `expected_review`. For a location preflight use `matched_review.review_id`. Keep the same comparison and freeze mode. On a mismatch discard earlier pages and request the first page again without `expected_review`. The CLI equivalent is `tessera review -f brief --offset 5 --expected-review "$review_id"` for a default five-item page. Repeat any revision and gate flags on each call.
+
+A history request considers up to 100 local first-parent pairs within 30 seconds. Check `compared_count`, `incomplete_count` and `truncated`. A shallow clone can have no available pairs. Paging keeps the same ranked history window even if `HEAD` moves. Start again with `offset: 0` and no route cursor to refresh it.
 
 ### Find a removed HTTP registration
 

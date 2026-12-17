@@ -35,6 +35,7 @@ type PreflightReport struct {
 // PreflightMatchedReview holds tracked diff findings correlated with the
 // queried file/line while preserving the repository-wide comparison gate.
 type PreflightMatchedReview struct {
+	ReviewID      string         `json:"review_id"`
 	Status        string         `json:"status"`
 	Gate          string         `json:"gate"`
 	Freeze        bool           `json:"freeze,omitempty"`
@@ -127,6 +128,7 @@ func (p *Project) preflightReview(ctx context.Context, req mcp.PreflightRequest,
 	if err != nil {
 		return PreflightReport{}, err
 	}
+	brief.continueReview(req.Commit, "", limit)
 	cleanWorkingTree := req.Commit == "" && p.head == "" && !brief.Coverage.TrackedEdits && brief.Status == "no_findings" && brief.Gate == "pass"
 	if !cleanWorkingTree {
 		return PreflightReport{

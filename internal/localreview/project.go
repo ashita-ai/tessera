@@ -177,7 +177,21 @@ func (p *Project) Review(ctx context.Context, req mcp.ReviewRequest) (any, error
 	if err != nil {
 		return nil, err
 	}
-	return report.Brief(BriefPage{Limit: req.Limit, Offset: req.Offset, ID: req.FindingID}, false)
+	b, err := report.Brief(BriefPage{Limit: req.Limit, Offset: req.Offset, ID: req.FindingID, ExpectedReview: req.ExpectedReview}, false)
+	if err != nil {
+		return nil, err
+	}
+	b.continueReview(req.Commit, req.FindingID, req.Limit)
+	return b, nil
+}
+
+func (b *Brief) continueReview(commit, finding string, limit int) {
+	if b.Next > 0 {
+		b.NextArguments = &mcp.ReviewRequest{
+			Commit: commit, ExpectedBase: b.Base, ExpectedReview: b.ReviewID,
+			FindingID: finding, Limit: limit, Offset: b.Next, Freeze: b.Freeze,
+		}
+	}
 }
 
 // Broken contracts are reproducible for a fixed pair. A local read,

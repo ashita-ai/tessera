@@ -40,9 +40,13 @@ type PreflightRequest struct {
 
 // ReviewRequest selects a page of one local comparison.
 type ReviewRequest struct {
-	Commit, ExpectedBase, FindingID string
-	Limit, Offset                   int
-	Freeze                          bool
+	Commit         string `json:"commit,omitempty"`
+	ExpectedBase   string `json:"expected_base,omitempty"`
+	ExpectedReview string `json:"expected_review,omitempty"`
+	FindingID      string `json:"finding_id,omitempty"`
+	Limit          int    `json:"limit"`
+	Offset         int    `json:"offset"`
+	Freeze         bool   `json:"freeze,omitempty"`
 }
 
 // WatchRequest identifies operations within a startup-bound project.
@@ -118,10 +122,11 @@ var localTools = []toolSpec{
 		"query": map[string]any{"type": "string", "description": "Case-insensitive substring, e.g. GET /books or services/catalog. Omit for a project overview."},
 	})},
 	{Name: "tessera_review", Description: "After editing, review tracked contract, Go JSON and HTTP route changes. Read the decision, evidence and coverage. Pass watch_arguments to tessera_watch with the same commit selection when available. No untracked files or live traffic. Omit commit for the configured comparison.", InputSchema: localSchema(map[string]any{
-		"expected_base": expectedBaseArg,
-		"freeze":        map[string]any{"type": "boolean", "description": "Use the compatibility freeze gate. Missing HTTP registrations, removed or newly optional Go response keys, literal JSON type changes, Go JSON advisories and incomplete comparisons also fail. Pins the working tree baseline on first use for this session. Listed commit pairs remain independent."},
-		"finding_id":    textArg("Use findings[].id or breaking_rules[].finding_id from the previous review to page through its evidence or partial_review hints with limit and offset. Repeat the original commit selection."),
-		"commit":        map[string]any{"type": "string", "description": "Optional full head_commit returned by tessera_history or tessera_preflight in this session. Compares that commit to its first parent."},
+		"expected_base":   expectedBaseArg,
+		"freeze":          map[string]any{"type": "boolean", "description": "Use the compatibility freeze gate. Missing HTTP registrations, removed or newly optional Go response keys, literal JSON type changes, Go JSON advisories and incomplete comparisons also fail. Pins the working tree baseline on first use for this session. Listed commit pairs remain independent."},
+		"expected_review": textArg("Pass the previous review_id to reject changed findings, evidence or gate. For pagination reuse next_arguments. Restart on mismatch."),
+		"finding_id":      textArg("Use findings[].id or breaking_rules[].finding_id from the previous review to page through its evidence or partial_review hints with limit and offset. Repeat the original commit selection."),
+		"commit":          map[string]any{"type": "string", "description": "Optional full head_commit returned by tessera_history or tessera_preflight in this session. Compares that commit to its first parent."},
 	})},
 	{
 		Name:        "tessera_history",
@@ -178,7 +183,8 @@ func (s *Server) callLocal(ctx context.Context, name string, args map[string]any
 		commit, _ := args["commit"].(string)
 		id, _ := args["finding_id"].(string)
 		freeze, _ := args["freeze"].(bool)
-		return s.local.Review(ctx, ReviewRequest{Commit: commit, ExpectedBase: expectedBase, FindingID: id, Limit: limit, Offset: int(offset), Freeze: freeze})
+		expectedReview, _ := args["expected_review"].(string)
+		return s.local.Review(ctx, ReviewRequest{Commit: commit, ExpectedBase: expectedBase, ExpectedReview: expectedReview, FindingID: id, Limit: limit, Offset: int(offset), Freeze: freeze})
 	case "tessera_watch":
 		str := func(key string) string { v, _ := args[key].(string); return v }
 		return s.local.Watch(ctx, WatchRequest{ExpectedBase: expectedBase, Service: str("service"), Operation: str("operation"), ControlOperation: str("control_operation"), Mode: str("mode"), Destination: str("destination"), SpecPath: str("spec_path"), Commit: str("commit")})
