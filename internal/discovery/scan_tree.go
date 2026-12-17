@@ -1,6 +1,7 @@
 package discovery
 
 import (
+	"bytes"
 	"io/fs"
 	"os"
 	"path"
@@ -29,6 +30,12 @@ func (t *scanTree) ReadDir(name string) ([]fs.DirEntry, error) {
 	if entries, ok := t.dirs[name]; ok {
 		return slices.Clone(entries), nil
 	}
+	// Cargo can create thousands of generated files under target. Only
+	// prune a marked cache below a Cargo manifest. Preserve source trees
+	// that happen to be named target and explicit file lookups.
+	if path.Base(name) == "target" && t.cargoCache(name) {
+		return nil, nil
+	}
 	entries, err := fs.ReadDir(t.FS, name)
 	// Charge even empty directories. Beyond the limit fall back to walking the
 	// original tree without limiting the project's discovery coverage.
@@ -37,6 +44,18 @@ func (t *scanTree) ReadDir(name string) ([]fs.DirEntry, error) {
 		t.remaining -= 1 + len(entries)
 	}
 	return entries, err
+}
+
+func (t *scanTree) cargoCache(name string) bool {
+	if info, err := fs.Stat(t.FS, path.Join(path.Dir(name), "Cargo.toml")); err != nil || !info.Mode().IsRegular() {
+		return false
+	}
+	tag := path.Join(name, "CACHEDIR.TAG")
+	if !pythonSourceFile(t.FS, tag) {
+		return false
+	}
+	data, ok := readCandidate(t.FS, tag, 4096)
+	return ok && bytes.HasPrefix(data, []byte("Signature: 8a477f597d28d172789f06886806bc55\n"))
 }
 
 // Local source files usually come in groups of siblings. Retain at most

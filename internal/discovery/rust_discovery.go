@@ -362,8 +362,21 @@ func isRustIdentChar(c byte) bool {
 }
 
 func hasRustCrate(masked, crate string) bool {
-	re := regexp.MustCompile(`\b` + regexp.QuoteMeta(crate) + `\b`)
-	return re.MatchString(masked)
+	// The crate names are fixed ASCII identifiers. Match the same word
+	// boundaries as the route regexes without recompiling per source file.
+	for start := 0; crate != "" && start < len(masked); {
+		i := strings.Index(masked[start:], crate)
+		if i < 0 {
+			break
+		}
+		i += start
+		end := i + len(crate)
+		if (i == 0 || !isRustIdentChar(masked[i-1])) && (end == len(masked) || !isRustIdentChar(masked[end])) {
+			return true
+		}
+		start = end
+	}
+	return false
 }
 
 // ---------------------------------------------------------------------------
@@ -404,7 +417,7 @@ var (
 func analyzeRustSource(sig *codeSignals, relPath, content string) {
 	masked := maskRustComments(content)
 
-	// 1. Extract env::var("KEY") / std::env::var("KEY") / option_env!("KEY")
+	// Extract env::var("KEY") / std::env::var("KEY") / option_env!("KEY")
 	for _, m := range reRustEnvVar.FindAllStringSubmatch(masked, -1) {
 		k := m[1]
 		if k != "" && !ignoredEnvVars[k] {
@@ -413,34 +426,32 @@ func analyzeRustSource(sig *codeSignals, relPath, content string) {
 		}
 	}
 
-	// 2. Collect local string / env / format! bindings for HTTP client & URL resolution
-	bindings := collectRustStringBindings(masked)
-
-	// 3. actix-web routes (strictly gated on actix_web)
+	// actix-web routes (strictly gated on actix_web)
 	if hasRustCrate(masked, "actix_web") {
 		extractActixRoutes(sig, relPath, masked)
 	}
 
-	// 4. axum routes (strictly gated on axum)
+	// axum routes (strictly gated on axum)
 	if hasRustCrate(masked, "axum") {
 		extractAxumRoutes(sig, relPath, masked)
 	}
 
-	// 5. tonic gRPC server registrations & trait impls (gated on tonic)
+	// tonic gRPC server registrations & trait impls (gated on tonic)
 	if hasRustCrate(masked, "tonic") {
 		extractTonicServer(sig, relPath, masked)
 	}
 
-	// 6. reqwest / awc / hyper / ureq HTTP clients (strictly gated on crate + client call site)
+	// reqwest / awc / hyper / ureq HTTP clients (strictly gated on crate + client call site)
 	hasReqwest := hasRustCrate(masked, "reqwest")
 	hasAWC := hasRustCrate(masked, "awc")
 	hasUreq := hasRustCrate(masked, "ureq")
 	hasHyper := hasRustCrate(masked, "hyper")
 	if hasReqwest || hasAWC || hasUreq || hasHyper {
+		bindings := collectRustStringBindings(masked)
 		extractRustHTTPClients(sig, relPath, masked, hasReqwest, hasAWC, hasUreq, hasHyper, bindings)
 	}
 
-	// 7. Non-HTTP database & queue connection URIs only (never scrape doc/error http(s):// strings as url:// edges)
+	// Non-HTTP database & queue connection URIs only (never scrape doc/error http(s):// strings as url:// edges)
 	scanRustConnectionURIs(sig, masked)
 }
 
