@@ -296,11 +296,11 @@ func analyzeCodebase(
 			return nil
 		}
 
-		isManifest := lowerBase == "tsconfig.json" || lowerBase == "go.mod" || lowerBase == "package.json" || lowerBase == "pyproject.toml" || lowerBase == "requirements.txt" || lowerBase == "cargo.toml"
+		isManifest := lowerBase == "tsconfig.json" || lowerBase == "jsconfig.json" || lowerBase == "go.mod" || lowerBase == "package.json" || lowerBase == "pyproject.toml" || lowerBase == "requirements.txt" || lowerBase == "cargo.toml"
 		isDotEnv := lowerBase == ".env.example" || lowerBase == ".env.sample" || lowerBase == ".env.template" || lowerBase == ".env.local.example"
 		isCode := ext == ".go" || ext == ".ts" || ext == ".tsx" || ext == ".js" || ext == ".jsx" || ext == ".mjs" || ext == ".cjs" || ext == ".py" || ext == ".java" || ext == ".cs" || ext == ".kt" || ext == ".rs"
 
-		if !isManifest && !isDotEnv && !isCode {
+		if !isManifest && !isDotEnv && !isCode && ext != ".vue" {
 			return nil
 		}
 
@@ -331,8 +331,10 @@ func analyzeCodebase(
 				}
 				analyzeGoMod(sig, content)
 				sig.responses.module(rel, content)
-			case lowerBase == "tsconfig.json":
+			case lowerBase == "tsconfig.json" || lowerBase == "jsconfig.json":
 				sig.clients.config(rel, rawBytes)
+			case ext == ".vue":
+				sig.clients.vue(rel, content)
 			case lowerBase == "package.json":
 				analyzePackageJSON(sig, rec, rawBytes)
 			case lowerBase == "pyproject.toml" || lowerBase == "requirements.txt":

@@ -146,7 +146,7 @@ func (b *historyBatch) routeCandidates(ctx context.Context, dir string, entries 
 		for _, e := range b.edits[entry.Head] {
 			if e.after != "" && discovery.RegistrationFile(e.name) {
 				switch strings.ToLower(path.Ext(e.name)) {
-				case ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs":
+				case ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".vue":
 					clientEdit = true
 				}
 			}

@@ -86,6 +86,11 @@ check_project() {
         libredesk)
             check_impact cmd/teams.go 17 "GET /api/v1/teams" handler \
                 '.registrations[0].location == "cmd/handlers.go:175" and any(.call_sites[]; .consumer == "frontend")'
+            check_impact frontend/apps/main/src/views/admin/macros/MacroList.vue 60 "GET /api/v1/macros/compact" client_call \
+                '.registrations[0].handler.name == "handleGetMacrosCompact" and
+                 any(.call_sites[]; .location == "frontend/apps/main/src/api/index.js:364" and
+                     .client_calls[0] == "frontend/apps/main/src/views/admin/macros/MacroList.vue:60" and
+                     .possible_read == null)'
             ;;
         immich)
             check_impact open-api/immich-openapi-specs.json 4148 "POST /assets" contract \

@@ -71,6 +71,10 @@ export async function checkExplore(url, sendCall, checkReview) {
         const input = trace.getByRole("textbox", { name: "Project file or file:line" });
         await trace.getByRole("link", { name: "Method 5" }).waitFor();
         await input.and(page.locator('input[value="services/app/client.ts:1"]')).waitFor();
+        await trace.getByRole("link", { name: "services/app/Refresh.vue:3" }).click();
+        await input.and(page.locator('input[value="services/app/Refresh.vue:3"]')).waitFor();
+        await trace.getByText(/Field usage at these calls is unknown/).waitFor();
+        await trace.getByRole("heading", { name: "GET /books/{id}" }).waitFor();
         await trace.getByText(/Possible read of title/).waitFor();
         await trace.getByRole("link", { name: "services/app/page.ts:3" }).waitFor();
         await trace.getByText(/More possible reads/).click();

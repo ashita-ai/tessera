@@ -45,15 +45,19 @@ func (c AgentCall) readMatches(q impactQuery) bool {
 	return matches(c.Read) || slices.ContainsFunc(c.AdditionalReads, matches)
 }
 
-func (c AgentCall) matches(q impactQuery) bool { return q.matches(c.Location) || c.readMatches(q) }
+func (c AgentCall) matches(q impactQuery) bool {
+	return q.matches(c.Location) || c.readMatches(q) || slices.ContainsFunc(c.ClientCalls, q.matches)
+}
 
 type AgentCall struct {
-	AdditionalReads []discovery.ResponseRead `json:"additional_reads,omitempty"`
-	OmittedReads    int                      `json:"omitted_reads,omitempty"`
-	Read            discovery.ResponseRead   `json:"possible_read,omitzero"`
-	Provenance      string                   `json:"provenance,omitempty"`
-	Consumer        string                   `json:"consumer"`
-	Location        string                   `json:"location"`
+	ClientCalls        []string                 `json:"client_calls,omitempty"`
+	OmittedClientCalls int                      `json:"omitted_client_calls,omitempty"`
+	AdditionalReads    []discovery.ResponseRead `json:"additional_reads,omitempty"`
+	OmittedReads       int                      `json:"omitted_reads,omitempty"`
+	Read               discovery.ResponseRead   `json:"possible_read,omitzero"`
+	Provenance         string                   `json:"provenance,omitempty"`
+	Consumer           string                   `json:"consumer"`
+	Location           string                   `json:"location"`
 }
 
 func (p *Project) Watch(ctx context.Context, request mcp.WatchRequest) (any, error) {
@@ -242,6 +246,7 @@ func (idx *reviewCallerIndex) resolveWatch(rule *OperationWatch, check *AgentWat
 		}
 		call := AgentCall{Consumer: dep.Consumer, Location: dep.Evidence}
 		if dep.Source == "code:http" {
+			call.addClientCalls(idx.clientCalls[dep.Evidence])
 			call.addReads(idx.sourceReads[dep.Evidence])
 			call.focusReads(impactQuery{}, changedKeys)
 		}

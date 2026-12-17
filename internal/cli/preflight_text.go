@@ -47,6 +47,12 @@ func writePreflightText(w io.Writer, r localreview.PreflightReport) error {
 			line("  %s  ·  %s  ·  %s", h.Operation, h.Service, h.Contract)
 			for _, c := range h.Calls {
 				line("    %s calls at %s", c.Consumer, c.Location)
+				for _, site := range c.ClientCalls {
+					line("      Imported client called at %s", site)
+				}
+				if c.OmittedClientCalls > 0 {
+					line("      %d more client calls omitted", c.OmittedClientCalls)
+				}
 				if read := c.Read; read.Location != "" {
 					if read.ClientCall != "" {
 						line("      Client call %s  ·  result %s", read.ClientCall, read.Body)

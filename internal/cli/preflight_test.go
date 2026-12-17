@@ -76,6 +76,11 @@ func list(w http.ResponseWriter, r *http.Request){
  const r=await fetch("/items");
  return r.json();
 }`)
+	const screen = "services/browser/Refresh.vue"
+	p.write(screen, `<script setup>
+import { list } from "./api";
+await list();
+</script>`)
 	const page = "services/browser/page.ts"
 	p.write(page, `import { list } from "./api";
 async function run(){
@@ -96,6 +101,10 @@ async function run(){
 	}
 	if out := run(true, "--format", "html"); out != "" {
 		t.Fatal(out)
+	}
+	fromView := run(false, "-f", "text", screen+":3")
+	if !strings.Contains(fromView, "Imported client called at "+screen+":3") || !strings.Contains(fromView, "GET /items") {
+		t.Fatal(fromView)
 	}
 	trace := run(false, "-f", "text", page+":4")
 	for _, s := range []string{base, "repository gate pass", "GET /items", page + ":3", page + ":4", `Response key "items"`, src + ":5"} {

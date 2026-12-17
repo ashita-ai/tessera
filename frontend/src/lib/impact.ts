@@ -33,6 +33,8 @@ export interface ImpactHit {
   call_sites: {
     consumer: string;
     location: string;
+    client_calls?: string[];
+    omitted_client_calls?: number;
     possible_read?: ResponseRead;
     additional_reads?: ResponseRead[];
     omitted_reads?: number;

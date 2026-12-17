@@ -24,6 +24,7 @@ type CallerScan struct {
 // Each explore session owns one index for its fixed project directory.
 // Only the base commit is reusable. Parse the working tree on every request.
 type reviewCallerIndex struct {
+	clientCalls   map[string][]string
 	sourceReads   map[string][]discovery.ResponseRead // Unfiltered static hints, independent of contract ownership.
 	reads         map[string][]discovery.ResponseRead
 	registrations map[string]map[string]string
@@ -194,7 +195,7 @@ func indexReviewCallers(found *discovery.AutoDetectResult) reviewCallerIndex {
 		}
 	}
 	return reviewCallerIndex{
-		sourceReads: found.ResponseReads, reads: reads, registrations: found.RouteLocations, matches: found.RouteMatches,
+		clientCalls: found.ClientCalls, sourceReads: found.ResponseReads, reads: reads, registrations: found.RouteLocations, matches: found.RouteMatches,
 		routes: discovery.NewRouteIndex(found), declarations: declarations,
 		owners: owners, operations: operations, unreadable: unreadable, byOperation: byOperation,
 	}

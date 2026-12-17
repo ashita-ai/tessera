@@ -28,35 +28,60 @@ func jsClientMutations(tokens []jsToken) map[string]bool {
 	return mutated
 }
 
-// Named imports only. A local binding or reassignment can hide the import.
+// A local binding or reassignment can hide an imported client.
 // Discard such names file-wide, including writes after the calling function.
 func jsClientImports(tokens []jsToken) map[string]jsClientMethod {
 	imports := map[string]jsClientMethod{}
-	for i, t := range tokens {
-		if t.value != "import" || !startsTokens(tokens[i:], "import", "{") {
+	add := func(local, name, spec string) {
+		if _, dup := imports[local]; dup {
+			imports[local] = jsClientMethod{}
+			return
+		}
+		imports[local] = jsClientMethod{file: spec, name: name}
+	}
+	for i := range tokens {
+		if !startsTokens(tokens[i:], "import") || i+3 >= len(tokens) {
 			continue
 		}
-		end := jsMatchDelim(tokens[:min(len(tokens), i+256)], i+1)
-		if end < 0 || end+2 >= len(tokens) || !startsTokens(tokens[end+1:], "from") || !tokens[end+2].literal {
+		start := i + 1
+		def := ""
+		if jsPlainProperty(tokens[start]) {
+			def = tokens[start].value
+			start++
+			if startsTokens(tokens[start:], ",", "{") {
+				start++
+			} else if !startsTokens(tokens[start:], "from") {
+				continue
+			}
+		}
+		from := start
+		if startsTokens(tokens[start:], "{") {
+			end := jsMatchDelim(tokens[:min(len(tokens), i+256)], start)
+			if end < 0 {
+				continue
+			}
+			from = end + 1
+		}
+		if from+1 >= len(tokens) || !startsTokens(tokens[from:], "from") || !tokens[from+1].literal {
 			continue
 		}
-		spec := tokens[end+2].value
+		spec := tokens[from+1].value
 		if spec == "" || len(spec) > 256 || strings.ContainsAny(spec, "{}\\?#") {
 			continue
 		}
-		for _, item := range jsCallParts(tokens[i+2 : end]) {
+		if def != "" {
+			add(def, "default", spec)
+		}
+		if from == start {
+			continue
+		}
+		for _, item := range jsCallParts(tokens[start+1 : from-1]) {
 			if len(item) != 1 && !(len(item) == 3 && startsTokens(item[1:], "as")) {
 				continue
 			}
-			name, local := item[0].value, item[len(item)-1].value
-			if !jsName.MatchString(name) || !jsName.MatchString(local) || item[0].literal {
-				continue
+			if jsPlainProperty(item[0]) && jsPlainProperty(item[len(item)-1]) {
+				add(item[len(item)-1].value, item[0].value, spec)
 			}
-			if _, exists := imports[local]; exists {
-				imports[local] = jsClientMethod{}
-				continue
-			}
-			imports[local] = jsClientMethod{file: spec, name: name}
 		}
 	}
 	if len(imports) == 0 {
@@ -235,21 +260,34 @@ func (c *jsClientIndex) consumer(file string, tokens []jsToken) {
 		return
 	}
 	for i, t := range tokens {
-		if t.value != "const" || t.literal || t.skipped {
+		if t.literal || t.skipped {
 			continue
 		}
 		window := tokens[i:min(len(tokens), i+512)]
+		if t.value == "await" {
+			// A bound result is indexed below with its optional reads. Avoid
+			// duplicating that invocation when revisiting its await token.
+			if i > 0 && startsTokens(tokens[i-1:], "=") {
+				if _, bound := jsConstBindingBefore(tokens, i-1); bound {
+					continue
+				}
+			}
+			if m, n := jsClientRef(window[1:], imports, false); n > 0 {
+				c.uses = append(c.uses, jsClientUse{method: m, file: file, line: window[1].line})
+			}
+			continue
+		}
+		if t.value != "const" {
+			continue
+		}
 		var b jsClientBinding
 		if startsTokens(window, "const", "{") {
 			b = jsClientQuery(window, imports)
 		} else {
 			b = jsClientAwait(window, imports)
 		}
-		if len(b.after) == 0 {
-			continue
-		}
-		for _, read := range b.fields(file) {
-			c.uses = append(c.uses, jsClientUse{method: b.method, file: file, read: read})
+		if b.method.file != "" {
+			c.uses = append(c.uses, jsClientUse{method: b.method, file: file, line: b.callLine, reads: b.fields(file)})
 		}
 	}
 }

@@ -2,26 +2,36 @@ package discovery
 
 import (
 	"encoding/json"
+	"fmt"
 	"path"
 	"strings"
 )
 
-// Index only data flow through named exports within one discovered service.
+// Index only data flow across one import within a discovered service.
 // Module resolution runs after the walk, independent of file ordering. Never
 // follow an import on disk or retain call arguments, query keys or source text.
 type jsClientIndex struct {
-	modules map[string]string
-	aliases map[string]map[string]string
-	methods map[jsClientMethod]string
-	uses    []jsClientUse
-	reads   map[string][]ResponseRead
+	modules     map[string]string
+	aliases     map[string]map[string]string
+	methods     map[jsClientMethod]jsClientTarget
+	invocations map[string][]string
+	uses        []jsClientUse
+	reads       map[string][]ResponseRead
 }
 
 type jsClientMethod struct{ file, name, member string }
+
+// Only a transparent JSON binding can support a possible field read.
+// For other transports, keep just the source location of the invocation.
+type jsClientTarget struct {
+	call string
+	json bool
+}
 type jsClientUse struct {
 	method jsClientMethod
 	file   string
-	read   ResponseRead
+	line   int
+	reads  []ResponseRead
 }
 
 func (c *jsClientIndex) module(file string) {
@@ -59,7 +69,11 @@ func (c *jsClientIndex) config(file string, raw []byte) {
 		c.aliases = map[string]map[string]string{}
 	}
 	dir := path.Dir(file)
+	_, conflict := c.aliases[dir]
 	c.aliases[dir] = nil
+	if conflict {
+		return
+	}
 	if json.Unmarshal(raw, &cfg) != nil || cfg.Extends != nil || path.IsAbs(cfg.CompilerOptions.BaseURL) {
 		return
 	}
@@ -117,8 +131,27 @@ func (c *jsClientIndex) resolve() {
 	for _, use := range c.uses {
 		key := use.method
 		key.file = c.imported(use.file, key.file)
-		call := c.methods[key]
-		c.record(call, use.read)
+		target := c.methods[key]
+		if target.call == "" {
+			continue
+		}
+		if target.json && len(use.reads) > 0 {
+			for _, read := range use.reads {
+				c.record(target.call, read)
+			}
+			continue
+		}
+		if c.invocations == nil {
+			c.invocations = map[string][]string{}
+		}
+		calls := c.invocations[target.call]
+		if len(calls) >= 64 {
+			continue
+		}
+		loc := fmt.Sprintf("%s:%d", use.file, use.line)
+		if len(calls) == 0 || calls[len(calls)-1] != loc {
+			c.invocations[target.call] = append(calls, loc)
+		}
 	}
 	c.modules, c.aliases, c.methods, c.uses = nil, nil, nil, nil
 }
@@ -184,47 +217,56 @@ func jsClientStatementEnd(tokens []jsToken, end int) bool {
 }
 
 // Only accept an arrow whose entire expression is a previously resolved
-// JSON call. A .then(), selector or second call cannot be a transparent alias.
-func jsExportCall(tokens []jsToken, start, end int, calls map[int]string, statement bool) string {
+// HTTP call. A .then(), selector or second call cannot be a transparent alias.
+func jsExportCall(tokens []jsToken, start, end int, calls map[int]jsClientTarget, statement bool) jsClientTarget {
 	if start >= end {
-		return ""
+		return jsClientTarget{}
 	}
 	if startsTokens(tokens[start:end], "async") {
 		start++
 	}
 	if !startsTokens(tokens[start:end], "(") {
-		return ""
+		return jsClientTarget{}
 	}
 	close := jsMatchDelim(tokens[:end], start)
 	if close < 0 || !startsTokens(tokens[close+1:end], "=", ">") {
-		return ""
+		return jsClientTarget{}
 	}
 	i := close + 3
 	if startsTokens(tokens[i:end], "await") {
 		i++
 	}
-	if calls[i] == "" {
-		return ""
+	if i >= end {
+		return jsClientTarget{}
 	}
-	_, _, after, ok := jsArgumentsRange(tokens[:end], i+1)
+	target := calls[i]
+	if target.call == "" {
+		return jsClientTarget{}
+	}
+	args := i + 1
+	if startsTokens(tokens[args:end], ".") {
+		args += 2
+	}
+	_, _, after, ok := jsArgumentsRange(tokens[:end], args)
 	if !ok || (!statement && after != end) || (statement && !jsClientStatementEnd(tokens, after)) {
-		return ""
+		return jsClientTarget{}
 	}
-	return calls[i]
+	return target
 }
 
-func (c *jsClientIndex) exports(file string, tokens []jsToken, calls, fetches map[int]string) {
-	add := func(key jsClientMethod, call string) {
+func (c *jsClientIndex) exports(file string, tokens []jsToken, calls map[int]jsClientTarget, fetches map[int]string) {
+	add := func(key jsClientMethod, call jsClientTarget) {
 		if c.methods == nil {
-			c.methods = map[jsClientMethod]string{}
+			c.methods = map[jsClientMethod]jsClientTarget{}
 		}
 		if _, dup := c.methods[key]; dup {
-			call = ""
+			call = jsClientTarget{}
 		}
 		c.methods[key] = call
 	}
 	mutated := jsClientMutations(tokens)
 	var pairs []int
+	var aliases map[string]jsClientTarget
 	for i, t := range tokens {
 		if t.value != "export" || t.literal || t.skipped || i+4 >= len(tokens) {
 			continue
@@ -242,22 +284,27 @@ func (c *jsClientIndex) exports(file string, tokens []jsToken, calls, fetches ma
 			end := jsMatchDelim(tokens[:min(len(tokens), after+512)], open)
 			if end >= 0 {
 				if fetch := jsJSONFetch(tokens[open+1 : end]); fetch >= 0 {
-					add(jsClientMethod{file, name, ""}, fetches[open+1+fetch])
+					add(jsClientMethod{file, name, ""}, jsClientTarget{call: fetches[open+1+fetch], json: true})
 				}
 			}
 			continue
 		}
-		name := tokens[i+2].value
-		if !startsTokens(tokens[i:], "export", "const") || !startsTokens(tokens[i+3:], "=") || !jsName.MatchString(name) || mutated[name] {
+		name, start := "default", i+2
+		if startsTokens(tokens[i:], "export", "const") {
+			name, start = tokens[i+2].value, i+4
+			if !startsTokens(tokens[i+3:], "=") || !jsName.MatchString(name) || mutated[name] {
+				continue
+			}
+		} else if !startsTokens(tokens[i:], "export", "default") {
 			continue
 		}
-		start := i + 4
 		if !startsTokens(tokens[start:], "{") {
 			add(jsClientMethod{file, name, ""}, jsExportCall(tokens, start, min(start+512, len(tokens)), calls, true))
 			continue
 		}
 		if pairs == nil {
 			pairs = jsMatchDelims(tokens)
+			aliases = jsClientAliases(tokens, pairs, calls)
 		}
 		end := pairs[start]
 		if end < 0 || !jsClientStatementEnd(tokens, end+1) {
@@ -267,7 +314,7 @@ func (c *jsClientIndex) exports(file string, tokens []jsToken, calls, fetches ma
 		safe := true
 		for _, span := range fields {
 			field := tokens[span[0]:span[1]]
-			if len(field) == 0 || !jsName.MatchString(field[0].value) || field[0].literal || field[0].skipped {
+			if len(field) == 0 || !jsPlainProperty(field[0]) || len(field) > 1 && !startsTokens(field[1:], ":") {
 				safe = false
 				break
 			}
@@ -277,11 +324,35 @@ func (c *jsClientIndex) exports(file string, tokens []jsToken, calls, fetches ma
 		}
 		for _, span := range fields {
 			member := tokens[span[0]].value
-			call := ""
-			if startsTokens(tokens[span[0]:span[1]], member, ":") {
+			var call jsClientTarget
+			if span[1]-span[0] == 1 {
+				call = aliases[member]
+			} else if startsTokens(tokens[span[0]:span[1]], member, ":") {
 				call = jsExportCall(tokens, span[0]+2, span[1], calls, false)
 			}
 			add(jsClientMethod{file, name, member}, call)
 		}
 	}
+}
+
+// Shorthand properties can refer only to an unambiguous module-level
+// constant. Skip nested declarations and every re-export or spread.
+func jsClientAliases(tokens []jsToken, pairs []int, calls map[int]jsClientTarget) map[string]jsClientTarget {
+	aliases := map[string]jsClientTarget{}
+	for i := 0; i+3 < len(tokens); i++ {
+		if pairs[i] > i {
+			i = pairs[i]
+			continue
+		}
+		if !startsTokens(tokens[i:], "const") || !jsPlainProperty(tokens[i+1]) || !startsTokens(tokens[i+2:], "=") {
+			continue
+		}
+		name := tokens[i+1].value
+		if _, duplicate := aliases[name]; duplicate {
+			aliases[name] = jsClientTarget{}
+			continue
+		}
+		aliases[name] = jsExportCall(tokens, i+3, min(i+515, len(tokens)), calls, true)
+	}
+	return aliases
 }

@@ -114,6 +114,12 @@ function Evidence({ hit }: { hit: ImpactHit }) {
           <ul className="divide-y divide-line">
             {hit.call_sites.map(site => <li className="py-2 first:pt-0" key={JSON.stringify(site)}>
               <p className="font-semibold text-t1">{site.consumer}</p><Coordinate file={site.location}>{site.location}</Coordinate>
+              {!!site.client_calls?.length && <div className="mt-2 space-y-1 border-l-2 border-accent/40 pl-3">
+                <p>Imported client calls</p>
+                {site.client_calls.map(file => <p key={file}><Coordinate file={file}>{lineLabel(site.location, file)}</Coordinate></p>)}
+                {!!site.omitted_client_calls && <p>{site.omitted_client_calls} more calls omitted.</p>}
+                <p className="text-t3">Field usage at these calls is unknown.</p>
+              </div>}
               {site.possible_read && <ReadEvidence site={site.location} read={site.possible_read} />}
               {!!site.additional_reads?.length && <details className="mt-2">
                 <summary className="cursor-pointer text-accent">More possible reads ({site.additional_reads.length})</summary>

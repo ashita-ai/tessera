@@ -249,6 +249,10 @@ A shared request may have multiple readers. The requested line takes priority. I
 
 After a direct `const book = await response.json()`, Tessera can follow consecutive bindings such as `const id = book.id` and a final `return book.title`. It stops at a transformation, mutation or branch.
 
+When a page calls an imported client, trace `client_calls` to the HTTP request at `call_sites[].location`. A `client_call` match can lead from a Vue component or JavaScript or TypeScript function through one imported method to a handler. A call alone cannot establish which response fields the page uses. Follow `possible_read` separately for field evidence. An impact result shows up to four client calls per HTTP site, with the queried one first. Use `omitted_client_calls` to check for more.
+
+This works with named imports and default exports of simple objects, including shorthand methods that call Axios. For Vue, Tessera checks one inline script block. Template expressions, external scripts and multiple script blocks are outside this check. Imports must resolve within one service using a relative path or a literal wildcard mapping in `jsconfig.json` or `tsconfig.json`. Dynamic bundler aliases and conflicting mappings can leave gaps.
+
 The scanner follows one named import within a service. It supports relative paths and simple wildcard paths from a literal JSON `tsconfig.json`. It recognizes an exported async function returning a fetch response's JSON, or an exported arrow function or object method forwarding a JSON helper. Consumers can await the call or destructure `data` from a simple TanStack `useQuery`. Transformations, dynamic keys, re-exports, conflicting bindings, nested callbacks, generated clients and ambiguous paths can leave gaps. The search inspects up to 512 tokens from a binding, collects up to 16 reads per binding and retains up to 64 per HTTP call. The displayed sample shows up to four per site.
 
 ### Check a Go response map

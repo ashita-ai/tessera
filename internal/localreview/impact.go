@@ -290,6 +290,7 @@ func buildImpactIndex(tree fs.FS, found *discovery.AutoDetectResult, queries []i
 		}
 		call := AgentCall{Provenance: ProvenanceLocalStatic, Consumer: dep.Consumer, Location: dep.Evidence}
 		if dep.Source == "code:http" {
+			call.addClientCalls(found.ClientCalls[dep.Evidence])
 			call.addReads(found.ResponseReads[dep.Evidence])
 		}
 		hit.Calls = append(hit.Calls, call)
@@ -542,6 +543,9 @@ func (r *ImpactReport) trace(index *impactIndex, q impactQuery, limit, offset in
 			if q.matches(call.Location) {
 				h.mark("caller")
 			}
+			if slices.ContainsFunc(call.ClientCalls, q.matches) {
+				h.mark("client_call")
+			}
 			if call.readMatches(q) {
 				h.mark("response_read")
 				if q.line > 0 {
@@ -629,6 +633,10 @@ func (r *ImpactReport) trace(index *impactIndex, q impactQuery, limit, offset in
 		if r.Status == "located" && len(r.Results) == 1 && slices.Contains(r.Results[0].MatchedBy, "response_read") {
 			r.NextAction = "Test the caller with the property present, absent and null. Check the actual response status before relying on the result."
 		}
+	}
+	if r.Status == "located" && len(r.Results) == 1 && slices.Contains(r.Results[0].MatchedBy, "client_call") {
+		r.Unknowns = append(r.Unknowns, "The imported client call links this location to an HTTP request. Response handling and field usage are unknown.")
+		r.NextAction = "Follow the imported method to the request and inspect how the caller handles the response."
 	}
 	if slices.ContainsFunc(r.Results, func(h *ImpactHit) bool { return len(h.ResponseKeys) > 0 }) {
 		if slices.ContainsFunc(r.Results, func(h *ImpactHit) bool {

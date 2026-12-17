@@ -20,7 +20,7 @@ func RegistrationFile(file string) bool {
 		return false
 	}
 	switch path.Ext(name) {
-	case ".go", ".java", ".py", ".ts", ".tsx", ".js", ".mjs", ".cjs", ".jsx":
+	case ".go", ".java", ".py", ".ts", ".tsx", ".js", ".mjs", ".cjs", ".jsx", ".vue":
 		return true
 	}
 	return false
@@ -38,6 +38,8 @@ func HistoryHTTPKeys(file, src string) []string {
 			return nil
 		}
 		analyzeGoHTTP(sig, file, src)
+	case ".vue":
+		return nil // The script can call a client but cannot register a route here.
 	case ".java":
 		analyzeJavaRoutes(sig, file, src)
 	case ".py":

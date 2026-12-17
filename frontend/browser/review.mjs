@@ -23,6 +23,11 @@ export function prepareReview(cwd) {
   return r.json();
 }
 `);
+    writeFileSync(join(cwd, "services/app/Refresh.vue"), `<script setup>
+import { book } from "./client";
+await book();
+</script>
+`);
     writeFileSync(join(cwd, "services/app/page.ts"), `import { book } from "./client";
 async function render() {
   const data = await book();

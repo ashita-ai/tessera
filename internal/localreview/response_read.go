@@ -40,6 +40,14 @@ func (file File) possibleRead(d domain.InferredDepInfo, ch domain.DiffChange) di
 	return read
 }
 
+func (c *AgentCall) addClientCalls(sites []string) {
+	for _, site := range sites {
+		if site != "" && safeContextHit(ContextHit{Producer: "local", Call: site}) {
+			c.ClientCalls = append(c.ClientCalls, site)
+		}
+	}
+}
+
 func (c *AgentCall) addReads(reads []discovery.ResponseRead) {
 	for _, read := range reads {
 		if !safeResponseRead(read) {
@@ -56,6 +64,23 @@ func (c *AgentCall) addReads(reads []discovery.ResponseRead) {
 // Preserve the primary possible_read for older clients. Keep the queried
 // reader first even when the same wrapper is called from many components.
 func (c *AgentCall) focusReads(q impactQuery, keys []discovery.GoResponseKey) {
+	if len(c.ClientCalls) > 0 {
+		// This slice is shared across the location queries in a batch.
+		sites := slices.Clone(c.ClientCalls)
+		if q.file != "" {
+			slices.SortStableFunc(sites, func(a, b string) int {
+				if q.matches(a) == q.matches(b) {
+					return 0
+				}
+				if q.matches(a) {
+					return -1
+				}
+				return 1
+			})
+		}
+		c.ClientCalls = sites[:min(4, len(sites))]
+		c.OmittedClientCalls = len(sites) - len(c.ClientCalls)
+	}
 	if len(c.AdditionalReads) == 0 {
 		return
 	}

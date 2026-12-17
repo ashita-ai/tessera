@@ -1579,7 +1579,8 @@ func analyzeJSHTTP(sig *codeSignals, path, content string) string {
 	if clientSource && readable && !generatedSDK {
 		sig.clients.consumer(path, tokens)
 	}
-	var jsonCalls, fetches map[int]string
+	var clientCalls map[int]jsClientTarget
+	var fetches map[int]string
 	directFetch := readable && !generatedSDK && strings.Contains(content, "fetch") && directFetchOnly(tokens)
 	readJSON := directFetch && strings.Contains(content, "json")
 	readAxios := readable && !generatedSDK && !strings.Contains(content, "interceptors") && !strings.Contains(content, ".defaults")
@@ -1821,12 +1822,18 @@ func analyzeJSHTTP(sig *codeSignals, path, content string) string {
 			sig.addCall(method, raw, env, fmt.Sprintf("%s:%d", path, t.line))
 		}
 		if len(urls) == 1 && len(sig.calls) == start+1 {
-			switch {
-			case readJSON && fetchArgs != 0 && callScope.lookup(t.value).returnsJSON:
-				if jsonCalls == nil {
-					jsonCalls = map[int]string{}
+			jsonHelper := readJSON && fetchArgs != 0 && callScope.lookup(t.value).returnsJSON
+			if readable && !generatedSDK && (jsonHelper || axiosClient || directFetch && t.value == "fetch") {
+				if clientCalls == nil {
+					clientCalls = map[int]jsClientTarget{}
 				}
-				jsonCalls[i] = sig.calls[start].location
+				startExpr := i
+				if axiosClient {
+					startExpr = i - 2
+				}
+				clientCalls[startExpr] = jsClientTarget{call: sig.calls[start].location, json: jsonHelper}
+			}
+			switch {
 			case readJSON && t.value == "fetch":
 				sig.clients.fetchReads(sig.calls[start].location, path, tokens, i, args, rest)
 				if fetches == nil {
@@ -1840,8 +1847,8 @@ func analyzeJSHTTP(sig *codeSignals, path, content string) string {
 			}
 		}
 	}
-	if len(jsonCalls)+len(fetches) > 0 {
-		sig.clients.exports(path, tokens, jsonCalls, fetches)
+	if len(clientCalls) > 0 && strings.Contains(content, "export") {
+		sig.clients.exports(path, tokens, clientCalls, fetches)
 	}
 	return content
 }
