@@ -125,6 +125,10 @@ try {
     assert.equal(plan.tasks.length, 1);
     assert.equal(plan.tasks[0].other_blocked_contracts, 45);
     assert.equal(plan.tasks[0].unresolved_reference.kind, "sibling_component");
+    const search = await call("context", { query: plan.tasks[0].path });
+    const blocked = search.results.find(r => r.source === "unverified_declaration");
+    assert.equal(blocked.document_issue.kind, "sibling_component");
+    assert.deepEqual(blocked.document_issue.lines, plan.tasks[0].unresolved_reference.lines);
     const again = await call("repair", plan.recheck_arguments);
     assert.equal(again.delta.remaining, 46);
     assert.equal(again.delta.resolved, 0);

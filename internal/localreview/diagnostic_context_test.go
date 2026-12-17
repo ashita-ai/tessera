@@ -1,8 +1,11 @@
 package localreview
 
 import (
+	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
+	"slices"
 	"strings"
 	"testing"
 
@@ -30,6 +33,11 @@ paths:
 	i, err := p.impactAt(t.Context(), "", "services/items/openapi.yaml", 5, 5, 0)
 	if err != nil || i.Total != 1 || i.Results[0].Operation != "GET /items" || i.Results[0].Contract != "invalid" || i.Results[0].Watch != nil {
 		t.Fatal(err, i)
+	}
+	for _, issue := range []*DocumentIssue{c.Results[0].Issue, i.Results[0].Specs[0].Issue} {
+		if issue == nil || issue.Kind != "sibling_component" || !slices.Equal(issue.Lines, []int{7}) {
+			t.Fatalf("missing sibling coordinates %+v", issue)
+		}
 	}
 	traffic, err := p.Traffic(t.Context(), []mcp.TrafficRow{{Route: "GET /items", Status: 200, Count: 4}}, false)
 	if err != nil || traffic.(TrafficReport).Matched != 0 {
@@ -80,5 +88,51 @@ func TestDiscoverySnapshotOverBudget(t *testing.T) {
 		if !discoveryInput(name) {
 			t.Fatal(name)
 		}
+	}
+}
+
+func TestBlockedDocumentShowsUnrelatedDuplicate(t *testing.T) {
+	f := newRangeFixture(t)
+	const file = "services/items/openapi.yaml"
+	const source = `openapi: 3.0.3
+info: {title: Items, version: 1.0.0}
+paths:
+  /books:
+    get:
+      responses:
+        "200": {description: ok}
+  /authors:
+    get:
+      responses:
+        "200": {description: ok}
+        "200": {description: private-value}
+`
+	f.write(file, source)
+	p := &Project{dir: f.dir, sourceOnly: true}
+	check := func(blocked bool) {
+		t.Helper()
+		ctx := readContext(t, p, "GET /books", 5)
+		impact, err := p.impactAt(t.Context(), "", file, 5, 5, 0)
+		if err != nil || ctx.TotalMatches != 1 || impact.Total != 1 || len(impact.Results[0].Specs) != 1 {
+			t.Fatal(err, ctx, impact)
+		}
+		if blocked && (ctx.NextAction != checkDocumentIssue || impact.NextAction != checkDocumentIssue || impact.Status != "incomplete" || impact.Results[0].Watch != nil) {
+			t.Fatal(ctx, impact)
+		}
+		for _, issue := range []*DocumentIssue{ctx.Results[0].Issue, impact.Results[0].Specs[0].Issue} {
+			if blocked && (issue == nil || issue.Kind != "duplicate_key" || !slices.Equal(issue.Lines, []int{11, 12})) || !blocked && issue != nil {
+				t.Fatalf("blocked=%t issue=%+v", blocked, issue)
+			}
+		}
+		raw, _ := json.Marshal([]any{ctx, impact})
+		if strings.Contains(string(raw), "private-value") {
+			t.Fatal("parser data escaped")
+		}
+	}
+	check(true)
+	f.write(file, strings.Replace(source, `"200": {description: private-value}`, `"201": {description: created}`, 1))
+	check(false)
+	if openAPIIssue(source, errors.New("  line 12: mapping key secret already defined at line 11")) != nil {
+		t.Fatal("accepted an unrelated error")
 	}
 }

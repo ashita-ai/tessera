@@ -9,7 +9,45 @@ import (
 
 	"github.com/ashita-ai/tessera/internal/domain"
 	"github.com/ashita-ai/tessera/internal/engine/openapi"
+	"gopkg.in/yaml.v3"
 )
+
+// DocumentIssue points to one validation blocker anywhere in the file.
+// The queried operation may be unrelated. Keep raw diagnostics, keys and
+// reference strings out of the projected source indexes.
+type DocumentIssue struct {
+	Kind    string `json:"kind"`
+	Lines   []int  `json:"lines"`
+	Omitted int    `json:"omitted,omitempty"`
+}
+
+const checkDocumentIssue = "Check document_issue.lines in the contract. The blocker can be elsewhere in the file. Validate the whole document again before checking compatibility."
+
+func openAPIIssue(raw string, err error) *DocumentIssue {
+	if err == nil {
+		return nil
+	}
+	var mapping *yaml.TypeError
+	if errors.As(err, &mapping) {
+		if lines := duplicateLines.FindStringSubmatch(mapping.Error()); lines != nil {
+			first, _ := strconv.Atoi(lines[2])
+			second, _ := strconv.Atoi(lines[1])
+			return &DocumentIssue{Kind: "duplicate_key", Lines: []int{first, second}}
+		}
+		return nil
+	}
+	// Without a baseline the reference diagnostic only locates sites.
+	var file File
+	file.diagnoseOpenAPI(err, "", raw)
+	if ref := file.Reference; ref != nil {
+		kind := ref.Kind
+		if kind == "" {
+			kind = "unresolved_schema"
+		}
+		return &DocumentIssue{Kind: kind, Lines: ref.Lines, Omitted: ref.Omitted}
+	}
+	return nil
+}
 
 // Keep diagnostics separate from Diff. A reduced document can never supply
 // a verdict, count as a verified break, or authorize a watch notification.

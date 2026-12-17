@@ -261,6 +261,8 @@ Tracing covers simple, named Axum handlers with a `Uri` parameter and up to two 
 
 Search `tessera_context` by method and path. A result with `source: "unverified_declaration"` points to a literal OpenAPI method even if the document failed validation. Trace its `declaration` with `tessera_impact` and check for duplicate paths or methods. A document may need bundling if its references live in other files. Keep the document blocked until it validates. These coordinates do not establish contract ownership or a caller.
 
+Look for `document_issue` on the context result or an impact result’s `contracts` entry. Its `lines` locate a duplicate key, a missing local schema reference or an unresolved sibling component. A blocker can be anywhere in the document, including an unrelated endpoint. Fix the file and repeat the lookup. Some validation errors have no line hint.
+
 ### Trace a Java REST handler
 
 In addition to Spring mappings, Tessera recognizes concrete classes directly extending `BaseRestHandler` or implementing `RestHandler` that return a literal `List.of(new Route(...))` from `routes()`. The full project scan can also follow up to eight abstract parents in the same service, using explicit imports or local package names. A registration can lead to a unique `prepareRequest` implementation or to a method implementing an abstract hook returned by the parent. The parent may handle some requests itself.

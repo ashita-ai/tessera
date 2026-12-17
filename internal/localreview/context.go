@@ -54,6 +54,7 @@ const pathCheckNote = "Path checks are literal URI comparisons in source. A guar
 // Project only source coordinates and API identities. Discovery also holds
 // raw manifests, parser diagnostics, environment hints and owner identities.
 type ContextHit struct {
+	Issue          *DocumentIssue         `json:"document_issue,omitempty"`
 	SDK            *SDKSurface            `json:"generated_sdk,omitempty"`
 	Message        discovery.MessageCodec `json:"message,omitzero"`
 	RequestHint    string                 `json:"possible_request,omitempty"`
@@ -409,21 +410,23 @@ func (index *contextIndex) collect(tree fs.FS, found *discovery.AutoDetectResult
 	for _, spec := range found.Specs {
 		if len(idx.operations[spec.RelPath]) == 0 {
 			source := "contract"
+			var issue *DocumentIssue
 			if idx.unreadable[spec.RelPath] != nil {
 				source = "unreadable_spec"
 				// Preserve literal coordinates even when full validation failed.
 				// Never add provisional declarations to caller attribution or watches.
 				if spec.Protocol == domain.ProtocolOpenAPI {
+					issue = openAPIIssue(spec.Content, idx.unreadable[spec.RelPath])
 					for operation, sites := range openapi.OperationSites(spec.Content) {
 						for _, site := range sites {
 							if site.MethodLine > 0 {
-								r.add(ContextHit{Source: "unverified_declaration", Producer: spec.ServiceName, Operation: operation, SpecPath: spec.RelPath, Declaration: fmt.Sprintf("%s:%d", spec.RelPath, site.MethodLine)})
+								r.add(ContextHit{Source: "unverified_declaration", Producer: spec.ServiceName, Operation: operation, SpecPath: spec.RelPath, Issue: issue, Declaration: fmt.Sprintf("%s:%d", spec.RelPath, site.MethodLine)})
 							}
 						}
 					}
 				}
 			}
-			r.add(ContextHit{Source: source, Producer: spec.ServiceName, SpecPath: spec.RelPath})
+			r.add(ContextHit{Source: source, Producer: spec.ServiceName, SpecPath: spec.RelPath, Issue: issue})
 		}
 	}
 	producerSet := map[string]bool{}
@@ -491,6 +494,10 @@ func (r *CheckoutContext) finalize(query string, limit, offset int, sourceOnly b
 		r.NextAction = "Select a directory with application source or API definitions using --local."
 	case len(r.Results) == 0:
 		r.NextAction = "Retry with a smaller offset or omit offset to start at the first match."
+	case r.Results[0].Issue != nil:
+		r.NextAction = checkDocumentIssue
+	case r.Results[0].Source == "unverified_declaration" || r.Results[0].Source == "unreadable_spec":
+		r.NextAction = "Inspect the contract and resolve its validation error before checking compatibility."
 	case r.NextOffset > 0:
 		r.NextAction = "Continue with next_offset or narrow the query by operation, service, handler or relative file path."
 	}

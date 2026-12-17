@@ -88,6 +88,7 @@ type OperationRange struct {
 }
 
 type ImpactSpec struct {
+	Issue        *DocumentIssue          `json:"document_issue,omitempty"`
 	Definition   *OperationRange         `json:"definition,omitempty"`
 	Path         string                  `json:"path"`
 	Valid        bool                    `json:"valid"`
@@ -343,6 +344,7 @@ func buildImpactIndex(tree fs.FS, found *discovery.AutoDetectResult, queries []i
 		keys, responses, err := reviewOperations(reg, spec, len(python) > 0)
 		index.invalid = index.invalid || err != nil
 		var sites map[string][]openapi.OperationSite
+		var issue *DocumentIssue
 		var fields map[string]graphqlengine.OperationSite
 		switch spec.Protocol {
 		case domain.ProtocolOpenAPI:
@@ -350,6 +352,7 @@ func buildImpactIndex(tree fs.FS, found *discovery.AutoDetectResult, queries []i
 			// Literal declarations from a rejected document are diagnostic
 			// only. Never insert them into the scanner or the watch index.
 			if err != nil {
+				issue = openAPIIssue(spec.Content, err)
 				for key := range sites {
 					keys = append(keys, reviewOperation{spec.ServiceName, key})
 				}
@@ -365,7 +368,7 @@ func buildImpactIndex(tree fs.FS, found *discovery.AutoDetectResult, queries []i
 		}
 		for _, k := range keys {
 			hit := get(k)
-			contract := ImpactSpec{Path: spec.RelPath, Valid: err == nil, Declarations: sites[k.key]}
+			contract := ImpactSpec{Path: spec.RelPath, Valid: err == nil, Declarations: sites[k.key], Issue: issue}
 			if ps, ok := protos[spec.RelPath]; ok {
 				if site, ok := ps.ops[k.key]; ok {
 					contract.Definition = &OperationRange{site.Start, site.End}
@@ -931,6 +934,9 @@ func (r *ImpactReport) finish(limit, offset int) {
 	r.Results, r.NextOffset = reviewPage(r.Results, limit, offset)
 	if len(r.Results) == 0 && r.Total > 0 {
 		r.NextAction = "Retry with a smaller offset or omit offset."
+	} else if r.Status == "incomplete" && len(r.Results) > 0 && r.Results[0].Contract == "invalid" &&
+		slices.ContainsFunc(r.Results[0].Specs, func(s ImpactSpec) bool { return s.Issue != nil }) {
+		r.NextAction = checkDocumentIssue
 	}
 }
 
