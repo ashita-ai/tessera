@@ -31,6 +31,7 @@ type Project struct {
 	pinnedReview    *Report
 	pinnedWatch     *Report
 	historyWindow   *History
+	repairs         [2]*RepairSnapshot
 }
 
 func (p *Project) SourceOnly() bool { return p.workspace != nil || p.sourceOnly }
@@ -46,6 +47,7 @@ func (p *Project) WithServer(cfg *ServerConfig) *Project {
 		p.server = &copied
 	}
 	p.pinnedReview, p.pinnedWatch = nil, nil
+	p.repairs = [2]*RepairSnapshot{}
 	return p
 }
 

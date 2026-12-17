@@ -348,6 +348,27 @@ For example, a broken reference in billing could hide a new 128-character name l
 
 Hints never count as confirmed breaks. Their absence gives no assurance of compatibility. Repair the contract and rerun the complete comparison before shipping.
 
+### Check the next fix
+
+Run `tessera repair -f text` in a Git checkout or call `tessera_repair` in a local MCP session. Both read the same tracked comparison as review. Neither edits the project or runs tests. The first three tasks include a source lead and a test to try. If the answer is long, request `limit: 1`. The gate and delta always cover all findings.
+
+1. Check the baseline and gate. Follow the first `finding_id` into `tessera_review` with the same commit and freeze policy, and supply `review_id` as `expected_review`. Use a finding’s `watch_arguments` to test the operation with a control.
+2. Exercise both orders. For `consumer_first`, keep the existing provider behavior while readers learn both shapes. For `provider_first`, first add support to the provider while preserving older clients. Test rollback too. These are proposed sequences. Confirm the deployed versions separately.
+3. Change the code. Submit the returned `recheck_arguments` directly to `tessera_repair`. The session retains the two most recent distinct repair comparisons. It stores identifiers in memory. A new session requires a fresh comparison. Use the same baseline and policy.
+
+For a shell workflow, save a JSON snapshot outside the checkout. The first command can return a failing exit status and still write the complete comparison.
+
+```sh
+before=$(mktemp)
+tessera repair --freeze --snapshot > "$before"
+# After editing the tracked files
+tessera repair --freeze --since "$before" -f text
+```
+
+Use the same `--base` for both calls. To compare two proposed commits, specify that base explicitly and change `--head`. When present, `tracking_key` keeps a new reader or call identifiable across line shifts. Other tasks use `finding_id`. A resolved finding means the scanner no longer reports it. A new coverage gap can hide a problem, so missing findings are counted as unverified when the current scan is incomplete. After an incomplete scan, newly visible findings are also unverified.
+
+A `possible_read` can include a recognized method, a nullish fallback (`??`) or a destructuring default. A default applies to undefined values only. Optional chaining on a method receiver cannot protect a caller from a value of the wrong type. Synthetic fields illustrate the JSON shapes with invented values. Repeat the test with complete responses and assert what each reader actually receives.
+
 ### Check one operation
 
 If `tessera_review` returns `findings[i].watch_arguments`, pass that object to `tessera_watch`. For deleted handlers the service and operation come from the baseline. A newly registered operation uses the candidate. Keep `spec_path` when present. It can distinguish two versions of the same API.

@@ -14,6 +14,7 @@ type LocalProject interface {
 	Preflight(ctx context.Context, request PreflightRequest) (any, error)
 	Context(ctx context.Context, query string, limit, offset int) (any, error)
 	Impact(ctx context.Context, file string, line, limit, offset int) (any, error)
+	Repair(ctx context.Context, request RepairRequest) (any, error)
 	Review(ctx context.Context, request ReviewRequest) (any, error)
 	History(ctx context.Context, limit, offset int) (any, error)
 	UncheckedRoutes(ctx context.Context, cursor string, limit, offset int) (any, error)
@@ -47,6 +48,17 @@ type ReviewRequest struct {
 	Limit          int    `json:"limit"`
 	Offset         int    `json:"offset"`
 	Freeze         bool   `json:"freeze,omitempty"`
+}
+
+// RepairRequest selects a short action list and an optional prior session review.
+type RepairRequest struct {
+	Commit         string `json:"commit,omitempty"`
+	ExpectedBase   string `json:"expected_base,omitempty"`
+	ExpectedReview string `json:"expected_review,omitempty"`
+	FindingID      string `json:"finding_id,omitempty"`
+	Since          string `json:"since,omitempty"`
+	Freeze         bool   `json:"freeze,omitempty"`
+	Limit          int    `json:"limit,omitempty"`
 }
 
 // WatchRequest identifies operations within a startup-bound project.
@@ -150,6 +162,15 @@ var localTools = []toolSpec{
 		"file": textArg("Exact project-relative source or contract path from tessera_context. Keep any workspace prefix. Forward slashes only."),
 		"line": map[string]any{"type": "integer", "minimum": 1, "maximum": 2147483647, "description": "Optional 1-based physical line. Matches direct registration and caller locations, supported Go and Python handler bodies and explicit OpenAPI, Protobuf RPC and GraphQL root field declarations."},
 	}, "file")},
+	{Name: "tessera_repair", Description: "Get a short repair plan for tracked edits. After editing, repeat with recheck_arguments to compare all finding IDs. Static evidence only. No edits or test execution.", InputSchema: schema(map[string]any{
+		"expected_base":   expectedBaseArg,
+		"commit":          textArg("Full head_commit already listed by history. Otherwise use the configured comparison."),
+		"expected_review": textArg("Require this review_id before drilling into a specific finding."),
+		"finding_id":      textArg("Focus on one current finding. Gate and counts remain repository-wide."),
+		"since":           textArg("One of the two most recent repair review_id values in this session. Keep the same baseline and freeze policy."),
+		"freeze":          map[string]any{"type": "boolean", "description": "Use the same strict gate as tessera_review with freeze."},
+		"limit":           map[string]any{"type": "integer", "minimum": 1, "maximum": 10, "description": "Maximum tasks to return. Defaults to 3."},
+	})},
 }
 
 func (s *Server) callLocal(ctx context.Context, name string, args map[string]any) (any, error) {
@@ -180,6 +201,13 @@ func (s *Server) callLocal(ctx context.Context, name string, args map[string]any
 		file, _ := args["file"].(string)
 		line, _ := args["line"].(float64)
 		return s.local.Impact(ctx, file, int(line), limit, int(offset))
+	case "tessera_repair":
+		str := func(key string) string { v, _ := args[key].(string); return v }
+		freeze, _ := args["freeze"].(bool)
+		if _, ok := args["limit"]; !ok {
+			limit = 3
+		}
+		return s.local.Repair(ctx, RepairRequest{ExpectedBase: expectedBase, ExpectedReview: str("expected_review"), Commit: str("commit"), Since: str("since"), FindingID: str("finding_id"), Freeze: freeze, Limit: limit})
 	case "tessera_review":
 		commit, _ := args["commit"].(string)
 		id, _ := args["finding_id"].(string)

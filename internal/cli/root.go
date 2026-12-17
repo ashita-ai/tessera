@@ -39,6 +39,7 @@ func NewRootCmd() *cobra.Command {
 	}
 	root.Example = `  tessera preflight               # Review tracked edits or inspect recent history
   tessera preflight src/api.ts:42 # Trace a call and check matching changes
+  tessera repair -f text          # Prioritize fixes and rollout checks
   tessera init .                  # Inspect a project and print MCP, agent & CI setup
   tessera explore .               # Inspect a local map in your browser
   tessera mcp --local . --print-config  # Get JSON for your agent’s MCP client
@@ -53,6 +54,7 @@ func NewRootCmd() *cobra.Command {
 		newServeCmd(),
 		newScanCmd(),
 		newPreflightCmd(),
+		newRepairCmd(),
 		newReviewCmd(),
 		newWatchCmd(),
 		newDiscoverCmd(),

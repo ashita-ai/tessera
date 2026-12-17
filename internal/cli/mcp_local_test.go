@@ -32,7 +32,7 @@ type localReply struct {
 
 func localSession(t *testing.T, dir string, calls []string, flags ...string) []localReply {
 	t.Helper()
-	return sessionWithTools(t, []string{"tessera_preflight", "tessera_context", "tessera_review", "tessera_history", "tessera_watch", "tessera_impact"}, dir, calls, flags...)
+	return sessionWithTools(t, []string{"tessera_preflight", "tessera_context", "tessera_review", "tessera_history", "tessera_watch", "tessera_impact", "tessera_repair"}, dir, calls, flags...)
 }
 
 func sessionWithTools(t *testing.T, expected []string, dir string, calls []string, flags ...string) []localReply {
