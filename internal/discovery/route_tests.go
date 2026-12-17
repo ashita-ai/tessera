@@ -35,14 +35,7 @@ func AnnotateRouteTests(ctx context.Context, tree fs.FS, removed []RouteRemoval,
 		if ctx.Err() != nil || remaining <= 0 || attempts == 0 {
 			return
 		}
-		base := strings.ToLower(path.Base(file))
-		if !fs.ValidPath(file) || !isTestFile(base) {
-			continue
-		}
-		ext := path.Ext(base)
-		switch ext {
-		case ".py", ".go", ".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs":
-		default:
+		if !RouteTestFile(file) {
 			continue
 		}
 		attempts--
@@ -57,29 +50,47 @@ func AnnotateRouteTests(ctx context.Context, tree fs.FS, removed []RouteRemoval,
 		// Retain one location per changed test file and at most three files per
 		// route. No strings or surrounding source from tests leave this scan.
 		seen := map[string]bool{}
-		visit := func(ts []jsToken) {
-			for i, t := range ts {
-				if !t.literal || t.value == "" {
-					continue
+		visitTestRouteLiterals(file, data, func(key string, line int) {
+			r := lookup[key]
+			if r == nil || seen[key] || len(r.TestReferences) >= 3 {
+				return
+			}
+			seen[key] = true
+			r.TestReferences = append(r.TestReferences, fmt.Sprintf("%s:%d", file, line))
+		})
+	}
+}
+
+// RouteTestFile identifies test files supported by the literal route matcher.
+func RouteTestFile(file string) bool {
+	base := strings.ToLower(path.Base(file))
+	if fs.ValidPath(file) && isTestFile(base) {
+		switch path.Ext(base) {
+		case ".py", ".go", ".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs":
+			return true
+		}
+	}
+	return false
+}
+
+func visitTestRouteLiterals(file string, data []byte, match func(string, int)) {
+	visit := func(ts []jsToken) {
+		for i, t := range ts {
+			if t.literal && t.value != "" {
+				if key := testRouteLiteral(ts, i); isHTTPKey(key) {
+					match(key, t.line)
 				}
-				key := testRouteLiteral(ts, i)
-				r := lookup[key]
-				if r == nil || seen[key] || len(r.TestReferences) >= 3 {
-					continue
-				}
-				seen[key] = true
-				r.TestReferences = append(r.TestReferences, fmt.Sprintf("%s:%d", file, t.line))
 			}
 		}
-		switch ext {
-		case ".py":
-			pythonStatements(string(data), func(ts []jsToken, _ int) { visit(ts) })
-		case ".go":
-			visit(goTokens(string(data)))
-		default:
-			tokens, _ := jsTokens(string(data))
-			visit(tokens)
-		}
+	}
+	switch strings.ToLower(path.Ext(file)) {
+	case ".py":
+		pythonStatements(string(data), func(ts []jsToken, _ int) { visit(ts) })
+	case ".go":
+		visit(goTokens(string(data)))
+	default:
+		tokens, _ := jsTokens(string(data))
+		visit(tokens)
 	}
 }
 

@@ -73,6 +73,7 @@ type ReviewRequest struct {
 
 // RepairRequest selects a short action list and an optional prior session review.
 type RepairRequest struct {
+	Tests          bool   `json:"tests,omitempty"`
 	Commit         string `json:"commit,omitempty"`
 	ExpectedBase   string `json:"expected_base,omitempty"`
 	ExpectedReview string `json:"expected_review,omitempty"`
@@ -190,6 +191,7 @@ var localTools = []toolSpec{
 		"commit":          textArg("Full head_commit already listed by history. Otherwise use the configured comparison."),
 		"expected_review": textArg("Require this review_id before drilling into a specific finding."),
 		"finding_id":      textArg("Focus on one current finding. Gate and counts remain repository-wide."),
+		"tests":           map[string]any{"type": "boolean", "description": "Find matching literals in tracked candidate tests for displayed HTTP tasks. Read-only. Limited to 128 test files and 4 MiB."},
 		"since":           textArg("One of the two most recent repair review_id values in this session. Keep the same baseline and freeze policy."),
 		"freeze":          map[string]any{"type": "boolean", "description": "Use the same strict gate as tessera_review with freeze."},
 		"limit":           map[string]any{"type": "integer", "minimum": 1, "maximum": 10, "description": "Maximum tasks to return. Defaults to 3."},
@@ -243,12 +245,13 @@ func (s *Server) callLocal(ctx context.Context, name string, args map[string]any
 		line, _ := args["line"].(float64)
 		return s.local.Impact(ctx, file, int(line), limit, int(offset))
 	case "tessera_repair":
+		tests, _ := args["tests"].(bool)
 		str := func(key string) string { v, _ := args[key].(string); return v }
 		freeze, _ := args["freeze"].(bool)
 		if _, ok := args["limit"]; !ok {
 			limit = 3
 		}
-		return s.local.Repair(ctx, RepairRequest{ExpectedBase: expectedBase, ExpectedReview: str("expected_review"), Commit: str("commit"), Since: str("since"), FindingID: str("finding_id"), Freeze: freeze, Limit: limit})
+		return s.local.Repair(ctx, RepairRequest{Tests: tests, ExpectedBase: expectedBase, ExpectedReview: str("expected_review"), Commit: str("commit"), Since: str("since"), FindingID: str("finding_id"), Freeze: freeze, Limit: limit})
 	case "tessera_review":
 		commit, _ := args["commit"].(string)
 		id, _ := args["finding_id"].(string)

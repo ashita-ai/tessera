@@ -61,23 +61,35 @@ func discoveryInput(name string) bool {
 
 // Select paths before requesting any blob. A source-only review should work
 // when unrelated binary assets exceed the archive budget.
-func withSelectedSnapshot(ctx context.Context, dir, commit string, include func(string) bool, visit func(fs.FS) error) (err error) {
-	if err := ctx.Err(); err != nil {
+func withSelectedSnapshot(ctx context.Context, dir, commit string, include func(string) bool, visit func(fs.FS) error) error {
+	blobs, err := snapshotBlobs(ctx, dir, commit, include)
+	if err != nil {
 		return err
+	}
+	return visitSnapshot(ctx, dir, blobs, visit)
+}
+
+func snapshotBlobs(ctx context.Context, dir, commit string, include func(string) bool) ([]reviewBlob, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 	commit = strings.TrimSpace(commit)
 	if !reviewObjectID.MatchString(commit) {
-		return errors.New("offline review requires a full Git commit hash")
+		return nil, errors.New("offline review requires a full Git commit hash")
 	}
 	var blobs []reviewBlob
-	err = snapshotGit(ctx, dir, []string{"ls-tree", "-rlz", commit, "--", "."}, nil, func(r *bufio.Reader) error {
+	err := snapshotGit(ctx, dir, []string{"ls-tree", "-rlz", commit, "--", "."}, nil, func(r *bufio.Reader) error {
 		var err error
 		blobs, err = readSelectedTree(r, include)
 		return err
 	})
 	if err != nil {
-		return err
+		return nil, err
 	}
+	return blobs, nil
+}
+
+func visitSnapshot(ctx context.Context, dir string, blobs []reviewBlob, visit func(fs.FS) error) (err error) {
 	snapshot, err := os.CreateTemp("", "tessera-review-*.zip")
 	if err != nil {
 		return err

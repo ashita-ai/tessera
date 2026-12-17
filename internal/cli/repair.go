@@ -84,6 +84,7 @@ func newRepairCmd() *cobra.Command {
 	f.StringVar(&req.ExpectedBase, "expected-base", "", "Require this full baseline SHA")
 	f.StringVar(&req.ExpectedReview, "expected-review", "", "Require this review ID")
 	f.StringVar(&req.FindingID, "finding", "", "Show one current finding by ID")
+	f.BoolVar(&req.Tests, "tests", false, "Find exact HTTP method and path literals in tracked tests without running them")
 	f.BoolVar(&req.Freeze, "freeze", false, "Apply the compatibility freeze gate")
 	f.IntVar(&req.Limit, "limit", 3, "Maximum tasks to show (1..10)")
 	f.StringVarP(&format, "format", "f", "json", "Output format (json or text)")
@@ -135,6 +136,16 @@ func writeRepairText(w io.Writer, p localreview.RepairReport) error {
 			fmt.Fprintln(w, "  Rollout ", task.Order)
 		}
 		fmt.Fprintln(w, "  Check ", task.Test)
+		for _, c := range task.Candidates {
+			fmt.Fprintf(w, "  Possible test  %s:%d", c.File, c.Line)
+			if len(c.Args) > 0 {
+				fmt.Fprintf(w, "  cwd %q  argv %q", c.Dir, c.Args)
+			}
+			fmt.Fprintln(w)
+		}
+	}
+	if s := p.Search; s != nil {
+		fmt.Fprintf(w, "Test files scanned %d, skipped %d. %s\n", s.Scanned, s.Skipped, s.Scope)
 	}
 	if p.Next != "" {
 		fmt.Fprintln(w, p.Next)

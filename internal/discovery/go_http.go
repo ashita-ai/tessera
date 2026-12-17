@@ -26,7 +26,7 @@ func goTokens(src string) []jsToken {
 		if tok == token.EOF {
 			break
 		}
-		line := file.Line(pos)
+		line := file.PositionFor(pos, false).Line
 		switch tok {
 		case token.ILLEGAL:
 			continue

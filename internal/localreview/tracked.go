@@ -84,7 +84,7 @@ func (s trackedSource) ReadDir(name string) ([]fs.DirEntry, error) {
 	return entries, nil
 }
 
-func trackedReviewSource(ctx context.Context, root *os.Root) (fs.FS, error) {
+func trackedReviewSource(ctx context.Context, root *os.Root) (*trackedSource, error) {
 	source := trackedSource{files: root.FS(), names: map[string]bool{".": true}}
 	err := snapshotGit(ctx, root.Name(), []string{"ls-files", "--stage", "-t", "-z", "--", "."}, nil, func(r *bufio.Reader) error {
 		remaining := 64 << 20
@@ -128,5 +128,5 @@ func trackedReviewSource(ctx context.Context, root *os.Root) (fs.FS, error) {
 	if err != nil {
 		return nil, err
 	}
-	return source, nil
+	return &source, nil
 }

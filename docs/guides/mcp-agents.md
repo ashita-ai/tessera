@@ -405,6 +405,10 @@ Run `tessera repair -f text` in a Git checkout or call `tessera_repair` in a loc
 2. Exercise both orders. For `consumer_first`, keep the existing provider behavior while readers learn both shapes. For `provider_first`, first add support to the provider while preserving older clients. Test rollback too. These are proposed sequences. Confirm the deployed versions separately.
 3. Change the code. Submit the returned `recheck_arguments` directly to `tessera_repair`. The session retains the two most recent distinct repair comparisons. It stores identifiers in memory. A new session requires a fresh comparison. Use the same baseline and policy.
 
+To find existing tests, pass `{"tests":true}` to `tessera_repair` or run `tessera repair --tests -f text`. The optional search reads tracked Go, Python, JavaScript and TypeScript test files from the candidate revision. It looks for the exact method and path in each displayed task. A literal may belong to a fixture or a different service. Dynamic URLs and concrete IDs in place of path parameters can be missed.
+
+Check `test_search` for skipped files. The search reads up to 128 eligible files, 256 KiB each and 4 MiB total, and returns at most three sites per route. In a trusted checkout at the same revision, use a Go candidate’s `cwd` and `argv` as separate arguments without shell interpolation. Verify that the named test actually ran and asserted the affected behavior. Test matches never change the gate.
+
 For a shell workflow, save a JSON snapshot outside the checkout. The first command can return a failing exit status and still write the complete comparison.
 
 ```sh

@@ -13,6 +13,7 @@ import (
 )
 
 type RepairReport struct {
+	Search     *TestSearch        `json:"test_search,omitempty"`
 	Base       string             `json:"base_commit"`
 	Head       string             `json:"head_commit,omitempty"`
 	Review     string             `json:"review_id"`
@@ -32,21 +33,23 @@ type RepairReport struct {
 }
 
 type RepairTask struct {
-	ID       string                  `json:"finding_id"`
-	Key      string                  `json:"tracking_key,omitempty"`
-	State    string                  `json:"state,omitempty"`
-	Kind     string                  `json:"kind"`
-	Rule     string                  `json:"rule"`
-	Summary  string                  `json:"summary"`
-	Path     string                  `json:"path,omitempty"`
-	Consumer string                  `json:"consumer,omitempty"`
-	Reader   *discovery.ResponseRead `json:"possible_read,omitempty"`
-	Caller   string                  `json:"caller,omitempty"`
-	Watch    *WatchArguments         `json:"watch_arguments,omitempty"`
-	Order    string                  `json:"rollout,omitempty"`
-	Test     string                  `json:"test"`
-	Fixture  *RepairFixture          `json:"synthetic_fields,omitempty"`
-	Witness  *wire.Witness           `json:"field_test,omitempty"`
+	operation  string
+	Candidates []discovery.TestCandidate `json:"test_candidates,omitempty"`
+	ID         string                    `json:"finding_id"`
+	Key        string                    `json:"tracking_key,omitempty"`
+	State      string                    `json:"state,omitempty"`
+	Kind       string                    `json:"kind"`
+	Rule       string                    `json:"rule"`
+	Summary    string                    `json:"summary"`
+	Path       string                    `json:"path,omitempty"`
+	Consumer   string                    `json:"consumer,omitempty"`
+	Reader     *discovery.ResponseRead   `json:"possible_read,omitempty"`
+	Caller     string                    `json:"caller,omitempty"`
+	Watch      *WatchArguments           `json:"watch_arguments,omitempty"`
+	Order      string                    `json:"rollout,omitempty"`
+	Test       string                    `json:"test"`
+	Fixture    *RepairFixture            `json:"synthetic_fields,omitempty"`
+	Witness    *wire.Witness             `json:"field_test,omitempty"`
 }
 
 type RepairFixture struct {
@@ -73,7 +76,7 @@ func fixtureValue(kind string) (any, bool) {
 }
 
 func repairTask(f BriefFinding) RepairTask {
-	t := RepairTask{ID: f.ID, Kind: f.Kind, Rule: f.Rule, Summary: f.Summary, Path: f.Path, Test: f.Action, Watch: f.Watch, Witness: f.FieldTest}
+	t := RepairTask{operation: f.Operation, ID: f.ID, Kind: f.Kind, Rule: f.Rule, Summary: f.Summary, Path: f.Path, Test: f.Action, Watch: f.Watch, Witness: f.FieldTest}
 	if key := repairKey(f); key != f.ID {
 		t.Key = key
 	}
@@ -141,7 +144,7 @@ func (p *Project) Repair(ctx context.Context, req mcp.RepairRequest) (any, error
 	}
 	if out.Snapshot != nil {
 		p.rememberRepair(out.Snapshot)
-		out.Recheck = &mcp.RepairRequest{ExpectedBase: out.Base, Commit: req.Commit, Freeze: req.Freeze, Since: out.Review, Limit: req.Limit}
+		out.Recheck = &mcp.RepairRequest{ExpectedBase: out.Base, Commit: req.Commit, Freeze: req.Freeze, Since: out.Review, Limit: req.Limit, Tests: req.Tests}
 		out.Snapshot = nil
 	}
 	return out, nil
@@ -216,12 +219,17 @@ func (p *Project) Plan(ctx context.Context, req mcp.RepairRequest, previous *Rep
 	if req.FindingID != "" && len(out.Tasks) == 0 {
 		return RepairReport{}, errors.New("finding missing from this comparison. Refresh the repair report")
 	}
+	if req.Tests {
+		if err := p.findTests(ctx, &out); err != nil {
+			out.Search = &TestSearch{Unavailable: true, Scope: "Test search unavailable for this revision. Inspect candidate tests manually."}
+		}
+	}
 	out.Omitted = b.Total - len(out.Tasks)
 	switch {
 	case out.Incomplete:
 		out.Next = "Coverage is incomplete. Check tessera_review before relying on the change."
 	case b.Total == 0:
-		out.Next = "Validate both rollout orders and an independent control. No current finding proves compatibility."
+		out.Next = "Validate both rollout orders and an independent control. A clean static review cannot prove compatibility."
 	case out.Omitted > 0:
 		out.Next = cmp.Or(out.Next, "Use tessera_review with this review_id as expected_review for the full comparison.")
 	}
