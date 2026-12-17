@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -178,6 +179,7 @@ paths:
 		`{"name":"tessera_preflight","arguments":{"file":"services/storefront/client.ts","line":4}}`,
 		`{"name":"tessera_preflight","arguments":{"file":"services/catalog/main.py","line":8}}`,
 		`{"name":"tessera_watch","arguments":{"service":"catalog","operation":"GET /books/{id}","control_operation":"GET /authors","mode":"breaking"}}`,
+		`{"name":"tessera_preflight","arguments":{"locations":[{"file":"services/storefront/client.ts","line":4},{"file":"services/catalog/main.py","line":8}]}}`,
 	})
 
 	broken := preflightReply(t, got[0])
@@ -202,6 +204,34 @@ paths:
 		t.Fatalf("unaffected preflight: %+v", unaffected)
 	}
 
+	batch := preflightReply(t, got[3])
+	if batch.Mode != "batch" || batch.Gate != "fail" || batch.Status != "breaking" || len(batch.Locations) != 2 ||
+		batch.Locations[0].Status != "breaking" || batch.Locations[1].Status != "located" || batch.Locations[1].MatchedTotal != 0 ||
+		len(batch.Locations[0].FindingIDs) != 1 || batch.Locations[0].FindingIDs[0] != broken.MatchedReview.Findings[0].ID {
+		t.Fatalf("wrong batch: %+v", batch)
+	}
+	for _, format := range []string{"json", "text"} {
+		cmd := NewRootCmd()
+		cmd.SetArgs([]string{"preflight", "--local", p.dir, "--format", format, "services/storefront/client.ts:4", "./services/catalog/main.py:8"})
+		var output bytes.Buffer
+		cmd.SetOut(&output)
+		if err := cmd.ExecuteContext(t.Context()); err == nil {
+			t.Fatal("batch passed a failing gate")
+		}
+		if format == "json" {
+			var parsed localreview.PreflightReport
+			if err := json.Unmarshal(output.Bytes(), &parsed); err != nil || !reflect.DeepEqual(parsed, batch) {
+				t.Fatalf("CLI batch differs from MCP: %v %s", err, output.String())
+			}
+		} else {
+			for _, part := range []string{"repository gate fail", "services/storefront/client.ts:4  ·  breaking", "services/catalog/main.py:8  ·  located", "RESPONSE_FIELD_REMOVED", batch.Locations[0].FindingIDs[0]} {
+				if !strings.Contains(output.String(), part) {
+					t.Errorf("missing %q in %s", part, output.String())
+				}
+			}
+		}
+	}
+
 	var watch localreview.AgentWatchReport
 	if got[2].Result.Failed || json.Unmarshal(got[2].Result.Structured, &watch) != nil || watch.Target.Signal != "breaking_contract" || watch.Control == nil || watch.Control.Status != "unchanged" {
 		t.Fatalf("watch check: %+v", got[2])
@@ -218,6 +248,7 @@ func TestMCPPreflightWorkspaceMode(t *testing.T) {
 	fmt.Fprintln(&in, `{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"tessera_preflight","arguments":{"file":"storefront/client.ts","line":2}}}`)
 	fmt.Fprintln(&in, `{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"tessera_preflight","arguments":{"commit":"deadbeef"}}}`)
 	fmt.Fprintln(&in, `{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"tessera_preflight","arguments":{"freeze":true}}}`)
+	fmt.Fprintln(&in, `{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"tessera_preflight","arguments":{"locations":[{"file":"storefront/client.ts","line":2},{"file":"catalog/catalog.yaml","line":7}]}}}`)
 	cmd.SetIn(&in)
 	cmd.SetOut(&out)
 	if err := cmd.ExecuteContext(t.Context()); err != nil {
@@ -247,7 +278,10 @@ func TestMCPPreflightWorkspaceMode(t *testing.T) {
 		t.Fatalf("source-only preflight must not expose freeze: %+v", props)
 	}
 
-	var replies [4]localReply
+	if _, ok := props["locations"]; !ok {
+		t.Fatal("batch missing from workspace schema")
+	}
+	var replies [5]localReply
 	for i := range replies {
 		if err := dec.Decode(&replies[i]); err != nil {
 			t.Fatalf("reply %d: %v", i, err)
@@ -261,6 +295,15 @@ func TestMCPPreflightWorkspaceMode(t *testing.T) {
 	if impact.Mode != "impact" || impact.Scope != "workspace" || impact.Status != "located" || impact.Impact == nil || impact.Impact.Total != 1 || len(impact.WatchTargets) != 0 || impact.MatchedReview != nil {
 		t.Fatalf("workspace impact: %+v", impact)
 	}
+	batch := preflightReply(t, replies[4])
+	if batch.Mode != "batch" || batch.Gate != "" || batch.MatchedReview != nil || len(batch.WatchTargets) != 0 || len(batch.Locations) != 2 {
+		t.Fatalf("workspace batch %+v", batch)
+	}
+	for _, r := range batch.Locations {
+		if r.Status != "located" || len(r.Impact.Results) != 1 || r.Impact.Results[0].Watch != nil || r.Impact.Results[0].Operation != "GET /books" {
+			t.Fatalf("unexpected workspace row %+v", r)
+		}
+	}
 	if !replies[2].Result.Failed || !replies[3].Result.Failed {
 		t.Fatalf("expected commit and freeze to fail in workspace mode: %+v %+v", replies[2], replies[3])
 	}
@@ -272,6 +315,18 @@ func TestMCPPreflightValidationErrors(t *testing.T) {
 	p.save()
 
 	got := localSession(t, p.dir, []string{
+		`{"name":"tessera_preflight","arguments":{"locations":[]}}`,
+		`{"name":"tessera_preflight","arguments":{"locations":[null]}}`,
+		`{"name":"tessera_preflight","arguments":{"locations":"main.go"}}`,
+		`{"name":"tessera_preflight","arguments":{"locations":[{"file":"main.go","line":0}]}}`,
+		`{"name":"tessera_preflight","arguments":{"locations":[{"line":1}]}}`,
+		`{"name":"tessera_preflight","arguments":{"locations":[{"file":"main.go","line":1.5}]}}`,
+		`{"name":"tessera_preflight","arguments":{"locations":[{"file":"main.go","freeze":true}]}}`,
+		`{"name":"tessera_preflight","arguments":{"locations":[{"file":"main.go"},{"file":"main.go"}]}}`,
+		`{"name":"tessera_preflight","arguments":{"locations":[{"file":"main.go"},{"file":"../outside"}]}}`,
+		`{"name":"tessera_preflight","arguments":{"file":"main.go","locations":[{"file":"page.js"}]}}`,
+		`{"name":"tessera_preflight","arguments":{"line":8,"locations":[{"file":"page.js"}]}}`,
+		`{"name":"tessera_preflight","arguments":{"locations":[` + strings.Repeat(`{"file":"a"},`, 8) + `{"file":"z"}]}}`,
 		`{"name":"tessera_preflight","arguments":{"line":4}}`,
 		`{"name":"tessera_preflight","arguments":{"limit":0}}`,
 		`{"name":"tessera_preflight","arguments":{"limit":11}}`,

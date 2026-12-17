@@ -11,6 +11,8 @@ import (
 
 // PreflightReport is the bounded, single-call response for tessera_preflight.
 type PreflightReport struct {
+	ServerStatus  *ServerLookupStatus     `json:"server_status,omitempty"`
+	Locations     []PreflightLocation     `json:"locations,omitempty"`
 	Version       int                     `json:"version"`
 	Mode          string                  `json:"mode"`
 	Scope         string                  `json:"scope"`
@@ -85,38 +87,20 @@ func (p *Project) Check(ctx context.Context, req mcp.PreflightRequest) (Prefligh
 		limit = 5
 	}
 	limit = min(limit, 10)
-	if req.File != "" && !validImpactFile(req.File) {
-		return PreflightReport{}, errors.New("use a project-relative file path and an optional one-based line")
+	if req.File != "" || req.Locations != nil {
+		return p.preflightLocations(ctx, req, limit)
 	}
 	if p.SourceOnly() {
-		return p.preflightSourceOnly(ctx, req, limit)
+		return p.preflightSourceOnly(ctx, limit)
 	}
 	report, err := p.loadReview(ctx, req.Commit, req.ExpectedBase, req.Freeze)
 	if err != nil {
 		return PreflightReport{}, err
 	}
-	if req.File != "" {
-		return p.preflightImpact(ctx, req, report, limit)
-	}
 	return p.preflightReview(ctx, req, report, limit)
 }
 
-func (p *Project) preflightSourceOnly(ctx context.Context, req mcp.PreflightRequest, limit int) (PreflightReport, error) {
-	if req.File != "" {
-		impact, err := p.impactAt(ctx, "", req.File, req.Line, limit, 0)
-		if err != nil {
-			return PreflightReport{}, err
-		}
-		return PreflightReport{
-			Version:    1,
-			Mode:       "impact",
-			Scope:      impact.Scope,
-			Status:     impact.Status,
-			Impact:     &impact,
-			Unknowns:   slices.Clone(impact.Unknowns),
-			NextAction: impact.NextAction,
-		}, nil
-	}
+func (p *Project) preflightSourceOnly(ctx context.Context, limit int) (PreflightReport, error) {
 	raw, err := p.Context(ctx, "", limit, 0)
 	if err != nil {
 		return PreflightReport{}, err
@@ -135,83 +119,6 @@ func (p *Project) preflightSourceOnly(ctx context.Context, req mcp.PreflightRequ
 		Unknowns:   slices.Clone(overview.Unknowns),
 		NextAction: overview.NextAction,
 	}, nil
-}
-
-func (p *Project) preflightImpact(ctx context.Context, req mcp.PreflightRequest, report *Report, limit int) (PreflightReport, error) {
-	impact, err := p.impactAt(ctx, report.HeadCommit, req.File, req.Line, limit, 0)
-	if err != nil {
-		return PreflightReport{}, err
-	}
-	out := PreflightReport{
-		Version:    1,
-		Mode:       "impact",
-		Scope:      impact.Scope,
-		Base:       report.BaseCommit,
-		Head:       report.HeadCommit,
-		Status:     impact.Status,
-		Gate:       "pass",
-		Freeze:     report.freeze,
-		Impact:     &impact,
-		Unknowns:   slices.Clone(impact.Unknowns),
-		NextAction: impact.NextAction,
-	}
-	if len(report.edits) == 0 && report.HeadCommit == "" && !req.Freeze && report.GateError(false) == nil {
-		out.WatchTargets = collectWatchTargets(req.Commit, limit, nil, impact.Results)
-		return out, nil
-	}
-
-	full, incomplete := report.fullBrief(BriefPage{}, false)
-	matched := make([]BriefFinding, 0)
-	for _, f := range full.Findings {
-		if preflightMatchesFinding(f, req.File, req.Line, impact) {
-			matched = append(matched, f)
-		}
-	}
-	matchedTotal := len(matched)
-	otherFindings := len(full.Findings) - matchedTotal
-	shown := matched[:min(matchedTotal, limit)]
-
-	matchedStatus := "no_findings"
-	switch {
-	case slices.ContainsFunc(matched, func(f BriefFinding) bool { return f.Kind == "breaking" }):
-		matchedStatus = "breaking"
-	case slices.ContainsFunc(matched, func(f BriefFinding) bool { return f.Kind == "incomplete" }):
-		matchedStatus = "incomplete"
-	case matchedTotal > 0:
-		matchedStatus = "needs_review"
-	case incomplete && full.Total == 0:
-		matchedStatus = "incomplete"
-	}
-
-	out.Base = full.Base
-	out.Head = full.Head
-	out.Gate = full.Gate
-	out.Freeze = full.Freeze
-	out.GateReason = full.GateReason
-	out.MatchedReview = &PreflightMatchedReview{
-		Status:        matchedStatus,
-		Gate:          full.Gate,
-		Freeze:        full.Freeze,
-		GateReason:    full.GateReason,
-		Base:          full.Base,
-		Head:          full.Head,
-		Coverage:      full.Coverage,
-		MatchedTotal:  matchedTotal,
-		OtherFindings: otherFindings,
-		Findings:      shown,
-	}
-	if matchedStatus != "no_findings" {
-		out.Status = matchedStatus
-	}
-	out.WatchTargets = collectWatchTargets(req.Commit, limit, shown, impact.Results)
-	out.Unknowns = unionStrings(impact.Unknowns, full.Unknowns)
-	if otherFindings > 0 {
-		out.Unknowns = appendUnique(out.Unknowns, fmt.Sprintf("%d other finding(s) in this comparison did not match %s. Run tessera_preflight without file or tessera_review to inspect the full comparison.", otherFindings, req.File))
-	}
-	if len(shown) > 0 {
-		out.NextAction = shown[0].Action
-	}
-	return out, nil
 }
 
 func (p *Project) preflightReview(ctx context.Context, req mcp.PreflightRequest, report *Report, limit int) (PreflightReport, error) {
@@ -320,7 +227,11 @@ func preflightMatchesFinding(f BriefFinding, file string, line int, impact Impac
 			}
 		}
 	}
-	if impact.Total > 0 && findingMatchesImpactOps(f, impact.Results) {
+	hits := impact.Results
+	if impact.allMatches != nil {
+		hits = impact.allMatches
+	}
+	if impact.Total > 0 && findingMatchesImpactOps(f, hits) {
 		return true
 	}
 	fFile, fLine := splitFileLine(f.Path)

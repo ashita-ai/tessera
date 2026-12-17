@@ -41,7 +41,7 @@ func writePreflightText(w io.Writer, r localreview.PreflightReport) error {
 	if r.GateReason != "" {
 		line("Gate reason  %s", r.GateReason)
 	}
-	if impact := r.Impact; impact != nil {
+	writeTrace := func(impact *localreview.ImpactReport) {
 		line("Trace  %s  ·  %d of %d operations", impact.Status, len(impact.Results), impact.Total)
 		for _, h := range impact.Results {
 			line("  %s  ·  %s  ·  %s", h.Operation, h.Service, h.Contract)
@@ -84,6 +84,23 @@ func writePreflightText(w io.Writer, r localreview.PreflightReport) error {
 				line("    %d more sites or keys", h.Omitted+h.OmittedKeys)
 			}
 		}
+	}
+	if r.Impact != nil {
+		writeTrace(r.Impact)
+	}
+	for _, loc := range r.Locations {
+		where := loc.File
+		if loc.Line != 0 {
+			where += fmt.Sprintf(":%d", loc.Line)
+		}
+		if loc.Impact.QueryTracked != nil && !*loc.Impact.QueryTracked {
+			where += " (untracked)"
+		}
+		line("%s  ·  %s  ·  %d matching", where, loc.Status, loc.MatchedTotal)
+		if len(loc.FindingIDs) > 0 {
+			line("  Findings  %s", strings.Join(loc.FindingIDs, ", "))
+		}
+		writeTrace(&loc.Impact)
 	}
 	var findings []localreview.BriefFinding
 	if m := r.MatchedReview; m != nil {

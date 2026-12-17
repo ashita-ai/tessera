@@ -19,8 +19,16 @@ type LocalProject interface {
 	Watch(ctx context.Context, request WatchRequest) (any, error)
 }
 
+const MaxPreflightLocations = 8
+
+type SourceLocation struct {
+	File string `json:"file"`
+	Line int    `json:"line,omitempty"`
+}
+
 // PreflightRequest scopes a one-call local preflight check.
 type PreflightRequest struct {
+	Locations    []SourceLocation
 	ExpectedBase string
 	File         string
 	Line         int
@@ -74,23 +82,33 @@ func localSchema(properties map[string]any, required ...string) map[string]any {
 	return schema(properties, required...)
 }
 
+var preflightFile = textArg("Project-relative source or contract path. Forward slashes only. Keep any workspace prefix.")
+var preflightLine = map[string]any{"type": "integer", "minimum": 1, "maximum": 2147483647, "description": "Optional 1-based physical line inside file. Requires file."}
+var preflightLocations = map[string]any{
+	"type": "array", "minItems": 1, "maxItems": MaxPreflightLocations,
+	"items":       schema(map[string]any{"file": preflightFile, "line": preflightLine}, "file"),
+	"description": "Check several distinct locations together, e.g. a caller, handler and control. Use instead of file and line. Results follow input order. Each location has its own limit.",
+}
+
 var sourcePreflightTool = toolSpec{
 	Name:        "tessera_preflight",
-	Description: "Start here for a one-call local preflight. Pass file (and optional line) to trace handlers, contracts and callers, or omit file for a project overview. Static evidence only. No Git comparison or live traffic.",
+	Description: "Start here for a one-call local preflight. Pass file (and optional line) or locations to trace handlers, contracts and callers, or omit both for a project overview. Static evidence only. No Git comparison or live traffic.",
 	InputSchema: schema(map[string]any{
-		"file":  textArg("Optional project-relative source or contract path. Forward slashes only. Keep any workspace prefix."),
-		"line":  map[string]any{"type": "integer", "minimum": 1, "maximum": 2147483647, "description": "Optional 1-based physical line inside file. Requires file."},
-		"limit": map[string]any{"type": "integer", "minimum": 1, "maximum": 10, "description": "Maximum items to show, default 5."},
+		"locations": preflightLocations,
+		"file":      preflightFile,
+		"line":      preflightLine,
+		"limit":     map[string]any{"type": "integer", "minimum": 1, "maximum": 10, "description": "Maximum items to show, default 5."},
 	}),
 }
 
 var expectedBaseArg = textArg("Optional full Git SHA to check against base_commit. Rejects a different baseline. Does not select a revision or pin working files.")
 
 var localTools = []toolSpec{
-	{Name: "tessera_preflight", Description: "Start here for a one-call coding-agent preflight. Pass file (and optional line) to trace handlers, contracts, callers and matching tracked diff findings together. Omit file to review tracked changes, or on a clean checkout to inspect recent findings. Static evidence only.", InputSchema: schema(map[string]any{
+	{Name: "tessera_preflight", Description: "Start here for a one-call coding-agent preflight. Pass file (and optional line) or locations to trace handlers, contracts, callers and matching tracked diff findings together. Omit both to review tracked changes, or on a clean checkout to inspect recent findings. Static evidence only.", InputSchema: schema(map[string]any{
 		"expected_base": expectedBaseArg,
-		"file":          textArg("Optional project-relative source or contract path. Forward slashes only. Keep any workspace prefix."),
-		"line":          map[string]any{"type": "integer", "minimum": 1, "maximum": 2147483647, "description": "Optional 1-based physical line inside file. Requires file."},
+		"locations":     preflightLocations,
+		"file":          preflightFile,
+		"line":          preflightLine,
 		"commit":        textArg("Optional full head_commit returned by tessera_history or tessera_preflight in this session. Compares that commit to its first parent."),
 		"freeze":        map[string]any{"type": "boolean", "description": "Use the compatibility freeze gate. Missing HTTP registrations, removed or newly optional Go response keys, Go JSON advisories and incomplete comparisons also fail. Pins the working tree baseline on first use for this session."},
 		"limit":         map[string]any{"type": "integer", "minimum": 1, "maximum": 10, "description": "Maximum items to show, default 5."},
@@ -134,7 +152,14 @@ func (s *Server) callLocal(ctx context.Context, name string, args map[string]any
 		line, _ := args["line"].(float64)
 		commit, _ := args["commit"].(string)
 		freeze, _ := args["freeze"].(bool)
-		return s.local.Preflight(ctx, PreflightRequest{ExpectedBase: expectedBase, File: file, Line: int(line), Commit: commit, Freeze: freeze, Limit: limit})
+		req := PreflightRequest{ExpectedBase: expectedBase, File: file, Line: int(line), Commit: commit, Freeze: freeze, Limit: limit}
+		locations, _ := args["locations"].([]any)
+		for _, raw := range locations {
+			loc := raw.(map[string]any)
+			n, _ := loc["line"].(float64)
+			req.Locations = append(req.Locations, SourceLocation{File: loc["file"].(string), Line: int(n)})
+		}
+		return s.local.Preflight(ctx, req)
 	case "tessera_context":
 		query, _ := args["query"].(string)
 		return s.local.Context(ctx, query, limit, int(offset))

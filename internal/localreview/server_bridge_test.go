@@ -604,6 +604,7 @@ func TestServerBridgeEnrichesRemovedRouteImpactContextAndPreflight(t *testing.T)
 	p.write(routeFile, "app.get('/health', handler)\n")
 	head := p.save()
 
+	var lookups atomic.Int32
 	var failFirst atomic.Bool
 	failFirst.Store(true)
 
@@ -613,6 +614,7 @@ func TestServerBridgeEnrichesRemovedRouteImpactContextAndPreflight(t *testing.T)
 		}
 		switch req.URL.Path {
 		case "/api/v1/services":
+			lookups.Add(1)
 			return jsonResponse(200, map[string]any{
 				"services": []domain.Service{{ID: "svc-orders", Name: "orders"}},
 			}), nil
@@ -719,6 +721,19 @@ func TestServerBridgeEnrichesRemovedRouteImpactContextAndPreflight(t *testing.T)
 	}
 	if pf.MatchedReview == nil || pf.MatchedReview.Coverage.ServerConsumers != "ok" {
 		t.Fatalf("expected enriched preflight matched_review: %+v", pf.MatchedReview)
+	}
+
+	// The spec and its control share a producer. Fetch its live dependencies
+	// once, and keep the observed order reader off the health check.
+	start := lookups.Load()
+	batch := runPreflight(t, proj, mcp.PreflightRequest{Locations: []mcp.SourceLocation{{File: "services/orders/openapi.yaml", Line: 4}, {File: routeFile, Line: 1}}})
+	if n := lookups.Load() - start; n != 1 || batch.ServerStatus == nil || batch.ServerStatus.ProducersQueried != 1 || batch.ServerStatus.Status != "ok" {
+		t.Fatalf("batch lookups=%d status=%+v", n, batch.ServerStatus)
+	}
+	for i, loc := range batch.Locations {
+		if loc.Impact.ServerStatus != nil || len(loc.Impact.Results) != 1 || len(loc.Impact.Results[0].ServerConsumers) != 1-i {
+			t.Fatalf("location %d consumers %+v", i, loc.Impact)
+		}
 	}
 
 	// Suppress unused import warning on time if unused.

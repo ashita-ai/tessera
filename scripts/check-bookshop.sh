@@ -23,14 +23,20 @@ rc=0
 tessera preflight services/storefront/client.ts:4 --expected-base "$(git rev-parse HEAD)" > "$work/preflight.json" || rc=$?
 test "$rc" = 1
 
+rc=0
+tessera preflight services/storefront/client.ts:4 services/catalog/main.py:4 services/catalog/main.py:8 \
+    --expected-base "$(git rev-parse HEAD)" > "$work/batch.json" || rc=$?
+test "$rc" = 1
+
 tessera mcp --local . <<'EOF' > "$work/responses"
 {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"tessera_impact","arguments":{"file":"services/storefront/client.ts","line":2}}}
 {"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"tessera_watch","arguments":{"service":"catalog","operation":"GET /books/{id}","control_operation":"GET /authors","mode":"breaking"}}}
 {"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"tessera_review","arguments":{}}}
 {"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"tessera_impact","arguments":{"file":"services/storefront/client.ts","line":4}}}
 {"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"tessera_preflight","arguments":{"file":"services/storefront/client.ts","line":4}}}
+{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"tessera_preflight","arguments":{"locations":[{"file":"services/storefront/client.ts","line":4},{"file":"services/catalog/main.py","line":4},{"file":"services/catalog/main.py","line":8}]}}}
 EOF
-jq -se --slurpfile preflight "$work/preflight.json" --slurpfile brief "$work/report.json" '
+jq -se --slurpfile batch "$work/batch.json" --slurpfile preflight "$work/preflight.json" --slurpfile brief "$work/report.json" '
     map(.result.structuredContent) as $r |
     $r[0].results[0].registrations[0].location == "services/catalog/main.py:4" and
     $r[1].target.signal == "breaking_contract" and $r[1].control.status == "unchanged" and
@@ -39,6 +45,13 @@ jq -se --slurpfile preflight "$work/preflight.json" --slurpfile brief "$work/rep
     $r[3].results[0].call_sites[0].possible_read == {
         "field":"title","body":"services/storefront/client.ts:3","location":"services/storefront/client.ts:4"
     } and
+    $r[5] == $batch[0] and $r[5].gate == "fail" and $r[5].mode == "batch" and
+    ($r[5].locations | map(.status)) == ["breaking","breaking","located"] and
+    $r[5].matched_review.matched_total == 1 and
+    $r[5].locations[0].finding_ids == [$r[4].matched_review.findings[0].id] and
+    $r[5].locations[1].finding_ids == $r[5].locations[0].finding_ids and
+    $r[5].locations[2].matched_total == 0 and
+    $r[5].locations[2].impact.results[0].operation == "GET /authors" and
     $r[4] == $preflight[0] and
     $r[4].mode == "impact" and $r[4].status == "breaking" and $r[4].gate == "fail" and
     $r[4].impact.results[0].registrations[0].location == "services/catalog/main.py:4" and

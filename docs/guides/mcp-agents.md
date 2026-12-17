@@ -21,6 +21,32 @@ JSON is the default. The text view uses the same comparison, result limits and e
 
 For a line query, inspect `impact`, `matched_review.matched_total` and `matched_review.other_findings`. A location can have zero matches while another change fails the repository gate. Rerun without a location to find it. To page through evidence in a shell, use `tessera review -f brief --finding ID` with the same comparison options.
 
+### Check a caller, handler and control together
+
+In the [bookshop](../getting-started/first-review.md), check the storefront’s `title` read, the catalog handler and a second operation you expect to stay unchanged.
+
+```sh
+tessera preflight -f text services/storefront/client.ts:4 services/catalog/main.py:4 services/catalog/main.py:8
+```
+
+For MCP, pass the following arguments to `tessera_preflight`. Use `locations` on its own, without a top-level `file` or `line`.
+
+```json
+{
+  "locations": [
+    {"file": "services/storefront/client.ts", "line": 4},
+    {"file": "services/catalog/main.py", "line": 4},
+    {"file": "services/catalog/main.py", "line": 8}
+  ]
+}
+```
+
+In `mode: batch`, read `locations` in request order. The first two rows have status `breaking` and share a finding ID. Look it up once in `matched_review.findings`. The authors row is `located` with zero matches. Confirm it with a watch using `control_operation`. If a row is `unresolved`, investigate the missing evidence before using it as a control. The repository gate still fails.
+
+A request can trace up to eight distinct locations in one source scan. Omit a row’s line to trace the file. The comparison and source trace read working files separately, so rerun after concurrent edits. A commit selection pins both. In a source-only workspace there is no review or gate. With server enrichment enabled, `server_status` summarizes the shared lookup. Each operation lists its own matching consumers.
+
+The limit applies per location to operations and finding IDs. Counts include matches beyond the display limit. Each row has its own `impact` and `matched_total`. The shared review counts each matching finding once, with `other_findings` for the rest of the comparison. To see more operations, call `tessera_impact` with the location and its `impact.next_offset` on the same tree.
+
 ## Connect a checkout
 
 In the checkout the agent should read, run the following command with the installed binary.
@@ -130,6 +156,7 @@ Start with **`tessera_preflight`** as the one-call entry point, then drill down 
 | When | Tool | Arguments |
 |---|---|---|
 | Starting any check (1-call entry point) | `tessera_preflight` | Pass `{"file":"services/catalog/routes.go","line":42}` for impact plus correlated diff findings and ready `watch_targets`, or `{}` to review tracked changes (and recent breaking history on a clean tree). Accepts optional `commit`, `freeze` and `limit` (1–10, default 5). |
+| [Checking several locations](#check-a-caller-handler-and-control-together) | `tessera_preflight` | Pass `locations` with up to eight file and optional line pairs. Match each row’s `finding_ids` to the shared review. |
 | At a specific line (drill-down) | `tessera_impact` | Pass `{"file":"services/catalog/routes.go","line":42}`. Omit the line to see all direct matches for the file. |
 | Searching the repo | `tessera_context` | Start with `{}` or narrow by `{"query":"GET /books"}`. Search service names, operations, files and supported Go handler symbols. |
 | For one operation | `tessera_watch` | Pass `service` and `operation` from the producer side (or copy an entry from `watch_targets`). Add a `control_operation` to test an expected unaffected neighbor in the same comparison. |

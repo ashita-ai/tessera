@@ -26,6 +26,9 @@ type impactIndex struct {
 }
 
 type ImpactReport struct {
+	// Preflight correlates findings before the display limit. Keep these
+	// transient references out of the serialized result.
+	allMatches   []*ImpactHit
 	QueryTracked *bool               `json:"query_tracked,omitempty"`
 	Scope        string              `json:"scope"`
 	Commit       string              `json:"commit,omitempty"`
@@ -114,6 +117,98 @@ func (p *Project) impactAt(ctx context.Context, targetCommit, file string, line,
 	if !validImpactFile(file) || line < 0 || offset < 0 {
 		return ImpactReport{}, errors.New("use a project-relative file path and an optional one-based line")
 	}
+	reports, err := p.impactMany(ctx, targetCommit, []impactQuery{{file, line}}, limit, offset)
+	if err != nil {
+		return ImpactReport{}, err
+	}
+	return reports[0], nil
+}
+
+// impactMany shares discovery and the optional server lookup only within
+// this request. Files in a working directory can change between calls.
+func (p *Project) impactMany(ctx context.Context, targetCommit string, queries []impactQuery, limit, offset int) ([]ImpactReport, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if limit <= 0 {
+		limit = 5
+	}
+	var index *impactIndex
+	pinned := targetCommit != "" && targetCommit == p.head
+	if pinned {
+		index = p.impact
+	}
+	if index == nil {
+		err := p.scanAt(ctx, targetCommit, func(tree fs.FS, found *discovery.AutoDetectResult) {
+			index = buildImpactIndex(tree, found, queries)
+		})
+		if err != nil {
+			return nil, err
+		}
+		// The fallback for a truncated Go index depends on the requested
+		// files. Reusing it would silently miss later locations.
+		if pinned && !index.wireTruncated {
+			p.impact = index
+		}
+	}
+	reports := make([]ImpactReport, len(queries))
+	var files, producers []string
+	for i, q := range queries {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		r := &reports[i]
+		*r = p.impactScope(targetCommit)
+		r.trace(index, q, min(limit, 20), offset)
+		if r.Total > 0 && !p.SourceOnly() && targetCommit == "" && !slices.Contains(files, q.file) {
+			files = append(files, q.file)
+		}
+		for _, hit := range r.Results {
+			if p.SourceOnly() {
+				hit.Watch = nil
+			}
+			if hit.Service != "" {
+				producers = append(producers, hit.Service)
+			}
+		}
+		if r.Status == "located" && slices.ContainsFunc(r.Results, func(h *ImpactHit) bool { return h.Watch != nil }) {
+			r.NextAction += " When present, pass watch_arguments to tessera_watch for a tracked comparison."
+		}
+	}
+	if len(files) > 0 {
+		// A local trace can discover an untracked caller that the Git
+		// comparison cannot see. Match paths literally, including spaces.
+		args := append([]string{"--literal-pathspecs", "ls-files", "--cached", "-z", "--"}, files...)
+		out, err := reviewGitCommand(ctx, p.dir, args...).Output()
+		trackedFiles := strings.Split(string(out), "\x00")
+		for i, q := range queries {
+			r := &reports[i]
+			if r.Total == 0 {
+				continue
+			}
+			if err != nil {
+				r.Unknowns = append(r.Unknowns, "Could not check whether Git tracks the queried file.")
+				continue
+			}
+			tracked := slices.Contains(trackedFiles, q.file)
+			r.QueryTracked = &tracked
+			if !tracked {
+				r.Unknowns = append(r.Unknowns, "Git does not track the queried file. Its current contents are excluded from review and watches.")
+			}
+		}
+	}
+	if p.server != nil && len(producers) > 0 {
+		byProducer, status := lookupServerConsumers(ctx, p.server, producers)
+		for i := range reports {
+			if len(reports[i].Results) > 0 {
+				reports[i].enrichServerConsumers(byProducer, status)
+			}
+		}
+	}
+	return reports, ctx.Err()
+}
+
+func (p *Project) impactScope(targetCommit string) ImpactReport {
 	result := ImpactReport{Commit: targetCommit, Scope: "working_tree", Results: []*ImpactHit{}, Unknowns: []string{"Direct static evidence only. Indirect calls, external consumers and live traffic are unknown."}}
 	if p.workspace != nil {
 		result.Scope = "workspace"
@@ -125,56 +220,10 @@ func (p *Project) impactAt(ctx context.Context, targetCommit, file string, line,
 	} else {
 		result.Unknowns = append(result.Unknowns, "Includes untracked source. Watches and reviews compare tracked files only.")
 	}
-	if limit <= 0 {
-		limit = 5
-	}
-	if err := ctx.Err(); err != nil {
-		return ImpactReport{}, err
-	}
-	var index *impactIndex
-	if targetCommit != "" && targetCommit == p.head && p.impact != nil {
-		index = p.impact
-	}
-	if index == nil {
-		err := p.scanAt(ctx, targetCommit, func(tree fs.FS, found *discovery.AutoDetectResult) {
-			index = buildImpactIndex(tree, found, file)
-		})
-		if err != nil {
-			return ImpactReport{}, err
-		}
-		if targetCommit != "" && targetCommit == p.head {
-			p.impact = index
-		}
-	}
-	result.trace(index, impactQuery{file, line}, min(limit, 20), offset)
-	if !p.SourceOnly() && targetCommit == "" && result.Total > 0 {
-		// A local trace can discover an untracked caller that the Git
-		// comparison cannot see. Report the queried file's index status.
-		out, err := reviewGitCommand(ctx, p.dir, "--literal-pathspecs", "ls-files", "--cached", "-z", "--", file).Output()
-		if err != nil {
-			result.Unknowns = append(result.Unknowns, "Could not check whether Git tracks the queried file.")
-		} else {
-			tracked := strings.HasPrefix(string(out), file+"\x00")
-			result.QueryTracked = &tracked
-			if !tracked {
-				result.Unknowns = append(result.Unknowns, "Git does not track the queried file. Its current contents are excluded from review and watches.")
-			}
-		}
-	}
-	if p.server != nil && len(result.Results) > 0 {
-		result.enrichServerConsumers(ctx, p.server)
-	}
-	if p.SourceOnly() {
-		for _, hit := range result.Results {
-			hit.Watch = nil
-		}
-	} else if slices.ContainsFunc(result.Results, func(h *ImpactHit) bool { return h.Watch != nil }) && result.Status == "located" {
-		result.NextAction += " When present, pass watch_arguments to tessera_watch for a tracked comparison."
-	}
-	return result, nil
+	return result
 }
 
-func buildImpactIndex(tree fs.FS, found *discovery.AutoDetectResult, targetFile string) *impactIndex {
+func buildImpactIndex(tree fs.FS, found *discovery.AutoDetectResult, queries []impactQuery) *impactIndex {
 	hits := map[reviewOperation]*ImpactHit{}
 	get := func(k reviewOperation) *ImpactHit {
 		if hits[k] == nil {
@@ -304,13 +353,19 @@ func buildImpactIndex(tree fs.FS, found *discovery.AutoDetectResult, targetFile 
 		joinInvalidRoutes(hits)
 	}
 	index.wireDefs, index.wireTruncated = indexGoWireDefs(tree, hits)
-	if index.wireTruncated && isWireImpactGoFile(targetFile) && len(index.wireDefs[targetFile]) == 0 {
-		if targeted := indexGoWireDefsForFile(tree, hits, targetFile); len(targeted) > 0 {
-			if index.wireDefs == nil {
-				index.wireDefs = map[string][]wireDefHit{}
+	if index.wireTruncated {
+		checked := map[string]bool{}
+		for _, q := range queries {
+			if checked[q.file] || !isWireImpactGoFile(q.file) || len(index.wireDefs[q.file]) > 0 {
+				continue
 			}
-			for f, defs := range targeted {
-				index.wireDefs[f] = defs
+			checked[q.file] = true
+			targeted := indexGoWireDefsForFile(tree, hits, q.file)
+			if len(targeted[q.file]) > 0 {
+				if index.wireDefs == nil {
+					index.wireDefs = map[string][]wireDefHit{}
+				}
+				index.wireDefs[q.file] = targeted[q.file]
 			}
 		}
 	}
@@ -728,23 +783,16 @@ func (r *ImpactReport) finish(limit, offset int) {
 		r.Status = "incomplete"
 		r.NextAction = "Verify contract ownership and validation before attributing callers to a specific interface."
 	}
+	if offset == 0 && r.Total > limit {
+		r.allMatches = r.Results
+	}
 	r.Results, r.NextOffset = reviewPage(r.Results, limit, offset)
 	if len(r.Results) == 0 && r.Total > 0 {
 		r.NextAction = "Retry with a smaller offset or omit offset."
 	}
 }
 
-func (r *ImpactReport) enrichServerConsumers(ctx context.Context, cfg *ServerConfig) {
-	producers := make([]string, 0, len(r.Results))
-	for _, hit := range r.Results {
-		if hit.Service != "" {
-			producers = append(producers, hit.Service)
-		}
-	}
-	if len(producers) == 0 {
-		return
-	}
-	byProducer, status := lookupServerConsumers(ctx, cfg, producers)
+func (r *ImpactReport) enrichServerConsumers(byProducer map[string][]ServerConsumer, status *ServerLookupStatus) {
 	r.ServerStatus = status
 	if status.Status == "ok" && status.ProducersMatched > 0 && len(r.Unknowns) > 0 {
 		r.Unknowns[0] = "Direct local static evidence enriched with read-only Tessera server dependencies. Unregistered services, uninstrumented traffic and undeclared field reads may still be missing."

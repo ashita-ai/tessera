@@ -86,7 +86,7 @@ With Node 22, `make test-client` calls every method of Tessera’s frontend API 
 
 Run `go test -run '^$' -bench '^BenchmarkAutoDetect$' -benchmem ./internal/discovery` to scan a synthetic catalog and a client with 120 distinct calls. To use an existing checkout, prefix the command with `TESSERA_BENCH_REPO=/path/to/project`. The benchmark reports the number of nodes, contracts and operation-level caller links alongside runtime and allocations. Check the counts before drawing conclusions about performance.
 
-For agent and workspace performance, run `go test -run '^$' -bench '^BenchmarkWorkspaceImpact$' -benchmem -count=5 ./internal/localreview`. Each request scans a client tree with 256 calls across nested directories alongside a standalone contract. The benchmark checks that the requested location survives sampling. Keep file and directory handles scoped to a single scan so later requests see edits.
+For agent and workspace performance, run `go test -run '^$' -bench '^BenchmarkWorkspaceImpact$' -benchmem -count=5 ./internal/localreview`. Each request scans a client tree with 256 calls across nested directories alongside a standalone contract. The benchmark checks that the requested location survives sampling. Keep file and directory handles scoped to a single scan so later requests see edits. Use `-bench '^BenchmarkWorkspacePreflight$'` to compare three separate caller checks with one batch. Both variants verify the highlighted location for each caller.
 
 Run the property tests as part of `go test ./...`. For longer sessions, run one target at a time.
 
