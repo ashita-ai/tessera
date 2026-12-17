@@ -115,6 +115,7 @@ const (
 )
 
 type BriefFinding struct {
+	codecIssue   *wire.Issue
 	PossibleMove *discovery.RouteMove `json:"possible_move,omitempty"`
 	Watch        *WatchArguments      `json:"watch_arguments,omitempty"`
 	Reference    *ReferenceSites      `json:"unresolved_reference,omitempty"`
@@ -137,6 +138,8 @@ type BriefFinding struct {
 // Target and CandidateRead refer to the candidate (including its deployment probes).
 // Registration, call and decode locations refer to the base revision.
 type BriefEvidence struct {
+	Changed       bool                       `json:"changed,omitempty"`
+	Ambiguous     bool                       `json:"ambiguous,omitempty"`
 	CandidateRead *discovery.NewResponseRead `json:"candidate_read,omitempty"`
 	PossibleRead  discovery.ResponseRead     `json:"possible_read,omitzero"`
 	FieldUsage    string                     `json:"field_usage,omitempty"`
@@ -655,6 +658,10 @@ func (b *Brief) wire(g WireGroup) {
 	b.add(f, g.Before, g.After, first.BeforeShape, first.AfterShape)
 }
 
+func wireGapID(issue wire.Issue) string {
+	return findingID("incomplete", "GO_JSON_GAP", issue.Location, "", issue.Message)
+}
+
 func (b *Brief) wireScan(r *Report) {
 	c := &b.Coverage
 	if w := r.WireScan; w != nil {
@@ -663,7 +670,15 @@ func (b *Brief) wireScan(r *Report) {
 			c.WireGaps++
 		}
 		for _, issue := range w.Issues {
-			b.add(BriefFinding{priority: skippedPackage, Kind: "incomplete", Rule: "GO_JSON_GAP", Path: issue.Location, Summary: issue.Message, Action: "Inspect this Go package manually before relying on its JSON compatibility."}, issue.Message)
+			f := BriefFinding{priority: skippedPackage, Kind: "incomplete", Rule: "GO_JSON_GAP", Path: issue.Location, Summary: issue.Message, Action: "Inspect this Go package manually before relying on its JSON compatibility."}
+			if len(issue.Codecs) > 0 {
+				f.codecIssue = &issue
+				f.Action = "Inspect the custom encoding methods. Send full requests in both rollout orders and assert decoded values, including missing and null fields."
+				for _, method := range issue.Codecs {
+					b.evidence(&f, BriefEvidence{Kind: "custom_codec", Symbol: method.Method, Base: method.Base, Target: method.Target, Changed: method.Changed, Ambiguous: method.Ambiguous})
+				}
+			}
+			b.appendFinding(f, wireGapID(issue))
 		}
 		for _, g := range w.Groups {
 			b.wire(g)

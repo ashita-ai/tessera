@@ -87,6 +87,23 @@ func printPartialReview(w io.Writer, p *localreview.PartialReview) {
 	}
 }
 
+func codecLabel(method, base, target string, changed, ambiguous bool) string {
+	parts := []string{method}
+	if changed {
+		parts[0] += " changed"
+	}
+	if base != "" {
+		parts = append(parts, "base "+base)
+	}
+	if target != "" {
+		parts = append(parts, "target "+target)
+	}
+	if ambiguous {
+		parts = append(parts, "multiple declarations")
+	}
+	return strings.Join(parts, "  ·  ")
+}
+
 func printWireScan(w io.Writer, scan *localreview.WireScan) {
 	if scan.Error != "" {
 		fmt.Fprintf(w, "Go JSON review incomplete. %s\n", scan.Error)
@@ -163,6 +180,9 @@ func printWireScan(w io.Writer, scan *localreview.WireScan) {
 			break
 		}
 		fmt.Fprintf(w, "  [incomplete] %s  %s\n", issue.Location, issue.Message)
+		for _, m := range issue.Codecs {
+			fmt.Fprintln(w, "   ", codecLabel(m.Method, m.Base, m.Target, m.Changed, m.Ambiguous))
+		}
 	}
 	if len(scan.Groups) == 0 && len(scan.Issues) == 0 {
 		fmt.Fprintf(w, "Go JSON review compared %d package(s). No matching field losses detected.\n", scan.Packages)

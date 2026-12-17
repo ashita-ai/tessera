@@ -234,6 +234,23 @@ func preflightMatchesFinding(f BriefFinding, file string, line int, impact Impac
 	if impact.Total > 0 && findingMatchesImpactOps(f, hits) {
 		return true
 	}
+	if issue := f.codecIssue; issue != nil {
+		// Match the target method body even if its evidence is on another
+		// page. An old line number could now point to unrelated code.
+		inSpan := func(loc string, end int) bool {
+			path, start := splitFileLine(loc)
+			return path == file && (line == 0 || line >= start && line <= end)
+		}
+		if inSpan(issue.Location, issue.TypeEnd) {
+			return true
+		}
+		for _, m := range issue.Codecs {
+			if inSpan(m.Target, m.TargetEnd) || (line == 0 && m.Target == "" && inSpan(m.Base, 0)) {
+				return true
+			}
+		}
+		return false
+	}
 	if m := f.PossibleMove; m != nil {
 		// Only the new registration and handler are leads. A caller of
 		// the new route is not evidence that it used the removed route.

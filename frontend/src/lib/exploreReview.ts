@@ -65,8 +65,9 @@ export function wireSummary(scan: GoJSONScan) {
 
 export function filterWireIssues(issues: GoJSONScan["issues"], query: string) {
   const term = query.trim().toLowerCase();
-  return term ? issues.filter(({ location, message }) =>
-    location.toLowerCase().includes(term) || message.toLowerCase().includes(term)) : issues;
+  const matches = (value?: string) => value?.toLowerCase().includes(term);
+  return term ? issues.filter(({ location, message, codecs }) =>
+    matches(location) || matches(message) || codecs?.some(c => matches(c.method) || matches(c.base) || matches(c.target))) : issues;
 }
 
 export function wireGuidance(group: GoJSONGroup) {

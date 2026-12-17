@@ -106,6 +106,18 @@ test("partial Go reviews explain missing coverage without suppressing the availa
   assert.deepEqual(filterWireIssues(issues, " CUSTOM "), [issue]);
 });
 
+test("Go JSON gaps can be found by custom method and either revision", () => {
+  const issue = { location: "item.go:12", message: "Skipped Item", codecs: [
+    { method: "UnmarshalJSON", base: "old.go:9", target: "new.go:4", changed: true },
+    { method: "MarshalText", ambiguous: true, changed: false },
+  ] };
+  const issues = [{ location: "other.go:2", message: "Cannot parse" }, issue];
+  for (const query of [" UNMARSHALJSON ", "old.go", "new.go:4", "marshaltext"]) {
+    assert.deepEqual(filterWireIssues(issues, query), [issue]);
+  }
+  assert.deepEqual(filterWireIssues(issues, "unrelated"), []);
+});
+
 test("Go JSON guidance preserves uncertain renames and explains distinct migration risks", () => {
   assert.equal(wireGuidance(rename).label, "Possible rename");
   assert.match(wireGuidance(rename).advice, /Confirm/);

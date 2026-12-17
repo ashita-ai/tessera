@@ -16,6 +16,11 @@ function fixtureGit(cwd) {
 export function prepareReview(cwd) {
   const git = fixtureGit(cwd);
   const handler = join(cwd, "services/catalog/routes.ts");
+  const codec = join(cwd, "services/catalog/codec.go");
+  const writeCodec = key => writeFileSync(codec, `package catalog
+type Label struct { Value string \`json:"value"\` }
+func (v Label) MarshalJSON() ([]byte, error) { return encode(v.Value, "${key}") }
+`);
   const restore = () => {
     mkdirSync(join(cwd, "services/app"), { recursive: true });
     mkdirSync(join(cwd, "services/catalog"), { recursive: true });
@@ -35,6 +40,7 @@ async function render() {
   return show(title, data.author);
 }
 `);
+    writeCodec("value");
     writeFileSync(handler, "router.get('/books/:id', read)\nrouter.get('/ready', ready)\nfunction read(req, res) { return res.json({}) }\n");
     writeFileSync(join(cwd, "services/catalog/deploy.yaml"), `apiVersion: apps/v1
 kind: Deployment
@@ -104,6 +110,13 @@ def progress():
     assert.equal(brief.coverage.route_check, "not_requested");
     assert.equal(brief.findings[0].evidence[0].consumer, "app");
     assert.equal(brief.findings[0].evidence[0].call, "services/app/client.ts:1");
+    restore();
+    writeCodec("label");
+    await dialog.getByRole("button", { name: "Check again" }).click();
+    await dialog.getByText("MarshalJSON changed").waitFor();
+    const gap = dialog.getByRole("region", { name: "Go JSON changes" });
+    assert.match(await gap.innerText(), /Target · services\/catalog\/codec.go:3/);
+    assert.equal(await gap.evaluate(el => el.scrollWidth - el.clientWidth), 0);
     restore();
     await dialog.getByRole("button", { name: "Check again" }).click();
     await dialog.getByText(/No tracked contract changes/).first().waitFor();

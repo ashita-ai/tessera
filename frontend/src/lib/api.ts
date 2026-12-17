@@ -130,7 +130,11 @@ export interface GoJSONGroup {
 export interface GoJSONScan {
   packages: number;
   groups: GoJSONGroup[];
-  issues: { location: string; message: string }[];
+  issues: {
+    location: string;
+    message: string;
+    codecs?: { method: string; base?: string; target?: string; changed: boolean; ambiguous?: boolean }[];
+  }[];
   error?: string;
 }
 

@@ -287,3 +287,26 @@ func TestQuotedJSONStringsAreVisibleToCIAndHistory(t *testing.T) {
 		t.Fatalf("history disagrees: %v %+v", err, h)
 	}
 }
+
+func TestCodecOnlyReview(t *testing.T) {
+	p := newRangeFixture(t)
+	p.write("model.go", "package catalog\ntype Item struct { ID int `json:\"id\"` }")
+	const method = "package catalog\nfunc (b Item) MarshalJSON() ([]byte,error) { return encode(b.ID,\"id\") }"
+	p.write("codec.go", method)
+	p.save()
+	p.write("codec.go", strings.Replace(method, "id", "number", 1))
+	for _, args := range [][]string{{"preflight", "--local", p.dir, "-f", "text", "codec.go:2"}, {"review", p.dir}} {
+		out, err := runCLI(t, args...)
+		if err != nil || !strings.Contains(out, "MarshalJSON changed") || !strings.Contains(out, "base codec.go:2") || !strings.Contains(out, "target codec.go:2") || strings.Contains(out, "number") {
+			t.Fatalf("command %s %v %s", args[0], err, out)
+		}
+	}
+	md, err := runCLI(t, "review", p.dir, "-f", "markdown")
+	if err != nil || !strings.Contains(md, "Changed custom method") || !strings.Contains(md, "codec.go:2") {
+		t.Fatalf("missing method %s, %v", md, err)
+	}
+	r, err := p.read("--fail-on-wire")
+	if err == nil || r.Breaking != 0 || r.WireScan == nil || len(r.WireScan.Issues) != 1 {
+		t.Fatalf("expected strict failure %v %+v", err, r.WireScan)
+	}
+}

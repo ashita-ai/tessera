@@ -76,7 +76,18 @@ function ScanIssues({ scan }: { scan: GoJSONScan }) {
         {(open || count === 1) && (
           <ReviewList rows={scan.issues} label="scan issues" placeholder="Search scan issues" filter={filterWireIssues}>
             {(visible) => visible.map((issue, index) => (
-              <p key={index}><code className="select-all text-t1">{issue.location}</code> · {issue.message}</p>
+              <div key={index} className="space-y-1 [overflow-wrap:anywhere]">
+                <p><code className="select-all text-t1">{issue.location}</code> · {issue.message}</p>
+                {issue.codecs?.map(codec => (
+                  <div key={codec.method} className="border-l border-line-strong pl-2">
+                    <p className="font-medium text-t1">{codec.method}{codec.changed && " changed"}</p>
+                    {codec.base && <p>Base · <code className="select-all">{codec.base}</code></p>}
+                    {codec.target && <p>Target · <code className="select-all">{codec.target}</code></p>}
+                    {codec.ambiguous && <p>Multiple declarations. Check build variants.</p>}
+                  </div>
+                ))}
+                {!!issue.codecs?.length && <p>Test both rollout orders and verify the decoded values.</p>}
+              </div>
             ))}
           </ReviewList>
         )}

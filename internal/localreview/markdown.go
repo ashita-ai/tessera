@@ -546,8 +546,17 @@ func renderEvidence(e BriefEvidence) string {
 			sb.WriteString(mdCode(s, false))
 		}
 
-	case "field", "decode", "encode", "response", "handler":
+	case "field", "decode", "encode", "response", "handler", "custom_codec":
 		switch e.Kind {
+		case "custom_codec":
+			if e.Changed {
+				sb.WriteString("Changed custom method")
+			} else {
+				sb.WriteString("Custom method")
+			}
+			if e.Ambiguous {
+				sb.WriteString(" (multiple declarations)")
+			}
 		case "response":
 			sb.WriteString("Response decode")
 		case "handler":

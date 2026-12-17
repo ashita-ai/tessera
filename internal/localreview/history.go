@@ -210,6 +210,13 @@ func (e *HistoryEntry) summarize(r *Report) {
 			e.Summary = "Contract validation failed"
 		case e.Issues > 0:
 			e.Summary = "Go JSON comparison incomplete"
+			for _, issue := range r.WireScan.Issues {
+				if len(issue.Codecs) > 0 && issue.Codecs[0].Changed && e.Example.FindingID == "" {
+					e.Example = HistoryExample{FindingID: wireGapID(issue), Rule: "GO_JSON_GAP"}
+					e.Summary = "Custom Go encoding method changed · " + issue.Codecs[0].Method
+					break
+				}
+			}
 		case e.Contracts > 0:
 			e.Summary = "Contract edit in " + r.Files[0].Path
 		}
