@@ -1,0 +1,1079 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light">
+<meta name="description" content="Change a bookshop API, run the old storefront and inspect the caller evidence Tessera gives a coding agent. An interactive, offline guide.">
+<title>What breaks if we rename title? · Tessera</title>
+<style>
+:root {
+  --paper:#f7f6f0; --ink:#162f30; --muted:#516864; --line:#d7dcd4; --card:#fffefa;
+  --pine:#00614f; --mint:#def1e6; --red:#a63322; --rose:#ffe5da; --amber:#875010; --gold:#fff0c4;
+  --night:#132e30; --mono:"SFMono-Regular",Consolas,"Liberation Mono",monospace;
+  --serif:"Iowan Old Style","Palatino Linotype",Palatino,Georgia,serif;
+  font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Arial,sans-serif;
+  color:var(--ink); background:var(--paper); font-size:16px;
+}
+* {box-sizing:border-box}
+body,h1,h2,h3,p,pre,figure {margin:0}
+body {line-height:1.5; -webkit-font-smoothing:antialiased}
+body,button,input {font-variant-numeric:tabular-nums}
+main,.top,footer {width:min(1120px,90%); margin:auto}
+a {color:var(--pine); text-underline-offset:4px}
+button,select {font:inherit; color:inherit; cursor:pointer}
+button {background:none; border:0; padding:0}
+button,a,summary {touch-action:manipulation}
+button:focus-visible,a:focus-visible,summary:focus-visible,input:focus-visible,select:focus-visible {outline:3px solid #2384db; outline-offset:4px}
+button:hover:not(:disabled),summary:hover {color:var(--pine)}
+code,pre,kbd,.mono {font-family:var(--mono); font-size:.91em}
+code {overflow-wrap:anywhere}
+pre {white-space:pre-wrap; overflow-wrap:anywhere; line-height:1.65}
+svg.icon {width:1.2em; height:1.2em; fill:none; stroke:currentColor; stroke-linecap:round; stroke-linejoin:round; stroke-width:1.75; flex:none; vertical-align:middle}
+.row,.link,.badge,.action,.brand {display:flex; align-items:center; gap:9px}
+.between {justify-content:space-between}
+.top {min-height:76px; border-bottom:1px solid #cdd5cd; justify-content:space-between}
+.brand {gap:11px; color:var(--ink); text-decoration:none; font-weight:720; font-size:22px; letter-spacing:-.9px}
+.brand svg {width:28px; height:28px}
+.guide {font-size:14px; color:var(--muted); border-left:1px solid #c8d1c8; padding-left:18px; margin-left:9px}
+nav {gap:25px!important}
+nav a,.link {font-size:14px; color:var(--ink); font-weight:560; text-decoration:none}
+nav a:hover,.link:hover {text-decoration:underline; text-underline-offset:5px}
+.link {gap:7px; min-height:36px; color:var(--pine)}
+.hero {padding:36px 0 28px}
+h1,h2 {font-family:var(--serif); font-weight:500; line-height:1.14; text-wrap:balance}
+h1 {font-size:clamp(40px,4.3vw,64px); letter-spacing:-.048em}
+h1 i {color:var(--pine); font-weight:500}
+.hero p,.lede {color:var(--muted); margin-top:10px; font-size:17px; max-width:850px}
+.hero code,.lede code {color:var(--ink); font-weight:600; font-size:.94em}
+.selector {display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:8px; padding:0; margin:0 0 18px; border:0}
+.step {border:1px solid #cbd4cb; border-radius:10px; padding:13px 16px; display:flex; align-items:center; gap:12px; font-weight:560; font-size:15px; line-height:1.2; text-align:left; background:var(--card)}
+.step .num {font-family:var(--mono); color:var(--muted); font-size:13px}
+.step:hover {border-color:var(--pine)}
+.step[aria-pressed=true] {color:white!important; background:var(--pine); border-color:var(--pine)}
+.step[aria-pressed=true] .num {color:#b1e7d2}
+.board {background:var(--card); border:1px solid #cdd5cd; box-shadow:0 8px 22px #1c383009; border-radius:18px; position:relative}
+.stage {display:grid; grid-template-columns:1fr 1fr; position:relative}
+.panel {min-width:0; padding:26px 32px 23px; display:flex; flex-direction:column}
+.provider {background:var(--night); color:#f7fbf4; border-radius:17px 0 0 0}
+.consumer {background:#fffefa; border-radius:0 17px 0 0}
+.panel h2 {font:650 19px/1.3 -apple-system,BlinkMacSystemFont,"Segoe UI",Arial,sans-serif; letter-spacing:-.5px}
+.panel h2 svg {color:var(--muted)}
+.provider h2 svg {color:#a3dace}
+.badge {font-size:12px; line-height:1.35; font-weight:630; letter-spacing:.12px; white-space:nowrap; padding:5px 10px; border-radius:24px; gap:5px; flex:none}
+.good {background:var(--mint); color:var(--pine)}
+.bad {background:var(--rose); color:var(--red)}
+.caution {background:var(--gold); color:var(--amber)}
+.http {font:600 12px var(--mono); color:#acf0d0; background:#214d47}
+.http:before {content:""; width:6px; height:6px; border-radius:6px; background:#77ddb1; margin-right:3px}
+.transfer {position:absolute; top:50%; left:50%; transform:translate(-50%,-50%); border:1px solid #d1d9cf; background:var(--card); color:var(--pine); width:42px; height:42px; border-radius:50%; display:grid; place-items:center; box-shadow:0 2px 5px #132e3020}
+.transfer svg.icon {width:22px; height:22px}
+.endpoint {font:500 15px/1.5 var(--mono); margin-top:25px; color:#eefaf4}
+.verb {color:#84eac5; font-weight:650; margin-right:9px}
+.payload {flex:auto; font-size:16px; line-height:1.58; margin:12px 0 20px; min-height:126px; color:#adcbc7}
+.json-key {color:#b1e4d8}
+.json-value {color:#ffda94}
+.json-new {background:#2a5049; border-radius:4px; padding:3px 4px; margin-left:-4px; color:#c1f7dd}
+.panel-foot {border-top:1px solid var(--line); padding-top:15px; display:flex; align-items:center; flex-wrap:wrap; gap:8px; min-height:43px}
+.provider .panel-foot {border-color:#3a5556}
+.eyebrow {font-size:11px; font-weight:710; line-height:1.45; letter-spacing:1.38px; text-transform:uppercase; color:var(--muted)}
+.provider .eyebrow {color:#aac4c3}
+.panel-foot code {font:500 14px/1.45 var(--mono)}
+.provider .panel-foot code {color:#edf7f4}
+.pill {padding:3px 8px; border-radius:5px; background:#2a484b}
+.pill small {color:#b7d7d1; font:12px -apple-system,BlinkMacSystemFont,"Segoe UI",Arial,sans-serif}
+.display {display:flex; flex:auto; gap:clamp(20px,2.4vw,37px); align-items:center; padding:20px 0 22px 10px}
+.cover {flex:none; width:112px; position:relative; transform:perspective(700px) rotateY(-9deg) rotateZ(-5deg); box-shadow:-2px 2px #0b373c,0 4px 0 -1px #eee5d1,0 5px 0 -1px #a3a495,0 7px 0 -1px #114549, -3px 11px 12px #12373830; border-radius:2px 4px 4px 2px}
+.cover svg {width:100%; display:block; border-radius:inherit}
+.cover:after {content:""; position:absolute; inset:0; background:linear-gradient(90deg,#021f3480,#efefdd22 3%,#01283655 6%,transparent 9%,transparent 96%,#091c2620 100%); border-radius:inherit}
+.preview {min-width:0}
+.preview h3 {margin:7px 0 5px; font:550 clamp(24px,2.15vw,32px)/1.12 var(--serif); letter-spacing:-.04em}
+.preview p {color:var(--muted); font-size:14px; line-height:1.5}
+.preview.broken h3 {color:var(--red)}
+.preview.broken .eyebrow {color:var(--red)}
+.read-token {font-weight:650; padding:2px 3px; border-radius:4px}
+.result {border-top:1px solid var(--line); padding:24px 32px 25px; display:flex; align-items:center; justify-content:space-between; gap:32px}
+.outcome {display:flex; align-items:flex-start; gap:16px; max-width:720px}
+.stamp {border-radius:50%; width:40px; height:40px; display:grid; place-items:center; flex:none}
+.stamp svg.icon {width:22px; height:22px}
+.verdict {display:flex; gap:12px; align-items:center; flex-wrap:wrap}
+.verdict h3 {font-size:19px; line-height:1.3; letter-spacing:-.4px}
+.outcome p {font-size:15px; color:var(--muted); margin:5px 0 0; line-height:1.48}
+.action {justify-content:center; background:var(--pine); border-radius:9px; color:white; font-weight:610; font-size:15px; padding:13px 18px; min-height:47px; gap:13px; white-space:nowrap; text-decoration:none}
+.action:hover {color:white!important; background:#004f44}
+.action:active {transform:translateY(1px)}
+.action svg {transition:transform .15s}
+.action:hover svg {transform:translateX(3px)}
+.under {margin:14px 2px 0; flex-wrap:wrap}
+.under .link {font-size:14px}
+.switch {display:flex; align-items:center; gap:10px; cursor:pointer; font-size:14px; font-weight:560; line-height:1.4}
+.switch input {appearance:none; margin:0; width:34px; height:21px; background:#788882; border-radius:14px; position:relative; cursor:pointer; transition:background .18s}
+.switch input:checked {background:var(--pine)}
+.switch input:before {content:""; position:absolute; top:3px; left:3px; background:white; width:15px; height:15px; border-radius:100%; transition:transform .18s}
+.switch input:checked:before {transform:translateX(13px)}
+.under .note {font-size:13px; color:var(--muted); border-left:1px solid #cad2ca; margin-left:5px; padding-left:14px}
+.chapter {margin-top:56px; padding-top:33px; border-top:1px solid #cdd5cd; scroll-margin-top:18px}
+.chapter h2 {font-size:clamp(32px,3.2vw,43px); letter-spacing:-.045em; margin-top:9px}
+.chapter>.eyebrow {color:var(--pine)}
+.chapter .lede {font-size:16px; max-width:765px}
+.cards {display:grid; grid-template-columns:1fr 1fr 1fr; gap:15px; margin-top:24px}
+.cards article,details,.lab {border-radius:13px; background:var(--card); border:1px solid var(--line); min-width:0}
+.cards article {padding:22px}
+.cards h3 {font-size:17px; letter-spacing:-.3px; margin:13px 0 6px}
+.cards .icon {color:var(--pine); width:24px; height:24px}
+.cards p,.fine,details p {font-size:14px; color:var(--muted)}
+.cards code {font-size:13px; color:var(--ink)}
+.cards .file {display:block; margin-top:16px; color:var(--pine); font-size:13px}
+details {margin-top:14px}
+summary {list-style:none; display:flex; align-items:center; justify-content:space-between; gap:12px; padding:16px 22px; font-weight:570; cursor:pointer}
+summary::-webkit-details-marker {display:none}
+summary:after {content:"+"; font:24px/1 var(--mono); color:var(--pine)}
+details[open] summary:after {content:"−"}
+.inside {padding:0 22px 22px}
+.inside p+p {margin-top:10px}
+#evidenceContext {overflow-wrap:anywhere; font-family:var(--mono); font-size:13px}
+.snip {margin-top:14px; padding:16px; background:#edf1ea; border-radius:8px; font-size:14px}
+.snip .row {margin-bottom:10px}
+.snip pre {tab-size:2; max-height:400px; overflow:auto; font-size:13px; line-height:1.55}
+.snip .link {font-size:13px; min-height:28px}
+.lab {display:grid; grid-template-columns:1fr 1fr; gap:28px; margin:24px 0 0; padding:25px}
+.choices {display:grid; gap:8px; margin:12px 0}
+.choice {display:flex; align-items:center; gap:11px; background:var(--card); border:1px solid var(--line); border-radius:8px; padding:10px 13px; cursor:pointer}
+.choice:has(input:checked) {background:#eaf4ed; border-color:var(--pine)}
+.choice input {margin:0; accent-color:var(--pine); width:16px; height:16px}
+.choice code {font-size:14px}
+.tests {padding-left:28px; border-left:1px solid var(--line)}
+.test {min-height:47px; display:flex; gap:12px; justify-content:space-between; align-items:center; border-bottom:1px solid var(--line); font-size:15px}
+.tests .eyebrow {margin-bottom:9px}
+.tests p {margin-top:13px; font-size:14px}
+footer {margin:50px auto 0; padding:21px 0 40px; font-size:13px; color:var(--muted); border-top:1px solid var(--line)}
+footer a {flex:none}
+[hidden] {display:none!important}
+@media(min-width:1100px) {
+  .consumer {padding-left:40px}
+}
+@media(max-width:960px) {
+  main,.top,footer {width:93%}
+  .panel {padding:22px 25px}
+  .display {gap:16px; padding-left:0}
+  .cover {width:92px}
+  .step {font-size:14px; padding:13px 10px; gap:8px}
+  .result {padding:22px; gap:15px}
+  .guide,.under .note {display:none}
+  .cards article {padding:17px}
+  .panel-foot code {font-size:13px}
+  .lab {gap:20px; padding:20px}
+  .tests {padding-left:20px}
+}
+@media(max-width:760px) {
+  main,.top,footer {width:min(92%,560px)}
+  .top {min-height:62px}
+  nav a {display:none}
+  .hero {padding:24px 0 20px}
+  .hero p {font-size:15px}
+  h1 {font-size:clamp(31px,8vw,42px); line-height:1.1}
+  .selector {grid-template-columns:1fr 1fr; gap:7px; margin-bottom:13px}
+  .step {padding:13px 12px; min-height:45px}
+  .step .num {font-size:12px}
+  .stage,.cards,.lab {grid-template-columns:1fr}
+  .stage,.result {gap:0}
+  .panel,.result {padding:18px 20px}
+  .provider {border-radius:17px 17px 0 0}
+  .consumer {border-radius:0}
+  .panel h2 {font-size:17px}
+  .endpoint {margin-top:12px; font-size:14px}
+  .payload {font-size:14px; margin:6px 0 10px; line-height:1.4; min-height:98px}
+  .panel-foot {padding-top:10px; min-height:33px; gap:6px}
+  .transfer {display:none}
+  .display {padding:12px 4px 17px; gap:22px}
+  .cover {width:74px}
+  .preview h3 {font-size:23px}
+  .preview p {font-size:13px}
+  .result {display:block}
+  .outcome {gap:10px}
+  .stamp {width:30px; height:30px}
+  .stamp svg.icon {width:18px; height:18px}
+  .verdict {gap:6px}
+  .verdict h3 {font-size:17px}
+  .outcome p {font-size:14px}
+  .action {width:100%; margin-top:15px}
+  .chapter {margin-top:34px; padding-top:28px}
+  .chapter .lede {font-size:15px}
+  .cards {gap:10px; margin-top:17px}
+  .cards h3 {margin-top:7px}
+  .cards .file {margin-top:9px}
+  .lab {padding:16px; gap:12px}
+  .tests {padding:15px 0 0; border-left:none; border-top:1px solid var(--line)}
+  .under .link,.switch {font-size:13px}
+  summary {padding:15px; font-size:15px}
+  .inside {padding:0 15px 16px}
+  footer {align-items:flex-start!important; gap:20px!important}
+}
+@media(max-width:385px) {
+  .step {font-size:13px; padding:11px 8px; gap:5px}
+  .panel {padding:16px}
+  .badge {font-size:11px; padding:5px 8px}
+  .panel-foot code,.choice code {font-size:12px}
+  .panel-foot .eyebrow {font-size:10px}
+  .display {gap:14px}
+  .under {gap:4px}
+  .under .link,.switch {font-size:12px}
+}
+@media(prefers-reduced-motion:reduce) {* {transition:none!important}}
+</style>
+</head>
+<body id="top">
+<svg aria-hidden="true" width="0" height="0" style="position:absolute">
+  <defs>
+    <symbol id="arrow" viewBox="0 0 24 24"><path d="M4 12h16m-6-6 6 6-6 6"/></symbol>
+    <symbol id="down" viewBox="0 0 24 24"><path d="M12 4v16m-6-6 6 6 6-6"/></symbol>
+    <symbol id="reset" viewBox="0 0 24 24"><path d="M3 11a9 9 0 1 1 2 7M3 5v6h6"/></symbol>
+    <symbol id="server" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="7" rx="2"/><rect x="3" y="14" width="18" height="7" rx="2"/><path d="M7 6.5h.2M7 17.5h.2M12 10v4"/></symbol>
+    <symbol id="shop" viewBox="0 0 24 24"><path d="M4 12v9h16v-9M2 9l2-6h16l2 6a3.35 3.35 0 0 1-6.7 0 3.3 3.3 0 0 1-6.6 0A3.35 3.35 0 0 1 2 9Zm6.7 0L9 3m6.3 6L15 3M9 21v-5h6v5"/></symbol>
+    <symbol id="check" viewBox="0 0 24 24"><path d="m5 12 4.5 5L20 6" stroke-width="2.4"/></symbol>
+    <symbol id="cross" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18" stroke-width="2.35"/></symbol>
+    <symbol id="warn" viewBox="0 0 24 24"><path d="M12 4v10M12 19v.3" stroke-width="2.7"/></symbol>
+    <symbol id="code" viewBox="0 0 24 24"><path d="m7 6-6 6 6 6m10-12 6 6-6 6M14 3l-4 18"/></symbol>
+    <symbol id="doc" viewBox="0 0 24 24"><path d="M14 2H5v20h14V7zM14 2v6h5M8 12h8m-8 4h6"/></symbol>
+    <symbol id="eye" viewBox="0 0 24 24"><path d="M1 12q11-16 22 0-11 16-22 0Z"/><circle cx="12" cy="12" r="3.5"/></symbol>
+  </defs>
+</svg>
+<header class="top row">
+  <div class="row">
+    <a href="#top" class="brand">
+      <svg aria-hidden="true" viewBox="0 0 30 30"><path fill="#00614f" d="M0 3Q0 0 3 0H14V14H0ZM0 16h14v14H3q-3 0-3-3Z"/><path fill="#419784" d="M16 0h11q3 0 3 3v11H16Z"/><path fill="#da6439" d="m16 16 14 3-3 11-11-3Z"/></svg>
+      Tessera
+    </a>
+    <span class="guide">Interactive guide</span>
+  </div>
+  <nav class="row" aria-label="Guide">
+    <a href="#agent">Agent evidence</a>
+    <a href="#rollout">Rollout test</a>
+    <button id="resetDemo" class="link"><svg class="icon" aria-hidden="true"><use href="#reset"/></svg>Reset</button>
+  </nav>
+</header>
+<main>
+  <section aria-labelledby="title">
+    <div class="hero">
+      <h1 id="title">What breaks if we rename <i>title</i>?</h1>
+      <p>Tessera traces API changes to the code that depends on them. Try renaming <code>title</code> to <code>name</code> in a bookshop.</p>
+    </div>
+    <noscript>This demo needs JavaScript to replay the bookshop responses. It works offline.</noscript>
+    <div class="selector" role="group" aria-label="Choose a catalog change">
+      <button class="step" data-case="original" aria-pressed="true"><span class="num">01</span>Original API</button>
+      <button class="step" data-case="rename" aria-pressed="false"><span class="num">02</span>Rename title</button>
+      <button class="step" data-case="source" aria-pressed="false"><span class="num">03</span>Change code only</button>
+      <button class="step" data-case="both" aria-pressed="false"><span class="num">04</span>Keep both keys</button>
+    </div>
+    <div class="board" id="board">
+      <div class="stage">
+        <section class="panel provider" aria-label="Catalog response">
+          <div class="row between">
+            <h2 class="row"><svg class="icon" aria-hidden="true"><use href="#server"/></svg>Catalog API</h2>
+            <span class="badge http">200 OK</span>
+          </div>
+          <div class="endpoint"><span class="verb">GET</span>/books/42</div>
+          <pre class="payload" id="payload" aria-label="Response JSON"></pre>
+          <div class="panel-foot"><span class="eyebrow">Required by spec</span><code class="pill">id</code><code id="required" class="pill">title</code><code id="optional" class="pill" hidden><small>Optional</small> name</code></div>
+        </section>
+        <div class="transfer" aria-hidden="true"><svg class="icon"><use href="#arrow"/></svg></div>
+        <section class="panel consumer" aria-label="Storefront using the old client">
+          <div class="row between">
+            <h2 class="row"><svg class="icon" aria-hidden="true"><use href="#shop"/></svg>Storefront</h2>
+            <span id="clientStatus" class="badge"></span>
+          </div>
+          <div class="display">
+            <div class="cover">
+              <svg viewBox="0 0 180 251" role="img" aria-label="Book cover with a sailboat crossing a turquoise sea at sunset">
+                <defs>
+                  <linearGradient id="sky" x2="0" y2="1"><stop stop-color="#e95636"/><stop offset=".6" stop-color="#ffa85b"/><stop offset="1" stop-color="#fbe5ad"/></linearGradient>
+                  <linearGradient id="sea" x2="0.2" y2="1"><stop stop-color="#6ed0bc"/><stop offset="1" stop-color="#13737a"/></linearGradient>
+                  <filter id="noise"><feTurbulence baseFrequency=".56" numOctaves="3" stitchTiles="stitch"/></filter>
+                  <pattern id="ripples" width="78" height="13" patternUnits="userSpaceOnUse"><path d="M0 6h24m12-4h13m12 7h15m-55 2h19" stroke="#fbe3b8" stroke-width="1.4" opacity=".65"/></pattern>
+                </defs>
+                <rect width="180" height="251" fill="url(#sky)"/>
+                <circle cx="101" cy="100" r="50" fill="#ffefb9"/>
+                <path d="M0 106 30 85 41 92 59 79 87 103 104 107 122 98 129 99 152 78 180 99V140H0Z" fill="#cc6342"/>
+                <path d="M0 84 30 104 44 102 69 114 101 118 139 103 145 105 180 87V142H0Z" fill="#0a575c"/>
+                <path d="M0 109 60 122 120 124 180 99V251H0Z" fill="url(#sea)"/>
+                <path d="M74 122H123L149 220H63Z" fill="#fee6a9" opacity=".34"/>
+                <rect y="124" width="180" height="127" fill="url(#ripples)"/>
+                <path d="M0 95 17 103 35 126 56 132H0ZM180 116 147 122 123 130H180Z" fill="#063d49"/>
+                <g fill="none" stroke="#12383f" stroke-width="2.4" stroke-linecap="round"><path d="M36 52q8-1 13 6 4-10 16-12M65 33q6 0 10 6 4-8 12-9M106 145v38"/></g>
+                <path fill="#fff5d4" d="m103 145-24 33h24Zm7 7v26h12Z"/><path fill="#073842" d="m76 181 52-1-8 9H85Z"/>
+                <path d="M0 164q12-4 42 24t66 22q46-5 72-30v71H0Z" fill="#07525a"/>
+                <path d="M0 222q32-28 73-3t107-17v49H0Z" fill="#092f3b"/>
+                <path d="M14 210q16-16 39-10m76 27q21-4 42-23M20 230q19-12 43-4" stroke="#a3d4bb" stroke-width="1.8" fill="none"/>
+                <rect width="180" height="251" filter="url(#noise)" opacity=".19" style="mix-blend-mode:multiply"/>
+                <rect x="13" y="8" width="159" height="235" rx="2" fill="none" stroke="#fff0cb" opacity=".66"/>
+                <path d="M93 224v12m-6-6h12m-10-4 8 8m0-8-8 8" fill="none" stroke="#ffe6af" stroke-width="1.4"/>
+              </svg>
+            </div>
+            <div class="preview" id="preview">
+              <div class="eyebrow" id="caption"></div>
+              <h3 id="bookTitle"></h3>
+              <p id="clientMessage"></p>
+            </div>
+          </div>
+          <div class="panel-foot"><span class="eyebrow">Client reads</span><code>book.<span class="read-token" id="read">title</span>.toUpperCase()</code></div>
+        </section>
+      </div>
+      <div class="result">
+        <div class="outcome" role="status" aria-atomic="true">
+          <span class="stamp" id="stamp"><svg class="icon" aria-hidden="true"><use href="#check"/></svg></span>
+          <div>
+            <div class="verdict"><h3 id="verdict"></h3><span class="badge" id="gate"></span></div>
+            <p id="explain"></p>
+          </div>
+        </div>
+        <button class="action" id="next"><span>Rename title</span><svg class="icon" aria-hidden="true"><use href="#arrow"/></svg></button>
+      </div>
+    </div>
+    <div class="under row between">
+      <div class="row">
+        <label class="switch"><input type="checkbox" role="switch" id="freeze" aria-describedby="freezeNote">Strict freeze</label>
+        <span class="note" id="freezeNote">Block risky source changes even when the spec stays the same.</span>
+      </div>
+      <a class="link" href="#agent">See the evidence <svg class="icon" aria-hidden="true"><use href="#down"/></svg></a>
+    </div>
+  </section>
+  <section id="agent" class="chapter" aria-labelledby="agentTitle">
+    <div class="eyebrow" id="currentCase">Agent evidence</div>
+    <h2 id="agentTitle">How does Tessera know?</h2>
+    <p class="lede">An agent starts at the line that reads the title. Tessera follows the request and compares the code and OpenAPI spec with Git. The gate tells the agent whether the change passes the selected checks.</p>
+    <div class="cards">
+      <article>
+        <svg class="icon" aria-hidden="true"><use href="#code"/></svg>
+        <h3>1. Find the reader</h3>
+        <p>Line 2 fetches the book. Line 3 decodes it. Line 4 reads <code>book.title</code>. That’s a lead. Running this client tells you whether it fails.</p>
+        <code class="file" id="callLocation"></code>
+      </article>
+      <article>
+        <svg class="icon" aria-hidden="true"><use href="#doc"/></svg>
+        <h3>2. Check the writer</h3>
+        <p id="writerText"></p>
+        <code class="file" id="writerLocation"></code>
+      </article>
+      <article>
+        <svg class="icon" aria-hidden="true"><use href="#eye"/></svg>
+        <h3>3. Test a neighbor</h3>
+        <p id="watchText"></p>
+        <code class="file" id="control"></code>
+      </article>
+    </div>
+    <details id="files">
+      <summary>Follow the code from request to response</summary>
+      <div class="inside">
+        <p id="sourceContext"></p>
+        <div class="snip"><div class="row between"><b>Storefront</b><code>client.ts</code></div><pre id="clientSource"></pre></div>
+        <div class="snip"><div class="row between"><b>Go handler</b><code>main.go</code></div><pre id="goSource"></pre></div>
+        <div class="snip"><div class="row between"><b>OpenAPI response</b><code>openapi.yaml</code></div><pre id="specSource"></pre></div>
+      </div>
+    </details>
+    <details>
+      <summary>Inspect the agent’s JSON report</summary>
+      <div class="inside">
+        <p id="evidenceContext"></p>
+        <p>These excerpts come from the local CLI and a read-only MCP watch. Each example starts at the same original API. The browser replays captured HTTP bodies and runs the property access in JavaScript.</p>
+        <div class="snip"><div class="row between"><b class="eyebrow">Preflight &amp; freeze excerpts</b><button class="link" data-copy="raw">Copy JSON</button></div><pre id="raw" tabindex="0" aria-label="Preflight JSON"></pre></div>
+        <div class="snip"><div class="row between"><b class="eyebrow">Operation watch</b><button class="link" data-copy="watchRaw">Copy JSON</button></div><pre id="watchRaw" tabindex="0" aria-label="Watch JSON"></pre></div>
+      </div>
+    </details>
+    <details>
+      <summary>Try this with a coding agent or the CLI</summary>
+      <div class="inside">
+        <p>Run these commands from the Tessera checkout with Go, Git and Node 22. The script creates a temporary bookshop with the selected change. The next command runs the Go server on loopback and replays its HTTP response through the TypeScript client. A blocked preflight prints JSON and exits with code 1.</p>
+        <div class="snip"><div class="row between"><b class="eyebrow">Terminal</b><button class="link" data-copy="commands">Copy commands</button></div><pre id="commands"></pre></div>
+        <p style="margin-top:16px">For an MCP client, run <code>./bin/tessera mcp --local "$shop" --print-config</code> in the same terminal. Add the printed entry to your client, then give the agent this task.</p>
+        <div class="snip"><div class="row between"><b class="eyebrow">Agent prompt</b><button class="link" data-copy="prompt">Copy prompt</button></div>
+          <p id="prompt">Use tessera_preflight on services/storefront/client.ts at line 4. Trace the request to the handler and tell me what the old storefront expects. Compare the ordinary gate with freeze. Use tessera_watch on GET /books/{id} with GET /authors as the control on catalog. Verify both reports use the same Git baseline. Run node --experimental-strip-types try.mjs from the bookshop to test the client before claiming it breaks. What would you deploy first?</p>
+        </div>
+        <p style="margin-top:16px">To see a real example in Tessera itself, run <code>./bin/tessera preflight internal/api/handlers.go:248</code> from this checkout. Look for the <code>service</code> key and the frontend call site.</p>
+        <p style="margin-top:16px">In your own checkout, try <code>tessera preflight path/to/client.ts:42</code> with a real call site. Stage new files for the Git comparison. An unresolved trace means Tessera lacks evidence.</p>
+      </div>
+    </details>
+  </section>
+  <section id="rollout" class="chapter" aria-labelledby="rolloutTitle">
+    <div class="eyebrow">Rollout test</div>
+    <h2 id="rolloutTitle">Which client can ship first?</h2>
+    <p class="lede">Try a reader against every response shape, including the old server you might roll back to. The two rename scenarios send identical JSON, so they share a test.</p>
+    <div class="lab">
+      <div role="radiogroup" aria-labelledby="choose">
+        <h3 class="eyebrow" id="choose">Choose a client</h3>
+        <div class="choices">
+          <label class="choice"><input type="radio" name="reader" value="old" checked><code>book.title</code></label>
+          <label class="choice"><input type="radio" name="reader" value="new"><code>book.name</code></label>
+          <label class="choice"><input type="radio" name="reader" value="fallback"><code>book.name ?? book.title</code></label>
+        </div>
+        <p class="fine">Each reader calls <code>.toUpperCase()</code> on its result.</p>
+      </div>
+      <div class="tests" role="status" aria-atomic="true">
+        <h3 class="eyebrow" id="score"></h3>
+        <div class="test"><span>Original · <code>title</code></span><span class="badge" id="test-original"></span></div>
+        <div class="test"><span>Renamed · <code>name</code></span><span class="badge" id="test-rename"></span></div>
+        <div class="test"><span>Transition · both keys</span><span class="badge" id="test-both"></span></div>
+        <p id="advice"></p>
+      </div>
+    </div>
+    <p class="fine" style="margin-top:14px">This test covers one storefront. Keep the old key until every dependent client has migrated and the API’s compatibility policy permits removal.</p>
+  </section>
+</main>
+<footer class="row between">
+  <span>Offline example · Captured Tessera reports and Go responses · Client checks run in this browser</span>
+  <a href="#top">Back to top ↑</a>
+</footer>
+<script id="captures" type="application/json">
+{
+  "client": "export async function bookTitle() {\n  const response = await fetch(\"/books/42\")\n  const book = await response.json()\n  return book.title.toUpperCase()\n}",
+  "original": {
+    "book": {
+      "id": "42",
+      "title": "The Glass Sea"
+    },
+    "authors": [
+      "Mira Vale"
+    ],
+    "storefront": "THE GLASS SEA",
+    "handler": "func book(w http.ResponseWriter, r *http.Request) {\n\tw.Header().Set(\"Content-Type\", \"application/json\")\n\tjson.NewEncoder(w).Encode(map[string]string{\n\t\t\"id\":    r.PathValue(\"id\"),\n\t\t\"title\": \"The Glass Sea\",\n\t})\n}",
+    "schemaLine": 15,
+    "schema": "required: [id, title]\nproperties:\n  id: {type: string}\n  title: {type: string}",
+    "preflight": {
+      "status": "located",
+      "gate": "pass",
+      "impact": {
+        "service": "catalog",
+        "operation": "GET /books/{id}",
+        "matched_by": [
+          "response_read"
+        ],
+        "contract_state": "matched",
+        "registrations": [
+          {
+            "location": "services/catalog/main.go:10",
+            "handler": {
+              "file": "services/catalog/main.go",
+              "name": "book",
+              "start": 15,
+              "end": 21
+            }
+          }
+        ],
+        "contracts": [
+          {
+            "path": "services/catalog/openapi.yaml",
+            "valid": true,
+            "declarations": [
+              {
+                "path_line": 4,
+                "method_line": 5,
+                "responses": [
+                  "200"
+                ]
+              }
+            ]
+          }
+        ],
+        "call_sites": [
+          {
+            "possible_read": {
+              "field": "title",
+              "body": "services/storefront/client.ts:3",
+              "location": "services/storefront/client.ts:4"
+            },
+            "provenance": "local_static",
+            "consumer": "storefront",
+            "location": "services/storefront/client.ts:2"
+          }
+        ],
+        "watch_arguments": {
+          "service": "catalog",
+          "operation": "GET /books/{id}",
+          "spec_path": "services/catalog/openapi.yaml"
+        }
+      },
+      "findings": []
+    },
+    "freeze": {
+      "status": "located",
+      "gate": "pass"
+    },
+    "watch": {
+      "target": {
+        "signal": "none",
+        "operation": "GET /books/{id}",
+        "status": "unchanged",
+        "reasons": [],
+        "evidence_from": "base",
+        "registration": "services/catalog/main.go:10",
+        "spec_path": "services/catalog/openapi.yaml",
+        "call_sites": [
+          {
+            "consumer": "storefront",
+            "location": "services/storefront/client.ts:2"
+          }
+        ]
+      },
+      "control": {
+        "signal": "none",
+        "operation": "GET /authors",
+        "status": "unchanged",
+        "reasons": [],
+        "evidence_from": "base",
+        "registration": "services/catalog/main.go:11",
+        "spec_path": "services/catalog/openapi.yaml",
+        "call_sites": [],
+        "unknown": "No static caller located. This does not establish that the operation is unused."
+      }
+    }
+  },
+  "rename": {
+    "book": {
+      "id": "42",
+      "name": "The Glass Sea"
+    },
+    "authors": [
+      "Mira Vale"
+    ],
+    "storefront": "TypeError",
+    "handler": "func book(w http.ResponseWriter, r *http.Request) {\n\tw.Header().Set(\"Content-Type\", \"application/json\")\n\tjson.NewEncoder(w).Encode(map[string]string{\n\t\t\"id\":    r.PathValue(\"id\"),\n\t\t\"name\":  \"The Glass Sea\",\n\t})\n}",
+    "schemaLine": 15,
+    "schema": "required: [id, name]\nproperties:\n  id: {type: string}\n  name: {type: string}",
+    "preflight": {
+      "status": "breaking",
+      "gate": "fail",
+      "impact": {
+        "service": "catalog",
+        "operation": "GET /books/{id}",
+        "matched_by": [
+          "response_read"
+        ],
+        "contract_state": "matched",
+        "registrations": [
+          {
+            "location": "services/catalog/main.go:10",
+            "handler": {
+              "file": "services/catalog/main.go",
+              "name": "book",
+              "start": 15,
+              "end": 21
+            }
+          }
+        ],
+        "contracts": [
+          {
+            "path": "services/catalog/openapi.yaml",
+            "valid": true,
+            "declarations": [
+              {
+                "path_line": 4,
+                "method_line": 5,
+                "responses": [
+                  "200"
+                ]
+              }
+            ]
+          }
+        ],
+        "call_sites": [
+          {
+            "possible_read": {
+              "field": "title",
+              "body": "services/storefront/client.ts:3",
+              "location": "services/storefront/client.ts:4"
+            },
+            "provenance": "local_static",
+            "consumer": "storefront",
+            "location": "services/storefront/client.ts:2"
+          }
+        ],
+        "watch_arguments": {
+          "service": "catalog",
+          "operation": "GET /books/{id}",
+          "spec_path": "services/catalog/openapi.yaml"
+        }
+      },
+      "findings": [
+        {
+          "rule": "RESPONSE_FIELD_REMOVED",
+          "path": "services/catalog/openapi.yaml",
+          "field_path": "title",
+          "summary": "Response field \"title\" was removed from GET /books/{id}",
+          "action": "Omit \"title\" from an otherwise complete response. Verify that storefront handles the missing value before removing the field."
+        },
+        {
+          "rule": "GO_RESPONSE_KEY_REMOVED",
+          "path": "services/catalog/main.go:19",
+          "field_path": "title",
+          "summary": "Go response map for GET /books/{id} no longer includes \"title\"",
+          "action": "Run the old client against the updated handler. Check whether it reads \"title\" and assert the value it receives."
+        }
+      ]
+    },
+    "freeze": {
+      "status": "breaking",
+      "gate": "fail"
+    },
+    "watch": {
+      "target": {
+        "signal": "breaking_contract",
+        "operation": "GET /books/{id}",
+        "status": "changed",
+        "reasons": [
+          "RESPONSE_FIELD_REMOVED title at services/catalog/openapi.yaml",
+          "RESPONSE_FIELD_ADDED name at services/catalog/openapi.yaml",
+          "GO_RESPONSE_KEY_REMOVED title at services/catalog/main.go:19"
+        ],
+        "evidence_from": "base",
+        "registration": "services/catalog/main.go:10",
+        "spec_path": "services/catalog/openapi.yaml",
+        "call_sites": [
+          {
+            "consumer": "storefront",
+            "location": "services/storefront/client.ts:2"
+          }
+        ]
+      },
+      "control": {
+        "signal": "none",
+        "operation": "GET /authors",
+        "status": "unchanged",
+        "reasons": [],
+        "evidence_from": "base",
+        "registration": "services/catalog/main.go:11",
+        "spec_path": "services/catalog/openapi.yaml",
+        "call_sites": [],
+        "unknown": "No static caller located. This does not establish that the operation is unused."
+      }
+    }
+  },
+  "source": {
+    "book": {
+      "id": "42",
+      "name": "The Glass Sea"
+    },
+    "authors": [
+      "Mira Vale"
+    ],
+    "storefront": "TypeError",
+    "handler": "func book(w http.ResponseWriter, r *http.Request) {\n\tw.Header().Set(\"Content-Type\", \"application/json\")\n\tjson.NewEncoder(w).Encode(map[string]string{\n\t\t\"id\":    r.PathValue(\"id\"),\n\t\t\"name\":  \"The Glass Sea\",\n\t})\n}",
+    "schemaLine": 15,
+    "schema": "required: [id, title]\nproperties:\n  id: {type: string}\n  title: {type: string}",
+    "preflight": {
+      "status": "needs_review",
+      "gate": "pass",
+      "impact": {
+        "service": "catalog",
+        "operation": "GET /books/{id}",
+        "matched_by": [
+          "response_read"
+        ],
+        "contract_state": "matched",
+        "registrations": [
+          {
+            "location": "services/catalog/main.go:10",
+            "handler": {
+              "file": "services/catalog/main.go",
+              "name": "book",
+              "start": 15,
+              "end": 21
+            }
+          }
+        ],
+        "contracts": [
+          {
+            "path": "services/catalog/openapi.yaml",
+            "valid": true,
+            "declarations": [
+              {
+                "path_line": 4,
+                "method_line": 5,
+                "responses": [
+                  "200"
+                ]
+              }
+            ]
+          }
+        ],
+        "call_sites": [
+          {
+            "possible_read": {
+              "field": "title",
+              "body": "services/storefront/client.ts:3",
+              "location": "services/storefront/client.ts:4"
+            },
+            "provenance": "local_static",
+            "consumer": "storefront",
+            "location": "services/storefront/client.ts:2"
+          }
+        ],
+        "watch_arguments": {
+          "service": "catalog",
+          "operation": "GET /books/{id}",
+          "spec_path": "services/catalog/openapi.yaml"
+        }
+      },
+      "findings": [
+        {
+          "rule": "GO_RESPONSE_KEY_REMOVED",
+          "path": "services/catalog/main.go:19",
+          "field_path": "title",
+          "summary": "Go response map for GET /books/{id} no longer includes \"title\"",
+          "action": "Run the old client against the updated handler. Check whether it reads \"title\" and assert the value it receives."
+        }
+      ]
+    },
+    "freeze": {
+      "status": "needs_review",
+      "gate": "fail"
+    },
+    "watch": {
+      "target": {
+        "signal": "source_hint",
+        "operation": "GET /books/{id}",
+        "status": "changed",
+        "reasons": [
+          "GO_RESPONSE_KEY_REMOVED title at services/catalog/main.go:19"
+        ],
+        "evidence_from": "base",
+        "registration": "services/catalog/main.go:10",
+        "spec_path": "services/catalog/openapi.yaml",
+        "call_sites": [
+          {
+            "consumer": "storefront",
+            "location": "services/storefront/client.ts:2"
+          }
+        ]
+      },
+      "control": {
+        "signal": "none",
+        "operation": "GET /authors",
+        "status": "unchanged",
+        "reasons": [],
+        "evidence_from": "base",
+        "registration": "services/catalog/main.go:11",
+        "spec_path": "services/catalog/openapi.yaml",
+        "call_sites": [],
+        "unknown": "No static caller located. This does not establish that the operation is unused."
+      }
+    }
+  },
+  "both": {
+    "book": {
+      "id": "42",
+      "name": "The Glass Sea",
+      "title": "The Glass Sea"
+    },
+    "authors": [
+      "Mira Vale"
+    ],
+    "storefront": "THE GLASS SEA",
+    "handler": "func book(w http.ResponseWriter, r *http.Request) {\n\tw.Header().Set(\"Content-Type\", \"application/json\")\n\tjson.NewEncoder(w).Encode(map[string]string{\n\t\t\"id\":    r.PathValue(\"id\"),\n\t\t\"title\": \"The Glass Sea\",\n\t\t\"name\":  \"The Glass Sea\",\n\t})\n}",
+    "schemaLine": 15,
+    "schema": "required: [id, title]\nproperties:\n  id: {type: string}\n  title: {type: string}\n  name: {type: string}",
+    "preflight": {
+      "status": "located",
+      "gate": "pass",
+      "impact": {
+        "service": "catalog",
+        "operation": "GET /books/{id}",
+        "matched_by": [
+          "response_read"
+        ],
+        "contract_state": "matched",
+        "registrations": [
+          {
+            "location": "services/catalog/main.go:10",
+            "handler": {
+              "file": "services/catalog/main.go",
+              "name": "book",
+              "start": 15,
+              "end": 22
+            }
+          }
+        ],
+        "contracts": [
+          {
+            "path": "services/catalog/openapi.yaml",
+            "valid": true,
+            "declarations": [
+              {
+                "path_line": 4,
+                "method_line": 5,
+                "responses": [
+                  "200"
+                ]
+              }
+            ]
+          }
+        ],
+        "call_sites": [
+          {
+            "possible_read": {
+              "field": "title",
+              "body": "services/storefront/client.ts:3",
+              "location": "services/storefront/client.ts:4"
+            },
+            "provenance": "local_static",
+            "consumer": "storefront",
+            "location": "services/storefront/client.ts:2"
+          }
+        ],
+        "watch_arguments": {
+          "service": "catalog",
+          "operation": "GET /books/{id}",
+          "spec_path": "services/catalog/openapi.yaml"
+        }
+      },
+      "findings": []
+    },
+    "freeze": {
+      "status": "located",
+      "gate": "pass"
+    },
+    "watch": {
+      "target": {
+        "signal": "contract_change",
+        "operation": "GET /books/{id}",
+        "status": "changed",
+        "reasons": [
+          "RESPONSE_FIELD_ADDED name at services/catalog/openapi.yaml"
+        ],
+        "evidence_from": "base",
+        "registration": "services/catalog/main.go:10",
+        "spec_path": "services/catalog/openapi.yaml",
+        "call_sites": [
+          {
+            "consumer": "storefront",
+            "location": "services/storefront/client.ts:2"
+          }
+        ]
+      },
+      "control": {
+        "signal": "none",
+        "operation": "GET /authors",
+        "status": "unchanged",
+        "reasons": [],
+        "evidence_from": "base",
+        "registration": "services/catalog/main.go:11",
+        "spec_path": "services/catalog/openapi.yaml",
+        "call_sites": [],
+        "unknown": "No static caller located. This does not establish that the operation is unused."
+      }
+    }
+  }
+}
+</script>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const captures = JSON.parse($("captures").textContent);
+const steps = [...document.querySelectorAll(".step")];
+const cases = {
+  original: {
+    name: "Original API", heading: "Tessera found the caller", next: "Rename title", to: "rename",
+    explanation: "The catalog promises a title. The storefront reads it on line 4 of client.ts. Rename the field in both the response and the API spec to see the effect.",
+    writer: "The Go handler returns title. OpenAPI guarantees it. The line below registers this handler for book requests.",
+    signal: "The watch finds no change to the book endpoint.",
+  },
+  rename: {
+    name: "Rename title", heading: "Tessera found a contract break", next: "Try code only", to: "source",
+    explanation: "The API now promises name instead of title. The server returns HTTP 200, but the client crashes. Would Tessera catch it if only the code changed?",
+    writer: "The spec and the Go handler both dropped title. Tessera flags the contract change and the old line that wrote this key.",
+    signal: "The book endpoint has a breaking contract change.",
+  },
+  source: {
+    name: "Change code only", heading: "Tessera found a source warning", next: "Keep both keys", to: "both",
+    explanation: "OpenAPI still promises title. The Go response lost it, and the storefront still crashes. The ordinary gate lets this warning through. Try Strict freeze below.",
+    strict: "The Go response lost title even though OpenAPI still promises it. Strict freeze blocks that warning. The client fails under either policy.",
+    writer: "The spec still lists title. Tessera sees a literal key disappear from the Go handler and asks for a test before treating that as a client failure.",
+    signal: "The book watch sees a source change without a contract edit.",
+  },
+  both: {
+    name: "Keep both keys", heading: "The old storefront works again", next: "Test the rollout", to: "rollout",
+    explanation: "The API still guarantees title and adds name as an optional field. Existing readers keep working. Can a new client also survive an old server?",
+    writer: "The Go response contains both keys. The spec keeps title required and adds name as optional, so the original promise still holds.",
+    signal: "The watch sees an additive contract change.",
+  },
+};
+const readers = {
+  old: book => book.title,
+  new: book => book.name,
+  fallback: book => book.name ?? book.title,
+};
+let selected = "original";
+
+function runClient(payload, reader) {
+  const book = JSON.parse(JSON.stringify(payload));
+  try {
+    return { text: readers[reader](book).toUpperCase(), passed: true };
+  } catch (error) {
+    if (!(error instanceof TypeError)) throw error;
+    return { text: error.name, passed: false };
+  }
+}
+function badge(element, ok, label) {
+  element.className = "badge " + (ok ? "good" : "bad");
+  element.textContent = label;
+}
+function showJSON(book) {
+  const entries = Object.entries(book);
+  const node = $("payload");
+  node.replaceChildren("{\n");
+  entries.forEach(([key, value], i) => {
+    const line = document.createElement("span");
+    if (key === "name") line.className = "json-new";
+    const token = (style, text) => {
+      const span = document.createElement("span");
+      span.className = style;
+      span.textContent = JSON.stringify(text);
+      return span;
+    };
+    line.append(token("json-key", key), ": ", token("json-value", value));
+    node.append("  ", line, i < entries.length - 1 ? ",\n" : "\n");
+  });
+  node.append("}");
+}
+function updateGate() {
+  const data = captures[selected];
+  const lesson = cases[selected];
+  const strict = $("freeze").checked;
+  const result = strict ? data.freeze : data.preflight;
+  const ok = result.gate === "pass";
+  const warning = result.status === "needs_review";
+  const stamp = $("stamp");
+  stamp.className = "stamp " + (warning ? "caution" : ok ? "good" : "bad");
+  stamp.querySelector("use").setAttribute("href", warning ? "#warn" : ok ? "#check" : "#cross");
+  $("verdict").textContent = lesson.heading;
+  badge($("gate"), ok, (strict ? "Freeze " : "Gate ") + (ok ? "passes" : "blocks"));
+  $("explain").textContent = strict && lesson.strict ? lesson.strict : lesson.explanation;
+  $("commands").textContent = [
+    "make build",
+    'shop=$(node scripts/bookshop-demo.mjs --example ' + selected + ')',
+    'node --experimental-strip-types "$shop/try.mjs"',
+    './bin/tessera preflight --local "$shop" services/storefront/client.ts:4' + (strict ? " --freeze" : ""),
+  ].join("\n");
+}
+// Show only the original and selected fixture lines. Insertions and
+// removals carry text markers as well as color for nonvisual readers.
+function showLines(id, start, before, after) {
+  const from = before.split("\n");
+  const to = after.split("\n");
+  const output = $(id);
+  output.replaceChildren();
+  const line = (number, mark, value) => {
+    const row = document.createElement("span");
+    if (mark === "+") row.className = "good";
+    if (mark === "−") row.className = "bad";
+    row.textContent = String(number).padStart(2) + " " + mark + " " + value;
+    output.append(row, "\n");
+  };
+  let i = 0;
+  let j = 0;
+  while (i < from.length || j < to.length) {
+    if (from[i] === to[j]) {
+      line(j + start, " ", to[j]);
+      i++;
+      j++;
+    } else if (i < from.length && !to.includes(from[i], j)) {
+      line(i + start, "−", from[i++]);
+    } else {
+      line(j + start, "+", to[j++]);
+    }
+  }
+}
+function showCase(name) {
+  selected = name;
+  const lesson = cases[name];
+  const { book, authors, preflight, watch, freeze } = captures[name];
+  steps.forEach(step => step.setAttribute("aria-pressed", String(step.dataset.case === name)));
+  showJSON(book);
+  $("required").textContent = name === "rename" ? "name" : "title";
+  $("optional").hidden = name !== "both";
+  const run = runClient(book, "old");
+  badge($("clientStatus"), run.passed, run.passed ? "Rendered" : "Client error");
+  $("preview").classList.toggle("broken", !run.passed);
+  $("caption").textContent = run.passed ? "Staff pick" : "Title unavailable";
+  $("bookTitle").textContent = run.text;
+  $("clientMessage").textContent = run.passed ? "by " + authors[0] : "book.title is undefined. The client can’t call toUpperCase() on it.";
+  $("read").className = "read-token " + (run.passed ? "good" : "bad");
+  $("next").querySelector("span").textContent = lesson.next;
+  $("next").querySelector("use").setAttribute("href", lesson.to === "rollout" ? "#down" : "#arrow");
+  updateGate();
+
+  $("currentCase").textContent = "Agent evidence / " + lesson.name;
+  $("callLocation").textContent = preflight.impact.call_sites[0].possible_read.location;
+  $("sourceContext").textContent = lesson.name + " · The original client still requests /books/42. " +
+    (name === "original" ? "These are the starting files." : "Compare with the original files. A minus marks a removed line and a plus marks its replacement or addition.");
+  showLines("clientSource", 1, captures.client, captures.client);
+  showLines("goSource", preflight.impact.registrations[0].handler.start, captures.original.handler, captures[name].handler);
+  showLines("specSource", captures[name].schemaLine, captures.original.schema, captures[name].schema);
+  $("writerText").textContent = lesson.writer;
+  $("writerLocation").textContent = preflight.findings.find(f => f.rule === "GO_RESPONSE_KEY_REMOVED")?.path
+    ?? preflight.impact.registrations[0].location;
+  $("watchText").textContent = lesson.signal + " The separate authors request still returns the same author in our HTTP test.";
+  $("control").textContent = watch.control.operation + " · " + watch.control.status;
+  $("evidenceContext").textContent = lesson.name + " · " + (preflight.findings.map(f => f.rule).join(" and ") || "No matched findings.");
+  $("raw").textContent = JSON.stringify({ preflight, freeze }, null, 2);
+  $("watchRaw").textContent = JSON.stringify(watch, null, 2);
+  $("raw").scrollTop = $("watchRaw").scrollTop = 0;
+}
+function rollout() {
+  const choice = document.querySelector('input[name="reader"]:checked').value;
+  let count = 0;
+  for (const name of ["original", "rename", "both"]) {
+    const run = runClient(captures[name].book, choice);
+    const pass = run.passed && run.text === "THE GLASS SEA";
+    badge($("test-" + name), pass, pass ? "Pass" : run.text);
+    if (pass) count++;
+  }
+  $("score").textContent = count + " of 3 responses render correctly";
+  $("advice").textContent = {
+    old: "The old client can stay deployed while the server returns both keys. Removing title now breaks it.",
+    new: "A client that only reads name fails on an old server. Deploying both keys first works until you roll the server back.",
+    fallback: "This client can ship first. It prefers name and falls back to title, so it also works during a server rollback.",
+  }[choice];
+}
+function goTo(section) {
+  const target = $(section);
+  target.tabIndex = -1;
+  target.focus({ preventScroll: true });
+  target.scrollIntoView({ block: "start" });
+}
+steps.forEach(step => step.addEventListener("click", () => showCase(step.dataset.case)));
+$("freeze").addEventListener("change", updateGate);
+$("next").addEventListener("click", () => {
+  const next = cases[selected].to;
+  if (next === "rollout") return goTo("rollout");
+  showCase(next);
+  if ($("board").getBoundingClientRect().top < 0) $("board").scrollIntoView({block:"start"});
+});
+document.querySelectorAll('input[name="reader"]').forEach(radio => radio.addEventListener("change", rollout));
+$("resetDemo").addEventListener("click", () => {
+  $("freeze").checked = false;
+  document.querySelector('input[value="old"]').checked = true;
+  document.querySelectorAll("details").forEach(item => item.open = false);
+  showCase("original");
+  rollout();
+  window.scrollTo(0, 0);
+});
+document.querySelectorAll("[data-copy]").forEach(button => button.addEventListener("click", async () => {
+  const target = $(button.dataset.copy);
+  const before = button.textContent;
+  button.disabled = true;
+  try {
+    await navigator.clipboard.writeText(target.textContent);
+    button.textContent = "Copied";
+  } catch {
+    const range = document.createRange();
+    range.selectNodeContents(target);
+    window.getSelection().removeAllRanges();
+    window.getSelection().addRange(range);
+    button.textContent = "Selected · copy manually";
+  }
+  setTimeout(() => { button.textContent = before; button.disabled = false; }, 1800);
+}));
+showCase("original");
+rollout();
+</script>
+</body>
+</html>

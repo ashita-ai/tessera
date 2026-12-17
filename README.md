@@ -18,6 +18,8 @@ Suppose Orders drops `currency` from `GET /orders/{id}`. Two services call it. C
 
 ![Tessera asks Payments to verify Billing against a response without currency and shows the surrounding services](docs/assets/review.png)
 
+[Try the interactive bookshop](docs/bookshop.html) to rename a field, run the old storefront and test a safe rollout. Open the HTML file in a browser from this checkout. It works offline without installing Tessera.
+
 ## 60-Second Quickstart
 
 [Install Tessera](docs/getting-started/installation.md) or run `make install` from this checkout with Go, Node.js 22 and Make. The CLI, agent server and browser UI ship together.

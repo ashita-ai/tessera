@@ -1,0 +1,56 @@
+// Exercise the same self-contained file that readers can open offline.
+import assert from "node:assert/strict";
+import { chromium } from "playwright-core";
+
+const browser = await chromium.launch({ channel: "chrome" });
+try {
+  for (const width of [1440, 390, 320]) {
+    const page = await browser.newPage({ viewport: { width, height: 850 }, offline: true });
+    page.setDefaultTimeout(5000);
+    const errors = [];
+    page.on("pageerror", err => errors.push(err.message));
+    page.on("request", req => { if (!req.url().startsWith("file:")) errors.push(req.url()); });
+    await page.goto(new URL("../../docs/bookshop.html", import.meta.url).href);
+    const text = id => page.locator("#" + id).textContent();
+    const noOverflow = async () =>
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "Overflow at " + width);
+    const data = JSON.parse(await text("captures"));
+    const next = page.locator("#next");
+    const freeze = page.getByRole("switch");
+    for (const name of ["original", "rename", "source", "both"]) {
+      const capture = data[name];
+      assert.equal(await page.locator('.step[aria-pressed="true"]').getAttribute("data-case"), name);
+      assert.deepEqual(JSON.parse(await text("payload")), capture.book);
+      assert.equal(await text("bookTitle"), capture.storefront);
+      assert.equal(await text("gate"), capture.preflight.gate === "pass" ? "Gate passes" : "Gate blocks");
+      assert.equal(await text("control"), "GET /authors · unchanged");
+      assert.equal(JSON.parse(await text("watchRaw")).target.signal, capture.watch.target.signal);
+      assert.ok((await text("commands")).includes("--example " + name));
+      assert.equal((await text("specSource")).includes("−"), name === "rename");
+      assert.equal((await text("goSource")).includes("−"), name === "source" || name === "rename");
+      await noOverflow();
+      await freeze.check();
+      assert.equal(await text("gate"), capture.freeze.gate === "pass" ? "Freeze passes" : "Freeze blocks");
+      assert.equal(await text("bookTitle"), capture.storefront);
+      await freeze.uncheck();
+      await next.click();
+    }
+    await page.getByText("book.name", { exact: true }).click();
+    assert.equal(await text("test-original"), "TypeError");
+    await page.getByText("book.name ?? book.title", { exact: true }).click();
+    assert.equal(await text("score"), "3 of 3 responses render correctly");
+    await page.getByRole("button", { name: /Change code only/ }).click();
+    for (const summary of await page.locator("summary").all()) await summary.click();
+    await noOverflow();
+    assert.equal(await page.locator("details[open]").count(), 3);
+    await page.getByRole("button", { name: "Reset" }).click();
+    assert.equal(await text("score"), "2 of 3 responses render correctly");
+    assert.equal(await text("bookTitle"), "THE GLASS SEA");
+    assert.equal(await page.locator("details[open]").count(), 0);
+    assert.deepEqual(errors, []);
+    await page.close();
+    console.log("Verified offline bookshop walkthrough and rollout test at " + width + "px.");
+  }
+} finally {
+  await browser.close();
+}

@@ -78,6 +78,8 @@ mkdocs build --strict
 
 ## Measuring discovery changes
 
+The [interactive bookshop](bookshop.html) is a self-contained HTML file. After `make build`, run `node scripts/bookshop-demo.mjs --check` with Node 22 to verify all four examples. It calls the Go handler on loopback, feeds the HTTP response into the walkthrough’s TypeScript client and checks CLI and MCP results. To refresh captured excerpts after an intentional change, run `node scripts/bookshop-demo.mjs --write` and review the diff. With Chrome installed and frontend dependencies available, `node frontend/browser/bookshop.mjs` exercises the walkthrough offline at desktop and phone widths.
+
 With Node 22, `make test-client` calls every method of Tessera’s frontend API against a local fetch stub. It compares the resulting HTTP methods and normalized paths with the static scan. It makes no requests to a running server. Add argument fixtures in `scripts/check-client.mjs` for methods that require structured inputs.
 
 `make test-projects` scans each pinned public repository twice and checks expected calls, handlers and contract changes. It requires Git, jq and Helm. Set `TESSERA_SAMPLES_DIR` to a directory of checkouts named after the repositories to reuse local copies. The [CI workflow](https://github.com/ashita-ai/tessera/actions/workflows/ci.yml) also offers the `public_projects` input for manual runs.
