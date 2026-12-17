@@ -51,3 +51,28 @@ func main(){
 		t.Fatal(err, later)
 	}
 }
+
+func TestTrafficErrorPreflight(t *testing.T) {
+	p := newRangeFixture(t)
+	p.write(freezeRoutes, freezeGet)
+	base := p.save()
+	p.write(freezeRoutes, freezeGet+freezePost)
+	head := p.save()
+	p.write(freezeRoutes, freezeGet)
+	const request = `{"name":"tessera_context","arguments":{"traffic":[{"route":"GET /books","status":200,"count":70},{"route":"POST /books","status":500,"count":3},{"status":503,"count":2}]}}`
+	result := localSession(t, p.dir, []string{request}, "--head", head)[0].Result
+	var log localreview.TrafficReport
+	if result.Failed || json.Unmarshal(result.Structured, &log) != nil || log.ServerErrors == nil || log.ServerErrors.Records != 5 || log.ServerErrors.Unlocated != 2 || log.ServerErrors.Preflight == nil {
+		t.Fatal(result)
+	}
+	args, err := json.Marshal(log.ServerErrors.Preflight)
+	if err != nil || !strings.Contains(string(args), base) {
+		t.Fatal(err, string(args))
+	}
+	check := `{"name":"tessera_preflight","arguments":` + string(args) + "}"
+	reply := localSession(t, p.dir, []string{request, check}, "--head", head)[1].Result
+	var report localreview.PreflightReport
+	if reply.Failed || json.Unmarshal(reply.Structured, &report) != nil || report.Base != base || report.Head != head || len(report.Locations) != 1 || report.Locations[0].Impact.Total != 1 || report.Locations[0].Impact.Results[0].Operation != "POST /books" {
+		t.Fatal(reply)
+	}
+}

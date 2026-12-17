@@ -226,6 +226,7 @@ Use `tessera_context` when a log or trace tool has supplied **aggregate counts**
   "traffic": [
     {"service":"catalog","route":"GET /books/{id}","status":200,"count":240},
     {"service":"catalog","route":"GET /books/{id}","status":404,"count":3},
+    {"service":"catalog","route":"GET /books/{id}","status":503,"count":2},
     {"service":"catalog","route":"POST /books","status":202,"count":12},
     {"status":401,"count":8}
   ]
@@ -238,6 +239,8 @@ Send 1–100 groups. Include the method once in `route`. Use `service` to narrow
 - `ambiguous` counts records with several candidates. Check service ownership before attributing a call.
 - `unmatched` counts labeled records with no local registration. Check the deployed SHA, proxy rewrites and gaps in discovery.
 - `without_route` counts records lacking a route label. Investigate why instrumentation lacks a label separately.
+
+When the sample contains HTTP 5xx responses, check `server_errors.records` and `unlocated_records`. Unlocated records lack a unique, usable registration in the selected source. Pass `server_errors.preflight_arguments` directly to `tessera_preflight` in the same session when present. This checks up to eight distinct registration lines, ordered by descending 5xx count with ties in input order. `omitted_locations` counts additional sites. Check each returned operation and its coverage, especially when several routes share a line. A suggested watch control can be unchanged in Git and still be failing in the logs.
 
 For a pinned comparison, start the local MCP server with `--base <old-sha> --head <new-sha>` and add `"compare_base":true`. An unmatched route with a single registration in the base returns `base_registration` and `watch_arguments`. Pass these arguments to `tessera_watch` and add an unaffected `control_operation` on the same service. Verify both SHAs. The `baseline_only` count is a subset of `unmatched`.
 

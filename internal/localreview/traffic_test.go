@@ -2,6 +2,7 @@ package localreview
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -55,4 +56,45 @@ func TestTrafficFreshWorkingTree(t *testing.T) {
 	check(1)
 	f.write("svc/routes.ts", `router.post('/books', store)`)
 	check(0)
+}
+
+func TestTrafficErrorLocations(t *testing.T) {
+	source := CheckoutContext{}
+	var rows []mcp.TrafficRow
+	for i := 1; i <= mcp.MaxPreflightLocations+2; i++ {
+		op := fmt.Sprintf("GET /books/%d", i)
+		source.Results = append(source.Results, ContextHit{Producer: "books", Operation: op, Registration: fmt.Sprintf("main.go:%d", i)})
+		rows = append(rows, mcp.TrafficRow{Route: op, Status: 503, Count: 1})
+	}
+	source.Results = append(source.Results,
+		ContextHit{Producer: "books", Operation: "POST /books", Registration: "main.go:2"},
+		ContextHit{Producer: "books", Operation: "GET /duplicate", Registration: "main.go:3"},
+		ContextHit{Producer: "users", Operation: "GET /duplicate", Registration: "other.go:4"},
+		ContextHit{Producer: "users", Operation: "GET /unsafe", Registration: "../bad.go:3"})
+	rows = append(rows,
+		mcp.TrafficRow{Route: "POST /books", Status: 500, Count: 5},
+		mcp.TrafficRow{Route: "GET /books/3", Status: 502, Count: 4},
+		mcp.TrafficRow{Route: "GET /books/1", Status: 429, Count: 100},
+		mcp.TrafficRow{Route: "GET /duplicate", Status: 502, Count: 9},
+		mcp.TrafficRow{Route: "GET /unsafe", Status: 500, Count: 2},
+		mcp.TrafficRow{Route: "GET /missing", Status: 500, Count: 1},
+		mcp.TrafficRow{Status: 503, Count: 2})
+	got := matchTraffic(source, rows).ServerErrors
+	if got == nil || got.Records != mcp.MaxPreflightLocations+25 || got.Unlocated != 14 || got.Omitted != 2 || got.Preflight == nil {
+		t.Fatalf("%+v", got)
+	}
+	sites := got.Preflight.Locations
+	if len(sites) != mcp.MaxPreflightLocations || sites[0].Line != 2 || sites[1].Line != 3 || sites[2].Line != 1 || sites[3].Line != 4 {
+		t.Fatalf("unexpected sites %+v", sites)
+	}
+	if _, err := preflightQueries(mcp.PreflightRequest{Locations: sites}); err != nil {
+		t.Fatal(err)
+	}
+	only := matchTraffic(source, rows[len(rows)-4:]).ServerErrors
+	if only == nil || only.Preflight != nil || only.Unlocated != 14 {
+		t.Fatalf("offered unresolved coordinates %+v", only)
+	}
+	if matchTraffic(source, []mcp.TrafficRow{{Route: "GET /books/2", Status: 404, Count: 3}}).ServerErrors != nil {
+		t.Fatal("4xx counted as server errors")
+	}
 }

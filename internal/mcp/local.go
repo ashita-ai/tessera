@@ -35,7 +35,7 @@ type TrafficRow struct {
 
 var trafficRows = map[string]any{
 	"type": "array", "minItems": 1, "maxItems": 100,
-	"description": "Instead of query/limit/offset, compare grouped HTTP completion counts to local registrations. Use one environment and time window. No raw logs or URLs.",
+	"description": "Instead of query/limit/offset, compare grouped HTTP completion counts to local registrations. Use one environment and time window. No raw logs or URLs. Pass server_errors.preflight_arguments to tessera_preflight for 5xx sites.",
 	"items": schema(map[string]any{
 		"service": textArg("Exact local producer if known."),
 		"route":   textArg("Registered template including method, e.g. GET /books/{id}. Omit for records without a route."),

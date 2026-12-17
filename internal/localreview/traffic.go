@@ -1,9 +1,11 @@
 package localreview
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/ashita-ai/tessera/internal/discovery"
@@ -13,6 +15,7 @@ import (
 // TrafficReport accounts for the supplied records, including missing route
 // labels. Counts are never persisted as telemetry or used by the review gate.
 type TrafficReport struct {
+	ServerErrors *TrafficErrors  `json:"server_errors,omitempty"`
 	Base         string          `json:"base_commit,omitempty"`
 	BaselineOnly int64           `json:"baseline_only,omitempty"`
 	Scope        string          `json:"scope"`
@@ -25,6 +28,62 @@ type TrafficReport struct {
 	WithoutRoute int64           `json:"without_route"`
 	Results      []TrafficMatch  `json:"results"`
 	Unknowns     []string        `json:"unknowns"`
+}
+
+type TrafficPreflight struct {
+	Locations    []mcp.SourceLocation `json:"locations"`
+	ExpectedBase string               `json:"expected_base,omitempty"`
+	Limit        int                  `json:"limit"`
+}
+
+type TrafficErrors struct {
+	Records   int64             `json:"records"`
+	Unlocated int64             `json:"unlocated_records"`
+	Omitted   int               `json:"omitted_locations,omitempty"`
+	Preflight *TrafficPreflight `json:"preflight_arguments,omitempty"`
+}
+
+// Only use coordinates already found in the candidate tree. A row can
+// identify a registration without identifying the cause of an error.
+func (r *TrafficReport) collectServerErrors() {
+	var group TrafficErrors
+	counts := map[mcp.SourceLocation]int64{}
+	var sites []mcp.SourceLocation
+	for _, hit := range r.Results {
+		var count int64
+		for code, n := range hit.StatusCounts {
+			if code >= 500 && code < 600 {
+				count += n
+			}
+		}
+		if count == 0 {
+			continue
+		}
+		group.Records += count
+		file, line := routeLocation(hit.Registration)
+		if !validImpactFile(file) || line < 1 || line > 2147483647 {
+			group.Unlocated += count
+			continue
+		}
+		loc := mcp.SourceLocation{File: file, Line: line}
+		if counts[loc] == 0 {
+			sites = append(sites, loc)
+		}
+		counts[loc] += count
+	}
+	if group.Records == 0 {
+		return
+	}
+	r.ServerErrors = &group
+	if len(sites) > 0 {
+		slices.SortStableFunc(sites, func(a, b mcp.SourceLocation) int {
+			return cmp.Compare(counts[b], counts[a])
+		})
+		n := min(mcp.MaxPreflightLocations, len(sites))
+		group.Omitted = len(sites) - n
+		group.Preflight = &TrafficPreflight{Locations: sites[:n], Limit: 1}
+		r.Unknowns = append(r.Unknowns, "Check 5xx registrations with tessera_preflight in this session. Counts order the locations. A static match cannot establish cause or a healthy control.")
+	}
 }
 
 type TrafficMatch struct {
@@ -59,6 +118,9 @@ func (p *Project) Traffic(ctx context.Context, rows []mcp.TrafficRow, compareBas
 		return nil, err
 	}
 	report := matchTraffic(idx.base, rows)
+	if report.ServerErrors != nil && report.ServerErrors.Preflight != nil && p.pinnedTarget(p.head) && !p.SourceOnly() {
+		report.ServerErrors.Preflight.ExpectedBase = p.base
+	}
 	if !compareBase {
 		return report, nil
 	}
@@ -170,5 +232,6 @@ func matchTraffic(source CheckoutContext, rows []mcp.TrafficRow) TrafficReport {
 			result.Matched += row.Count
 		}
 	}
+	result.collectServerErrors()
 	return result
 }
