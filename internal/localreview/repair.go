@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path"
 	"slices"
 
 	"github.com/ashita-ai/tessera/internal/discovery"
@@ -34,6 +35,8 @@ type RepairReport struct {
 
 type RepairTask struct {
 	operation  string
+	Reference  *ReferenceSites           `json:"unresolved_reference,omitempty"`
+	Related    int                       `json:"other_blocked_contracts,omitempty"`
 	Candidates []discovery.TestCandidate `json:"test_candidates,omitempty"`
 	ID         string                    `json:"finding_id"`
 	Key        string                    `json:"tracking_key,omitempty"`
@@ -76,7 +79,7 @@ func fixtureValue(kind string) (any, bool) {
 }
 
 func repairTask(f BriefFinding) RepairTask {
-	t := RepairTask{operation: f.Operation, ID: f.ID, Kind: f.Kind, Rule: f.Rule, Summary: f.Summary, Path: f.Path, Test: f.Action, Watch: f.Watch, Witness: f.FieldTest}
+	t := RepairTask{operation: f.Operation, Reference: f.Reference, ID: f.ID, Kind: f.Kind, Rule: f.Rule, Summary: f.Summary, Path: f.Path, Test: f.Action, Watch: f.Watch, Witness: f.FieldTest}
 	if key := repairKey(f); key != f.ID {
 		t.Key = key
 	}
@@ -201,18 +204,34 @@ func (p *Project) Plan(ctx context.Context, req mcp.RepairRequest, previous *Rep
 			return cmp.Or(cmp.Compare(b.Findings[i].priority, b.Findings[j].priority), cmp.Compare(states[i], states[j]))
 		})
 	}
+	// In the short plan, show each sibling dependency once per revision
+	// and delta state. Keep every finding in review, the gate and the delta.
+	type blocker struct{ side, file, state string }
+	shown := map[blocker]int{}
 	for _, i := range order {
 		f := b.Findings[i]
-		if req.FindingID != "" && f.ID != req.FindingID {
+		state := ""
+		if states != nil {
+			state = states[i]
+		}
+		if ref := f.Reference; ref != nil && ref.sibling != "" && req.FindingID == "" {
+			key := blocker{ref.Side, path.Join(path.Dir(f.Path), ref.sibling), state}
+			if pos, ok := shown[key]; ok {
+				out.Tasks[pos].Related++
+				continue
+			}
+			if len(out.Tasks) < limit {
+				shown[key] = len(out.Tasks)
+			}
+		}
+		if len(out.Tasks) == limit || req.FindingID != "" && f.ID != req.FindingID {
 			continue
 		}
 		f.Watch = f.Watch.forComparison(out.Base, out.Head, req.Commit)
 		t := repairTask(f)
-		if states != nil {
-			t.State = states[i]
-		}
+		t.State = state
 		out.Tasks = append(out.Tasks, t)
-		if len(out.Tasks) == limit || req.FindingID != "" {
+		if req.FindingID != "" {
 			break
 		}
 	}

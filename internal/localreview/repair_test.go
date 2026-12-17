@@ -112,3 +112,56 @@ func TestRepairDeltaGapsAndMoves(t *testing.T) {
 		}
 	}
 }
+
+func TestRepairGroupsSiblingReferences(t *testing.T) {
+	p := newRangeFixture(t)
+	p.write("seed", "seed")
+	p.save()
+	const doc = `openapi: 3.0.3
+paths:
+  /catalog:
+    get:
+      parameters:
+      - $ref: shared-private.yaml#/components/parameters/id
+      responses:
+        '200': {description: OK}
+`
+	for _, name := range []string{"books/a.yaml", "books/b.yaml", "users/c.yaml"} {
+		p.write(name, doc)
+	}
+	p.git("add", ".")
+	project, err := NewProject(t.Context(), p.dir, "HEAD", "", false, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, err := project.Plan(t.Context(), mcp.RepairRequest{}, nil)
+	if err != nil || a.Total != 3 || len(a.Tasks) != 2 || a.Tasks[0].Related != 1 || a.Tasks[1].Related != 0 ||
+		a.Gate != "fail" || a.Omitted != 1 || !a.Incomplete {
+		t.Fatalf("plan %+v %v", a, err)
+	}
+	ref := a.Tasks[0].Reference
+	if ref == nil || ref.Kind != "sibling_component" || ref.Side != "candidate" || len(ref.Lines) != 1 || ref.Lines[0] != 6 {
+		t.Fatal(ref)
+	}
+	raw, _ := json.Marshal(a)
+	if strings.Contains(string(raw), "shared-private") {
+		t.Fatal("exposed pointer")
+	}
+	b := runPreflight(t, project, mcp.PreflightRequest{}).Review
+	if len(b.Findings) != 3 || b.ReviewID != a.Review {
+		t.Fatal(b)
+	}
+	req := mcp.RepairRequest{ExpectedReview: a.Review, FindingID: b.Findings[1].ID}
+	one, err := project.Plan(t.Context(), req, nil)
+	if err != nil || len(one.Tasks) != 1 || one.Tasks[0].ID != req.FindingID || one.Tasks[0].Related != 0 || one.Total != 3 {
+		t.Fatal(one, err)
+	}
+	p.write("books/b.yaml", strings.Replace(doc, "shared-private", "separate", 1))
+	if _, err := project.Plan(t.Context(), req, nil); err == nil {
+		t.Fatal("accepted stale reference group")
+	}
+	updated, err := project.Plan(t.Context(), mcp.RepairRequest{}, a.Snapshot)
+	if err != nil || len(updated.Tasks) != 3 || updated.Delta.Remaining != 3 || updated.Delta.Resolved != 0 {
+		t.Fatal(updated, err)
+	}
+}

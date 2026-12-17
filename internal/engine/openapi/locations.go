@@ -32,11 +32,17 @@ func OperationSites(raw string) map[string][]OperationSite {
 		line    int
 		methods map[string][]OperationSite
 	}
+	methods := httpMethods
+	for key, v := range literalEntries(doc.Content[0]) {
+		if key.Value == "openapi" && strings.HasPrefix(v.Value, "3.2.") {
+			methods = methods32
+		}
+	}
 	paths := map[string][]item{}
 	for path, body := range literalPaths(doc.Content[0]) {
 		p := item{path.Line, map[string][]OperationSite{}}
 		for method, op := range literalEntries(body) {
-			if !slices.Contains(httpMethods, method.Value) {
+			if !slices.Contains(methods, method.Value) {
 				continue
 			}
 			last := op
@@ -62,7 +68,7 @@ func OperationSites(raw string) map[string][]OperationSite {
 	}
 	out := map[string][]OperationSite{}
 	for path, items := range paths {
-		for _, method := range httpMethods {
+		for _, method := range methods {
 			if !slices.ContainsFunc(items, func(p item) bool { return len(p.methods[method]) > 0 }) {
 				continue
 			}

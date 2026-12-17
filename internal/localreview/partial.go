@@ -14,6 +14,9 @@ import (
 // Keep diagnostics separate from Diff. A reduced document can never supply
 // a verdict, count as a verified break, or authorize a watch notification.
 type ReferenceSites struct {
+	sibling string
+	Kind    string `json:"kind,omitempty"`
+
 	Side    string `json:"side"`
 	Lines   []int  `json:"lines"`
 	Omitted int    `json:"omitted,omitempty"`
@@ -29,15 +32,24 @@ func (f *File) diagnoseOpenAPI(err error, before, after string) {
 	}
 	baseline := strings.HasPrefix(err.Error(), "parse old ")
 	lines, changes, n := openapi.DiagnoseMissingSchema(before, after, err, baseline)
-	if len(lines) == 0 {
-		return
-	}
-	side := "candidate"
+	side, raw := "candidate", after
 	if baseline {
-		side = "baseline"
+		side, raw = "baseline", before
+	}
+	var sibling string
+	if len(lines) == 0 {
+		sibling, lines = openapi.SiblingReferenceSites(raw, err)
+		if len(lines) == 0 {
+			return
+		}
 	}
 	const limit = 5
 	f.Reference = &ReferenceSites{Side: side, Lines: lines[:min(len(lines), limit)], Omitted: max(0, len(lines)-limit)}
+	if sibling != "" {
+		f.Reference.sibling = sibling
+		f.Reference.Kind = "sibling_component"
+		return
+	}
 	f.Partial = partialChanges(changes, n)
 	if f.Partial != nil {
 		f.Partial.Reason = "unresolved_schema"

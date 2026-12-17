@@ -445,3 +445,21 @@ paths:
 		t.Fatalf("unrelated types must also break forward mode: %+v %v", diff, err)
 	}
 }
+
+func TestDialectSelection(t *testing.T) {
+	api := openapi.New()
+	for _, header := range []string{"openapi: 3.0.4", "openapi: 3.1.0", "openapi: 3.1.12", "openapi: 3.2.0", "swagger: '2.0'", "swagger: 2.0"} {
+		if _, err := api.Parse(header + "\npaths: {}"); err != nil {
+			t.Errorf("%s: %v", header, err)
+		}
+	}
+	for _, header := range []string{"openapi: null", "openapi: 41001", "openapi: 3.0", "openapi: 3.1.x", "openapi: '3.1.0 junk'", "openapi: 3.3.0", "openapi: 4.0.0", "openapi: 3.1.0\nswagger: '2.0'"} {
+		raw := header + "\npaths: {}"
+		if _, err := api.Parse(raw); err == nil {
+			t.Errorf("parsed %s", header)
+		}
+		if _, err := api.Diff(baseOpenAPI, raw, domain.CompatBackward); err == nil {
+			t.Errorf("compared %s", header)
+		}
+	}
+}

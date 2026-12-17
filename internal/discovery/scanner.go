@@ -19,11 +19,11 @@ import (
 
 // Manifest represents an optional declarative tessera.yaml placed in a service repo.
 type Manifest struct {
-	Service      string              `yaml:"service" json:"service"`
-	Team         string              `yaml:"team" json:"team"`
-	Environment  string              `yaml:"environment,omitempty" json:"environment,omitempty"`
-	Tier         domain.ServiceTier  `yaml:"tier,omitempty" json:"tier,omitempty"`
-	OTelName     string              `yaml:"otel_service_name,omitempty" json:"otel_service_name,omitempty"`
+	Service        string              `yaml:"service" json:"service"`
+	Team           string              `yaml:"team" json:"team"`
+	Environment    string              `yaml:"environment,omitempty" json:"environment,omitempty"`
+	Tier           domain.ServiceTier  `yaml:"tier,omitempty" json:"tier,omitempty"`
+	OTelName       string              `yaml:"otel_service_name,omitempty" json:"otel_service_name,omitempty"`
 	Hosts          []string            `yaml:"hosts,omitempty" json:"hosts,omitempty"`
 	EnvTargets     map[string]string   `yaml:"env_targets,omitempty" json:"env_targets,omitempty"`
 	ProducesTopics []string            `yaml:"produces_topics,omitempty" json:"produces_topics,omitempty"`
@@ -31,7 +31,7 @@ type Manifest struct {
 	ProducesQueues []string            `yaml:"produces_queues,omitempty" json:"produces_queues,omitempty"`
 	ConsumesQueues []string            `yaml:"consumes_queues,omitempty" json:"consumes_queues,omitempty"`
 	Interfaces     []ManifestInterface `yaml:"interfaces" json:"interfaces"`
-	Dependencies []ManifestDep       `yaml:"dependencies,omitempty" json:"dependencies,omitempty"`
+	Dependencies   []ManifestDep       `yaml:"dependencies,omitempty" json:"dependencies,omitempty"`
 }
 
 // ManifestInterface defines one contract surface inside tessera.yaml.
@@ -95,7 +95,18 @@ func DetectSpec(filename, content string) (domain.Protocol, bool) {
 		}
 		return domain.ProtocolGraphQL, true
 	case ".yaml", ".yml", ".json":
-		if !strings.Contains(content, "openapi") && !strings.Contains(content, "swagger") {
+		if !strings.Contains(content, "openapi") && !strings.Contains(content, "swagger") && !strings.Contains(content, `\u`) {
+			return "", false
+		}
+		// Large JSON dictionaries may contain a token named "swagger".
+		// Decoding them into a YAML struct compares every pair of root keys.
+		// Inspect valid JSON linearly. The full engine still validates the
+		// original document, including duplicate keys and trailing content.
+		raw := strings.TrimSpace(strings.TrimPrefix(content, "\uFEFF"))
+		if strings.HasPrefix(raw, "{") && json.Valid([]byte(raw)) {
+			if jsonAPIHeader(raw, true) {
+				return domain.ProtocolOpenAPI, true
+			}
 			return "", false
 		}
 		var header struct {
@@ -113,9 +124,9 @@ func DetectSpec(filename, content string) (domain.Protocol, bool) {
 // Keep a malformed document visible to scan and review when its root
 // version marker is intact. A dependency named openapi is not evidence.
 var (
-	apiVersionLine      = regexp.MustCompile(`(?m)^["']?(?:openapi|swagger)["']?[ \t]*:[ \t]*["']?[23]\.\d+\b`)
-	reDocsVersionMajor  = regexp.MustCompile(`^v[0-9]+(?:[._-].*)?$`)
-	reDocsVersionMinor  = regexp.MustCompile(`^v[0-9]+\.[0-9]+`)
+	apiVersionLine     = regexp.MustCompile(`(?m)^["']?(?:openapi|swagger)["']?[ \t]*:[ \t]*["']?[23]\.\d+\b`)
+	reDocsVersionMajor = regexp.MustCompile(`^v[0-9]+(?:[._-].*)?$`)
+	reDocsVersionMinor = regexp.MustCompile(`^v[0-9]+\.[0-9]+`)
 )
 
 func isTemplateSpecFile(lowerPath string) bool {
@@ -163,27 +174,42 @@ func hasAPIVersion(content string) bool {
 	if !strings.HasPrefix(content, "{") {
 		return apiVersionLine.MatchString(content)
 	}
-	// A JSON header may follow a nested info object. Check top-level
-	// fields only, stopping at the first unreadable value.
+	return jsonAPIHeader(content, false)
+}
+
+// Read keys in order so a duplicate cannot hide a version marker. For
+// incomplete input only trust an intact version before the first error.
+// A bare integer in a dictionary is insufficient evidence of an API.
+func jsonAPIHeader(content string, valid bool) bool {
 	dec := json.NewDecoder(strings.NewReader(content))
 	if _, err := dec.Token(); err != nil {
 		return false
 	}
+	var marker, structure bool
+	var value json.RawMessage
 	for dec.More() {
 		token, err := dec.Token()
 		key, ok := token.(string)
-		if err != nil || !ok {
+		if err != nil || !ok || dec.Decode(&value) != nil {
 			return false
 		}
-		var value json.RawMessage
-		if dec.Decode(&value) != nil {
-			return false
-		}
-		if key == "openapi" || key == "swagger" {
-			return apiVersionLine.MatchString(key + ":" + string(value))
+		switch key {
+		case "info", "paths", "components", "definitions":
+			structure = structure || len(value) > 0 && value[0] == '{'
+		case "openapi", "swagger":
+			raw := string(value)
+			if apiVersionLine.MatchString(key + ":" + raw) {
+				return true
+			}
+			if valid {
+				marker = true
+				if strings.HasPrefix(raw, `"`) && raw != `""` || raw == "2" || raw == "3" {
+					return true
+				}
+			}
 		}
 	}
-	return false
+	return marker && structure
 }
 
 // ScanDirectory walks rootDir to discover tessera.yaml manifests, OpenAPI/gRPC/GraphQL specs, and CODEOWNERS.

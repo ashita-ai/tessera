@@ -31,7 +31,10 @@ func (r *resolver) parameterContent(param map[string]any) *schema {
 		r.err = err
 		return nil
 	}
-	media := asMap(content[key])
+	media := r.mediaObject(content[key])
+	if r.err != nil {
+		return nil
+	}
 	if media == nil {
 		r.err = fmt.Errorf("expected a media type object for %s", name)
 		return nil
@@ -55,13 +58,37 @@ func (r *resolver) content(raw any, isRequest bool) contentSchemas {
 			r.err = fmt.Errorf("duplicate media type %q", key)
 			return nil
 		}
-		rawSchema := r.payloadSchema(asMap(content[key]), name)
+		media := r.mediaObject(content[key])
+		if r.err != nil {
+			return nil
+		}
+		rawSchema := r.payloadSchema(media, name)
 		schemas[name] = r.expand(rawSchema, 0, 0, isRequest)
 		if r.err != nil {
 			return nil
 		}
 	}
 	return schemas
+}
+
+// OpenAPI 3.2 allows reusable media types. A streaming item schema
+// cannot be compared as if it constrained the entire response body.
+func (r *resolver) mediaObject(raw any) map[string]any {
+	media := asMap(raw)
+	if !r.openAPI32 {
+		return media
+	}
+	media = r.resolve(media)
+	if r.err != nil {
+		return nil
+	}
+	for _, key := range []string{"itemSchema", "prefixEncoding", "itemEncoding"} {
+		if _, ok := media[key]; ok {
+			r.err = fmt.Errorf("unsupported OpenAPI media field %s", key)
+			return nil
+		}
+	}
+	return media
 }
 
 func mediaName(key string) (string, error) {

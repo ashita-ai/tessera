@@ -127,6 +127,9 @@ func writeRepairText(w io.Writer, p localreview.RepairReport) error {
 		if task.Path != "" {
 			fmt.Fprintln(w, "  Source ", task.Path)
 		}
+		if task.Related > 0 {
+			fmt.Fprintf(w, "  Same sibling file blocks %d other contracts in this revision.\n", task.Related)
+		}
 		if task.Reader != nil {
 			fmt.Fprintln(w, "  Possible read ", task.Consumer, task.Reader.Location)
 		} else if task.Caller != "" {

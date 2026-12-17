@@ -329,6 +329,10 @@ func invalidContract(file File) BriefFinding {
 		phase = ref.Side
 		problem = fmt.Sprintf("unresolved schema reference at line %d", ref.Lines[0])
 		f.Action = fmt.Sprintf("Check the $ref at line %d of the %s against components.schemas. Restore the missing definition or repair the pointer, then repeat the comparison.", ref.Lines[0], ref.Side)
+		if ref.sibling != "" {
+			problem = fmt.Sprintf("sibling OpenAPI component at line %d", ref.Lines[0])
+			f.Action = "Inspect the sibling $ref. Bundle each revision separately with its own dependencies and repeat the full comparison. Tessera did not follow the reference."
+		}
 	}
 	f.Summary = fmt.Sprintf("Cannot compare %s · %s · %s", phase, problem, f.Path)
 	if file.Partial != nil {
@@ -1022,6 +1026,10 @@ func (b *Brief) hashReview() {
 		f.More += len(f.Evidence)
 		f.Evidence = nil
 		_ = enc.Encode(f)
+		if f.Reference != nil && f.Reference.sibling != "" {
+			// A pointer edit can split a repair group without moving a line.
+			_ = enc.Encode(f.Reference.sibling)
+		}
 		if f.Partial != nil {
 			_ = enc.Encode(f.Partial.all)
 		}

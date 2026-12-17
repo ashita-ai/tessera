@@ -14,20 +14,56 @@ import (
 
 // Only the resolver can identify an absent schema. Do not parse arbitrary
 // reference text, path names or values out of a diagnostic string.
-type missingSchema struct{ ref string }
+type missingReference struct {
+	ref    string
+	schema bool
+}
 
-func (e *missingSchema) Error() string {
+func (e *missingReference) Error() string {
 	return fmt.Sprintf("cannot resolve %q. Bundle references into a single OpenAPI document", e.ref)
 }
 
 var localSchema = regexp.MustCompile(`^#/components/schemas/[a-zA-Z0-9_.-]{1,128}$`)
 
+var siblingComponent = regexp.MustCompile(`^(?:\./)?([a-zA-Z0-9_][a-zA-Z0-9_.-]{0,120}\.(?:yaml|yml|json))#/components/(?:parameters|responses|headers|schemas|requestBodies|securitySchemes)/[a-zA-Z0-9_.-]{1,128}$`)
+
+// SiblingReferenceSites reports literal sites of the resolver's first
+// unresolved sibling component. The basename is for in-memory grouping only.
+// Never read a referenced file or copy a pointer into the agent report.
+func SiblingReferenceSites(raw string, err error) (string, []int) {
+	var missing *missingReference
+	if !errors.As(err, &missing) || len(raw) > partialDocumentLimit {
+		return "", nil
+	}
+	parts := siblingComponent.FindStringSubmatch(missing.ref)
+	if parts == nil {
+		return "", nil
+	}
+	var doc yaml.Node
+	if UnmarshalDocument(raw, &doc) != nil || len(doc.Content) != 1 {
+		return "", nil
+	}
+	var lines []int
+	for k, v := range literalEntries(doc.Content[0]) {
+		if k.Value != "paths" && k.Value != "components" {
+			continue
+		}
+		if !referenceLines(v, missing.ref, k.Value, 0, &lines) {
+			return "", nil
+		}
+	}
+	if len(lines) == 0 {
+		return "", nil
+	}
+	return parts[1], slices.Compact(lines)
+}
+
 // DiagnoseMissingSchema locates literal references to the same absent local
 // schema in the failed document. Only a successful strict comparison of the
 // remaining paths may produce provisional hints. Never resolve another file.
 func DiagnoseMissingSchema(before, after string, err error, baseline bool) (lines []int, changes []domain.DiffChange, omitted int) {
-	var missing *missingSchema
-	if !errors.As(err, &missing) || !localSchema.MatchString(missing.ref) {
+	var missing *missingReference
+	if !errors.As(err, &missing) || !missing.schema || !localSchema.MatchString(missing.ref) {
 		return nil, nil, 0
 	}
 	failed := after

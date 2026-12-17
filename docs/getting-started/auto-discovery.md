@@ -63,7 +63,7 @@ Tessera discovers all of the following automatically from connected Git reposito
 | `tessera.yaml` / `tessera.yml` | Service name, owning team, tier, `otel_service_name`, interface list, SLO guarantees, and explicit `dependencies` (with `used_fields`). |
 | `docker-compose.yml` | Service definitions (`services:`), explicit `depends_on:` edges, and cross-service environment URLs (e.g., `ORDERS_API_URL=http://orders-api:8080`). |
 | Kubernetes YAML (`Deployment`, `StatefulSet`, `DaemonSet`, `Service`, `ConfigMap`) | Workload names, Service selectors, pod labels, literal destinations and service addresses referenced by source code. |
-| OpenAPI 3.x or Swagger 2 (`.yaml`, `.yml`, `.json`) | Endpoints, parameters, request and response schemas, status codes, and security requirements. |
+| OpenAPI 3.0, 3.1, [3.2 subset](../guides/openapi.md) or Swagger 2.0 (`.yaml`, `.yml`, `.json`) | Endpoints, parameters, request and response schemas, status codes, and security requirements. |
 | Application code | HTTP registrations in Go, JavaScript, TypeScript, FastAPI, Flask and Spring MVC. A supported client call can identify a specific operation, including a Python `requests` or `httpx` call with a known destination. |
 | Protobuf (`.proto`) | Services, RPC methods, streaming modes, messages, wire tags, and enums. |
 | GraphQL SDL (`.graphql`, `.graphqls`, `.gql`) | `Query`, `Mutation`, `Subscription` operations, arguments, input types, and object types. |

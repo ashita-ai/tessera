@@ -42,7 +42,7 @@ type TrafficMatch struct {
 	SpecPath         string          `json:"spec_path,omitempty"`
 }
 
-var logTemplate = regexp.MustCompile(`^(GET|HEAD|POST|PUT|PATCH|DELETE|OPTIONS|TRACE|CONNECT) /[a-zA-Z0-9_./:@{}~-]*$`)
+var logTemplate = regexp.MustCompile(`^(GET|HEAD|POST|PUT|PATCH|DELETE|OPTIONS|TRACE|QUERY|CONNECT) /[a-zA-Z0-9_./:@{}~-]*$`)
 
 func (p *Project) Traffic(ctx context.Context, rows []mcp.TrafficRow, compareBase bool) (any, error) {
 	if compareBase && (p.SourceOnly() || p.head == "" || p.base == "") {

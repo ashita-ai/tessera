@@ -93,7 +93,7 @@ func (s *schema) hasConstraints() bool {
 // reverse the compatibility verdict.
 func (r *resolver) payloadSchema(container map[string]any, label string) map[string]any {
 	raw, present := container["schema"]
-	if !present || (r.openAPI31 && raw == true) {
+	if !present || (r.jsonSchema2020 && raw == true) {
 		return nil
 	}
 	return r.schemaObject(raw, label)
@@ -105,13 +105,13 @@ func (r *resolver) schemaObject(raw any, label string) map[string]any {
 	if r.err != nil {
 		return nil
 	}
-	if r.openAPI31 && raw == true {
+	if r.jsonSchema2020 && raw == true {
 		return map[string]any{}
 	}
 	if obj := asMap(raw); obj != nil {
 		return obj
 	}
-	if r.openAPI31 && raw == false {
+	if r.jsonSchema2020 && raw == false {
 		r.err = fmt.Errorf("%s uses an unsupported false schema that accepts no values", label)
 	} else {
 		r.err = fmt.Errorf("invalid schema for %s, expected a schema object", label)
@@ -147,7 +147,7 @@ func (r *resolver) expand(raw map[string]any, depth, level int, request bool) *s
 		}
 		target := lookupRef(r.root, ref)
 		if target == nil {
-			r.err = &missingSchema{ref: ref}
+			r.err = &missingReference{ref: ref, schema: true}
 			return nil
 		}
 		r.active[ref] = level
@@ -158,7 +158,7 @@ func (r *resolver) expand(raw map[string]any, depth, level int, request bool) *s
 		}
 		// In 3.1 a Schema Object may constrain the referenced schema further.
 		// In 3.0 this is a Reference Object and siblings are ignored.
-		if !r.openAPI31 || len(raw) == 1 {
+		if !r.jsonSchema2020 || len(raw) == 1 {
 			return base
 		}
 		parts = append(parts, base)
