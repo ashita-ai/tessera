@@ -1362,6 +1362,9 @@ func analyzeGoHTTP(sig *codeSignals, path, content string) string {
 		mode = parser.ImportsOnly | parser.SkipObjectResolution
 	}
 	file, err := parser.ParseFile(fset, path, content, mode)
+	if err != nil && inspect {
+		sig.responses.incompleteFile(path)
+	}
 	if file == nil {
 		return content
 	}

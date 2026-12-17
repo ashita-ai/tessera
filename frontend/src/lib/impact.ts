@@ -14,6 +14,15 @@ interface Declaration {
 }
 export interface ResponseRead { client_call?: string; field: string; body: string; location: string }
 
+export interface GoResponseKey {
+  field: string;
+  location: string;
+  encode: string;
+  writer?: string;
+  declared?: boolean;
+  optional?: boolean;
+}
+
 export interface ImpactHit {
   service: string;
   operation: string;
@@ -28,7 +37,7 @@ export interface ImpactHit {
     additional_reads?: ResponseRead[];
     omitted_reads?: number;
   }[];
-  response_keys?: { field: string; location: string; encode: string }[];
+  response_keys?: GoResponseKey[];
   omitted_response_keys?: number;
   omitted_sites?: number;
   watch_arguments?: WatchTarget;

@@ -92,7 +92,7 @@ var localTools = []toolSpec{
 		"file":          textArg("Optional project-relative source or contract path. Forward slashes only. Keep any workspace prefix."),
 		"line":          map[string]any{"type": "integer", "minimum": 1, "maximum": 2147483647, "description": "Optional 1-based physical line inside file. Requires file."},
 		"commit":        textArg("Optional full head_commit returned by tessera_history or tessera_preflight in this session. Compares that commit to its first parent."),
-		"freeze":        map[string]any{"type": "boolean", "description": "Use the compatibility freeze gate. Missing HTTP registrations, removed Go response keys, Go JSON advisories and incomplete comparisons also fail. Pins the working tree baseline on first use for this session."},
+		"freeze":        map[string]any{"type": "boolean", "description": "Use the compatibility freeze gate. Missing HTTP registrations, removed or newly optional Go response keys, Go JSON advisories and incomplete comparisons also fail. Pins the working tree baseline on first use for this session."},
 		"limit":         map[string]any{"type": "integer", "minimum": 1, "maximum": 10, "description": "Maximum items to show, default 5."},
 	})},
 	{Name: "tessera_context", Description: "Before editing, locate likely consumers, providers, registered handlers and API files in the selected local inputs. Search by service, file or operation. Static evidence only.", InputSchema: localSchema(map[string]any{
@@ -100,11 +100,11 @@ var localTools = []toolSpec{
 	})},
 	{Name: "tessera_review", Description: "After editing, review tracked contract, Go JSON and HTTP route changes. Read the decision, evidence and coverage. Pass watch_arguments to tessera_watch with the same commit selection when available. No untracked files or live traffic. Omit commit for the configured comparison.", InputSchema: localSchema(map[string]any{
 		"expected_base": expectedBaseArg,
-		"freeze":        map[string]any{"type": "boolean", "description": "Use the compatibility freeze gate. Missing HTTP registrations, removed Go response keys, Go JSON advisories and incomplete comparisons also fail. Pins the working tree baseline on first use for this session. Listed commit pairs remain independent."},
+		"freeze":        map[string]any{"type": "boolean", "description": "Use the compatibility freeze gate. Missing HTTP registrations, removed or newly optional Go response keys, Go JSON advisories and incomplete comparisons also fail. Pins the working tree baseline on first use for this session. Listed commit pairs remain independent."},
 		"finding_id":    textArg("Use findings[].id or breaking_rules[].finding_id from the previous review to page through its evidence or partial_review hints with limit and offset. Repeat the original commit selection."),
 		"commit":        map[string]any{"type": "string", "description": "Optional full head_commit returned by tessera_history or tessera_preflight in this session. Compares that commit to its first parent."},
 	})},
-	{Name: "tessera_history", Description: "Find contract edits, Go JSON risks, removed response keys and missing HTTP registrations on a clean checkout. Up to 100 first-parent comparisons with targeted route checks. Offset zero refreshes history. partial_hint_count flags provisional leads in invalid files. Pass head_commit as commit to tessera_review. Add example.finding_id as finding_id to open one finding directly.", InputSchema: localSchema(map[string]any{})},
+	{Name: "tessera_history", Description: "Find contract edits, Go JSON risks, changed response keys and missing HTTP registrations on a clean checkout. Up to 100 first-parent comparisons with targeted route checks. Offset zero refreshes history. partial_hint_count flags provisional leads in invalid files. Pass head_commit as commit to tessera_review. Add example.finding_id as finding_id to open one finding directly.", InputSchema: localSchema(map[string]any{})},
 	{Name: "tessera_watch", Description: "Check one exact operation against tracked changes. Returns static caller locations, a suggested check, a reusable rule and a simulated notification. Optional control_operation tests an expected unaffected neighbor. Never writes files, subscribes or delivers.", InputSchema: schema(map[string]any{
 		"expected_base":     expectedBaseArg,
 		"service":           textArg("Exact producer from tessera_context or watch_arguments.service on an impact or review finding."),
@@ -115,7 +115,7 @@ var localTools = []toolSpec{
 		"spec_path":         textArg("Exact scanned spec_path for the target if multiple interfaces expose the same key."),
 		"commit":            textArg("Optional full head_commit previously returned by tessera_history or tessera_preflight. Defaults to the configured comparison."),
 	}, "service", "operation")},
-	{Name: "tessera_impact", Description: "Before editing a file or line, trace registered handlers, source calls and API definitions to operations and callers. Follow direct fetch calls and named client imports to possible JSON reads, including simple TanStack Query callbacks. Trace literal Go response keys to encoders. Check conflicting OpenAPI declarations and Python dictionary writes against documented response keys. Static scope only. No match does not imply safety.", InputSchema: localSchema(map[string]any{
+	{Name: "tessera_impact", Description: "Before editing a file or line, trace registered handlers, source calls and API definitions to operations and callers. Follow direct fetch calls and named client imports to possible JSON reads, including simple TanStack Query callbacks. Trace Go response keys to maps, struct fields and encoders. Check conflicting OpenAPI declarations and Python dictionary writes against documented response keys. Static scope only. No match does not imply safety.", InputSchema: localSchema(map[string]any{
 		"file": textArg("Exact project-relative source or contract path from tessera_context. Keep any workspace prefix. Forward slashes only."),
 		"line": map[string]any{"type": "integer", "minimum": 1, "maximum": 2147483647, "description": "Optional 1-based physical line. Matches direct registration and caller locations, supported Go and Python handler bodies and explicit OpenAPI, Protobuf RPC and GraphQL root field declarations."},
 	}, "file")},

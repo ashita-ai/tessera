@@ -102,16 +102,19 @@ func (p *Project) Watch(ctx context.Context, request mcp.WatchRequest) (any, err
 		// still publishes the same operation or has moved it to another file.
 		idx := &p.callers
 		check.Operation, check.EvidenceFrom = op, "base"
-		var removed []discovery.GoResponseKey
+		var changedKeys []discovery.GoResponseKey
 		if report.RouteScan != nil {
 			for _, change := range report.RouteScan.Responses {
 				if change.ServiceName == rule.Service && (change.Route == op || change.Operation == op) &&
 					(rule.SpecPath == "" || rule.SpecPath == change.SpecPath) {
-					removed = append(removed, change.Removed...)
+					changedKeys = append(changedKeys, change.Removed...)
+					for _, key := range change.MadeOptional {
+						changedKeys = append(changedKeys, key.GoResponseKey)
+					}
 				}
 			}
 		}
-		found, err := idx.resolveWatch(&rule, check, removed)
+		found, err := idx.resolveWatch(&rule, check, changedKeys)
 		if err != nil {
 			return nil, err
 		}
@@ -165,6 +168,8 @@ func watchNextAction(report AgentWatchReport) string {
 	}
 	reason := report.Target.Reasons[0]
 	switch {
+	case strings.HasPrefix(reason, "GO_RESPONSE_KEY_MADE_OPTIONAL"):
+		return "Test the previous client with a zero value and a nonzero value. Check whether the key disappears from the updated response."
 	case strings.HasPrefix(reason, "GO_RESPONSE_KEY_REMOVED"):
 		return "Test the previous client against the updated response. Check whether the missing key changes the decoded value."
 	case strings.HasPrefix(reason, "CALLER_AND_ROUTE_FILE_EDITED"):
@@ -178,7 +183,7 @@ func watchNextAction(report AgentWatchReport) string {
 	}
 }
 
-func (idx *reviewCallerIndex) resolveWatch(rule *OperationWatch, check *AgentWatchCheck, removed []discovery.GoResponseKey) (bool, error) {
+func (idx *reviewCallerIndex) resolveWatch(rule *OperationWatch, check *AgentWatchCheck, changedKeys []discovery.GoResponseKey) (bool, error) {
 	key := reviewOperation{rule.Service, rule.Operation}
 	if rule.SpecPath != "" && !slices.Contains(idx.operations[rule.SpecPath], key) {
 		return false, nil
@@ -232,7 +237,7 @@ func (idx *reviewCallerIndex) resolveWatch(rule *OperationWatch, check *AgentWat
 		call := AgentCall{Consumer: dep.Consumer, Location: dep.Evidence}
 		if dep.Source == "code:http" {
 			call.addReads(idx.sourceReads[dep.Evidence])
-			call.focusReads(impactQuery{}, removed)
+			call.focusReads(impactQuery{}, changedKeys)
 		}
 		check.Calls = append(check.Calls, call)
 	}

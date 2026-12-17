@@ -419,3 +419,15 @@ test("cancelling a queued check skips its request and keeps later checks in orde
   await review;
   assert.deepEqual(requests, ["/api/v1/explore/impact", "/api/v1/explore/review"]);
 });
+
+test("route review separates newly optional keys from removals and rejects missing coordinates", () => {
+  const key = { field: "title", location: "main.go:8", target: "types.go:2" };
+  const scan = { ...routeScan, removed: [], response_maps: [{ route: route.route, made_optional: [key] }] };
+  assert.equal(routeAdvisory(routeResult({ ...empty, route_scan: scan }).scan), "Advisory · 1 newly optional key");
+  const both = { ...scan, response_maps: [{ ...scan.response_maps[0], removed: [{ field: "author" }] }] };
+  assert.equal(routeAdvisory(both), "Advisory · 1 removed response key · 1 newly optional key");
+  for (const made_optional of [{}, [], [null], [{ ...key, target: "" }]]) {
+    const bad = { ...scan, response_maps: [{ route: route.route, made_optional }] };
+    assert.ok(routeResult({ ...empty, route_scan: bad }).error);
+  }
+});

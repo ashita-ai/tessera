@@ -17,7 +17,7 @@ try {
     const data = JSON.parse(await text("captures"));
     const next = page.locator("#next");
     const freeze = page.getByRole("switch");
-    for (const name of ["original", "rename", "source", "both"]) {
+    for (const name of ["original", "rename", "source", "optional", "both"]) {
       const capture = data[name];
       assert.equal(await page.locator('.step[aria-pressed="true"]').getAttribute("data-case"), name);
       assert.deepEqual(JSON.parse(await text("payload")), capture.book);
@@ -27,7 +27,18 @@ try {
       assert.equal(JSON.parse(await text("watchRaw")).target.signal, capture.watch.target.signal);
       assert.ok((await text("commands")).includes("--example " + name));
       assert.equal((await text("specSource")).includes("−"), name === "rename");
-      assert.equal((await text("goSource")).includes("−"), name === "source" || name === "rename");
+      assert.equal((await text("goSource")).includes("−"), name === "source" || name === "optional" || name === "rename");
+      const empty = page.getByRole("checkbox", { name: "Use an empty title" });
+      assert.equal(await empty.isVisible(), name === "optional");
+      if (name === "optional") {
+        await empty.check();
+        assert.deepEqual(JSON.parse(await text("payload")), capture.empty.book);
+        assert.equal(await text("bookTitle"), "TypeError");
+        assert.ok((await text("commands")).includes("--empty"));
+        assert.match(await text("evidenceContext"), /GO_RESPONSE_KEY_MADE_OPTIONAL/);
+        await empty.uncheck();
+        assert.equal(await text("bookTitle"), "THE GLASS SEA");
+      }
       await noOverflow();
       await freeze.check();
       assert.equal(await text("gate"), capture.freeze.gate === "pass" ? "Freeze passes" : "Freeze blocks");

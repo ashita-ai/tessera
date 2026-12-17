@@ -34,7 +34,7 @@ func HistoryHTTPKeys(file, src string) []string {
 	sig := newCodeSignals()
 	switch path.Ext(strings.ToLower(file)) {
 	case ".go":
-		if !maybeRegistration.MatchString(src) && !(strings.Contains(src, "ResponseWriter") && strings.Contains(src, "map[")) {
+		if !maybeRegistration.MatchString(src) && !strings.Contains(src, "json:") && !strings.Contains(src, "ResponseWriter") {
 			return nil
 		}
 		analyzeGoHTTP(sig, file, src)
@@ -62,23 +62,40 @@ func HistoryHTTPKeys(file, src string) []string {
 			out[key] = true
 		}
 	}
-	// A map passed to a local helper could belong to a response.
-	// Confirm the registration and writer in the full comparison.
+	// A tagged declaration may live far from the handler. Only a full
+	// comparison can establish whether the type participates in a response.
+	add := func(name string, m *responseMap) {
+		if m == nil {
+			return
+		}
+		for key := range m.keys {
+			out["key:"+name+":"+key] = true
+			if m.declared && !m.optional[key] {
+				out["required:"+name+":"+key] = true
+			}
+		}
+	}
+	if strings.Contains(src, "json:") {
+		for name, st := range sig.responses.models {
+			if st != nil {
+				add("type:"+name, st.keys)
+			}
+		}
+	}
 	for name, fn := range sig.responses.functions {
 		if fn == nil {
 			continue
 		}
-		add := func(m *responseMap) {
-			if m != nil {
-				for key := range m.keys {
-					out["key:"+name+":"+key] = true
-				}
+		payload := func(m *responseMap, typ *structPayload) {
+			add(name, m)
+			if typ != nil && typ.anonymous != nil {
+				add(name, typ.anonymous.keys)
 			}
 		}
-		add(fn.literal)
+		payload(fn.literal, fn.typed)
 		for _, helper := range fn.helpers {
 			for _, arg := range helper.args {
-				add(arg.literal)
+				payload(arg.literal, arg.typed)
 			}
 		}
 	}

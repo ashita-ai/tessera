@@ -243,11 +243,14 @@ func printRouteScan(w io.Writer, scan *localreview.RouteScan) {
 	}
 	for i, change := range scan.Responses {
 		if i == 20 {
-			fmt.Fprintln(w, "  Use --format json for every response map.")
+			fmt.Fprintln(w, "  Use --format json for every response change.")
 			break
 		}
 		if change.Unresolved {
-			fmt.Fprintf(w, "Could not trace the Go response map for %s  %s  %s. Compare the response bodies.\n", change.ServiceName, change.Route, change.Base)
+			fmt.Fprintf(w, "Could not trace the Go response for %s  %s  %s. Compare the response bodies.\n", change.ServiceName, change.Route, change.Base)
+		}
+		for _, k := range change.MadeOptional {
+			fmt.Fprintf(w, "Go response key %q newly optional in %s  %s  %s → %s. Test empty and populated values.\n", k.Field, change.ServiceName, change.Route, k.Location, k.Target)
 		}
 		for _, k := range change.Removed {
 			fmt.Fprintf(w, "Go response key %q missing from %s  %s  %s → %s. Test the old client.\n", k.Field, change.ServiceName, change.Route, k.Location, change.Target)

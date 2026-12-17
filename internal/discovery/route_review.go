@@ -181,6 +181,8 @@ func (base *RouteIndex) MissingFrom(current *AutoDetectResult) []RouteRemoval {
 // ResponseMapChange retains shared evidence once per registered operation.
 // A caller of this operation need not use any of the missing keys.
 type ResponseMapChange struct {
+	BaseDeclared  bool                      `json:"base_declared,omitempty"`
+	MadeOptional  []OptionalResponseKey     `json:"made_optional,omitempty"`
 	PossibleReads map[string][]ResponseRead `json:"-"`
 	ServiceName   string                    `json:"service_name"`
 	Route         string                    `json:"route"`
@@ -194,7 +196,14 @@ type ResponseMapChange struct {
 	Callers       []domain.InferredDepInfo  `json:"callers,omitempty"`
 }
 
-// ResponseChanges compares literal maps on surviving registrations only.
+// OptionalResponseKey was always included by the old writer. The new
+// field tag permits omission, which depends on the actual value.
+type OptionalResponseKey struct {
+	GoResponseKey
+	Target string `json:"target"`
+}
+
+// ResponseChanges compares known key sets on surviving registrations only.
 // Losing track of a writer is a coverage gap, never evidence of key loss.
 func (base *RouteIndex) ResponseChanges(current *AutoDetectResult) (changes []ResponseMapChange, compared int) {
 	if base == nil || current == nil || len(base.responses) == 0 {
@@ -226,7 +235,7 @@ func (base *RouteIndex) ResponseChanges(current *AutoDetectResult) (changes []Re
 			continue // Reported separately as a removed registration.
 		}
 		change := ResponseMapChange{ServiceName: r.ServiceName, Route: r.Route, Location: r.Location,
-			Operation: r.Operation, SpecPath: r.SpecPath, Base: before.literal.location}
+			Operation: r.Operation, SpecPath: r.SpecPath, Base: before.literal.location, BaseDeclared: before.literal.declared}
 		after := current.envelopes[r.ServiceName][target].literal
 		if after == nil {
 			change.Unresolved = true
@@ -236,9 +245,11 @@ func (base *RouteIndex) ResponseChanges(current *AutoDetectResult) (changes []Re
 			for _, key := range before.responseKeys() {
 				if after.keys[key.Field] == "" {
 					change.Removed = append(change.Removed, key)
+				} else if !key.Optional && after.optional[key.Field] {
+					change.MadeOptional = append(change.MadeOptional, OptionalResponseKey{key, after.keys[key.Field]})
 				}
 			}
-			if len(change.Removed) == 0 {
+			if len(change.Removed)+len(change.MadeOptional) == 0 {
 				continue
 			}
 		}

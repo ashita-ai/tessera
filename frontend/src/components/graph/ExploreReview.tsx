@@ -86,7 +86,7 @@ function ReviewDialog({ sessionId, project, base, head, graph }: { sessionId: st
   };
   const showEntry = (entry: HistoryEntry, trigger: HTMLButtonElement) => {
     entryButton.current = trigger;
-    void check(!!(entry.missing_registrations || entry.removed_response_keys || entry.response_maps_unresolved), entry);
+    void check(!!(entry.missing_registrations || entry.removed_response_keys || entry.response_keys_made_optional || entry.response_maps_unresolved), entry);
     requestAnimationFrame(() => backToHistory.current?.focus());
   };
   const showList = !!history && !selected;
@@ -241,7 +241,7 @@ export function Comparison({ state, base, head, graph, check, historyAction }: C
       {summary && report && (summary.rows.length ? (
         <ReviewFiles rows={summary.rows} report={report} callerError={!!summary.callerError} />
       ) : !state.routes && !report.brief && (
-        <p>Changed a handler without editing its contract? Choose <strong>Check HTTP routes</strong> to find missing registrations and removed Go response keys.</p>
+        <p>Changed a handler without editing its contract? Choose <strong>Check HTTP routes</strong> to find missing registrations and changed Go response keys.</p>
       ))}
     </>
   );
@@ -469,22 +469,31 @@ function ReviewRoutes({ report, sharedFailure }: { report: ExploreReview; shared
       )}
       <div id={id} hidden={!open} className="space-y-2">
         {!!scan.response_maps?.length && (
-          <ReviewPage rows={scan.response_maps} label="response maps">
+          <ReviewPage rows={scan.response_maps} label="response changes">
             {(visible) => visible.map((change) => (
               <section key={JSON.stringify([change.service_name, change.route])} className="space-y-1 rounded-md bg-bg p-3 [overflow-wrap:anywhere]">
                 <h4 className="font-semibold text-t1"><code>{change.route}</code> · {change.service_name}</h4>
                 {change.unresolved ? (
-                  <p className="text-amber">Could not trace the Go response map from {change.base}. Compare the actual responses.</p>
+                  <p className="text-amber">Could not trace the Go response from {change.base}. Compare the actual responses.</p>
                 ) : (
                   <>
-                    <p>The Go response map no longer includes the following keys.</p>
-                    <ReviewPage rows={change.removed ?? []} label="removed keys">
+                    {!!change.removed?.length && <ReviewPage rows={change.removed} label="removed keys">
                       {(keys) => keys.map((key) => (
-                        <p key={key.field} className="font-mono text-[11px]">
-                          <span className="text-amber">{key.field}</span> · Base {key.location} → Updated map {change.target}
+                        <p key={key.field}>
+                          Removed <code className="text-amber">{key.field}</code> · Base <code>{key.location}</code> → Updated response <code>{change.target}</code>
                         </p>
                       ))}
-                    </ReviewPage>
+                    </ReviewPage>}
+                    {!!change.made_optional?.length && <>
+                      <p>Check whether zero or empty values omit these fields.</p>
+                      <ReviewPage rows={change.made_optional} label="newly optional keys">
+                        {(keys) => keys.map((key) => (
+                          <p key={key.field}>
+                            Newly optional <code className="text-amber">{key.field}</code> · Base <code>{key.location}</code> → Updated tag <code>{key.target}</code>
+                          </p>
+                        ))}
+                      </ReviewPage>
+                    </>}
                     <p>Test the old client with these keys absent. Call sites alone cannot prove field usage.</p>
                   </>
                 )}

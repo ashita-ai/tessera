@@ -115,3 +115,34 @@ async function run(){
 		t.Fatalf("unsafe output %q: %v", out.String(), err)
 	}
 }
+
+func TestReviewOptionalGoResponse(t *testing.T) {
+	p := newRangeFixture(t)
+	const file = "services/catalog/main.go"
+	const handler = `package main
+import ("net/http"; "encoding/json")
+func routes(){ http.HandleFunc("GET /items",list) }
+func list(w http.ResponseWriter, r *http.Request){
+ json.NewEncoder(w).Encode(Page{})
+}
+`
+	const page = "type Page struct {Items int `json:\"items\"`}\n"
+	p.write(file, handler+page)
+	p.save()
+	p.write(file, handler+strings.Replace(page, "items", "items,omitempty", 1))
+	for _, format := range []string{"table", "brief", "markdown"} {
+		cmd := NewRootCmd()
+		cmd.SetArgs([]string{"review", p.dir, "--routes", "-f", format})
+		var out bytes.Buffer
+		cmd.SetOut(&out)
+		if err := cmd.ExecuteContext(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		text := out.String()
+		if !strings.Contains(text, "items") || !strings.Contains(text, "GET /items") ||
+			(format == "table" && !strings.Contains(text, "newly optional")) ||
+			(format != "table" && !strings.Contains(text, "GO_RESPONSE_KEY_MADE_OPTIONAL")) {
+			t.Fatalf("%s: %s", format, text)
+		}
+	}
+}

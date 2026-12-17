@@ -35,6 +35,7 @@ type HistoryExample struct {
 }
 
 type HistoryEntry struct {
+	OptionalKeys        int            `json:"response_keys_made_optional,omitempty"`
 	RemovedKeys         int            `json:"removed_response_keys,omitempty"`
 	ResponsesUnresolved int            `json:"response_maps_unresolved,omitempty"`
 	Missing             int            `json:"missing_registrations,omitempty"`

@@ -130,7 +130,13 @@ export function routeResult(report: ExploreReview) {
   if (!scan || !Array.isArray(scan.removed)) return { error: "The review did not include route results." };
   if (!scan.commit || scan.commit !== report.base_commit) return { error: "The route scan used a different Git base." };
   if (scan.response_maps !== undefined && (!Array.isArray(scan.response_maps) ||
-    scan.response_maps.some((item) => !item?.route || (!item.unresolved && (!Array.isArray(item.removed) || !item.removed.length))))) {
+    scan.response_maps.some((item) => {
+      if (!item?.route || (item.removed !== undefined && !Array.isArray(item.removed)) ||
+        (item.made_optional !== undefined && !Array.isArray(item.made_optional))) return true;
+      if (item.removed?.some(key => !key?.field) ||
+        item.made_optional?.some(key => !key?.field || !key.location || !key.target)) return true;
+      return !item.unresolved && !item.removed?.length && !item.made_optional?.length;
+    }))) {
     return { error: "The review returned invalid response key evidence." };
   }
   return { scan };
@@ -263,10 +269,12 @@ export function routeAdvisory(scan?: ExploreReview["route_scan"]) {
   if (!scan) return;
   const routes = scan.removed.length;
   const keys = scan.response_maps?.reduce((sum, row) => sum + (row.removed?.length ?? 0), 0) ?? 0;
+  const optional = scan.response_maps?.reduce((sum, row) => sum + (row.made_optional?.length ?? 0), 0) ?? 0;
   const gaps = scan.response_maps?.filter((row) => row.unresolved).length ?? 0;
   const labels = [
     routes && `${routes} possible route ${routes === 1 ? "removal" : "removals"}`,
     keys && `${keys} removed response ${keys === 1 ? "key" : "keys"}`,
+    optional && `${optional} newly optional ${optional === 1 ? "key" : "keys"}`,
     gaps && `${gaps} unresolved ${gaps === 1 ? "response" : "responses"}`,
   ].filter(Boolean);
   if (labels.length) return `Advisory · ${labels.join(" · ")}`;

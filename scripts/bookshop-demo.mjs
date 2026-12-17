@@ -8,10 +8,10 @@ import { join, resolve } from "node:path";
 
 const html = resolve("docs/bookshop.html");
 const binary = resolve("bin/tessera");
-const cases = ["original", "rename", "source", "both"];
+const cases = ["original", "rename", "source", "optional", "both"];
 const [, , mode = "--check", example] = process.argv;
 if (!["--check", "--write", "--example"].includes(mode) || (mode === "--example" ? !cases.includes(example) : example !== undefined)) {
-  throw Error("Use --check, --write or --example original|rename|source|both");
+  throw Error("Use --check, --write or --example original|rename|source|optional|both");
 }
 const temp = mkdtempSync(join(tmpdir(), "tessera-lab-"));
 const env = { ...process.env, TMPDIR: temp, GOWORK: "off", GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
@@ -57,7 +57,10 @@ import (
 	"os"
 )
 
+var seededTitle = "The Glass Sea"
+
 func main() {
+	if len(os.Args) == 2 && os.Args[1] == "--empty" { seededTitle = "" }
 	server := httptest.NewServer(routes())
 	defer server.Close()
 	for _, path := range []string{"/books/42", "/authors"} {
@@ -75,7 +78,7 @@ func main() {
 const replay = `import { execFileSync } from "node:child_process";
 import { bookTitle } from "./services/storefront/client.ts";
 
-const output = execFileSync("go", ["run", "main.go", "run.go"], {
+const output = execFileSync("go", ["run", "main.go", "run.go", ...process.argv.slice(2)], {
   cwd: new URL("./services/catalog/", import.meta.url),
   encoding: "utf8"
 });
@@ -118,7 +121,12 @@ function build(shop) {
   for (const scenario of example ? [example] : cases) {
     const both = scenario === "both";
     const rename = scenario === "rename";
-    const handler = main.replace(title, both ? title + "\n\t\t" + name : scenario === "original" ? title : name);
+    const optional = scenario === "optional";
+    const handler = optional ? main.replace(/map\[string\]string\{[^}]*\}/, `struct {
+		ID    string \`json:"id"\`
+		Title string \`json:"title,omitempty"\`
+	}{r.PathValue("id"), seededTitle}`)
+      : main.replace(title, both ? title + "\n\t\t" + name : scenario === "original" ? title : name);
     write("main.go", handler);
     const newProp = prop.replace("title", "name");
     const schema = rename ? spec.replace("[id, title]", "[id, name]").replace(prop, newProp)
@@ -126,13 +134,20 @@ function build(shop) {
     write("openapi.yaml", schema);
     if (mode === "--example") return;
 
-    const { book, authors, storefront } = JSON.parse(execFileSync(process.execPath,
-      ["--experimental-strip-types", "try.mjs"], options));
-    assert.equal(storefront, both || scenario === "original" ? "THE GLASS SEA" : "TypeError");
+    const runClient = (...args) => JSON.parse(execFileSync(process.execPath,
+      ["--experimental-strip-types", "try.mjs", ...args], options));
+    const { book, authors, storefront } = runClient();
+    const empty = optional ? runClient("--empty") : undefined;
+    if (optional) {
+      assert.deepEqual(empty.book, { id: "42" });
+      assert.equal(empty.storefront, "TypeError");
+      assert.deepEqual(empty.authors, authors);
+    }
+    assert.equal(storefront, both || optional || scenario === "original" ? "THE GLASS SEA" : "TypeError");
     assert.equal(book.id, "42");
     assert.deepEqual(authors, ["Mira Vale"]);
-    assert.equal(book.title, both || scenario === "original" ? "The Glass Sea" : undefined);
-    assert.equal(book.name, scenario === "original" ? undefined : "The Glass Sea");
+    assert.equal(book.title, both || optional || scenario === "original" ? "The Glass Sea" : undefined);
+    assert.equal(book.name, optional || scenario === "original" ? undefined : "The Glass Sea");
 
     const preflight = freeze => {
       const args = ["preflight", location, "--expected-base", base, ...(freeze ? ["--freeze"] : [])];
@@ -157,17 +172,17 @@ function build(shop) {
     const watch = JSON.parse(reply).result.structuredContent;
     assert.equal(watch.base_commit, base);
     assert.equal(watch.control.status, "unchanged");
-    assert.equal(watch.target.signal, { original: "none", rename: "breaking_contract", source: "source_hint", both: "contract_change" }[scenario]);
+    assert.equal(watch.target.signal, { original: "none", rename: "breaking_contract", source: "source_hint", optional: "source_hint", both: "contract_change" }[scenario]);
     assert.equal(report.gate, rename ? "fail" : "pass");
-    assert.equal(frozen.gate, rename || scenario === "source" ? "fail" : "pass");
+    assert.equal(frozen.gate, rename || optional || scenario === "source" ? "fail" : "pass");
     const findings = report.matched_review?.findings ?? [];
     assert.deepEqual(findings.map(f => f.rule), {
       original: [], rename: ["RESPONSE_FIELD_REMOVED", "GO_RESPONSE_KEY_REMOVED"],
-      source: ["GO_RESPONSE_KEY_REMOVED"], both: [],
+      source: ["GO_RESPONSE_KEY_REMOVED"], optional: ["GO_RESPONSE_KEY_MADE_OPTIONAL"], both: [],
     }[scenario]);
     // Keep the actual sections the lesson uses. Omit transient Git IDs and local paths.
     results[scenario] = {
-      book, authors, storefront,
+      book, authors, storefront, empty,
       handler: handler.slice(handler.indexOf("func book("), handler.indexOf("func authors(")).trimEnd(),
       schemaLine: schema.slice(0, schema.indexOf("required: [")).split("\n").length,
       schema: schema.slice(schema.indexOf("required: ["), schema.indexOf("  /authors:")).trimEnd().replaceAll("\n                ", "\n"),
@@ -197,7 +212,7 @@ try {
     const after = before.replace(marker, (_, start, end) => start + "\n" + data + "\n" + end);
     if (mode === "--write") writeFileSync(html, after);
     else assert.ok(after === before, "The bookshop demo changed. Run node scripts/bookshop-demo.mjs --write and inspect the diff.");
-    console.log("Verified four bookshop responses, preflights, freeze gates and operation watches.");
+    console.log("Verified five bookshop scenarios and six HTTP responses, preflights, freeze gates and operation watches.");
   }
 } finally {
   if (!keep) rmSync(temp, { recursive: true, force: true });

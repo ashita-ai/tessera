@@ -1,7 +1,6 @@
 package discovery
 
 import (
-	"fmt"
 	"go/ast"
 	"go/token"
 	"regexp"
@@ -13,6 +12,8 @@ var responseMapKey = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,128}$`)
 // Keep only literal top-level keys and physical locations. Values and
 // arbitrary map contents must never enter review or notification output.
 type responseMap struct {
+	declared bool
+	optional map[string]bool
 	location string
 	keys     map[string]string
 }
@@ -30,11 +31,7 @@ func literalResponseMap(fset *token.FileSet, expr ast.Expr) *responseMap {
 	if !ok || key.Name != "string" || key.Obj != nil {
 		return nil
 	}
-	location := func(n ast.Node) string {
-		pos := fset.PositionFor(n.Pos(), false)
-		return fmt.Sprintf("%s:%d", pos.Filename, pos.Line)
-	}
-	m := &responseMap{location: location(lit), keys: map[string]string{}}
+	m := &responseMap{location: goResponseLocation(fset, lit), keys: map[string]string{}}
 	for _, elt := range lit.Elts {
 		pair, ok := elt.(*ast.KeyValueExpr)
 		if !ok {
@@ -48,7 +45,7 @@ func literalResponseMap(fset *token.FileSet, expr ast.Expr) *responseMap {
 		if err != nil || m.keys[name] != "" || !responseMapKey.MatchString(name) {
 			return nil
 		}
-		m.keys[name] = location(k)
+		m.keys[name] = goResponseLocation(fset, k)
 	}
 	return m
 }
@@ -60,18 +57,26 @@ func responseOK(x ast.Expr, imports map[string]string) bool {
 
 // Resolve one writer helper, with an optional forwarded HTTP status. The
 // status and payload must refer to the same call. Never join separate paths.
-func (fn *responseFunc) mapAt(call writerCall) *responseMap {
+func (g *goResponses) mapAt(fn *responseFunc, call writerCall) *responseMap {
 	if fn.statusParam > 0 && (fn.statusParam > len(call.args) || !call.args[fn.statusParam-1].okStatus) {
 		return nil
 	}
+	m, typed := fn.literal, fn.typed
 	if fn.payloadParam > 0 && fn.payloadParam <= len(call.args) {
-		return call.args[fn.payloadParam-1].literal
+		value := call.args[fn.payloadParam-1]
+		m, typed = value.literal, value.typed
 	}
-	return fn.literal
+	if m != nil {
+		return m
+	}
+	return g.structKeys(typed)
 }
 
-// GoResponseKey identifies a literal top-level map key and its JSON encoder.
+// GoResponseKey identifies a literal map key or declared struct field and its JSON encoder.
 type GoResponseKey struct {
+	Declared bool   `json:"declared,omitempty"`
+	Optional bool   `json:"optional,omitempty"`
+	Writer   string `json:"writer,omitempty"`
 	Field    string `json:"field"`
 	Location string `json:"location"`
 	Encode   string `json:"encode"`
@@ -87,7 +92,13 @@ func (env responseEnvelope) responseKeys() []GoResponseKey {
 	}
 	var keys []GoResponseKey
 	for _, key := range sortedKeys(env.literal.keys) {
-		keys = append(keys, GoResponseKey{Field: key, Location: env.literal.keys[key], Encode: env.location})
+		k := GoResponseKey{Field: key, Location: env.literal.keys[key], Encode: env.location}
+		if env.literal.declared {
+			k.Declared = true
+			k.Optional = env.literal.optional[key]
+			k.Writer = env.caller
+		}
+		keys = append(keys, k)
 	}
 	return keys
 }

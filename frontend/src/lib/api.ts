@@ -1,4 +1,4 @@
-import type { ImpactQuery, ImpactReport, ResponseRead } from "./impact";
+import type { GoResponseKey, ImpactQuery, ImpactReport, ResponseRead } from "./impact";
 import type { WatchFile, WatchPreview } from "./operationWatches";
 
 export type Protocol = "openapi" | "grpc" | "graphql" | "asyncapi" | "json_schema";
@@ -75,7 +75,8 @@ export interface ResponseMapChange {
   base: string;
   target?: string;
   unresolved?: boolean;
-  removed?: { field: string; location: string; encode: string }[];
+  removed?: GoResponseKey[];
+  made_optional?: (GoResponseKey & { target: string })[];
   callers?: ExploreReviewCaller[];
 }
 
@@ -162,6 +163,7 @@ export interface ExploreReview {
 export interface HistoryEntry {
   missing_registrations?: number;
   removed_response_keys?: number;
+  response_keys_made_optional?: number;
   response_maps_unresolved?: number;
   head_commit: string;
   base_commit: string;

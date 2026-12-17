@@ -79,6 +79,7 @@ func (b *Brief) summarizeRules() {
 }
 
 type BriefCoverage struct {
+	OptionalKeys        int    `json:"response_keys_made_optional,omitempty"`
 	ResponsesCompared   int    `json:"response_maps_compared,omitempty"`
 	ResponsesUnresolved int    `json:"response_maps_unresolved,omitempty"`
 	RemovedKeys         int    `json:"removed_response_keys,omitempty"`
@@ -222,7 +223,7 @@ func (b *Brief) routeCallers(f *BriefFinding, calls []domain.InferredDepInfo, re
 			other = append(other, site{call: d})
 		}
 	}
-	if len(matched) > 0 {
+	if len(matched) > 0 && f.Rule == "GO_RESPONSE_KEY_REMOVED" {
 		f.Action = fmt.Sprintf("Test the base client at %s against the updated handler. Omit %q from a complete response and assert the result.", matched[0].read.Location, f.Field)
 	}
 	consumerFirst(append(matched, other...), func(s site) string { return s.call.Consumer }, func(s site) {
@@ -705,10 +706,26 @@ func (b *Brief) responseMap(change discovery.ResponseMapChange, watch *WatchArgu
 			Path: change.Base, Operation: change.Route, Direction: "response", Watch: watch,
 			Summary: "The previous Go response map could not be traced in the updated handler.",
 			Action:  "Compare complete responses from both handler versions. A missing source match cannot establish key loss."}
+		if change.BaseDeclared {
+			f.Rule = "GO_RESPONSE_TYPE_UNRESOLVED"
+			f.Summary = "The previous Go response type could not be traced in the updated handler."
+		}
 		b.evidence(&f, evidence)
 		b.routeCallers(&f, change.Callers, change.Location, change.PossibleReads)
 		b.add(f, change.ServiceName)
 		return
+	}
+	b.Coverage.OptionalKeys += len(change.MadeOptional)
+	for _, key := range change.MadeOptional {
+		f := BriefFinding{priority: advisory, Kind: "http_route", Rule: "GO_RESPONSE_KEY_MADE_OPTIONAL",
+			Path: key.Location, Operation: change.Route, Field: key.Field, Direction: "response", Watch: watch,
+			Summary: fmt.Sprintf("Go response for %s can now omit %q", change.Route, key.Field),
+			Action:  fmt.Sprintf("Send responses with zero and nonzero values of %q. Assert what the base client receives when the key is absent.", key.Field)}
+		e := evidence
+		e.Base, e.Target, e.Encode = key.Location, key.Target, key.Encode
+		b.evidence(&f, e)
+		b.routeCallers(&f, change.Callers, change.Location, change.PossibleReads)
+		b.add(f, change.ServiceName, key.Field)
 	}
 	b.Coverage.RemovedKeys += len(change.Removed)
 	for _, key := range change.Removed {
@@ -716,6 +733,9 @@ func (b *Brief) responseMap(change discovery.ResponseMapChange, watch *WatchArgu
 			Path: key.Location, Operation: change.Route, Field: key.Field, Direction: "response", Watch: watch,
 			Summary: fmt.Sprintf("Go response map for %s no longer includes %q", change.Route, key.Field),
 			Action:  fmt.Sprintf("Run the old client against the updated handler. Check whether it reads %q and assert the value it receives.", key.Field)}
+		if key.Declared {
+			f.Summary = fmt.Sprintf("Go response for %s no longer declares %q", change.Route, key.Field)
+		}
 		evidence.Base, evidence.Encode = key.Location, key.Encode
 		b.evidence(&f, evidence)
 		b.routeCallers(&f, change.Callers, change.Location, change.PossibleReads)

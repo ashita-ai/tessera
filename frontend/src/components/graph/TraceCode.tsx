@@ -79,7 +79,8 @@ function Evidence({ hit }: { hit: ImpactHit }) {
           {!!hit.response_keys?.length && <div>
             <h3 className={eyebrow}>Go response keys</h3>
             {hit.response_keys.map(key => <div key={key.location + key.field} className="mb-2 space-y-1">
-              <p><code className="font-semibold text-t1">{key.field}</code> · <Coordinate file={key.location}>{key.location}</Coordinate></p>
+              <p>{key.optional ? "Optional " : key.declared ? "Declared " : ""}<code className="font-semibold text-t1">{key.field}</code> · <Coordinate file={key.location}>{key.location}</Coordinate></p>
+              {key.writer && <p>Writer call · <Coordinate file={key.writer}>{key.writer}</Coordinate></p>}
               <p>Encoded at <code>{key.encode}</code></p>
             </div>)}
             {!!hit.omitted_response_keys && <p>{hit.omitted_response_keys} more keys omitted.</p>}

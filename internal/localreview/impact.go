@@ -453,10 +453,18 @@ func (r *ImpactReport) trace(index *impactIndex, q impactQuery, limit, offset in
 		}
 		if q.line > 0 && len(h.Registrations) == 1 {
 			for _, key := range h.goKeys {
-				if q.matches(key.Location) && safeContextHit(ContextHit{Producer: h.Service, Call: key.Encode}) {
-					h.mark("response_key")
-					h.addResponseKey(key)
+				if !safeContextHit(ContextHit{Producer: h.Service, Call: key.Encode, Registration: key.Writer, Declaration: key.Location}) {
+					continue
 				}
+				switch {
+				case q.matches(key.Location):
+					h.mark("response_key")
+				case key.Declared && q.matches(cmp.Or(key.Writer, key.Encode)):
+					h.mark("response_writer")
+				default:
+					continue
+				}
+				h.addResponseKey(key)
 			}
 		}
 		clonedSpecs := false
@@ -495,7 +503,7 @@ func (r *ImpactReport) trace(index *impactIndex, q impactQuery, limit, offset in
 		}
 		if len(h.readFields) > 0 && len(h.Registrations) == 1 && !slices.Contains(h.MatchedBy, "response_key") {
 			for _, key := range h.goKeys {
-				if h.readFields[key.Field] && safeContextHit(ContextHit{Producer: h.Service, Call: key.Encode, Declaration: key.Location}) {
+				if h.readFields[key.Field] && safeContextHit(ContextHit{Producer: h.Service, Call: key.Encode, Declaration: key.Location, Registration: key.Writer}) {
 					h.addResponseKey(key)
 				}
 			}
@@ -568,7 +576,13 @@ func (r *ImpactReport) trace(index *impactIndex, q impactQuery, limit, offset in
 		}
 	}
 	if slices.ContainsFunc(r.Results, func(h *ImpactHit) bool { return len(h.ResponseKeys) > 0 }) {
-		r.Unknowns = append(r.Unknowns, "A literal Go response key does not establish which clients read it.")
+		if slices.ContainsFunc(r.Results, func(h *ImpactHit) bool {
+			return slices.ContainsFunc(h.ResponseKeys, func(k discovery.GoResponseKey) bool { return k.Declared })
+		}) {
+			r.Unknowns = append(r.Unknowns, "Declared Go fields describe a possible JSON object. Nil results, omitted values and custom encoding may change the actual response.")
+		} else {
+			r.Unknowns = append(r.Unknowns, "A literal Go response key does not establish which clients read it.")
+		}
 		if r.Status == "located" {
 			r.NextAction = "Check the cited encoder and run the client with the key present, absent and null."
 		}

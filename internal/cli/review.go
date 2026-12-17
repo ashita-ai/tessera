@@ -130,10 +130,10 @@ func newReviewCmd() *cobra.Command {
 	}
 	cmd.Flags().StringVar(&base, "base", "HEAD", "Local Git baseline (defaults to the first parent with --head)")
 	cmd.Flags().StringVar(&head, "head", "", "Compare a local Git revision instead of the tracked working tree, without checking it out")
-	cmd.Flags().BoolVar(&freeze, "freeze", false, "Enforce a compatibility freeze. Also block Go JSON findings, missing HTTP registrations, removed Go response keys and incomplete checks (includes --fail-on-wire, --routes and --callers)")
+	cmd.Flags().BoolVar(&freeze, "freeze", false, "Enforce a compatibility freeze. Also block Go JSON findings, missing HTTP registrations, removed or newly optional Go response keys and incomplete checks (includes --fail-on-wire, --routes and --callers)")
 	cmd.Flags().BoolVar(&failWire, "fail-on-wire", false, "Fail on Go JSON field advisories or incomplete Go JSON comparison")
 	cmd.Flags().BoolVar(&callers, "callers", false, "Scan base callers of breaking operations and link Go JSON decodes to HTTP calls")
-	cmd.Flags().BoolVar(&routes, "routes", false, "Also check for missing HTTP registrations and removed Go response keys in tracked source (advisory, includes --callers)")
+	cmd.Flags().BoolVar(&routes, "routes", false, "Also check for missing HTTP registrations and removed or newly optional Go response keys in tracked source (advisory, includes --callers)")
 	cmd.Flags().StringVarP(&format, "format", "f", "table", "Output format (table|json|brief|markdown). Brief and markdown include callers and routes")
 	cmd.Flags().StringVar(&findingID, "finding", "", "Show one brief finding by ID and page through evidence or partial hints")
 	cmd.Flags().IntVar(&limit, "limit", 5, "Findings per brief or markdown report (default 10 for markdown), or items per finding with --finding (1..20)")

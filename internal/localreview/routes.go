@@ -27,7 +27,7 @@ type RouteScan struct {
 func newReviewRouteScan(commit string) *RouteScan {
 	return &RouteScan{
 		Commit:  commit,
-		Summary: "HTTP registrations and Go response maps compared in tracked source. Verify apparent removals against the handlers and callers.",
+		Summary: "HTTP registrations and Go response keys compared in tracked source. Verify apparent removals against the handlers and callers.",
 		Removed: []discovery.RouteRemoval{},
 	}
 }

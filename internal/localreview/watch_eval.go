@@ -249,8 +249,11 @@ func (w *watchEvaluation) registration(r *Report) {
 			continue
 		}
 		if change.Unresolved {
-			w.gap("Cannot compare the previously literal Go response map")
+			w.gap("Cannot trace the previously identified Go response keys")
 			continue
+		}
+		for _, key := range change.MadeOptional {
+			w.hints = append(w.hints, watchReason("GO_RESPONSE_KEY_MADE_OPTIONAL", key.Field, key.Target))
 		}
 		for _, key := range change.Removed {
 			w.hints = append(w.hints, watchReason("GO_RESPONSE_KEY_REMOVED", key.Field, key.Location))

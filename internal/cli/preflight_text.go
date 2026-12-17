@@ -65,7 +65,17 @@ func writePreflightText(w io.Writer, r localreview.PreflightReport) error {
 				}
 			}
 			for _, k := range h.ResponseKeys {
-				line("    Response key %q at %s  ·  encoded at %s", k.Field, k.Location, k.Encode)
+				label := "Response key"
+				if k.Declared {
+					label = "Declared key"
+				}
+				if k.Optional {
+					label = "Optional key"
+				}
+				line("    %s %q at %s  ·  encoded at %s", label, k.Field, k.Location, k.Encode)
+				if k.Writer != "" {
+					line("      Writer call %s", k.Writer)
+				}
 			}
 			for _, spec := range h.Specs {
 				line("    Contract %s", spec.Path)

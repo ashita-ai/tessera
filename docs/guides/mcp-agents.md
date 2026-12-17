@@ -142,7 +142,7 @@ Start with **`tessera_preflight`** as the one-call entry point, then drill down 
 
 ### Find a removed HTTP registration
 
-1. Inspect `history.route_search`. Tessera looks for disappearing routes in changed Go, Java, JavaScript, TypeScript and Python files. A disappearing literal key in a Go response is also a candidate. Tessera compares both service snapshots for up to three of the newest candidate pairs. A move within one service can leave the same route available.
+1. Inspect `history.route_search`. Tessera looks for disappearing routes in changed Go, Java, JavaScript, TypeScript and Python files. A disappearing literal Go response key or a removed or newly optional field in a tagged Go struct can also trigger a check. A declaration alone cannot establish that a route uses the type. Tessera compares both service snapshots for up to three of the newest candidate pairs. A move within one service can leave the same route available.
 2. Compare `checked_pairs` with `candidate_pairs`. If `limited` is true, some checks were skipped. Zero candidates with `limited: true` means the search was unavailable. The search has an 18-second budget inside the history deadline, with limits of 4,096 file versions, 2 MiB per file and 64 MiB total.
 3. For a row with `missing_registrations`, pass `head_commit` as `commit` to `tessera_review`. If `example.rule` is `REGISTRATION_MISSING`, include `example.finding_id` as `finding_id` to jump to the evidence. Check the previous provider and callers before deciding how to respond.
 
@@ -214,7 +214,7 @@ In the Tessera checkout, trace the line containing `usePendingReviews(detail?.se
 | `possible_read.client_call` | The component's call or query function reference |
 | `possible_read.body` | The result variable or destructured query data |
 | `possible_read.location` | The top-level property access, here `service` |
-| `response_keys` | A matching literal key in a Go response and its encoder, when available |
+| `response_keys` | A matching Go response key, its declaration or literal, and its encoder, when available |
 
 Try the adjacent `detail?.interfaces?.length` line. It uses the same HTTP operation and a different field. Removing only `service` produces an advisory for the first read. On the second read it counts under `other_findings` when the field is unambiguous. A freeze still fails for the repository. A property read is a lead for a test. It does not prove how the client behaves when the property disappears.
 
@@ -224,12 +224,15 @@ The scanner follows one named import within a service. It supports relative path
 
 ### Check a Go response map
 
-Trace a literal key in a Go `net/http` handler. Look for `response_keys` with the key and encoder locations. Tessera follows a top-level `json.NewEncoder(w).Encode` or one same-package writer helper, including a forwarded HTTP 200 status. It checks up to 128 literal top-level keys in a string-keyed map. Nested fields, value changes and arbitrary control flow are outside this check.
+Trace the literal keys or declared fields of a Go JSON response in `response_keys`. Start with `location` and `encode`. For a struct, `declared: true` identifies a field declaration. A separate `writer` points to the call to a helper when available. An `optional` field may be absent. A declaration cannot establish what a particular request returned.
 
-* `GO_RESPONSE_KEY_REMOVED` means the old map had a key the new one lacks. Read the base and target locations. A matching `possible_read` on a caller can help select a test. Field usage remains unverified. Run the old client against a complete response from the new handler and check an unchanged operation.
-* `GO_RESPONSE_MAP_UNRESOLVED` means the route remains but its previous response map can no longer be compared. Inspect both versions. A computed key is one example.
+Tessera follows a top-level `json.NewEncoder(w).Encode` in a `net/http` handler or one same-package writer helper, including a forwarded HTTP 200 status. It recognizes literal string-keyed maps, struct literals, and simple results from methods on the handler or a concrete field of its receiver. A single-use local variable can connect the result to the writer. The check covers up to 128 top-level keys. Custom encoders, ambiguous embedding, interface dispatch, dynamic keys and complex control flow can leave gaps.
 
-Check `coverage.response_maps_compared`, `removed_response_keys` and `response_maps_unresolved` when present. Only previously recognized maps on surviving routes qualify. Both findings block a freeze. On a watch in `any` mode they produce `source_hint` and `incomplete` respectively. A breaking-only watch checks contracts.
+* `GO_RESPONSE_KEY_REMOVED` means the old response had a key the new one lacks. Read the base and target locations. A matching `possible_read` can help select a test. Run the old client against a complete response from the new handler and check an unchanged operation.
+* `GO_RESPONSE_KEY_MADE_OPTIONAL` means a previously unconditional key gained `omitempty` or `omitzero`. Test both an empty value and a populated one. Try **Omit empty title** in the [offline demo](../bookshop.html). Both requests return HTTP 200, yet the old storefront fails when the server leaves out the key.
+* `GO_RESPONSE_MAP_UNRESOLVED` and `GO_RESPONSE_TYPE_UNRESOLVED` mean the route remains but its previous response can no longer be compared. Inspect both versions before judging compatibility.
+
+The existing coverage counters `response_maps_compared` and `response_maps_unresolved` include structs. Check `removed_response_keys` and `response_keys_made_optional` for field counts. Only previously recognized responses on surviving routes qualify. All four findings block a freeze. An `any` watch returns `source_hint` for a key change and `incomplete` for a lost comparison. A breaking-only watch checks contracts.
 
 ### Check a response key before deleting it
 

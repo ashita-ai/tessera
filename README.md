@@ -18,7 +18,7 @@ Suppose Orders drops `currency` from `GET /orders/{id}`. Two services call it. C
 
 ![Tessera asks Payments to verify Billing against a response without currency and shows the surrounding services](docs/assets/review.png)
 
-[Try the interactive bookshop](docs/bookshop.html) to rename a field, run the old storefront and test a safe rollout. Open the HTML file in a browser from this checkout. It works offline without installing Tessera.
+[Try the interactive bookshop](docs/bookshop.html) to rename a field, see why an empty title can break the old storefront even with HTTP 200, and test a safe rollout. Open the HTML file in a browser from this checkout. It works offline without installing Tessera.
 
 ## 60-Second Quickstart
 

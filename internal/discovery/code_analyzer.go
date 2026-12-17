@@ -738,6 +738,7 @@ func analyzeCodebase(
 			addOwner(contrib)
 		}
 
+		sig.responses.resolveAliases()
 		res.RouteLocations[rec.name] = sig.locations
 		for key, location := range sig.locations {
 			env := sig.responses.envelope(location)

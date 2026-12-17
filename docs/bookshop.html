@@ -46,7 +46,7 @@ h1 {font-size:clamp(40px,4.3vw,64px); letter-spacing:-.048em}
 h1 i {color:var(--pine); font-weight:500}
 .hero p,.lede {color:var(--muted); margin-top:10px; font-size:17px; max-width:850px}
 .hero code,.lede code {color:var(--ink); font-weight:600; font-size:.94em}
-.selector {display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:8px; padding:0; margin:0 0 18px; border:0}
+.selector {display:grid; grid-template-columns:repeat(5,minmax(0,1fr)); gap:8px; padding:0; margin:0 0 18px; border:0}
 .step {border:1px solid #cbd4cb; border-radius:10px; padding:13px 16px; display:flex; align-items:center; gap:12px; font-weight:560; font-size:15px; line-height:1.2; text-align:left; background:var(--card)}
 .step .num {font-family:var(--mono); color:var(--muted); font-size:13px}
 .step:hover {border-color:var(--pine)}
@@ -75,6 +75,8 @@ h1 i {color:var(--pine); font-weight:500}
 .json-value {color:#ffda94}
 .json-new {background:#2a5049; border-radius:4px; padding:3px 4px; margin-left:-4px; color:#c1f7dd}
 .panel-foot {border-top:1px solid var(--line); padding-top:15px; display:flex; align-items:center; flex-wrap:wrap; gap:8px; min-height:43px}
+.empty-title {display:flex;align-items:center;gap:8px;color:#edf7f4;font-size:14px;cursor:pointer;min-height:40px}
+.empty-title input {height:18px;width:18px;accent-color:#9fd3b8}
 .provider .panel-foot {border-color:#3a5556}
 .eyebrow {font-size:11px; font-weight:710; line-height:1.45; letter-spacing:1.38px; text-transform:uppercase; color:var(--muted)}
 .provider .eyebrow {color:#aac4c3}
@@ -172,6 +174,7 @@ footer a {flex:none}
   .hero {padding:24px 0 20px}
   .hero p {font-size:15px}
   h1 {font-size:clamp(31px,8vw,42px); line-height:1.1}
+  .selector .step:last-child {grid-column:span 2;justify-content:center}
   .selector {grid-template-columns:1fr 1fr; gap:7px; margin-bottom:13px}
   .step {padding:13px 12px; min-height:45px}
   .step .num {font-size:12px}
@@ -263,7 +266,8 @@ footer a {flex:none}
       <button class="step" data-case="original" aria-pressed="true"><span class="num">01</span>Original API</button>
       <button class="step" data-case="rename" aria-pressed="false"><span class="num">02</span>Rename title</button>
       <button class="step" data-case="source" aria-pressed="false"><span class="num">03</span>Change code only</button>
-      <button class="step" data-case="both" aria-pressed="false"><span class="num">04</span>Keep both keys</button>
+      <button class="step" data-case="optional" aria-pressed="false"><span class="num">04</span>Omit empty title</button>
+      <button class="step" data-case="both" aria-pressed="false"><span class="num">05</span>Keep both keys</button>
     </div>
     <div class="board" id="board">
       <div class="stage">
@@ -273,6 +277,7 @@ footer a {flex:none}
             <span class="badge http">200 OK</span>
           </div>
           <div class="endpoint"><span class="verb">GET</span>/books/42</div>
+          <label class="empty-title" id="emptyControl" hidden><input id="emptyTitle" type="checkbox">Use an empty title</label>
           <pre class="payload" id="payload" aria-label="Response JSON"></pre>
           <div class="panel-foot"><span class="eyebrow">Required by spec</span><code class="pill">id</code><code id="required" class="pill">title</code><code id="optional" class="pill" hidden><small>Optional</small> name</code></div>
         </section>
@@ -396,7 +401,7 @@ footer a {flex:none}
   <section id="rollout" class="chapter" aria-labelledby="rolloutTitle">
     <div class="eyebrow">Rollout test</div>
     <h2 id="rolloutTitle">Which client can ship first?</h2>
-    <p class="lede">Try a reader against every response shape, including the old server you might roll back to. The two rename scenarios send identical JSON, so they share a test.</p>
+    <p class="lede">Try a reader against every response shape, including the old server you might roll back to. The empty-title case tests a separate data condition. The two rename scenarios send identical JSON, so they share a test.</p>
     <div class="lab">
       <div role="radiogroup" aria-labelledby="choose">
         <h3 class="eyebrow" id="choose">Choose a client</h3>
@@ -779,6 +784,140 @@ footer a {flex:none}
       }
     }
   },
+  "optional": {
+    "book": {
+      "id": "42",
+      "title": "The Glass Sea"
+    },
+    "authors": [
+      "Mira Vale"
+    ],
+    "storefront": "THE GLASS SEA",
+    "empty": {
+      "book": {
+        "id": "42"
+      },
+      "authors": [
+        "Mira Vale"
+      ],
+      "storefront": "TypeError"
+    },
+    "handler": "func book(w http.ResponseWriter, r *http.Request) {\n\tw.Header().Set(\"Content-Type\", \"application/json\")\n\tjson.NewEncoder(w).Encode(struct {\n\t\tID    string `json:\"id\"`\n\t\tTitle string `json:\"title,omitempty\"`\n\t}{r.PathValue(\"id\"), seededTitle})\n}",
+    "schemaLine": 15,
+    "schema": "required: [id, title]\nproperties:\n  id: {type: string}\n  title: {type: string}",
+    "preflight": {
+      "status": "needs_review",
+      "gate": "pass",
+      "impact": {
+        "response_keys": [
+          {
+            "declared": true,
+            "optional": true,
+            "field": "title",
+            "location": "services/catalog/main.go:19",
+            "encode": "services/catalog/main.go:17"
+          }
+        ],
+        "service": "catalog",
+        "operation": "GET /books/{id}",
+        "matched_by": [
+          "response_read"
+        ],
+        "contract_state": "matched",
+        "registrations": [
+          {
+            "location": "services/catalog/main.go:10",
+            "handler": {
+              "file": "services/catalog/main.go",
+              "name": "book",
+              "start": 15,
+              "end": 21
+            }
+          }
+        ],
+        "contracts": [
+          {
+            "path": "services/catalog/openapi.yaml",
+            "valid": true,
+            "declarations": [
+              {
+                "path_line": 4,
+                "method_line": 5,
+                "responses": [
+                  "200"
+                ]
+              }
+            ]
+          }
+        ],
+        "call_sites": [
+          {
+            "possible_read": {
+              "field": "title",
+              "body": "services/storefront/client.ts:3",
+              "location": "services/storefront/client.ts:4"
+            },
+            "provenance": "local_static",
+            "consumer": "storefront",
+            "location": "services/storefront/client.ts:2"
+          }
+        ],
+        "watch_arguments": {
+          "service": "catalog",
+          "operation": "GET /books/{id}",
+          "spec_path": "services/catalog/openapi.yaml"
+        }
+      },
+      "findings": [
+        {
+          "rule": "GO_RESPONSE_KEY_MADE_OPTIONAL",
+          "path": "services/catalog/main.go:19",
+          "field_path": "title",
+          "summary": "Go response for GET /books/{id} can now omit \"title\"",
+          "action": "Send responses with zero and nonzero values of \"title\". Assert what the base client receives when the key is absent."
+        }
+      ]
+    },
+    "freeze": {
+      "status": "needs_review",
+      "gate": "fail"
+    },
+    "watch": {
+      "target": {
+        "signal": "source_hint",
+        "operation": "GET /books/{id}",
+        "status": "changed",
+        "reasons": [
+          "GO_RESPONSE_KEY_MADE_OPTIONAL title at services/catalog/main.go:19"
+        ],
+        "evidence_from": "base",
+        "registration": "services/catalog/main.go:10",
+        "spec_path": "services/catalog/openapi.yaml",
+        "call_sites": [
+          {
+            "possible_read": {
+              "field": "title",
+              "body": "services/storefront/client.ts:3",
+              "location": "services/storefront/client.ts:4"
+            },
+            "consumer": "storefront",
+            "location": "services/storefront/client.ts:2"
+          }
+        ]
+      },
+      "control": {
+        "signal": "none",
+        "operation": "GET /authors",
+        "status": "unchanged",
+        "reasons": [],
+        "evidence_from": "base",
+        "registration": "services/catalog/main.go:11",
+        "spec_path": "services/catalog/openapi.yaml",
+        "call_sites": [],
+        "unknown": "No static caller located. This does not establish that the operation is unused."
+      }
+    }
+  },
   "both": {
     "book": {
       "id": "42",
@@ -916,11 +1055,18 @@ const cases = {
     signal: "The book endpoint has a breaking contract change.",
   },
   source: {
-    name: "Change code only", heading: "Tessera found a source warning", next: "Keep both keys", to: "both",
+    name: "Change code only", heading: "Tessera found a source warning", next: "Try an empty title", to: "optional",
     explanation: "OpenAPI still promises title. The Go response lost it, and the storefront still crashes. The ordinary gate lets this warning through. Try Strict freeze below.",
     strict: "The Go response lost title even though OpenAPI still promises it. Strict freeze blocks that warning. The client fails under either policy.",
     writer: "The spec still lists title. Tessera sees a literal key disappear from the Go handler and asks for a test before treating that as a client failure.",
     signal: "The book watch sees a source change without a contract edit.",
+  },
+  optional: {
+    name: "Omit empty title", heading: "The failure depends on the data", next: "Keep both keys", to: "both",
+    explanation: "A title with text still works. Select Use an empty title in the catalog. Go’s omitempty tag drops the key and the old client crashes. The spec still requires title.",
+    strict: "Strict freeze blocks the new omission risk even when the current book renders. Toggle Use an empty title to see the failure.",
+    writer: "The Go handler now encodes a struct. Its title tag includes omitempty. We sent the same request to the real handler with two different seed values.",
+    signal: "The watch flags a newly optional response key. Its signal stays the same for both books.",
   },
   both: {
     name: "Keep both keys", heading: "The old storefront works again", next: "Test the rollout", to: "rollout",
@@ -983,7 +1129,7 @@ function updateGate() {
   $("commands").textContent = [
     "make build",
     'shop=$(node scripts/bookshop-demo.mjs --example ' + selected + ')',
-    'node --experimental-strip-types "$shop/try.mjs"',
+    'node --experimental-strip-types "$shop/try.mjs"' + (selected === "optional" && $("emptyTitle").checked ? " --empty" : ""),
     './bin/tessera preflight --local "$shop" services/storefront/client.ts:4' + (strict ? " --freeze" : ""),
   ].join("\n");
 }
@@ -1018,7 +1164,10 @@ function showLines(id, start, before, after) {
 function showCase(name) {
   selected = name;
   const lesson = cases[name];
-  const { book, authors, preflight, watch, freeze } = captures[name];
+  const { authors, preflight, watch, freeze, empty } = captures[name];
+  $("emptyControl").hidden = !empty;
+  if (!empty) $("emptyTitle").checked = false;
+  const book = empty && $("emptyTitle").checked ? empty.book : captures[name].book;
   steps.forEach(step => step.setAttribute("aria-pressed", String(step.dataset.case === name)));
   showJSON(book);
   $("required").textContent = name === "rename" ? "name" : "title";
@@ -1042,7 +1191,8 @@ function showCase(name) {
   showLines("goSource", preflight.impact.registrations[0].handler.start, captures.original.handler, captures[name].handler);
   showLines("specSource", captures[name].schemaLine, captures.original.schema, captures[name].schema);
   $("writerText").textContent = lesson.writer;
-  $("writerLocation").textContent = preflight.findings.find(f => f.rule === "GO_RESPONSE_KEY_REMOVED")?.path
+  $("writerLocation").textContent = preflight.impact.response_keys?.find(key => key.optional)?.location
+    ?? preflight.findings.find(f => f.rule === "GO_RESPONSE_KEY_REMOVED")?.path
     ?? preflight.impact.registrations[0].location;
   $("watchText").textContent = lesson.signal + " The separate authors request still returns the same author in our HTTP test.";
   $("control").textContent = watch.control.operation + " · " + watch.control.status;
@@ -1075,6 +1225,7 @@ function goTo(section) {
 }
 steps.forEach(step => step.addEventListener("click", () => showCase(step.dataset.case)));
 $("freeze").addEventListener("change", updateGate);
+$("emptyTitle").addEventListener("change", () => showCase(selected));
 $("next").addEventListener("click", () => {
   const next = cases[selected].to;
   if (next === "rollout") return goTo("rollout");
