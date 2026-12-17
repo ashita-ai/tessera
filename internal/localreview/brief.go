@@ -19,6 +19,7 @@ import (
 // Gate failures and review priorities answer different questions. Always
 // compute both over the full report before limiting the agent's context.
 type BriefPage struct {
+	historyCommit  string
 	Limit, Offset  int
 	ID             string
 	ExpectedReview string
@@ -1060,6 +1061,7 @@ func (r *Report) Brief(page BriefPage, failWire bool) (Brief, error) {
 	default:
 		b.NextAction = "Run the affected integration tests. Dynamic behavior and unobserved consumers can still break."
 	}
+	scopeFindingWatches(b.Findings, b.Base, b.Head, page.historyCommit)
 	b.Omitted = b.Total - len(b.Findings)
 	return b, nil
 }

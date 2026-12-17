@@ -99,6 +99,18 @@ func TestBatchPreflightGuardsAndIndependentLimits(t *testing.T) {
 	if len(out.WatchTargets) != 1 || out.WatchTargets[0].Commit != head {
 		t.Fatalf("lost selection %+v", out.WatchTargets)
 	}
+	for _, loc := range out.Locations {
+		for _, hit := range loc.Impact.Results {
+			if w := hit.Watch; w == nil || w.Commit != head || w.ExpectedBase != base || w.ExpectedHead != "" {
+				t.Fatalf("impact lost history %+v", w)
+			}
+		}
+	}
+	for _, f := range out.MatchedReview.Findings {
+		if w := f.Watch; w == nil || w.Commit != head || w.ExpectedBase != base || w.ExpectedHead != "" {
+			t.Fatalf("finding lost history %+v", w)
+		}
+	}
 	req.ExpectedBase = head
 	if _, err := project.Check(t.Context(), req); err == nil {
 		t.Fatal("wrong base accepted")

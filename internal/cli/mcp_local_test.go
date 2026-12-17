@@ -128,8 +128,22 @@ func TestLocalAgentFlow(t *testing.T) {
 	}
 	pinned := localSession(t, p.dir, calls[1:2], "--head", head)
 	out, err := runCLI(t, "review", p.dir, "--head", head, "-f", "brief")
-	if !errors.Is(err, ErrBreaking) || string(pinned[0].Result.Structured) != strings.TrimSpace(out) || !bytes.Equal(got[4].Result.Structured, pinned[0].Result.Structured) {
+	if !errors.Is(err, ErrBreaking) || string(pinned[0].Result.Structured) != strings.TrimSpace(out) {
 		t.Fatalf("CLI and MCP disagree: %s %s %v", out, pinned[0].Result.Structured, err)
+	}
+	// Only the watch selector differs. History can select its listed
+	// commit, while --head must assert the configured target.
+	var configured localreview.Brief
+	if err := json.Unmarshal(pinned[0].Result.Structured, &configured); err != nil || len(configured.Findings) != 1 {
+		t.Fatalf("configured review %+v %v", configured, err)
+	}
+	selected, fixed := review.Findings[0].Watch, configured.Findings[0].Watch
+	if selected == nil || fixed == nil || selected.Commit != head || selected.ExpectedHead != "" || fixed.ExpectedHead != head || fixed.Commit != "" {
+		t.Fatalf("history and configured selectors: %+v %+v", selected, fixed)
+	}
+	selected.Commit, fixed.ExpectedHead = "", ""
+	if !reflect.DeepEqual(review, configured) {
+		t.Fatal("history and configured comparisons disagree")
 	}
 	if p.git("status", "--porcelain") != before {
 		t.Fatal("checkout changed")

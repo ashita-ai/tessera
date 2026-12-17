@@ -102,7 +102,11 @@ func (p *Project) preflightLocations(ctx context.Context, req mcp.PreflightReque
 		}
 	}
 	if !p.SourceOnly() {
-		out.WatchTargets = collectWatchTargets(out.Base, req.Commit, limit, findings, hits)
+		scopeFindingWatches(findings, out.Base, out.Head, req.Commit)
+		for _, hit := range hits {
+			hit.Watch = hit.Watch.forComparison(out.Base, out.Head, req.Commit)
+		}
+		out.WatchTargets = collectWatchTargets(limit, findings, hits)
 		if len(locations) > 1 && len(findings) > 0 && !incomplete {
 			p.callers.suggestControls(report, out.WatchTargets, locations, findings)
 		}
@@ -193,7 +197,7 @@ func preflightPriority(status string) int {
 // Offer a control only from locations the agent provided. A field read
 // can have no matching findings even when the operation itself changed.
 // Evaluate the whole operation against the same report before suggesting it.
-func (idx *reviewCallerIndex) suggestControls(r *Report, targets []PreflightWatchTarget, locations []PreflightLocation, findings []BriefFinding) {
+func (idx *reviewCallerIndex) suggestControls(r *Report, targets []WatchArguments, locations []PreflightLocation, findings []BriefFinding) {
 	if idx.commit != r.BaseCommit || r.RouteScan == nil || r.RouteScan.skippedCallers || r.RouteScan.skippedNewCalls {
 		return
 	}

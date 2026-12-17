@@ -66,6 +66,14 @@ func (p *Project) Watch(ctx context.Context, request mcp.WatchRequest) (any, err
 	if err != nil {
 		return nil, err
 	}
+	if expected := request.ExpectedHead; expected != "" {
+		if expected != "working_tree" && !reviewObjectID.MatchString(expected) {
+			return nil, errors.New("expected_head requires a full Git commit SHA or working_tree")
+		}
+		if !strings.EqualFold(expected, cmp.Or(head, "working_tree")) {
+			return nil, errors.New("expected_head mismatch. Check the selected commit or configured range and repeat the review")
+		}
+	}
 	if request.Operation == request.ControlOperation {
 		return nil, errors.New("control_operation must differ from operation")
 	}

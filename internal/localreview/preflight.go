@@ -27,7 +27,7 @@ type PreflightReport struct {
 	Review        *Brief                  `json:"review,omitempty"`
 	RecentHistory *PreflightHistory       `json:"recent_history,omitempty"`
 	Overview      *CheckoutContext        `json:"overview,omitempty"`
-	WatchTargets  []PreflightWatchTarget  `json:"watch_targets,omitempty"`
+	WatchTargets  []WatchArguments        `json:"watch_targets,omitempty"`
 	Unknowns      []string                `json:"unknowns"`
 	NextAction    string                  `json:"next_action"`
 }
@@ -59,16 +59,6 @@ type PreflightHistory struct {
 	Omitted      int                `json:"omitted"`
 	Entries      []HistoryEntry     `json:"entries"`
 	Note         string             `json:"note,omitempty"`
-}
-
-// PreflightWatchTarget carries arguments ready to pass directly to tessera_watch.
-type PreflightWatchTarget struct {
-	ExpectedBase     string `json:"expected_base"`
-	ControlOperation string `json:"control_operation,omitempty"`
-	Service          string `json:"service"`
-	Operation        string `json:"operation"`
-	SpecPath         string `json:"spec_path,omitempty"`
-	Commit           string `json:"commit,omitempty"`
 }
 
 func (p *Project) Preflight(ctx context.Context, req mcp.PreflightRequest) (any, error) {
@@ -126,7 +116,7 @@ func (p *Project) preflightSourceOnly(ctx context.Context, limit int) (Preflight
 }
 
 func (p *Project) preflightReview(ctx context.Context, req mcp.PreflightRequest, report *Report, limit int) (PreflightReport, error) {
-	brief, err := report.Brief(BriefPage{Limit: limit, Offset: 0}, false)
+	brief, err := report.Brief(BriefPage{historyCommit: req.Commit, Limit: limit}, false)
 	if err != nil {
 		return PreflightReport{}, err
 	}
@@ -144,7 +134,7 @@ func (p *Project) preflightReview(ctx context.Context, req mcp.PreflightRequest,
 			Freeze:       brief.Freeze,
 			GateReason:   brief.GateReason,
 			Review:       &brief,
-			WatchTargets: collectWatchTargets(brief.Base, req.Commit, limit, brief.Findings, nil),
+			WatchTargets: collectWatchTargets(limit, brief.Findings, nil),
 			Unknowns:     slices.Clone(brief.Unknowns),
 			NextAction:   brief.NextAction,
 		}, nil
@@ -376,26 +366,12 @@ func splitFileLine(loc string) (string, int) {
 	return loc, 0
 }
 
-func collectWatchTargets(base, commit string, limit int, findings []BriefFinding, hits []*ImpactHit) []PreflightWatchTarget {
-	type key struct{ service, op, spec, commit string }
-	seen := map[key]bool{}
-	var out []PreflightWatchTarget
+func collectWatchTargets(limit int, findings []BriefFinding, hits []*ImpactHit) []WatchArguments {
+	var out []WatchArguments
 	add := func(w *WatchArguments) {
-		if w == nil || len(out) >= limit {
-			return
+		if w != nil && len(out) < limit && !slices.Contains(out, *w) {
+			out = append(out, *w)
 		}
-		k := key{w.Service, w.Operation, w.SpecPath, commit}
-		if seen[k] {
-			return
-		}
-		seen[k] = true
-		out = append(out, PreflightWatchTarget{
-			ExpectedBase: base,
-			Service:      w.Service,
-			Operation:    w.Operation,
-			SpecPath:     w.SpecPath,
-			Commit:       commit,
-		})
 	}
 	for _, f := range findings {
 		add(f.Watch)

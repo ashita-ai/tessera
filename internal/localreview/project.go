@@ -192,7 +192,7 @@ func (p *Project) Review(ctx context.Context, req mcp.ReviewRequest) (any, error
 	if err != nil {
 		return nil, err
 	}
-	b, err := report.Brief(BriefPage{Limit: req.Limit, Offset: req.Offset, ID: req.FindingID, ExpectedReview: req.ExpectedReview}, false)
+	b, err := report.Brief(BriefPage{historyCommit: req.Commit, Limit: req.Limit, Offset: req.Offset, ID: req.FindingID, ExpectedReview: req.ExpectedReview}, false)
 	if err != nil {
 		return nil, err
 	}

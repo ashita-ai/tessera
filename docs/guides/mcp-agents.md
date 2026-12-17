@@ -45,7 +45,7 @@ In `mode: batch`, read `locations` in request order. The first two rows have sta
 
 A request can trace up to eight distinct locations in one source scan. Omit a row’s line to trace the file. The comparison and source trace read working files separately, so rerun after concurrent edits. A commit selection pins both. In a source-only workspace there is no review or gate. With server enrichment enabled, `server_status` summarizes the shared lookup. Each operation lists its own matching consumers.
 
-Each watch target carries the reviewed `expected_base` and any selected history commit. A batch can suggest a control from another location you supplied. It uses the first tracked location that resolves to a different operation on the same service, has a unique base match, and passes a check of the whole operation. A read of a different field on the affected endpoint is insufficient. Verify the suggestion against the actual watch. Uncommitted files can change between calls even with the same baseline. The control stays out of the exported watch rule.
+Each watch target carries the reviewed `expected_base` and either a selected history `commit` or an `expected_head` assertion. A batch can suggest a control from another location you supplied. It uses the first tracked location that resolves to a different operation on the same service, has a unique base match, and passes a check of the whole operation. A read of a different field on the affected endpoint is insufficient. Verify the suggestion against the actual watch. Uncommitted files can change between calls even with the same baseline. The control stays out of the exported watch rule.
 
 The limit applies per location to operations and finding IDs. Counts include matches beyond the display limit. Each row has its own `impact` and `matched_total`. The shared review counts each matching finding once, with `other_findings` for the rest of the comparison. To see more operations, call `tessera_impact` with the location and its `impact.next_offset` on the same tree.
 
@@ -74,7 +74,7 @@ If the client accepts `mcpServers`, merge just the `tessera` entry into its sett
 
 This configuration reads one directory selected at startup. It works offline without importing a map, opening a database or starting the application. Git is required for comparisons. A directory without a local commit offers preflight, context and impact. Restart the client after creating the first commit to enable Git tools. For a fixed comparison, add `"--base", "origin/main", "--head", "HEAD"` to the arguments. Tessera resolves explicit revisions at startup. Without `--head`, context and review reread local files on each call. Without either flag, the baseline follows local `HEAD`.
 
-To catch a stale connection, pass the full SHA you expect as `expected_base` to `tessera_preflight`, `tessera_review` or `tessera_watch`. A mismatch stops the check before a freeze can pin the wrong base. The assertion leaves revision selection to the configured comparison or `commit`. For a history row use its `base_commit`. This checks only the base. Verify `head_commit` too and recheck after working files change.
+To catch a stale connection, pass the full SHA you expect as `expected_base` to `tessera_preflight`, `tessera_review` or `tessera_watch`. A mismatch stops the check before a freeze can pin the wrong base. The assertion leaves revision selection to the configured comparison or `commit`. For a history row use its `base_commit`. The base assertion alone cannot verify the target. For a watch, pass `expected_head` to check a full commit SHA or `working_tree` to require a working comparison. Recheck after working files change.
 
 Try this prompt on a clean repository.
 
@@ -350,9 +350,9 @@ Hints never count as confirmed breaks. Their absence gives no assurance of compa
 
 ### Check one operation
 
-If `tessera_review` returns `findings[i].watch_arguments`, pass that object to `tessera_watch`. The service and operation come from the baseline, so you can check a deleted handler. Keep `spec_path` when present. It can distinguish two versions of the same API.
+If `tessera_review` returns `findings[i].watch_arguments`, pass that object to `tessera_watch`. For deleted handlers the service and operation come from the baseline. A newly registered operation uses the candidate. Keep `spec_path` when present. It can distinguish two versions of the same API.
 
-- If the review selected a `commit` from history, add the same `commit` to the arguments. For a configured range, use the same session and omit `commit`.
+- Keep the entire object. For history it includes the selected `commit`. For a configured range it includes `expected_head` so a different target with the same base is rejected. Use the same session. A standalone `tessera_impact` trace has no review comparison to carry over.
 - Compare `base_commit` and `head_commit` in both replies. Working files are read again on each request. A working-tree freeze can pin an older baseline after a new commit. To reproduce that range, start a session with the original `--base`.
 - Several findings can concern one operation. Check each distinct set of arguments once per comparison. A missing `watch_arguments` means Tessera could not offer a single target for that finding. Inspect the evidence for shared types, other operations and coverage gaps.
 

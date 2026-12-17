@@ -52,7 +52,7 @@ type ReviewRequest struct {
 // WatchRequest identifies operations within a startup-bound project.
 // SpecPath can only disambiguate files already present in the scan.
 type WatchRequest struct {
-	ExpectedBase                                                              string
+	ExpectedBase, ExpectedHead                                                string
 	Service, Operation, ControlOperation, Mode, Destination, SpecPath, Commit string
 }
 
@@ -121,7 +121,7 @@ var localTools = []toolSpec{
 	{Name: "tessera_context", Description: "Before editing, locate likely consumers, providers, registered handlers and API files in the selected local inputs. Search by service, file or operation. Static evidence only.", InputSchema: localSchema(map[string]any{
 		"query": map[string]any{"type": "string", "description": "Case-insensitive substring, e.g. GET /books or services/catalog. Omit for a project overview."},
 	})},
-	{Name: "tessera_review", Description: "After editing, review tracked contract, Go JSON and HTTP route changes. Read the decision, evidence and coverage. Pass watch_arguments to tessera_watch with the same commit selection when available. No untracked files or live traffic. Omit commit for the configured comparison.", InputSchema: localSchema(map[string]any{
+	{Name: "tessera_review", Description: "After editing, review tracked contract, Go JSON and HTTP route changes. Read the decision, evidence and coverage. Pass watch_arguments directly to tessera_watch when available. Keep the same session. No untracked files or live traffic. Omit commit for the configured comparison.", InputSchema: localSchema(map[string]any{
 		"expected_base":   expectedBaseArg,
 		"freeze":          map[string]any{"type": "boolean", "description": "Use the compatibility freeze gate. Missing HTTP registrations, removed or newly optional Go response keys, literal JSON type changes, Go JSON advisories and incomplete comparisons also fail. Pins the working tree baseline on first use for this session. Listed commit pairs remain independent."},
 		"expected_review": textArg("Pass the previous review_id to reject changed findings, evidence or gate. For pagination reuse next_arguments. Restart on mismatch."),
@@ -137,6 +137,7 @@ var localTools = []toolSpec{
 	},
 	{Name: "tessera_watch", Description: "Check one exact operation against tracked changes. Returns static caller locations, a suggested check, a reusable rule and a simulated notification. Optional control_operation tests an expected unaffected neighbor. Never writes files, subscribes or delivers.", InputSchema: schema(map[string]any{
 		"expected_base":     expectedBaseArg,
+		"expected_head":     textArg("Assert a full head_commit SHA or working_tree. This checks the configured target or selected history commit. It cannot detect edits within the working tree."),
 		"service":           textArg("Exact producer from tessera_context or watch_arguments.service on an impact or review finding."),
 		"operation":         textArg("Exact operation key, for example GET /books or shop.Cart/GetCart."),
 		"control_operation": textArg("A different operation on the same provider expected to remain unaffected. Excluded from the exported rule and message."),
@@ -187,7 +188,7 @@ func (s *Server) callLocal(ctx context.Context, name string, args map[string]any
 		return s.local.Review(ctx, ReviewRequest{Commit: commit, ExpectedBase: expectedBase, ExpectedReview: expectedReview, FindingID: id, Limit: limit, Offset: int(offset), Freeze: freeze})
 	case "tessera_watch":
 		str := func(key string) string { v, _ := args[key].(string); return v }
-		return s.local.Watch(ctx, WatchRequest{ExpectedBase: expectedBase, Service: str("service"), Operation: str("operation"), ControlOperation: str("control_operation"), Mode: str("mode"), Destination: str("destination"), SpecPath: str("spec_path"), Commit: str("commit")})
+		return s.local.Watch(ctx, WatchRequest{ExpectedBase: expectedBase, ExpectedHead: str("expected_head"), Service: str("service"), Operation: str("operation"), ControlOperation: str("control_operation"), Mode: str("mode"), Destination: str("destination"), SpecPath: str("spec_path"), Commit: str("commit")})
 	case "tessera_history":
 		if cursor, ok := args["route_cursor"].(string); ok {
 			return s.local.UncheckedRoutes(ctx, cursor, limit, int(offset))

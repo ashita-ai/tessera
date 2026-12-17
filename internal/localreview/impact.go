@@ -92,10 +92,36 @@ type ImpactSpec struct {
 	typeRanges   []OperationRange
 }
 
+// WatchArguments can be passed directly to tessera_watch. Only a listed
+// history commit can select a revision. Assertions never select one.
 type WatchArguments struct {
-	Service   string `json:"service"`
-	Operation string `json:"operation"`
-	SpecPath  string `json:"spec_path,omitempty"`
+	ExpectedBase     string `json:"expected_base,omitempty"`
+	ExpectedHead     string `json:"expected_head,omitempty"`
+	Commit           string `json:"commit,omitempty"`
+	ControlOperation string `json:"control_operation,omitempty"`
+	Service          string `json:"service"`
+	Operation        string `json:"operation"`
+	SpecPath         string `json:"spec_path,omitempty"`
+}
+
+// Copy before attaching session-specific arguments. Another page can use
+// the same scan through either history or an explicitly configured range.
+func (w *WatchArguments) forComparison(base, head, commit string) *WatchArguments {
+	if w == nil {
+		return nil
+	}
+	args := *w
+	args.ExpectedBase, args.Commit = base, commit
+	if commit == "" {
+		args.ExpectedHead = cmp.Or(head, "working_tree")
+	}
+	return &args
+}
+
+func scopeFindingWatches(findings []BriefFinding, base, head, commit string) {
+	for i := range findings {
+		findings[i].Watch = findings[i].Watch.forComparison(base, head, commit)
+	}
 }
 
 type impactQuery struct {
