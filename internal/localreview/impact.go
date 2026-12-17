@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"slices"
@@ -19,6 +20,7 @@ import (
 // Only immutable, pinned projects reuse an impact index. Hold coordinates
 // and identifiers, never the source tree, documents or parser diagnostics.
 type impactIndex struct {
+	dynamic       map[string]*DynamicPath
 	hits          map[reviewOperation]*ImpactHit
 	wireDefs      map[string][]wireDefHit
 	wireTruncated bool
@@ -29,6 +31,7 @@ type ImpactReport struct {
 	// Preflight correlates findings before the display limit. Keep these
 	// transient references out of the serialized result.
 	allMatches   []*ImpactHit
+	DynamicPath  *DynamicPath        `json:"dynamic_path,omitempty"`
 	QueryTracked *bool               `json:"query_tracked,omitempty"`
 	Scope        string              `json:"scope"`
 	Commit       string              `json:"commit,omitempty"`
@@ -160,7 +163,7 @@ func (p *Project) impactMany(ctx context.Context, targetCommit string, queries [
 		r := &reports[i]
 		*r = p.impactScope(targetCommit)
 		r.trace(index, q, min(limit, 20), offset)
-		if r.Total > 0 && !p.SourceOnly() && targetCommit == "" && !slices.Contains(files, q.file) {
+		if (r.Total > 0 || r.DynamicPath != nil) && !p.SourceOnly() && targetCommit == "" && !slices.Contains(files, q.file) {
 			files = append(files, q.file)
 		}
 		for _, hit := range r.Results {
@@ -183,7 +186,7 @@ func (p *Project) impactMany(ctx context.Context, targetCommit string, queries [
 		trackedFiles := strings.Split(string(out), "\x00")
 		for i, q := range queries {
 			r := &reports[i]
-			if r.Total == 0 {
+			if r.Total == 0 && r.DynamicPath == nil {
 				continue
 			}
 			if err != nil {
@@ -295,7 +298,7 @@ func buildImpactIndex(tree fs.FS, found *discovery.AutoDetectResult, queries []i
 		}
 		hit.Calls = append(hit.Calls, call)
 	}
-	index := &impactIndex{hits: hits}
+	index := &impactIndex{hits: hits, dynamic: dynamicPaths(found)}
 	reg := newEngineRegistry()
 	protos := map[string]protoFileSites{}
 	writes := map[string]map[int]string{}
@@ -626,6 +629,13 @@ func (r *ImpactReport) trace(index *impactIndex, q impactQuery, limit, offset in
 		r.Unknowns = append(r.Unknowns, "Some contracts failed validation. Literal declarations in those files are unverified.")
 	}
 	r.finish(limit, offset)
+	if r.Total == 0 && q.line > 0 && offset == 0 {
+		if d := index.dynamic[fmt.Sprintf("%s:%d", q.file, q.line)]; d != nil {
+			r.DynamicPath = d
+			r.NextAction = fmt.Sprintf("Check the runtime value of path segment %d at %s. Trace each candidate registration before attributing the request.", d.Segment, d.Call)
+			r.Unknowns = append(r.Unknowns, "Candidate routes share a path shape. The actual operation is unresolved and these candidates are excluded from caller evidence.")
+		}
+	}
 	if slices.ContainsFunc(r.Results, func(h *ImpactHit) bool {
 		return slices.ContainsFunc(h.Calls, func(c AgentCall) bool { return c.Read.Location != "" })
 	}) {

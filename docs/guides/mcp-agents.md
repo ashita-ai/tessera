@@ -203,7 +203,9 @@ Substitute the file and one-based line from your checkout. In a local source pre
 | `located` | Check `matched_by`, handler range and caller locations. Shared handlers can serve several operations. Pass `watch_arguments` to `tessera_watch` when available. |
 | `conflict` | Compare the repeated OpenAPI path or method lines. For example, if only one copy lists a 503 response, inspect the handler's timeout branch and test both clients before combining the entries. |
 | `incomplete` | Verify which contract owns the operation and repair parse errors before trusting a watch. |
-| `unresolved` | Retry without `line` or search with `tessera_context`. A missing match says nothing about safety. |
+| `unresolved` | Check `dynamic_path` for candidate registrations. Retry without `line` or search with `tessera_context`. A missing match says nothing about safety. |
+
+For an unresolved line with `dynamic_path`, inspect the client request at `call`. Count path segments from one after the leading slash. For example, in `/orders/{id}/assign/{kind}`, segment 4 might be `team` or `user`. Compare the runtime value with the listed registrations. These candidates never establish a caller or generate a watch. The diagnostic covers a single varying literal on one service, with two to five possible registrations and no explicit host or environment binding.
 
 The tool uses physical source coordinates. It recognizes direct call and registration lines, supported same-package Go handlers, decorated Python endpoints, explicit OpenAPI path and method declarations, Protobuf RPCs and GraphQL root fields. A shared Protobuf file can declare methods on different services. Each result uses the original file’s physical lines and the fully qualified method name. A matching method and path establish a route link only. Shared schemas, helpers, aliases, generated code and dynamic calls can be missed. A spec-only file lookup also works for other supported protocols. Each operation shows up to five locations of each kind, prioritizing the requested caller and distinct consumers. Search the operation in `tessera_context` for more call sites.
 

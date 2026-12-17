@@ -91,6 +91,13 @@ check_project() {
                  any(.call_sites[]; .location == "frontend/apps/main/src/api/index.js:364" and
                      .client_calls[0] == "frontend/apps/main/src/views/admin/macros/MacroList.vue:60" and
                      .possible_read == null)'
+            # A dynamic segment selects user or team at runtime. Neither
+            # registration is a verified caller match.
+            "$bin" preflight --local "$dir" frontend/apps/main/src/stores/conversation.js:954 > "$work/dynamic.json"
+            jq -e '.status == "unresolved" and (.watch_targets // [] | length == 0) and
+                .impact.total_matches == 0 and (.impact.dynamic_path |
+                    .segment == 6 and .call == "frontend/apps/main/src/api/index.js:302" and
+                    [.candidates[].registration] == ["cmd/handlers.go:68","cmd/handlers.go:67"])' "$work/dynamic.json" > /dev/null
             ;;
         immich)
             check_impact open-api/immich-openapi-specs.json 4148 "POST /assets" contract \

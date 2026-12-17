@@ -358,24 +358,25 @@ func addHTTPDependencies(apps []*serviceRecord, svcs map[string]*serviceRecord, 
 			if call.host == "" && call.env == "" && rec.language == "go" && strings.Count(strings.TrimSuffix(call.key, "/{}"), "/") == 1 && !configured[pair{rec.name, producer}] {
 				continue
 			}
-			if producer != "" && producer != rec.name {
-				// JS calls arrive in source order. The location has no column,
-				// so skip hints when several requests occupy the same line.
-				if (i == 0 || calls[i-1].location != call.location) && (i+1 == len(calls) || calls[i+1].location != call.location) {
-					clients := &signals[rec.name].clients
-					if reads := clients.reads[call.location]; len(reads) > 0 {
-						if res.ResponseReads == nil {
-							res.ResponseReads = map[string][]ResponseRead{}
-						}
-						res.ResponseReads[call.location] = reads
+			// JS calls arrive in source order. With no column, several calls on
+			// one line are ambiguous. Preserve client coordinates for unresolved
+			// requests too, but never attribute a property read to a missing route.
+			if (i == 0 || calls[i-1].location != call.location) && (i+1 == len(calls) || calls[i+1].location != call.location) {
+				clients := &signals[rec.name].clients
+				if sites := clients.invocations[call.location]; len(sites) > 0 {
+					if res.ClientCalls == nil {
+						res.ClientCalls = map[string][]string{}
 					}
-					if sites := clients.invocations[call.location]; len(sites) > 0 {
-						if res.ClientCalls == nil {
-							res.ClientCalls = map[string][]string{}
-						}
-						res.ClientCalls[call.location] = sites
-					}
+					res.ClientCalls[call.location] = sites
 				}
+				if reads := clients.reads[call.location]; producer != "" && producer != rec.name && len(reads) > 0 {
+					if res.ResponseReads == nil {
+						res.ResponseReads = map[string][]ResponseRead{}
+					}
+					res.ResponseReads[call.location] = reads
+				}
+			}
+			if producer != "" && producer != rec.name {
 				edges = append(edges, domain.InferredDepInfo{
 					Consumer: rec.name, Producer: producer, OperationKey: op, Source: "code:http", Evidence: call.location,
 				})

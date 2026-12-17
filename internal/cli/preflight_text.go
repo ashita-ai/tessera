@@ -43,6 +43,12 @@ func writePreflightText(w io.Writer, r localreview.PreflightReport) error {
 	}
 	writeTrace := func(impact *localreview.ImpactReport) {
 		line("Trace  %s  ·  %d of %d operations", impact.Status, len(impact.Results), impact.Total)
+		if d := impact.DynamicPath; d != nil {
+			line("  Unresolved path segment %d at %s", d.Segment, d.Call)
+			for _, c := range d.Candidates {
+				line("    Candidate %s  ·  %s at %s", d.Service, c.Route, c.Registration)
+			}
+		}
 		for _, h := range impact.Results {
 			line("  %s  ·  %s  ·  %s", h.Operation, h.Service, h.Contract)
 			for _, c := range h.Calls {

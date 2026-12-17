@@ -46,6 +46,13 @@ export interface ImpactHit {
   handler_write?: { line: number; key: string; named_in_success_response: boolean; allows_additional_properties: boolean };
 }
 export interface ImpactReport {
+  dynamic_path?: {
+    consumer: string;
+    call: string;
+    service: string;
+    segment: number;
+    candidates: { route: string; registration: string }[];
+  };
   scope: "commit" | "working_tree" | "workspace";
   commit?: string;
   query_tracked?: boolean;

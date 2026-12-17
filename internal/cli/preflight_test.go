@@ -167,3 +167,25 @@ func list(w http.ResponseWriter, r *http.Request){
 		}
 	}
 }
+
+func TestPreflightDynamicPathText(t *testing.T) {
+	p := newRangeFixture(t)
+	p.write("services/catalog/routes.ts", "router.get('/sort/name', byName)\nrouter.get('/sort/date', byDate)\n")
+	p.write("services/browser/api.js", "fetch(`/sort/${column}?secret=omit-me`)")
+	p.save()
+	cmd := NewRootCmd()
+	cmd.SetArgs([]string{"preflight", "--local", p.dir, "-f", "text", "services/browser/api.js:1"})
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	if err := cmd.ExecuteContext(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	for _, part := range []string{"unresolved", "0 of 0 operations", "Unresolved path segment 2", "Candidate catalog", "GET /sort/date at services/catalog/routes.ts:2", "GET /sort/name at services/catalog/routes.ts:1"} {
+		if !strings.Contains(out.String(), part) {
+			t.Errorf("missing %s in %s", part, out.String())
+		}
+	}
+	if strings.Contains(out.String(), "omit-me") {
+		t.Fatal("query value in text output")
+	}
+}

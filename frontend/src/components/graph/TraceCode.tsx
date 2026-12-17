@@ -187,6 +187,21 @@ function TraceResults({ input, session }: { input: ImpactQuery; session: string 
         <span role="status">{range.start}–{range.end} of {report.total_matches}</span>
         <button className={action} disabled={!range.next} onClick={() => setOffset(range.next ?? 0)}>Next</button>
       </div>}
+      {report.status === "unresolved" && report.dynamic_path && (
+        <section aria-label="Candidate routes" className="space-y-2 rounded-lg border border-amber/30 bg-amber-dim p-4 [overflow-wrap:anywhere]">
+          <h3 className="font-semibold text-amber">Check path segment {report.dynamic_path.segment}</h3>
+          <p>{report.dynamic_path.consumer} builds the URL at <Coordinate file={report.dynamic_path.call}>{report.dynamic_path.call}</Coordinate>.
+            {" "}These {report.dynamic_path.service} routes fit the pattern. Check which one receives the request.</p>
+          <ul className="divide-y divide-line">
+            {report.dynamic_path.candidates.map(candidate => (
+              <li className="flex flex-wrap justify-between gap-2 py-1" key={candidate.route}>
+                <code>{candidate.route}</code>
+                <Coordinate file={candidate.registration}>{candidate.registration}</Coordinate>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
       {report.results.map(hit => <Evidence key={JSON.stringify([hit.service, hit.operation])} hit={hit} />)}
       <p className="font-medium text-t1">{report.status === "located" && !report.results.some(hit => hit.handler_write && !hit.handler_write.named_in_success_response)
         ? "Check the listed callers against the proposed change. A call alone cannot prove which fields the client needs."
