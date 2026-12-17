@@ -23,6 +23,7 @@ type LocalProject interface {
 }
 
 const MaxPreflightLocations = 8
+const MaxPreflightResults = 10
 
 // TrafficRow is an aggregate from request completion logs. Never accept
 // payloads, identities, URLs or arbitrary telemetry attributes.
@@ -136,7 +137,7 @@ var sourcePreflightTool = toolSpec{
 		"locations": preflightLocations,
 		"file":      preflightFile,
 		"line":      preflightLine,
-		"limit":     map[string]any{"type": "integer", "minimum": 1, "maximum": 10, "description": "Maximum items to show, default 5."},
+		"limit":     map[string]any{"type": "integer", "minimum": 1, "maximum": MaxPreflightResults, "description": "Maximum items to show, default 5."},
 	}),
 }
 
@@ -150,7 +151,7 @@ var localTools = []toolSpec{
 		"line":          preflightLine,
 		"commit":        textArg("Optional full head_commit returned by tessera_history or tessera_preflight in this session. Compares that commit to its first parent."),
 		"freeze":        map[string]any{"type": "boolean", "description": "Use the compatibility freeze gate. Missing HTTP registrations, removed or newly optional Go response keys, literal JSON type changes, Go JSON advisories and incomplete comparisons also fail. Pins the working tree baseline on first use for this session."},
-		"limit":         map[string]any{"type": "integer", "minimum": 1, "maximum": 10, "description": "Maximum items to show, default 5."},
+		"limit":         map[string]any{"type": "integer", "minimum": 1, "maximum": MaxPreflightResults, "description": "Maximum items to show, default 5."},
 	})},
 	{Name: "tessera_context", Description: "Before editing, locate likely consumers, providers, registered handlers and API files in the selected local inputs. Search by service, file, operation, generated Python SDK method, Java message name or opcode, or concrete path checked by an Axum handler. Compare aggregate request logs with traffic. No live queries.", InputSchema: localSchema(map[string]any{
 		"traffic":      trafficRows,

@@ -76,3 +76,48 @@ func TestTrafficErrorPreflight(t *testing.T) {
 		t.Fatal(reply)
 	}
 }
+
+func TestTrafficSharedRegistration(t *testing.T) {
+	p := newRangeFixture(t)
+	const file = "services/media/main.go"
+	p.write(file, `package main
+func install(){
+ for _,kind:=range []string{"audio","books","video"} {
+  mux.HandleFunc("POST /upload/"+kind,upload)
+ }
+ mux.HandleFunc("GET /health",health)
+}
+`)
+	p.save()
+	p.write("notes.md", "update")
+	head := p.save()
+	// The alphabetically first route shares the line but had no failures.
+	const traffic = `{"name":"tessera_context","arguments":{"traffic":[{"route":"POST /upload/video","status":503,"count":3},{"route":"POST /upload/books","status":500,"count":1},{"route":"POST /upload/audio","status":200,"count":100}]}}`
+	var data localreview.TrafficReport
+	reply := localSession(t, p.dir, []string{traffic}, "--head", head)[0].Result
+	if reply.Failed || json.Unmarshal(reply.Structured, &data) != nil || data.ServerErrors == nil || data.ServerErrors.Records != 4 || data.ServerErrors.Unlocated != 0 {
+		t.Fatal(string(reply.Structured))
+	}
+	q := data.ServerErrors.Preflight
+	if q == nil || len(q.Locations) != 1 || q.Locations[0].File != file || q.Locations[0].Line != 4 || q.Limit != 3 {
+		t.Fatalf("wrong preflight %+v", q)
+	}
+	args, err := json.Marshal(q)
+	if err != nil {
+		t.Fatal(err)
+	}
+	calls := []string{traffic, `{"name":"tessera_preflight","arguments":` + string(args) + "}"}
+	checked := preflightReply(t, localSession(t, p.dir, calls, "--head", head)[1])
+	if len(checked.Locations) != 1 || checked.Head != head || checked.Gate != "pass" {
+		t.Fatal(checked)
+	}
+	impact := checked.Locations[0].Impact
+	if impact.NextOffset != 0 || len(impact.Results) != 3 {
+		t.Fatal(impact)
+	}
+	for i, op := range []string{"POST /upload/audio", "POST /upload/books", "POST /upload/video"} {
+		if impact.Results[i].Operation != op {
+			t.Fatal(impact.Results[i])
+		}
+	}
+}

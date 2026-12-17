@@ -98,3 +98,18 @@ func TestTrafficErrorLocations(t *testing.T) {
 		t.Fatal("4xx counted as server errors")
 	}
 }
+
+func TestTrafficBatchWidth(t *testing.T) {
+	var source CheckoutContext
+	for i := range 13 {
+		hit := ContextHit{Producer: "example", Operation: fmt.Sprintf("GET /media/%d", i), Registration: "main.go:4"}
+		source.Results = append(source.Results, hit, hit)
+	}
+	source.Results = append(source.Results, ContextHit{Producer: "example", Operation: "POST /media", Registration: "main.go:7"})
+	for op, limit := range map[string]int{"GET /media/9": 10, "POST /media": 1} {
+		report := matchTraffic(source, []mcp.TrafficRow{{Route: op, Status: 503, Count: 1}})
+		if got := report.ServerErrors.Preflight.Limit; got != limit {
+			t.Fatalf("%s: width %d, want %d", op, got, limit)
+		}
+	}
+}

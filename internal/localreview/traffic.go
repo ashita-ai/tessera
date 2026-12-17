@@ -45,7 +45,7 @@ type TrafficErrors struct {
 
 // Only use coordinates already found in the candidate tree. A row can
 // identify a registration without identifying the cause of an error.
-func (r *TrafficReport) collectServerErrors() {
+func (r *TrafficReport) collectServerErrors(widths map[string]int) {
 	var group TrafficErrors
 	counts := map[mcp.SourceLocation]int64{}
 	var sites []mcp.SourceLocation
@@ -81,7 +81,16 @@ func (r *TrafficReport) collectServerErrors() {
 		})
 		n := min(mcp.MaxPreflightLocations, len(sites))
 		group.Omitted = len(sites) - n
-		group.Preflight = &TrafficPreflight{Locations: sites[:n], Limit: 1}
+		// Several routes can share a registration, including operations
+		// with no supplied errors that sort before the failing ones.
+		limit := 1
+		for _, loc := range sites[:n] {
+			limit = max(limit, widths[fmt.Sprintf("%s:%d", loc.File, loc.Line)])
+		}
+		if limit > 1 {
+			r.Unknowns = append(r.Unknowns, "Multiple operations share a registration line. Match each 5xx result by producer and operation. If impact.next_offset is present, continue with tessera_impact using that file, line and offset.")
+		}
+		group.Preflight = &TrafficPreflight{Locations: sites[:n], Limit: min(limit, mcp.MaxPreflightResults)}
 		r.Unknowns = append(r.Unknowns, "Check 5xx registrations with tessera_preflight in this session. Counts order the locations. A static match cannot establish cause or a healthy control.")
 	}
 }
@@ -172,6 +181,7 @@ func matchTraffic(source CheckoutContext, rows []mcp.TrafficRow) TrafficReport {
 	// Deduplicate repeated caller hits without combining different producers,
 	// routes or source locations. Never infer an endpoint from a concrete ID.
 	index := map[string]map[routeIdentity]ContextHit{}
+	widths := map[string]int{}
 	for _, hit := range source.Results {
 		if hit.Registration == "" {
 			continue
@@ -184,7 +194,11 @@ func matchTraffic(source CheckoutContext, rows []mcp.TrafficRow) TrafficReport {
 		if index[shape] == nil {
 			index[shape] = map[routeIdentity]ContextHit{}
 		}
-		index[shape][routeIdentity{hit.Producer, op, hit.Registration}] = hit
+		id := routeIdentity{hit.Producer, op, hit.Registration}
+		if _, seen := index[shape][id]; !seen {
+			widths[hit.Registration]++
+		}
+		index[shape][id] = hit
 	}
 	groups := map[reviewOperation]int{}
 	for i, row := range rows {
@@ -232,6 +246,6 @@ func matchTraffic(source CheckoutContext, rows []mcp.TrafficRow) TrafficReport {
 			result.Matched += row.Count
 		}
 	}
-	result.collectServerErrors()
+	result.collectServerErrors(widths)
 	return result
 }

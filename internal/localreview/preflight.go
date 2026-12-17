@@ -80,7 +80,7 @@ func (p *Project) Check(ctx context.Context, req mcp.PreflightRequest) (Prefligh
 	if limit <= 0 {
 		limit = 5
 	}
-	limit = min(limit, 10)
+	limit = min(limit, mcp.MaxPreflightResults)
 	if req.File != "" || req.Locations != nil {
 		return p.preflightLocations(ctx, req, limit)
 	}
