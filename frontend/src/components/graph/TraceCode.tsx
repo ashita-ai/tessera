@@ -3,7 +3,7 @@ import { Link, useSearchParams } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { api } from "@/lib/api";
 import { cn, extractErrorMessage } from "@/lib/utils";
-import { impactHandoff, lineLabel, parseLocation, responseDifferences, traceOptions, tracePage, traceSearch, type ImpactHit, type ImpactQuery, type ImpactReport } from "@/lib/impact";
+import { impactHandoff, lineLabel, parseLocation, responseDifferences, traceOptions, tracePage, traceSearch, type ImpactHit, type ImpactQuery, type ImpactReport, type ResponseRead } from "@/lib/impact";
 import { CopyIcon } from "@/components/shared/Icons";
 import { useToast } from "@/components/shared/Toast";
 import { WatchButton } from "./OperationWatches";
@@ -20,6 +20,19 @@ function Coordinate({ file, children }: { file: string; children: string }) {
   if (!parseLocation(file)) return <code>{children}</code>;
   return <Link to={{ search: traceSearch(params, file) }} title={file}
     className="font-mono text-accent hover:underline">{children}</Link>;
+}
+
+function ReadEvidence({ read, site }: { read: ResponseRead; site: string }) {
+  const origin = read.client_call ?? site;
+  return (
+    <div className="mt-2 space-y-1 border-l-2 border-accent/40 pl-3">
+      {read.client_call && <p>Client call · <Coordinate file={read.client_call}>{lineLabel(site, read.client_call)}</Coordinate></p>}
+      {read.body !== read.client_call && <p>{read.client_call ? "Result" : "Response body"} · <Coordinate file={read.body}>{lineLabel(origin, read.body)}</Coordinate></p>}
+      <p>Possible read of <code className="font-semibold text-t1">{read.field}</code> ·{" "}
+        <Coordinate file={read.location}>{lineLabel(origin, read.location)}</Coordinate>
+      </p>
+    </div>
+  );
 }
 
 function Evidence({ hit }: { hit: ImpactHit }) {
@@ -63,6 +76,14 @@ function Evidence({ hit }: { hit: ImpactHit }) {
               <p>Registered at <Coordinate file={location}>{location}</Coordinate></p>
             </div>)}
           </div>}
+          {!!hit.response_keys?.length && <div>
+            <h3 className={eyebrow}>Go response keys</h3>
+            {hit.response_keys.map(key => <div key={key.location + key.field} className="mb-2 space-y-1">
+              <p><code className="font-semibold text-t1">{key.field}</code> · <Coordinate file={key.location}>{key.location}</Coordinate></p>
+              <p>Encoded at <code>{key.encode}</code></p>
+            </div>)}
+            {!!hit.omitted_response_keys && <p>{hit.omitted_response_keys} more keys omitted.</p>}
+          </div>}
           {hit.contracts?.map(({ path, declarations, definition, valid }) => {
             const differences = responseDifferences(declarations ?? []);
             return <div key={path}>
@@ -92,14 +113,12 @@ function Evidence({ hit }: { hit: ImpactHit }) {
           <ul className="divide-y divide-line">
             {hit.call_sites.map(site => <li className="py-2 first:pt-0" key={JSON.stringify(site)}>
               <p className="font-semibold text-t1">{site.consumer}</p><Coordinate file={site.location}>{site.location}</Coordinate>
-              {site.possible_read && (
-                <div className="mt-2 space-y-1 border-l-2 border-accent/40 pl-3">
-                  <p>Response body · <Coordinate file={site.possible_read.body}>{lineLabel(site.location, site.possible_read.body)}</Coordinate></p>
-                  <p>Possible read of <code className="font-semibold text-t1">{site.possible_read.field}</code> ·{" "}
-                    <Coordinate file={site.possible_read.location}>{lineLabel(site.location, site.possible_read.location)}</Coordinate>
-                  </p>
-                </div>
-              )}
+              {site.possible_read && <ReadEvidence site={site.location} read={site.possible_read} />}
+              {!!site.additional_reads?.length && <details className="mt-2">
+                <summary className="cursor-pointer text-accent">More possible reads ({site.additional_reads.length})</summary>
+                {site.additional_reads.map((read, i) => <ReadEvidence key={i} site={site.location} read={read} />)}
+                {!!site.omitted_reads && <p className="mt-2">{site.omitted_reads} more reads omitted.</p>}
+              </details>}
             </li>)}
           </ul>
           {!!hit.omitted_sites && <p className="mt-2 text-t3">{hit.omitted_sites} additional {hit.omitted_sites === 1 ? "location" : "locations"} omitted.</p>}

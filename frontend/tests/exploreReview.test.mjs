@@ -376,3 +376,46 @@ test("route checks distinguish response keys, missing registrations and coverage
   assert.ok(routeResult({ ...empty, route_scan: { ...scan, response_maps: {} } }).error);
   assert.equal(routeAdvisory(routeResult({ ...empty, route_scan: { ...scan, commit: "wrong" } }).scan), undefined);
 });
+
+test("a review waits for its trace while another session stays independent", async t => {
+  const trace = Promise.withResolvers();
+  const requests = [];
+  t.mock.method(globalThis, "fetch", async (url, { headers }) => {
+    requests.push([url, headers["X-Tessera-Session"]]);
+    if (url.endsWith("impact")) return trace.promise;
+    return Response.json(empty);
+  });
+  const signal = new AbortController().signal;
+  const pending = api.exploreImpact({ file: "client.ts" }, signal, "local");
+  const review = api.exploreReview(signal, "local");
+  await api.exploreReview(signal, "second");
+  assert.deepEqual(requests, [
+    ["/api/v1/explore/impact", "local"],
+    ["/api/v1/explore/review", "second"],
+  ]);
+  trace.resolve(Response.json({ code: "IMPACT_UNAVAILABLE" }, { status: 422 }));
+  await assert.rejects(pending, error => error.status === 422);
+  assert.deepEqual(await review, empty);
+  assert.deepEqual(requests.slice(2), [["/api/v1/explore/review", "local"]]);
+});
+
+test("cancelling a queued check skips its request and keeps later checks in order", async t => {
+  const trace = Promise.withResolvers();
+  const requests = [];
+  t.mock.method(globalThis, "fetch", async url => {
+    requests.push(url);
+    return url.endsWith("impact") ? trace.promise : Response.json(empty);
+  });
+  const signal = new AbortController().signal;
+  const pending = api.exploreImpact({ file: "client.ts" }, signal, "local");
+  const controller = new AbortController();
+  const history = api.exploreHistory(controller.signal, "local");
+  const review = api.exploreReview(signal, "local");
+  controller.abort();
+  assert.deepEqual(requests, ["/api/v1/explore/impact"]);
+  trace.resolve(Response.json({}));
+  await pending;
+  await assert.rejects(history, { name: "AbortError" });
+  await review;
+  assert.deepEqual(requests, ["/api/v1/explore/impact", "/api/v1/explore/review"]);
+});

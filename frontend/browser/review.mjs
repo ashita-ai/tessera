@@ -19,7 +19,17 @@ export function prepareReview(cwd) {
   const restore = () => {
     mkdirSync(join(cwd, "services/app"), { recursive: true });
     mkdirSync(join(cwd, "services/catalog"), { recursive: true });
-    writeFileSync(join(cwd, "services/app/client.ts"), "fetch('/books/42')\n");
+    writeFileSync(join(cwd, "services/app/client.ts"), `export async function book() { const r = await fetch('/books/42');
+  return r.json();
+}
+`);
+    writeFileSync(join(cwd, "services/app/page.ts"), `import { book } from "./client";
+async function render() {
+  const data = await book();
+  const title = data.title;
+  return show(title, data.author);
+}
+`);
     writeFileSync(handler, "router.get('/books/:id', read)\nrouter.get('/ready', ready)\n");
     writeFileSync(join(cwd, "services/catalog/deploy.yaml"), `apiVersion: apps/v1
 kind: Deployment

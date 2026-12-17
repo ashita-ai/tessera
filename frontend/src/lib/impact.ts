@@ -12,7 +12,7 @@ interface Declaration {
   method_line?: number;
   responses?: string[];
 }
-export interface ResponseRead { field: string; body: string; location: string }
+export interface ResponseRead { client_call?: string; field: string; body: string; location: string }
 
 export interface ImpactHit {
   service: string;
@@ -25,7 +25,11 @@ export interface ImpactHit {
     consumer: string;
     location: string;
     possible_read?: ResponseRead;
+    additional_reads?: ResponseRead[];
+    omitted_reads?: number;
   }[];
+  response_keys?: { field: string; location: string; encode: string }[];
+  omitted_response_keys?: number;
   omitted_sites?: number;
   watch_arguments?: WatchTarget;
   handler_write?: { line: number; key: string; named_in_success_response: boolean; allows_additional_properties: boolean };
@@ -33,6 +37,7 @@ export interface ImpactHit {
 export interface ImpactReport {
   scope: "commit" | "working_tree" | "workspace";
   commit?: string;
+  query_tracked?: boolean;
   status: "located" | "conflict" | "incomplete" | "unresolved";
   total_matches: number;
   next_offset?: number;

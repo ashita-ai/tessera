@@ -961,24 +961,41 @@ function localPost(signal: AbortSignal, sessionId: string): RequestInit {
   return { method: "POST", signal, cache: "no-store", headers: { "X-Tessera-Session": sessionId } };
 }
 
+// Explore permits one local comparison at a time. A review opened while
+// a trace is pending should wait for it. Never replay a failed request.
+const localChecks = new Map<string, Promise<void>>();
+function localCheck<T>(session: string, signal: AbortSignal, run: () => Promise<T>): Promise<T> {
+  const pending = localChecks.get(session);
+  const result = pending ? pending.then(() => {
+    signal.throwIfAborted();
+    return run();
+  }) : run();
+  const clear = () => {
+    if (localChecks.get(session) === done) localChecks.delete(session);
+  };
+  const done = result.then(clear, clear);
+  localChecks.set(session, done);
+  return result;
+}
+
 export const api = {
   // Health & Stats
   health: () => req<HealthResponse>("/healthz"),
   exploreScan: (signal?: AbortSignal) => req<DiscoverScanResult>("/api/v1/explore/scan", { signal, cache: "no-store" }),
   exploreImpact: (input: ImpactQuery, signal: AbortSignal, sessionId: string) =>
-    req<ImpactReport>("/api/v1/explore/impact", {
+    localCheck(sessionId, signal, () => req<ImpactReport>("/api/v1/explore/impact", {
       ...localPost(signal, sessionId), body: JSON.stringify(input),
-    }),
+    })),
   exploreWatches: (input: WatchFile, signal: AbortSignal, sessionId: string) =>
-    req<WatchPreview>("/api/v1/explore/watches", {
+    localCheck(sessionId, signal, () => req<WatchPreview>("/api/v1/explore/watches", {
       ...localPost(signal, sessionId), body: JSON.stringify(input),
-    }),
+    })),
   exploreFreeze: (signal: AbortSignal, sessionId: string) =>
-    req<ExploreReview>("/api/v1/explore/review?freeze=true", localPost(signal, sessionId)),
+    localCheck(sessionId, signal, () => req<ExploreReview>("/api/v1/explore/review?freeze=true", localPost(signal, sessionId))),
   exploreHistory: (signal: AbortSignal, sessionId: string) =>
-    req<ExploreHistory>("/api/v1/explore/history", localPost(signal, sessionId)),
+    localCheck(sessionId, signal, () => req<ExploreHistory>("/api/v1/explore/history", localPost(signal, sessionId))),
   exploreReview: (signal: AbortSignal, sessionId: string, routes = false, history?: string) =>
-    req<ExploreReview>(`/api/v1/explore/review${buildQuery({ history, routes: routes || undefined })}`, localPost(signal, sessionId)),
+    localCheck(sessionId, signal, () => req<ExploreReview>(`/api/v1/explore/review${buildQuery({ history, routes: routes || undefined })}`, localPost(signal, sessionId))),
   stats: () => req<StatsResponse>("/api/v1/stats"),
 
   // Teams
