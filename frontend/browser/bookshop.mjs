@@ -17,7 +17,7 @@ try {
     const data = JSON.parse(await text("captures"));
     const next = page.locator("#next");
     const freeze = page.getByRole("switch");
-    for (const name of ["original", "rename", "source", "optional", "both"]) {
+    for (const name of ["original", "rename", "source", "array", "optional", "both"]) {
       const capture = data[name];
       assert.equal(await page.locator('.step[aria-pressed="true"]').getAttribute("data-case"), name);
       assert.deepEqual(JSON.parse(await text("payload")), capture.book);
@@ -27,9 +27,17 @@ try {
       assert.equal(JSON.parse(await text("watchRaw")).target.signal, capture.watch.target.signal);
       assert.ok((await text("commands")).includes("--example " + name));
       assert.equal((await text("specSource")).includes("−"), name === "rename");
-      assert.equal((await text("goSource")).includes("−"), name === "source" || name === "optional" || name === "rename");
+      assert.equal((await text("goSource")).includes("−"), name === "source" || name === "array" || name === "optional" || name === "rename");
       const empty = page.getByRole("checkbox", { name: "Use an empty title" });
       assert.equal(await empty.isVisible(), name === "optional");
+      if (name === "array") {
+        assert.equal(await text("bookTitle"), "TypeError");
+        assert.match(await text("clientMessage"), /is an array/);
+        assert.match(await text("evidenceContext"), /GO_RESPONSE_TYPE_CHANGED/);
+        const [writer, caller] = JSON.parse(await text("raw")).preflight.findings[0].evidence;
+        assert.deepEqual([writer.base_type, writer.target_type], ["string", "array"]);
+        assert.equal(caller.possible_read.field, "title");
+      }
       if (name === "optional") {
         await empty.check();
         assert.deepEqual(JSON.parse(await text("payload")), capture.empty.book);
@@ -70,6 +78,10 @@ try {
     assert.equal(await text("score"), "2 of 3 responses render correctly");
     assert.equal(await text("bookTitle"), "THE GLASS SEA");
     assert.equal(await page.locator("details[open]").count(), 0);
+    await page.goto(new URL("../../docs/bookshop.html?case=array", import.meta.url).href);
+    assert.match(await text("evidenceContext"), /GO_RESPONSE_TYPE_CHANGED/);
+    await page.goto(new URL("../../docs/bookshop.html?case=constructor", import.meta.url).href);
+    assert.equal(await text("bookTitle"), "THE GLASS SEA");
     assert.deepEqual(errors, []);
     await page.close();
     console.log("Verified offline bookshop walkthrough and rollout test at " + width + "px.");

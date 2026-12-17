@@ -46,7 +46,7 @@ h1 {font-size:clamp(40px,4.3vw,64px); letter-spacing:-.048em}
 h1 i {color:var(--pine); font-weight:500}
 .hero p,.lede {color:var(--muted); margin-top:10px; font-size:17px; max-width:850px}
 .hero code,.lede code {color:var(--ink); font-weight:600; font-size:.94em}
-.selector {display:grid; grid-template-columns:repeat(5,minmax(0,1fr)); gap:8px; padding:0; margin:0 0 18px; border:0}
+.selector {display:grid; grid-template-columns:repeat(6,minmax(0,1fr)); gap:8px; padding:0; margin:0 0 18px; border:0}
 .step {border:1px solid #cbd4cb; border-radius:10px; padding:13px 16px; display:flex; align-items:center; gap:12px; font-weight:560; font-size:15px; line-height:1.2; text-align:left; background:var(--card)}
 .step .num {font-family:var(--mono); color:var(--muted); font-size:13px}
 .step:hover {border-color:var(--pine)}
@@ -171,6 +171,9 @@ footer a {flex:none}
   .lab {gap:20px; padding:20px}
   .tests {padding-left:20px}
 }
+@media(min-width:761px) and (max-width:1080px) {
+  .selector {grid-template-columns:repeat(3,minmax(0,1fr))}
+}
 @media(max-width:760px) {
   main,.top,footer {width:min(92%,560px)}
   .top {min-height:62px}
@@ -178,7 +181,6 @@ footer a {flex:none}
   .hero {padding:24px 0 20px}
   .hero p {font-size:15px}
   h1 {font-size:clamp(31px,8vw,42px); line-height:1.1}
-  .selector .step:last-child {grid-column:span 2;justify-content:center}
   .selector {grid-template-columns:1fr 1fr; gap:7px; margin-bottom:13px}
   .step {padding:13px 12px; min-height:45px}
   .step .num {font-size:12px}
@@ -270,8 +272,9 @@ footer a {flex:none}
       <button class="step" data-case="original" aria-pressed="true"><span class="num">01</span>Original API</button>
       <button class="step" data-case="rename" aria-pressed="false"><span class="num">02</span>Rename title</button>
       <button class="step" data-case="source" aria-pressed="false"><span class="num">03</span>Change code only</button>
-      <button class="step" data-case="optional" aria-pressed="false"><span class="num">04</span>Omit empty title</button>
-      <button class="step" data-case="both" aria-pressed="false"><span class="num">05</span>Keep both keys</button>
+      <button class="step" data-case="array" aria-pressed="false"><span class="num">04</span>Return a list</button>
+      <button class="step" data-case="optional" aria-pressed="false"><span class="num">05</span>Omit empty title</button>
+      <button class="step" data-case="both" aria-pressed="false"><span class="num">06</span>Keep both keys</button>
     </div>
     <div class="board" id="board">
       <div class="stage">
@@ -472,7 +475,7 @@ node --experimental-strip-types "$shop/try.mjs" --base</pre>
       "Mira Vale"
     ],
     "storefront": "THE GLASS SEA",
-    "handler": "func book(w http.ResponseWriter, r *http.Request) {\n\tw.Header().Set(\"Content-Type\", \"application/json\")\n\tjson.NewEncoder(w).Encode(map[string]string{\n\t\t\"id\":    r.PathValue(\"id\"),\n\t\t\"title\": \"The Glass Sea\",\n\t})\n}",
+    "handler": "func book(w http.ResponseWriter, r *http.Request) {\n\tw.Header().Set(\"Content-Type\", \"application/json\")\n\tjson.NewEncoder(w).Encode(map[string]any{\n\t\t\"id\":    r.PathValue(\"id\"),\n\t\t\"title\": \"The Glass Sea\",\n\t})\n}",
     "schemaLine": 15,
     "schema": "required: [id, title]\nproperties:\n  id: {type: string}\n  title: {type: string}",
     "preflight": {
@@ -481,6 +484,7 @@ node --experimental-strip-types "$shop/try.mjs" --base</pre>
       "impact": {
         "response_keys": [
           {
+            "json_type": "string",
             "field": "title",
             "location": "services/catalog/main.go:19",
             "encode": "services/catalog/main.go:17"
@@ -585,7 +589,7 @@ node --experimental-strip-types "$shop/try.mjs" --base</pre>
       "Mira Vale"
     ],
     "storefront": "TypeError",
-    "handler": "func book(w http.ResponseWriter, r *http.Request) {\n\tw.Header().Set(\"Content-Type\", \"application/json\")\n\tjson.NewEncoder(w).Encode(map[string]string{\n\t\t\"id\":    r.PathValue(\"id\"),\n\t\t\"name\":  \"The Glass Sea\",\n\t})\n}",
+    "handler": "func book(w http.ResponseWriter, r *http.Request) {\n\tw.Header().Set(\"Content-Type\", \"application/json\")\n\tjson.NewEncoder(w).Encode(map[string]any{\n\t\t\"id\":    r.PathValue(\"id\"),\n\t\t\"name\":  \"The Glass Sea\",\n\t})\n}",
     "schemaLine": 15,
     "schema": "required: [id, name]\nproperties:\n  id: {type: string}\n  name: {type: string}",
     "preflight": {
@@ -710,7 +714,7 @@ node --experimental-strip-types "$shop/try.mjs" --base</pre>
       "Mira Vale"
     ],
     "storefront": "TypeError",
-    "handler": "func book(w http.ResponseWriter, r *http.Request) {\n\tw.Header().Set(\"Content-Type\", \"application/json\")\n\tjson.NewEncoder(w).Encode(map[string]string{\n\t\t\"id\":    r.PathValue(\"id\"),\n\t\t\"name\":  \"The Glass Sea\",\n\t})\n}",
+    "handler": "func book(w http.ResponseWriter, r *http.Request) {\n\tw.Header().Set(\"Content-Type\", \"application/json\")\n\tjson.NewEncoder(w).Encode(map[string]any{\n\t\t\"id\":    r.PathValue(\"id\"),\n\t\t\"name\":  \"The Glass Sea\",\n\t})\n}",
     "schemaLine": 15,
     "schema": "required: [id, title]\nproperties:\n  id: {type: string}\n  title: {type: string}",
     "preflight": {
@@ -788,6 +792,161 @@ node --experimental-strip-types "$shop/try.mjs" --base</pre>
         "status": "changed",
         "reasons": [
           "GO_RESPONSE_KEY_REMOVED title at services/catalog/main.go:19"
+        ],
+        "evidence_from": "base",
+        "registration": "services/catalog/main.go:10",
+        "spec_path": "services/catalog/openapi.yaml",
+        "call_sites": [
+          {
+            "possible_read": {
+              "field": "title",
+              "body": "services/storefront/client.ts:3",
+              "location": "services/storefront/client.ts:4"
+            },
+            "consumer": "storefront",
+            "location": "services/storefront/client.ts:2"
+          }
+        ]
+      },
+      "control": {
+        "signal": "none",
+        "operation": "GET /authors",
+        "status": "unchanged",
+        "reasons": [],
+        "evidence_from": "base",
+        "registration": "services/catalog/main.go:11",
+        "spec_path": "services/catalog/openapi.yaml",
+        "call_sites": [],
+        "unknown": "No static caller located. This does not establish that the operation is unused."
+      }
+    }
+  },
+  "array": {
+    "book": {
+      "id": "42",
+      "title": [
+        "The Glass Sea"
+      ]
+    },
+    "authors": [
+      "Mira Vale"
+    ],
+    "storefront": "TypeError",
+    "handler": "func book(w http.ResponseWriter, r *http.Request) {\n\tw.Header().Set(\"Content-Type\", \"application/json\")\n\tjson.NewEncoder(w).Encode(map[string]any{\n\t\t\"id\":    r.PathValue(\"id\"),\n\t\t\"title\": []string{\"The Glass Sea\"},\n\t})\n}",
+    "schemaLine": 15,
+    "schema": "required: [id, title]\nproperties:\n  id: {type: string}\n  title: {type: string}",
+    "preflight": {
+      "status": "needs_review",
+      "gate": "pass",
+      "impact": {
+        "response_keys": [
+          {
+            "json_type": "array",
+            "field": "title",
+            "location": "services/catalog/main.go:19",
+            "encode": "services/catalog/main.go:17"
+          }
+        ],
+        "service": "catalog",
+        "operation": "GET /books/{id}",
+        "matched_by": [
+          "response_read"
+        ],
+        "contract_state": "matched",
+        "registrations": [
+          {
+            "location": "services/catalog/main.go:10",
+            "handler": {
+              "file": "services/catalog/main.go",
+              "name": "book",
+              "start": 15,
+              "end": 21
+            }
+          }
+        ],
+        "contracts": [
+          {
+            "path": "services/catalog/openapi.yaml",
+            "valid": true,
+            "declarations": [
+              {
+                "path_line": 4,
+                "method_line": 5,
+                "responses": [
+                  "200"
+                ]
+              }
+            ]
+          }
+        ],
+        "call_sites": [
+          {
+            "possible_read": {
+              "field": "title",
+              "body": "services/storefront/client.ts:3",
+              "location": "services/storefront/client.ts:4"
+            },
+            "provenance": "local_static",
+            "consumer": "storefront",
+            "location": "services/storefront/client.ts:2"
+          }
+        ],
+        "watch_arguments": {
+          "service": "catalog",
+          "operation": "GET /books/{id}",
+          "spec_path": "services/catalog/openapi.yaml"
+        }
+      },
+      "findings": [
+        {
+          "rule": "GO_RESPONSE_TYPE_CHANGED",
+          "path": "services/catalog/main.go:19",
+          "field_path": "title",
+          "summary": "Go response for GET /books/{id} changed \"title\" from string to array",
+          "action": "Test both rollout orders. Assert the decoded value of \"title\" and check for a decoder error even on HTTP 200.",
+          "evidence": [
+            {
+              "base_type": "string",
+              "target_type": "array",
+              "provenance": "local_static",
+              "kind": "encode",
+              "base": "services/catalog/main.go:19",
+              "target": "services/catalog/main.go:19",
+              "operation": "GET /books/{id}",
+              "producer": "catalog",
+              "registration": "services/catalog/main.go:10",
+              "encode": "services/catalog/main.go:17"
+            },
+            {
+              "possible_read": {
+                "field": "title",
+                "body": "services/storefront/client.ts:3",
+                "location": "services/storefront/client.ts:4"
+              },
+              "field_usage": "unverified",
+              "provenance": "local_static",
+              "kind": "caller",
+              "operation": "GET /books/{id}",
+              "producer": "catalog",
+              "consumer": "storefront",
+              "call": "services/storefront/client.ts:2",
+              "registration": "services/catalog/main.go:10"
+            }
+          ]
+        }
+      ]
+    },
+    "freeze": {
+      "status": "needs_review",
+      "gate": "fail"
+    },
+    "watch": {
+      "target": {
+        "signal": "source_hint",
+        "operation": "GET /books/{id}",
+        "status": "changed",
+        "reasons": [
+          "GO_RESPONSE_TYPE_CHANGED title at services/catalog/main.go:19"
         ],
         "evidence_from": "base",
         "registration": "services/catalog/main.go:10",
@@ -961,7 +1120,7 @@ node --experimental-strip-types "$shop/try.mjs" --base</pre>
       "Mira Vale"
     ],
     "storefront": "THE GLASS SEA",
-    "handler": "func book(w http.ResponseWriter, r *http.Request) {\n\tw.Header().Set(\"Content-Type\", \"application/json\")\n\tjson.NewEncoder(w).Encode(map[string]string{\n\t\t\"id\":    r.PathValue(\"id\"),\n\t\t\"title\": \"The Glass Sea\",\n\t\t\"name\":  \"The Glass Sea\",\n\t})\n}",
+    "handler": "func book(w http.ResponseWriter, r *http.Request) {\n\tw.Header().Set(\"Content-Type\", \"application/json\")\n\tjson.NewEncoder(w).Encode(map[string]any{\n\t\t\"id\":    r.PathValue(\"id\"),\n\t\t\"title\": \"The Glass Sea\",\n\t\t\"name\":  \"The Glass Sea\",\n\t})\n}",
     "schemaLine": 15,
     "schema": "required: [id, title]\nproperties:\n  id: {type: string}\n  title: {type: string}\n  name: {type: string}",
     "preflight": {
@@ -970,6 +1129,7 @@ node --experimental-strip-types "$shop/try.mjs" --base</pre>
       "impact": {
         "response_keys": [
           {
+            "json_type": "string",
             "field": "title",
             "location": "services/catalog/main.go:19",
             "encode": "services/catalog/main.go:17"
@@ -1081,6 +1241,7 @@ node --experimental-strip-types "$shop/try.mjs" --base</pre>
         "location": "services/storefront/client.ts:4"
       },
       "key": {
+        "json_type": "string",
         "field": "name",
         "location": "services/catalog/main.go:20",
         "encode": "services/catalog/main.go:17"
@@ -1108,11 +1269,18 @@ const cases = {
     signal: "The book endpoint has a breaking contract change.",
   },
   source: {
-    name: "Change code only", heading: "Tessera found a source warning", next: "Try an empty title", to: "optional",
+    name: "Change code only", heading: "Tessera found a source warning", next: "Return a list", to: "array",
     explanation: "OpenAPI still promises title. The Go response lost it, and the storefront still crashes. The ordinary gate lets this warning through. Try Strict freeze below.",
     strict: "The Go response lost title even though OpenAPI still promises it. Strict freeze blocks that warning. The client fails under either policy.",
     writer: "The spec still lists title. Tessera sees a literal key disappear from the Go handler and asks for a test before treating that as a client failure.",
     signal: "The book watch sees a source change without a contract edit.",
+  },
+  array: {
+    name: "Return a list", heading: "Same key, different JSON type", next: "Try an empty title", to: "optional",
+    explanation: "The title is still there. Look for the square brackets in the response. The client calls toUpperCase() on a list, and the page fails even though the server returned HTTP 200.",
+    strict: "Strict freeze blocks the change from string to array. The OpenAPI file still promises a string. Check what each client actually decodes.",
+    writer: "The Go writer wraps the same text in a slice. The report records the JSON types and points to the client that may read title. The request confirms the failure.",
+    signal: "The watch flags a source change from a string to an array.",
   },
   optional: {
     name: "Omit empty title", heading: "The failure depends on the data", next: "Keep both keys", to: "both",
@@ -1230,7 +1398,9 @@ function showCase(name) {
   $("preview").classList.toggle("broken", !run.passed);
   $("caption").textContent = run.passed ? "Staff pick" : "Title unavailable";
   $("bookTitle").textContent = run.text;
-  $("clientMessage").textContent = run.passed ? "by " + authors[0] : "book.title is undefined. The client can’t call toUpperCase() on it.";
+  $("clientMessage").textContent = run.passed ? "by " + authors[0]
+    : Array.isArray(book.title) ? "book.title is an array. Only the string inside it has toUpperCase()."
+    : "book.title is undefined. The client can’t call toUpperCase() on it.";
   $("read").className = "read-token " + (run.passed ? "good" : "bad");
   $("next").querySelector("span").textContent = lesson.next;
   $("next").querySelector("use").setAttribute("href", lesson.to === "rollout" ? "#down" : "#arrow");
@@ -1245,7 +1415,7 @@ function showCase(name) {
   showLines("specSource", captures[name].schemaLine, captures.original.schema, captures[name].schema);
   $("writerText").textContent = lesson.writer;
   $("writerLocation").textContent = preflight.impact.response_keys?.find(key => key.optional)?.location
-    ?? preflight.findings.find(f => f.rule === "GO_RESPONSE_KEY_REMOVED")?.path
+    ?? preflight.findings.find(f => f.rule === "GO_RESPONSE_KEY_REMOVED" || f.rule === "GO_RESPONSE_TYPE_CHANGED")?.path
     ?? preflight.impact.registrations[0].location;
   $("watchText").textContent = lesson.signal + " The separate authors request still returns the same author in our HTTP test.";
   $("control").textContent = watch.control.operation + " · " + watch.control.status;
@@ -1316,7 +1486,8 @@ document.querySelectorAll("[data-copy]").forEach(button => button.addEventListen
   }
   setTimeout(() => { button.textContent = before; button.disabled = false; }, 1800);
 }));
-showCase("original");
+const initialCase = new URLSearchParams(location.search).get("case");
+showCase(Object.hasOwn(cases, initialCase) ? initialCase : "original");
 rollout();
 </script>
 </body>

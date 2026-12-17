@@ -8,10 +8,10 @@ import { join, resolve } from "node:path";
 
 const html = resolve("docs/bookshop.html");
 const binary = resolve("bin/tessera");
-const cases = ["original", "rename", "source", "optional", "both", "reader"];
+const cases = ["original", "rename", "source", "array", "optional", "both", "reader"];
 const [, , mode = "--check", example] = process.argv;
 if (!["--check", "--write", "--example"].includes(mode) || (mode === "--example" ? !cases.includes(example) : example !== undefined)) {
-  throw Error("Use --check, --write or --example original|rename|source|optional|both|reader");
+  throw Error("Use --check, --write or --example original|rename|source|array|optional|both|reader");
 }
 const temp = mkdtempSync(join(tmpdir(), "tessera-lab-"));
 const env = { ...process.env, TMPDIR: temp, GOWORK: "off", GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
@@ -36,7 +36,7 @@ func routes() http.Handler {
 
 func book(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(map[string]string{
+	json.NewEncoder(w).Encode(map[string]any{
 		"id":    r.PathValue("id"),
 		"title": "The Glass Sea",
 	})
@@ -153,11 +153,13 @@ function build(shop) {
     const both = scenario === "both" || reader;
     setClient(reader ? "book.name" : "book.title");
     const rename = scenario === "rename";
+    const array = scenario === "array";
     const optional = scenario === "optional";
-    const handler = optional ? main.replace(/map\[string\]string\{[^}]*\}/, `struct {
+    const handler = optional ? main.replace(/map\[string\]any\{[^}]*\}/, `struct {
 		ID    string \`json:"id"\`
 		Title string \`json:"title,omitempty"\`
 	}{r.PathValue("id"), seededTitle}`)
+      : array ? main.replace(title, '"title": []string{"The Glass Sea"},')
       : main.replace(title, both ? title + "\n\t\t" + name : scenario === "original" ? title : name);
     write("main.go", handler);
     const newProp = prop.replace("title", "name");
@@ -178,8 +180,8 @@ function build(shop) {
     assert.equal(storefront, both || optional || scenario === "original" ? "THE GLASS SEA" : "TypeError");
     assert.equal(book.id, "42");
     assert.deepEqual(authors, ["Mira Vale"]);
-    assert.equal(book.title, both || optional || scenario === "original" ? "The Glass Sea" : undefined);
-    assert.equal(book.name, optional || scenario === "original" ? undefined : "The Glass Sea");
+    assert.deepEqual(book.title, array ? ["The Glass Sea"] : both || optional || scenario === "original" ? "The Glass Sea" : undefined);
+    assert.equal(book.name, array || optional || scenario === "original" ? undefined : "The Glass Sea");
 
     if (["original", "rename", "both"].includes(scenario)) {
       setClient("book.name");
@@ -225,14 +227,21 @@ function build(shop) {
     const watch = JSON.parse(reply).result.structuredContent;
     assert.equal(watch.base_commit, base);
     assert.equal(watch.control.status, "unchanged");
-    assert.equal(watch.target.signal, { original: "none", rename: "breaking_contract", source: "source_hint", optional: "source_hint", both: "contract_change", reader: "contract_change" }[scenario]);
+    assert.equal(watch.target.signal, { original: "none", rename: "breaking_contract", source: "source_hint", array: "source_hint", optional: "source_hint", both: "contract_change", reader: "contract_change" }[scenario]);
     assert.equal(report.gate, rename ? "fail" : "pass");
-    assert.equal(frozen.gate, rename || optional || scenario === "source" ? "fail" : "pass");
+    assert.equal(frozen.gate, rename || optional || array || scenario === "source" ? "fail" : "pass");
     const findings = report.matched_review?.findings ?? [];
     assert.deepEqual(findings.map(f => f.rule), {
       original: [], rename: ["RESPONSE_FIELD_REMOVED", "GO_RESPONSE_KEY_REMOVED"],
-      source: ["GO_RESPONSE_KEY_REMOVED"], optional: ["GO_RESPONSE_KEY_MADE_OPTIONAL"], both: [], reader: ["GO_RESPONSE_READER_FIRST"],
+      source: ["GO_RESPONSE_KEY_REMOVED"], array: ["GO_RESPONSE_TYPE_CHANGED"],
+      optional: ["GO_RESPONSE_KEY_MADE_OPTIONAL"], both: [], reader: ["GO_RESPONSE_READER_FIRST"],
     }[scenario]);
+    if (array) {
+      const [writer, caller] = findings[0].evidence;
+      assert.deepEqual([writer.base_type, writer.target_type], ["string", "array"]);
+      assert.equal(caller.possible_read.location, location);
+      assert.equal(caller.possible_read.field, "title");
+    }
     if (reader) {
       const { candidate_read: read, base: previous } = findings[0].evidence[0];
       assert.equal(read.possible_read.location, location);
@@ -250,7 +259,9 @@ function build(shop) {
       schema: schema.slice(schema.indexOf("required: ["), schema.indexOf("  /authors:")).trimEnd().replaceAll("\n                ", "\n"),
       preflight: {
         status: report.status, gate: report.gate, impact: report.impact.results[0],
-        findings: findings.map(({ rule, path, field_path, summary, action }) => ({ rule, path, field_path, summary, action })),
+        findings: findings.map(({ rule, path, field_path, summary, action, evidence }) => ({
+          rule, path, field_path, summary, action, evidence: array ? evidence : undefined,
+        })),
       },
       freeze: { status: frozen.status, gate: frozen.gate },
       watch: { target: watch.target, control: watch.control },
@@ -274,7 +285,7 @@ try {
     const after = before.replace(marker, (_, start, end) => start + "\n" + data + "\n" + end);
     if (mode === "--write") writeFileSync(html, after);
     else assert.ok(after === before, "The bookshop demo changed. Run node scripts/bookshop-demo.mjs --write and inspect the diff.");
-    console.log("Verified six bookshop scenarios, nine client/server pairs, rollback, preflights, freeze gates and operation watches.");
+    console.log("Verified seven bookshop scenarios, nine client/server pairs, rollback, preflights, freeze gates and operation watches.");
   }
 } finally {
   if (!keep) rmSync(temp, { recursive: true, force: true });
