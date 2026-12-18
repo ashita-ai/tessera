@@ -267,7 +267,7 @@ type inspection struct {
 	Unknowns          []string           `json:"unknowns"`
 }
 
-type surface struct {
+type surfaceHeader struct {
 	InterfaceID       string                   `json:"interface_id"`
 	InterfaceName     string                   `json:"interface_name"`
 	Protocol          domain.Protocol          `json:"protocol"`
@@ -275,8 +275,12 @@ type surface struct {
 	ActiveContractID  string                   `json:"active_contract_id"`
 	Version           string                   `json:"version,omitempty"`
 	TotalOperations   int                      `json:"total_operations"`
-	OperationKeys     []string                 `json:"operation_keys"`
-	OmittedOperations int                      `json:"omitted_operations,omitempty"`
+}
+
+type surface struct {
+	surfaceHeader
+	OperationKeys     []string `json:"operation_keys"`
+	OmittedOperations int      `json:"omitted_operations,omitempty"`
 }
 
 type consumerEvidence struct {
@@ -292,9 +296,11 @@ type consumerEvidence struct {
 	LastSeenAt          time.Time               `json:"last_seen_at,omitzero"`
 }
 
-func inspectService(ctx context.Context, st store.Store, id string, limit, offset int, opFilter string, maxOps int) (*inspection, error) {
+// Read owner, active baselines and direct incoming links in a single
+// snapshot. Both the combined response and individual sections use it.
+func readInspection(ctx context.Context, st store.Store, id, filterLower string, maxOps int, annotate bool) (*inspection, []domain.ServiceDependency, error) {
 	out := &inspection{Interfaces: []surface{}, Dependencies: []consumerEvidence{}, Unknowns: []string{}}
-	filterLower := strings.ToLower(strings.TrimSpace(opFilter))
+	var deps []domain.ServiceDependency
 	err := st.WithSnapshot(ctx, func(snapshot store.Store) error {
 		svc, err := snapshot.GetService(ctx, id)
 		if err != nil {
@@ -314,8 +320,10 @@ func inspectService(ctx context.Context, st store.Store, id string, limit, offse
 		}
 		for _, iface := range ifaces {
 			item := surface{
-				InterfaceID: iface.ID, InterfaceName: iface.Name, Protocol: iface.Protocol,
-				CompatibilityMode: iface.CompatibilityMode, ActiveContractID: iface.ActiveContractID,
+				surfaceHeader: surfaceHeader{
+					InterfaceID: iface.ID, InterfaceName: iface.Name, Protocol: iface.Protocol,
+					CompatibilityMode: iface.CompatibilityMode, ActiveContractID: iface.ActiveContractID,
+				},
 				OperationKeys: []string{},
 			}
 			if iface.ActiveContractID == "" {
@@ -341,104 +349,117 @@ func inspectService(ctx context.Context, st store.Store, id string, limit, offse
 			}
 			out.Interfaces = append(out.Interfaces, item)
 		}
-		deps, err := snapshot.ListDependencies(ctx, "", id)
+		deps, err = snapshot.ListDependencies(ctx, "", id)
 		if err != nil {
 			return err
 		}
-		type rollupAcc struct {
-			id       string
-			name     string
-			exactOps map[string]struct{}
-			wildcard bool
-		}
-		rollups := make(map[string]*rollupAcc)
-		var observed, wildcard, unknownFields, stale bool
-		for _, d := range deps {
-			if d.Status == domain.DepRejected {
-				continue
-			}
-			if filterLower != "" && d.OperationKey != "*" && !strings.Contains(strings.ToLower(d.OperationKey), filterLower) {
-				continue
-			}
-			observed = observed || d.Source == domain.SourceOTLP && d.CallCount > 0
-			wildcard = wildcard || d.OperationKey == "*"
-			unknownFields = unknownFields || len(d.UsedFields) == 0
-			stale = stale || d.Status == domain.DepStale || d.Status == domain.DepUnverified
 
-			acc := rollups[d.ConsumerServiceID]
-			if acc == nil {
-				acc = &rollupAcc{id: d.ConsumerServiceID, name: d.ConsumerServiceName, exactOps: make(map[string]struct{})}
-				rollups[d.ConsumerServiceID] = acc
-			}
-			if d.OperationKey == "" || d.OperationKey == "*" {
-				acc.wildcard = true
-			} else {
-				acc.exactOps[d.OperationKey] = struct{}{}
-			}
-
-			out.TotalDependencies++
-			if out.TotalDependencies <= offset || len(out.Dependencies) >= limit {
-				continue
-			}
-			out.Dependencies = append(out.Dependencies, consumerEvidence{
-				ConsumerServiceID: d.ConsumerServiceID, ConsumerServiceName: d.ConsumerServiceName, InterfaceID: d.InterfaceID, OperationKey: d.OperationKey,
-				Source: d.Source, Status: d.Status, UsedFields: d.UsedFields, CallSite: d.CallSite, ObservedCalls: d.CallCount, LastSeenAt: d.LastSeenAt,
-			})
-		}
-		if len(rollups) > 0 {
-			const maxSampleOps = 3
-			out.Consumers = make([]consumerRollup, 0, len(rollups))
-			for _, acc := range rollups {
-				ops := make([]string, 0, len(acc.exactOps))
-				for k := range acc.exactOps {
-					ops = append(ops, k)
-				}
-				slices.Sort(ops)
-				var samples []string
-				omitted := 0
-				if len(ops) > maxSampleOps {
-					samples = ops[:maxSampleOps]
-					omitted = len(ops) - maxSampleOps
-				} else if len(ops) > 0 {
-					samples = ops
-				} else if acc.wildcard {
-					samples = []string{"*"}
-				}
-				out.Consumers = append(out.Consumers, consumerRollup{
-					ConsumerServiceID:   acc.id,
-					ConsumerServiceName: acc.name,
-					OperationCount:      len(ops),
-					SampleOperations:    samples,
-					OmittedOperations:   omitted,
-				})
-			}
-			sort.Slice(out.Consumers, func(i, j int) bool {
-				if out.Consumers[i].OperationCount != out.Consumers[j].OperationCount {
-					return out.Consumers[i].OperationCount > out.Consumers[j].OperationCount
-				}
-				return out.Consumers[i].ConsumerServiceName < out.Consumers[j].ConsumerServiceName
-			})
-		}
-		if next := offset + len(out.Dependencies); next < out.TotalDependencies {
-			out.NextOffset = &next
-		}
-		if out.TotalDependencies == 0 {
-			out.Unknowns = append(out.Unknowns, "No known consumer dependencies. External or uninstrumented callers may exist.")
-		} else if !observed {
-			out.Unknowns = append(out.Unknowns, "No OTLP calls attributed to these consumers. Verify traffic coverage.")
-		}
-		if wildcard {
-			out.Unknowns = append(out.Unknowns, "Wildcard dependencies do not establish which operation a consumer calls.")
-		}
-		if unknownFields {
-			out.Unknowns = append(out.Unknowns, "Some dependencies lack used_fields. Verify actual field usage with the consumer.")
-		}
-		if stale {
-			out.Unknowns = append(out.Unknowns, "Stale or unverified dependencies require confirmation.")
+		if annotate {
+			return topology.AnnotateDeclarations(ctx, snapshot, deps)
 		}
 		return nil
 	})
-	return out, err
+	return out, deps, err
+}
+
+func inspectService(ctx context.Context, st store.Store, id string, limit, offset int, opFilter string, maxOps int) (*inspection, error) {
+	filterLower := strings.ToLower(strings.TrimSpace(opFilter))
+	out, deps, err := readInspection(ctx, st, id, filterLower, maxOps, false)
+	if err != nil {
+		return nil, err
+	}
+	type rollupAcc struct {
+		id       string
+		name     string
+		exactOps map[string]struct{}
+		wildcard bool
+	}
+	rollups := make(map[string]*rollupAcc)
+	var observed, wildcard, unknownFields, stale bool
+	for _, d := range deps {
+		if d.Status == domain.DepRejected {
+			continue
+		}
+		if filterLower != "" && d.OperationKey != "*" && !strings.Contains(strings.ToLower(d.OperationKey), filterLower) {
+			continue
+		}
+		observed = observed || d.Source == domain.SourceOTLP && d.CallCount > 0
+		wildcard = wildcard || d.OperationKey == "*"
+		unknownFields = unknownFields || len(d.UsedFields) == 0
+		stale = stale || d.Status == domain.DepStale || d.Status == domain.DepUnverified
+
+		acc := rollups[d.ConsumerServiceID]
+		if acc == nil {
+			acc = &rollupAcc{id: d.ConsumerServiceID, name: d.ConsumerServiceName, exactOps: make(map[string]struct{})}
+			rollups[d.ConsumerServiceID] = acc
+		}
+		if d.OperationKey == "" || d.OperationKey == "*" {
+			acc.wildcard = true
+		} else {
+			acc.exactOps[d.OperationKey] = struct{}{}
+		}
+
+		out.TotalDependencies++
+		if out.TotalDependencies <= offset || len(out.Dependencies) >= limit {
+			continue
+		}
+		out.Dependencies = append(out.Dependencies, consumerEvidence{
+			ConsumerServiceID: d.ConsumerServiceID, ConsumerServiceName: d.ConsumerServiceName, InterfaceID: d.InterfaceID, OperationKey: d.OperationKey,
+			Source: d.Source, Status: d.Status, UsedFields: d.UsedFields, CallSite: d.CallSite, ObservedCalls: d.CallCount, LastSeenAt: d.LastSeenAt,
+		})
+	}
+	if len(rollups) > 0 {
+		const maxSampleOps = 3
+		out.Consumers = make([]consumerRollup, 0, len(rollups))
+		for _, acc := range rollups {
+			ops := make([]string, 0, len(acc.exactOps))
+			for k := range acc.exactOps {
+				ops = append(ops, k)
+			}
+			slices.Sort(ops)
+			var samples []string
+			omitted := 0
+			if len(ops) > maxSampleOps {
+				samples = ops[:maxSampleOps]
+				omitted = len(ops) - maxSampleOps
+			} else if len(ops) > 0 {
+				samples = ops
+			} else if acc.wildcard {
+				samples = []string{"*"}
+			}
+			out.Consumers = append(out.Consumers, consumerRollup{
+				ConsumerServiceID:   acc.id,
+				ConsumerServiceName: acc.name,
+				OperationCount:      len(ops),
+				SampleOperations:    samples,
+				OmittedOperations:   omitted,
+			})
+		}
+		sort.Slice(out.Consumers, func(i, j int) bool {
+			if out.Consumers[i].OperationCount != out.Consumers[j].OperationCount {
+				return out.Consumers[i].OperationCount > out.Consumers[j].OperationCount
+			}
+			return out.Consumers[i].ConsumerServiceName < out.Consumers[j].ConsumerServiceName
+		})
+	}
+	if next := offset + len(out.Dependencies); next < out.TotalDependencies {
+		out.NextOffset = &next
+	}
+	if out.TotalDependencies == 0 {
+		out.Unknowns = append(out.Unknowns, "No known consumer dependencies. External or uninstrumented callers may exist.")
+	} else if !observed {
+		out.Unknowns = append(out.Unknowns, "No OTLP calls attributed to these consumers. Verify traffic coverage.")
+	}
+	if wildcard {
+		out.Unknowns = append(out.Unknowns, "Wildcard dependencies do not establish which operation a consumer calls.")
+	}
+	if unknownFields {
+		out.Unknowns = append(out.Unknowns, "Some dependencies lack used_fields. Verify actual field usage with the consumer.")
+	}
+	if stale {
+		out.Unknowns = append(out.Unknowns, "Stale or unverified dependencies require confirmation.")
+	}
+	return out, nil
 }
 
 type blastReport struct {

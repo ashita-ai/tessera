@@ -300,6 +300,18 @@ func (s *Server) callTool(ctx context.Context, name string, args map[string]any)
 	case "tessera_release":
 		return s.release(ctx, args, integer("limit", 5), integer("offset", 0))
 	case "tessera_inspect_service":
+		if section := str("section"); section != "" {
+			if args["max_operations"] != nil {
+				return nil, domain.InvalidInput("use limit and offset to page a section instead of max_operations")
+			}
+			return inspectSection(ctx, s.store, inspectionRequest{
+				Service: serviceID, Section: section, Expected: str("expected_inspection"),
+				Dependency: str("dependency_id"), Consumer: str("consumer_id"), Interface: str("interface_id"), Filter: str("operation_filter"), Limit: integer("limit", 8), Offset: integer("offset", 0),
+			})
+		}
+		if args["expected_inspection"] != nil || args["consumer_id"] != nil || args["interface_id"] != nil || args["dependency_id"] != nil {
+			return nil, domain.InvalidInput("specify an inspection section with expected_inspection, consumer_id, interface_id or dependency_id")
+		}
 		return inspectService(ctx, s.store, serviceID, integer("limit", 20), integer("offset", 0), str("operation_filter"), integer("max_operations", 25))
 	case "tessera_blast_radius":
 		return blastRadius(ctx, s.store, serviceID, str("operation"), integer("max_depth", 5), integer("max_items", 10))
