@@ -52,6 +52,38 @@ function runCase(reader, producer) {
     trace: JSON.parse(readFileSync(join(cwd, "trace.json"), "utf8")) };
 }
 
+// One unrelated dependency can make the default registry policy permit
+// removal of a different operation. Test both checks on a separate service.
+async function checkUncoveredRemoval(input) {
+  await team("library");
+  const service = services.library;
+  const publish = "services/" + service + "/publish";
+  const [baseline] = (await request("library", publish, { interfaces: [input] }, 201)).contracts;
+  cli("checkout", ["dependency", "declare", "--consumer", services.checkout, "--producer", service,
+    "--interface", baseline.interface_id, "--operation", "GET /books/{id}"]);
+  const spec = JSON.parse(input.raw_spec);
+  delete spec.paths["/authors"];
+  const candidate = { ...input, raw_spec: JSON.stringify(spec) };
+  save("removal.json", candidate.raw_spec);
+  const args = { service, ...candidate, expected_contract_id: baseline.id, summary_only: true };
+  const ordinary = await mcp("library", "check_contract", args);
+  assert(ordinary.safe_to_ship && ordinary.breaking_coverage.without_specific_caller === 1);
+  const held = await mcp("library", "check_contract", { ...args, require_breaking_callers: true });
+  assert(!held.safe_to_ship && !held.requires_proposal);
+  assert.equal(held.breaking_coverage.example.operation, "GET /authors");
+  const policy = "--require-breaking-callers";
+  const checked = cli("library", ["check", "--service", service, "--spec", "removal.json", "--interface", "books",
+    "--expected-contract-id", baseline.id, policy], 1, undefined, "brief");
+  assert.deepEqual(checked, held);
+  const [target] = (await request("library", publish, { interfaces: [candidate] }, 201)).contracts;
+  const live = await mcp("library", "release", { section: "missing_callers", contract_id: target.id, from_contract_ids: [baseline.id] });
+  assert.deepEqual(live.items, [held.breaking_coverage.example]);
+  const gate = ["release", "gate", "--contract", target.id, "--service", service, "--environment", "production",
+    "--from-contract", baseline.id, "--sha256", live.publication.sha256];
+  assert(cli("library", gate).current);
+  assert.equal(cli("library", [...gate, policy], 1).code, "MISSING_BREAKING_CALLERS");
+}
+
 async function replay() {
   const matrix = ["old", "new"].flatMap(reader => ["old", "new"].map(producer => runCase(reader, producer)));
   const old = catalog("old");
@@ -61,6 +93,7 @@ async function replay() {
   save("signer.pem", privateKey.export({ type: "pkcs8", format: "pem" }));
   save("books.json", next.input.raw_spec);
   for (const role of ["catalog", "checkout", "indexer"]) await team(role);
+  await checkUncoveredRemoval(old.input);
   const publish = "services/" + services.catalog + "/publish";
   const [baseline] = (await request("catalog", publish, { interfaces: [old.input] }, 201)).contracts;
   const deployment = ["release", "gate", "--service", services.catalog, "--environment", "production"];

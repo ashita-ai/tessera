@@ -100,3 +100,66 @@ func TestReleaseCallerPagesBindUnderlyingLinks(t *testing.T) {
 		t.Fatal(text)
 	}
 }
+
+func TestBreakingCoverageAcrossReviewedAndUnreviewedOperations(t *testing.T) {
+	s := databaseServer(t)
+	ctx := t.Context()
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, id := range []string{"catalog", "buyer", "reader"} {
+		must(s.store.CreateService(ctx, &domain.Service{ID: id, Name: id}))
+	}
+	input := func(fields string) coordinator.PublishInput {
+		return coordinator.PublishInput{ServiceID: "catalog", Interfaces: []coordinator.InterfaceSubmission{{InterfaceName: "api", Protocol: domain.ProtocolGraphQL, RawSpec: "type Query { " + fields + " }"}}}
+	}
+	old, err := s.coordinator.Publish(ctx, input("keep: ID sku: String tax: Int price: Int"))
+	must(err)
+	before := old.Contracts[0]
+	add := func(consumer, op string) {
+		must(s.store.UpsertDependency(ctx, &domain.ServiceDependency{ProducerServiceID: "catalog", ConsumerServiceID: consumer, InterfaceID: before.InterfaceID, OperationKey: op, Source: domain.SourceStatic}))
+	}
+	add("buyer", "Query.sku")
+	add("reader", "Query.keep")
+	// A specific reader of keep cannot establish coverage of tax.
+	only, err := s.coordinator.Check(ctx, input("keep: ID sku: String price: Int"))
+	must(err)
+	if !only.SafeToShip || only.BreakingCoverage == nil || only.BreakingCoverage.WithoutCaller != 1 || only.BreakingCoverage.Example.Operation != "Query.tax" {
+		t.Fatalf("%+v", only)
+	}
+	candidate := input("keep: ID")
+	var check coordinator.CheckBrief
+	body := call(t, s, "tessera_check_contract", map[string]any{"service": "catalog", "protocol": "graphql", "interface_name": "api", "raw_spec": candidate.Interfaces[0].RawSpec, "summary_only": true}, &check)
+	if check.Safe || check.Blocking != 1 || check.BreakingCoverage == nil || check.BreakingCoverage.Operations != 3 || check.BreakingCoverage.WithoutCaller != 2 || check.BreakingCoverage.Example.Operation != "Query.price" {
+		t.Fatal(body)
+	}
+	proposal, err := s.coordinator.Publish(ctx, candidate)
+	must(err)
+	_, published, err := s.coordinator.Acknowledge(ctx, proposal.ChangeSet.ID, "buyer", domain.AckApproved, "buyer", "", nil)
+	must(err)
+	args := map[string]any{"section": "missing_callers", "contract_id": published[0].ID, "from_contract_ids": []string{before.ID}, "limit": 1}
+	read := func(a map[string]any) releaseCallerPage[coordinator.CallerGap] {
+		t.Helper()
+		var page releaseCallerPage[coordinator.CallerGap]
+		call(t, s, "tessera_release", a, &page)
+		return page
+	}
+	first := read(args)
+	if first.Status != "publication" || first.Total != 2 || first.Summary.CurrentLinks != 1 || first.Items[0].Operation != "Query.price" || first.Next == nil {
+		t.Fatalf("%+v", first)
+	}
+	second := read(first.Next)
+	if second.Total != 2 || second.Items[0].Operation != "Query.tax" || second.Next != nil || second.Items[0].InterfaceID != before.InterfaceID {
+		t.Fatalf("%+v", second)
+	}
+	add("reader", "Query.tax")
+	if got := call(t, s, "tessera_release", first.Next, nil); !strings.Contains(got, "CALLER_COMPARISON_CHANGED") {
+		t.Fatal(got)
+	}
+	if now := read(args); now.Status != "publication_held" || now.Total != 1 || now.Items[0].Operation != "Query.price" {
+		t.Fatalf("%+v", now)
+	}
+}

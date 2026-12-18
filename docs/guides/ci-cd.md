@@ -580,7 +580,11 @@ The comparison uses cumulative counts at two points in time. Later trace matches
 
 #### Require conditions for known callers
 
-Use `release gate --require-caller-conditions` when each named caller must have its own release condition. This policy checks active, specific consumer, interface and operation links in the transition. It requires at least one link. An unchanged caller that has no condition stops this gate even if `--freeze-callers` passes. You can combine the two flags.
+Use `release gate --require-caller-conditions` when each named caller must have its own release condition. This policy checks active, specific consumer, interface and operation links in the transition. It requires at least one link. An unchanged caller that has no condition stops this gate even if `--freeze-callers` passes.
+
+Use `--require-breaking-callers` on both `tessera check` and `tessera release gate` to require an active, specific link for **each breaking operation**. For example, removing two routes can leave one with no known callers. Even if every known caller has approved the other removal, this policy holds the release. An interface-wide break without a specific operation also stops this check. A compatible change needs no link under this policy.
+
+The three checks can run together. Combine them with `--require-baseline` to require a prior contract. Only the live gate reassesses current callers against the deployment pins. Configure the checks in CI and require them before deployment. The flags apply to those invocations. They leave publication policy unchanged.
 
 For example, Billing has a signed condition on a changed endpoint. Monitor declares the same operation without a condition. The gate stops with `CALLER_CONDITIONS_MISSING` even after Billing approves. Inspect `tessera_release` with `section: "agreements"` to find the gap. Each consumer controls its own declaration. Recheck the deployment after any necessary changes to the review.
 

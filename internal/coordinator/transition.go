@@ -14,22 +14,23 @@ import (
 // supplied by the deployer. Its digest is a precondition
 // for opening a review. It never grants consent or authorizes deployment.
 type Transition struct {
-	ScopeSHA256         string           `json:"scope_sha256"`
-	Receipt             ReceiptRef       `json:"receipt"`
-	ContractID          string           `json:"contract_id"`
-	ServiceID           string           `json:"service_id"`
-	Environment         string           `json:"environment"`
-	CheckedAt           time.Time        `json:"checked_at"`
-	PublicationDecision string           `json:"publication_decision"`
-	BaselinesMatch      bool             `json:"matches_publication_baselines"`
-	Interfaces          []TransitionPair `json:"interfaces"`
-	Breaking            int              `json:"breaking_changes"`
-	Findings            []CheckFinding   `json:"findings"`
-	Consumers           []CheckConsumer  `json:"consumers"`
-	Blocking            int              `json:"blocking_consumers"`
-	Signed              int              `json:"signed_conditions"`
-	Gaps                []string         `json:"coverage_gaps,omitempty"`
-	Evidence            ReleaseEvidence  `json:"evidence"`
+	BreakingCoverage    *BreakingCoverage `json:"breaking_coverage,omitempty"`
+	ScopeSHA256         string            `json:"scope_sha256"`
+	Receipt             ReceiptRef        `json:"receipt"`
+	ContractID          string            `json:"contract_id"`
+	ServiceID           string            `json:"service_id"`
+	Environment         string            `json:"environment"`
+	CheckedAt           time.Time         `json:"checked_at"`
+	PublicationDecision string            `json:"publication_decision"`
+	BaselinesMatch      bool              `json:"matches_publication_baselines"`
+	Interfaces          []TransitionPair  `json:"interfaces"`
+	Breaking            int               `json:"breaking_changes"`
+	Findings            []CheckFinding    `json:"findings"`
+	Consumers           []CheckConsumer   `json:"consumers"`
+	Blocking            int               `json:"blocking_consumers"`
+	Signed              int               `json:"signed_conditions"`
+	Gaps                []string          `json:"coverage_gaps,omitempty"`
+	Evidence            ReleaseEvidence   `json:"evidence"`
 }
 
 type TransitionPair struct {
@@ -119,6 +120,7 @@ func (tx *Coordinator) compareRollout(ctx context.Context, contract string, r *R
 	res.Findings, res.Breaking, _ = checkFindings(changes, math.MaxInt)
 	res.Consumers, res.Blocking, res.Signed = checkConsumers(current)
 	res.Gaps = evidence.gaps
+	res.BreakingCoverage = evidence.breaking
 	res.Evidence = evidence.release
 	res.Evidence.HasActiveDependencies = evidence.hasDependencies
 	res.Evidence.HasObservedTraffic = evidence.hasTraffic

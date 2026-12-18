@@ -7,9 +7,17 @@ import (
 	"github.com/ashita-ai/tessera/internal/coordinator"
 )
 
-type callerPolicy struct{ freeze, conditions bool }
+type callerPolicy struct{ freeze, conditions, breaking bool }
 
 func (p callerPolicy) check(c *coordinator.CallerChanges) error {
+	if p.breaking {
+		if c == nil || c.BreakingCoverage == nil {
+			return &commandError{Code: "CALLER_COMPARISON_MISSING", Message: "No breaking operation coverage available. Upgrade the registry and repeat the live review."}
+		}
+		if gap := c.BreakingCoverage.Gap(); gap != "" {
+			return &commandError{Code: "MISSING_BREAKING_CALLERS", Message: gap + ". Inspect tessera_release section=missing_callers."}
+		}
+	}
 	if p.freeze {
 		if err := checkCallerFreeze(c); err != nil {
 			return err
@@ -57,6 +65,9 @@ func printCallerChanges(out io.Writer, c *coordinator.CallerChanges) {
 		return
 	}
 	fmt.Fprintf(out, "  Changed operations · %d active caller links at review, %d now · %d operations with server traffic\n", c.ReviewedLinks, c.CurrentLinks, c.ObservedOperations)
+	if gap := c.BreakingCoverage.Gap(); gap != "" {
+		fmt.Fprintln(out, "  Coverage gap · "+gap)
+	}
 	if !c.Stable() {
 		fmt.Fprintln(out, "  "+callerSummary(c))
 	}

@@ -314,6 +314,7 @@ func (c *Coordinator) reviewStatus(ctx context.Context, pub *ReleaseReceipt, con
 		return nil, err
 	}
 	s.CallerChanges = compareCallers(d.Evidence, t.Evidence)
+	s.CallerChanges.BreakingCoverage = t.BreakingCoverage
 	s.ScopeCurrent = t.complete() && t.ScopeSHA256 == d.Rollout.ScopeSHA256
 	for _, o := range d.Obligations {
 		decision := r.decision(o.ConsumerID)

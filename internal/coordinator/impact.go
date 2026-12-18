@@ -12,6 +12,7 @@ import (
 )
 
 type consumerEvidence struct {
+	breaking        *BreakingCoverage
 	release         ReleaseEvidence
 	known           map[operationScope]bool
 	hasDependencies bool
@@ -253,6 +254,7 @@ func (c *Coordinator) computeAffectedServices(ctx context.Context, producerServi
 		return out[i].ServiceName < out[j].ServiceName
 	})
 	evidence.release = builder.finish(deps)
+	evidence.breaking = breakingCoverage(all, evidence.release)
 	return out, evidence, nil
 }
 

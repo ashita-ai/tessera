@@ -1084,6 +1084,21 @@ and migration steps. Clients that read the original text must pass
 candidate as input.
 
 For a smaller `tessera_check_contract` response, pass `summary_only: true`.
+
+When a route disappears, check `breaking_coverage` even if `safe_to_ship` is true.
+A caller on another operation can leave a breaking edit without a reviewer.
+Set `require_breaking_callers: true` to hold the dry run for any operation
+without a specific active link or any unscoped break. `requires_proposal`
+still reports the registry's decision. A missing caller can require more
+investigation even when there is nobody to ask for approval.
+
+For a published version, request `tessera_release` with `section: "missing_callers"`,
+the contract ID and the actual deployment baselines. Follow `next_arguments`.
+Each row identifies a breaking operation without a specific link or a finding
+without a resolved operation. A declared wildcard can trigger review across
+the interface while leaving this list unchanged. Use
+`release gate --require-breaking-callers` to enforce the same coverage at
+deployment time. A single known caller cannot establish complete coverage.
 Read `interfaces` for every baseline ID and candidate SHA-256. The first
 five findings prioritize breaks. The first five consumers prioritize
 blockers and signed conditions. With `include_evidence: true` the evidence

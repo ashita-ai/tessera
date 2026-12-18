@@ -55,7 +55,7 @@ func (s *Server) release(ctx context.Context, args map[string]any, limit, offset
 		return nil, domain.InvalidInput("consumer_commits requires section=readers")
 	}
 	switch arg("section") {
-	case "current", "transition", "rollout", "callers", "agreements", "readers":
+	case "current", "transition", "rollout", "callers", "agreements", "missing_callers", "readers":
 		if lookup.ContractID == "" || lookup.ID != "" || lookup.ChangeSetID != "" || lookup.Phase != "" || (arg("consumer_id") != "" && arg("section") != "readers") || arg("operation") != "" || arg("interface_id") != "" {
 			return nil, domain.InvalidInput("supply a published contract_id without operation or interface filters. Only readers accepts a consumer_id here")
 		}
@@ -68,7 +68,7 @@ func (s *Server) release(ctx context.Context, args map[string]any, limit, offset
 			return out
 		}
 		deployed := coordinator.DeploymentBaselines{ContractIDs: readList("from_contract_ids"), InitialInterfaces: readList("initial_interfaces")}
-		if arg("section") == "callers" || arg("section") == "agreements" {
+		if arg("section") == "callers" || arg("section") == "agreements" || arg("section") == "missing_callers" {
 			return s.releaseCallers(ctx, arg("section"), lookup.ContractID, arg("expected_sha256"), arg("expected_status"), deployed, limit, offset)
 		}
 		if arg("section") == "readers" {

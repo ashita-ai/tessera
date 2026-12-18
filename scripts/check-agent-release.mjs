@@ -183,7 +183,8 @@ async function replay(project) {
   const current = cli(producer, [...gate, ...gateBuilds], 0, undefined, "json", project.dir);
   assert(current.current);
   const strict = "--require-caller-conditions";
-  const protectedRelease = cli(producer, [...gate, ...gateBuilds, strict], 0, undefined, "json", project.dir);
+  const protectedRelease = cli(producer, [...gate, ...gateBuilds, strict, "--require-breaking-callers"], 0, undefined, "json", project.dir);
+  assert(protectedRelease.require_breaking_callers);
   assert.equal(protectedRelease.caller_changes.agreements.conditioned, 1);
   assert(protectedRelease.require_caller_conditions);
   assert.deepEqual(current.checked_consumer_commits, [readerPin(head)]);
@@ -270,7 +271,7 @@ async function replay(project) {
   assert.equal(cli(producer, [...gateDirect, "--require-consumer-commit", readerPin(base)], 1).code, "ROLLOUT_REJECTED");
   const frozen = [...gateDirect, "--freeze-callers"];
   assert(cli(producer, frozen).current);
-  assert(cli(producer, [...gateDirect, strict]).current);
+  assert(cli(producer, [...gateDirect, strict, "--require-breaking-callers"]).current);
   // Monitor already consumes another operation. It now declares a link
   // on the changed route, without requesting another approval.
   cli("monitor", ["dependency", "declare", "--producer", service, "--consumer", services.monitor,

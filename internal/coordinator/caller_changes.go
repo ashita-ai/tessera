@@ -6,6 +6,7 @@ import "github.com/ashita-ai/tessera/internal/domain"
 // Count distinct links by consumer, interface and operation. A single
 // service can acquire a new link without changing its release obligations.
 type CallerChanges struct {
+	BreakingCoverage     *BreakingCoverage `json:"breaking_coverage,omitempty"`
 	Agreements           *CallerAgreements `json:"agreements,omitempty"`
 	IncludesAdditions    bool              `json:"includes_additions"`
 	ReviewedLinks        int               `json:"reviewed_links"`

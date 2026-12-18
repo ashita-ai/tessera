@@ -54,6 +54,7 @@ type CheckedInterface struct {
 
 // CheckResult is the dry-run compatibility + live-traffic blast-radius verdict (used by PR gates & MCP).
 type CheckResult struct {
+	BreakingCoverage  *BreakingCoverage `json:"breaking_coverage,omitempty"`
 	baselineSources   map[string]string
 	CheckedInterfaces []CheckedInterface       `json:"checked_interfaces,omitempty"`
 	baselineIDs       map[string]string        // interface name to active contract at the decision, before publication
@@ -343,6 +344,9 @@ func (c *Coordinator) check(ctx context.Context, svc *domain.Service, in Publish
 	evidence.release.UnknownCallers = unknownCallers
 	evidence.release.UnreadableBaselines = unreadable
 	result.Evidence = &evidence.release
+	if hasBreaking {
+		result.BreakingCoverage = evidence.breaking
+	}
 	return result, nil
 }
 

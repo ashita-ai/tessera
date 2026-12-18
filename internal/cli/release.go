@@ -200,6 +200,7 @@ func newReleaseVerificationCmd(format *string, live bool) *cobra.Command {
 
 	if live {
 		cmd.Use = "gate"
+		cmd.Flags().BoolVar(&callers.breaking, "require-breaking-callers", false, "Require specific active callers for every breaking operation and hold on unscoped breaks")
 		cmd.Flags().BoolVar(&callers.conditions, "require-caller-conditions", false, "Require at least one specific active caller link and an applicable release condition on each such link")
 		cmd.Flags().BoolVar(&callers.freeze, "freeze-callers", false, "Hold for new links on changed operations, more unconfirmed server spans or unavailable comparisons")
 		cmd.Short = "Verify a pinned receipt and recheck the entire publication on the server"
@@ -265,12 +266,13 @@ func checkLiveRelease(cmd *cobra.Command, server, key string, policy coordinator
 	if format == "json" {
 		result := struct {
 			coordinator.ReleaseStatus
+			RequireBreaking        bool     `json:"require_breaking_callers,omitempty"`
 			RequireConditions      bool     `json:"require_caller_conditions,omitempty"`
 			CallerFreeze           bool     `json:"freeze_callers,omitempty"`
 			BaselinesChecked       bool     `json:"deployment_baselines_checked"`
 			CheckedConsumerCommits []string `json:"checked_consumer_commits"`
 			CheckedInterfaces      []string `json:"checked_interfaces"`
-		}{s, callers.conditions, callers.freeze, true, commits, slices.Sorted(maps.Keys(policy.Sources))}
+		}{s, callers.breaking, callers.conditions, callers.freeze, true, commits, slices.Sorted(maps.Keys(policy.Sources))}
 		if err := writeJSON(out, result); err != nil {
 			return err
 		}

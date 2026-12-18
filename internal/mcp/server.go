@@ -375,6 +375,9 @@ func (s *Server) callTool(ctx context.Context, name string, args map[string]any)
 			result.SafeToShip = false
 			result.Summary = "Active baseline required. Verify the service, environment and interface with tessera_inspect_service before comparing this edit."
 		}
+		if args["require_breaking_callers"] == true {
+			result.RequireBreakingCallers()
+		}
 		if args["summary_only"] == true {
 			return result.Brief(), nil
 		}

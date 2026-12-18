@@ -293,3 +293,34 @@ func TestDependencyUsageErrors(t *testing.T) {
 		}
 	}
 }
+
+func TestRequireBreakingCallers(t *testing.T) {
+	p := callerPolicy{breaking: true}
+	changes := &coordinator.CallerChanges{CurrentLinks: 1, IncludesAdditions: true, Agreements: &coordinator.CallerAgreements{Declared: 1, Conditioned: 1}}
+	if p.check(nil) == nil || p.check(changes) == nil {
+		t.Fatal("missing live coverage accepted")
+	}
+	c := &coordinator.BreakingCoverage{Operations: 2, WithoutCaller: 1, Example: &coordinator.CallerGap{Interface: "api", Operation: "GET /tax", Code: "ENDPOINT_REMOVED"}}
+	changes.BreakingCoverage = c
+	if err := p.check(changes); err == nil || !strings.Contains(err.Error(), "GET /tax") {
+		t.Fatal(err)
+	}
+	if err := (callerPolicy{}).check(changes); err != nil {
+		t.Fatal(err)
+	}
+	c.WithoutCaller = 0
+	c.Example = nil
+	c.Unscoped = 1
+	if p.check(changes) == nil {
+		t.Fatal("unscoped break accepted")
+	}
+	c.Unscoped = 0
+	changes.CurrentLinks = 2
+	if err := p.check(changes); err != nil {
+		t.Fatal(err)
+	}
+	c.Operations = 0
+	if err := p.check(changes); err != nil {
+		t.Fatal(err)
+	}
+}

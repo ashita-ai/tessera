@@ -10,24 +10,25 @@ import (
 // CheckBrief projects an existing dry run. The token binds the full result,
 // including the consumers, requirements and changes beyond the samples.
 type CheckBrief struct {
-	ServiceID     string             `json:"service_id"`
-	Service       string             `json:"service_name"`
-	Token         string             `json:"check_token"`
-	Safe          bool               `json:"safe_to_ship"`
-	Proposal      bool               `json:"requires_proposal"`
-	ChangeType    domain.ChangeType  `json:"change_type"`
-	Summary       string             `json:"summary"`
-	Missing       []string           `json:"missing_baselines,omitempty"`
-	Gaps          []string           `json:"coverage_gaps,omitempty"`
-	Interfaces    []CheckedInterface `json:"interfaces"`
-	Breaking      int                `json:"breaking_changes"`
-	Findings      []CheckFinding     `json:"findings,omitempty"`
-	MoreFindings  int                `json:"omitted_findings,omitempty"`
-	Blocking      int                `json:"blocking_consumers"`
-	Signed        int                `json:"signed_conditions"`
-	Consumers     []CheckConsumer    `json:"consumers,omitempty"`
-	MoreConsumers int                `json:"omitted_consumers,omitempty"`
-	Evidence      *ReleaseEvidence   `json:"evidence,omitempty"`
+	BreakingCoverage *BreakingCoverage  `json:"breaking_coverage,omitempty"`
+	ServiceID        string             `json:"service_id"`
+	Service          string             `json:"service_name"`
+	Token            string             `json:"check_token"`
+	Safe             bool               `json:"safe_to_ship"`
+	Proposal         bool               `json:"requires_proposal"`
+	ChangeType       domain.ChangeType  `json:"change_type"`
+	Summary          string             `json:"summary"`
+	Missing          []string           `json:"missing_baselines,omitempty"`
+	Gaps             []string           `json:"coverage_gaps,omitempty"`
+	Interfaces       []CheckedInterface `json:"interfaces"`
+	Breaking         int                `json:"breaking_changes"`
+	Findings         []CheckFinding     `json:"findings,omitempty"`
+	MoreFindings     int                `json:"omitted_findings,omitempty"`
+	Blocking         int                `json:"blocking_consumers"`
+	Signed           int                `json:"signed_conditions"`
+	Consumers        []CheckConsumer    `json:"consumers,omitempty"`
+	MoreConsumers    int                `json:"omitted_consumers,omitempty"`
+	Evidence         *ReleaseEvidence   `json:"evidence,omitempty"`
 }
 
 type CheckFinding struct {
@@ -53,7 +54,7 @@ type CheckConsumer struct {
 }
 
 func (r CheckResult) Brief() CheckBrief {
-	b := CheckBrief{ServiceID: r.ServiceID, Service: r.ServiceName, Token: r.CheckToken, Safe: r.SafeToShip, Proposal: r.RequiresProposal,
+	b := CheckBrief{BreakingCoverage: r.BreakingCoverage, ServiceID: r.ServiceID, Service: r.ServiceName, Token: r.CheckToken, Safe: r.SafeToShip, Proposal: r.RequiresProposal,
 		ChangeType: r.ChangeType, Summary: r.Summary, Missing: r.MissingBaselines, Gaps: r.CoverageGaps, Interfaces: r.CheckedInterfaces}
 	const limit = 5
 	b.Findings, b.Breaking, b.MoreFindings = checkFindings(r.Changes, limit)

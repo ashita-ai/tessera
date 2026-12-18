@@ -36,7 +36,7 @@ func newCheckCmd() *cobra.Command {
 	var opts submissionOptions
 	var expectedContract string
 	var expectInitial bool
-	var requireBaseline, includeEvidence bool
+	var requireBaseline, includeEvidence, requireCallers bool
 
 	cmd := &cobra.Command{
 		Use:     "check",
@@ -77,6 +77,9 @@ func newCheckCmd() *cobra.Command {
 				}
 			}
 			missing := requireBaseline && enforceBaselines(&res, subs)
+			if requireCallers {
+				res.RequireBreakingCallers()
+			}
 			switch opts.format {
 			case "brief":
 				if err := json.NewEncoder(cmd.OutOrStdout()).Encode(struct {
@@ -117,6 +120,7 @@ func newCheckCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&expectInitial, "expect-initial", false, "Require that --spec has no active contract yet")
 	cmd.Flags().BoolVar(&includeEvidence, "evidence", false, "Show declared, static and observed evidence behind this check")
 	cmd.Flags().BoolVar(&requireBaseline, "require-baseline", false, "Fail if any submitted interface lacks an active contract for comparison")
+	cmd.Flags().BoolVar(&requireCallers, "require-breaking-callers", false, "Require specific active callers for every breaking operation and hold on unscoped breaks")
 	cmd.Flags().StringVar(&opts.Base, "base", "", "Require all active sources to match this Git commit byte for byte")
 	cmd.MarkFlagsMutuallyExclusive("base", "expect-initial")
 	cmd.MarkFlagsMutuallyExclusive("expect-initial", "expected-contract-id")

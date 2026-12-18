@@ -31,6 +31,14 @@ func (s *Server) releaseCallers(ctx context.Context, section, contract, digest, 
 		return nil, domain.Conflict("RECEIPT_MISMATCH", "Check the publication checksum and server.")
 	}
 	report.Summary.Example = nil
+	if section == "missing_callers" {
+		coverage := report.Summary.BreakingCoverage
+		if coverage == nil {
+			return nil, domain.Conflict("BREAKING_COVERAGE_UNAVAILABLE", "The server could not assess breaking operations. Check section=current for holds.")
+		}
+		coverage.Example = nil
+		return linkPage(section, report, coverage.Gaps, from, expected, limit, offset, "Breaking operations without a specific active caller and findings whose scope is unknown. Check external clients before deployment.")
+	}
 	if section == "agreements" {
 		return linkPage(section, report, report.Summary.Agreements.Links, from, expected, limit, offset, "Active specific links on changed operations. Check unmatched traffic separately. Conditions identify required reviews. Check the live gate for consent.")
 	}

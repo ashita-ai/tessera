@@ -245,6 +245,7 @@ func (c *Coordinator) reassessRelease(ctx context.Context, d ReleaseDocument, s 
 	}
 	s.Reassessed = true
 	s.CallerChanges = compareCallers(d.Evidence, evidence.release)
+	s.CallerChanges.BreakingCoverage = evidence.breaking
 	s.HasObservedTraffic = evidence.hasTraffic
 	s.Required = len(current)
 	for _, op := range evidence.gaps {
