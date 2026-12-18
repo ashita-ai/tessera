@@ -30,7 +30,17 @@ No. Point your OpenTelemetry Collector (or SDK) at Tessera (`:4317` gRPC or `:94
 
 ### Does Tessera replace my tracing backend (Jaeger, Tempo, Honeycomb, Datadog)?
 
-No. Tessera does not store raw trace payloads for debugging individual requests. It extracts lightweight `consumer -> producer -> operation` dependency edges and latency/error aggregates, then discards the raw spans. Tee your OTel Collector's `traces` pipeline to both your primary APM and `otlp/tessera`.
+No. Tessera stores operation and dependency aggregates. Keep your tracing
+backend to debug individual requests. [Send a copy of the spans](guides/otel-setup.md#connect-a-collector)
+to Tessera if you also want to check which contract operations receive traffic.
+
+### Why does the map show a request while my agent sees an unknown operation?
+
+The map can show the route reported by a trace. The agent's service
+inspection needs an active contract to resolve it to an operation.
+[Follow a single call](guides/otel-setup.md#follow-one-call-into-an-empty-registry)
+before and after publication. A wildcard in a static scan or an observation
+cannot establish field usage.
 
 ### What happens if an endpoint receives live traffic but isn't in my OpenAPI spec?
 
@@ -50,7 +60,34 @@ Tessera embeds `bufbuild/protocompile` directly in the Go binary with standard G
 
 ### How does Tessera prevent false-positive PR blocks when removing an unused field?
 
-Consumers can declare `used_fields` on a dependency edge (in `tessera.yaml` or `POST /api/v1/dependencies`). When a breaking response field removal does not touch any of a consumer's declared `used_fields` (or their parent objects), Tessera excludes that consumer from blocking the ChangeSet. Operation removals, auth tightening, SLO regressions, and new required request fields still block because they affect every caller.
+A verified `used_fields` declaration can exclude an unrelated response
+change for that dependency. The baseline must recognize the declared
+fields. Other applicable breaks and explicit consumer conditions can still
+require approval. Inspect the [release evidence](concepts/changesets.md#release-evidence)
+to see which exclusion was actually applied.
+
+### Why did a compatible change open a review?
+
+A consumer can [require a test or review](concepts/changesets.md#consumer-release-conditions)
+even for an additive change. An explicit build review can also apply those
+conditions to an unchanged spec. Look for the exact consumer, condition,
+interface and operation before proposing a fix.
+
+### Can I take back an approval?
+
+Check the live proposal first. A final `approved` response can publish
+immediately. While the review remains pending, replace your own response
+with `blocked` using the current response ID. Use `ready` to reserve a
+separate producer decision. After publication, investigate the live
+deployment decision and use a new review for further changes.
+[Try withdrawing readiness](getting-started/missing-orders.md).
+
+### Does a verified receipt mean the release can ship now?
+
+It establishes what the registry recorded at publication. A new consumer
+or changed deployment baseline can still stop rollout. [Verify a saved
+report](guides/verify-receipt.md), then check the
+[live deployment gate](guides/ci-cd.md#recheck-the-registry-at-rollout).
 
 ### Can an admin bypass a pending ChangeSet during an incident?
 

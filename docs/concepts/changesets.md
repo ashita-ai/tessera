@@ -1,6 +1,31 @@
 # Atomic ChangeSets & Acknowledgments
 
-A producer can propose several contracts together. A ChangeSet holds the entire proposal until every required consumer approves and coverage checks pass. A consumer can require a review even when the schema remains compatible.
+A ChangeSet groups a producer's proposed contract revisions. The registry
+publishes the group together or leaves the current versions in place.
+A downstream team can require review even when the schema remains
+compatible.
+
+[Follow an export that loses three orders](../getting-started/missing-orders.md).
+Billing blocks the build, tests a fix, withdraws readiness and submits a
+new signed decision. Orders must confirm the final version of the review.
+
+## Who decides?
+
+With authentication enabled, Tessera checks the current owning team
+when a write takes effect. The authenticated key identifies the actor.
+A name in the request cannot grant authority.
+
+| Participant | What it controls | What to verify |
+| --- | --- | --- |
+| Producer team | Proposed revisions and final confirmation | Compare the active baseline, proposed build and latest decisions. |
+| Consumer team | Its declaration, condition and response | Check the specific operation, test report, revision and previous response ID. |
+| Consumer signing job | A signed statement about a test result | Keep the signing key independent of the producer. A signature alone cannot submit a response. |
+| Administrator | An exceptional override with a recorded reason | Inspect unmet obligations. An override does not count as another team's consent. |
+| Deployment job | Whether to roll out the published version | Check the actual running baseline, exact tested outputs and current release policy. |
+
+A local agent can trace the interaction and prepare evidence. The
+read-only MCP tools cannot approve or publish. A developer demo with
+authentication disabled cannot establish independent authority.
 
 ## Consumer release conditions
 
@@ -21,7 +46,30 @@ The [CLI walkthrough](../guides/ci-cd.md#require-consumer-review) covers the sam
 | `signed_interface_change` | Same scope as `interface_change`. Approval also requires the consumer's signed check. |
 | `off` | Only the ordinary compatibility and coverage rules apply. |
 
-An unchanged contract creates no review. Field projections can narrow ordinary breaking-change impact but cannot cancel an explicit condition. If operation attribution is incomplete, prefer interface review. No trigger covers an implementation-only change that leaves the published contract unchanged.
+Field projections can narrow ordinary breaking-change impact. Explicit
+conditions still apply. If operation attribution is incomplete, prefer
+interface review.
+
+### When only the implementation changes
+
+An ordinary submission of an identical contract returns `no_change`.
+A pagination loop, authorization check or rounding rule can still change
+under that contract. To review a new build, submit the active interfaces
+with `--review-build --head` and the full producer revision. In MCP,
+pass `review_commit` to `tessera_check_contract`. The
+[REST fields](../api/reference.md#review-a-producer-build) differ.
+
+Every submitted interface needs an active contract. On a new build,
+Tessera applies **all** existing operation and interface conditions on
+those interfaces. The schema cannot identify which code paths changed.
+An unchanged specification advances the patch version at publication.
+Repeating the active revision with identical inputs is a no-op.
+
+A compatible build with no applicable condition can still publish
+automatically. To require independent consent, enforce
+[build review at deployment](../guides/ci-cd.md#review-a-build-with-an-unchanged-spec).
+It requires an approved condition from another team for every published
+interface. Pin the expected consumer agreements and outputs separately.
 
 For example, billing can require its CI job to sign a report before its owner approves an invoice change. The signing job needs no server access. The owner needs the consumer's API credential and the signed result. The server requires both for approval. A block or migration needs only the owner response. Keep control of the signing job separate from control of the producer. [Set up signed consumer checks](../guides/ci-cd.md#require-signed-consumer-checks).
 
@@ -48,37 +96,48 @@ Never sum traffic across rows. One observation can match more than one operation
 
 The receipt lists each required consumer, the team responsible at decision time, conditions, response ID, audit event and authenticated credential when available. A key identifies a credential. It cannot prove which person was using it or whether a test passed. An override remains visible as `overridden` and leaves unmet obligations intact. The audit event holds the override reason.
 
-Use **Download receipt** to keep the original JSON. Treat the record as private. It contains operation keys, service and team IDs, field names, call sites, observations and key IDs. Specifications appear as hashes. [Verify a publication before deployment](../guides/ci-cd.md#verify-a-publication-before-deployment).
+Use **Download receipt** to keep the original JSON. Treat the record as private. It contains operation keys, service and team IDs, field names, call sites, observations and key IDs. Specifications appear as hashes. [Try the offline verification exercise](../guides/verify-receipt.md).
+A valid historical receipt can outlive a deployment decision. Recheck
+the [live release gate](../guides/ci-cd.md#recheck-the-registry-at-rollout)
+before rollout.
 
 ## Lifecycle Overview
 
 ```mermaid
 stateDiagram-v2
-  [*] --> Check: tessera check / publish
-  Check --> AutoPublished: No approval required and coverage checks pass
-  Check --> Pending: Required consumer review or unknown coverage
+  [*] --> Submission: Producer submits
+  Submission --> NoChange: Already active
+  Submission --> Published: No review required and coverage clear
+  Submission --> Pending: Consumer review or missing coverage
   Pending --> Pending: Consumer responses or coverage gaps
-  Pending --> Published: All required approvals and no gaps
+  Pending --> Published: All approved without ready and coverage clear
   Pending --> Published: Producer confirms after ready and all other checks pass
   Pending --> ForcePublished: Admin force-publish (reason required, audit-logged)
   Pending --> Withdrawn: Producer withdraws proposal
 ```
 
-1. **Dry-run in CI (`POST /api/v1/services/{id}/check` or `tessera check`)** — Diffs every submitted interface in the PR against its active contract (schema + SLO guarantees) and computes the exact set of impacted downstream services without mutating state.
-2. **Publish (`POST /api/v1/services/{id}/publish` or `tessera publish`)**:
-   - **No changes**: returns `action: "no_change"`.
-   - **No review required**: immediately deprecates prior active contracts, publishes new immutable versions with computed semver (`patch`/`minor`/`major`), records an audit event, and returns HTTP `201` (`action: "published"`).
-   - **Consumer review required**: opens **one atomic `ChangeSet`** containing all modified interfaces and all impacted consumers, notifies owning teams via signed webhooks and Slack Block Kit, and returns HTTP `202` (`action: "proposal_created"`).
-3. **Consumer Acknowledgments (`POST /api/v1/changesets/{id}/acknowledge`)** — Each impacted downstream service responds with:
-   - `approved` allows immediate publication once all requirements are met.
-   - `ready` records consent and reserves publication for the producer. Only required consumers can choose this option.
-   - `migrating` — Actively updating client code (can attach a `migration_deadline` timestamp and `notes`).
-   - `blocked` — Cannot migrate yet; explains blocker in `notes`.
-4. **Publication** commits every interface and the audit record together. The last approval can publish automatically if no coverage gap or `ready` response remains. A teammate can approve between your read and your response. Use `ready` when you want the producer to make a separate decision.
+A dry run evaluates the submission against the current contracts and
+known evidence. It writes no approval or publication. If you publish,
+reuse the token for that specific check and verify the returned action.
+
+| Consumer response | Effect on a required review |
+| --- | --- |
+| `approved` | Can publish immediately when the last requirement clears. |
+| `ready` | Records consent and requires a separate producer confirmation. |
+| `migrating` | Keeps the review open while the caller changes. Include notes and an optional deadline. |
+| `blocked` | Withholds consent. Explain which condition is unmet. |
+
+Publication commits every changed interface and the audit record together.
+A teammate can approve between your read and response. Ask for a separate
+producer decision if you cannot accept immediate publication.
 
 ## Reserve publication for the producer
 
-Choose **Ready** or run `tessera changeset ack ID --consumer SERVICE_ID --response ready --if-response none`. Use your previous response ID in place of `none` when updating a decision. Attach the same signed checks required for approval. A consumer can still block the change before publication.
+Use `approved` only if immediate publication is acceptable. To let the
+producer choose the publication time, select **Ready** or run `tessera changeset ack ID --consumer SERVICE_ID --response ready --if-response none`. Use your previous response ID in place of `none` when updating a decision. Attach the same signed checks required for approval. A consumer can still block the change before publication.
+To retract readiness, submit `blocked` with the current response ID.
+This replaces one consumer's response. The producer's `withdraw` action
+closes the entire ChangeSet.
 
 After all required consumers consent and coverage gaps clear, the producer can select **Review publication** or run `tessera changeset show ID`. Review the changes and each response. To publish, select **Confirm publication** or run `tessera changeset finalize ID --if-review TOKEN` with the token from that review. A replacement response invalidates the token even if it repeats the same decision. Re-read the review on conflict.
 
@@ -123,7 +182,7 @@ False-positive blocks kill developer trust in contract gates. If `GET /orders/{i
 When a consumer declares `used_fields` (via `tessera.yaml` or `POST /api/v1/dependencies`):
 
 - For **response field removals/changes**, Tessera checks whether any breaking `field_path` matches (or is an ancestor/descendant prefix of) a field in `used_fields` (e.g., removing `shipping_address` still catches a consumer using `shipping_address.zip`).
-- If none of the consumer's `used_fields` are touched, that consumer is **filtered out** and does not block the ChangeSet.
+- A response change outside a verified projection can be excluded for that dependency. If a name is unrecognized, the baseline is insufficient or the operation is ambiguous, keep the consumer in scope. Other applicable breaks and explicit conditions can still require approval.
 - **Operation-level, auth, SLO, and request-required breaks** always impact the consumer regardless of `used_fields`, because they affect every call to the operation.
 
 ```yaml
@@ -140,18 +199,11 @@ dependencies:
 
 ## Admin Escape Hatch (`force-publish`)
 
-Incidents happen. If a security hotfix requires shipping a breaking change before every consumer can approve, an administrator can force-publish a pending ChangeSet (or pass `--force --force-reason "..."` to `tessera publish`):
-
-```bash
-curl -s -X POST http://localhost:9440/api/v1/changesets/<changeset-id>/force-publish \
-  -H "Content-Type: application/json" \
-  -d '{
-    "actor": "alice",
-    "reason": "CVE-2026-1042 emergency auth enforcement"
-  }' | jq
-```
-
-A non-empty `reason` is **mandatory**. Tessera marks `force_published: true`, records the actor and reason in the append-only audit log (`changeset.force_published`), and sends the event to matching configured webhooks and Slack destinations.
+An administrator can override unmet conditions on a pending review.
+Use `POST /api/v1/changesets/{id}/force-publish` with a nonempty
+`reason`. The registry records the actor and reason in
+`changeset.force_published`. It retains the outstanding obligations in
+the publication record. The normal release verifier rejects an override.
 
 ## Semantic Versioning Modes
 
