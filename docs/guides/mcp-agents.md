@@ -722,7 +722,7 @@ The same server tools are available over stdio with `tessera mcp --db sqlite:///
 
 | Tool | Use |
 |---|---|
-| `tessera_service_map` | Find IDs and dependencies. Optional `environment` and `team_id` narrow the map. |
+| `tessera_service_map` | Start with `section: "services"` for IDs and caller counts. Switch to `section: "edges"` for links from consumer to producer. |
 | `tessera_inspect_service` | Start with `service` and `section: "summary"` for consumers and evidence counts. Omit `section` for a combined view with sample operations. |
 | `tessera_preview_operation` | Compare who would need to review a breaking or compatible edit to one active operation. Use the exact `operation` key and `interface_id`. |
 | `tessera_blast_radius` | Pass `service` and optionally `operation`. Use `max_depth: 1` for direct consumers. Later hops indicate possible propagation. |
@@ -731,6 +731,30 @@ The same server tools are available over stdio with `tessera mcp --db sqlite:///
 | `tessera_pending_changesets` | Start with `summary_only: true`. For one `service`, set `include_consumer: true` to include proposals where it is downstream. |
 | `tessera_release` | Explain a publication by `contract_id` or `changeset_id`. Pass `phase: "proposed"` with a ChangeSet ID for its original snapshot. Use `receipt_id` to replay a specific record. |
 | `tessera_get_changeset` | Pass `changeset_id` and `action_only: true` for the current question and verification step. Omit the flag to inspect responses, migration steps and conflicts. |
+
+### Find the right service
+
+```json
+{"section":"services","kind":"service","environment":"production"}
+```
+
+Start with the six highest ranked entries. Services with more callers
+linked to named operations come first. `consumer_count` includes general
+service links, while `operation_callers` counts consumers linked to at
+least one named operation. All neighbor counts reflect the selected graph.
+Remove `kind` to include queues, databases and external services. Set
+`service` to focus on that service and its direct neighbors.
+
+Use the same filters and copy `map_id` to `expected_map` when switching
+sections. Follow `next_arguments` for the next page. Start again on
+`MAP_CHANGED`. The pin tracks the returned topology, independent of traffic
+volume. Omit `section` for the combined map.
+
+Each edge counts a distinct operation key once, even with several sources.
+The first three `scoped_samples` preserve interface IDs and flag unscoped
+evidence. A declared wildcard covers every operation in its scope. A
+`service_only` edge carries no operation identity. Check the exact
+interface and operation before judging the impact of an edit.
 
 ### Inspect one dependency at a time
 

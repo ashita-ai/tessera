@@ -36,8 +36,11 @@ var (
 var tools = []toolSpec{
 	{
 		Name:        "tessera_service_map",
-		Description: "Find service IDs, environments, owners and compact dependency summaries in the connected database. Edges point from consumer to producer and summarize operation counts by default to keep context compact; filter by service/kind or set include_operations=true for full per-operation edge stats.",
+		Description: "Start with section=services for IDs ranked by callers with named operations. Follow section=edges for consumer to producer links. Counts reflect the selected graph. Omit section for the combined map.",
 		InputSchema: schema(map[string]any{
+			"section": map[string]any{"type": "string", "enum": []string{"services", "edges"}, "description": "Six entries per page by default. Replay next_arguments."},
+			"limit":   limitArg, "offset": offsetArg,
+			"expected_map":       textArg("Pin the filtered graph to map_id. Traffic samples can change."),
 			"team_id":            textArg("Filter to one team and its immediate neighbors."),
 			"environment":        textArg("Filter to one environment, e.g. production."),
 			"service":            textArg("Filter to one service (ID, name or OTel name) and its immediate neighbors."),

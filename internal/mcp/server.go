@@ -167,7 +167,7 @@ func (s *Server) Handle(ctx context.Context, req rpcRequest) *rpcResponse {
 		if !supportedVersion(init.ProtocolVersion) {
 			init.ProtocolVersion = protocolVersion
 		}
-		instructions := "Read-only. Start with tessera_service_map or tessera_inspect_service. Use exact IDs and operation keys. Check active baselines, coverage gaps and evidence before judging compatibility."
+		instructions := "Read-only. Start with tessera_service_map section=services or tessera_inspect_service section=summary. Use exact IDs and operation keys. Preview one operation with tessera_preview_operation. Check the full diff, active baselines and coverage gaps before judging compatibility."
 		if s.local != nil && s.local.SourceOnly() {
 			instructions = "Read-only local sources. Start with tessera_preflight (pass file and optional line or locations for impact, or omit both for an overview), or drill down with tessera_context and tessera_impact. Use tessera_plan before changing an operation. In a workspace, directories use basename/path and standalone files use stem/filename. No Git comparison or live traffic."
 		} else if s.local != nil {
@@ -263,11 +263,28 @@ func (s *Server) callTool(ctx context.Context, name string, args map[string]any)
 		v, _ := args[key].(string)
 		return strings.TrimSpace(v)
 	}
+	integer := func(key string, fallback int) int {
+		if n, ok := args[key].(float64); ok {
+			return int(n)
+		}
+		return fallback
+	}
 	if name == "tessera_service_map" {
+		q := mapRequest{Section: str("section"), Service: str("service"), Environment: str("environment"), Team: str("team_id"), Kind: str("kind"),
+			Full: args["include_operations"] == true, Expected: str("expected_map"), Limit: integer("limit", 6), Offset: integer("offset", 0)}
+		if q.Section == "" && (args["limit"] != nil || args["offset"] != nil || args["expected_map"] != nil) {
+			return nil, domain.InvalidInput("specify section=services or edges to page the map")
+		}
+		if q.Full && q.Section != "" {
+			return nil, domain.InvalidInput("include_operations requires the combined map")
+		}
+		if q.Offset > 0 && q.Expected == "" {
+			return nil, domain.InvalidInput("replay next_arguments with expected_map to continue")
+		}
 		var result any
 		err := s.store.WithSnapshot(ctx, func(st store.Store) error {
 			var err error
-			result, err = buildServiceMap(ctx, st, topology.NewGraphBuilder(st).WithContractKeysOnly(), str("team_id"), str("environment"), str("service"), str("kind"), args["include_operations"] == true)
+			result, err = buildServiceMap(ctx, st, q)
 			return err
 		})
 		return result, err
@@ -293,12 +310,6 @@ func (s *Server) callTool(ctx context.Context, name string, args map[string]any)
 		serviceID = svc.ID
 	} else if str("environment") != "" || args["include_consumer"] == true {
 		return nil, domain.InvalidInput("Specify service with environment or include_consumer")
-	}
-	integer := func(key string, fallback int) int {
-		if n, ok := args[key].(float64); ok {
-			return int(n)
-		}
-		return fallback
 	}
 	switch name {
 	case "tessera_release":
