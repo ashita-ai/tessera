@@ -46,6 +46,10 @@ func (s *ReleaseStatus) hold(h ReleaseHold) {
 }
 
 func (c *Coordinator) ReleaseStatus(ctx context.Context, contract string) (*ReleaseStatus, error) {
+	return c.ReleaseStatusFrom(ctx, contract, DeploymentBaselines{})
+}
+
+func (c *Coordinator) ReleaseStatusFrom(ctx context.Context, contract string, from DeploymentBaselines) (*ReleaseStatus, error) {
 	return readSnapshot(ctx, c, func(tx *Coordinator) (*ReleaseStatus, error) {
 		at := time.Now().UTC()
 		r, err := tx.GetReceipt(ctx, store.ReleaseLookup{ContractID: contract})
@@ -53,6 +57,11 @@ func (c *Coordinator) ReleaseStatus(ctx context.Context, contract string) (*Rele
 			return nil, err
 		}
 		d := r.Document
+		if from.Specified() {
+			if err := d.CheckBaselines(from); err != nil {
+				return nil, domain.Conflict("RELEASE_BASELINE_MISMATCH", err.Error())
+			}
+		}
 		result := &ReleaseStatus{CheckedAt: at, Receipt: r.ReceiptRef, ContractID: contract, ServiceID: d.ServiceID, Environment: d.Environment, Decision: d.Decision, Interfaces: len(d.Interfaces), Holds: []ReleaseHold{}}
 		if err := r.Verify(ReleasePolicy{SHA256: r.SHA256, ContractID: contract}); err != nil {
 			code := "unverified_publication"

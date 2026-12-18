@@ -339,15 +339,20 @@ A digest cannot authenticate its own source. Taking the expected digest from the
 
 An old receipt can still verify after another version replaces it. Make the deploy step depend on a successful exit from `release gate`. Point `TESSERA_URL` at the trusted registry and provide read credentials when required. Pin the producer **ID**, environment, contract ID and receipt digest in the deployment job. Include the same optional checks as for `release verify`. This example also requires Billing's signature on a specific report.
 
+**Pin what is running.** Suppose production runs A. Version B removes a field and a new caller blocks its deployment. Version C adds an unrelated field. The registry review of B → C says nothing about skipping B and deploying C directly from A. Pass the contract ID from the last successful deployment as `--from-contract`. The gate stops if it differs from the baseline that reviewers saw. Copying the baseline out of the candidate's receipt defeats this check.
+
 ```sh
 tessera release gate --service "$ORDERS_ID" --environment production \
   --contract "$CONTRACT_ID" --sha256 "$RECEIPT_SHA256" \
+  --from-contract "$DEPLOYED_ORDERS_CONTRACT_ID" \
   --require-authenticated --require-baseline \
   --commit "$GIT_SHA" --spec orders.yaml \
   --trusted-key "$BILLING_ID=billing.pub.pem" --report invoices.xml \
   --junit-test 'billing.orders#test_invoice' \
   -f json
 ```
+
+Supply exactly one `--from-contract ID` for each updated interface and one `--initial-interface NAME` for each first publication. Parameter order is immaterial. Use only the interfaces in the atomic publication. Omit `--require-baseline` when intentionally adding an interface. Unreadable baselines and missing or duplicate pins stop the gate. The same deployment flags are optional on `release attest`, `release verify-check` and `release verify`. A first publication tells you nothing about clients using an older, unregistered implementation.
 
 The client verifies the historical publication first. The server then checks **all** contracts published together in one registry snapshot. A newer sibling version stops rollout. For an active publication the server compares each contract with its original baseline, including operations that disappeared. It evaluates today's dependencies, conditions, owners and observed traffic. A changed call count alone leaves the review intact.
 

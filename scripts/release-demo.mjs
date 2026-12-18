@@ -130,6 +130,11 @@ async function replay() {
   for (const role of ["catalog", "checkout", "indexer"]) await team(role);
   const publish = "services/" + services.catalog + "/publish";
   const [baseline] = (await request("catalog", publish, { interfaces: [old.input] }, 201)).contracts;
+  const deployment = ["release", "gate", "--service", services.catalog, "--environment", "production"];
+  const firstReceipt = await mcp("catalog", "release", { contract_id: baseline.id, section: "current", initial_interfaces: ["books"] });
+  assert(firstReceipt.current && firstReceipt.deployment_baselines_checked);
+  assert(cli("catalog", [...deployment, "--contract", baseline.id, "--sha256", firstReceipt.receipt.sha256,
+    "--initial-interface", "books"]).current);
   await request(null, "v1/traces", matrix[0].trace);
   const operation = "GET /books/{id}";
   const check = () => mcp("catalog", "check_contract", {
@@ -162,7 +167,7 @@ async function replay() {
   const draft = cli("checkout", ["release", "show", "--changeset", changeset.id, "--proposed"], 0, "draft.json");
   assert.equal(draft.sha256, action.signed_check.proposal.sha256);
   const required = ["--junit-test", "test#checkout reads a book"];
-  const common = ["--file", "draft.json", "--sha256", draft.sha256, "--if-response", "none"];
+  const common = ["--file", "draft.json", "--sha256", draft.sha256, "--if-response", "none", "--from-contract", baseline.id];
   const sign = ["release", "attest", ...common, "--spec", "books=books.json", "--consumer", services.checkout,
     "--private-key", "signer.pem", "--report", "checkout.xml", ...required];
   save("checkout.xml", matrix[1].report);
@@ -181,17 +186,19 @@ async function replay() {
   const contract = approved.published_contracts[0].id;
   const published = await mcp("catalog", "release", { contract_id: contract, section: "obligations" });
   assert.equal(published.unmet, 0);
-  const pins = ["--contract", contract, "--sha256", published.receipt.sha256,
+  const pins = ["--contract", contract, "--sha256", published.receipt.sha256, "--from-contract", baseline.id,
     "--require-authenticated", "--require-baseline", "--spec", "books.json", ...trust];
-  const gate = ["release", "gate", "--service", services.catalog, "--environment", "production", ...pins];
+  const gate = [...deployment, ...pins];
   const first = cli("catalog", gate);
-  assert(first.current);
+  assert(first.current && first.deployment_baselines_checked);
   // A second consumer can acquire a review requirement after publication.
   const extra = declare("indexer", operation);
   assert(cli("catalog", gate).current);
   protect("indexer", extra);
   const later = cli("catalog", gate, 1);
-  const status = await mcp("catalog", "release", { contract_id: contract, section: "current", expected_sha256: published.receipt.sha256 });
+  const status = await mcp("catalog", "release", { contract_id: contract, section: "current",
+    expected_sha256: published.receipt.sha256, from_contract_ids: [baseline.id] });
+  assert(status.deployment_baselines_checked);
   assert.equal(status.current, false);
   assert.deepEqual(later.holds, status.holds);
   assert.equal(later.holds[0].consumer_id, services.indexer);

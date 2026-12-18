@@ -63,6 +63,9 @@ func newReleaseCmd() *cobra.Command {
 			fmt.Fprintf(out, "[%s · %s] %s · %s\nReceipt %s\nSHA256  %s\n", d.Phase, d.Decision, d.Service, d.Environment, r.ID, r.SHA256)
 			for _, i := range d.Interfaces {
 				fmt.Fprintf(out, "  %s %s → %s  %s\n", i.Name, baselineLabel(i.BaselineVersion), i.Version, i.ContractID)
+				if i.BaselineContractID != "" {
+					fmt.Fprintf(out, "    Reviewed from contract %s\n", i.BaselineContractID)
+				}
 			}
 			for _, o := range d.Obligations {
 				status := "unanswered"
@@ -94,6 +97,11 @@ func newReleaseCmd() *cobra.Command {
 	return root
 }
 
+func addDeploymentFlags(cmd *cobra.Command, b *coordinator.DeploymentBaselines) {
+	cmd.Flags().StringArrayVar(&b.ContractIDs, "from-contract", nil, "Currently deployed contract ID (repeat for each updated interface)")
+	cmd.Flags().StringArrayVar(&b.InitialInterfaces, "initial-interface", nil, "Name of an interface expected to have no previous version (repeat for each new interface)")
+}
+
 func newReleaseVerificationCmd(format *string, live bool) *cobra.Command {
 	var server, key, service, environment string
 	var policy coordinator.ReleasePolicy
@@ -108,6 +116,9 @@ func newReleaseVerificationCmd(format *string, live bool) *cobra.Command {
 			if live {
 				if !commandID.MatchString(policy.ContractID) || policy.SHA256 == "" || strings.TrimSpace(service) == "" || strings.TrimSpace(environment) == "" {
 					return fmt.Errorf("provide --contract, --sha256, --service and --environment")
+				}
+				if !policy.Deployment.Specified() {
+					return fmt.Errorf("provide --from-contract for each updated interface and --initial-interface for each first publication")
 				}
 				path := "/api/v1/contracts/" + url.PathEscape(policy.ContractID) + "/release"
 				if err := serverJSON(cmd.Context(), http.MethodGet, server, key, path, nil, &raw); err != nil {
@@ -148,7 +159,7 @@ func newReleaseVerificationCmd(format *string, live bool) *cobra.Command {
 				return checkLiveRelease(cmd, server, key, policy.ContractID, r, *format)
 			}
 			if *format == "json" {
-				return writeJSON(cmd.OutOrStdout(), map[string]any{"verified": true, "receipt": r.ReceiptRef, "contract_id": policy.ContractID, "decision": r.Document.Decision})
+				return writeJSON(cmd.OutOrStdout(), map[string]any{"verified": true, "receipt": r.ReceiptRef, "contract_id": policy.ContractID, "decision": r.Document.Decision, "deployment_baselines_checked": policy.Deployment.Specified()})
 			}
 			fmt.Fprintf(cmd.OutOrStdout(), "Verified %s publication for %s against receipt %s.\n", r.Document.Decision, policy.ContractID, r.ID)
 			return nil
@@ -168,6 +179,7 @@ func newReleaseVerificationCmd(format *string, live bool) *cobra.Command {
 	}
 	cmd.Flags().StringVar(&policy.SHA256, "sha256", "", "Independently saved receipt checksum (required)")
 	cmd.Flags().StringVar(&policy.ContractID, "contract", "", "Expected published contract ID (required)")
+	addDeploymentFlags(cmd, &policy.Deployment)
 	cmd.Flags().StringVar(&policy.CommitSHA, "commit", "", "Expected producer commit")
 	cmd.Flags().StringVar(&spec, "spec", "", "Compare exact submitted bytes, including any protobuf bundle")
 	cmd.Flags().StringArrayVar(&policy.Consumers, "consumer", nil, "Require this consumer service ID to have approved the publication (repeatable)")
@@ -192,7 +204,11 @@ func checkLiveRelease(cmd *cobra.Command, server, key, id string, r *coordinator
 	}
 	out := cmd.OutOrStdout()
 	if format == "json" {
-		if err := writeJSON(out, s); err != nil {
+		result := struct {
+			coordinator.ReleaseStatus
+			BaselinesChecked bool `json:"deployment_baselines_checked"`
+		}{s, true}
+		if err := writeJSON(out, result); err != nil {
 			return err
 		}
 	} else {

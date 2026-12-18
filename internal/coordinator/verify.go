@@ -41,6 +41,54 @@ type ReleasePolicy struct {
 	SHA256, ContractID, CommitSHA, SourceSHA256 string
 	RequireBaseline, RequireAuthenticated       bool
 	Consumers                                   []string
+	Deployment                                  DeploymentBaselines
+}
+
+// DeploymentBaselines comes from the deployer, independently of the registry.
+type DeploymentBaselines struct {
+	ContractIDs, InitialInterfaces []string
+}
+
+func (b DeploymentBaselines) Specified() bool {
+	return len(b.ContractIDs)+len(b.InitialInterfaces) != 0
+}
+
+// CheckBaselines binds a review to the actual rollout step. A registry may
+// have published several versions since the last successful deployment.
+// Contract IDs are unique across interfaces. Never accept a partial set.
+func (d ReleaseDocument) CheckBaselines(b DeploymentBaselines) error {
+	ids := b.ContractIDs
+	if !b.Specified() || len(ids)+len(b.InitialInterfaces) != len(d.Interfaces) {
+		return fmt.Errorf("provide the deployed contract ID or initial interface name for every reviewed interface")
+	}
+	initial := make(map[string]bool, len(b.InitialInterfaces))
+	for _, name := range b.InitialInterfaces {
+		if name == "" || initial[name] {
+			return fmt.Errorf("initial interface names must be nonempty and distinct")
+		}
+		initial[name] = true
+	}
+	deployed := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		if id == "" || deployed[id] {
+			return fmt.Errorf("deployed contract IDs must be nonempty and distinct")
+		}
+		deployed[id] = true
+	}
+	if len(d.Evidence.UnreadableBaselines) > 0 {
+		return fmt.Errorf("the review replaces an unreadable baseline")
+	}
+	for _, i := range d.Interfaces {
+		if i.BaselineContractID == "" && i.BaselineVersion == "" && initial[i.Name] {
+			delete(initial, i.Name)
+			continue
+		}
+		if i.BaselineVersion == "" || !deployed[i.BaselineContractID] {
+			return fmt.Errorf("review baseline for %q does not match the deployed contracts. Review the transition from the deployed version", i.Name)
+		}
+		delete(deployed, i.BaselineContractID)
+	}
+	return nil
 }
 
 func (r ReleaseReceipt) Verify(p ReleasePolicy) error {
@@ -60,6 +108,11 @@ func (r ReleaseReceipt) Verify(p ReleasePolicy) error {
 	}
 	if p.RequireBaseline && len(d.Evidence.UnreadableBaselines) > 0 {
 		return fmt.Errorf("publication replaces an unreadable baseline")
+	}
+	if p.Deployment.Specified() {
+		if err := d.CheckBaselines(p.Deployment); err != nil {
+			return err
+		}
 	}
 	if p.RequireAuthenticated {
 		author := d.AuthenticatedBy
