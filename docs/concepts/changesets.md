@@ -17,9 +17,13 @@ The [CLI walkthrough](../guides/ci-cd.md#require-consumer-review) covers the sam
 |---|---|
 | `operation_change` | The protocol comparison names the protected operation, lists it as a user of a shared type or reports an edit without operation scope. |
 | `interface_change` | Any edit that would publish a new revision of this interface, including changes scoped to sibling operations. |
+| `signed_operation_change` | Same scope as `operation_change`. Approval also requires the consumer's signed check. |
+| `signed_interface_change` | Same scope as `interface_change`. Approval also requires the consumer's signed check. |
 | `off` | Only the ordinary compatibility and coverage rules apply. |
 
-An unchanged contract creates no review. Field projections can narrow ordinary breaking-change impact but cannot cancel an explicit condition. If operation attribution is incomplete, prefer `interface_change`. Neither trigger covers an implementation-only change that leaves the published contract unchanged.
+An unchanged contract creates no review. Field projections can narrow ordinary breaking-change impact but cannot cancel an explicit condition. If operation attribution is incomplete, prefer interface review. No trigger covers an implementation-only change that leaves the published contract unchanged.
+
+For example, billing can require its CI job to sign a report before its owner approves an invoice change. The signing job needs no server access. The owner needs the consumer's API credential and the signed result. The server requires both for approval. A block or migration needs only the owner response. Keep control of the signing job separate from control of the producer. [Set up signed consumer checks](../guides/ci-cd.md#require-signed-consumer-checks).
 
 Releases are enforced by the Tessera server. Use the server check in CI and require publication before deployment if the deployment depends on consumer consent. A purely local Git review has no authority over the shared release state. Deploy the upgraded server on all writers before enabling conditions. Older writers cannot enforce them.
 

@@ -492,6 +492,7 @@ function ChangeSetReview({ id }: { id: string }) {
                         consumerId={svc.service_id}
                         name={svc.service_name}
                         saved={ack}
+                        signedKeys={[...new Set((svc.requirements ?? []).flatMap((rule) => rule.verification_key ? [rule.verification_key] : []))]}
                         canRespond={canReview}
                         busy={busy}
                         refreshFailed={!!error}

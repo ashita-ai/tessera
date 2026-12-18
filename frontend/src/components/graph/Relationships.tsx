@@ -172,10 +172,16 @@ export function Relationships({ detail, onRegister, onPromote, initialQuery = ""
                         <div className="flex flex-wrap items-center gap-2">
                           {dep.release_condition && (
                             <span className="text-amber">
-                              Requires approval on {dep.release_condition.trigger === "interface_change" ? "interface" : "operation"} changes
+                              Requires approval on {dep.release_condition.trigger.endsWith("interface_change") ? "interface" : "operation"} changes
+                              {dep.release_condition.verification_key && (
+                                <span className="block break-all">
+                                  Signed check · {dep.release_condition.verification_key}<br />
+                                  Manage with the CLI using condition ID {dep.release_condition.id}
+                                </span>
+                              )}
                             </span>
                           )}
-                          {upstream && dep.updated_at && (
+                          {upstream && dep.updated_at && !dep.release_condition?.verification_key && (
                             <button type="button" className="py-1 font-medium text-accent underline underline-offset-2"
                               onClick={() => setCondition({ dep, label })}>
                               {dep.release_condition ? "Edit release condition" : "Set release condition"}

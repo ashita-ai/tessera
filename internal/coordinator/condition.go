@@ -58,7 +58,7 @@ func reviewRequirements(deps []domain.ServiceDependency, changes []changeScope) 
 			continue
 		}
 		ch, ok := scopes[dep.InterfaceID]
-		if !ok || (rule.Trigger != domain.ReviewInterface && !ch.includes(dep.OperationKey)) {
+		if !ok || (!rule.Trigger.InterfaceWide() && !ch.includes(dep.OperationKey)) {
 			continue
 		}
 		fields := slices.Clone(dep.UsedFields)
@@ -85,7 +85,7 @@ func sameRequirements(a, b []domain.ReviewRequirement) bool {
 
 func requirementStep(req domain.ReviewRequirement) domain.MigrationStep {
 	message := "The consumer requires review for changes to " + req.Operation + " or changes without operation scope."
-	if req.Trigger == domain.ReviewInterface {
+	if req.Trigger.InterfaceWide() {
 		message = "The consumer requires review for every change to " + req.InterfaceName + "."
 	}
 	return domain.MigrationStep{InterfaceName: req.InterfaceName, Operation: req.Operation, Code: "CONSUMER_REVIEW",

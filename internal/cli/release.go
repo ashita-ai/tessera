@@ -69,6 +69,9 @@ func newReleaseCmd() *cobra.Command {
 					status = string(o.Response)
 				}
 				fmt.Fprintf(out, "  %s  %s  team %s  %d conditions\n", o.Consumer, status, o.OwnerTeamID, len(o.Requirements))
+				for _, proof := range o.Attestations {
+					fmt.Fprintf(out, "    Signed check · %s\n    Report SHA256  %s\n", proof.Statement.VerificationKey, proof.Statement.ReportSHA256)
+				}
 			}
 			if d.Phase == "proposed" {
 				fmt.Fprintln(out, "Proposal snapshot only. Read the current ChangeSet for responses.")
@@ -88,6 +91,7 @@ func newReleaseCmd() *cobra.Command {
 	show.MarkFlagsMutuallyExclusive("receipt", "contract", "changeset")
 	var policy coordinator.ReleasePolicy
 	var file, spec string
+	var trustedKeys, reports []string
 	verify := &cobra.Command{
 		Use: "verify", Short: "Check a saved JSON publication offline against a pinned digest and contract ID", Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -112,6 +116,10 @@ func newReleaseCmd() *cobra.Command {
 				}
 				policy.SourceSHA256 = fmt.Sprintf("%x", sha256.Sum256(b))
 			}
+			policy.TrustedChecks, err = trustedChecks(trustedKeys, reports)
+			if err != nil {
+				return err
+			}
 			if err := r.Verify(policy); err != nil {
 				return &commandError{Code: "RELEASE_REJECTED", Message: err.Error()}
 			}
@@ -130,7 +138,9 @@ func newReleaseCmd() *cobra.Command {
 	verify.Flags().StringArrayVar(&policy.Consumers, "consumer", nil, "Require this consumer service ID to have approved the publication (repeatable)")
 	verify.Flags().BoolVar(&policy.RequireBaseline, "require-baseline", false, "Require readable prior versions for every published interface")
 	verify.Flags().BoolVar(&policy.RequireAuthenticated, "require-authenticated", false, "Require recorded credentials for publication and approvals")
-	root.AddCommand(show, verify)
+	verify.Flags().StringArrayVar(&trustedKeys, "trusted-key", nil, "Require a signed check by CONSUMER_ID=PUBLIC_KEY_FILE (repeatable)")
+	verify.Flags().StringArrayVar(&reports, "report", nil, "Check local report bytes against each --trusted-key in order")
+	root.AddCommand(show, verify, newAttestCmd(), newVerifyCheckCmd(&format))
 	return root
 }
 

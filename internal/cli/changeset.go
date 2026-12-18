@@ -173,6 +173,7 @@ func changeSetIDArg(cmd *cobra.Command, args []string) error {
 
 func (opt *changeSetOptions) ackCmd() *cobra.Command {
 	var consumer, response, notes, deadline, actor, environment, expected string
+	var attestations []string
 	cmd := &cobra.Command{
 		Use:   "ack <id> --consumer <service> --response <approved|migrating|blocked>",
 		Short: "Record a consumer response. Final approval can publish the contracts.",
@@ -201,7 +202,21 @@ func (opt *changeSetOptions) ackCmd() *cobra.Command {
 				payload["migration_deadline"] = t
 			}
 			var result coordinator.Review
-			path := inEnvironment("/"+url.PathEscape(args[0])+"/acknowledge", environment)
+			action := "/acknowledge"
+			if len(attestations) > 0 {
+				if response != "approved" || expected == "" {
+					return fmt.Errorf("--attestation requires --response approved and --if-response")
+				}
+				proofs, err := readAttestations(attestations, args[0], consumer, expected)
+				if err != nil {
+					return err
+				}
+				payload["attestations"] = proofs
+				// Older servers ignore unknown fields in request bodies.
+				// A separate endpoint prevents silent unsigned approval.
+				action = "/approve-with-evidence"
+			}
+			path := inEnvironment("/"+url.PathEscape(args[0])+action, environment)
 			if err := opt.request(cmd, path, payload, &result); err != nil || opt.format == "json" {
 				return err
 			}
@@ -215,6 +230,7 @@ func (opt *changeSetOptions) ackCmd() *cobra.Command {
 	cmd.Flags().StringVar(&consumer, "consumer", "", "Affected consumer service name or ID (required)")
 	cmd.Flags().StringVar(&environment, "environment", "", "Consumer service environment")
 	cmd.Flags().StringVar(&response, "response", "", "Consumer response (approved|migrating|blocked, required)")
+	cmd.Flags().StringArrayVar(&attestations, "attestation", nil, "Attach a signed consumer check JSON file (repeatable)")
 	cmd.Flags().StringVar(&expected, "if-response", "", "Require this consumer's current response ID, or none for a first response")
 	cmd.Flags().StringVar(&notes, "notes", "", "Notes for the producer and other reviewers")
 	cmd.Flags().StringVar(&deadline, "deadline", "", "Migration deadline in RFC3339 format")
@@ -323,8 +339,13 @@ func printChangeSet(out io.Writer, result coordinator.Review, server string) {
 		if ack.Notes != "" {
 			fmt.Fprintf(out, "  Notes     %s\n", ack.Notes)
 		}
+		signed := false
 		for _, rule := range svc.Requirements {
 			fmt.Fprintf(out, "  Release condition  %s · %s · %s (%s)\n", rule.Trigger, rule.InterfaceName, rule.Operation, rule.ID)
+			if rule.Trigger.Signed() {
+				signed = true
+				fmt.Fprintf(out, "  Required public key  %s\n", rule.VerificationKey)
+			}
 		}
 		if len(svc.MigrationSteps) == 0 {
 			fmt.Fprintf(out, "  %s  %s\n", strings.Join(svc.AffectedOperations, ", "), svc.Reason)
@@ -338,6 +359,9 @@ func printChangeSet(out io.Writer, result coordinator.Review, server string) {
 			fmt.Fprintf(out, "    %s\n    %s\n", step.Message, migrationInstruction(step))
 		}
 		if cs.Status == domain.ChangeSetPending && result.Conflict == nil {
+			if signed {
+				fmt.Fprintln(out, "  Approval requires --attestation FILE for each signing key. Blocking or migrating needs no signature.")
+			}
 			fmt.Fprintf(out, "  tessera changeset ack %s --consumer %s --response RESPONSE --if-response %s%s\n",
 				hintID(cs.ID, "CHANGESET_ID"), hintID(svc.ServiceID, "SERVICE_ID"), hintID(cmp.Or(ack.ID, "none"), "RESPONSE_ID"), server)
 		}

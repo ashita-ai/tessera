@@ -634,6 +634,8 @@ For a dry run, add `include_evidence: true` to `tessera_check_contract` for up t
 
 A proposal records the initial state. Use `tessera_get_changeset` for current work. A historical approval cannot authorize a later change. Preserve `overridden` as an override and distinguish recorded approvals without credentials. Multiple evidence rows can refer to the same call. Never sum them or identify callers from anonymous server traffic. [How to read release evidence](../concepts/changesets.md#release-evidence)
 
+If `next_action.signed_check` is present, retain the exact consumer ID, `proposal` reference, `previous_response_id` and `verification_keys`. Check scope and identify the consumer tests. For `verify_signed_check`, collect the signed outputs from the consumer's test job. The owner can [verify them offline](ci-cd.md#require-signed-consumer-checks) before deciding. Never put private keys in tool arguments or messages. A signed assertion says what the signer reported. It cannot establish the adequacy of the tests or grant approval.
+
 Use an exact service ID, or add `environment` when a name is ambiguous. Set `compact: true` on contract checks and both ChangeSet tools to leave out raw spec bodies. Check `missing_baselines`, `coverage_gaps`, affected services and policy together before reporting `safe_to_ship`. An explicit consumer release condition can require approval even for a compatible edit. Read `requires_proposal` and `affected_services[].requirements` before advising a release. These tools inspect and simulate. Publication and approvals use the [review workflow](../concepts/changesets.md).
 
 

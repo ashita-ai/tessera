@@ -351,11 +351,12 @@ export interface ServiceInterface {
   updated_at?: string;
 }
 
-export type ReleaseTrigger = "operation_change" | "interface_change";
+export type ReleaseTrigger = "operation_change" | "interface_change" | "signed_operation_change" | "signed_interface_change";
 
 export interface ReleaseCondition {
   id: string;
   trigger: ReleaseTrigger;
+  verification_key?: string;
 }
 
 export interface ServiceDependency {

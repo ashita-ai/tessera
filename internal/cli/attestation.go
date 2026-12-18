@@ -1,0 +1,244 @@
+package cli
+
+import (
+	"bytes"
+	"crypto/ed25519"
+	"crypto/sha256"
+	"crypto/x509"
+	"encoding/base64"
+	"encoding/json"
+	"encoding/pem"
+	"fmt"
+	"io"
+	"os"
+	"strings"
+
+	"github.com/spf13/cobra"
+
+	"github.com/ashita-ai/tessera/internal/coordinator"
+)
+
+func readPEM(path, kind string) ([]byte, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	block, tail := pem.Decode(raw)
+	if block == nil || block.Type != kind || len(bytes.TrimSpace(tail)) != 0 || !bytes.HasPrefix(bytes.TrimSpace(raw), []byte("-----BEGIN "+kind+"-----")) {
+		return nil, fmt.Errorf("expected one %s PEM block", kind)
+	}
+	return block.Bytes, nil
+}
+
+func readVerificationKey(path string) (string, error) {
+	b, err := readPEM(path, "PUBLIC KEY")
+	if err != nil {
+		return "", err
+	}
+	v, err := x509.ParsePKIXPublicKey(b)
+	public, ok := v.(ed25519.PublicKey)
+	if err != nil || !ok {
+		return "", fmt.Errorf("expected an Ed25519 public key in PKIX format")
+	}
+	return base64.StdEncoding.EncodeToString(public), nil
+}
+
+func reportDigest(file string) (string, error) {
+	f, err := os.Open(file)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	h := sha256.New()
+	n, err := io.Copy(h, f)
+	if err != nil {
+		return "", err
+	}
+	if n == 0 {
+		return "", fmt.Errorf("the test report is empty")
+	}
+	return fmt.Sprintf("%x", h.Sum(nil)), nil
+}
+
+// When binding tests to local source files, require the complete set.
+// A ChangeSet can publish several interfaces atomically.
+func checkProposalSources(doc coordinator.ReleaseDocument, specs []string) error {
+	if len(specs) == 0 {
+		return nil
+	}
+	expected := make(map[string]string, len(doc.Interfaces))
+	for _, iface := range doc.Interfaces {
+		expected[iface.Name] = iface.SourceSHA256
+	}
+	if len(specs) != len(doc.Interfaces) || len(expected) != len(specs) {
+		return fmt.Errorf("provide one --spec INTERFACE_NAME=FILE per proposed interface")
+	}
+	for _, entry := range specs {
+		name, file, ok := strings.Cut(entry, "=")
+		if !ok || expected[name] == "" || file == "" {
+			return fmt.Errorf("provide one --spec INTERFACE_NAME=FILE per proposed interface")
+		}
+		b, err := os.ReadFile(file)
+		if err != nil {
+			return err
+		}
+		if fmt.Sprintf("%x", sha256.Sum256(b)) != expected[name] {
+			return fmt.Errorf("specification differs from the submitted input for %q", name)
+		}
+		delete(expected, name)
+	}
+	return nil
+}
+
+func newAttestCmd() *cobra.Command {
+	var file, consumer, key, report, digest, previous, commit string
+	var specs []string
+	cmd := &cobra.Command{
+		Use: "attest", Short: "Sign a successful consumer test offline and emit a JSON statement",
+		Long: "Run only after your consumer tests pass. This command signs an assertion of success for this proposal and report. It does not run tests, read a server or submit approval.",
+		Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if file == "" || consumer == "" || report == "" || key == "" || digest == "" || strings.TrimSpace(previous) == "" {
+				return fmt.Errorf("provide --file, --sha256, --consumer, --if-response, --report and --private-key")
+			}
+			raw, err := os.ReadFile(file)
+			if err != nil {
+				return err
+			}
+			r, err := coordinator.DecodeReceipt(raw)
+			if err != nil {
+				return err
+			}
+			if cmd.Flags().Changed("commit") && (strings.TrimSpace(commit) == "" || commit != r.Document.CommitSHA) {
+				return fmt.Errorf("proposal does not match the expected commit")
+			}
+			if err := checkProposalSources(r.Document, specs); err != nil {
+				return err
+			}
+			reportSHA, err := reportDigest(report)
+			if err != nil {
+				return err
+			}
+			der, err := readPEM(key, "PRIVATE KEY")
+			if err != nil {
+				return err
+			}
+			v, err := x509.ParsePKCS8PrivateKey(der)
+			private, ok := v.(ed25519.PrivateKey)
+			if err != nil || !ok {
+				return fmt.Errorf("expected an Ed25519 private key in PKCS#8 format")
+			}
+			proof, err := r.Attest(digest, consumer, previous, reportSHA, private)
+			if err != nil {
+				return err
+			}
+			return writeJSON(cmd.OutOrStdout(), proof)
+		},
+	}
+	cmd.Flags().StringVar(&file, "file", "", "Original JSON from release show --changeset ID --proposed -f json")
+	cmd.Flags().StringVar(&digest, "sha256", "", "Expected proposal receipt checksum")
+	cmd.Flags().StringVar(&consumer, "consumer", "", "Exact consumer service ID")
+	cmd.Flags().StringVar(&previous, "if-response", "", "Previous acknowledgment ID or none for the first response")
+	cmd.Flags().StringVar(&report, "report", "", "Nonempty successful test report to hash")
+	cmd.Flags().StringVar(&commit, "commit", "", "Expected producer commit")
+	cmd.Flags().StringArrayVar(&specs, "spec", nil, "Compare exact submitted bytes for INTERFACE_NAME=FILE (repeat for every interface)")
+	cmd.Flags().StringVar(&key, "private-key", "", "Path to the CI job's Ed25519 PKCS#8 PEM file (local only)")
+	return cmd
+}
+
+func newVerifyCheckCmd(format *string) *cobra.Command {
+	var file, digest, previous string
+	var keys, reports, files []string
+	cmd := &cobra.Command{
+		Use: "verify-check", Short: "Verify a consumer's signed reports offline before approving", Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if file == "" || digest == "" || strings.TrimSpace(previous) == "" {
+				return fmt.Errorf("provide --file, --sha256 and --if-response")
+			}
+			if len(keys) == 0 || len(keys) != len(reports) || len(keys) != len(files) {
+				return fmt.Errorf("provide --trusted-key, --report and --attestation for every required signing key, in matching order")
+			}
+			raw, err := os.ReadFile(file)
+			if err != nil {
+				return err
+			}
+			r, err := coordinator.DecodeReceipt(raw)
+			if err != nil {
+				return err
+			}
+			trusted, err := trustedChecks(keys, reports)
+			if err != nil {
+				return err
+			}
+			consumer := trusted[0].ConsumerID
+			proofs, err := readAttestations(files, r.Document.ChangeSetID, consumer, previous)
+			if err != nil {
+				return err
+			}
+			if err := r.VerifyChecks(digest, previous, trusted, proofs); err != nil {
+				return &commandError{Code: "CHECK_REJECTED", Message: err.Error()}
+			}
+			if *format == "json" {
+				return writeJSON(cmd.OutOrStdout(), map[string]any{"verified": true, "proposal": r.ReceiptRef, "consumer_id": consumer, "previous_response_id": previous, "checks": len(proofs)})
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "Verified %d signed checks for %s against proposal %s. No approval submitted.\n", len(proofs), consumer, r.ID)
+			return nil
+		},
+	}
+	cmd.Flags().StringVar(&file, "file", "", "Original JSON from release show --changeset ID --proposed -f json")
+	cmd.Flags().StringVar(&digest, "sha256", "", "Expected proposal receipt checksum")
+	cmd.Flags().StringVar(&previous, "if-response", "", "Previous acknowledgment ID or none for the first response")
+	cmd.Flags().StringArrayVar(&keys, "trusted-key", nil, "Trusted CONSUMER_ID=PUBLIC_KEY_FILE (repeat for each key)")
+	cmd.Flags().StringArrayVar(&reports, "report", nil, "Original report for each key in order")
+	cmd.Flags().StringArrayVar(&files, "attestation", nil, "JSON statement for each key in order")
+	return cmd
+}
+
+// Only the typed public statement is forwarded to the server. Never
+// upload arbitrary file contents, private keys or raw test output.
+func readAttestations(files []string, change, consumer, previous string) ([]coordinator.Attestation, error) {
+	var proofs []coordinator.Attestation
+	for _, file := range files {
+		raw, err := os.ReadFile(file)
+		if err != nil {
+			return nil, err
+		}
+		var proof coordinator.Attestation
+		decoder := json.NewDecoder(bytes.NewReader(raw))
+		decoder.DisallowUnknownFields()
+		if decoder.Decode(&proof) != nil || decoder.Decode(new(any)) != io.EOF || proof.Signature == "" {
+			return nil, fmt.Errorf("expected a JSON statement from tessera release attest")
+		}
+		if proof.Statement.ChangeSetID != change || proof.Statement.ConsumerID != consumer || proof.Statement.PreviousResponseID != previous {
+			return nil, fmt.Errorf("attestation must match the exact ChangeSet ID, --consumer ID and --if-response")
+		}
+		proofs = append(proofs, proof)
+	}
+	return proofs, nil
+}
+
+func trustedChecks(keys, reports []string) ([]coordinator.TrustedCheck, error) {
+	if len(reports) > 0 && len(reports) != len(keys) {
+		return nil, fmt.Errorf("provide one --report per --trusted-key, in the same order")
+	}
+	var checks []coordinator.TrustedCheck
+	for i, entry := range keys {
+		consumer, path, ok := strings.Cut(entry, "=")
+		if !ok || consumer == "" || path == "" {
+			return nil, fmt.Errorf("use --trusted-key CONSUMER_ID=PUBLIC_KEY_FILE")
+		}
+		public, err := readVerificationKey(path)
+		if err != nil {
+			return nil, err
+		}
+		check := coordinator.TrustedCheck{ConsumerID: consumer, VerificationKey: public}
+		if len(reports) > 0 {
+			check.ReportSHA256, err = reportDigest(reports[i])
+			if err != nil {
+				return nil, err
+			}
+		}
+		checks = append(checks, check)
+	}
+	return checks, nil
+}

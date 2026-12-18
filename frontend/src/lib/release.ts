@@ -29,6 +29,9 @@ interface RecordedDecision {
     satisfied: boolean;
     authenticated_by?: { key_id: string };
     response?: string;
+    attestations?: {
+      statement: { verification_key: string; report_sha256: string };
+    }[];
   }[];
   coverage_gaps?: string[];
   evidence: {

@@ -655,6 +655,10 @@ func (s *Server) handleAcknowledgeChangeSet(w http.ResponseWriter, r *http.Reque
 		writeErr(w, err)
 		return
 	}
+	if r.Pattern == "POST /api/v1/changesets/{id}/approve-with-evidence" && (in.Response != domain.AckApproved || len(in.Attestations) == 0) {
+		writeErr(w, domain.InvalidInput("approval requires signed consumer checks"))
+		return
+	}
 	if in.ConsumerServiceID == "" || in.Response == "" {
 		writeErr(w, domain.InvalidInput("consumer_service_id and response (approved|migrating|blocked) are required"))
 		return

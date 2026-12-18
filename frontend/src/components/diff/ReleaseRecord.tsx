@@ -87,10 +87,22 @@ function Decision({ receipt, review, published }: { receipt: ReceiptRef; review:
       </button>
     </div>
     {published && blocking.length > 0 && <ul className="flex flex-wrap gap-2">
-      {blocking.map((o) => <li key={o.consumer_id} className="rounded-md border border-line bg-bg px-2 py-1.5 text-t2">
+      {blocking.map((o) => <li key={o.consumer_id} className="min-w-0 rounded-md border border-line bg-bg px-2 py-1.5 text-t2 [overflow-wrap:anywhere]">
         <Link className="font-medium text-accent hover:underline" to={"/services/" + encodeURIComponent(o.consumer_id)}>{o.consumer}</Link>
         {" · "}{o.response ?? "No response"}
         {o.response && (o.authenticated_by ? " · key " + o.authenticated_by.key_id.slice(0, 8) : " · No verified key")}
+        {o.attestations?.map(({ statement }) => (
+          <details key={statement.verification_key} className="mt-1">
+            <summary className="cursor-pointer text-accent">Signed check · {statement.report_sha256.slice(0, 12)}</summary>
+            <dl className="mt-1 space-y-1">
+              <dt>Report SHA-256</dt>
+              <dd className="font-mono text-[11px] text-t1">{statement.report_sha256}</dd>
+              <dt>Verification key</dt>
+              <dd className="font-mono text-[11px] text-t1">{statement.verification_key}</dd>
+            </dl>
+            <p className="mt-2">Verify the download with the consumer’s public key and original report.</p>
+          </details>
+        ))}
       </li>)}
     </ul>}
     <div className="space-y-1 text-amber">
