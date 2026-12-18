@@ -1,7 +1,24 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { api } from "../src/lib/api.ts";
-import { checkStatus, contractDecision, explainEvidence, explainHold, recordedDecision } from "../src/lib/release.ts";
+import { checkStatus, compareConsumerCommits, contractDecision, explainEvidence, explainHold, recordedDecision, testedCommits } from "../src/lib/release.ts";
+
+test("a rolling deployment needs every supplied commit in every signed report", () => {
+  const old = "1".repeat(40), current = "2".repeat(40), future = "3".repeat(64);
+  const record = commits => ({ statement: { type: "tessera.consumer-check.passed/v2", consumer_commits: commits } });
+  const checks = [record([old, current, future]), record([current, future])];
+  assert.equal(compareConsumerCommits(checks, "   "), null);
+  assert.deepEqual(compareConsumerCommits(checks, [current, future, current].join(", ")), { invalid: false, total: 2, missing: [] });
+  assert.deepEqual(compareConsumerCommits(checks, current + "\n" + old), { invalid: false, total: 2, missing: [old] });
+  assert.deepEqual(compareConsumerCommits([], current).missing, [current]);
+  assert.deepEqual(testedCommits({ statement: { type: "tessera.consumer-check.passed/v1", consumer_commits: [old] } }), []);
+  for (const bad of [undefined, old, [current, old], [old, old], ["a".repeat(8)], ["0".repeat(40)]]) {
+    assert.deepEqual(testedCommits(record(bad)), []);
+  }
+  for (const bad of [old.slice(0, 8), current + " main", "0".repeat(40), "A".repeat(40)]) {
+    assert.ok(compareConsumerCommits(checks, bad).invalid);
+  }
+});
 
 test("history keeps an automatic publication distinct from a later registry hold", async (t) => {
   const contract = "first/1";

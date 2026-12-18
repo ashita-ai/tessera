@@ -38,7 +38,7 @@ h3 {font-size:clamp(1.56rem,3vw,1.95rem)}
 .intro p {max-width:760px; font-size:1.14rem}
 .layout {display:grid; grid-template-columns:1fr 1.12fr; gap:22px}
 .layout>* {min-width:0}
-.steps {display:grid; grid-template-columns:repeat(5,1fr); gap:7px; margin-bottom:14px}
+.steps {display:grid; grid-template-columns:repeat(6,1fr); gap:7px; margin-bottom:14px}
 .steps button {background:#edece5; padding:13px 12px; border-radius:10px; text-align:left; font-size:.95rem}
 .steps span {font: .86em var(--mono); margin-right:8px; color:var(--muted)}
 .steps [aria-pressed=true],.primary {background:var(--pine); color:white}
@@ -53,6 +53,9 @@ h3 {font-size:clamp(1.56rem,3vw,1.95rem)}
 #explanation {font-size:1.05rem}
 #next {margin-top:auto; padding:12px 17px; border-radius:9px; align-self:flex-start; text-align:left}
 #action {font-size:.95rem; color:var(--muted)}
+#readers:not([hidden]) {display:flex; flex-wrap:wrap; gap:8px}
+#readers button {padding:9px 12px; background:#edece5; border-radius:8px}
+#readers [aria-pressed=true] {background:var(--night); color:white}
 dl {display:grid; gap:0}
 dl div {border-top:1px solid var(--line); padding:14px 0}
 dl div:last-child {padding-bottom:0}
@@ -81,14 +84,13 @@ details p {max-width:760px; margin-top:14px}
 summary {cursor:pointer; color:var(--pine); font-weight:660}
 footer {margin:35px auto; padding-top:17px; border-top:1px solid var(--line)}
 @media(max-width:860px) {
-  .steps span {display:block; margin:0 0 4px}
+  .steps {grid-template-columns:repeat(3,1fr)}
   .layout {grid-template-columns:1fr; gap:14px}
 }
 @media(max-width:580px) {
   .steps {grid-template-columns:repeat(2,1fr)}
   .steps span {display:inline; margin-right:6px}
   .steps button {font-size:.87rem; padding:10px 8px}
-  .steps button:last-child {grid-column:span 2}
   header {min-height:58px}
   .intro {padding:24px 0}
   .intro p,#explanation {font-size:1rem}
@@ -118,13 +120,18 @@ footer {margin:35px auto; padding-top:17px; border-top:1px solid var(--line)}
     <button aria-pressed="false"><span>02</span>Require proof</button>
     <button aria-pressed="false"><span>03</span>Run the test</button>
     <button aria-pressed="false"><span>04</span>Approve</button>
-    <button aria-pressed="false"><span>05</span>Check again</button>
+    <button aria-pressed="false"><span>05</span>Roll out</button>
+    <button aria-pressed="false"><span>06</span>Check again</button>
   </nav>
   <section class="layout" aria-label="Release decision">
     <article id="decision" class="panel" aria-live="polite" aria-atomic="true">
       <div class="bar"><span id="stage" class="eyebrow"></span><span id="verdict" class="badge"></span></div>
       <h3 id="heading"></h3>
       <p id="explanation"></p>
+      <div id="readers" role="group" aria-label="Checkout versions still serving requests" hidden>
+        <button aria-pressed="true">Old + new</button>
+        <button aria-pressed="false">New only</button>
+      </div>
       <p id="action"></p>
       <button id="next" class="primary"></button>
     </article>
@@ -170,7 +177,7 @@ node scripts/release-demo.mjs --check</pre>
   </details>
 </main>
 <footer><a href="bookshop.html">Try another change in the bookshop →</a></footer>
-<script type="application/json" id="capture">{"operation":"GET /books/{id}","calls":1,"matrix":[{"reader":"old","producer":"old","passed":true,"status":200,"body":{"id":"7","title":"The Glass Sea"},"decoded":{"title":"THE GLASS SEA","format":"print"}},{"reader":"old","producer":"new","passed":false,"status":200,"body":{"id":"7","title":"The Glass Sea","format":"audio"},"error":"Unknown book property format"},{"reader":"new","producer":"old","passed":true,"status":200,"body":{"id":"7","title":"The Glass Sea"},"decoded":{"title":"THE GLASS SEA","format":"print"}},{"reader":"new","producer":"new","passed":true,"status":200,"body":{"id":"7","title":"The Glass Sea","format":"audio"},"decoded":{"title":"THE GLASS SEA","format":"audio"}}],"change":"RESPONSE_FIELD_ADDED","unprotected":true,"protected":false,"affected":["checkout"],"action":"verify_signed_check","failed":"JUnit report contains a failed, skipped or retried case","producerApproval":403,"decision":"approved","required":1,"unmet":0,"initial":true,"historical":true,"current":false,"hold":{"code":"new_consumer","consumer":"indexer","operation":"GET /books/{id}"}}</script>
+<script type="application/json" id="capture">{"operation":"GET /books/{id}","calls":1,"matrix":[{"reader":"old","producer":"old","passed":true,"status":200,"body":{"id":"7","title":"The Glass Sea"},"decoded":{"title":"THE GLASS SEA","format":"print"}},{"reader":"old","producer":"new","passed":false,"status":200,"body":{"id":"7","title":"The Glass Sea","format":"audio"},"error":"Unknown book property format"},{"reader":"new","producer":"old","passed":true,"status":200,"body":{"id":"7","title":"The Glass Sea"},"decoded":{"title":"THE GLASS SEA","format":"print"}},{"reader":"new","producer":"new","passed":true,"status":200,"body":{"id":"7","title":"The Glass Sea","format":"audio"},"decoded":{"title":"THE GLASS SEA","format":"audio"}}],"change":"RESPONSE_FIELD_ADDED","unprotected":true,"protected":false,"affected":["checkout"],"action":"verify_signed_check","failed":"JUnit report contains a failed, skipped or retried case","producerApproval":403,"decision":"approved","required":1,"unmet":0,"mixed":"RELEASE_REJECTED","initial":true,"historical":true,"current":false,"hold":{"code":"new_consumer","consumer":"indexer","operation":"GET /books/{id}"}}</script>
 <script>
 "use strict";
 const el = id => document.getElementById(id);
@@ -207,10 +214,19 @@ const stages = [
     subject:"Publication", verdict:data.initial ? "Approved" : "Hold", state:"ok",
     title:"Checkout approves the tested proposal.",
     detail:"The new reader passes both requests. Checkout signs the report for the new Catalog and approves with its own key. Tessera publishes the contract and records which obligation was satisfied.",
-    action:"The deployment check passes now. Recheck just before rollout in case another team has since added a requirement.",
-    next:"Add an Indexer requirement →",
+    action:"Publication records approval. Before deploying Catalog, check which Checkout versions still serve orders.",
+    next:"Check the rollout →",
     evidence:["tessera_release · obligations", "decision = " + data.decision, "required = " + data.required + "   unmet = " + data.unmet],
     label:"Who can approve?", outcome:"Catalog tried the same approval with Checkout’s valid proof and received HTTP " + data.producerApproval + ". Only Checkout’s request succeeded.",
+  },
+  {
+    subject:"Rolling deployment", verdict:data.mixed === "RELEASE_REJECTED" ? "Hold" : "Unknown", state:"bad",
+    title:"Some orders still reach old Checkout.",
+    detail:"The signer reported tests for the new Checkout commit. The deployment system still lists both versions. Even one old instance can reject the book.",
+    action:"Select New only to see the result after draining old Checkout.",
+    next:"Drain old Checkout →",
+    evidence:["tessera release gate", "deployed = old + new", "tested = new", data.mixed],
+    label:"Missing evidence", outcome:"No signed check covers the old Checkout commit. The approval remains on record.",
   },
   {
     subject:"Deployment", verdict:data.current ? "Pass" : "Hold", state:"bad",
@@ -222,7 +238,17 @@ const stages = [
     label:"Reason from tessera_release · current", outcome:data.hold.code + " · " + data.hold.consumer + " now requires review of " + data.hold.operation + ".",
   },
 ];
+const drained = {
+  subject:"Rolling deployment", verdict:data.initial ? "Pass" : "Hold", state:"ok",
+  title:"Every running Checkout is covered.",
+  detail:"Only the new Checkout commit remains in service. Its signed check covers the new Catalog. The same publication now passes the deployment gate.",
+  action:"Check again immediately before deployment. Consumer requirements can change after approval.",
+  next:"Add an Indexer requirement →",
+  evidence:["tessera release gate", "deployed = new", "tested = new", "current = " + data.initial],
+  label:"Source of the versions", outcome:"The deployer supplies current commits from its own inventory. The consumer’s test job signs the commits it tested.",
+};
 const controls = [...document.querySelectorAll(".steps button")];
+const readers = [...document.querySelectorAll("#readers button")];
 const tests = [...document.querySelectorAll(".matrix button")];
 const upper = s => s[0].toUpperCase() + s.slice(1);
 function pairName(pair) {
@@ -239,8 +265,11 @@ function showPair(index) {
   el("reason").textContent = pair.error ? "Checkout throws before it can use the title."
     : pair.body.format ? "The new reader uses the supplied format." : "No format was sent. Checkout defaults to print.";
 }
-function showStage(index) {
-  const item = stages[index];
+function showStage(index, newOnly = false) {
+  const rolling = index === 4;
+  const item = rolling && newOnly ? drained : stages[index];
+  el("readers").hidden = !rolling;
+  readers.forEach((button, i) => button.setAttribute("aria-pressed", i === Number(newOnly)));
   controls.forEach((button, i) => button.setAttribute("aria-pressed", i === index));
   el("stage").textContent = item.subject;
   el("heading").textContent = item.title;
@@ -248,12 +277,13 @@ function showStage(index) {
   el("verdict").dataset.state = item.state;
   for (const id of ["verdict", "action", "next", "label", "outcome"]) el(id).textContent = item[id];
   el("evidence").textContent = item.evidence.join("\n");
-  el("next").onclick = () => showStage((index + 1) % stages.length);
-  showPair(index < 3 ? 1 : 3);
+  el("next").onclick = () => rolling && !newOnly ? showStage(index, true) : showStage((index + 1) % stages.length);
+  showPair(index < 3 || (rolling && !newOnly) ? 1 : 3);
 }
 el("operation").textContent = data.operation;
 el("raw").textContent = JSON.stringify(data, null, 2);
 controls.forEach((button, i) => button.onclick = () => showStage(i));
+readers.forEach((button, i) => button.onclick = () => showStage(4, i === 1));
 tests.forEach((button, i) => {
   const pair = data.matrix[i];
   button.textContent = pair.passed ? "Pass" : "Fail";

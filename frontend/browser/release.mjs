@@ -4,7 +4,7 @@ import { chromium } from "playwright-core";
 
 const browser = await chromium.launch({ channel: "chrome" });
 try {
-  for (const width of [1440, 390, 320]) {
+  for (const width of [1440, 900, 768, 390, 320]) {
     const page = await browser.newPage({ viewport: { width, height: 850 }, offline: true });
     const errors = [];
     page.setDefaultTimeout(5000);
@@ -23,14 +23,27 @@ try {
       ["Hold", /affected = checkout/, /verify_signed_check/],
       ["Failed", /JUnit report contains a failed/, /Unknown book property format/],
       ["Approved", /unmet = 0/, /403/],
+      ["Hold", /RELEASE_REJECTED/, /old Checkout commit/],
       ["Hold", /verified = true[\s\S]*current = false/, /new_consumer.*indexer/],
     ].entries()) {
       assert.equal(await steps.nth(index).getAttribute("aria-pressed"), "true");
       assert.equal(await text("verdict"), verdict);
       assert.match(await text("evidence"), evidence);
       assert.match(await text("outcome"), outcome);
-      assert.match(await text("pair"), index < 3 ? /Old Checkout/ : /New Checkout/);
+      assert.match(await text("pair"), index < 3 || index === 4 ? /Old Checkout/ : /New Checkout/);
       await noOverflow();
+      if (index === 4) {
+        const readers = page.locator("#readers button");
+        await page.locator("#next").click();
+        assert.equal(await text("verdict"), "Pass");
+        assert.match(await text("evidence"), /current = true/);
+        await readers.first().click();
+        assert.equal(await text("verdict"), "Hold");
+        await readers.last().click();
+        assert.equal(await text("verdict"), "Pass");
+        assert.match(await text("pair"), /New Checkout/);
+        await noOverflow();
+      }
       await page.locator("#next").click();
     }
     assert.equal(await text("verdict"), "Pass");

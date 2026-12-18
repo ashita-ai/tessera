@@ -346,6 +346,13 @@ in the JSON result. With no pins Tessera makes no claim about deployed
 consumer versions. Check the deployment inventory for missing consumers
 before building the command.
 
+To investigate a hold in the browser, open the published ChangeSet and
+choose **Inspect decision** under **Release evidence**. Expand the signed
+check for the reported commits. Choose **Compare deployed commits** to
+paste the active revisions. This local lookup highlights omissions in
+the recorded statements. The browser does not verify signatures. Use the
+CLI with independent keys, reports and inventory for enforcement.
+
 Upgrade all servers, clients and verifiers before using v2 signed statements.
 An older server may report `ATTESTATION_STALE` on submission or a checksum
 mismatch when reading a publication containing a v2 statement. After a

@@ -9,11 +9,11 @@ import { join, resolve } from "node:path";
 import { releaseFixture } from "./lib/release-fixture.mjs";
 
 const mode = process.argv[2] ?? "--check";
-if (!["--check", "--write", "--json"].includes(mode)) throw Error("Use --check, --write or --json");
+if (!["--check", "--write", "--json", "--browser"].includes(mode)) throw Error("Use --check, --write, --json or --browser");
 const binary = resolve("bin/tessera");
 const html = resolve("docs/release.html");
 const temp = mkdtempSync(join(tmpdir(), "tessera-publisher-"));
-const { env, save, services, request, cli, mcp, team, run } = releaseFixture(binary, temp);
+const { env, save, services, request, cli, mcp, team, run, connection } = releaseFixture(binary, temp);
 
 function catalog(version) {
   const example = { id: "7", title: "The Glass Sea" };
@@ -103,12 +103,15 @@ async function replay() {
   const common = ["--file", "draft.json", "--sha256", draft.sha256, "--if-response", "none", "--from-contract", baseline.id];
   const sign = ["release", "attest", ...common, "--spec", "books=books.json", "--consumer", services.checkout,
     "--private-key", "signer.pem", "--report", "checkout.xml", ...required];
+  // Stand-ins for the two reader builds in this fixture.
+  const oldReader = "1".repeat(40), newReader = "2".repeat(40);
   save("checkout.xml", matrix[1].report);
-  const failed = cli(null, sign, 1);
+  const failed = cli(null, [...sign, "--consumer-commit", oldReader], 1);
   assert.match(failed.error, /JUnit report contains a failed/);
   save("checkout.xml", matrix[3].report);
-  cli(null, sign, 0, "proof.json");
-  const trust = ["--trusted-key", services.checkout + "=checkout.pem", "--report", "checkout.xml", ...required];
+  cli(null, [...sign, "--consumer-commit", newReader], 0, "proof.json");
+  const trust = ["--trusted-key", services.checkout + "=checkout.pem", "--report", "checkout.xml", ...required,
+    "--require-consumer-commit", services.checkout + "=" + newReader];
   assert(cli(null, ["release", "verify-check", ...common, ...trust, "--attestation", "proof.json"]).verified);
   const ack = ["changeset", "ack", changeset.id, "--consumer", services.checkout,
     "--if-response", "none", "--response", "approved", "--attestation", "proof.json"];
@@ -124,6 +127,14 @@ async function replay() {
   const gate = [...deployment, ...pins];
   const first = cli("catalog", gate);
   assert(first.current && first.deployment_baselines_checked);
+  const mixed = cli("catalog", [...gate, "--require-consumer-commit", services.checkout + "=" + oldReader], 1);
+  assert.equal(mixed.code, "RELEASE_REJECTED");
+  assert(mixed.error.includes(oldReader));
+  assert.deepEqual(first.checked_consumer_commits, [services.checkout + "=" + newReader]);
+  if (mode === "--browser") {
+    const { checkReaderEvidence } = await import("../frontend/browser/reader-evidence.mjs");
+    await checkReaderEvidence(connection("checkout"), changeset.id, oldReader, newReader);
+  }
   // A second consumer can acquire a review requirement after publication.
   const extra = declare("indexer", operation);
   assert(cli("catalog", gate).current);
@@ -146,7 +157,7 @@ async function replay() {
     unprotected: before.safe_to_ship, protected: after.safe_to_ship, affected: after.affected_services.map(s => s.service_name),
     action: action.kind, failed: failed.error, producerApproval: denied.status,
     decision: published.decision, required: published.required, unmet: published.unmet,
-    initial: first.current, historical: saved.verified, current: status.current,
+    mixed: mixed.code, initial: first.current, historical: saved.verified, current: status.current,
     hold: { code: status.holds[0].code, consumer: status.holds[0].consumer, operation: status.holds[0].operation },
   };
 }
@@ -163,7 +174,7 @@ try {
         open + JSON.stringify(data).replaceAll("<", "\\u003c") + close));
     } else {
       assert.deepEqual(JSON.parse(page.match(marker)[2]), data);
-      console.log("Verified four decoder pairs, trace, independent approval, named test and changed release conditions.");
+      console.log("Verified four decoder pairs, trace, independent approval, named test, mixed rollout and changed release conditions.");
     }
   }
 } finally {

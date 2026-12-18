@@ -20,7 +20,7 @@ Suppose Orders drops `currency` from `GET /orders/{id}`. Two services call it. C
 
 [Try the interactive bookshop](docs/bookshop.html) to rename a field, see why an empty title can break the old storefront even with HTTP 200, and test a safe rollout. The [repair replay](docs/bookshop.html#repair) shows which findings survive each edit in one MCP session. Open the HTML file in a browser from this checkout. It works offline without installing Tessera.
 
-[Try the release walkthrough](docs/release.html) to see an optional field pass OpenAPI review and break Checkout. Test both rollout orders, give Checkout a say in publication, then see what happens when another team adds a requirement.
+[Try the release walkthrough](docs/release.html) to see an optional field pass OpenAPI review and break Checkout. Test both rollout orders, see why a rolling deployment still fails after approval, then drain the old reader and recheck.
 
 ## 60-Second Quickstart
 
