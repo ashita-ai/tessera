@@ -166,7 +166,7 @@ func (c *Coordinator) computeAffectedServices(ctx context.Context, producerServi
 				FieldPath: ch.FieldPath, Message: ch.Message, Action: consumerAction(ch),
 			}
 			evidence := agg.steps[step]
-			evidence.specific = evidence.specific || dep.Source != domain.SourceStatic || dep.OperationKey != "*"
+			evidence.specific = evidence.specific || identifiesOperation(dep)
 			if dep.Source == domain.SourceStatic && dep.OperationKey != "*" && dep.CallSite != "" && (evidence.site == "" || dep.CallSite < evidence.site) {
 				evidence.site = dep.CallSite
 			}
@@ -175,7 +175,7 @@ func (c *Coordinator) computeAffectedServices(ctx context.Context, producerServi
 		}
 		if agg != nil {
 			agg.sources[string(dep.Source)] = true
-			if dep.CallCount > 0 && !counted[dep.ID] {
+			if identifiesOperation(dep) && dep.CallCount > 0 && !counted[dep.ID] {
 				agg.calls += dep.CallCount
 				counted[dep.ID] = true
 			}
@@ -219,6 +219,12 @@ func (c *Coordinator) computeAffectedServices(ctx context.Context, producerServi
 	return out, evidence, nil
 }
 
+// A declaration of "*" covers every operation in scope. Discovery and
+// telemetry use "*" to represent a service link with no operation identity.
+func identifiesOperation(dep domain.ServiceDependency) bool {
+	return dep.Source == domain.SourceDeclared || dep.OperationKey != "*"
+}
+
 // A known dependency on one route cannot account for anonymous server
 // spans on another. Compare normalized operations before field filtering:
 // callers with explicit projections are still evidence for their operation.
@@ -237,9 +243,13 @@ func analyzeCoverage(deps []domain.ServiceDependency, observed []domain.Observed
 		if !active.contains(dep.InterfaceID, dep.OperationKey) || dep.Status == domain.DepStale {
 			continue
 		}
-		known[operationScope{dep.InterfaceID, dep.OperationKey}] = true
+		// A live service relationship can justify a usage check without
+		// explaining anonymous observations of any specific route.
+		evidence.hasDependencies = true
+		if identifiesOperation(dep) {
+			known[operationScope{dep.InterfaceID, dep.OperationKey}] = true
+		}
 	}
-	evidence.hasDependencies = len(known) > 0
 	gaps := map[string]bool{}
 	for _, obs := range observed {
 		if obs.CallCount <= 0 {
@@ -281,7 +291,7 @@ func candidateOperations(key string, routes map[string]domain.Operation) []strin
 // infer a service relationship but cannot overrule a declaration of its scope.
 // Keep observed operations that nobody declared, including unknown fields.
 func reconcileDependencies(deps []domain.ServiceDependency, active *activeOperations) []domain.ServiceDependency {
-	type key struct{ consumer, op string }
+	type key struct{ consumer, iface, op string }
 	declared := map[key]domain.ServiceDependency{}
 	hasDeclarations := map[string]bool{}
 	unresolved := map[string]bool{}
@@ -303,7 +313,7 @@ func reconcileDependencies(deps []domain.ServiceDependency, active *activeOperat
 			if d.InterfaceID != "" && d.OperationKey != "*" && active.uniqueOwner[d.OperationKey] == "" {
 				unresolved[d.ConsumerServiceID] = true
 			}
-			declared[key{d.ConsumerServiceID, d.OperationKey}] = *d
+			declared[key{d.ConsumerServiceID, d.InterfaceID, d.OperationKey}] = *d
 			hasDeclarations[d.ConsumerServiceID] = true
 		}
 	}
@@ -325,12 +335,19 @@ func reconcileDependencies(deps []domain.ServiceDependency, active *activeOperat
 				match.InterfaceID = active.uniqueOwner[op]
 			}
 			if len(match.UsedFields) == 0 {
-				projection, ok := declared[key{d.ConsumerServiceID, op}]
-				if !ok {
-					projection = declared[key{d.ConsumerServiceID, "*"}]
-				}
-				if projection.InterfaceID == "" || projection.InterfaceID == match.InterfaceID {
-					match.UsedFields = projection.UsedFields
+				// Resolve exact operations before wildcards, preferring
+				// the specific interface. An unscoped observation cannot
+				// inherit a sibling's projection for a shared operation.
+				for _, candidate := range [...]key{
+					{d.ConsumerServiceID, match.InterfaceID, op},
+					{d.ConsumerServiceID, "", op},
+					{d.ConsumerServiceID, match.InterfaceID, "*"},
+					{d.ConsumerServiceID, "", "*"},
+				} {
+					if projection, ok := declared[candidate]; ok {
+						match.UsedFields = projection.UsedFields
+						break
+					}
 				}
 			}
 			out = append(out, match)
