@@ -837,6 +837,13 @@ History checks strict readers in the changed Go package. Replay the pair with `t
 
 A Go struct can embed a type from another package and add its own fields. Tessera can compare those direct fields when both revisions embed the same simple struct from the same tracked module. For example, if `Order` embeds `model.Page`, changing `Order.ID` from `id` to `number` is a potential rename when `Page` supplies neither key. The defining file must be unchanged, with no conflicting keys, competing embeddings or custom codecs in either package. Tessera checks tracked siblings for methods. Test the actual reader even when the inferred keys look compatible.
 
+For a generic page such as `Results[T]` with an embedded `model.Page`,
+Tessera compares direct metadata keys if the type parameters and fields
+using them stay the same. Try the next page token with an actual client.
+The first page may decode successfully while a lost token silently ends
+iteration. Check each concrete payload separately. For example, Go writes
+`[]byte` as a base64 string and `[]int` as an array.
+
 For a `GO_JSON_GAP` with `custom_codec` evidence, inspect the method at `base` and `target`. A changed Go JSON or text method can alter the wire format even when all tags stay the same. Tessera lists edited methods first and flags ambiguous declarations. It compares the methods directly on tagged models, including local alias receivers. Changes confined to helpers or dependencies can escape this check. Exercise the full request in both rollout orders and assert decoded values. A successful HTTP status can hide a zero value.
 
 A `removed_json_tag` on a coverage gap points to a previously declared JSON key and its Go field in the base revision. Inspect the embedded types and custom methods before treating it as a removal. They can still supply the same key. This evidence leaves the comparison incomplete and does not generate a synthetic field test.

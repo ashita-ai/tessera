@@ -1,6 +1,7 @@
 package localreview
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/ashita-ai/tessera/internal/mcp"
@@ -14,13 +15,24 @@ func wrapperSource(key string) string {
 }
 
 func TestStableImportReviewAndHistory(t *testing.T) {
+	t.Run("plain", func(t *testing.T) { checkStableWrapper(t, wrapperSource) })
+	t.Run("generic", func(t *testing.T) {
+		checkStableWrapper(t, func(key string) string {
+			code := strings.Replace(wrapperSource(key), "Envelope struct", "Envelope[T any] struct", 1)
+			return strings.Replace(code, "\n}", "\n Records []T `json:\"records\"`\n}", 1)
+		})
+	})
+}
+
+func checkStableWrapper(t *testing.T, source func(string) string) {
+	t.Helper()
 	p := newRangeFixture(t)
 	p.write("go.mod", "module example.test/shop\n")
-	p.write("api/order.go", wrapperSource("id"))
+	p.write("api/order.go", source("id"))
 	p.write("model/data.go", wireMetadata)
 	p.write("model/helper.go", "package model\nconst Count=1\n")
 	base := p.save()
-	p.write("api/order.go", wrapperSource("number"))
+	p.write("api/order.go", source("number"))
 	p.write("model/helper.go", "package model\nconst Count=2\n")
 	// A file absent from the index must not influence a tracked comparison.
 	p.write("model/untracked.go", wireCodec)

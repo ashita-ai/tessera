@@ -118,3 +118,69 @@ func TestStableImportRejectsUncertainty(t *testing.T) {
 		}
 	}
 }
+
+type pageBefore[T any] struct {
+	image.Point
+	Items []T    `json:"items"`
+	Token string `json:"token"`
+}
+
+type pageAfter[T any] struct {
+	image.Point
+	Items []T    `json:"items"`
+	Token string `json:"cursor"`
+}
+
+func TestGenericWrapperMetadata(t *testing.T) {
+	// The same declaration can encode two completely different payloads.
+	// The metadata rename matters to both readers.
+	checkPageEncoding(t, []int{1}, `"items":[1]`)
+	checkPageEncoding(t, []byte{1}, `"items":"AQ=="`)
+	const src = "package api\nimport \"local/meta\"\ntype Page[T any] struct { meta.Point; Items []T `json:\"items\"`; Token string `json:\"token\"` }"
+	files := map[string][]byte{"meta/meta.go": []byte("package meta\ntype Point struct{X,Y int}")}
+	stable := wire.StableEmbeddings(files, files)
+	edit := strings.Replace(src, "token", "cursor", 1)
+	for _, tc := range []struct {
+		from, to string
+		ok       bool
+	}{
+		{"cursor", "next", true},
+		{"T any", "T comparable", false},
+		{"[]T", "[]*T", false},
+		{"[]T", "[]string", false},
+		{"items", "results", false},
+		{"cursor", "x", false},
+		{" }", " }\nfunc(Page[T]) MarshalJSON()([]byte,error){return nil,nil}", false},
+	} {
+		head := strings.Replace(edit, tc.from, tc.to, 1)
+		wrap := func(s string) map[string][]byte { return map[string][]byte{"api/page.go": []byte(s)} }
+		got := (*wire.ParseCache)(nil).CompareWithImports(wrap(src), wrap(head), func(wire.EmbeddedSource) *wire.StablePackage { return stable })
+		if tc.ok && (len(got.Changes) != 1 || len(got.Issues) != 0) || !tc.ok && (len(got.Issues) != 1 || len(got.Changes) != 0) {
+			t.Fatalf("%s %+v", tc.to, got)
+		}
+	}
+}
+
+func checkPageEncoding[T comparable](t *testing.T, items []T, want string) {
+	t.Helper()
+	send := func(src, dst any) {
+		t.Helper()
+		raw, err := json.Marshal(src)
+		if err != nil || !strings.Contains(string(raw), want) {
+			t.Fatal(err, string(raw))
+		}
+		if err = json.Unmarshal(raw, dst); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var old pageBefore[T]
+	send(pageAfter[T]{Items: items, Token: "next"}, &old)
+	if old.Token != "" || len(old.Items) != 1 || old.Items[0] != items[0] {
+		t.Fatal(old)
+	}
+	var next pageAfter[T]
+	send(pageBefore[T]{Items: items, Token: "next"}, &next)
+	if next.Token != "" || len(next.Items) != 1 || next.Items[0] != items[0] {
+		t.Fatal(next)
+	}
+}
