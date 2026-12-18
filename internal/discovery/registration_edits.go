@@ -20,7 +20,7 @@ func RegistrationFile(file string) bool {
 		return false
 	}
 	switch path.Ext(name) {
-	case ".go", ".java", ".py", ".ts", ".tsx", ".js", ".mjs", ".cjs", ".jsx", ".vue":
+	case ".go", ".java", ".py", ".ts", ".tsx", ".js", ".mjs", ".cjs", ".jsx", ".vue", ".rs":
 		return true
 	}
 	return false
@@ -43,6 +43,11 @@ func HistoryHTTPKeys(file, src string) []string {
 		return nil // The script can call a client but cannot register a route here.
 	case ".java":
 		analyzeJavaRoutes(sig, file, src)
+	case ".rs":
+		if !strings.Contains(src, "axum") && !strings.Contains(src, "actix_web") {
+			return nil
+		}
+		analyzeRustSource(sig, file, src)
 	case ".py":
 		sig.python.read(sig, file, src)
 		sig.python.resolve(sig, "", nil)

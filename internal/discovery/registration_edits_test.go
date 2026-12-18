@@ -18,6 +18,11 @@ router = APIRouter()
 @router.get("/books")
 def books(): pass`,
 		"app/routes.ts": `router.get('/books', list)`,
+		"src/items.rs": `use axum::{Router, routing::get};
+fn routes() -> Router { Router::new().route("/books", get(list)) }`,
+		"src/main.rs": `use actix_web::get;
+#[get("/books")]
+async fn books() {}`,
 	} {
 		t.Run(file, func(t *testing.T) {
 			got := HistoryHTTPKeys(file, source)
@@ -26,7 +31,7 @@ def books(): pass`,
 			}
 		})
 	}
-	for _, file := range []string{"app_test.go", "tests/app.py", "app/router.test.ts", "docs/main.go", "vendor/test/app.java", "router.yaml", ".hidden/app.ts"} {
+	for _, file := range []string{"app_test.go", "tests/app.py", "app/router.test.ts", "docs/main.go", "vendor/test/app.java", "router.yaml", ".hidden/app.ts", "src/tests.rs"} {
 		if RegistrationFile(file) {
 			t.Errorf("included %s", file)
 		}
