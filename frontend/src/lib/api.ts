@@ -627,6 +627,29 @@ export interface ReceiptRef {
   sha256: string;
 }
 
+export interface ConsumerReview {
+  changeset_id: string;
+  status: ChangeSetStatus;
+  producer_id: string;
+  producer: string;
+  consumer_id: string;
+  consumer: string;
+  commit_sha?: string;
+  proposal_receipt?: ReceiptRef;
+  replacement_changeset_id?: string;
+  state: string;
+  conflict_code?: string;
+  coverage_gap_count?: number;
+  previous_response_id?: string;
+  response?: AckResponse;
+  saved_response?: Acknowledgment;
+  approval_can_publish: boolean;
+  supports_ready?: boolean;
+  producer_confirmation_required?: boolean;
+  next_action: ReviewAction;
+  impact?: AffectedService;
+}
+
 export interface ReleaseHold {
   code: string;
   interface_id?: string;
@@ -1277,6 +1300,8 @@ export const api = {
   getContractReceipt: (id: string) => req<string>(`/api/v1/contracts/${encodeURIComponent(id)}/release`, {}, "text"),
   getReleaseStatus: (id: string) => req<ReleaseStatus>(`/api/v1/contracts/${encodeURIComponent(id)}/release-status`, { cache: "no-store" }),
   getChangeSet: (id: string) => req<ChangeSetDetailResponse>(`/api/v1/changesets/${encodeURIComponent(id)}`),
+  getConsumerReview: (id: string, consumer: string) =>
+    req<ConsumerReview>(`/api/v1/changesets/${encodeURIComponent(id)}/consumers/${encodeURIComponent(consumer)}?view=editor`, { cache: "no-store" }),
   acknowledgeChangeSet: (
     id: string,
     body: {
@@ -1287,9 +1312,10 @@ export const api = {
       notes?: string;
       migration_deadline?: string;
     },
+    brief = false,
   ) =>
-    req<{ changeset: ChangeSet; published_contracts?: Contract[]; acknowledgment_id: string }>(
-      `/api/v1/changesets/${encodeURIComponent(id)}/acknowledge`,
+    req<{ changeset: Pick<ChangeSet, "id" | "status">; acknowledgment_id: string }>(
+      `/api/v1/changesets/${encodeURIComponent(id)}/acknowledge` + (brief ? "?view=brief" : ""),
       { method: "POST", body: JSON.stringify({ actor: "web-ui", ...body }) },
     ),
   finalizeChangeSet: (id: string, token: string) =>

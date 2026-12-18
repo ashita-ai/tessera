@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -45,6 +46,25 @@ func TestConsumerReviewHTTP(t *testing.T) {
 		}
 		if r := read(f.services["other"]); r.State != "outside_scope" || r.Impact != nil || r.FinalApproval || r.PreviousID != "" {
 			f.t.Fatal(r)
+		}
+		for _, bad := range []string{"?view=notes", "?view=editor&view=editor"} {
+			f.send("consumer", "GET", path+service+bad, "", 400)
+		}
+		body := fmt.Sprintf(`{"consumer_service_id":%q,"response":"blocked","notes":"waiting on test","expected_acknowledgment_id":"none"}`, service)
+		f.post("consumer", "changesets/"+id+"/acknowledge", body, 200)
+		for _, route := range []string{path + service, path + f.services["other"] + "?view=editor"} {
+			if text := f.send("consumer", "GET", route, "", 200); strings.Contains(text, "waiting on test") || strings.Contains(text, "saved_response") {
+				f.t.Fatal(text)
+			}
+		}
+		text := f.send("consumer", "GET", path+service+"?view=editor", "", 200)
+		var editor struct {
+			coordinator.ConsumerReview
+			Saved struct{ ID, Notes string } `json:"saved_response"`
+		}
+		f.must(json.Unmarshal([]byte(text), &editor))
+		if editor.Saved.Notes != "waiting on test" || editor.Saved.ID != editor.PreviousID || editor.NextAction.Path != "/changesets/"+id+"?consumer_id="+service {
+			f.t.Fatal(text)
 		}
 	})
 }

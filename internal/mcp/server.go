@@ -309,7 +309,7 @@ func (s *Server) callTool(ctx context.Context, name string, args map[string]any)
 			if integer("offset", 0) > 0 && str("expected_review") == "" {
 				return nil, domain.InvalidInput("replay next_arguments with expected_review to continue")
 			}
-			review, err := s.coordinator.GetConsumerReview(ctx, str("changeset_id"), consumer)
+			review, err := s.coordinator.GetConsumerReview(ctx, str("changeset_id"), consumer, false)
 			if err != nil {
 				return nil, err
 			}

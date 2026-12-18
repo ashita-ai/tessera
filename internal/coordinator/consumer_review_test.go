@@ -49,7 +49,7 @@ func TestConsumerReviewInbox(t *testing.T) {
 			own := propose(consumer, ordersHTTPv2BreakCurrency)
 			check := func(target, state, kind, who string, others int, final bool) *coordinator.ConsumerReview {
 				t.Helper()
-				r, err := c.GetConsumerReview(ctx, id, target)
+				r, err := c.GetConsumerReview(ctx, id, target, false)
 				requireOK(t, err)
 				if r.ConsumerID != target || r.ChangeSetID != id || r.State != state || r.NextAction.Kind != kind || r.NextAction.ServiceID != who ||
 					r.NextAction.OtherOutstandingConsumers != others || r.FinalApproval != final || r.Proposal == nil {
@@ -83,7 +83,7 @@ func TestConsumerReviewInbox(t *testing.T) {
 			if _, err := c.ConsumerInbox(ctx, "nonexistent", "", 5); err == nil {
 				t.Fatal("missing service looked empty")
 			}
-			if _, err := c.GetConsumerReview(ctx, id, "nonexistent"); err == nil {
+			if _, err := c.GetConsumerReview(ctx, id, "nonexistent", false); err == nil {
 				t.Fatal("unknown service looked unaffected")
 			}
 			check(control, "outside_scope", "outside_scope", "", 2, false)

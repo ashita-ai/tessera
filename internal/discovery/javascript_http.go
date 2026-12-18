@@ -424,6 +424,17 @@ func jsConcat(prefix string, args []jsToken) string {
 	start, depth := 0, 0
 	for i, t := range args {
 		if depth == 0 && i == start {
+			// A final flag can add a query string or fragment without
+			// adding a path segment. If either arm can extend the path,
+			// treating the choice as an ID could invent a different caller.
+			part := args[i:]
+			if len(part) >= 7 && !t.literal && t.value == "(" && !part[1].literal &&
+				jsName.MatchString(part[1].value) && part[2].value == "?" && part[4].value == ":" {
+				if len(part) == 7 && part[6].value == ")" && jsNonPathSuffix(part[3]) && jsNonPathSuffix(part[5]) {
+					return b.String()
+				}
+				return ""
+			}
 			if t.literal {
 				b.WriteString(t.value)
 			} else {
@@ -449,6 +460,10 @@ func jsConcat(prefix string, args []jsToken) string {
 		}
 	}
 	return b.String()
+}
+
+func jsNonPathSuffix(t jsToken) bool {
+	return t.literal && !t.skipped && (t.value == "" || strings.HasPrefix(t.value, "?") || strings.HasPrefix(t.value, "#"))
 }
 
 // Bindings live only in the declaring block and its children. Unknown

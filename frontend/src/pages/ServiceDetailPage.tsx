@@ -31,7 +31,7 @@ import { OperationCallers } from "@/components/graph/OperationCallers";
 import { cachedHealthQuery, initialScanQuery, serviceContext } from "@/lib/explore";
 import { contractLocation, skippedContracts } from "@/lib/scanReport";
 import { usePromoteDependency } from "@/lib/usePromoteDependency";
-import { pendingReviewsPath } from "@/lib/reviewSearch";
+import { participantReviewPath, pendingReviewsPath } from "@/lib/reviewSearch";
 import { sourceLocation } from "@/lib/relationships";
 import { operationGroups, orderedFields } from "@/lib/operationSearch";
 import { usePendingReviews } from "@/lib/useChangeSets";
@@ -412,7 +412,7 @@ function ServiceDetails({ id }: { id: string }) {
             {reviews.slice(0, 3).map((review) => (
               <li key={review.id}>
                 <Link
-                  to={`/changesets/${review.id}`}
+                  to={participantReviewPath(review, service.id)}
                   className="flex flex-wrap items-center justify-between gap-1 py-2 text-xs text-t1 hover:underline"
                 >
                   <span>{review.title}</span>

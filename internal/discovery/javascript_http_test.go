@@ -660,3 +660,32 @@ func TestExternalGoogleOAuthDetection(t *testing.T) {
 		t.Fatalf("comment/placeholder leaked google external API: %v", neg.externalAPIs)
 	}
 }
+func TestJSConditionalURLSuffix(t *testing.T) {
+	sig := newCodeSignals()
+	analyzeJSHTTP(sig, "client.ts", "fetch(`/books/${id}/archive` + (short ? '?fields=id' : ''), {method:'POST'})\n"+
+		"fetch('/cart/' + id + (edit ? '' : '#shipping'))\n"+
+		"fetch('/books' + (newest ? `?date=${date}` : '?date=0'))")
+	want := []httpCall{
+		{key: "POST /books/{}/archive", location: "client.ts:1"},
+		{key: "GET /cart/{}", location: "client.ts:2"},
+		{key: "GET /books", location: "client.ts:3"},
+	}
+	if !slices.Equal(sig.calls, want) {
+		t.Fatalf("got %+v, want %+v", sig.calls, want)
+	}
+}
+
+func TestJSConditionalURLSuffixRejectsAmbiguousPath(t *testing.T) {
+	for _, src := range []string{
+		`fetch('/cart/' + (flag ? 'items' : 'sales'))`,
+		`fetch('/cart/' + (flag ? '?sort=price' : 'items'))`,
+		`fetch('/cart/' + (flag ? '#top' : dynamic))`,
+		`fetch('/cart/' + (flag ? '' : '?view') + '/more')`,
+	} {
+		sig := newCodeSignals()
+		analyzeJSHTTP(sig, "client.ts", src)
+		if len(sig.calls) != 0 {
+			t.Errorf("%s: unexpected calls %+v", src, sig.calls)
+		}
+	}
+}

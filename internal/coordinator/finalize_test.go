@@ -81,7 +81,7 @@ func TestProducerFinalization(t *testing.T) {
 				t.Fatal("published without votes", err)
 			}
 			for _, who := range []string{buyer, export} {
-				r, err := c.GetConsumerReview(ctx, id, who)
+				r, err := c.GetConsumerReview(ctx, id, who, false)
 				requireOK(t, err)
 				if r.FinalApproval || r.NeedsProducer || r.State != "required" {
 					t.Fatal(r)
@@ -91,7 +91,7 @@ func TestProducerFinalization(t *testing.T) {
 			// the last reviewer uses a traditional approval.
 			first := run(buyer, domain.AckReady, "none")
 			review("consumer_review")
-			remaining, err := c.GetConsumerReview(ctx, id, export)
+			remaining, err := c.GetConsumerReview(ctx, id, export, false)
 			requireOK(t, err)
 			if !remaining.NeedsProducer || remaining.FinalApproval || remaining.NextAction.OtherOutstandingConsumers != 0 {
 				t.Fatal(remaining)
