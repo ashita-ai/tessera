@@ -108,7 +108,10 @@ page with a fresh authenticated replay. Inspect `--json` before updating
 the embedded capture with `--write`. The example verifies the IDs in
 order, the server build on each page and the consumer's current signature.
 Use `node frontend/browser/last-page.mjs` with Chrome and the frontend
-dependencies installed to check the controls at four widths.
+dependencies installed to check the controls at four widths. Inspect
+`review.trials` in the JSON to compare matching test counts, offline
+verification and live deployment checks. When Billing removes its rule,
+only the live check should change.
 The check also verifies a saved receipt after shutdown and rejects a
 modified JUnit file with the same passing cases. Run
 `node scripts/last-page.mjs --evidence` to retain just the

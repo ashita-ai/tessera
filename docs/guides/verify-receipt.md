@@ -124,5 +124,8 @@ Preserve the original bytes with the receipt.
 A verified historical decision cannot authorize a new rollout. Use
 [the live gate](ci-cd.md#recheck-the-registry-at-rollout) with the
 current policy, inventory and deployment baseline. This example has
-already stopped the registry, so no live decision is available.
+already stopped the registry. Before shutdown, the driver recorded
+[five deployment checks](../last-page.html#verify). Select **Remove
+Billing’s condition** to see why the same receipt that verifies here
+can still fail the live check.
 Return to the checkout with `cd -` when finished.

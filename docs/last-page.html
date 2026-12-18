@@ -111,29 +111,44 @@
   .decision .actions { margin:1rem 0 0 }
   .decision .row { flex-wrap:wrap }
   #stepPicker { display:none }
+  .trials { display:grid; grid-template-columns:minmax(0,.85fr) minmax(0,1.2fr); gap:1.1rem }
+  .trials .choices { grid-template-columns:1fr }
+  .trials .choices span { justify-content:start; text-align:left; padding:.55rem .9rem }
+  .trials .tag { text-align:center }
+  #trialTitle { font-size:clamp(1.75rem,2.6vw,2.12rem); margin:.5rem 0 }
+  #checks { margin:1.3rem 0; list-style:none; padding:0 }
+  #checks li { padding:.75rem 0; border-top:1px solid var(--line) }
+  #checks li:last-child { border-bottom:1px solid var(--line) }
+  #checks p { color:var(--sub); margin-top:.22rem; font-size:.92rem }
+  #checks .row { flex-wrap:wrap }
+  #trialNext { margin:.22rem 0 0 }
   .run { display:grid; gap:1rem; grid-template-columns:1fr 1fr; margin-bottom:1.4rem }
   .run .box { display:flex; flex-direction:column; align-items:start }
   .run h2 { font-size:1.75rem; margin-bottom:.6rem }
   .run .console { width:100%; margin-bottom:1rem }
   .run .note { margin-top:auto }
-  .run .box:first-child { grid-column:1/-1 }
   .copy { justify-self:start; border-color:#628883; background:transparent; color:white; font-size:.83rem; padding:.48rem .76rem }
   .copy:hover { border-color:white }
   footer { padding:1.8rem 0; margin-top:2rem; display:flex; flex-wrap:wrap; gap:.7rem; justify-content:space-between; border-top:1px solid var(--line) }
   @media(max-width:800px) {
-    .layout, .run { grid-template-columns:1fr }
+    .layout, .run, .trials { grid-template-columns:1fr }
+    .trials .choices { grid-template-columns:1fr 1fr }
+    .trials .choices label:first-child { grid-column:1/-1 }
+    .trials .choices span { justify-content:center; text-align:center; height:100%; padding:.3rem }
     main,header > div,footer { width:min(600px,92%) }
     .intro { padding:1.55rem 0 1.3rem }
     .box { padding:1.3rem }
     #steps { display:none }
     #stepPicker { display:block; width:100%; background:var(--card); border:1px solid #95aaa5; border-radius:8px; padding:.8rem; font-family:inherit; font-size:1rem; font-weight:600; line-height:1.4; color:var(--ink) }
   }
-  @media(max-width:570px) {
+  @media(max-width:680px) {
     header > div { flex-direction:column; align-items:stretch; gap:0 }
     .brand { padding-top:.85rem; justify-content:space-between }
     .brand small { margin-left:auto; border:none }
     nav { gap:.35rem; justify-content:space-between }
     nav a { font-size:.86rem; padding:.8rem .05rem .62rem }
+  }
+  @media(max-width:570px) {
     .intro { padding-top:1.15rem }
     .intro p { font-size:.98rem }
     .box { border-radius:12px; padding:1.05rem }
@@ -171,7 +186,8 @@
     <nav aria-label="Walkthrough">
       <a href="#export">1. Export</a>
       <a href="#review">2. Review</a>
-      <a href="#run">3. Reproduce</a>
+      <a href="#verify">3. Verify</a>
+      <a href="#run">4. Run</a>
     </nav>
   </div>
 </header>
@@ -269,6 +285,47 @@
       </article>
     </div>
   </section>
+  <section id="verify" aria-labelledby="verifyTitle" hidden>
+    <div class="intro">
+      <div class="eyebrow">After publication · Five recorded trials</div>
+      <h1 id="verifyTitle" tabindex="-1">Would you deploy it now?</h1>
+      <p>Billing signed four passing tests. Orders published the revision. Change one input and compare what the test plan, the signed receipt and the live registry can establish.</p>
+    </div>
+    <div class="trials">
+      <div class="box lab">
+        <fieldset>
+          <legend>Choose a scenario</legend>
+          <div class="choices">
+            <label><input type="radio" name="trial" value="tested"><span>Use the tested inputs</span></label>
+            <label><input type="radio" name="trial" value="edited"><span>Edit the report</span></label>
+            <label><input type="radio" name="trial" value="worker"><span>Restore an old worker</span></label>
+            <label><input type="radio" name="trial" value="rebuild"><span>Rebuild the module</span></label>
+            <label><input type="radio" name="trial" value="terms" checked><span>Remove Billing’s condition</span></label>
+          </div>
+        </fieldset>
+        <p class="result note">Results come from the local replay. This page makes no network requests. No application was deployed.</p>
+      </div>
+      <article class="box" aria-live="polite" aria-atomic="true">
+        <span class="tag" id="trialOutcome"></span>
+        <h2 id="trialTitle"></h2>
+        <p id="trialContext"></p>
+        <ol id="checks">
+          <li><div class="row"><code>release plan</code><span class="tag" id="planStatus"></span></div>
+            <p id="planReason"></p></li>
+          <li><div class="row"><code>release verify</code><span class="tag" id="verifyStatus"></span></div>
+            <p id="verifyReason"></p></li>
+          <li><div class="row"><code>release gate</code><span class="tag" id="gateStatus"></span></div>
+            <p id="gateReason"></p></li>
+        </ol>
+        <div class="eyebrow">Next action</div>
+        <p id="trialNext"></p>
+      </article>
+    </div>
+    <div class="actions">
+      <a href="#review">← Review the decisions</a>
+      <a class="primary" href="#run">Reproduce locally →</a>
+    </div>
+  </section>
   <section id="run" aria-labelledby="rerun" hidden>
     <div class="intro">
       <div class="eyebrow">Independent verification</div>
@@ -296,6 +353,12 @@ node scripts/last-page.mjs --check</pre><button class="copy" type="button">Copy 
         <div class="console"><pre>node scripts/last-page.mjs --json</pre><button class="copy" type="button">Copy command</button></div>
         <p class="note">The example omits secrets and run-specific IDs. The fixture source is in <code>testdata/last-page/</code>.</p>
       </article>
+      <article class="box">
+        <h2>4. Verify the receipt offline</h2>
+        <p>Keep the public evidence in a new temporary directory. Append a newline to a copy of the report. The test names will still match, but the signature check will fail.</p>
+        <div class="console"><pre>node scripts/last-page.mjs --evidence</pre><button class="copy" type="button">Copy command</button></div>
+        <p class="note">Follow <code>docs/guides/verify-receipt.md</code> in the checkout. The exercise creates its own trust inputs. It keeps no signing key.</p>
+      </article>
     </div>
     <details>
       <summary>What would this take in production?</summary>
@@ -309,7 +372,7 @@ node scripts/last-page.mjs --check</pre><button class="copy" type="button">Copy 
   <span>Local replay · Eight exports · No live connections</span>
   <span>GET /orders &nbsp;·&nbsp; GET /orders/count</span>
 </footer>
-<script type="application/json" id="capture">{"samples":{"old":{"original":{"count":5,"ids":[101,102,103,104,105],"pages":[{"path":"/orders","build":"original","status":200,"body":{"ids":[101,102],"next":"2"}},{"path":"/orders?after=2","build":"original","status":200,"body":{"ids":[103,104],"next":"4"}},{"path":"/orders?after=4","build":"original","status":200,"body":{"ids":[105]}}]},"candidate":{"count":5,"ids":[101,102],"pages":[{"path":"/orders","build":"candidate","status":200,"body":{"ids":[101,102],"cursor":"2"}}]},"mixed":{"count":5,"ids":[101,102,103,104],"pages":[{"path":"/orders","build":"original","status":200,"body":{"ids":[101,102],"next":"2"}},{"path":"/orders?after=2","build":"candidate","status":200,"body":{"ids":[103,104],"cursor":"4"}}]},"rollback":{"count":5,"ids":[101,102],"pages":[{"path":"/orders","build":"candidate","status":200,"body":{"ids":[101,102],"cursor":"2"}}]}},"fixed":{"original":{"count":5,"ids":[101,102,103,104,105],"pages":[{"path":"/orders","build":"original","status":200,"body":{"ids":[101,102],"next":"2"}},{"path":"/orders?after=2","build":"original","status":200,"body":{"ids":[103,104],"next":"4"}},{"path":"/orders?after=4","build":"original","status":200,"body":{"ids":[105]}}]},"candidate":{"count":5,"ids":[101,102,103,104,105],"pages":[{"path":"/orders","build":"candidate","status":200,"body":{"ids":[101,102],"cursor":"2"}},{"path":"/orders?after=2","build":"candidate","status":200,"body":{"ids":[103,104],"cursor":"4"}},{"path":"/orders?after=4","build":"candidate","status":200,"body":{"ids":[105]}}]},"mixed":{"count":5,"ids":[101,102,103,104,105],"pages":[{"path":"/orders","build":"original","status":200,"body":{"ids":[101,102],"next":"2"}},{"path":"/orders?after=2","build":"candidate","status":200,"body":{"ids":[103,104],"cursor":"4"}},{"path":"/orders?after=4","build":"candidate","status":200,"body":{"ids":[105]}}]},"rollback":{"count":5,"ids":[101,102,103,104,105],"pages":[{"path":"/orders","build":"candidate","status":200,"body":{"ids":[101,102],"cursor":"2"}},{"path":"/orders?after=2","build":"original","status":200,"body":{"ids":[103,104],"next":"4"}},{"path":"/orders?after=4","build":"original","status":200,"body":{"ids":[105]}}]}}},"review":{"local":{"gate":"pass","compared":0,"consumer":"billing","trigger":"signed_operation_change","countConditions":0},"ordinary":"no_change","breaks":0,"reviews":1,"firstAction":"verify_signed_check","cases":4,"producerAsConsumer":403,"ready":"pending","withdrawn":409,"missing":4,"previousSignature":"rejected","superseded":409,"finalized":"published","rebuild":"rejected","current":true,"artifact":"api=sha256:0b58a48f4020af346691a14662820cadecd64859dea5a7820573e4d3dae99cf8"}}</script>
+<script type="application/json" id="capture">{"samples":{"old":{"original":{"count":5,"ids":[101,102,103,104,105],"pages":[{"path":"/orders","build":"original","status":200,"body":{"ids":[101,102],"next":"2"}},{"path":"/orders?after=2","build":"original","status":200,"body":{"ids":[103,104],"next":"4"}},{"path":"/orders?after=4","build":"original","status":200,"body":{"ids":[105]}}]},"candidate":{"count":5,"ids":[101,102],"pages":[{"path":"/orders","build":"candidate","status":200,"body":{"ids":[101,102],"cursor":"2"}}]},"mixed":{"count":5,"ids":[101,102,103,104],"pages":[{"path":"/orders","build":"original","status":200,"body":{"ids":[101,102],"next":"2"}},{"path":"/orders?after=2","build":"candidate","status":200,"body":{"ids":[103,104],"cursor":"4"}}]},"rollback":{"count":5,"ids":[101,102],"pages":[{"path":"/orders","build":"candidate","status":200,"body":{"ids":[101,102],"cursor":"2"}}]}},"fixed":{"original":{"count":5,"ids":[101,102,103,104,105],"pages":[{"path":"/orders","build":"original","status":200,"body":{"ids":[101,102],"next":"2"}},{"path":"/orders?after=2","build":"original","status":200,"body":{"ids":[103,104],"next":"4"}},{"path":"/orders?after=4","build":"original","status":200,"body":{"ids":[105]}}]},"candidate":{"count":5,"ids":[101,102,103,104,105],"pages":[{"path":"/orders","build":"candidate","status":200,"body":{"ids":[101,102],"cursor":"2"}},{"path":"/orders?after=2","build":"candidate","status":200,"body":{"ids":[103,104],"cursor":"4"}},{"path":"/orders?after=4","build":"candidate","status":200,"body":{"ids":[105]}}]},"mixed":{"count":5,"ids":[101,102,103,104,105],"pages":[{"path":"/orders","build":"original","status":200,"body":{"ids":[101,102],"next":"2"}},{"path":"/orders?after=2","build":"candidate","status":200,"body":{"ids":[103,104],"cursor":"4"}},{"path":"/orders?after=4","build":"candidate","status":200,"body":{"ids":[105]}}]},"rollback":{"count":5,"ids":[101,102,103,104,105],"pages":[{"path":"/orders","build":"candidate","status":200,"body":{"ids":[101,102],"cursor":"2"}},{"path":"/orders?after=2","build":"original","status":200,"body":{"ids":[103,104],"next":"4"}},{"path":"/orders?after=4","build":"original","status":200,"body":{"ids":[105]}}]}}},"review":{"trials":{"tested":{"gate":"current","matched":4,"required":4,"verified":true},"edited":{"gate":"RELEASE_REJECTED","matched":4,"required":4,"verified":false},"worker":{"gate":"missing test","matched":4,"required":8,"verified":false},"rebuild":{"gate":"missing test","matched":0,"required":4,"verified":false},"terms":{"gate":"scope_removed","matched":4,"required":4,"verified":true}},"local":{"gate":"pass","compared":0,"consumer":"billing","trigger":"signed_operation_change","countConditions":0},"ordinary":"no_change","breaks":0,"reviews":1,"firstAction":"verify_signed_check","cases":4,"producerAsConsumer":403,"ready":"pending","withdrawn":409,"missing":4,"previousSignature":"rejected","superseded":409,"finalized":"published","rebuild":"rejected","current":true,"artifact":"api=sha256:0b58a48f4020af346691a14662820cadecd64859dea5a7820573e4d3dae99cf8"}}</script>
 <script>
 "use strict";
 const byId = id => document.getElementById(id);
@@ -418,7 +481,7 @@ for (const [key, name] of Object.entries(servers)) {
     button.setAttribute("aria-label", title + " reader, " + name + ", " + count + " orders");
   }
 }
-for (const input of document.querySelectorAll(".lab input")) input.addEventListener("change", renderExport);
+for (const input of document.querySelectorAll("#export .lab input")) input.addEventListener("change", renderExport);
 byId("swap").addEventListener("click", () => {
   const reader = selected("reader") === "old" ? "fixed" : "old";
   const radio = document.querySelector('input[value="' + reader + '"]');
@@ -512,7 +575,7 @@ function goToStep(index, moveFocus = true) {
   text("output", event.output);
   text("meaning", event.meaning);
   text("previous", step === 0 ? "← Inspect the export" : "← Previous");
-  text("next", step === events.length - 1 ? "Reproduce locally →" : events[step + 1].name + " →");
+  text("next", step === events.length - 1 ? "Test the decision →" : events[step + 1].name + " →");
   byId("stepPicker").selectedIndex = step;
   for (const [index, button] of Array.from(byId("steps").querySelectorAll("button")).entries()) {
     if (step === index) button.setAttribute("aria-current", "step");
@@ -535,14 +598,69 @@ byId("previous").addEventListener("click", () => {
   else goToStep(step - 1);
 });
 byId("next").addEventListener("click", () => {
-  if (step === events.length - 1) location.hash = "run";
+  if (step === events.length - 1) location.hash = "verify";
   else goToStep(step + 1);
 });
 goToStep(0, false);
 
+const scenarios = {
+  tested: {
+    title: "The checks agree",
+    change: "Only the fixed reader is running. The candidate module, report and agreement match the reviewed inputs.",
+    next: "Proceed only while the checked versions and agreements remain current.",
+  },
+  edited: {
+    title: "One newline changes the evidence",
+    change: "A job appends a newline to the JUnit report. Every case still has the same name and outcome.",
+    next: "Recover the exact signed report or ask Billing to run the check and sign a fresh result.",
+  },
+  worker: {
+    title: "A reader returns without proof",
+    change: "A retired Billing worker starts again. Each reader needs four tests for the same deployment.",
+    next: "Drain the old worker or verify it too. The first export experiment shows why it would fail.",
+  },
+  rebuild: {
+    title: "Same commit, different output",
+    change: "The producer module is rebuilt with one extra newline. Its digest changes even though the Git revision stays the same.",
+    next: "Use the tested output or rerun the tests against the replacement and obtain new evidence.",
+  },
+  terms: {
+    title: "The receipt is valid. The terms changed.",
+    change: "Billing removed its signed condition after publication. The deployment job still requires the original agreement.",
+    next: "Ask Billing to confirm the intended terms. Reassess the release before changing the protected policy.",
+  },
+};
+function trialStatus(id, value, ok) {
+  text(id, value);
+  byId(id).classList.toggle("hold", !ok);
+}
+function showTrial() {
+  const key = selected("trial");
+  const scenario = scenarios[key];
+  const row = review.trials[key];
+  const current = row.gate === "current";
+  const complete = row.matched === row.required;
+  text("trialTitle", scenario.title);
+  text("trialContext", scenario.change);
+  trialStatus("trialOutcome", current ? "Checks passed" : "Hold deployment", current);
+  trialStatus("planStatus", row.matched + " of " + row.required, complete);
+  text("planReason", complete ? "All required test names and outcomes match." :
+    key === "worker" ? "The four old-reader cases are missing." : "All cases name the original module digest.");
+  trialStatus("verifyStatus", row.verified ? "Verified" : "Rejected", row.verified);
+  text("verifyReason", row.verified ? "Billing’s signed report verifies for the supplied builds." :
+    key === "edited" ? "The report digest differs from the one Billing signed." : "The supplied builds lack the required passing cases.");
+  trialStatus("gateStatus", current ? "Current" : "Stopped", current);
+  text("gateReason", current ? "The registry confirmed the reviewed conditions." :
+    row.gate === "scope_removed" ? "The registry reports scope_removed for Billing." :
+    "The job stopped on local evidence before it could authorize rollout.");
+  text("trialNext", scenario.next);
+}
+for (const input of document.querySelectorAll('input[name="trial"]')) input.addEventListener("change", showTrial);
+showTrial();
+
 function showSection(moveFocus) {
   const key = location.hash.slice(1);
-  const selected = ["export", "review", "run"].includes(key) ? key : "export";
+  const selected = ["export", "review", "verify", "run"].includes(key) ? key : "export";
   for (const link of document.querySelectorAll("nav a")) {
     const id = link.hash.slice(1);
     byId(id).hidden = id !== selected;

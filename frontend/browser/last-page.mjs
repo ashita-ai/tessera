@@ -61,10 +61,34 @@ try {
       await fits();
       await loc("#next").click();
     }
+    await loc("#verify").waitFor();
+    assert.match(await text("gateReason"), /scope_removed/);
+    for (const [name, count, decision, live] of [
+      ["tested", "4 of 4", "Verified", "Current"],
+      ["edited", "4 of 4", "Rejected", "Stopped"],
+      ["worker", "4 of 8", "Rejected", "Stopped"],
+      ["rebuild", "0 of 4", "Rejected", "Stopped"],
+      ["terms", "4 of 4", "Verified", "Stopped"],
+    ]) {
+      await loc('input[name="trial"][value="' + name + '"] + span').click();
+      assert.equal(await text("planStatus"), count);
+      assert.equal(await text("verifyStatus"), decision);
+      assert.equal(await text("gateStatus"), live);
+      assert.equal(await text("trialOutcome"), name === "tested" ? "Checks passed" : "Hold deployment");
+      assert.equal(await loc("#verify .tag.hold").count(), name === "tested" ? 0 : name === "terms" ? 2 : name === "edited" ? 3 : 4);
+      await fits();
+    }
+    await page.keyboard.press("ArrowUp");
+    assert.equal(await text("planStatus"), "0 of 4");
+    await loc('#verify a[href="#run"]').click();
     await loc("#run").waitFor();
     assert.match(await text("run"), /node scripts\/last-page\.mjs --check/);
+    assert.match(await text("run"), /node scripts\/last-page\.mjs --evidence/);
     await loc("#run summary").click();
     await fits();
+    await page.goBack();
+    await loc("#verify").waitFor();
+    assert.equal(await text("planStatus"), "0 of 4");
     await page.goBack();
     await loc("#review").waitFor();
     if (width <= 800) await loc("#stepPicker").selectOption({ index: 4 });
@@ -74,7 +98,7 @@ try {
     assert.equal(await text("verdict"), "Ready");
     await fits();
     await page.close();
-    console.log("Verified eight exports, release decisions and offline navigation at " + width + "px.");
+    console.log("Verified eight exports, release decisions, five trials and offline navigation at " + width + "px.");
   }
 } finally {
   await browser.close();

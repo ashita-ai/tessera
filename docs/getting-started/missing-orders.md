@@ -92,6 +92,25 @@ the [HTML capture](../last-page.html). A mismatch exits nonzero.
 To see which checks catch a changed JUnit file, [verify the receipt
 offline](../guides/verify-receipt.md) with `--evidence`.
 
+## What could change after publication?
+
+[Try the five deployment checks](../last-page.html#verify). Each row
+changes one input from the tested rollout. Read across to find the
+first check that can tell the difference.
+
+| Change | Matching tests | Offline receipt | Live gate |
+| --- | --- | --- | --- |
+| None | 4 of 4 | Verified | Current |
+| Append one newline to the report | 4 of 4 | Rejected | Stops |
+| Bring back the old reader alongside the fix | 4 of 8 | Rejected | Stops |
+| Rebuild the same commit with a different output | 0 of 4 | Rejected | Stops |
+| Billing removes its condition | 4 of 4 | Verified | Stops with `scope_removed` |
+
+In the last trial Billing changes its terms *after* Orders publishes.
+The signed report and all four results still describe the tested build.
+The protected policy requires the original agreement. Ask Billing why
+the condition changed before updating the policy or trying again.
+
 ## What to ask an agent
 
 Start with the connected local MCP tool. In another project, substitute

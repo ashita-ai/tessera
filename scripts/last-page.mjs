@@ -80,6 +80,24 @@ function testExport(api, reader, label) {
 }
 
 
+// Use identical report bytes and inventory for the three checks in a row.
+// Each control changes a single input. The final row changes the registry.
+function trialInputs(name, pins, module, dir) {
+  const artifact = "api=sha256:" + sha256(name === "rebuild" ? module + "\n" : module);
+  const args = ["--serving-commit", pins.serving, "--require-producer-artifact", artifact,
+    "--require-consumer-commit", pins.consumer + "=" + pins.reader, "--report",
+    join(dir, name === "edited" ? "edited.xml" : "fixed.xml")];
+  if (name === "worker") args.push("--require-consumer-commit", pins.consumer + "=" + pins.retired_reader);
+  return args;
+}
+
+function editReport(dir) {
+  const file = join(dir, "edited.xml");
+  writeFileSync(file, readFileSync(join(dir, "fixed.xml"), "utf8") + "\n", { flag: "wx", mode: 0o600 });
+  return file;
+}
+
+
 // The test runner has already exited. Create temporary credentials now.
 async function rehearse(api, readers) {
   const orders = "orders", billing = "billing";
@@ -98,7 +116,7 @@ async function rehearse(api, readers) {
   const [baseline] = (await request(orders, publish, { interfaces: [spec], commit_sha: old }, 201)).contracts;
   const dependency = cli(billing, ["dependency", "declare", "--producer", service, "--consumer", consumer,
     "--interface", baseline.interface_id, "--operation", "GET /orders"]);
-  cli(billing, ["dependency", "condition", dependency.id, "--if-updated-at", dependency.updated_at,
+  const condition = cli(billing, ["dependency", "condition", dependency.id, "--if-updated-at", dependency.updated_at,
     "--trigger", "signed_operation_change", "--verification-key", "public.pem"]);
   const pin = dependency.id + "=" + cli(billing, ["dependency", "inspect", dependency.id]).sha256;
 
@@ -214,22 +232,40 @@ async function rehearse(api, readers) {
   assert.equal(release.finalization_token, current);
   assert.equal(release.items[0].response_id, renewed.acknowledgment_id);
   assert.deepEqual(release.items[0].attestations[0].statement.consumer_commits, [fixed]);
-  const gate = ["release", "gate", "--policy", join(temp, "policy.json"), "--policy-sha256", approved,
-    "--contract", contract, "--sha256", digest, "--from-contract", baseline.id, "--head", head,
-    "--spec", "orders.json", "--report", join(temp, "fixed.xml"), ...inventory];
-  const deploy = (args, status = 0) => cli(orders, args, status, undefined, "json", dir);
-  const rebuild = "api=sha256:" + sha256(api.candidate.code + "\n");
-  assert.match(deploy(gate.map(v => v === artifact ? rebuild : v), 1).error, /producer artifacts|expected exactly one passing case/);
-  const verified = deploy(gate);
-  assert(verified.current && verified.require_build_review);
-  assert.equal(verified.policy_sha256, approved);
-  cli(orders, ["release", "show", "--contract", contract], 0, "receipt.json");
-  save("pins.json", JSON.stringify({
+  const pins = {
     contract, receipt_sha256: digest, from_contract: baseline.id, policy_sha256: approved,
     producer: head, serving: old, artifact, consumer, reader: fixed, retired_reader: readers.original.rev,
-  }, null, 2));
+  };
+  save("pins.json", JSON.stringify(pins, null, 2));
+  cli(orders, ["release", "show", "--contract", contract], 0, "receipt.json");
+  editReport(temp);
+  const deploy = (name, status = 1) => cli(orders, ["release", "gate",
+    "--policy", join(temp, "policy.json"), "--policy-sha256", approved, "--contract", contract,
+    "--sha256", digest, "--from-contract", baseline.id, "--head", head, "--spec", "orders.json",
+    ...trialInputs(name, pins, api.candidate.code, temp)], status, undefined, "json", dir);
+  const verified = deploy("tested", 0);
+  assert(verified.current && verified.require_build_review);
+  assert.equal(verified.policy_sha256, approved);
+  const trials = { tested: { gate: "current" } };
+  const edited = deploy("edited");
+  assert.equal(edited.code, "RELEASE_REJECTED");
+  assert.match(edited.error, /missing trusted consumer check/);
+  trials.edited = { gate: edited.code };
+  for (const name of ["worker", "rebuild"]) {
+    assert.match(deploy(name).error, /expected exactly one passing case/);
+    trials[name] = { gate: "missing test" };
+  }
+  // Remove the signed rule only in this disposable registry. Nothing about
+  // the candidate, approved policy, receipt or JUnit bytes has changed.
+  cli(billing, ["dependency", "condition", dependency.id, "--if-updated-at", condition.updated_at,
+    "--if-condition", condition.release_condition.id, "--trigger", "off"]);
+  const changed = deploy("terms");
+  assert.equal(changed.current, false);
+  assert.equal(changed.holds[0].code, "scope_removed");
+  assert.equal(changed.receipt.sha256, digest);
+  trials.terms = { gate: changed.holds[0].code };
   return {
-    local, ordinary: plain.action, breaks: checked.breaking_changes, reviews: checked.signed_conditions,
+    trials, local, ordinary: plain.action, breaks: checked.breaking_changes, reviews: checked.signed_conditions,
     firstAction: assigned.next_action.kind, cases: testsRequired, producerAsConsumer: denied.status,
     ready: consent.changeset.status, withdrawn: hold.status, missing, previousSignature: "rejected", superseded: stale.status,
     finalized: published.changeset.status, rebuild: "rejected", current: verified.current, artifact,
@@ -238,7 +274,7 @@ async function rehearse(api, readers) {
 
 // Copy only the public exercise inputs. The signing key, complete runner directories,
 // registry database and failed report must never be included in the archive.
-function checkArchive() {
+function checkArchive(trials) {
   const dir = mkdtempSync(join(tmpdir(), "tessera-evidence-"));
   let keep = false;
   try {
@@ -252,25 +288,36 @@ function checkArchive() {
     const offline = (args, status = 0) => cli(null, ["release", ...args], status, undefined, "json", dir);
     const pins = JSON.parse(read("pins.json"));
     const policy = JSON.parse(read("policy.json"));
-    const artifact = "api=sha256:" + sha256(read("orders.mjs"));
-    assert.equal(artifact, pins.artifact);
-    const inventory = ["--commit", pins.producer, "--serving-commit", pins.serving,
-      "--require-producer-artifact", artifact, "--require-consumer-commit", pins.consumer + "=" + pins.reader];
-    const plan = ["plan", "policy.json", "--policy-sha256", pins.policy_sha256, ...inventory];
+    const module = read("orders.mjs").toString();
+    assert.equal("api=sha256:" + sha256(module), pins.artifact);
+    const plan = ["plan", "policy.json", "--policy-sha256", pins.policy_sha256, "--commit", pins.producer];
     const verify = ["verify", "--file", "receipt.json", "--contract", pins.contract, "--sha256", pins.receipt_sha256,
       "--from-contract", pins.from_contract, "--spec", "orders.json", "--trusted-key", pins.consumer + "=public.pem",
       "--require-authenticated", "--require-baseline", "--require-build-review", "--require-producer-confirmation",
-      ...inventory, ...policy.checks[0].junit_per_commit.flatMap(test => ["--junit-per-commit", test])];
-    assert(offline([...plan, "--report", "fixed.xml"]).status === "reports_match");
-    const historical = offline([...verify, "--report", "fixed.xml"]);
-    assert(historical.verified && historical.require_build_review);
-    assert.equal(historical.current, undefined);
-    // An extra newline preserves passing test names and changes the signed digest.
-    writeFileSync(join(dir, "edited.xml"), Buffer.concat([read("fixed.xml"), Buffer.from("\n")]));
-    assert(offline([...plan, "--report", "edited.xml"]).status === "reports_match");
-    const changed = offline([...verify, "--report", "edited.xml"], 1);
-    assert.equal(changed.error, "missing trusted consumer check for " + JSON.stringify(pins.consumer));
-    rmSync(join(dir, "edited.xml"));
+      "--commit", pins.producer, ...policy.checks[0].junit_per_commit.flatMap(test => ["--junit-per-commit", test])];
+    const edited = editReport(dir);
+    for (const [name, row] of Object.entries(trials)) {
+      const input = trialInputs(name, pins, module, dir);
+      const missing = name === "worker" || name === "rebuild";
+      const report = offline([...plan, ...input], missing ? 1 : 0);
+      assert.equal(report.status, missing ? "incomplete" : "reports_match");
+      assert.equal(report.missing_cases, missing ? 4 : 0);
+      assert.equal(report.required_cases, name === "worker" ? 8 : 4);
+      row.matched = report.matched_cases;
+      row.required = report.required_cases;
+      const expected = name === "tested" || name === "terms";
+      const historical = offline([...verify, ...input], expected ? 0 : 1);
+      assert.equal(historical.current, undefined);
+      if (expected) {
+        assert(historical.verified && historical.require_build_review);
+      } else if (name === "edited") {
+        assert.equal(historical.error, "missing trusted consumer check for " + JSON.stringify(pins.consumer));
+      } else {
+        assert.match(historical.error, /expected exactly one passing case/);
+      }
+      row.verified = historical.verified === true;
+    }
+    rmSync(edited);
     keep = mode === "--evidence";
     return dir;
   } finally {
@@ -287,7 +334,7 @@ async function main() {
     return;
   }
   const review = await run(() => rehearse(api, readers));
-  const archive = checkArchive();
+  const archive = checkArchive(review.trials);
   if (mode === "--evidence") {
     console.log(archive);
     return;
@@ -306,6 +353,7 @@ async function main() {
       "Renewal       Old signature " + review.previousSignature + " · old token HTTP " + review.superseded,
       "Registry      " + review.finalized + " with fresh consumer and producer decisions",
       "Gate          Changed artifact " + review.rebuild + " · tested output verified",
+      "Terms removed Receipt still verifies · live gate " + review.trials.terms.gate,
     ].join("\n"));
     return;
   }
@@ -325,7 +373,7 @@ async function main() {
   } else {
     assert.deepEqual(JSON.parse(found[0][2]), capture, "Reproduce the example and inspect the difference before updating the capture.");
   }
-  console.log("Verified eight exports, four required tests, withdrawal, stale confirmation and the pinned deployment.");
+  console.log("Verified eight exports, four required tests, withdrawal, stale confirmation and five deployment trials.");
 }
 
 try {
