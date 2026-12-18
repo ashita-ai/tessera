@@ -44,6 +44,10 @@ func (s *SDKRequests) sample(matches func(discovery.SDKRequest) bool) *SDKReques
 		return s
 	}
 	out := &SDKRequests{Omitted: len(s.Sites) - limit}
+	if matches == nil {
+		out.Sites = s.Sites[:limit]
+		return out
+	}
 	for _, preferred := range []bool{true, false} {
 		for _, m := range s.Sites {
 			if matches(m) == preferred {

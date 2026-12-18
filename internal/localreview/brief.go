@@ -134,6 +134,7 @@ const (
 )
 
 type BriefFinding struct {
+	baseSDK        *SDKRequests
 	SQLDefinitions []string `json:"possible_sql_declarations,omitempty"`
 	sql            *SQLFinding
 	queueUses      map[reviewOperation]bool
@@ -990,6 +991,13 @@ func (b *Brief) routes(r *Report) {
 					b.evidence(&f, BriefEvidence{Kind: "test_reference", Target: site})
 				}
 				f.Action += " Inspect changed tests for the same method and path to verify service and intent."
+			}
+			f.baseSDK = appendRequests(nil, route.ServiceName, route.SDKRequests)
+			if f.baseSDK != nil {
+				for _, site := range f.baseSDK.Sites {
+					b.evidence(&f, BriefEvidence{Kind: "possible_sdk_request", Base: fmt.Sprintf("%s:%d", site.File, site.Line), Symbol: site.Name})
+				}
+				f.Action += " Replay the base SDK against both servers. Check the destination, usage and decoded result."
 			}
 			b.appendFinding(f, registrationFindingID(route))
 		}

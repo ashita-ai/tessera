@@ -518,6 +518,8 @@ Search `tessera_context` by operation or client method. If a service ships match
 
 Use this evidence to select an SDK version for a test. Confirm the configured destination and exercise the method against both server versions. Inspect an unaffected operation and check authorization separately. The location match `possible_sdk_request` adds no callers, usage counts or release obligations.
 
+When a registration disappears, `tessera_review` keeps matching SDK methods from the base revision even if the same change removed them. Follow `REGISTRATION_MISSING` with its `finding_id` to page through `possible_sdk_request` evidence. Call `tessera_repair` with that ID and `tests: true` for up to four `possible_base_sdk_requests.sites`. Check out the base SDK separately and point it at the proposed server. Check both the status and the returned values.
+
 The lookup covers exported Go client methods with extracted relative requests and simple Python and TypeScript client helpers forwarding a path to an HTTP library. The method and path must match one registration in the same service. Dynamic dispatch, base path rewrites and other client layouts may be missing. An invalid API description still requires repair.
 
 ### Trace a generated Python SDK method

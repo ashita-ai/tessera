@@ -21,6 +21,7 @@ type RouteMove struct {
 // scan. Service renames and dynamic registrations can also cause a disappearance.
 // This evidence is advisory and does not establish a breaking contract change.
 type RouteRemoval struct {
+	SDKRequests    []SDKRequest             `json:"-"` // Possible requests in the base SDK, independent of application callers.
 	PossibleMove   *RouteMove               `json:"possible_move,omitempty"`
 	ServiceName    string                   `json:"service_name"`
 	Route          string                   `json:"route"`
@@ -93,7 +94,7 @@ func NewRouteIndex(result *AutoDetectResult) *RouteIndex {
 				continue
 			}
 			i := len(index.routes)
-			r := RouteRemoval{ServiceName: service, Route: route, Location: location}
+			r := RouteRemoval{ServiceName: service, Route: route, Location: location, SDKRequests: result.SDKRequests[service][route]}
 			// A probe is weak evidence of a caller. Removing its actual
 			// registration can still cause a rollout to fail.
 			if isProbe(shape) {

@@ -35,6 +35,7 @@ type RepairReport struct {
 }
 
 type RepairTask struct {
+	BaseSDK               *SDKRequests `json:"possible_base_sdk_requests,omitempty"`
 	enumStatus, enumField string
 	Decoders              []discovery.EnumDecoder `json:"base_decoder_candidates,omitempty"`
 	MoreDecoders          int                     `json:"other_base_decoders,omitempty"`
@@ -278,6 +279,9 @@ func (p *Project) Plan(ctx context.Context, req mcp.RepairRequest, previous *Rep
 		}
 		f.Watch = f.Watch.forComparison(out.Base, out.Head, req.Commit)
 		t := repairTask(f)
+		if req.Tests {
+			t.BaseSDK = f.baseSDK.sample(nil)
+		}
 		t.State = state
 		out.Tasks = append(out.Tasks, t)
 		if req.FindingID != "" {
