@@ -190,6 +190,12 @@ func (p *Project) scanAt(ctx context.Context, commit string, visit func(fs.FS, *
 		visit(tree, found)
 		return ctx.Err()
 	}
+	return p.localTree(ctx, commit, scan)
+}
+
+// Single-project source lookups share the confinement and snapshot rules
+// even when they have no need for a full discovery pass.
+func (p *Project) localTree(ctx context.Context, commit string, scan func(fs.FS) error) error {
 	var err error
 	if commit != "" {
 		err = DiscoverySnapshot(ctx, p.dir, commit, func(tree fs.FS) error { return scan(&contextTree{ctx: ctx, snapshot: tree}) })

@@ -234,6 +234,28 @@ For an exact operation in a Git checkout, add `"history":true`. Inspect `target.
 
 These commits changed lines. Verify the actual behavior in the diff before claiming that a route was introduced, removed or deployed. A boundary can be a shallow history cutoff. For a full replay, start a separate session with `--head` and a commit that has a local parent. Line history alone does not authorize a revision selector in the current session.
 
+### Check a database column
+
+Before a migration, call `tessera_preflight` with the `.sql` file and the line of a table or column definition. A file lookup lists tables. Pass the relevant `impact.sql_definitions.results[].context_arguments` to `tessera_context`. You can also start directly with the names.
+
+```json
+{"relation":"invoices","column":"total"}
+```
+
+A bare relation searches all schemas. `billing.invoices` matches only explicit qualifications. Use double quotes for case-sensitive identifiers. The lookup assumes unquoted names fold to lower case. Omit `column` to find other statements using that table. Keep the same checkout and replay `next_arguments` for the remaining sites. For a historical preflight, start MCP with `--head` at that commit before following a lookup.
+
+| Evidence | What to verify |
+|---|---|
+| `column` | Open the physical line. A named read or write can depend on the spelling. A Java `mapping` only names the association. |
+| `ambiguous_join` | The column lacks a qualifier. Check which table actually provides it. |
+| `wildcard` | Check result shape and the client's field or position mapping. |
+| `positional` | Run the insert on both schemas. In SQLite even a nullable column addition can change the required value count. |
+| `whole_table` or `relation` | Check the migration order and which database the client uses. |
+
+The scanner recognizes simple SQL statements in `.sql` files, Go and Rust literals, native Java Spring queries and explicit JPA mappings. It omits common test and dependency paths. It can miss constructed queries, stored procedures, common table expressions, dialect extensions and implicit mappings. It scans up to 20,000 files, 2 MiB each, with a 128 MiB read budget and up to 10,000 retained sites. Check `coverage` for skipped or partial files and truncation. Working files can change between pages.
+
+These are static candidates. A matching name in two projects can refer to entirely separate databases. Confirm the target, test the old client against the proposed migration and the new client against the previous schema, and assert returned values. A passing repository gate gives no assurance about SQL.
+
 ### Check a queue or topic
 
 Use `tessera_context` to find the exact operation, then ask `tessera_plan` for the publisher and its possible subscribers.

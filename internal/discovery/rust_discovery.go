@@ -223,6 +223,12 @@ func maskRustComments(src string) string {
 // For source tracing keep simple path literals only. Preserve byte offsets
 // and newlines so code examples in strings cannot masquerade as Rust code.
 func maskRust(src string, pathsOnly bool) string {
+	return rustSource(src, pathsOnly, nil)
+}
+
+// Literal callbacks receive the byte offset and unquoted spelling of a
+// complete string. Comments, character literals and lifetimes stay opaque.
+func rustSource(src string, pathsOnly bool, literal func(int, string)) string {
 	var b strings.Builder
 	b.Grow(len(src))
 	n := len(src)
@@ -252,6 +258,9 @@ func maskRust(src string, pathsOnly bool) string {
 							}
 						}
 						if matched {
+							if literal != nil && c == 'r' {
+								literal(start, src[start+2+hashes:j])
+							}
 							j += 1 + hashes
 							break
 						}
@@ -279,6 +288,9 @@ func maskRust(src string, pathsOnly bool) string {
 					continue
 				}
 				if ch == '"' {
+					if literal != nil && (start == 0 || !isRustIdentChar(src[start-1])) {
+						literal(start, src[start+1:i-1])
+					}
 					break
 				}
 			}

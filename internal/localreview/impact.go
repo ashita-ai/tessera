@@ -34,6 +34,7 @@ type ImpactReport struct {
 	// Preflight correlates findings before the display limit. Keep these
 	// transient references out of the serialized result.
 	allMatches   []*ImpactHit
+	SQL          *SQLDefinitions     `json:"sql_definitions,omitempty"`
 	DynamicPath  *DynamicPath        `json:"dynamic_path,omitempty"`
 	QueryTracked *bool               `json:"query_tracked,omitempty"`
 	Scope        string              `json:"scope"`
@@ -197,6 +198,10 @@ func (p *Project) impactMany(ctx context.Context, targetCommit string, queries [
 	if limit <= 0 {
 		limit = 5
 	}
+	sql, err := p.sqlDefinitions(ctx, targetCommit, queries, min(limit, 20), offset)
+	if err != nil {
+		return nil, err
+	}
 	index, err := p.operationIndex(ctx, targetCommit, queries)
 	if err != nil {
 		return nil, err
@@ -210,7 +215,18 @@ func (p *Project) impactMany(ctx context.Context, targetCommit string, queries [
 		r := &reports[i]
 		*r = p.impactScope(targetCommit)
 		r.trace(index, q, min(limit, 20), offset)
-		if (r.Total > 0 || r.DynamicPath != nil) && !p.SourceOnly() && targetCommit == "" && !slices.Contains(files, q.file) {
+		if sql != nil && sql[i] != nil {
+			r.SQL = sql[i]
+			r.Unknowns = append(r.Unknowns, sqlLimitations)
+			if r.Status == "unresolved" {
+				r.Status = "needs_review"
+				r.NextAction = "Pass sql_definitions.results[].context_arguments to tessera_context to find candidate SQL readers and writers."
+				if targetCommit != p.head {
+					r.NextAction = "Restart local MCP with --head at the returned commit before passing context_arguments to tessera_context."
+				}
+			}
+		}
+		if (r.Total > 0 || r.DynamicPath != nil || r.SQL != nil) && !p.SourceOnly() && targetCommit == "" && !slices.Contains(files, q.file) {
 			files = append(files, q.file)
 		}
 		for _, hit := range r.Results {
@@ -233,7 +249,7 @@ func (p *Project) impactMany(ctx context.Context, targetCommit string, queries [
 		trackedFiles := strings.Split(string(out), "\x00")
 		for i, q := range queries {
 			r := &reports[i]
-			if r.Total == 0 && r.DynamicPath == nil {
+			if r.Total == 0 && r.DynamicPath == nil && r.SQL == nil {
 				continue
 			}
 			if err != nil {
