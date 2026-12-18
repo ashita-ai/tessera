@@ -1,0 +1,267 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light">
+<meta name="description" content="An optional response field passes OpenAPI review and breaks a client. Try both rollout orders and replay a consumer's release decision offline.">
+<title>Can Catalog ship? · Tessera</title>
+<style>
+:root {
+  --paper:#f7f6f0; --ink:#162f30; --muted:#516864; --line:#d3dbd1; --card:#fffefa;
+  --pine:#00614f; --mint:#def1e6; --red:#a63322; --rose:#ffe5da; --amber:#875010; --gold:#fff0c4;
+  --night:#132e30; --mono:"SFMono-Regular",Consolas,"Liberation Mono",monospace;
+  --serif:"Iowan Old Style","Palatino Linotype",Palatino,Georgia,serif;
+  font:16px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI",Arial,sans-serif;
+  color:var(--ink); background:var(--paper);
+}
+* {box-sizing:border-box}
+body,h1,h2,h3,p,pre,dl,dd {margin:0}
+body {-webkit-font-smoothing:antialiased}
+main,header,footer {width:min(1100px,91%); margin:auto}
+button {font:inherit; font-weight:650; color:inherit; background:none; border:0; cursor:pointer}
+button,a,summary {touch-action:manipulation}
+button:focus-visible,a:focus-visible,summary:focus-visible {outline:3px solid #2384db; outline-offset:4px}
+a {color:var(--pine); text-underline-offset:4px}
+code,pre {font: .91em/1.6 var(--mono); overflow-wrap:anywhere}
+pre {white-space:pre-wrap}
+header,.brand,.bar {display:flex; align-items:center; justify-content:space-between; gap:12px}
+header {min-height:72px; border-bottom:1px solid var(--line); font-size:.88rem}
+.brand {color:var(--ink); font-size:22px; font-weight:740; letter-spacing:-.9px}
+.brand svg {width:28px; height:28px}
+.eyebrow,dt {font-size:.73rem; font-weight:720; text-transform:uppercase; letter-spacing:.105em; color:var(--muted)}
+.intro {padding:40px 0 32px}
+h1,h2,h3 {font:500 2rem/1.11 var(--serif); text-wrap:balance; letter-spacing:-.035em}
+h1 {font-size:clamp(2.5rem,6vw,4.35rem); margin:8px 0 14px}
+h2 {font-size:clamp(1.94rem,4.6vw,2.6rem); margin:8px 0 12px}
+h3 {font-size:clamp(1.56rem,3vw,1.95rem)}
+.intro p {max-width:760px; font-size:1.14rem}
+.layout {display:grid; grid-template-columns:1fr 1.12fr; gap:22px}
+.layout>* {min-width:0}
+.steps {display:grid; grid-template-columns:repeat(5,1fr); gap:7px; margin-bottom:14px}
+.steps button {background:#edece5; padding:13px 12px; border-radius:10px; text-align:left; font-size:.95rem}
+.steps span {font: .86em var(--mono); margin-right:8px; color:var(--muted)}
+.steps [aria-pressed=true],.primary {background:var(--pine); color:white}
+.steps [aria-pressed=true] span {color:#b4e8d3}
+.steps button:hover, .primary:hover,.matrix button:hover {box-shadow:inset 0 0 0 2px #279779}
+.panel {border:1px solid var(--line); border-radius:18px; background:var(--card); padding:clamp(18px,3.2vw,32px)}
+#decision {display:flex; flex-direction:column; gap:17px}
+.bar {flex-wrap:wrap}
+.badge {background:var(--mint); color:var(--pine); padding:5px 10px; border-radius:7px; font-size:.82rem; font-weight:700}
+[data-state=bad] {background:var(--rose); color:var(--red)}
+[data-state=warn] {background:var(--gold); color:var(--amber)}
+#explanation {font-size:1.05rem}
+#next {margin-top:auto; padding:12px 17px; border-radius:9px; align-self:flex-start; text-align:left}
+#action {font-size:.95rem; color:var(--muted)}
+dl {display:grid; gap:0}
+dl div {border-top:1px solid var(--line); padding:14px 0}
+dl div:last-child {padding-bottom:0}
+dd {margin-top:4px; overflow-wrap:anywhere}
+.evidence {display:flex; flex-direction:column; justify-content:center}
+.evidence .bar {margin-bottom:20px}
+#evidence {background:var(--night); color:#f9fbfa; padding:17px 20px; border-radius:10px; line-height:1.75}
+#outcome {font-size:.98rem}
+#order {margin-top:48px; padding-top:33px; border-top:1px solid var(--line)}
+.matrix {display:grid; grid-template-columns:1fr 1.3fr 1.3fr; align-items:center; gap:8px; margin:24px 0 15px; text-align:center; font-size:.91rem}
+.matrix b {font-weight:600; line-height:1.4}
+.matrix button {padding:17px 0; border-radius:9px; background:var(--mint); color:var(--pine)}
+.matrix button[data-state=bad] {background:var(--rose); color:var(--red)}
+.matrix button[aria-pressed=true] {outline:2px solid var(--ink); outline-offset:2px}
+.output {background:var(--night); color:white; border-color:var(--night); display:flex; flex-direction:column; gap:14px}
+.output .eyebrow {color:#95d8bd}
+#payload {font-size:1rem}
+#result {border-top:1px solid #496462; padding-top:16px}
+#result p {margin-top:7px}
+#result code {color:#b9eed6}
+#result code[data-state=bad] {background:none; color:#ffb598}
+.muted,footer,details p {font-size:.93rem; color:var(--muted)}
+details {margin:30px 0 0; border-top:1px solid var(--line); padding-top:20px}
+details pre {background:#eceee6; border-radius:12px; padding:16px; margin-top:14px}
+details p {max-width:760px; margin-top:14px}
+summary {cursor:pointer; color:var(--pine); font-weight:660}
+footer {margin:35px auto; padding-top:17px; border-top:1px solid var(--line)}
+@media(max-width:860px) {
+  .steps span {display:block; margin:0 0 4px}
+  .layout {grid-template-columns:1fr; gap:14px}
+}
+@media(max-width:580px) {
+  .steps {grid-template-columns:repeat(2,1fr)}
+  .steps span {display:inline; margin-right:6px}
+  .steps button {font-size:.87rem; padding:10px 8px}
+  .steps button:last-child {grid-column:span 2}
+  header {min-height:58px}
+  .intro {padding:24px 0}
+  .intro p,#explanation {font-size:1rem}
+  #order {margin-top:28px; padding-top:25px}
+  .matrix {font-size:.82rem}
+  #payload {font-size:.89rem}
+}
+</style>
+</head>
+<body>
+<header>
+  <span class="brand">
+    <svg aria-hidden="true" viewBox="0 0 30 30"><path fill="#00614f" d="M0 3Q0 0 3 0H14V14H0ZM0 16h14v14H3q-3 0-3-3Z"/><path fill="#419784" d="M16 0h11q3 0 3 3v11H16Z"/><path fill="#da6439" d="m16 16 14 3-3 11-11-3Z"/></svg>
+    Tessera
+  </span>
+  <a href="#order">Test rollout order ↓</a>
+</header>
+<main>
+  <div class="intro">
+    <div class="eyebrow">Offline replay &nbsp; / &nbsp; Consumer review</div>
+    <h1>Can Catalog ship?</h1>
+    <p>Catalog adds an optional <code>format</code> field to a book. OpenAPI allows it. Checkout rejects unknown fields and stops processing the order. Who can stop the release?</p>
+  </div>
+  <noscript>Enable JavaScript to step through the captured results. No network connection is needed.</noscript>
+  <nav class="steps" aria-label="Review stage">
+    <button aria-pressed="true"><span>01</span>Check spec</button>
+    <button aria-pressed="false"><span>02</span>Require proof</button>
+    <button aria-pressed="false"><span>03</span>Run the test</button>
+    <button aria-pressed="false"><span>04</span>Approve</button>
+    <button aria-pressed="false"><span>05</span>Check again</button>
+  </nav>
+  <section class="layout" aria-label="Release decision">
+    <article id="decision" class="panel" aria-live="polite" aria-atomic="true">
+      <div class="bar"><span id="stage" class="eyebrow"></span><span id="verdict" class="badge"></span></div>
+      <h3 id="heading"></h3>
+      <p id="explanation"></p>
+      <p id="action"></p>
+      <button id="next" class="primary"></button>
+    </article>
+    <article class="panel evidence">
+      <div class="bar"><span class="eyebrow">Captured evidence</span><code id="operation"></code></div>
+      <pre id="evidence"></pre>
+      <dl>
+        <div><dt id="label"></dt><dd id="outcome"></dd></div>
+        <div><dt>Unaffected operation</dt><dd>Indexer protects <code>GET /authors</code>. That operation stays unchanged throughout.</dd></div>
+      </dl>
+    </article>
+  </section>
+  <section id="order" class="layout" aria-labelledby="orderTitle">
+    <div>
+      <div class="eyebrow">Four HTTP requests &nbsp; / &nbsp; One failure</div>
+      <h2 id="orderTitle">Which team goes first?</h2>
+      <p>Select a test result to inspect the returned book and what Checkout actually decoded.</p>
+      <div class="matrix" role="group" aria-label="Choose versions">
+        <span></span><b>Old Catalog</b><b>New Catalog</b>
+        <b>Old Checkout</b><button></button><button></button>
+        <b>New Checkout</b><button></button><button></button>
+      </div>
+      <p class="muted">Deploy Checkout first. Its new reader accepts both versions, so Catalog can roll back while Checkout stays on the new reader.</p>
+    </div>
+    <article class="panel output" aria-live="polite">
+      <div class="bar"><div class="eyebrow" id="pair"></div><code id="status"></code></div>
+      <pre id="payload"></pre>
+      <div id="result"><code id="decoded"></code><p id="reason"></p></div>
+    </article>
+  </section>
+  <details>
+    <summary>How to reproduce this replay</summary>
+    <p>From a trusted Tessera checkout, use Go, Make and Node.js 22. The check starts a disposable SQLite server on loopback and creates separate credentials for each team. It compares live MCP and CLI results with the capture in this file.</p>
+    <pre>make build
+node scripts/release-demo.mjs --check</pre>
+    <p>The fixture in <code>testdata/release/checkout.test.mjs</code> serves each contract’s example over HTTP. It writes a JUnit report and a pair of spans. The script sends the original request’s trace to Tessera, then signs only the passing result for the new pair. That one trace shows a call, with no evidence of which fields the caller reads.</p>
+    <p>This page replays a test scenario offline. It cannot publish or approve anything. A signature binds a trusted key to the proposal and report digest. The team operating the test job still has to ensure it ran the correct code. The final check describes the server at the instant of the query.</p>
+  </details>
+  <details>
+    <summary>Inspect the captured values</summary>
+    <p>Selected fields only. The replay omits volatile identifiers, credentials, timestamps, traces and report contents.</p>
+    <pre id="raw"></pre>
+  </details>
+</main>
+<footer><a href="bookshop.html">Try another change in the bookshop →</a></footer>
+<script type="application/json" id="capture">{"operation":"GET /books/{id}","calls":1,"matrix":[{"reader":"old","producer":"old","passed":true,"status":200,"body":{"id":"7","title":"The Glass Sea"},"decoded":{"title":"THE GLASS SEA","format":"print"}},{"reader":"old","producer":"new","passed":false,"status":200,"body":{"id":"7","title":"The Glass Sea","format":"audio"},"error":"Unknown book property format"},{"reader":"new","producer":"old","passed":true,"status":200,"body":{"id":"7","title":"The Glass Sea"},"decoded":{"title":"THE GLASS SEA","format":"print"}},{"reader":"new","producer":"new","passed":true,"status":200,"body":{"id":"7","title":"The Glass Sea","format":"audio"},"decoded":{"title":"THE GLASS SEA","format":"audio"}}],"change":"RESPONSE_FIELD_ADDED","unprotected":true,"protected":false,"affected":["checkout"],"action":"verify_signed_check","failed":"JUnit report contains a failed, skipped or retried case","producerApproval":403,"decision":"approved","required":1,"unmet":0,"initial":true,"historical":true,"current":false,"hold":{"code":"new_consumer","consumer":"indexer","operation":"GET /books/{id}"}}</script>
+<script>
+"use strict";
+const el = id => document.getElementById(id);
+const data = JSON.parse(el("capture").textContent);
+const stages = [
+  {
+    subject:"Contract review", verdict:data.unprotected ? "Pass" : "Hold", state:"warn",
+    title:"The spec passes. The order fails.",
+    detail:"Checkout declared that it uses this operation. A trace confirms the call. Neither tells us that its decoder rejects extra fields. With no review requirement on this operation, Catalog could publish.",
+    action:"Checkout can require its own test before Catalog changes this operation, even for a compatible addition.",
+    next:"Require Checkout’s test →",
+    evidence:["tessera_check_contract", data.change, "safe_to_ship = " + data.unprotected],
+    label:"What we know", outcome:"One declared Checkout dependency and " + data.calls + " observed call. The old reader fails on the new response below.",
+  },
+  {
+    subject:"Consumer agreement", verdict:data.protected ? "Pass" : "Hold", state:"warn",
+    title:"Checkout now has a say.",
+    detail:"Checkout requires a signed test for changes to this operation. Catalog submits the same spec. Tessera opens a proposal and names the team whose approval is missing.",
+    action:"An agent can fetch the exact proposal and the next required check. It cannot approve by reading the proposal.",
+    next:"Run the old reader →",
+    evidence:["tessera_check_contract", "safe_to_ship = " + data.protected, "affected = " + data.affected.join(", ")],
+    label:"Next action from tessera_get_changeset", outcome:data.action + " · Verify the proposal and test it using Checkout’s credentials.",
+  },
+  {
+    subject:"Consumer test", verdict:"Failed", state:"bad",
+    title:"HTTP 200 still breaks Checkout.",
+    detail:"The old reader rejects format. The signing command checks the named test in the JUnit report and refuses to sign this run. A green check for an unrelated test would leave the requirement unmet.",
+    action:"Update Checkout to accept format and default to print when it’s absent. Run the new reader against both Catalog versions.",
+    next:"Use the passing reader →",
+    evidence:["tessera release attest", "test#checkout reads a book", data.failed],
+    label:"Decoder failure", outcome:data.matrix[1].error,
+  },
+  {
+    subject:"Publication", verdict:data.initial ? "Approved" : "Hold", state:"ok",
+    title:"Checkout approves the tested proposal.",
+    detail:"The new reader passes both requests. Checkout signs the report for the new Catalog and approves with its own key. Tessera publishes the contract and records which obligation was satisfied.",
+    action:"The deployment check passes now. Recheck just before rollout in case another team has since added a requirement.",
+    next:"Add an Indexer requirement →",
+    evidence:["tessera_release · obligations", "decision = " + data.decision, "required = " + data.required + "   unmet = " + data.unmet],
+    label:"Who can approve?", outcome:"Catalog tried the same approval with Checkout’s valid proof and received HTTP " + data.producerApproval + ". Only Checkout’s request succeeded.",
+  },
+  {
+    subject:"Deployment", verdict:data.current ? "Pass" : "Hold", state:"bad",
+    title:"A new consumer needs a review.",
+    detail:"Indexer now protects the books operation too. Simply declaring the dependency left the check green. Adding a review requirement put rollout on hold. The saved approval still describes the original decision accurately.",
+    action:"Keep the current deployment in place. Coordinate a fresh review that includes Indexer before rolling out.",
+    next:"Replay from the start ↺",
+    evidence:["tessera release verify", "verified = " + data.historical, "", "tessera release gate", "current = " + data.current],
+    label:"Reason from tessera_release · current", outcome:data.hold.code + " · " + data.hold.consumer + " now requires review of " + data.hold.operation + ".",
+  },
+];
+const controls = [...document.querySelectorAll(".steps button")];
+const tests = [...document.querySelectorAll(".matrix button")];
+const upper = s => s[0].toUpperCase() + s.slice(1);
+function pairName(pair) {
+  return upper(pair.reader) + " Checkout · " + upper(pair.producer) + " Catalog";
+}
+function showPair(index) {
+  tests.forEach((button, i) => button.setAttribute("aria-pressed", i === index));
+  const pair = data.matrix[index];
+  el("pair").textContent = pairName(pair);
+  el("payload").textContent = JSON.stringify(pair.body, null, 2);
+  el("status").textContent = "HTTP " + pair.status;
+  el("decoded").textContent = pair.error ?? JSON.stringify(pair.decoded);
+  el("decoded").dataset.state = pair.passed ? "ok" : "bad";
+  el("reason").textContent = pair.error ? "Checkout throws before it can use the title."
+    : pair.body.format ? "The new reader uses the supplied format." : "No format was sent. Checkout defaults to print.";
+}
+function showStage(index) {
+  const item = stages[index];
+  controls.forEach((button, i) => button.setAttribute("aria-pressed", i === index));
+  el("stage").textContent = item.subject;
+  el("heading").textContent = item.title;
+  el("explanation").textContent = item.detail;
+  el("verdict").dataset.state = item.state;
+  for (const id of ["verdict", "action", "next", "label", "outcome"]) el(id).textContent = item[id];
+  el("evidence").textContent = item.evidence.join("\n");
+  el("next").onclick = () => showStage((index + 1) % stages.length);
+  showPair(index < 3 ? 1 : 3);
+}
+el("operation").textContent = data.operation;
+el("raw").textContent = JSON.stringify(data, null, 2);
+controls.forEach((button, i) => button.onclick = () => showStage(i));
+tests.forEach((button, i) => {
+  const pair = data.matrix[i];
+  button.textContent = pair.passed ? "Pass" : "Fail";
+  button.dataset.state = pair.passed ? "ok" : "bad";
+  button.setAttribute("aria-label", pairName(pair) + " · " + button.textContent);
+  button.onclick = () => showPair(i);
+});
+showStage(0);
+</script>
+</body>
+</html>
