@@ -70,7 +70,7 @@ func reportDigest(file string, tests []junitCase) (string, error) {
 
 func newAttestCmd() *cobra.Command {
 	var file, consumer, key, report, digest, previous, commit string
-	var specs, required, perBuild, commits, serving []string
+	var specs, required, perBuild, commits, serving, artifacts []string
 	var deployed coordinator.DeploymentBaselines
 	var passed bool
 	cmd := &cobra.Command{
@@ -102,6 +102,15 @@ func newAttestCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			outputs, err := coordinator.ProducerArtifacts(artifacts)
+			if err != nil {
+				return err
+			}
+			if !passed {
+				if err := bindJUnitArtifacts(tests, outputs); err != nil {
+					return err
+				}
+			}
 			sources, err := releaseSourceDigests(cmd.Context(), r.Document, specs, "", true)
 			if err != nil {
 				return err
@@ -127,7 +136,7 @@ func newAttestCmd() *cobra.Command {
 			if err != nil || !ok {
 				return fmt.Errorf("expected an Ed25519 private key in PKCS#8 format")
 			}
-			proof, err := r.Attest(digest, consumer, previous, reportSHA, private, commits...)
+			proof, err := r.AttestBuild(digest, consumer, previous, reportSHA, private, commits, outputs)
 			if err != nil {
 				return err
 			}
@@ -141,9 +150,10 @@ func newAttestCmd() *cobra.Command {
 	cmd.Flags().StringVar(&report, "report", "", "Nonempty successful test report to hash")
 	cmd.Flags().StringArrayVar(&serving, "serving-commit", nil, servingCommitHelp)
 	cmd.Flags().StringArrayVar(&perBuild, "junit-per-commit", nil, junitBuildHelp)
-	cmd.Flags().StringArrayVar(&required, "junit-test", nil, "Require a passing JUnit CLASS#NAME in the report (repeatable)")
+	cmd.Flags().StringArrayVar(&required, "junit-test", nil, junitHelp)
 	cmd.Flags().BoolVar(&passed, "assert-passed", false, "I independently confirmed the required tests passed. Hash the report without parsing it")
 	cmd.Flags().StringVar(&commit, "commit", "", "Expected producer commit")
+	cmd.Flags().StringArrayVar(&artifacts, "producer-artifact", nil, "Sign a tested producer output NAME=sha256:DIGEST (repeat per output)")
 	cmd.Flags().StringArrayVar(&commits, "consumer-commit", nil, "Attest that this report covers the given consumer Git SHA (repeat for every tested revision)")
 	cmd.Flags().StringArrayVar(&specs, "spec", nil, "Compare exact submitted bytes for INTERFACE_NAME=FILE (repeat for every interface)")
 	addDeploymentFlags(cmd, &deployed)
@@ -151,11 +161,13 @@ func newAttestCmd() *cobra.Command {
 	return cmd
 }
 
+const requireProducerArtifactHelp = "Require this exact set of NAME=sha256:DIGEST producer outputs under each --trusted-key (repeat per output)"
 const requireConsumerCommitHelp = "Require every trusted key for this consumer to cover CONSUMER_ID=GIT_SHA (repeat for mixed deployments)"
 
 func newVerifyCheckCmd(format *string) *cobra.Command {
 	var file, digest, previous string
-	var keys, reports, files, required, perBuild, commits, serving []string
+	var keys, reports, files, required, perBuild []string
+	var pins buildPins
 	var deployed coordinator.DeploymentBaselines
 	cmd := &cobra.Command{
 		Use: "verify-check", Short: "Verify a consumer's signed reports offline before approving", Args: cobra.NoArgs,
@@ -179,7 +191,7 @@ func newVerifyCheckCmd(format *string) *cobra.Command {
 					return err
 				}
 			}
-			trusted, err := trustedChecks(keys, reports, required, perBuild, commits, serving, r.Document.CommitSHA)
+			trusted, err := pins.trustedChecks(keys, reports, required, perBuild, r.Document.CommitSHA)
 			if err != nil {
 				return err
 			}
@@ -191,9 +203,9 @@ func newVerifyCheckCmd(format *string) *cobra.Command {
 			if err := r.VerifyChecks(digest, previous, trusted, proofs); err != nil {
 				return &commandError{Code: "CHECK_REJECTED", Message: err.Error()}
 			}
-			builds := checkedBuilds{commits, servingBuilds(r.Document.CommitSHA, serving)}
+			builds := pins.checked(r.Document.CommitSHA)
 			if *format == "json" {
-				return writeJSON(cmd.OutOrStdout(), map[string]any{"verified": true, "proposal": r.ReceiptRef, "consumer_id": consumer, "previous_response_id": previous, "checks": len(proofs), "checked_consumer_commits": builds.Consumers, "checked_serving_commits": builds.Serving})
+				return writeJSON(cmd.OutOrStdout(), map[string]any{"verified": true, "proposal": r.ReceiptRef, "consumer_id": consumer, "previous_response_id": previous, "checks": len(proofs), "checked_consumer_commits": builds.Consumers, "checked_serving_commits": builds.Serving, "checked_producer_artifacts": builds.Artifacts})
 			}
 			fmt.Fprintf(cmd.OutOrStdout(), "Verified %d signed checks for %s against proposal %s. No approval submitted.\n", len(proofs), consumer, r.ID)
 			printCheckedCommits(cmd, builds)
@@ -201,13 +213,12 @@ func newVerifyCheckCmd(format *string) *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVar(&file, "file", "", "Original JSON from release show --changeset ID --proposed -f json")
-	cmd.Flags().StringArrayVar(&serving, "serving-commit", nil, servingCommitHelp)
 	cmd.Flags().StringArrayVar(&perBuild, "junit-per-commit", nil, junitBuildHelp)
 	cmd.Flags().StringArrayVar(&required, "junit-test", nil, junitHelp)
 	cmd.Flags().StringVar(&digest, "sha256", "", "Expected proposal receipt checksum")
 	cmd.Flags().StringVar(&previous, "if-response", "", "Previous acknowledgment ID or none for the first response")
 	cmd.Flags().StringArrayVar(&keys, "trusted-key", nil, "Trusted CONSUMER_ID=PUBLIC_KEY_FILE (repeat for each key)")
-	cmd.Flags().StringArrayVar(&commits, "require-consumer-commit", nil, requireConsumerCommitHelp)
+	pins.flags(cmd)
 	cmd.Flags().StringArrayVar(&reports, "report", nil, "Original report for each key in order")
 	cmd.Flags().StringArrayVar(&files, "attestation", nil, "JSON statement for each key in order")
 	addDeploymentFlags(cmd, &deployed)
@@ -241,11 +252,43 @@ func readAttestations(files []string, change, consumer, previous string) ([]coor
 	return proofs, nil
 }
 
-func trustedChecks(keys, reports, required, perBuild, commits, serving []string, producer string) ([]coordinator.TrustedCheck, error) {
-	if len(reports) > 0 && len(reports) != len(keys) {
+type buildPins struct {
+	checks                      []policyCheck
+	commits, serving, artifacts []string
+}
+
+func (p *buildPins) flags(cmd *cobra.Command) {
+	cmd.Flags().StringArrayVar(&p.commits, "require-consumer-commit", nil, requireConsumerCommitHelp)
+	cmd.Flags().StringArrayVar(&p.artifacts, "require-producer-artifact", nil, requireProducerArtifactHelp)
+	cmd.Flags().StringArrayVar(&p.serving, "serving-commit", nil, servingCommitHelp)
+}
+
+func (p buildPins) checked(producer string) checkedBuilds {
+	return checkedBuilds{Consumers: p.commits, Serving: servingBuilds(producer, p.serving), Artifacts: p.artifacts}
+}
+
+func (p buildPins) trustedChecks(keys, reports, required, perBuild []string, producer string) ([]coordinator.TrustedCheck, error) {
+	if len(p.artifacts) != 0 && len(keys)+len(p.checks) == 0 {
+		return nil, fmt.Errorf("--require-producer-artifact needs a --trusted-key")
+	}
+	artifacts, err := coordinator.ProducerArtifacts(p.artifacts)
+	if err != nil {
+		return nil, err
+	}
+	if len(p.checks) > 0 {
+		if len(keys)+len(required)+len(perBuild) > 0 {
+			return nil, fmt.Errorf("policy checks already specify trusted keys and JUnit selectors")
+		}
+		if len(reports) != len(p.checks) {
+			return nil, fmt.Errorf("provide %d --report files in policy order", len(p.checks))
+		}
+	} else if len(reports) > 0 && len(reports) != len(keys) {
 		return nil, fmt.Errorf("provide one --report per --trusted-key, in the same order")
 	}
 	var checks []coordinator.TrustedCheck
+	for _, c := range p.checks {
+		checks = append(checks, coordinator.TrustedCheck{ConsumerID: c.Consumer, VerificationKey: c.Key, ProducerArtifacts: artifacts})
+	}
 	for _, entry := range keys {
 		consumer, path, ok := strings.Cut(entry, "=")
 		if !ok || consumer == "" || path == "" {
@@ -255,10 +298,10 @@ func trustedChecks(keys, reports, required, perBuild, commits, serving []string,
 		if err != nil {
 			return nil, err
 		}
-		check := coordinator.TrustedCheck{ConsumerID: consumer, VerificationKey: public}
+		check := coordinator.TrustedCheck{ConsumerID: consumer, VerificationKey: public, ProducerArtifacts: artifacts}
 		checks = append(checks, check)
 	}
-	for _, entry := range commits {
+	for _, entry := range p.commits {
 		id, sha, ok := strings.Cut(entry, "=")
 		if !ok || id == "" || sha == "" {
 			return nil, fmt.Errorf("use --require-consumer-commit CONSUMER_ID=GIT_SHA")
@@ -278,9 +321,25 @@ func trustedChecks(keys, reports, required, perBuild, commits, serving []string,
 	for i, c := range checks {
 		builds[i] = c.ConsumerCommits
 	}
-	tests, err := junitRequirements(reports, required, perBuild, builds, producer, serving...)
-	if err != nil {
-		return nil, err
+	var tests [][]junitCase
+	if len(p.checks) > 0 {
+		for i, c := range p.checks {
+			page, err := junitRequirements(reports[i:i+1], c.Tests, c.PerCommit, builds[i:i+1], producer, p.serving...)
+			if err != nil {
+				return nil, fmt.Errorf("policy check %d: %w", i+1, err)
+			}
+			tests = append(tests, page[0])
+		}
+	} else {
+		tests, err = junitRequirements(reports, required, perBuild, builds, producer, p.serving...)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if len(required)+len(perBuild)+len(p.checks) > 0 {
+		if err := bindJUnitArtifacts(tests, artifacts); err != nil {
+			return nil, err
+		}
 	}
 	for i, report := range reports {
 		checks[i].ReportSHA256, err = reportDigest(report, tests[i])

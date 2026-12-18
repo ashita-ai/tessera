@@ -29,6 +29,7 @@ type ConsumerCheck struct {
 	ReportSHA256       string   `json:"report_sha256"`
 	VerificationKey    string   `json:"verification_key"`
 	ConsumerCommits    []string `json:"consumer_commits,omitempty"`
+	ProducerArtifacts  []string `json:"producer_artifacts,omitempty"`
 }
 
 type Attestation struct {
@@ -96,7 +97,7 @@ func validateConsumerCommits(commits []string) error {
 	return nil
 }
 
-func consumerCheck(d ReleaseDocument, o Obligation, previous, proposal, report, key string, commits []string) (ConsumerCheck, error) {
+func consumerCheck(d ReleaseDocument, o Obligation, previous, proposal, report, key string, commits, artifacts []string) (ConsumerCheck, error) {
 	if (d.ChangeSetID == "") != (d.Rollout != nil) || o.ConsumerID == "" || previous == "" || !validDigest(proposal) || !validDigest(report) || domain.VerificationKey(key) == nil {
 		return ConsumerCheck{}, domain.InvalidInput("incomplete signed consumer check")
 	}
@@ -111,11 +112,21 @@ func consumerCheck(d ReleaseDocument, o Obligation, previous, proposal, report, 
 	if d.Rollout != nil {
 		kind, rollout = "tessera.rollout-check.passed/v1", d.ID
 	}
+	pins, err := ProducerArtifacts(artifacts)
+	if err != nil {
+		return ConsumerCheck{}, err
+	}
+	if len(pins) > 0 {
+		kind = "tessera.consumer-check.passed/v3"
+		if d.Rollout != nil {
+			kind = "tessera.rollout-check.passed/v2"
+		}
+	}
 	digest, err := submissionDigest(d, o)
 	if err != nil {
 		return ConsumerCheck{}, err
 	}
-	return ConsumerCheck{Type: kind, ConsumerCommits: commits, ChangeSetID: d.ChangeSetID, RolloutID: rollout, ConsumerID: o.ConsumerID,
+	return ConsumerCheck{Type: kind, ConsumerCommits: commits, ProducerArtifacts: pins, ChangeSetID: d.ChangeSetID, RolloutID: rollout, ConsumerID: o.ConsumerID,
 		PreviousResponseID: previous, ProposalSHA256: proposal, SubmissionSHA256: digest, ReportSHA256: report, VerificationKey: key}, nil
 }
 
@@ -136,6 +147,12 @@ func (r ReleaseReceipt) proposalObligation(expected, consumer string) (Obligatio
 // Attest is offline. It signs a consumer's assertion of success, never
 // submits an acknowledgment and never accepts a private key via HTTP.
 func (r ReleaseReceipt) Attest(expected, consumer, previous, report string, key ed25519.PrivateKey, tested ...string) (*Attestation, error) {
+	return r.AttestBuild(expected, consumer, previous, report, key, tested, nil)
+}
+
+// AttestBuild also binds the producer build outputs tested by the consumer.
+// The signer obtains them from the test run, independently of the deployer.
+func (r ReleaseReceipt) AttestBuild(expected, consumer, previous, report string, key ed25519.PrivateKey, tested, artifacts []string) (*Attestation, error) {
 	o, err := r.proposalObligation(expected, consumer)
 	if err != nil {
 		return nil, err
@@ -149,7 +166,7 @@ func (r ReleaseReceipt) Attest(expected, consumer, previous, report string, key 
 	}
 	commits := slices.Clone(tested)
 	slices.Sort(commits)
-	msg, err := consumerCheck(r.Document, o, previous, r.SHA256, report, public, commits)
+	msg, err := consumerCheck(r.Document, o, previous, r.SHA256, report, public, commits, artifacts)
 	if err != nil {
 		return nil, err
 	}
@@ -178,7 +195,7 @@ func (r ReleaseReceipt) VerifyChecks(expected, previous string, trusted []Truste
 		if pinned.ConsumerID != o.ConsumerID || pinned.VerificationKey != msg.VerificationKey || pinned.ReportSHA256 != msg.ReportSHA256 {
 			return fmt.Errorf("check %d does not match the trusted consumer, key and report", i+1)
 		}
-		if err := pinned.checkCommits(msg); err != nil {
+		if err := pinned.checkBuilds(msg); err != nil {
 			return err
 		}
 	}
@@ -198,7 +215,7 @@ func verifyChecks(d ReleaseDocument, o Obligation, previous, proposal string, pr
 			return domain.InvalidInput("duplicate or unrecognized consumer verification key")
 		}
 		delete(keys, msg.VerificationKey)
-		expected, err := consumerCheck(d, o, previous, proposal, msg.ReportSHA256, msg.VerificationKey, msg.ConsumerCommits)
+		expected, err := consumerCheck(d, o, previous, proposal, msg.ReportSHA256, msg.VerificationKey, msg.ConsumerCommits, msg.ProducerArtifacts)
 		if err != nil {
 			return err
 		}

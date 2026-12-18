@@ -143,6 +143,47 @@ func testOfflineSigner(t *testing.T, proposal string) {
 	if _, err := runCLI(t, append(covered, pin, "checkout="+b, pin, "checkout="+a)...); err != nil {
 		t.Fatal(err)
 	}
+	t.Run("pin the tested producer outputs independently of the commit", func(t *testing.T) {
+		const sign, require = "--producer-artifact", "--require-producer-artifact"
+		api := "api=sha256:" + strings.Repeat("1", 64)
+		worker := "worker=sha256:" + strings.Repeat("2", 64)
+		second := "api=sha256:" + strings.Repeat("3", 64)
+		reject(sign, api, sign, second)
+		reject(sign, "api=latest")
+		if _, err := runCLI(t, append(slices.Clone(covered), require, api)...); err == nil {
+			t.Fatal("old signed statement carried no producer outputs")
+		}
+		reject(sign, api)
+		measured := []string{"--report", "outputs.xml", "--junit-test", "billing#ran {artifact:api} {artifact:worker}"}
+		write("outputs.xml", `<testsuite><testcase classname="billing" name="invoice"/><testcase classname="billing" name="ran `+api+" "+worker+`"/></testsuite>`)
+		signArgs := append(slices.Clone(args), measured...)
+		if _, err := runCLI(t, append(slices.Clone(signArgs), sign, worker, sign, second)...); err == nil || !strings.Contains(err.Error(), "expected exactly one passing case") {
+			t.Fatal("relabeled old report", err)
+		}
+		signed, err := runCLI(t, append(signArgs, sign, worker, sign, api, "--consumer-commit", a)...)
+		if err != nil || !strings.Contains(signed, "tessera.consumer-check.passed/v3") || strings.Index(signed, api) > strings.Index(signed, worker) {
+			t.Fatal(err, signed)
+		}
+		write("artifact.json", signed)
+		check := slices.Clone(verify)
+		check[slices.Index(check, "proof.json")] = "artifact.json"
+		check[slices.Index(check, "result.txt")] = "outputs.xml"
+		check = append(check, measured[2:]...)
+		check = append(check, pin, "checkout="+a)
+		test := func(more ...string) (string, error) { return runCLI(t, append(slices.Clone(check), more...)...) }
+		for _, extra := range [][]string{nil, {require, api}, {require, worker, require, second}, {require, api, require, api}} {
+			if _, err := test(extra...); err == nil {
+				t.Fatal("wrong build accepted", extra)
+			}
+		}
+		if out, err := test(require, worker, require, api, "-f", "json"); err != nil || !strings.Contains(out, "checked_producer_artifacts") || !strings.Contains(out, api) || !strings.Contains(out, worker) {
+			t.Fatal(err, out)
+		}
+		write("artifact.json", strings.Replace(signed, api, second, 1))
+		if _, err := test(require, worker, require, api); err == nil {
+			t.Fatal("substituted signed digest accepted")
+		}
+	})
 	// A single generic pass can cover a signed assertion for both builds.
 	// A deployment can independently require case evidence for each one.
 	const option = "--junit-per-commit"

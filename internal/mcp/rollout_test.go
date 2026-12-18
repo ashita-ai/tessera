@@ -80,9 +80,18 @@ func TestRolloutPinsAndPages(t *testing.T) {
 	if len(text) > 1024 || coverage.Status != "unsigned" || coverage.OtherOutstanding != 1 || coverage.RequiredChecks != 0 || coverage.Builds[0].SignedChecks != 0 || coverage.Guidance == "" {
 		t.Fatal(text)
 	}
+	artifactOnly := maps.Clone(reader)
+	delete(artifactOnly, "consumer_commits")
+	artifactOnly["producer_artifacts"] = []string{"api=sha256:" + strings.Repeat("a", 64)}
+	var only readerPage
+	call(t, s, "tessera_release", artifactOnly, &only)
+	if only.Status != "unsigned" || only.Artifacts == nil || only.Artifacts.Requested != 1 || only.Artifacts.MatchingChecks != 0 || len(only.Builds) != 0 {
+		t.Fatal(only)
+	}
 	for param, values := range map[string][]any{
-		"section": {"rollout", "obligations", "current"},
-		"limit":   {1}, "offset": {1},
+		"producer_artifacts": {[]string{}, []string{"api=latest"}, []string{"api=sha256:" + strings.Repeat("a", 64), "api=sha256:" + strings.Repeat("b", 64)}},
+		"section":            {"rollout", "obligations", "current"},
+		"limit":              {1}, "offset": {1},
 		"expected_sha256": {"wrong"}, "expected_status": {"none", first.ReviewSHA256},
 		"operation": {"Query.sku"}, "from_contract_ids": {[]string{b.ID}},
 		"consumer_commits": {[]string{}, []string{commit, commit}, []string{strings.Repeat("0", 40)}, []string{"HEAD"}, []string{strings.ToUpper(commit)}},

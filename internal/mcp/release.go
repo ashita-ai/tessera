@@ -52,8 +52,8 @@ type releasePage struct {
 func (s *Server) release(ctx context.Context, args map[string]any, limit, offset int) (any, error) {
 	arg := func(k string) string { v, _ := args[k].(string); return strings.TrimSpace(v) }
 	lookup := store.ReleaseLookup{ID: arg("receipt_id"), ContractID: arg("contract_id"), ChangeSetID: arg("changeset_id"), Phase: arg("phase")}
-	if args["consumer_commits"] != nil && arg("section") != "readers" {
-		return nil, domain.InvalidInput("consumer_commits requires section=readers")
+	if (args["consumer_commits"] != nil || args["producer_artifacts"] != nil) && arg("section") != "readers" {
+		return nil, domain.InvalidInput("consumer_commits and producer_artifacts require section=readers")
 	}
 	switch arg("section") {
 	case "current", "transition", "rollout", "callers", "agreements", "missing_callers", "readers":
@@ -76,7 +76,7 @@ func (s *Server) release(ctx context.Context, args map[string]any, limit, offset
 			if args["limit"] != nil || args["offset"] != nil {
 				return nil, domain.InvalidInput("readers returns every supplied commit. Omit limit and offset.")
 			}
-			report, err := s.coordinator.ReaderCoverage(ctx, lookup.ContractID, arg("consumer_id"), deployed, readList("consumer_commits"))
+			report, err := s.coordinator.ReaderCoverage(ctx, lookup.ContractID, arg("consumer_id"), deployed, readList("consumer_commits"), readList("producer_artifacts")...)
 			if err != nil {
 				return nil, err
 			}
@@ -267,8 +267,13 @@ func readerEvidence(report *coordinator.ReaderCoverage) readerPage {
 		p.Guidance = "Inspect section=rollout. No current approval from this consumer."
 	case "unsigned":
 		p.Guidance = "Approval has no signed build evidence. Check the consumer's release conditions."
+	case "artifact_mismatch":
+		p.Guidance = "The tested outputs differ or are missing. Compare the deployment digests with each consumer report before promotion."
 	case "missing_commits":
 		p.Guidance = "Check each missing build with the consumer team. An omitted commit gives no test result."
+		if a := report.Artifacts; a != nil && a.MatchingChecks != report.RequiredChecks {
+			p.Guidance += " Producer artifacts also differ or are missing."
+		}
 	case "all_recorded":
 		p.Guidance = "Recorded for this consumer only. Run release gate with independent pins, keys, reports and every deployed commit."
 	}
