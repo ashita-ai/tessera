@@ -33,11 +33,20 @@ func DecodeReceipt(raw []byte) (*ReleaseReceipt, error) {
 type TrustedCheck struct {
 	ConsumerID, VerificationKey, ReportSHA256 string
 	ConsumerCommits                           []string
+	ProducerArtifacts                         []string
 }
 
 // The signer may have tested more versions than are currently deployed.
 // Every requested revision must appear under this particular key.
-func (t TrustedCheck) checkCommits(msg ConsumerCheck) error {
+// The named outputs, in contrast, identify a single candidate build.
+func (t TrustedCheck) checkBuilds(msg ConsumerCheck) error {
+	pins, err := ProducerArtifacts(t.ProducerArtifacts)
+	if err != nil {
+		return err
+	}
+	if !slices.Equal(pins, msg.ProducerArtifacts) {
+		return fmt.Errorf("producer artifacts for %q differ from the signed check. Supply the exact tested set with --require-producer-artifact", t.ConsumerID)
+	}
 	for _, sha := range t.ConsumerCommits {
 		if !slices.Contains(msg.ConsumerCommits, sha) {
 			return fmt.Errorf("signed check for %q does not cover consumer commit %q", t.ConsumerID, sha)
@@ -270,7 +279,7 @@ func (t TrustedCheck) verifyApproval(obligations []Obligation) error {
 		for _, a := range o.Attestations {
 			msg := a.Statement
 			if msg.VerificationKey == t.VerificationKey && (t.ReportSHA256 == "" || msg.ReportSHA256 == t.ReportSHA256) {
-				return t.checkCommits(msg)
+				return t.checkBuilds(msg)
 			}
 		}
 	}

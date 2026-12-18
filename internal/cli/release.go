@@ -76,6 +76,9 @@ func newReleaseCmd() *cobra.Command {
 				fmt.Fprintf(out, "  %s  %s  team %s  %d conditions\n", o.Consumer, status, o.OwnerTeamID, len(o.Requirements))
 				for _, proof := range o.Attestations {
 					fmt.Fprintf(out, "    Signed check · %s\n    Report SHA256  %s\n", proof.Statement.VerificationKey, proof.Statement.ReportSHA256)
+					for _, pin := range proof.Statement.ProducerArtifacts {
+						fmt.Fprintf(out, "    Tested producer artifact  %s\n", pin)
+					}
 					for _, sha := range proof.Statement.ConsumerCommits {
 						fmt.Fprintf(out, "    Tested consumer commit  %s\n", sha)
 					}
@@ -112,7 +115,8 @@ func newReleaseVerificationCmd(format *string, live bool) *cobra.Command {
 	var file, head, archive string
 	var callers callerPolicy
 	var agreements []string
-	var trustedKeys, reports, required, perBuild, commits, specs, serving []string
+	var trustedKeys, reports, required, perBuild, specs []string
+	var pins buildPins
 	cmd := &cobra.Command{Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if cmd.Flags().Changed("rollout-sha256") && strings.TrimSpace(rollout) == "" {
@@ -176,14 +180,14 @@ func newReleaseVerificationCmd(format *string, live bool) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			policy.TrustedChecks, err = trustedChecks(trustedKeys, reports, required, perBuild, commits, serving, r.Document.CommitSHA)
+			policy.TrustedChecks, err = pins.trustedChecks(trustedKeys, reports, required, perBuild, r.Document.CommitSHA)
 			if err != nil {
 				return err
 			}
 			if live && (service != r.Document.ServiceID || environment != r.Document.Environment) {
 				return &commandError{Code: "RELEASE_REJECTED", Message: "publication does not match the expected service ID and environment"}
 			}
-			builds := checkedBuilds{commits, servingBuilds(r.Document.CommitSHA, serving)}
+			builds := pins.checked(r.Document.CommitSHA)
 			if live && rollout != "" {
 				return checkLiveRollout(cmd, server, key, r, policy, rollout, *format, builds, callers)
 			}
@@ -197,7 +201,7 @@ func newReleaseVerificationCmd(format *string, live bool) *cobra.Command {
 				return checkLiveRelease(cmd, server, key, policy, r, *format, builds, callers)
 			}
 			if *format == "json" {
-				return writeJSON(cmd.OutOrStdout(), map[string]any{"verified": true, "receipt": r.ReceiptRef, "contract_id": policy.ContractID, "decision": r.Document.Decision, "require_build_review": policy.RequireBuildReview, "deployment_baselines_checked": policy.Deployment.Specified(), "checked_consumer_commits": builds.Consumers, "checked_serving_commits": builds.Serving, "checked_interfaces": slices.Sorted(maps.Keys(policy.Sources))})
+				return writeJSON(cmd.OutOrStdout(), map[string]any{"verified": true, "receipt": r.ReceiptRef, "contract_id": policy.ContractID, "decision": r.Document.Decision, "require_build_review": policy.RequireBuildReview, "deployment_baselines_checked": policy.Deployment.Specified(), "checked_consumer_commits": builds.Consumers, "checked_serving_commits": builds.Serving, "checked_producer_artifacts": builds.Artifacts, "checked_interfaces": slices.Sorted(maps.Keys(policy.Sources))})
 			}
 			fmt.Fprintf(cmd.OutOrStdout(), "Verified %s publication for %s against receipt %s.\n", r.Document.Decision, policy.ContractID, r.ID)
 			printCheckedInputs(cmd, policy, builds)
@@ -235,9 +239,8 @@ func newReleaseVerificationCmd(format *string, live bool) *cobra.Command {
 	cmd.Flags().BoolVar(&policy.RequireAuthenticated, "require-authenticated", false, "Require recorded credentials for publication and approvals")
 	cmd.Flags().BoolVar(&policy.RequireProducerConfirmation, "require-producer-confirmation", false, "Require authenticated consumer consent and a separate publication by the producer team")
 	cmd.Flags().StringArrayVar(&trustedKeys, "trusted-key", nil, "Require a signed check by CONSUMER_ID=PUBLIC_KEY_FILE (repeatable)")
-	cmd.Flags().StringArrayVar(&commits, "require-consumer-commit", nil, requireConsumerCommitHelp)
+	pins.flags(cmd)
 	cmd.Flags().StringArrayVar(&reports, "report", nil, "Check local report bytes against each --trusted-key in order")
-	cmd.Flags().StringArrayVar(&serving, "serving-commit", nil, servingCommitHelp)
 	cmd.Flags().StringArrayVar(&perBuild, "junit-per-commit", nil, junitBuildHelp)
 	cmd.Flags().StringArrayVar(&required, "junit-test", nil, junitHelp)
 	return cmd
@@ -254,6 +257,9 @@ func printCheckedInputs(cmd *cobra.Command, policy coordinator.ReleasePolicy, bu
 }
 
 func printCheckedCommits(cmd *cobra.Command, builds checkedBuilds) {
+	for _, pin := range builds.Artifacts {
+		fmt.Fprintf(cmd.OutOrStdout(), "  Verified producer artifact  %s\n", pin)
+	}
 	for _, pin := range builds.Serving {
 		fmt.Fprintf(cmd.OutOrStdout(), "  Checked JUnit cases for serving commit  %s\n", pin)
 	}

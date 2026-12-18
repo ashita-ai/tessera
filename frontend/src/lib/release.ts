@@ -21,6 +21,7 @@ export interface RecordedCheck {
     verification_key: string;
     report_sha256: string;
     consumer_commits?: string[];
+    producer_artifacts?: string[];
   };
 }
 
@@ -28,10 +29,49 @@ export interface RecordedCheck {
 // separately trusted key and report still happens in the deployment job.
 export function testedCommits({ statement }: RecordedCheck): string[] {
   const commits = statement.consumer_commits;
-  if (statement.type !== "tessera.consumer-check.passed/v2" ||
+  if (!(statement.type === "tessera.consumer-check.passed/v2" || validArtifactStatement(statement)) ||
       !Array.isArray(commits) || commits.length > 32 ||
       !commits.every((sha, i) => validCommit(sha) && (!i || sha > commits[i - 1]))) return [];
   return commits;
+}
+
+function validArtifacts(items: string[]) {
+  if (!items.length || items.length > 16) return false;
+  const roles = new Set<string>();
+  for (const item of items) {
+    if (typeof item !== "string" || !/^[a-z][a-z0-9._-]{0,62}=sha256:(?!0{64}$)[0-9a-f]{64}$/.test(item)) return false;
+    roles.add(item.split("=")[0]);
+  }
+  return roles.size === items.length;
+}
+
+function validArtifactStatement(s: RecordedCheck["statement"]) {
+  const list = s.producer_artifacts;
+  return s.type === "tessera.consumer-check.passed/v3" && Array.isArray(list) &&
+    validArtifacts(list) && list.every((v, i) => !i || v > list[i-1]);
+}
+
+export function testedArtifacts({ statement }: RecordedCheck): string[] {
+  return validArtifactStatement(statement) ? statement.producer_artifacts ?? [] : [];
+}
+
+export function compareArtifacts(checks: RecordedCheck[], input: string) {
+  if (!input.trim()) return null;
+  const wanted = input.trim().split(/\s+/);
+  if (!validArtifacts(wanted)) return { invalid: true } as const;
+  const differences = new Set<string>();
+  let matched = 0;
+  for (const check of checks) {
+    const signed = testedArtifacts(check);
+    if (signed.length === wanted.length && signed.every(value => wanted.includes(value))) {
+      matched++;
+      continue;
+    }
+    for (const pin of [...wanted, ...signed]) {
+      if (wanted.includes(pin) !== signed.includes(pin)) differences.add(pin.split("=")[0]);
+    }
+  }
+  return { invalid: false, matched, total: checks.length, differences: [...differences].sort() } as const;
 }
 
 function validCommit(sha: string) {

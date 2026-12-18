@@ -2,7 +2,7 @@ import { useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
 import { api, ApiError, type ReceiptRef } from "@/lib/api";
-import { checkStatus, compareConsumerCommits, contractDecision, explainEvidence, explainHold, recordedDecision, testedCommits, type RecordedCheck, type RecordedDecision } from "@/lib/release";
+import { checkStatus, compareArtifacts, compareConsumerCommits, contractDecision, explainEvidence, explainHold, recordedDecision, testedArtifacts, testedCommits, type RecordedCheck, type RecordedDecision } from "@/lib/release";
 import { extractErrorMessage, formatTimestamp } from "@/lib/utils";
 
 function count(n: number, label: string) {
@@ -130,6 +130,30 @@ function Decision({ receipt, review, published }: { receipt: ReceiptRef; review:
   return <Evidence {...data} receipt={receipt} contract={data.doc.interfaces?.[0]?.contract_id} />;
 }
 
+function CompareArtifacts({ checks }: { checks: RecordedCheck[] }) {
+  const [input, setInput] = useState("");
+  const result = compareArtifacts(checks, input);
+  return <details>
+    <summary className="cursor-pointer text-accent">Compare producer artifacts</summary>
+    <label className="mt-2 block">
+      Paste the deployment outputs as name=sha256:digest, one per line
+      <textarea value={input} onChange={e => setInput(e.currentTarget.value)}
+        className="mt-1 block w-full rounded-md border border-line bg-bg-raised p-2 font-mono text-t1"
+        autoComplete="off" spellCheck={false} autoCapitalize="off" rows={3} />
+    </label>
+    <div className="mt-2" role="status">
+      {!result ? "This comparison stays in your browser." : result.invalid
+        ? <p className="text-amber">Enter up to 16 distinct lowercase names with full SHA-256 digests.</p>
+        : result.matched === result.total
+          ? <p className="text-t1">Every signed check lists this exact set of outputs.</p>
+          : <p className="text-amber">
+              {result.total === 1 ? "The signed check differs." : `${result.matched} of ${result.total} checks list this exact set.`}{" "}
+              Check <span className="font-mono">{result.differences.join(", ")}</span> before rollout.
+            </p>}
+    </div>
+  </details>;
+}
+
 function ConsumerChecks({ checks, consumer }: { checks: RecordedCheck[]; consumer: string }) {
   const [input, setInput] = useState("");
   const result = compareConsumerCommits(checks, input);
@@ -138,6 +162,7 @@ function ConsumerChecks({ checks, consumer }: { checks: RecordedCheck[]; consume
     {checks.map(check => {
       const { statement } = check;
       const commits = testedCommits(check);
+      const artifacts = testedArtifacts(check);
       return <details key={statement.verification_key}>
         <summary className="cursor-pointer text-accent">Signed check · {statement.report_sha256.slice(0, 12)}</summary>
         <dl className="mt-2 space-y-1">
@@ -145,6 +170,12 @@ function ConsumerChecks({ checks, consumer }: { checks: RecordedCheck[]; consume
           <dd className="space-y-1 font-mono text-[11px] text-t1">
             {commits.length ? commits.map(sha => <p key={sha}>{sha}</p>) : "Unknown"}
           </dd>
+          {artifacts.length > 0 && <>
+            <dt>Producer artifacts reported by the signer</dt>
+            <dd className="space-y-1 break-all font-mono text-[11px] text-t1">
+              {artifacts.map(pin => <p key={pin}>{pin}</p>)}
+            </dd>
+          </>}
           <dt>Report SHA-256</dt>
           <dd className="font-mono text-[11px] text-t1">{statement.report_sha256}</dd>
           <dt>Verification key</dt>
@@ -152,6 +183,7 @@ function ConsumerChecks({ checks, consumer }: { checks: RecordedCheck[]; consume
         </dl>
       </details>;
     })}
+    {checks.some(check => testedArtifacts(check).length > 0) && <CompareArtifacts checks={checks} />}
     {canCompare ? <details>
       <summary className="cursor-pointer text-accent">Compare deployed commits</summary>
       <label className="mt-2 block">

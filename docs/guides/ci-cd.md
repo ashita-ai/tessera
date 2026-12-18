@@ -434,6 +434,46 @@ the verifier output. Inventory comes from deployment, independently of
 the signed report. The signature covers report bytes. Enforce the same
 case selectors at deployment even when the signature is valid.
 
+### Check the tested producer artifacts
+
+A second build can change a binary without changing the Git revision.
+A consumer job can sign the exact outputs it exercised. With OCI images
+use the digest of the image that ran. With a migration file use SHA-256
+of its exact bytes. Keep credentials, registry URLs and mutable tags out
+of the names.
+
+Append these options to `release attest` in the trusted consumer job.
+Here both variables contain 64 lowercase hexadecimal characters.
+
+```sh
+--producer-artifact "api=sha256:$TESTED_IMAGE" \
+--producer-artifact "migration=sha256:$TESTED_MIGRATION"
+```
+
+In `release verify-check`, `release gate` and `release verify` use the
+trusted public key and supply the outputs selected for deployment.
+Derive them independently from the deploy job's immutable inputs.
+
+```sh
+--trusted-key "$BILLING_ID=billing.pub.pem" \
+--require-producer-artifact "api=sha256:$IMAGE_TO_SHIP" \
+--require-producer-artifact "migration=sha256:$MIGRATION_TO_RUN"
+```
+
+Each trusted key must cover the exact set, even if the Git revision
+still matches. Up to 16 distinct names are allowed. Start with a lowercase
+letter and use up to 62 more lowercase letters, digits, dots, underscores
+or hyphens. Check `checked_producer_artifacts` in the JSON verdict.
+An older check without these claims cannot satisfy the requirement.
+Upgrade the server and clients before using these signatures.
+
+The signer is responsible for measuring the tested outputs. Tessera
+verifies the signed claims and compares the pins. It does not inspect a
+registry or establish which executable ran. Keep the JUnit selectors,
+independent commit pins and checks for other serving versions. Protect
+the deploy job so a producer cannot omit the required checks or change
+the selected outputs after verification.
+
 ### Publish the exact reviewed change
 
 Save the JSON verdict with your build artifacts. After reviewing it, use its `check_token` with the same manifest, files, service and environment. Keep the full report private because it can include contract source and consumer details.

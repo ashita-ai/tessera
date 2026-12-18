@@ -26,6 +26,7 @@ const servingCommitHelp = "Require JUnit cases with {serving} for this live prod
 
 type checkedBuilds struct {
 	Consumers []string `json:"checked_consumer_commits"`
+	Artifacts []string `json:"checked_producer_artifacts,omitempty"`
 	Serving   []string `json:"checked_serving_commits,omitempty"`
 }
 

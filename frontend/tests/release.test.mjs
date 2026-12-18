@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { api } from "../src/lib/api.ts";
-import { checkStatus, compareConsumerCommits, contractDecision, explainEvidence, explainHold, recordedDecision, testedCommits } from "../src/lib/release.ts";
+import { checkStatus, compareArtifacts, compareConsumerCommits, contractDecision, explainEvidence, explainHold, recordedDecision, testedArtifacts, testedCommits } from "../src/lib/release.ts";
 
 test("a rolling deployment needs every supplied commit in every signed report", () => {
   const old = "1".repeat(40), current = "2".repeat(40), future = "3".repeat(64);
@@ -85,4 +85,29 @@ test("the evidence captions keep inference, declarations and traffic distinct", 
   const excluded = explainEvidence({ disposition: "projection_excluded", used_fields: ["id"], excluded_fields: ["currency"] });
   assert.match(excluded.detail, /Uses id.*Excluded currency/);
   assert.equal(explainEvidence({ disposition: "__proto__" }).label, "Unclassified evidence");
+});
+
+test("compare each recorded build as a set, keeping older checks separate", () => {
+  const api = "api=sha256:" + "3".repeat(64);
+  const web = "web=sha256:" + "4".repeat(64);
+  const old = "api=sha256:" + "5".repeat(64);
+  const reader = "6".repeat(40);
+  const record = (...pins) => ({ statement: {
+    type: "tessera.consumer-check.passed/v3", producer_artifacts: pins, consumer_commits: [reader],
+  } });
+  const pass = record(api, web);
+  assert.deepEqual(testedArtifacts(pass), [api, web]);
+  assert.deepEqual(testedCommits(pass), [reader]);
+  assert.deepEqual(testedArtifacts(record(web, api)), []);
+  assert.deepEqual(testedCommits(record(api, old)), []);
+  assert.deepEqual(testedArtifacts({ statement: { ...pass.statement, type: "tessera.consumer-check.passed/v2" } }), []);
+  assert.equal(compareArtifacts([pass], " "), null);
+  for (const bad of [api + " " + old, "api=latest", "api=sha256:" + "0".repeat(64), web.toUpperCase()]) {
+    assert.deepEqual(compareArtifacts([pass], bad), { invalid: true });
+  }
+  const input = web + "\n" + api;
+  assert.deepEqual(compareArtifacts([pass], input), { invalid: false, matched: 1, total: 1, differences: [] });
+  assert.deepEqual(compareArtifacts([pass, record(old, web)], input), { invalid: false, matched: 1, total: 2, differences: ["api"] });
+  assert.deepEqual(compareArtifacts([record(api), record(web)], input), { invalid: false, matched: 0, total: 2, differences: ["api", "web"] });
+  assert.deepEqual(compareArtifacts([pass], api), { invalid: false, matched: 0, total: 1, differences: ["web"] });
 });

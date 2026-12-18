@@ -220,15 +220,25 @@ func TestRolloutDirectReview(t *testing.T) {
 				t.Fatal(coverage)
 			}
 			report := strings.Repeat("9", 64)
-			proof, err := proposal.Attest(proposal.SHA256, late, "none", report, private, sha)
+			legacy, err := proposal.Attest(proposal.SHA256, late, "none", report, private, sha)
 			requireOK(t, err)
-			if proof.Statement.RolloutID != proposal.ID || proof.Statement.ChangeSetID != "" {
+			if legacy.Statement.Type != "tessera.rollout-check.passed/v1" {
+				t.Fatal(legacy.Statement.Type)
+			}
+			artifacts := []string{"api=sha256:" + strings.Repeat("5", 64)}
+			proof, err := proposal.AttestBuild(proposal.SHA256, late, "none", report, private, []string{sha}, artifacts)
+			requireOK(t, err)
+			if proof.Statement.Type != "tessera.rollout-check.passed/v2" || proof.Statement.RolloutID != proposal.ID || proof.Statement.ChangeSetID != "" {
 				t.Fatal("signed for publication")
 			}
 			approve.Attestations = []coordinator.Attestation{*proof}
 			final, err := c.RespondRollout(l, id, approve)
 			requireOK(t, err)
-			policy.TrustedChecks = []coordinator.TrustedCheck{{ConsumerID: late, VerificationKey: key, ReportSHA256: report, ConsumerCommits: []string{sha}}}
+			policy.TrustedChecks = []coordinator.TrustedCheck{{ConsumerID: late, VerificationKey: key, ReportSHA256: report, ConsumerCommits: []string{sha}, ProducerArtifacts: []string{"api=sha256:" + strings.Repeat("4", 64)}}}
+			if err := final.Verify(publication, policy, final.SHA256); err == nil {
+				t.Fatal("rollout verified for another image")
+			}
+			policy.TrustedChecks[0].ProducerArtifacts = artifacts
 			requireOK(t, final.Verify(publication, policy, final.SHA256))
 			coverage, err = c.ReaderCoverage(ctx, next.Contracts[1].ID, late, pins, builds)
 			requireOK(t, err)

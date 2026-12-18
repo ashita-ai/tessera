@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash, generateKeyPairSync } from "node:crypto";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { publicProject } from "./lib/public-project.mjs";
@@ -176,7 +176,13 @@ async function replay(project) {
   const signing = ["release", "attest", "--file", "proposal.json", "--sha256", proposal.sha256, "--if-response", "none",
     "--from-contract", contract.id, "--commit", head, "--spec", "rest=candidate.yaml", "--consumer", services[reader],
     "--report", "reader.xml", "--private-key", "private.pem"];
-  const sign = [...signing, ...perBuild];
+  // The loopback test serves the responses. Pin its exact script and a
+  // second build of the same revision with different bytes.
+  const runner = readFileSync(resolve("testdata/release/triggers.test.mjs"));
+  const output = source => "fixture=sha256:" + createHash("sha256").update(source).digest("hex");
+  const artifact = output(runner), rebuilt = output(Buffer.concat([runner, Buffer.from("\n")]));
+  const requireOutput = ["--require-producer-artifact", artifact];
+  const sign = [...signing, ...perBuild, "--producer-artifact", artifact];
   // Same reader, two producers, same status. Reject a passing report for
   // the old server independently of the newly required scenario.
   const checkCommon = [...signing, "--consumer-commit", head, ...cases("failing")];
@@ -201,7 +207,7 @@ async function replay(project) {
   cli(null, [...sign, "--consumer-commit", head], 0, "proof.json");
   cli(null, ["release", "verify-check", "--file", "proposal.json", "--sha256", proposal.sha256, "--if-response", "none",
     "--report", "reader.xml", "--trusted-key", services[reader] + "=reader.pem", "--attestation", "proof.json",
-    "--require-consumer-commit", services[reader] + "=" + head, ...perBuild]);
+    "--require-consumer-commit", services[reader] + "=" + head, ...perBuild, ...requireOutput]);
   const ack = ["changeset", "ack", changeset.id, "--consumer", services[reader],
     "--if-response", assignment.previous_response_id, "--response", "ready", "--attestation", "proof.json"];
   assert.equal(cli(producer, ack, 1).status, 403);
@@ -231,7 +237,7 @@ async function replay(project) {
   const gate = ["release", "gate", "--service", service, "--environment", "production",
     "--contract", published, "--sha256", confirmed.publication_receipt.sha256, "--from-contract", contract.id, "--require-producer-confirmation",
     "--require-authenticated", "--require-baseline", "--spec", spec,
-    "--trusted-key", services[reader] + "=" + join(temp, "reader.pem"), "--report", join(temp, "reader.xml"), ...tests];
+    "--trusted-key", services[reader] + "=" + join(temp, "reader.pem"), "--report", join(temp, "reader.xml"), ...tests, ...requireOutput];
   const readerPin = sha => services[reader] + "=" + sha;
   const deploy = (ref, status, readers = [head]) => cli(producer, [...gate, "--head", ref,
     ...readers.flatMap(sha => ["--require-consumer-commit", readerPin(sha)])], status, undefined, "json", project.dir);
@@ -242,6 +248,10 @@ async function replay(project) {
     assert(rejected.error.includes(base));
   }
   const gateBuilds = ["--head", head, "--require-consumer-commit", readerPin(head), ...perBuild];
+  const otherGate = gate.map(value => value === artifact ? rebuilt : value);
+  const untested = cli(producer, [...otherGate, ...gateBuilds], 1, undefined, "json", project.dir);
+  assert.equal(untested.code, "RELEASE_REJECTED");
+  assert.match(untested.error, /producer artifacts/);
   const missingBuild = cli(producer, [...gate, ...gateBuilds, "--require-consumer-commit", readerPin(base)], 1, undefined, "json", project.dir);
   assert(missingBuild.error.includes(base) && missingBuild.error.includes("expected exactly one passing case"));
   const current = cli(producer, [...gate, ...gateBuilds], 0, undefined, "json", project.dir);
@@ -262,6 +272,15 @@ async function replay(project) {
     section: "readers", contract_id: target, from_contract_ids: [contract.id],
     consumer_id: services[reader], consumer_commits: commits, ...pins,
   });
+  const match = await coverage(published, [head], { producer_artifacts: [artifact] });
+  const mismatch = await coverage(published, [head], { producer_artifacts: [rebuilt] });
+  assert.equal(match.status, "all_recorded");
+  assert.equal(match.producer_artifacts.matching_checks, 1);
+  assert.equal(mismatch.status, "artifact_mismatch");
+  assert.equal(mismatch.producer_artifacts.example_missing, rebuilt);
+  assert.equal(mismatch.producer_artifacts.example_unexpected, artifact);
+  sizes.rebuild = bytes(mismatch);
+  assert(sizes.rebuild < 1024);
   const mixed = await coverage(published, [head, base], {
     expected_sha256: release.receipt.sha256, expected_status: "none",
   });
@@ -415,7 +434,7 @@ async function replay(project) {
   assert.equal(withdrawn.status, "blocked");
   assert.equal(withdrawn.builds[0].signed_checks, 0);
   assert.equal((await compareFrom(published)).receipt.sha256, direct.receipt.sha256);
-  console.log(JSON.stringify({ base, head, operation, reader_requests: readerRequests, stale_producer: "rejected", missing_serving_build: "rejected", missing_status: "rejected", historical_gate: "pass",
+  console.log(JSON.stringify({ base, head, operation, reader_requests: readerRequests, stale_producer: "rejected", different_output: "rejected", missing_serving_build: "rejected", missing_status: "rejected", historical_gate: "pass",
     compatible_reviews: after.blocking_consumers, old_reader: "rejected", updated_reader: "ready", producer_confirmed: true,
     mixed_deployment: "rejected", missing_build_cases: "rejected", verified_before_next_publication: true, late_caller_freeze: "rejected",
     skipped_step_reviews: direct.blocking_consumers, direct_rollout: "verified", removed_agreement: "rejected",

@@ -1096,6 +1096,17 @@ An absent commit means the result is unknown. A block, pending response,
 stale review or held publication gets no credit. An unsigned approval or
 absence of an obligation gives no build evidence.
 
+For a rebuilt API, pass `producer_artifacts` alongside or in place of
+`consumer_commits`. Use the entire set from the deployment inventory,
+such as `["api=sha256:1111111111111111111111111111111111111111111111111111111111111111"]`.
+Every required signer must list that exact set. If `status` is
+`artifact_mismatch` or `missing_commits`, compare
+`producer_artifacts.matching_checks` to `required_checks`. The first
+mismatch can include `example_missing` and `example_unexpected`.
+Use [independent artifact pins](ci-cd.md#check-the-tested-producer-artifacts)
+in the deployment job. A digest supplied by the report itself is not an
+independent check.
+
 These counts reflect the signed claims. MCP cannot inspect the consumer’s
 local report. To check for a distinct passing test per deployed build,
 verify the original report with [`--junit-per-commit`](ci-cd.md#require-a-passing-case-per-deployed-build)
