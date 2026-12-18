@@ -232,3 +232,101 @@ func TestPublicationSourceSelection(t *testing.T) {
 		})
 	}
 }
+
+func TestPinnedManifest(t *testing.T) {
+	p := newRangeFixture(t)
+	t.Chdir(p.dir)
+	st, err := sqlstore.Open(t.Context(), "sqlite://:memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	reg := newEngineRegistry()
+	c := coordinator.New(st, reg, nil, false)
+	server := httptest.NewServer(api.NewServer(config.Config{AuthDisabled: true}, st, reg, c, nil, nil, nil, nil))
+	defer server.Close()
+	t.Setenv("TESSERA_URL", server.URL)
+	if err := st.CreateService(t.Context(), &domain.Service{ID: "shop", Name: "shop"}); err != nil {
+		t.Fatal(err)
+	}
+
+	const path = "contracts/tessera.yml"
+	const header = "service: shop\nenvironment: production\ninterfaces:\n"
+	const account = "  - name: account\n    spec: account.graphql\n"
+	const before = "  - name: shop\n    spec: old.graphql\n"
+	const after = "  - name: shop\n    spec: new.graphql\n"
+	p.write(path, header+before+account)
+	p.write("contracts/old.graphql", "type Query { item: ID }")
+	p.write("contracts/account.graphql", "type Query { receipt: String }")
+	base := p.save()
+	p.write(path, header+account+after)
+	p.write("contracts/new.graphql", "type Query { item: ID added: ID }")
+	head := p.save()
+
+	run := func(verb string, flags ...string) string {
+		t.Helper()
+		out, err := runCLI(t, append([]string{verb, "--manifest", path, "-f", "brief"}, flags...)...)
+		if err != nil {
+			t.Fatal(out, err)
+		}
+		return out
+	}
+	var initial coordinator.PublicationBrief
+	if err := json.Unmarshal([]byte(run("publish", "--head", base)), &initial); err != nil || len(initial.Contracts) != 2 {
+		t.Fatal(initial, err)
+	}
+	working := run("check", "--base", base)
+	// Neither the manifest nor a sibling spec in the working tree may
+	// change what gets compared or submitted from the selected commit.
+	p.write(path, "no interfaces")
+	p.write("contracts/account.graphql", "unrelated")
+	var pinned, local coordinator.CheckBrief
+	check := run("check", "--base", base, "--head", head)
+	if json.Unmarshal([]byte(check), &pinned) != nil || json.Unmarshal([]byte(working), &local) != nil || local.Token != pinned.Token || len(pinned.Interfaces) != 2 || !pinned.Safe {
+		t.Fatal(check)
+	}
+	if a, b := pinned.Interfaces[0], pinned.Interfaces[1]; a.Name != "account" || a.SourceSHA256 != a.BaselineSourceSHA256 || b.Name != "shop" || b.SourceSHA256 == b.BaselineSourceSHA256 {
+		t.Fatal(pinned.Interfaces)
+	}
+	if out, err := runCLI(t, "check", "--manifest", path, "--head", head, "--base", head); err == nil || !strings.Contains(err.Error(), "shop") || out != "" {
+		t.Fatal("ignored second baseline", out, err)
+	}
+	for _, manifest := range []string{
+		header + account, header + account + account,
+		strings.Replace(header, "production", "staging", 1) + account + after,
+		strings.Replace(header, "shop", "other", 1) + account + after,
+		header + account + strings.Replace(after, "new.graphql", "../../outside.graphql", 1),
+		header + account + strings.Replace(after, "new.graphql", "missing.graphql", 1),
+	} {
+		p.write(path, manifest)
+		bad := p.save()
+		if out, err := runCLI(t, "check", "--manifest", path, "--base", base, "--head", bad); err == nil || out != "" {
+			t.Fatal("accepted", manifest, out)
+		}
+	}
+	var result coordinator.PublicationBrief
+	if err := json.Unmarshal([]byte(run("publish", "--head", head, "--check-token", pinned.Token)), &result); err != nil || len(result.Contracts) != 1 || result.Contracts[0].Interface != initial.Contracts[0].Interface || result.Contracts[0].Commit != head {
+		t.Fatal(result, err)
+	}
+}
+
+func TestTrackedTextAtLiteralPath(t *testing.T) {
+	p := newRangeFixture(t)
+	p.write("docs/[v1].yaml", "literal")
+	p.write("docs/v.yaml", "other")
+	p.write("docs/--option", "dash")
+	p.write("docs/invalid.yaml", "\xff")
+	sha := p.save()
+	dir := filepath.Join(p.dir, "docs")
+	for file, want := range map[string]string{"[v1].yaml": "literal", "--option": "dash"} {
+		got, err := localreview.TrackedTextAt(t.Context(), dir, sha, file)
+		if err != nil || got != want {
+			t.Fatal(file, got, err)
+		}
+	}
+	for _, file := range []string{"../docs/v.yaml", "invalid.yaml", "*.yaml", ":(glob)*", "missing.yaml"} {
+		if _, err := localreview.TrackedTextAt(t.Context(), dir, sha, file); err == nil {
+			t.Fatal("accepted", file)
+		}
+	}
+}

@@ -22,7 +22,7 @@ import (
 	"github.com/ashita-ai/tessera/internal/coordinator"
 	"github.com/ashita-ai/tessera/internal/discovery"
 	"github.com/ashita-ai/tessera/internal/domain"
-	"github.com/ashita-ai/tessera/internal/engine"
+	"github.com/ashita-ai/tessera/internal/localreview"
 )
 
 // ErrMissingBaseline signals a failed comparison policy, distinct from an
@@ -117,7 +117,7 @@ func newCheckCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&expectInitial, "expect-initial", false, "Require that --spec has no active contract yet")
 	cmd.Flags().BoolVar(&includeEvidence, "evidence", false, "Show declared, static and observed evidence behind this check")
 	cmd.Flags().BoolVar(&requireBaseline, "require-baseline", false, "Fail if any submitted interface lacks an active contract for comparison")
-	cmd.Flags().StringVar(&opts.Base, "base", "", "Require the active source to match --spec at this Git commit byte for byte")
+	cmd.Flags().StringVar(&opts.Base, "base", "", "Require all active sources to match this Git commit byte for byte")
 	cmd.MarkFlagsMutuallyExclusive("base", "expect-initial")
 	cmd.MarkFlagsMutuallyExclusive("expect-initial", "expected-contract-id")
 	cmd.MarkFlagsMutuallyExclusive("expect-initial", "require-baseline")
@@ -279,18 +279,31 @@ func newPublishCmd() *cobra.Command {
 // Check and publish must submit the same interfaces for the same inputs.
 type submissionOptions struct {
 	inputRevisions
-	baseDigest                                       string
+	baseDigests                                      map[string]string
 	serverURL, apiKey, serviceRef, environment       string
 	manifestPath, specFile, ifaceName, proto, format string
 }
 
 func (o *submissionOptions) bind(cmd *cobra.Command) {
 	addServerFlags(cmd, &o.serverURL, &o.apiKey)
-	cmd.Flags().StringVar(&o.Head, "head", "", "Read --spec and protobuf imports from this Git commit")
+	cmd.Flags().StringVar(&o.Head, "head", "", "Read --spec or an explicit --manifest and its specs, including protobuf imports, from this Git commit")
 	cmd.Flags().StringVarP(&o.serviceRef, "service", "s", "", "Service name or ID (required for --spec)")
 	cmd.Flags().StringVar(&o.environment, "environment", "", "Service environment (overrides the manifest)")
-	cmd.Flags().StringVar(&o.manifestPath, "manifest", "tessera.yaml", "Manifest path (also detects tessera.yml)")
-	cmd.Flags().StringVar(&o.specFile, "spec", "", "Submit a single spec instead of a manifest")
+	o.manifestPath = "tessera.yaml"
+	bindPath := func(name, usage string, path *string) {
+		cmd.Flags().Func(name, usage, func(value string) error {
+			if cmd.Flags().Changed(name) {
+				return fmt.Errorf("use --%s only once. Put multiple interfaces in one --manifest", name)
+			}
+			if value == "" {
+				return fmt.Errorf("--%s requires a path", name)
+			}
+			*path = value
+			return nil
+		})
+	}
+	bindPath("manifest", "Submit a manifest `file` (defaults to tessera.yaml or tessera.yml without Git flags)", &o.manifestPath)
+	bindPath("spec", "Submit one specification `file`", &o.specFile)
 	cmd.Flags().StringVar(&o.ifaceName, "interface", "", "Interface name for --spec")
 	cmd.Flags().StringVarP(&o.proto, "protocol", "p", "", "Protocol override for --spec (openapi|grpc|graphql)")
 	formats := "table|json|brief"
@@ -338,7 +351,17 @@ func (o *submissionOptions) load(cmd *cobra.Command) (string, []coordinator.Inte
 			}
 		}
 	}
-	return o.loadManifest()
+	base := *o // Resolve the effective service and environment independently.
+	svc, subs, err := o.loadManifest(cmd.Context(), o.Head)
+	if err != nil {
+		return "", nil, err
+	}
+	if o.Base != "" {
+		if err := o.readManifestBase(cmd.Context(), base, svc, subs); err != nil {
+			return "", nil, err
+		}
+	}
+	return svc, subs, nil
 }
 
 func (o *submissionOptions) loadSingleSpec(ctx context.Context) (string, []coordinator.InterfaceSubmission, error) {
@@ -346,14 +369,9 @@ func (o *submissionOptions) loadSingleSpec(ctx context.Context) (string, []coord
 	if serviceRef == "" {
 		return "", nil, fmt.Errorf("--service is required when using --spec")
 	}
-	content, proto, err := o.candidate(ctx)
+	content, proto, err := submissionFile(ctx, o.Head, specFile, domain.Protocol(o.proto))
 	if err != nil {
 		return "", nil, err
-	}
-	if o.Base != "" {
-		if err := o.readBase(ctx, proto); err != nil {
-			return "", nil, err
-		}
 	}
 	if ifaceName == "" {
 		ifaceName = strings.TrimSuffix(filepath.Base(specFile), filepath.Ext(specFile))
@@ -380,6 +398,13 @@ func (o *submissionOptions) loadSingleSpec(ctx context.Context) (string, []coord
 			ifaceName = candidates[0]
 		}
 	}
+	if o.Base != "" {
+		previous, _, err := localreview.ContractAt(ctx, ".", o.Base, specFile, proto)
+		if err != nil {
+			return "", nil, err
+		}
+		o.baseDigests = map[string]string{ifaceName: fmt.Sprintf("%x", sha256.Sum256([]byte(previous)))}
+	}
 	return serviceRef, []coordinator.InterfaceSubmission{{
 		InterfaceName:      ifaceName,
 		Protocol:           proto,
@@ -388,9 +413,17 @@ func (o *submissionOptions) loadSingleSpec(ctx context.Context) (string, []coord
 	}}, nil
 }
 
-func (o *submissionOptions) loadManifest() (string, []coordinator.InterfaceSubmission, error) {
+func (o *submissionOptions) loadManifest(ctx context.Context, revision string) (string, []coordinator.InterfaceSubmission, error) {
 	manifestPath := o.manifestPath
-	data, err := os.ReadFile(manifestPath)
+	var data []byte
+	var err error
+	if revision != "" {
+		var text string
+		text, err = localreview.TrackedTextAt(ctx, ".", revision, manifestPath)
+		data = []byte(text)
+	} else {
+		data, err = os.ReadFile(manifestPath)
+	}
 	if err != nil {
 		return "", nil, fmt.Errorf("read %s (or pass --service and --spec): %w", manifestPath, err)
 	}
@@ -421,21 +454,9 @@ func (o *submissionOptions) loadManifest() (string, []coordinator.InterfaceSubmi
 		if !filepath.IsAbs(specPath) {
 			specPath = filepath.Join(baseDir, specPath)
 		}
-		raw, err := os.ReadFile(specPath)
+		content, proto, err := submissionFile(ctx, revision, specPath, inf.Protocol)
 		if err != nil {
 			return "", nil, fmt.Errorf("read spec %s: %w", specPath, err)
-		}
-		proto := inf.Protocol
-		if proto == "" {
-			p, ok := engine.DetectProtocol(specPath, string(raw))
-			if !ok {
-				return "", nil, fmt.Errorf("cannot detect protocol for %s", specPath)
-			}
-			proto = p
-		}
-		content, err := submissionSource(proto, specPath, raw)
-		if err != nil {
-			return "", nil, err
 		}
 		name := strings.TrimSpace(inf.Name)
 		if name == "" {

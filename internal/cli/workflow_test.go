@@ -166,6 +166,11 @@ func TestCLIValidatesBeforeSubmission(t *testing.T) {
 		{"publish --check-token=", "--check-token"},
 		{"publish --check-token invalid", "--check-token"},
 		{"check --spec file", "--service"},
+		{"check --spec first --spec second", "only once"},
+		{"publish --spec first --spec second", "only once"},
+		{"check --manifest first --manifest second", "only once"},
+		{"publish --manifest first --manifest second", "only once"},
+		{"publish --head HEAD", "explicit"},
 		{"changeset withdraw obsolete --confirm=false", "--confirm"},
 	} {
 		if out, err := runCLI(t, strings.Fields(tc.args)...); err == nil || !strings.Contains(err.Error(), tc.want) || out != "" {

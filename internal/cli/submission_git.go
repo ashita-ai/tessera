@@ -28,8 +28,8 @@ func (o *submissionOptions) resolveInputs(cmd *cobra.Command) error {
 	if !hasHead && !hasBase {
 		return nil
 	}
-	if o.specFile == "" {
-		return fmt.Errorf("Git revisions require a single --spec")
+	if o.specFile == "" && !cmd.Flags().Changed("manifest") {
+		return fmt.Errorf("Git revisions require an explicit --spec or --manifest")
 	}
 	if hasHead && strings.TrimSpace(o.Head) == "" || hasBase && strings.TrimSpace(o.Base) == "" {
 		return fmt.Errorf("provide a nonempty Git revision")
@@ -44,44 +44,66 @@ func (o *submissionOptions) resolveInputs(cmd *cobra.Command) error {
 	return err
 }
 
-func (o *submissionOptions) candidate(ctx context.Context) (string, domain.Protocol, error) {
-	proto := domain.Protocol(o.proto)
-	if o.Head != "" {
-		return localreview.ContractAt(ctx, ".", o.Head, o.specFile, proto)
+func submissionFile(ctx context.Context, revision, file string, proto domain.Protocol) (string, domain.Protocol, error) {
+	if revision != "" {
+		return localreview.ContractAt(ctx, ".", revision, file, proto)
 	}
-	raw, err := os.ReadFile(o.specFile)
+	raw, err := os.ReadFile(file)
 	if err != nil {
 		return "", "", err
 	}
 	if proto == "" {
 		var ok bool
-		proto, ok = engine.DetectProtocol(o.specFile, string(raw))
+		proto, ok = engine.DetectProtocol(file, string(raw))
 		if !ok {
-			return "", "", fmt.Errorf("could not detect protocol for %s; pass --protocol", o.specFile)
+			return "", "", fmt.Errorf("could not detect protocol for %s; pass --protocol", file)
 		}
 	}
-	content, err := submissionSource(proto, o.specFile, raw)
+	content, err := submissionSource(proto, file, raw)
 	return content, proto, err
 }
 
 func (o *submissionOptions) verifyBaseline(r coordinator.CheckResult) error {
-	got := r.CheckedInterfaces[0]
-	switch {
-	case got.BaselineContractID == "":
-		return &commandError{Code: "BASELINE_SOURCE_MISMATCH", Message: "No active contract to compare with --base. Verify the service, environment and interface."}
-	case got.BaselineSourceSHA256 == "":
-		return fmt.Errorf("no active source digest returned. Check the server version")
-	case got.BaselineSourceSHA256 != o.baseDigest:
-		return &commandError{Code: "BASELINE_SOURCE_MISMATCH", Message: fmt.Sprintf("Active source SHA-256 %s differs from %s at Git base %s. Review the active contract before submitting.", got.BaselineSourceSHA256, o.baseDigest, o.Base)}
+	for _, got := range r.CheckedInterfaces {
+		want := o.baseDigests[got.Name]
+		switch {
+		case got.BaselineContractID == "":
+			return &commandError{Code: "BASELINE_SOURCE_MISMATCH", Message: fmt.Sprintf("No active contract for %q to compare with --base.", got.Name)}
+		case got.BaselineSourceSHA256 == "":
+			return fmt.Errorf("no active source digest returned for %q. Check the server version", got.Name)
+		case got.BaselineSourceSHA256 != want:
+			return &commandError{Code: "BASELINE_SOURCE_MISMATCH", Message: fmt.Sprintf("Active source SHA-256 %s for %q differs from %s at Git base %s. Review the active contract before submitting.", got.BaselineSourceSHA256, got.Name, want, o.Base)}
+		}
 	}
 	return nil
 }
 
-func (o *submissionOptions) readBase(ctx context.Context, proto domain.Protocol) error {
-	content, _, err := localreview.ContractAt(ctx, ".", o.Base, o.specFile, proto)
+// Compare by interface name so that reordering entries or moving files
+// does not swap baselines. An added or removed interface cannot meet a
+// requirement that every submitted source match an active predecessor.
+func (o *submissionOptions) readManifestBase(ctx context.Context, base submissionOptions, service string, subs []coordinator.InterfaceSubmission) error {
+	previous, old, err := base.loadManifest(ctx, o.Base)
 	if err != nil {
 		return err
 	}
-	o.baseDigest = fmt.Sprintf("%x", sha256.Sum256([]byte(content)))
+	if previous != service || base.environment != o.environment {
+		return fmt.Errorf("the manifest selects a different service or environment at --base")
+	}
+	o.baseDigests = make(map[string]string, len(old))
+	remaining := make(map[string]domain.Protocol, len(old))
+	for _, v := range old {
+		remaining[v.InterfaceName] = v.Protocol
+		o.baseDigests[v.InterfaceName] = fmt.Sprintf("%x", sha256.Sum256([]byte(v.RawSpec)))
+	}
+	mismatch := fmt.Errorf("both manifests must select the same distinct interface names and protocols for --base")
+	if len(remaining) != len(old) || len(old) != len(subs) {
+		return mismatch
+	}
+	for _, v := range subs {
+		if remaining[v.InterfaceName] != v.Protocol {
+			return mismatch
+		}
+		delete(remaining, v.InterfaceName)
+	}
 	return nil
 }

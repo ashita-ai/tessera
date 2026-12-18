@@ -417,16 +417,36 @@ the check with `BASELINE_SOURCE_MISMATCH`. A missing server digest also
 stops the check. `--head` reads the candidate from Git. Omitting it checks
 the working file. Use a relative path within the current directory.
 Tessera reads regular files up to 8 MiB and resolves protobuf imports at
-the same revision. Neither flag applies to a manifest.
+the same revision.
+
+To check several interfaces together, use one explicit `--manifest`.
+Repeating `--spec` or `--manifest` on `check` or `publish` is an error.
+
+```bash
+tessera check --manifest api/tessera.yaml --service "$SERVICE_ID" \
+  --environment production --base "$BASE" --head "$HEAD_SHA" \
+  -f brief > verdict.json
+```
+
+Each revision supplies its own manifest and source files. Paths in a
+manifest are relative to that file. Git inputs must remain inside the
+selected checkout directory. Check the service, environment and interface
+list before submitting. With `--base`, both manifests must select the
+same service, environment, interface names and protocols. A file can move
+if its interface name stays the same. The check compares each source
+digest with its active baseline. Use a separate initial check for an
+addition. Omitting `--head` uses the working files for the candidate.
 
 Check the exit status and the decision before proceeding. Brief and JSON
 reports include the resolved `base_commit` and `head_commit` when supplied.
 For an authorized submission, use `publish --head` with that exact
 `head_commit` and the check token. The token binds the submitted content
 and review state. Two commits can contain identical bytes, so keep the
-reviewed SHA independently. Publication records that SHA. With the same
-`--spec`, `release verify --head` and `release gate --head` verify both
-the recorded commit and the submitted bytes.
+reviewed SHA independently. Publication records that SHA. Use the same
+`--manifest` or `--spec` selection for `check` and `publish`. An unchanged
+interface can appear in the check without receiving a new version. Use
+the interfaces in the receipt for [source verification](#match-every-published-source)
+with `release verify --head` or `release gate --head`.
 
 Git coordinates come from the local client. The registry cannot establish
 which build is running. Keep passing the deployed ID to `--from-contract`.
