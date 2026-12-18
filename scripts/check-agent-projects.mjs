@@ -216,6 +216,9 @@ try {
       assert.equal(summary.previous.responses_unlisted, 0);
       assert.equal(summary.current.responses_checked, 6);
       assert.equal(summary.current.responses_unlisted, 1);
+      assert.deepEqual(summary.previous.response_coverage, { "2xx": { records: 6, checked: 6 } });
+      assert.deepEqual(summary.current.response_coverage, { "4xx": { records: 6, checked: 6, unlisted: 1 } });
+      assert.equal(summary.unchecked_arguments, undefined);
       assert.deepEqual(summary.results.map(r => r.response_check), ["listed", "listed"]);
       const exceptions = await call("context", summary.unlisted_arguments);
       assert.deepEqual(exceptions.current, summary.current);
@@ -223,6 +226,22 @@ try {
       assert.equal(exceptions.results[0].operation, task.operation);
       assert.deepEqual(exceptions.results[0].status_matches, { "200": "200", "404": "unlisted" });
       assert.match(line(exceptions.results[0].registration), /@triggers_router.get\(/);
+      const mixed = await call("context", {
+        previous_traffic: [...rows(200), { status: 503, count: 23 }],
+        traffic: [...rows(200), { route: "GET /unrecognized/private", status: 503, count: 41 }],
+        limit: 1,
+      });
+      assert.deepEqual(mixed.current.response_coverage["5xx"], { records: 41, checked: 0 });
+      assert.equal(mixed.current.responses_unlisted, 0);
+      assert.equal(mixed.unlisted_arguments, undefined);
+      const missing = await call("context", mixed.unchecked_arguments);
+      assert.equal(missing.filtered_groups, 2);
+      assert.equal(missing.next_arguments.response_check, "unchecked");
+      const other = await call("context", missing.next_arguments);
+      assert.deepEqual(other.previous, mixed.previous);
+      assert.deepEqual(other.current, mixed.current);
+      assert.deepEqual([missing, other].map(p => p.results[0].match).sort(), ["unmatched", "without_route"]);
+      assert.doesNotMatch(JSON.stringify([mixed, missing, other]), /unrecognized\/private/);
       const logs = task.operation + "/{trigger_id}/logs";
       const edit = "PATCH /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/{map_index}/hitlDetails";
       const samples = (route, ...codes) => codes.map(status => ({ route, status, count: 1 }));

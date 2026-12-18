@@ -196,7 +196,7 @@ var localTools = []toolSpec{
 		"previous_traffic": map[string]any{"type": "array", "minItems": 1, "maxItems": 100, "items": trafficRows["items"],
 			"description": "Earlier counts paired with traffic. Use equal windows, environment, logging filters and service labels. Compares logged counts only."},
 		"write_group":    map[string]any{"type": "integer", "minimum": 1, "maximum": 200, "description": "Replay next_writes_arguments for the next status sites of one traffic group."},
-		"response_check": map[string]any{"type": "string", "enum": []string{"unlisted", "unverified", "listed"}, "description": "Two windows only. Filter matched routes by local OpenAPI response status coverage. Use unlisted for exceptions."},
+		"response_check": map[string]any{"type": "string", "enum": []string{"unlisted", "unverified", "listed", "unchecked", "fallback"}, "description": "Two windows only. Filter by OpenAPI status coverage. Unchecked includes missing routes. Unverified requires a matched route. Fallback finds range or default selectors. Unlisted finds exceptions."},
 		"traffic_id":     textArg("Page the last comparison in this session without resending counts. Optionally filter by query."),
 		"compare_base":   flagArg("With traffic and a pinned --head, check unmatched templates against the Git base and return watch arguments for unique baseline matches."),
 		"query":          map[string]any{"type": "string", "description": "Case-insensitive substring, e.g. GET /books, services/catalog or opcode 7. Omit for a project overview."},

@@ -17,19 +17,20 @@ import (
 // TrafficReport accounts for the supplied records, including missing route
 // labels. Counts are never persisted as telemetry or used by the review gate.
 type TrafficReport struct {
-	ServerErrors *TrafficErrors  `json:"server_errors,omitempty"`
-	Base         string          `json:"base_commit,omitempty"`
-	BaselineOnly int64           `json:"baseline_only,omitempty"`
-	Scope        string          `json:"scope"`
-	Commit       string          `json:"commit,omitempty"`
-	Coverage     ContextCoverage `json:"coverage"`
-	Records      int64           `json:"records"`
-	Matched      int64           `json:"matched"`
-	Ambiguous    int64           `json:"ambiguous"`
-	Unmatched    int64           `json:"unmatched"`
-	WithoutRoute int64           `json:"without_route"`
-	Results      []TrafficMatch  `json:"results"`
-	Unknowns     []string        `json:"unknowns"`
+	ResponseCoverage ResponseCoverage `json:"response_coverage"`
+	ServerErrors     *TrafficErrors   `json:"server_errors,omitempty"`
+	Base             string           `json:"base_commit,omitempty"`
+	BaselineOnly     int64            `json:"baseline_only,omitempty"`
+	Scope            string           `json:"scope"`
+	Commit           string           `json:"commit,omitempty"`
+	Coverage         ContextCoverage  `json:"coverage"`
+	Records          int64            `json:"records"`
+	Matched          int64            `json:"matched"`
+	Ambiguous        int64            `json:"ambiguous"`
+	Unmatched        int64            `json:"unmatched"`
+	WithoutRoute     int64            `json:"without_route"`
+	Results          []TrafficMatch   `json:"results"`
+	Unknowns         []string         `json:"unknowns"`
 }
 
 type TrafficPreflight struct {
@@ -333,6 +334,7 @@ func matchTraffic(source CheckoutContext, rows []mcp.TrafficRow) TrafficReport {
 		m.Rows = append(m.Rows, i)
 		m.StatusCounts[row.Status] += row.Count
 		m.checkResponse(row.Status)
+		result.ResponseCoverage.count(row, m.StatusMatches[row.Status])
 		switch m.Match {
 		case "without_route":
 			result.WithoutRoute += row.Count

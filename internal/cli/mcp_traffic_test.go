@@ -2,6 +2,7 @@ package cli
 
 import (
 	"encoding/json"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -177,7 +178,7 @@ func register(){
 		t.Fatal(r)
 	}
 	control := read(1)
-	if control.Matched != 1 || control.Current != r.Current || control.Preflight == nil || control.Preflight.Limit != 1 || control.Preflight.Locations[0].Line != 6 {
+	if control.Matched != 1 || !reflect.DeepEqual(control.Current, r.Current) || control.Preflight == nil || control.Preflight.Limit != 1 || control.Preflight.Locations[0].Line != 6 {
 		t.Fatal(control)
 	}
 	removed := read(2)
@@ -301,7 +302,7 @@ paths:
 			t.Fatal(h)
 		}
 	}
-	if len(drill.Results) != 1 || drill.Current != summary.Current || drill.Previous != summary.Previous {
+	if len(drill.Results) != 1 || !reflect.DeepEqual(drill.Current, summary.Current) || !reflect.DeepEqual(drill.Previous, summary.Previous) {
 		t.Fatal(drill)
 	}
 	h := drill.Results[0]
