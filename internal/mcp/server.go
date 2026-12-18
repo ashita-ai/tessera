@@ -302,6 +302,22 @@ func (s *Server) callTool(ctx context.Context, name string, args map[string]any)
 	}
 	compact := args["compact"] != false
 	if name == "tessera_get_changeset" {
+		if consumer := str("consumer_id"); consumer != "" {
+			if !compact || (args["action_only"] == true && args["offset"] != nil) {
+				return nil, domain.InvalidInput("consumer_id excludes contract text. Omit compact=false and do not combine action_only with offset")
+			}
+			if integer("offset", 0) > 0 && str("expected_review") == "" {
+				return nil, domain.InvalidInput("replay next_arguments with expected_review to continue")
+			}
+			review, err := s.coordinator.GetConsumerReview(ctx, str("changeset_id"), consumer)
+			if err != nil {
+				return nil, err
+			}
+			return consumerPage(review, args["action_only"] == true, str("expected_review"), integer("limit", 3), integer("offset", 0))
+		}
+		if args["limit"] != nil || args["offset"] != nil || args["expected_review"] != nil {
+			return nil, domain.InvalidInput("limit, offset and expected_review require consumer_id")
+		}
 		review, err := s.coordinator.GetReview(ctx, str("changeset_id"))
 		if err == nil && args["action_only"] == true {
 			return map[string]any{"changeset_id": review.ChangeSet.ID, "status": review.ChangeSet.Status,
@@ -311,6 +327,17 @@ func (s *Server) callTool(ctx context.Context, name string, args map[string]any)
 			clearSpecs(review.ChangeSet.Changes)
 		}
 		return review, err
+	}
+	if name == "tessera_pending_changesets" && str("consumer_id") != "" {
+		if !compact || args["offset"] != nil || args["service"] != nil || args["environment"] != nil || args["include_consumer"] == true {
+			return nil, domain.InvalidInput("consumer_id selects only recorded assignments. Use limit and after_id for paging and omit producer filters")
+		}
+		limit := integer("limit", 5)
+		page, err := s.coordinator.ConsumerInbox(ctx, str("consumer_id"), str("after_id"), limit)
+		if err != nil {
+			return nil, err
+		}
+		return inboxSummary(page, limit), nil
 	}
 	var serviceID string
 	if ref := str("service"); ref != "" {

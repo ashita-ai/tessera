@@ -114,8 +114,15 @@ var tools = []toolSpec{
 	},
 	{
 		Name:        "tessera_get_changeset",
-		Description: "Start with action_only to identify the next verification or owner decision. Re-read the full review for responses, conflicts, coverage gaps and migration steps before acting.",
-		InputSchema: schema(map[string]any{"changeset_id": textArg("ID from tessera_pending_changesets."), "compact": compactArg, "action_only": flagArg("Return the current next_action and proposal identity only. A decision is not permission to act.")}, "changeset_id"),
+		Description: "Start with action_only for the next task. Use consumer_id for one downstream service's current work, response ID and publication risk. Follow next_arguments for steps and conditions. Use more_fields[].inspect_arguments with tessera_inspect_service for longer declarations. Recheck before acting.",
+		InputSchema: schema(map[string]any{
+			"changeset_id": textArg("ID from tessera_pending_changesets."),
+			"compact":      compactArg, "action_only": flagArg("Return the current decision without impact lists. This does not authorize action."),
+			"consumer_id":     textArg("Exact consumer service ID. Returns only its work, including when another service is first."),
+			"expected_review": textArg("Pin a consumer page to review_id."),
+			"limit":           map[string]any{"type": "integer", "minimum": 1, "maximum": 50, "description": "Items per consumer list. Defaults to three."},
+			"offset":          offsetArg,
+		}, "changeset_id"),
 	},
 	{
 		Name:        "tessera_release",
@@ -140,12 +147,13 @@ var tools = []toolSpec{
 	},
 	{
 		Name:        "tessera_pending_changesets",
-		Description: "Find pending proposals. Start with summary_only for eight headers and next_arguments. Inspect a changeset_id with tessera_get_changeset action_only. Otherwise returns a list of up to 100 proposals by default.",
+		Description: "Find pending proposals. Pass consumer_id for a downstream inbox and review_arguments. Otherwise use summary_only for eight headers or omit for up to 100 proposals.",
 		InputSchema: schema(map[string]any{
-			"service": serviceArg, "environment": envArg, "limit": limitArg, "offset": offsetArg,
+			"consumer_id": textArg("Exact consumer ID instead of service. Lists recorded assignments, including answered reviews. Follow next_arguments."),
+			"service":     serviceArg, "environment": envArg, "limit": limitArg, "offset": offsetArg,
 			"include_consumer": flagArg("Include proposals where the service is an affected consumer."),
 			"summary_only":     flagArg("List headers in creation order, newest first. Continue with after_id instead of offset."),
-			"after_id":         textArg("Previous page's last changeset_id. Requires summary_only."),
+			"after_id":         textArg("Previous page's last changeset_id. Requires summary_only or consumer_id."),
 			"compact":          compactArg,
 		}),
 	},

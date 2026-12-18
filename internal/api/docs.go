@@ -347,6 +347,8 @@ const apiDocsHTML = `<!doctype html>
 
     <section id="changesets">
       <h2>Atomic ChangeSets &amp; Acknowledgments</h2>
+      <div class="endpoint"><div class="ep-head"><span class="method GET">GET</span><code class="path">/api/v1/services/{id}/pending-reviews</code></div><p class="desc">Page through proposals that named this consumer when opened. Supply its service ID. Continue with <code>after_id</code> from <code>next_after_id</code>.</p></div>
+      <div class="endpoint"><div class="ep-head"><span class="method GET">GET</span><code class="path">/api/v1/changesets/{id}/consumers/{consumerID}</code></div><p class="desc">Read this consumer’s current assignment, response ID, conditions and next check. Another team can respond after this snapshot.</p></div>
       <div class="endpoint"><div class="ep-head"><span class="method GET">GET</span><code class="path">/api/v1/changesets</code></div><p class="desc">Search with <code>q</code> and filter by <code>service_id</code> or <code>status</code> before pagination.</p></div>
       <div class="endpoint"><div class="ep-head"><span class="method GET">GET</span><code class="path">/api/v1/changesets/{id}</code></div><p class="desc">Inspect migration plans, consumer responses, traffic coverage gaps and changes since the review began.</p></div>
       <div class="endpoint"><div class="ep-head"><span class="method GET">GET</span><code class="path">/api/v1/changesets/{id}/release</code></div><p class="desc">Retrieve the publication, or pass <code>?phase=proposed</code> for the original proposal.</p></div>

@@ -82,10 +82,24 @@ func TestChangeSetReviewLifecycle(t *testing.T) {
 		t.Fatalf("missing migration plan: %+v", cs)
 	}
 	step := cs.AffectedServices[0].MigrationSteps[0]
+	billing := cs.AffectedServices[0].ServiceID
+	inbox := run("inbox", "--consumer", billing, "--server", server.URL, "--api-key", "private-test-key")
+	contains(inbox, "required", "none", "tessera changeset show "+cs.ID+" --consumer "+billing+" --server "+server.URL)
+	if strings.Contains(inbox, "private-test-key") {
+		t.Fatal("secret in command hint")
+	}
+	contains(run("inbox", "--consumer", cs.ServiceID), "No pending assignments")
+	contains(run("show", cs.ID, "--consumer", billing), "[required]", "currency", "--if-response none", "publish these contracts immediately")
 	contains(run("show", cs.ID), "billing-svc", "no response", "currency", step.InterfaceName, step.Code, step.Action, "changeset ack")
 	const deadline = "2027-04-30T09:30:00Z"
 	contains(run("ack", cs.ID, "--consumer", "billing-svc", "--response", "migrating", "--actor", "Ann", "--deadline", deadline, "--notes", "Updating invoice generation"), "migrating", "pending")
 	contains(run("show", cs.ID), deadline, "migrating by Ann", "Updating invoice generation")
+	contains(run("inbox", "--consumer", billing), "migrating")
+	var review coordinator.ConsumerReview
+	if err := json.Unmarshal([]byte(run("show", cs.ID, "--consumer", billing, "-f", "json")), &review); err != nil || review.Response != domain.AckMigrating || review.PreviousID == "" || review.PreviousID == "none" {
+		t.Fatal(review, err)
+	}
+	contains(run("show", cs.ID, "--consumer", billing), deadline, "--if-response "+review.PreviousID)
 
 	// The checkout service now depends on a second operation affected by the proposal.
 	checkout, err := st.GetServiceByName(ctx, "checkout-svc", "production")
@@ -99,6 +113,11 @@ func TestChangeSetReviewLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	conflict := run("show", cs.ID)
+	scoped := run("show", cs.ID, "--consumer", billing)
+	contains(scoped, "CHANGESET_IMPACT_CHANGED", "refresh")
+	if strings.Contains(scoped, "--if-response") {
+		t.Fatalf("stale response instructions: %s", scoped)
+	}
 	contains(conflict, "CHANGESET_IMPACT_CHANGED", "[added] checkout-svc", "GET /orders/legacy-export", "Original review", "changeset refresh "+cs.ID)
 	if strings.Contains(conflict, "changeset ack") {
 		t.Fatalf("suggested ack on stale review: %s", conflict)

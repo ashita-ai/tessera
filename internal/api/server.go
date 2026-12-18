@@ -117,6 +117,7 @@ func (s *Server) buildRouter() http.Handler {
 	mux.HandleFunc("GET /api/v1/services", s.handleListServices)
 	mux.HandleFunc("POST /api/v1/services", s.handleCreateService)
 	mux.HandleFunc("GET /api/v1/services/{id}", s.handleGetService)
+	mux.HandleFunc("GET /api/v1/services/{id}/pending-reviews", s.handleConsumerInbox)
 	mux.HandleFunc("PATCH /api/v1/services/{id}", s.handleUpdateService)
 	mux.HandleFunc("DELETE /api/v1/services/{id}", s.handleDeleteService)
 	mux.HandleFunc("GET /api/v1/services/{id}/interfaces", s.handleListInterfaces)
@@ -150,6 +151,7 @@ func (s *Server) buildRouter() http.Handler {
 	// Atomic ChangeSets & Consumer Acknowledgments
 	mux.HandleFunc("GET /api/v1/changesets", s.handleListChangeSets)
 	mux.HandleFunc("GET /api/v1/changesets/{id}", s.handleGetChangeSet)
+	mux.HandleFunc("GET /api/v1/changesets/{id}/consumers/{consumerID}", s.handleConsumerReview)
 	mux.HandleFunc("POST /api/v1/changesets/{id}/acknowledge", s.handleAcknowledgeChangeSet)
 	mux.HandleFunc("POST /api/v1/changesets/{id}/approve-with-evidence", s.handleAcknowledgeChangeSet)
 	mux.HandleFunc("POST /api/v1/changesets/{id}/force-publish", s.handleForcePublishChangeSet)
