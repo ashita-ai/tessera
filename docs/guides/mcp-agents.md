@@ -234,6 +234,18 @@ For an exact operation in a Git checkout, add `"history":true`. Inspect `target.
 
 These commits changed lines. Verify the actual behavior in the diff before claiming that a route was introduced, removed or deployed. A boundary can be a shallow history cutoff. For a full replay, start a separate session with `--head` and a commit that has a local parent. Line history alone does not authorize a revision selector in the current session.
 
+### Check a queue or topic
+
+Use `tessera_context` to find the exact operation, then ask `tessera_plan` for the publisher and its possible subscribers.
+
+```json
+{"change":"change_operation","service":"checkout","operation":"TOPIC orders"}
+```
+
+`TOPIC orders` and `TOPIC Orders` are distinct. The same rule applies to `QUEUE`. In `tessera.yaml`, use `produces_topics: ["kafka:orders"]` or `consumes_topics: ["kafka:orders"]` to specify the broker. An unqualified entry can match several brokers. A configured literal takes precedence over a source default. Conflicting settings can leave the destination unresolved.
+
+Check the broker cluster, deployed configuration and subscriptions on both sides. A specific shared environment variable can suggest a link when one side lacks a literal and there is a single candidate destination. Two different literals never agree on that basis alone. A topic link supplies no evidence of delivery or successful decoding. Test both rollout orders and a retained message.
+
 ### Find a removed HTTP registration
 
 1. Inspect `history.route_search`. Tessera looks for disappearing routes in changed Go, Java, JavaScript, TypeScript and Python files. Changes to Go error branches, literal response keys or their JSON types can also trigger a check, as can removed or newly optional fields in a tagged struct. A declaration alone cannot establish that a route uses the type. Tessera compares both service snapshots for up to three of the newest candidate pairs. A move within one service can leave the same route available.

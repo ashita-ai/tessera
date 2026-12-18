@@ -54,12 +54,6 @@ type relinkGRPCEntry struct {
 	method       string
 }
 
-type relinkTopicProducer struct {
-	serviceID string
-	opKey     string
-	tier      int
-}
-
 type relinkWorkflowProducer struct {
 	serviceID string
 	queue     string
@@ -132,10 +126,7 @@ func RelinkStore(ctx context.Context, st store.Store) (*RelinkReport, error) {
 	producerByID := make(map[string]*relinkProducer, len(services))
 	grpcByFull := map[string][]relinkGRPCEntry{}
 	grpcByShort := map[string][]relinkGRPCEntry{}
-	topicByHost := map[string][]relinkTopicProducer{}
-	topicByName := map[string][]relinkTopicProducer{}
-	declaredTopicByName := map[string][]relinkTopicProducer{}
-	topicByEnv := map[string][]relinkTopicProducer{}
+	topics := newQueueProducers()
 	workflowByOp := map[string][]relinkWorkflowProducer{}
 
 	for _, svc := range services {
@@ -150,29 +141,8 @@ func RelinkStore(ctx context.Context, st store.Store) (*RelinkReport, error) {
 		for _, ep := range endpointsBySvc[svc.ID] {
 			switch ep.Source {
 			case "topic", "queue":
-				broker, name, ok := strings.Cut(strings.TrimSpace(ep.Host), ":")
-				if !ok || broker == "" || name == "" {
-					continue
-				}
-				opKey := "TOPIC " + name
-				if ep.Source == "queue" {
-					opKey = "QUEUE " + name
-				}
-				tier := 1
-				if strings.HasPrefix(name, "$") {
-					tier = 2
-				}
-				entry := relinkTopicProducer{serviceID: svc.ID, opKey: opKey, tier: tier}
-				hk := ep.Source + "\x00" + strings.ToLower(strings.TrimSpace(ep.Host))
-				topicByHost[hk] = append(topicByHost[hk], entry)
-				nk := ep.Source + "\x00" + strings.ToLower(name)
-				topicByName[nk] = append(topicByName[nk], entry)
-				if strings.EqualFold(broker, "declared") {
-					declaredTopicByName[nk] = append(declaredTopicByName[nk], entry)
-				}
-				if envVar := strings.ToUpper(strings.TrimSpace(ep.BasePath)); envVar != "" && !isGenericQueueEnvVar(envVar) {
-					ek := ep.Source + "\x00" + strings.ToLower(broker) + "\x00" + envVar
-					topicByEnv[ek] = append(topicByEnv[ek], entry)
+				if pub, ok := storedQueueEvent(svc.ID, ep.Source, ep.Host, ep.BasePath); ok {
+					topics.add(pub)
 				}
 				continue
 			case "workflow":
@@ -450,59 +420,19 @@ func RelinkStore(ctx context.Context, st store.Store) (*RelinkReport, error) {
 					})
 				}
 			case "topic", "queue":
-				broker, name, _ := strings.Cut(strings.TrimSpace(call.TargetHost), ":")
-				hk := call.Protocol + "\x00" + strings.ToLower(strings.TrimSpace(call.TargetHost))
-				nk := call.Protocol + "\x00" + strings.ToLower(name)
-				var candidates []relinkTopicProducer
-				if strings.EqualFold(broker, "declared") {
-					candidates = topicByName[nk]
-				} else {
-					candidates = append(candidates, topicByHost[hk]...)
-					candidates = append(candidates, declaredTopicByName[nk]...)
-				}
-				matchedByEnv := false
-				if len(candidates) == 0 {
-					envVar := strings.ToUpper(strings.TrimSpace(call.TargetEnv))
-					if broker != "" && envVar != "" && !isGenericQueueEnvVar(envVar) {
-						ek := call.Protocol + "\x00" + strings.ToLower(broker) + "\x00" + envVar
-						candidates = topicByEnv[ek]
-						matchedByEnv = len(candidates) > 0
-					}
-				}
-				if len(candidates) == 0 {
+				sub, ok := storedQueueEvent(consumerSvc.ID, call.Protocol, call.TargetHost, call.TargetEnv)
+				if !ok || (call.OperationKey != "" && call.OperationKey != sub.opKey()) {
 					continue
 				}
-				bySvc := map[string]relinkTopicProducer{}
-				for _, prod := range candidates {
-					if prod.serviceID == consumerSvc.ID {
-						continue
-					}
-					prev, exists := bySvc[prod.serviceID]
-					if !exists || prod.tier < prev.tier {
-						bySvc[prod.serviceID] = prod
-					}
-				}
-				if len(bySvc) == 0 || len(bySvc) > maxQueueFanOut {
-					continue
-				}
-				callTier := 1
-				if strings.Contains(call.TargetHost, ":$") {
-					callTier = 2
-				}
-				for _, prodID := range sortedKeys(bySvc) {
-					prod := bySvc[prodID]
-					opKey := call.OperationKey
-					if prod.tier == 1 && (callTier > 1 || opKey == "") {
-						opKey = prod.opKey
-					}
+				for _, pub := range topics.match(sub) {
 					conf := 0.90
-					if matchedByEnv || prod.tier > 1 || callTier > 1 {
+					if sub.tier > 1 || pub.tier > 1 {
 						conf = 0.75
 					}
 					addEdge(domain.ServiceDependency{
 						ConsumerServiceID: consumerSvc.ID,
-						ProducerServiceID: prodID,
-						OperationKey:      opKey,
+						ProducerServiceID: pub.service,
+						OperationKey:      sub.matchedOperation(pub),
 						Source:            domain.SourceStatic,
 						Status:            domain.DepActive,
 						CallSite:          site,
