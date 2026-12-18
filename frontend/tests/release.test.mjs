@@ -1,7 +1,43 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { api } from "../src/lib/api.ts";
-import { explainEvidence, recordedDecision } from "../src/lib/release.ts";
+import { checkStatus, contractDecision, explainEvidence, explainHold, recordedDecision } from "../src/lib/release.ts";
+
+test("history keeps an automatic publication distinct from a later registry hold", async (t) => {
+  const contract = "first/1";
+  const ref = { id: "publication", sha256: "saved" };
+  const doc = {
+    id: ref.id, version: 1, phase: "published", decision: "automatic",
+    obligations: [], evidence: { rows: [] }, service_id: "store", environment: "stage",
+    interfaces: [{ contract_id: contract }, { contract_id: "second" }],
+  };
+  const raw = JSON.stringify({ ...ref, document: doc });
+  const status = {
+    receipt: ref, service_id: "store", environment: "stage", decision: "automatic",
+    interfaces: 2, contract_id: contract, checked_at: "2026-01-01T00:00:00Z", current: false,
+    reassessed: false, holds: [{ code: "superseded", active_contract_id: "replacement" }],
+  };
+  const calls = [];
+  t.mock.method(globalThis, "fetch", async (path, init) => {
+    calls.push([path, init.cache]);
+    return path.endsWith("-status") ? Response.json(status) : new Response(raw);
+  });
+  const record = contractDecision(await api.getContractReceipt(contract), contract);
+  assert.deepEqual(record, { receipt: ref, doc });
+  assert.throws(() => contractDecision(raw, "other"));
+  assert.throws(() => contractDecision(raw.replace("published", "proposed"), contract));
+  const live = checkStatus(await api.getReleaseStatus(contract), contract, ref, doc);
+  assert.deepEqual(calls, [["/api/v1/contracts/first%2F1/release", undefined], ["/api/v1/contracts/first%2F1/release-status", "no-store"]]);
+  assert.match(explainHold(live.holds[0].code), /newer/);
+  assert.equal(explainHold("__proto__"), "Review required");
+  const ok = { ...status, current: true, reassessed: true, holds: [] };
+  assert.equal(checkStatus(ok, contract, ref, doc).current, true);
+  for (const change of [{ contract_id: "second" }, { environment: "production" }, { service_id: "other" },
+    { checked_at: "" }, { decision: "approved" }, { receipt: { id: ref.id, sha256: "changed" } }, { interfaces: 1 },
+    { reassessed: false }, { holds: status.holds }, { holds: null }, { current: false }]) {
+    assert.throws(() => checkStatus({ ...ok, ...change }, contract, ref, doc));
+  }
+});
 
 test("release export preserves bytes and rejects the wrong decision or review", async (t) => {
   const ref = { id: "receipt/1", sha256: "saved" };

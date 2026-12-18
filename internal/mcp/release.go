@@ -2,6 +2,9 @@ package mcp
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
 	"maps"
 	"strings"
 	"time"
@@ -44,9 +47,18 @@ type releasePage struct {
 	Guidance                 string                  `json:"guidance"`
 }
 
-func (s *Server) release(ctx context.Context, args map[string]any, limit, offset int) (*releasePage, error) {
+func (s *Server) release(ctx context.Context, args map[string]any, limit, offset int) (any, error) {
 	arg := func(k string) string { v, _ := args[k].(string); return strings.TrimSpace(v) }
 	lookup := store.ReleaseLookup{ID: arg("receipt_id"), ContractID: arg("contract_id"), ChangeSetID: arg("changeset_id"), Phase: arg("phase")}
+	if arg("section") == "current" {
+		if lookup.ContractID == "" || lookup.ID != "" || lookup.ChangeSetID != "" || lookup.Phase != "" || arg("consumer_id") != "" || arg("operation") != "" || arg("interface_id") != "" {
+			return nil, domain.InvalidInput("current requires a published contract_id without filters")
+		}
+		return s.currentRelease(ctx, lookup.ContractID, arg("expected_sha256"), arg("expected_status"), limit, offset)
+	}
+	if arg("expected_status") != "" {
+		return nil, domain.InvalidInput("expected_status requires section=current")
+	}
 	r, err := s.coordinator.GetReceipt(ctx, lookup)
 	if err != nil {
 		return nil, err
@@ -120,6 +132,49 @@ func (s *Server) release(ctx context.Context, args map[string]any, limit, offset
 		delete(next, "phase")
 		next["receipt_id"], next["expected_sha256"], next["offset"] = r.ID, r.SHA256, offset+len(p.Items)
 		p.Next = next
+	}
+	return p, nil
+}
+
+type currentReleasePage struct {
+	coordinator.ReleaseStatus
+	Total    int            `json:"total_holds"`
+	Offset   int            `json:"offset"`
+	Next     map[string]any `json:"next_arguments,omitempty"`
+	Guidance string         `json:"guidance"`
+}
+
+func (s *Server) currentRelease(ctx context.Context, contract, digest, expected string, limit, offset int) (*currentReleasePage, error) {
+	if offset != 0 && (expected == "" || digest == "") {
+		return nil, domain.InvalidInput("use next_arguments from the current release check")
+	}
+	status, err := s.coordinator.ReleaseStatus(ctx, contract)
+	if err != nil {
+		return nil, err
+	}
+	if digest != "" && digest != status.Receipt.SHA256 {
+		return nil, domain.Conflict("RECEIPT_MISMATCH", "Check the receipt checksum and server.")
+	}
+	p := &currentReleasePage{ReleaseStatus: *status, Total: len(status.Holds), Offset: offset, Guidance: "Registry snapshot only. Use tessera release gate with independent pins immediately before deployment."}
+	if !status.Current {
+		p.Guidance = "Hold deployment. Check the active contracts and review changes with the affected owners."
+	}
+	// Recheck the entire publication on every page. The receipt stays the
+	// same when a caller appears, so it cannot pin the live hold list.
+	status.CheckedAt = time.Time{}
+	b, err := json.Marshal(status)
+	if err != nil {
+		return nil, err
+	}
+	token := fmt.Sprintf("%x", sha256.Sum256(b))
+	if expected != "" && expected != token {
+		return nil, domain.Conflict("RELEASE_STATUS_CHANGED", "The release status changed. Restart from the first page.")
+	}
+	start := min(offset, p.Total)
+	end := start + min(limit, p.Total-start)
+	p.Holds = status.Holds[start:end]
+	if end < p.Total {
+		p.Next = map[string]any{"section": "current", "contract_id": contract, "expected_sha256": status.Receipt.SHA256, "expected_status": token, "offset": end, "limit": limit}
 	}
 	return p, nil
 }

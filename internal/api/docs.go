@@ -338,6 +338,8 @@ const apiDocsHTML = `<!doctype html>
       <div class="endpoint"><div class="ep-head"><span class="method POST">POST</span><code class="path">/api/v1/services/{id}/publish</code></div><p class="desc">Publish contracts atomically (201) or open a blocking ChangeSet (202). To require the reviewed outcome, resend the same interfaces and force setting with the top-level <code>check_token</code> from your preview. On HTTP 409 <code>CHECK_STALE</code>, compare your draft with the current contract and check again.</p></div>
       <div class="endpoint"><div class="ep-head"><span class="method GET">GET</span><code class="path">/api/v1/interfaces/{id}/contracts</code></div><p class="desc">List version history for a service interface.</p></div>
       <div class="endpoint"><div class="ep-head"><span class="method GET">GET</span><code class="path">/api/v1/contracts/{id}</code></div><p class="desc">Retrieve an immutable published contract revision.</p></div>
+      <div class="endpoint"><div class="ep-head"><span class="method GET">GET</span><code class="path">/api/v1/contracts/{id}/release</code></div><p class="desc">Retrieve the recorded decision and evidence for the entire publication. Use <code>/api/v1/releases/{id}</code> for an exact receipt ID.</p></div>
+      <div class="endpoint"><div class="ep-head"><span class="method GET">GET</span><code class="path">/api/v1/contracts/{id}/release-status</code></div><p class="desc">Recheck published versions, owners and current consumer requirements. Read <code>current</code> and <code>holds</code> even on HTTP 200. Use <code>tessera release gate</code> to enforce independent deployment requirements.</p></div>
       <div class="endpoint"><div class="ep-head"><span class="method POST">POST</span><code class="path">/api/v1/diff</code></div><p class="desc">Stateless protocol-native diff between any two OpenAPI, Protobuf, or GraphQL specs (plus optional SLO guarantees).</p></div>
     </section>
 
@@ -345,6 +347,8 @@ const apiDocsHTML = `<!doctype html>
       <h2>Atomic ChangeSets &amp; Acknowledgments</h2>
       <div class="endpoint"><div class="ep-head"><span class="method GET">GET</span><code class="path">/api/v1/changesets</code></div><p class="desc">Search with <code>q</code> and filter by <code>service_id</code> or <code>status</code> before pagination.</p></div>
       <div class="endpoint"><div class="ep-head"><span class="method GET">GET</span><code class="path">/api/v1/changesets/{id}</code></div><p class="desc">Inspect migration plans, consumer responses, traffic coverage gaps and changes since the review began.</p></div>
+      <div class="endpoint"><div class="ep-head"><span class="method GET">GET</span><code class="path">/api/v1/changesets/{id}/release</code></div><p class="desc">Retrieve the publication, or pass <code>?phase=proposed</code> for the original proposal.</p></div>
+      <div class="endpoint"><div class="ep-head"><span class="method POST">POST</span><code class="path">/api/v1/changesets/{id}/approve-with-evidence</code></div><p class="desc">Send a consumer approval with signed checks in <code>attestations</code> and the previous acknowledgment ID or <code>none</code>.</p></div>
       <div class="endpoint"><div class="ep-head"><span class="method POST">POST</span><code class="path">/api/v1/changesets/{id}/acknowledge</code></div><p class="desc">Using a key for the consumer team, record a service response (<code>approved</code>, <code>migrating</code>, or <code>blocked</code>). Auto-publishes the ChangeSet once all blocking consumers approve and there are no traffic coverage gaps.</p></div>
       <div class="endpoint"><div class="ep-head"><span class="method POST">POST</span><code class="path">/api/v1/changesets/{id}/force-publish</code></div><p class="desc">Admin override to publish a pending ChangeSet with a mandatory audit-logged reason.</p></div>
       <div class="endpoint"><div class="ep-head"><span class="method POST">POST</span><code class="path">/api/v1/changesets/{id}/refresh</code></div><p class="desc">As the producer team or an administrator, replace a pending ChangeSet after consumer impact changes. The new review starts without approvals. For a newer contract, preview a rebase.</p></div>
@@ -669,6 +673,70 @@ paths:
         - { name: id, in: path, required: true, schema: { type: string } }
       responses:
         "200": { description: Contract detail }
+  /api/v1/contracts/{id}/release:
+    get:
+      summary: Read the receipt for the whole publication
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: Publication with evidence and recorded approvals }
+        "404": { description: No recorded publication }
+  /api/v1/releases/{id}:
+    get:
+      summary: Fetch a historical receipt by audit event ID
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: Original proposal or publication receipt }
+        "404": { description: No recorded receipt }
+  /api/v1/contracts/{id}/release-status:
+    get:
+      summary: Recheck the published group against the current registry
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200":
+          description: Inspect holds even on success. Traffic and required counts are available only when reassessed.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [receipt, checked_at, contract_id, service_id, environment, decision, interfaces, current, reassessed, required, has_observed_traffic, holds]
+                properties:
+                  receipt:
+                    type: object
+                    required: [id, sha256]
+                    properties:
+                      id: { type: string }
+                      sha256: { type: string }
+                  checked_at: { type: string, format: date-time }
+                  contract_id: { type: string }
+                  service_id: { type: string }
+                  environment: { type: string }
+                  decision: { type: string }
+                  interfaces: { type: integer }
+                  current: { type: boolean }
+                  reassessed: { type: boolean }
+                  required: { type: integer }
+                  has_observed_traffic: { type: boolean }
+                  holds:
+                    type: array
+                    items:
+                      type: object
+                      required: [code]
+                      properties:
+                        code: { type: string }
+                        interface_id: { type: string }
+                        active_contract_id: { type: string }
+                        consumer_id: { type: string }
+                        consumer: { type: string }
+                        operation: { type: string }
+                        source: { type: string }
+                        call_site: { type: string }
+                        field: { type: string }
+                        condition_id: { type: string }
+        "404": { description: No recorded publication }
+        "409": { description: Unable to verify or compare contracts }
   /api/v1/diff:
     post:
       summary: Stateless protocol-native contract diff
@@ -874,7 +942,9 @@ paths:
               type: object
               required: [trigger, expected_updated_at]
               properties:
-                trigger: { type: string, enum: [operation_change, interface_change, "off"] }
+                trigger: { type: string, enum: [operation_change, interface_change, signed_operation_change, signed_interface_change, "off"] }
+                verification_key: { type: string, description: Padded base64 Ed25519 public key for signed triggers }
+                expected_condition_id: { type: string, description: Required when replacing or clearing a signed condition }
                 expected_updated_at: { type: string, format: date-time }
       responses:
         "200": { description: Current declaration and condition }
@@ -910,6 +980,45 @@ paths:
         - { name: id, in: path, required: true, schema: { type: string } }
       responses:
         "200": { description: ChangeSet detail }
+  /api/v1/changesets/{id}/release:
+    get:
+      summary: Read a publication or the original proposal
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: phase, in: query, schema: { type: string, enum: [proposed, published], default: published } }
+      responses:
+        "200": { description: Receipt for the requested phase }
+        "404": { description: No receipt recorded for that phase }
+  /api/v1/changesets/{id}/approve-with-evidence:
+    post:
+      summary: Approve for the consumer with signed checks
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [consumer_service_id, response, expected_acknowledgment_id, attestations]
+              properties:
+                consumer_service_id: { type: string }
+                response: { type: string, enum: [approved] }
+                expected_acknowledgment_id: { type: string, description: Previous ID or none }
+                notes: { type: string }
+                attestations:
+                  type: array
+                  minItems: 1
+                  items:
+                    type: object
+                    required: [statement, signature]
+                    properties:
+                      statement: { type: object, description: Exact statement from the consumer signing job }
+                      signature: { type: string }
+      responses:
+        "200": { description: Recorded approval and any published contracts }
+        "403": { description: Requires the current consumer team }
+        "409": { description: Approval or review changed }
   /api/v1/changesets/{id}/acknowledge:
     post:
       summary: Submit consumer acknowledgment for a ChangeSet

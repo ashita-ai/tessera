@@ -93,14 +93,15 @@ var tools = []toolSpec{
 	},
 	{
 		Name:        "tessera_release",
-		Description: "Explain a recorded release. Supply exactly one contract_id, changeset_id or receipt_id. Counts of unmet requirements cover the full decision. Evidence rows may overlap. Do not sum traffic. Use next_arguments for more.",
+		Description: "Explain a recorded release by contract_id, changeset_id or receipt_id. For current holds on the entire publication use contract_id with section=current. Historical counts cover the full decision. Evidence rows overlap. Use next_arguments for more.",
 		InputSchema: schema(map[string]any{
 			"contract_id":     textArg("Exact contract ID from tessera_inspect_service."),
 			"changeset_id":    textArg("Review ID. Defaults to the publication, never a pending proposal."),
 			"receipt_id":      textArg("Immutable receipt ID from a review, publication or audit event."),
 			"phase":           map[string]any{"type": "string", "enum": []string{"proposed", "published"}, "description": "With changeset_id only."},
 			"expected_sha256": textArg("Fail if the recorded checksum differs."),
-			"section":         map[string]any{"type": "string", "enum": []string{"evidence", "obligations", "interfaces", "coverage_gaps"}, "default": "evidence"},
+			"section":         map[string]any{"type": "string", "enum": []string{"evidence", "obligations", "interfaces", "coverage_gaps", "current"}, "default": "evidence"},
+			"expected_status": textArg("Live status digest from next_arguments for section=current."),
 			"consumer_id":     textArg("Exact consumer ID for evidence or obligations."),
 			"operation":       textArg("Exact evidence operation key."),
 			"interface_id":    textArg("Exact evidence interface ID."),

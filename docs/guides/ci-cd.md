@@ -327,6 +327,33 @@ Use `--require-authenticated` to require the recorded proposal or publishing cre
 
 A digest cannot authenticate its own source. Taking the expected digest from the file being checked defeats substitution detection. This check makes a statement about a recorded publication. Before rolling out, confirm the intended environment, current active version and identity of the artifact being deployed. Receipt verification does not run consumer tests or enforce an external deployment by itself.
 
+### Recheck the registry at rollout
+
+An old receipt can still verify after another version replaces it. Make the deploy step depend on a successful exit from `release gate`. Point `TESSERA_URL` at the trusted registry and provide read credentials when required. Pin the producer **ID**, environment, contract ID and receipt digest in the deployment job. Include the same optional checks as for `release verify`. This example also requires Billing's signature on a specific report.
+
+```sh
+tessera release gate --service "$ORDERS_ID" --environment production \
+  --contract "$CONTRACT_ID" --sha256 "$RECEIPT_SHA256" \
+  --require-authenticated --require-baseline \
+  --commit "$GIT_SHA" --spec orders.yaml \
+  --trusted-key "$BILLING_ID=billing.pub.pem" --report invoices.xml \
+  -f json
+```
+
+The client verifies the historical publication first. The server then checks **all** contracts published together in one registry snapshot. A newer sibling version stops rollout. For an active publication the server compares each contract with its original baseline, including operations that disappeared. It evaluates today's dependencies, conditions, owners and observed traffic. A changed call count alone leaves the review intact.
+
+| Example hold | Next check |
+|---|---|
+| `superseded` | Compare the active contract ID to the artifact. Recover the intended publication from the trusted build record. |
+| `new_consumer` or `impact_changed` | Follow the operation, affected field or call site to the current consumer. Check whether its usage changed. |
+| `conditions_changed` or `scope_removed` | Review the declaration history with its owner. Removing a condition cannot retroactively satisfy it. |
+| `producer_transferred` or `consumer_transferred` | Confirm the current team's authority and obtain a fresh decision. |
+| `unidentified_callers` | Investigate the observed operation and identify the missing caller. |
+
+Holds go to stdout with a nonzero exit. A wrong pin, missing receipt, unsupported server or comparison failure also fails the command. Stop on any error. A historical response cannot be edited to clear a hold. Correct inaccurate registrations and rerun, or arrange a reviewed replacement and verify its own receipt. The server can evaluate only the evidence available to it. An uninstrumented external client may be invisible.
+
+The check reports the state at `checked_at`. It neither reserves that state nor observes your deployed binaries. Serialize competing deployments, run the check immediately before rollout and verify the artifact independently. In the browser, use **Version History & Spec → Release evidence → Check current status** to inspect the same registry snapshot for a contract. The browser does not apply the independent pins from your job.
+
 ### Handle a stale review in automation
 
 With `--format json`, command results go to stdout. Operational errors go to stderr as a JSON object with an `error` message, a `code` when available and a numeric `status` for structured HTTP errors. Both the local publication check and the final server check report `CHECK_STALE`. A failed policy verdict such as a breaking change stays on stdout and exits nonzero.

@@ -529,6 +529,16 @@ func (s *Server) handleGetContract(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, c)
 }
 
+func (s *Server) handleReleaseStatus(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	result, err := s.coordinator.ReleaseStatus(r.Context(), r.PathValue("contract"))
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, result)
+}
+
 func (s *Server) handleGetReceipt(w http.ResponseWriter, r *http.Request) {
 	q := store.ReleaseLookup{ID: r.PathValue("receipt"), ContractID: r.PathValue("contract"), ChangeSetID: r.PathValue("review")}
 	if phases, ok := r.URL.Query()["phase"]; ok {

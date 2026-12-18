@@ -1,4 +1,4 @@
-import type { ReceiptRef } from "./api";
+import type { ReceiptRef, ReleaseStatus } from "./api";
 
 export interface EvidenceRow {
   consumer?: string;
@@ -15,13 +15,16 @@ export interface EvidenceRow {
   affected_fields?: string[];
 }
 
-interface RecordedDecision {
+export interface RecordedDecision {
   version: number;
   id: string;
-  changeset_id: string;
+  changeset_id?: string;
+  service_id: string;
+  environment: string;
+  interfaces: { id: string; contract_id?: string; name: string; version: string; baseline_version?: string }[];
   recorded_at: string;
   phase: "proposed" | "published";
-  decision: "pending" | "approved" | "overridden";
+  decision: "pending" | "approved" | "automatic" | "overridden";
   obligations: {
     consumer: string;
     consumer_id: string;
@@ -44,6 +47,51 @@ interface RecordedDecision {
     unreadable_baselines?: string[];
     rows: EvidenceRow[] | null;
   };
+}
+
+export function contractDecision(raw: string, contract: string): { receipt: ReceiptRef; doc: RecordedDecision } {
+  const { id, sha256, document: doc } = JSON.parse(raw);
+  if (!contract || !id || !sha256 || doc?.id !== id || doc.version !== 1 || doc.phase !== "published" ||
+      !["approved", "automatic", "overridden"].includes(doc.decision) ||
+      !Array.isArray(doc.interfaces) || !doc.interfaces.some((i: { contract_id: string }) => i.contract_id === contract) ||
+      !Array.isArray(doc.obligations) || !doc.evidence || !(doc.evidence.rows === null || Array.isArray(doc.evidence.rows))) {
+    throw new Error("This receipt does not match the selected contract.");
+  }
+  return { receipt: { id, sha256 }, doc };
+}
+
+export function checkStatus(s: ReleaseStatus, contract: string, ref: ReceiptRef, doc: RecordedDecision) {
+  if (!contract || doc.phase !== "published" || !doc.interfaces.some((i) => i.contract_id === contract) ||
+      s.receipt?.id !== ref.id || s.receipt.sha256 !== ref.sha256 || s.contract_id !== contract ||
+      s.service_id !== doc.service_id || s.environment !== doc.environment || s.decision !== doc.decision ||
+      s.interfaces !== doc.interfaces.length || !Number.isFinite(Date.parse(s.checked_at)) ||
+      !Array.isArray(s.holds) || s.current !== (s.holds.length === 0) || (s.current && s.reassessed !== true)) {
+    throw new Error("Unable to confirm status for this publication. Check the server and refresh the page.");
+  }
+  return s;
+}
+
+const holds: Record<string, string> = {
+  superseded: "A newer contract is active",
+  override: "An override bypassed review",
+  unverified_publication: "Publication evidence could not be verified",
+  producer_missing: "The producer is no longer registered",
+  producer_changed: "The producer name or environment changed",
+  producer_transferred: "The producer changed teams",
+  consumer_transferred: "The consumer changed teams",
+  interface_missing: "An interface is no longer registered",
+  interface_changed: "An interface or compatibility policy changed",
+  comparison_changed: "The current engine reached a different conclusion",
+  unidentified_callers: "Observed calls have no identified consumer",
+  unknown_callers: "Caller coverage is unknown",
+  new_consumer: "An additional consumer requires review",
+  conditions_changed: "Consumer requirements changed",
+  impact_changed: "The impact on this consumer changed",
+  scope_removed: "A previously required consumer is outside the current review",
+};
+
+export function explainHold(code: string) {
+  return Object.hasOwn(holds, code) ? holds[code] : "Review required";
 }
 
 export function recordedDecision(raw: string, ref: ReceiptRef, review: string, published: boolean): RecordedDecision {

@@ -77,10 +77,12 @@ func reviewRequirements(deps []domain.ServiceDependency, changes []changeScope) 
 }
 
 func sameRequirements(a, b []domain.ReviewRequirement) bool {
-	return slices.EqualFunc(a, b, func(x, y domain.ReviewRequirement) bool {
-		return x.ReleaseCondition == y.ReleaseCondition && x.DependencyID == y.DependencyID && x.InterfaceID == y.InterfaceID &&
-			x.InterfaceName == y.InterfaceName && x.Operation == y.Operation && slices.Equal(x.UsedFields, y.UsedFields)
-	})
+	return slices.EqualFunc(a, b, sameRequirement)
+}
+
+func sameRequirement(x, y domain.ReviewRequirement) bool {
+	return x.ReleaseCondition == y.ReleaseCondition && x.DependencyID == y.DependencyID && x.InterfaceID == y.InterfaceID &&
+		x.InterfaceName == y.InterfaceName && x.Operation == y.Operation && slices.Equal(x.UsedFields, y.UsedFields)
 }
 
 func requirementStep(req domain.ReviewRequirement) domain.MigrationStep {

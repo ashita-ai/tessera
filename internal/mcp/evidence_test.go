@@ -205,7 +205,43 @@ func TestInspectThenCheck(t *testing.T) {
 	if release.Unmet != 0 || release.Required != 1 || release.Decision != "approved" || release.UnauthenticatedApprovals != 1 || release.Proposal == nil || *release.Proposal != p.Receipt {
 		t.Fatal(release)
 	}
+	live := map[string]any{"contract_id": contracts[0].ID, "section": "current", "limit": 1, "expected_sha256": release.Receipt.SHA256}
+	var checked currentReleasePage
+	check := call(t, s, "tessera_release", live, &checked)
+	if !checked.Current || checked.Required != 1 || checked.Total != 0 || !checked.HasObservedTraffic || strings.Contains(check, "type Query") {
+		t.Fatal(check)
+	}
+	addCaller := func(name string) {
+		t.Helper()
+		svc := &domain.Service{Name: name}
+		if err := s.store.CreateService(ctx, svc); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.store.UpsertDependency(ctx, &domain.ServiceDependency{ProducerServiceID: provider.ID, ConsumerServiceID: svc.ID, Source: domain.SourceStatic, OperationKey: "Query.sku"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	addCaller("reader")
+	addCaller("index")
+	var blocked, more currentReleasePage
+	call(t, s, "tessera_release", live, &blocked)
+	if blocked.Current || blocked.Total != 2 || len(blocked.Holds) != 1 || blocked.Holds[0].Operation != "Query.sku" || blocked.Next == nil {
+		t.Fatal(blocked)
+	}
+	call(t, s, "tessera_release", blocked.Next, &more)
+	if more.Current || more.Offset != 1 || more.Total != 2 || len(more.Holds) != 1 || more.Holds[0].ConsumerID == blocked.Holds[0].ConsumerID || more.Next != nil {
+		t.Fatal(more)
+	}
+	addCaller("reporting")
+	if msg := call(t, s, "tessera_release", blocked.Next, nil); !strings.Contains(msg, "RELEASE_STATUS_CHANGED") {
+		t.Fatal(msg)
+	}
 	for _, invalid := range []map[string]any{
+		{"contract_id": contracts[0].ID, "section": "current", "consumer_id": client.ID},
+		{"contract_id": contracts[0].ID, "section": "current", "offset": 1},
+		{"contract_id": contracts[0].ID, "section": "current", "expected_sha256": p.Receipt.SHA256},
+		{"changeset_id": id, "section": "current"},
+		{"contract_id": contracts[0].ID, "expected_status": "stale"},
 		{}, {"receipt_id": p.Receipt.ID, "changeset_id": id}, {"receipt_id": p.Receipt.ID, "phase": "proposed"},
 		{"changeset_id": id, "expected_sha256": p.Receipt.SHA256}, {"changeset_id": id, "section": "obligations", "operation": "Query.sku"},
 		{"receipt_id": p.Receipt.ID, "section": "interfaces", "consumer_id": client.ID},

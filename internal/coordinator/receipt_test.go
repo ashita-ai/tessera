@@ -151,6 +151,7 @@ func TestOverriddenReceiptKeepsUnmetObligations(t *testing.T) {
 				if doc.Decision != "overridden" || len(doc.Obligations) != 1 || doc.Obligations[0].Satisfied || (!direct && doc.Obligations[0].Response != domain.AckBlocked) {
 					t.Fatal(doc)
 				}
+				checkRelease(t, c, contracts[0].ID, "override")
 			}
 		})
 	}

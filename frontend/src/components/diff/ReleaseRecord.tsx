@@ -1,9 +1,13 @@
 import { useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
-import { api, type ReceiptRef } from "@/lib/api";
-import { explainEvidence, recordedDecision } from "@/lib/release";
+import { api, ApiError, type ReceiptRef } from "@/lib/api";
+import { checkStatus, contractDecision, explainEvidence, explainHold, recordedDecision, type RecordedDecision } from "@/lib/release";
 import { extractErrorMessage, formatTimestamp } from "@/lib/utils";
+
+function count(n: number, label: string) {
+  return n.toLocaleString() + " " + label + (n === 1 ? "" : "s");
+}
 
 export function ReleaseRecord({ review, proposal, publication }: {
   review: string;
@@ -42,9 +46,76 @@ export function ReleaseRecord({ review, proposal, publication }: {
   );
 }
 
+export function ContractRelease({ contract }: { contract: string }) {
+  const [open, setOpen] = useState(false);
+  const { data, error } = useQuery({
+    queryKey: ["contract-receipt", contract],
+    enabled: open,
+    queryFn: async () => {
+      const raw = await api.getContractReceipt(contract);
+      return { raw, ...contractDecision(raw, contract) };
+    },
+    retry: false,
+    staleTime: Infinity,
+  });
+  return <section aria-label="Release evidence" className="rounded-lg border border-line bg-bg p-3 text-xs [overflow-wrap:anywhere]">
+    <button type="button" className="flex w-full flex-wrap justify-between gap-2 text-left text-t1" aria-expanded={open}
+      onClick={() => setOpen(!open)}>
+      <span className="font-medium">Release evidence</span>
+      <span className="text-accent">{open ? "Hide details ↑" : "Inspect decision ↓"}</span>
+    </button>
+    {open && <div className="mt-3 space-y-3 border-t border-line pt-3">
+      {error instanceof ApiError && error.status === 404 ? <p className="text-t2">No stored receipt for this revision. The original decision is unknown.</p>
+        : error ? <p role="alert" className="text-amber">{extractErrorMessage(error)}</p>
+        : data ? <Evidence {...data} contract={contract} /> : <p role="status">Loading recorded decision…</p>}
+    </div>}
+  </section>;
+}
+
+function CurrentStatus({ doc, receipt, contract }: { doc: RecordedDecision; receipt: ReceiptRef; contract: string }) {
+  const [limit, setLimit] = useState(5);
+  const check = useMutation({
+    mutationFn: async () => checkStatus(await api.getReleaseStatus(contract), contract, receipt, doc),
+    retry: false,
+  });
+  const status = check.data;
+  return <div className="space-y-2 rounded-lg border border-line p-3">
+    <div className="flex flex-wrap items-center justify-between gap-2">
+      <span className="font-medium text-t1">Current registry · {doc.environment}</span>
+      <button type="button" disabled={check.isPending} className="rounded-md border border-line px-3 py-1.5 font-medium text-accent hover:border-accent"
+        onClick={() => { setLimit(5); check.mutate(); }}>
+        {check.isPending ? "Checking…" : status ? "Check again" : "Check current status"}
+      </button>
+    </div>
+    {check.error ? <p role="alert" className="text-amber">
+      {check.error instanceof ApiError && check.error.status === 404
+        ? "Current status unavailable. Check the server version and contract ID before rollout."
+        : extractErrorMessage(check.error)}
+    </p>
+      : status ? <div role="status" className="space-y-2 text-t2">
+        <p className={status.current ? "text-t1" : "text-amber"}>
+          {status.current ? "No holds found" : "Hold deployment"} · {formatTimestamp(status.checked_at)}
+        </p>
+        <p>{status.reassessed
+          ? count(status.interfaces, "interface") + " checked · " + count(status.required, "required consumer") + "."
+          : "Consumer impact was not reassessed."} This snapshot cannot confirm what is running.</p>
+        {status.holds.length > 0 && <ul className="divide-y divide-line">
+          {status.holds.slice(0, limit).map((h, i) => {
+            const iface = doc.interfaces.find((v) => v.id === h.interface_id);
+            return <li key={i} className="space-y-1 py-2">
+              <p className="font-medium text-t1">{explainHold(h.code)}</p>
+              {h.consumer_id && <Link className="text-accent hover:underline" to={"/services/" + encodeURIComponent(h.consumer_id)}>{h.consumer || h.consumer_id}</Link>}
+              <p className="font-mono text-[11px]">{[iface?.name, h.operation, h.field, h.source, h.call_site].filter(Boolean).join(" · ")}</p>
+              {h.active_contract_id && <p>Active contract · {h.active_contract_id}</p>}
+            </li>;
+          })}
+        </ul>}
+        {status.holds.length > limit && <button type="button" className="text-accent" onClick={() => setLimit(limit + 5)}>More holds ({status.holds.length - limit})</button>}
+      </div> : <p className="text-t2">Recheck every contract in this publication against current callers and review requirements.</p>}
+  </div>;
+}
+
 function Decision({ receipt, review, published }: { receipt: ReceiptRef; review: string; published: boolean }) {
-  const [limit, setLimit] = useState(8);
-  const [filter, setFilter] = useState("");
   const { data, error } = useQuery({
     queryKey: ["release", review, receipt.id, receipt.sha256, published],
     queryFn: async () => {
@@ -56,7 +127,13 @@ function Decision({ receipt, review, published }: { receipt: ReceiptRef; review:
   });
   if (error) return <p role="alert" className="text-amber">{extractErrorMessage(error)}</p>;
   if (!data) return <p role="status">Loading recorded decision…</p>;
-  const { doc, raw } = data;
+  return <Evidence {...data} receipt={receipt} contract={data.doc.interfaces?.[0]?.contract_id} />;
+}
+
+function Evidence({ doc, raw, receipt, contract }: { doc: RecordedDecision; raw: string; receipt: ReceiptRef; contract?: string }) {
+  const [limit, setLimit] = useState(8);
+  const [filter, setFilter] = useState("");
+  const published = doc.phase === "published";
   const e = doc.evidence;
   const rows = e.rows ?? [];
   const matches = rows.filter((r) => [r.consumer, r.operation, r.source, r.interface_name, r.call_site]
@@ -76,16 +153,17 @@ function Decision({ receipt, review, published }: { receipt: ReceiptRef; review:
     <div className="flex flex-wrap items-start justify-between gap-3">
       <div className="space-y-1">
         <h3 className={override ? "font-medium text-amber" : "font-medium text-t1"}>
-          {published
+          {doc.decision === "automatic" ? "Published automatically" : published
             ? (override ? "Override recorded" : "Published after approval") + " · " + approved.length + "/" + blocking.length + " required approvals"
             : "Proposal snapshot · See the review for subsequent responses"}
         </h3>
-        <p className="text-t2">{formatTimestamp(doc.recorded_at)} · {e.dependencies} dependency records · {e.outside_scope} outside scope · {e.retired} retired</p>
+        <p className="text-t2">{formatTimestamp(doc.recorded_at)} · {count(e.dependencies, "dependency record")} · {e.outside_scope} outside scope · {e.retired} retired</p>
       </div>
       <button type="button" className="rounded-md border border-line px-3 py-1.5 font-medium text-accent hover:border-accent" onClick={download}>
         Download receipt
       </button>
     </div>
+    {published && contract && <CurrentStatus contract={contract} receipt={receipt} doc={doc} />}
     {published && blocking.length > 0 && <ul className="flex flex-wrap gap-2">
       {blocking.map((o) => <li key={o.consumer_id} className="min-w-0 rounded-md border border-line bg-bg px-2 py-1.5 text-t2 [overflow-wrap:anywhere]">
         <Link className="font-medium text-accent hover:underline" to={"/services/" + encodeURIComponent(o.consumer_id)}>{o.consumer}</Link>
@@ -110,7 +188,7 @@ function Decision({ receipt, review, published }: { receipt: ReceiptRef; review:
       {!!e.unreadable_baselines?.length && <p>Unreadable previous contracts · {e.unreadable_baselines.join(", ")}</p>}
       {!!doc.coverage_gaps?.length && <p>Unidentified traffic · {doc.coverage_gaps.join(", ")}</p>}
       {e.unmatched_observations > 0 && <p>{e.unmatched_observations} observed operations had no contract match.</p>}
-      <p className="text-t3">{e.has_observed_traffic ? "Traffic counts may overlap across evidence sources." : "No observed traffic recorded. Actual usage remains unknown."}</p>
+      <p className="text-t3">{e.has_observed_traffic ? "Traffic counts may overlap across evidence sources." : "No traffic recorded at the time of this decision. Actual usage was unknown."}</p>
     </div>
     {rows.length > 0 ? <div className="space-y-2">
       <div className="flex flex-wrap items-center justify-between gap-2">

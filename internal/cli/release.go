@@ -10,6 +10,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/spf13/cobra"
 
@@ -89,21 +90,38 @@ func newReleaseCmd() *cobra.Command {
 	show.Flags().StringVar(&review, "changeset", "", "ChangeSet ID (defaults to the publication)")
 	show.Flags().BoolVar(&proposed, "proposed", false, "Show original proposal evidence")
 	show.MarkFlagsMutuallyExclusive("receipt", "contract", "changeset")
+	root.AddCommand(show, newReleaseVerificationCmd(&format, false), newReleaseVerificationCmd(&format, true), newAttestCmd(), newVerifyCheckCmd(&format))
+	return root
+}
+
+func newReleaseVerificationCmd(format *string, live bool) *cobra.Command {
+	var server, key, service, environment string
 	var policy coordinator.ReleasePolicy
 	var file, spec string
 	var trustedKeys, reports []string
-	verify := &cobra.Command{
-		Use: "verify", Short: "Check a saved JSON publication offline against a pinned digest and contract ID", Args: cobra.NoArgs,
+	cmd := &cobra.Command{Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if file == "" || policy.SHA256 == "" || policy.ContractID == "" {
-				return fmt.Errorf("provide --file, --sha256 and --contract")
-			}
 			if cmd.Flags().Changed("commit") && strings.TrimSpace(policy.CommitSHA) == "" {
 				return fmt.Errorf("--commit cannot be empty")
 			}
-			raw, err := os.ReadFile(file)
-			if err != nil {
-				return err
+			var raw json.RawMessage
+			if live {
+				if !commandID.MatchString(policy.ContractID) || policy.SHA256 == "" || strings.TrimSpace(service) == "" || strings.TrimSpace(environment) == "" {
+					return fmt.Errorf("provide --contract, --sha256, --service and --environment")
+				}
+				path := "/api/v1/contracts/" + url.PathEscape(policy.ContractID) + "/release"
+				if err := serverJSON(cmd.Context(), http.MethodGet, server, key, path, nil, &raw); err != nil {
+					return err
+				}
+			} else {
+				if file == "" || policy.SHA256 == "" || policy.ContractID == "" {
+					return fmt.Errorf("provide --file, --sha256 and --contract")
+				}
+				b, err := os.ReadFile(file)
+				if err != nil {
+					return err
+				}
+				raw = b
 			}
 			r, err := coordinator.DecodeReceipt(raw)
 			if err != nil {
@@ -123,25 +141,82 @@ func newReleaseCmd() *cobra.Command {
 			if err := r.Verify(policy); err != nil {
 				return &commandError{Code: "RELEASE_REJECTED", Message: err.Error()}
 			}
-			if format == "json" {
+			if live {
+				if service != r.Document.ServiceID || environment != r.Document.Environment {
+					return &commandError{Code: "RELEASE_REJECTED", Message: "publication does not match the expected service ID and environment"}
+				}
+				return checkLiveRelease(cmd, server, key, policy.ContractID, r, *format)
+			}
+			if *format == "json" {
 				return writeJSON(cmd.OutOrStdout(), map[string]any{"verified": true, "receipt": r.ReceiptRef, "contract_id": policy.ContractID, "decision": r.Document.Decision})
 			}
 			fmt.Fprintf(cmd.OutOrStdout(), "Verified %s publication for %s against receipt %s.\n", r.Document.Decision, policy.ContractID, r.ID)
 			return nil
 		},
 	}
-	verify.Flags().StringVar(&file, "file", "", "Original JSON from tessera release show -f json")
-	verify.Flags().StringVar(&policy.SHA256, "sha256", "", "Independently saved receipt checksum (required)")
-	verify.Flags().StringVar(&policy.ContractID, "contract", "", "Expected published contract ID (required)")
-	verify.Flags().StringVar(&policy.CommitSHA, "commit", "", "Expected producer commit")
-	verify.Flags().StringVar(&spec, "spec", "", "Compare exact submitted bytes, including any protobuf bundle")
-	verify.Flags().StringArrayVar(&policy.Consumers, "consumer", nil, "Require this consumer service ID to have approved the publication (repeatable)")
-	verify.Flags().BoolVar(&policy.RequireBaseline, "require-baseline", false, "Require readable prior versions for every published interface")
-	verify.Flags().BoolVar(&policy.RequireAuthenticated, "require-authenticated", false, "Require recorded credentials for publication and approvals")
-	verify.Flags().StringArrayVar(&trustedKeys, "trusted-key", nil, "Require a signed check by CONSUMER_ID=PUBLIC_KEY_FILE (repeatable)")
-	verify.Flags().StringArrayVar(&reports, "report", nil, "Check local report bytes against each --trusted-key in order")
-	root.AddCommand(show, verify, newAttestCmd(), newVerifyCheckCmd(&format))
-	return root
+
+	if live {
+		cmd.Use = "gate"
+		cmd.Short = "Verify a pinned receipt and recheck the entire publication on the server"
+		addServerFlags(cmd, &server, &key)
+		cmd.Flags().StringVar(&service, "service", "", "Exact producer service ID (required)")
+		cmd.Flags().StringVar(&environment, "environment", "", "Expected environment (required)")
+	} else {
+		cmd.Use = "verify"
+		cmd.Short = "Check a saved JSON publication offline against a pinned digest and contract ID"
+		cmd.Flags().StringVar(&file, "file", "", "Original JSON from tessera release show -f json")
+	}
+	cmd.Flags().StringVar(&policy.SHA256, "sha256", "", "Independently saved receipt checksum (required)")
+	cmd.Flags().StringVar(&policy.ContractID, "contract", "", "Expected published contract ID (required)")
+	cmd.Flags().StringVar(&policy.CommitSHA, "commit", "", "Expected producer commit")
+	cmd.Flags().StringVar(&spec, "spec", "", "Compare exact submitted bytes, including any protobuf bundle")
+	cmd.Flags().StringArrayVar(&policy.Consumers, "consumer", nil, "Require this consumer service ID to have approved the publication (repeatable)")
+	cmd.Flags().BoolVar(&policy.RequireBaseline, "require-baseline", false, "Require readable prior versions for every published interface")
+	cmd.Flags().BoolVar(&policy.RequireAuthenticated, "require-authenticated", false, "Require recorded credentials for publication and approvals")
+	cmd.Flags().StringArrayVar(&trustedKeys, "trusted-key", nil, "Require a signed check by CONSUMER_ID=PUBLIC_KEY_FILE (repeatable)")
+	cmd.Flags().StringArrayVar(&reports, "report", nil, "Check local report bytes against each --trusted-key in order")
+	return cmd
+}
+
+func checkLiveRelease(cmd *cobra.Command, server, key, id string, r *coordinator.ReleaseReceipt, format string) error {
+	path := "/api/v1/contracts/" + url.PathEscape(id) + "/release-status"
+	var s coordinator.ReleaseStatus
+	if err := serverJSON(cmd.Context(), http.MethodGet, server, key, path, nil, &s); err != nil {
+		return err
+	}
+	d := r.Document
+	if s.Receipt != r.ReceiptRef || s.ContractID != id || s.ServiceID != d.ServiceID || s.Environment != d.Environment || s.Decision != d.Decision || s.Interfaces != len(d.Interfaces) ||
+		s.CheckedAt.IsZero() || s.Holds == nil || s.Current != (len(s.Holds) == 0) || s.Current && !s.Reassessed {
+		return &commandError{Code: "RELEASE_STATUS_INVALID", Message: "server did not return a consistent status for the pinned publication"}
+	}
+	out := cmd.OutOrStdout()
+	if format == "json" {
+		if err := writeJSON(out, s); err != nil {
+			return err
+		}
+	} else {
+		verdict := "Hold"
+		if s.Current {
+			verdict = "Current"
+		}
+		fmt.Fprintf(out, "%s · %s in %s · %d interface(s) · %s\n", verdict, d.Service, d.Environment, s.Interfaces, s.CheckedAt.Format(time.RFC3339Nano))
+		for _, h := range s.Holds {
+			fmt.Fprintf(out, "  %s", h.Code)
+			for _, item := range [][2]string{{"interface", h.InterfaceID}, {"active contract", h.ActiveContractID}, {"consumer", h.ConsumerID}, {"operation", h.Operation}, {"field", h.Field}, {"condition", h.ConditionID}, {"source", h.Source}, {"site", h.CallSite}} {
+				if item[1] != "" {
+					fmt.Fprintf(out, "  %s %s", item[0], item[1])
+				}
+			}
+			fmt.Fprintln(out)
+		}
+		if !s.Current {
+			fmt.Fprintln(out, "Review the active contracts and current consumer requirements before deployment.")
+		}
+	}
+	if !s.Current {
+		return ErrReviewRequired
+	}
+	return nil
 }
 
 func printReleaseEvidence(out io.Writer, e *coordinator.ReleaseEvidence) {

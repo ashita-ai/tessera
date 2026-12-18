@@ -68,5 +68,21 @@ func TestAuthenticatedReceiptLifecycle(t *testing.T) {
 		if fetch(path+"/release?phase=proposed").SHA256 != draft.SHA256 {
 			t.Fatal("proposal mutated")
 		}
+		live := "contracts/" + final.Document.Interfaces[0].ContractID + "/release-status"
+		f.send("unknown", "GET", live, "", 401)
+		f.send("consumer", "GET", "contracts/missing/release-status", "", 404)
+		for _, role := range []string{"", "consumer", "producer"} {
+			if role != "" {
+				svc, err := f.store.GetService(t.Context(), f.services[role])
+				f.must(err)
+				svc.OwnerTeamID = f.keys["other"].TeamID
+				f.must(f.store.UpdateService(t.Context(), svc))
+			}
+			var status coordinator.ReleaseStatus
+			f.must(json.Unmarshal([]byte(f.send("other", "GET", live, "", 200)), &status))
+			if status.Receipt != final.ReceiptRef || status.Current != (role == "") || role != "" && (len(status.Holds) != 1 || status.Holds[0].Code != role+"_transferred") {
+				t.Fatal(status)
+			}
+		}
 	})
 }

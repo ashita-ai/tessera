@@ -626,6 +626,34 @@ export interface ReceiptRef {
   sha256: string;
 }
 
+export interface ReleaseHold {
+  code: string;
+  interface_id?: string;
+  active_contract_id?: string;
+  consumer_id?: string;
+  consumer?: string;
+  operation?: string;
+  source?: string;
+  call_site?: string;
+  field?: string;
+  condition_id?: string;
+}
+
+export interface ReleaseStatus {
+  receipt: ReceiptRef;
+  contract_id: string;
+  service_id: string;
+  environment: string;
+  decision: string;
+  interfaces: number;
+  current: boolean;
+  reassessed: boolean;
+  required: number;
+  has_observed_traffic: boolean;
+  checked_at: string;
+  holds: ReleaseHold[];
+}
+
 export interface ChangeSetDetailResponse {
   proposal_receipt?: ReceiptRef;
   publication_receipt?: ReceiptRef;
@@ -1244,6 +1272,8 @@ export const api = {
     req<{ changesets: ChangeSet[] }>(`/api/v1/changesets${buildQuery(params ?? {})}`),
   // Keep the original export for offline checks, including large integers and escapes.
   getReceipt: (id: string) => req<string>(`/api/v1/releases/${encodeURIComponent(id)}`, {}, "text"),
+  getContractReceipt: (id: string) => req<string>(`/api/v1/contracts/${encodeURIComponent(id)}/release`, {}, "text"),
+  getReleaseStatus: (id: string) => req<ReleaseStatus>(`/api/v1/contracts/${encodeURIComponent(id)}/release-status`, { cache: "no-store" }),
   getChangeSet: (id: string) => req<ChangeSetDetailResponse>(`/api/v1/changesets/${encodeURIComponent(id)}`),
   acknowledgeChangeSet: (
     id: string,
