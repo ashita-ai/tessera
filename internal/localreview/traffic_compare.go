@@ -17,42 +17,46 @@ import (
 // Only row numbers, counts and matched source coordinates survive the call.
 // Neither the supplied templates nor the comparison are written to storage.
 type TrafficComparison struct {
-	expectedBase       string
-	ID                 string            `json:"traffic_id"`
-	Scope              string            `json:"scope"`
-	Commit             string            `json:"commit,omitempty"`
-	Base               string            `json:"base_commit,omitempty"`
-	Previous           TrafficTotals     `json:"previous"`
-	Current            TrafficTotals     `json:"current"`
-	Paired             int               `json:"paired_groups"`
-	Total              int               `json:"total_groups"`
-	Matched            int               `json:"filtered_groups"`
-	Offset             int               `json:"offset"`
-	Results            []TrafficChange   `json:"results"`
-	UncheckedArguments map[string]any    `json:"unchecked_arguments,omitempty"`
-	UnlistedArguments  map[string]any    `json:"unlisted_arguments,omitempty"`
-	Next               map[string]any    `json:"next_arguments,omitempty"`
-	Preflight          *TrafficPreflight `json:"preflight_arguments,omitempty"`
-	OmittedSites       int               `json:"omitted_locations,omitempty"`
-	Unknowns           []string          `json:"unknowns"`
+	MissingCallerArguments map[string]any `json:"missing_caller_arguments,omitempty"`
+	expectedBase           string
+	ID                     string            `json:"traffic_id"`
+	Scope                  string            `json:"scope"`
+	Commit                 string            `json:"commit,omitempty"`
+	Base                   string            `json:"base_commit,omitempty"`
+	Previous               TrafficTotals     `json:"previous"`
+	Current                TrafficTotals     `json:"current"`
+	Paired                 int               `json:"paired_groups"`
+	Total                  int               `json:"total_groups"`
+	Matched                int               `json:"filtered_groups"`
+	Offset                 int               `json:"offset"`
+	Results                []TrafficChange   `json:"results"`
+	UncheckedArguments     map[string]any    `json:"unchecked_arguments,omitempty"`
+	UnlistedArguments      map[string]any    `json:"unlisted_arguments,omitempty"`
+	Next                   map[string]any    `json:"next_arguments,omitempty"`
+	Preflight              *TrafficPreflight `json:"preflight_arguments,omitempty"`
+	OmittedSites           int               `json:"omitted_locations,omitempty"`
+	Unknowns               []string          `json:"unknowns"`
 }
 
 type TrafficTotals struct {
-	ResponseCoverage ResponseCoverage `json:"response_coverage"`
-	Checked          int64            `json:"responses_checked"`
-	Unlisted         int64            `json:"responses_unlisted"`
-	Records          int64            `json:"records"`
-	Matched          int64            `json:"matched"`
-	Ambiguous        int64            `json:"ambiguous"`
-	Unmatched        int64            `json:"unmatched"`
-	WithoutRoute     int64            `json:"without_route"`
-	BaselineOnly     int64            `json:"baseline_only,omitempty"`
-	ClientErrors     int64            `json:"4xx"`
-	ServerErrors     int64            `json:"5xx"`
-	Unlocated        int64            `json:"unlocated_5xx"`
+	WithoutStaticCaller       int64            `json:"without_static_caller,omitempty"`
+	ServerErrorsWithoutCaller int64            `json:"5xx_without_static_caller,omitempty"`
+	ResponseCoverage          ResponseCoverage `json:"response_coverage"`
+	Checked                   int64            `json:"responses_checked"`
+	Unlisted                  int64            `json:"responses_unlisted"`
+	Records                   int64            `json:"records"`
+	Matched                   int64            `json:"matched"`
+	Ambiguous                 int64            `json:"ambiguous"`
+	Unmatched                 int64            `json:"unmatched"`
+	WithoutRoute              int64            `json:"without_route"`
+	BaselineOnly              int64            `json:"baseline_only,omitempty"`
+	ClientErrors              int64            `json:"4xx"`
+	ServerErrors              int64            `json:"5xx"`
+	Unlocated                 int64            `json:"unlocated_5xx"`
 }
 
 type TrafficChange struct {
+	StaticCallers    *int `json:"static_callers,omitempty"`
 	statusMatches    map[int]string
 	ResponseCheck    string         `json:"response_check,omitempty"`
 	SpecPath         string         `json:"spec_path,omitempty"`
@@ -114,15 +118,21 @@ func (r TrafficComparison) page(req mcp.TrafficComparisonRequest) TrafficCompari
 	all := r.Results
 	r.Results = []TrafficChange{}
 	r.Offset = req.Offset
-	drill := func(filter string) map[string]any {
-		args := map[string]any{"traffic_id": r.ID, "response_check": filter, "limit": req.Limit}
+	drill := func(response, caller string) map[string]any {
+		args := map[string]any{"traffic_id": r.ID, "limit": req.Limit}
+		if response != "" {
+			args["response_check"] = response
+		}
+		if caller != "" {
+			args["caller_check"] = caller
+		}
 		if query != "" {
 			args["query"] = req.Query
 		}
 		return args
 	}
 	for i, hit := range all {
-		if !hit.matchesResponse(req.ResponseCheck) {
+		if !hit.matchesResponse(req.ResponseCheck) || !hit.matchesCaller(req.CallerCheck) {
 			continue
 		}
 		h := ContextHit{Producer: hit.Producer, Operation: hit.Operation, Registration: hit.Registration}
@@ -132,12 +142,15 @@ func (r TrafficComparison) page(req mcp.TrafficComparisonRequest) TrafficCompari
 		if query != "" && !h.matches(query) {
 			continue
 		}
+		if req.CallerCheck == "" && r.MissingCallerArguments == nil && hit.matchesCaller("missing") {
+			r.MissingCallerArguments = drill(req.ResponseCheck, "missing")
+		}
 		if req.ResponseCheck == "" {
 			if r.UnlistedArguments == nil && hit.ResponseCheck == "unlisted" {
-				r.UnlistedArguments = drill("unlisted")
+				r.UnlistedArguments = drill("unlisted", req.CallerCheck)
 			}
 			if r.UncheckedArguments == nil && hit.matchesResponse("unchecked") {
-				r.UncheckedArguments = drill("unchecked")
+				r.UncheckedArguments = drill("unchecked", req.CallerCheck)
 			}
 		}
 		r.Matched++
@@ -153,15 +166,10 @@ func (r TrafficComparison) page(req mcp.TrafficComparisonRequest) TrafficCompari
 		r.Results = append(r.Results, hit)
 	}
 	if end := min(req.Offset, r.Matched) + len(r.Results); end < r.Matched {
-		r.Next = map[string]any{"traffic_id": r.ID, "offset": end, "limit": req.Limit}
-		if query != "" {
-			r.Next["query"] = req.Query
-		}
-		if req.ResponseCheck != "" {
-			r.Next["response_check"] = req.ResponseCheck
-		}
+		r.Next = drill(req.ResponseCheck, req.CallerCheck)
+		r.Next["offset"] = end
 	}
-	r.selectPreflight(query != "" || req.ResponseCheck != "")
+	r.selectPreflight(query != "" || req.ResponseCheck != "" || req.CallerCheck != "")
 	if slices.ContainsFunc(r.Results, func(hit TrafficChange) bool { return hit.WriteCount > 0 }) {
 		if query == "" {
 			r.Unknowns = append(slices.Clone(r.Unknowns), "For possible status writes, pass traffic_id and query with the exact operation.")
@@ -170,6 +178,16 @@ func (r TrafficComparison) page(req mcp.TrafficComparisonRequest) TrafficCompari
 		}
 	}
 	return r
+}
+
+func (h TrafficChange) matchesCaller(filter string) bool {
+	if filter == "" {
+		return true
+	}
+	if h.StaticCallers == nil {
+		return false
+	}
+	return filter == "missing" && *h.StaticCallers == 0 || filter == "present" && *h.StaticCallers > 0
 }
 
 func safeStatusWrite(w discovery.HTTPStatusWrite) bool {
@@ -281,6 +299,12 @@ func (t *TrafficTotals) count(r mcp.TrafficRow, hit TrafficMatch) {
 		t.WithoutRoute += r.Count
 	default:
 		t.Matched += r.Count
+		if hit.StaticCallers != nil && *hit.StaticCallers == 0 {
+			t.WithoutStaticCaller += r.Count
+			if r.Status/100 == 5 {
+				t.ServerErrorsWithoutCaller += r.Count
+			}
+		}
 	}
 	switch r.Status / 100 {
 	case 4:
@@ -308,7 +332,7 @@ func errorsByClass(counts map[int]int64) (client, server int64) {
 func compareTraffic(report TrafficReport, rows []mcp.TrafficRow, split int) *TrafficComparison {
 	r := &TrafficComparison{ID: uuid.NewString(), Scope: report.Scope, Commit: report.Commit, Base: report.Base}
 	r.Unknowns = []string{
-		"Logged counts only. Check equal windows, filters and sampling. Missing rows cannot establish recovery. Deployment, callers and cause unverified.",
+		"Logged counts only. Check equal windows, filters and sampling. Missing rows cannot establish recovery. Static callers are local code links. Deployment, sender and cause unverified.",
 		"Totals span both inputs, even when filtered. Rows are zero-based per window. Pass this page's preflight_arguments to tessera_preflight.",
 	}
 	if report.Scope != "commit" && report.Commit == "" {
@@ -321,7 +345,7 @@ func compareTraffic(report TrafficReport, rows []mcp.TrafficRow, split int) *Tra
 		r.Unknowns = append(r.Unknowns, "Baseline-only matches count as unmatched. Verify the deployed revision and use tessera_watch.")
 	}
 	for _, hit := range report.Results {
-		c := TrafficChange{width: hit.width, Match: hit.Match, Producer: hit.Producer, Operation: hit.Operation, Registration: hit.Registration, Candidates: hit.Candidates,
+		c := TrafficChange{StaticCallers: hit.StaticCallers, width: hit.width, Match: hit.Match, Producer: hit.Producer, Operation: hit.Operation, Registration: hit.Registration, Candidates: hit.Candidates,
 			BaseMatch: hit.BaseMatch, BaseRegistration: hit.BaseRegistration, Watch: hit.Watch, Previous: map[int]int64{}, Current: map[int]int64{}}
 		c.ResponseCheck, c.SpecPath, c.statusMatches = hit.ResponseCheck, hit.SpecPath, hit.StatusMatches
 		c.writes = hit.statusWrites

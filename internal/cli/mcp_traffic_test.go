@@ -286,6 +286,9 @@ paths:
 	replies := localSession(t, p.dir, []string{
 		params + `}}`, params + `,"query":"GET /books"}}`,
 		`{"name":"tessera_context","arguments":{"traffic":` + before + `}}`,
+		params + `,"caller_check":"missing","response_check":"unverified"}}`,
+		params + `,"caller_check":"present"}}`,
+		`{"name":"tessera_context","arguments":{"traffic":` + before + `,"caller_check":"missing"}}`,
 	}, "--head", head)
 	var summary, drill localreview.TrafficComparison
 	var single localreview.TrafficReport
@@ -293,6 +296,13 @@ paths:
 		if result := replies[i].Result; result.Failed || json.Unmarshal(result.Structured, dst) != nil {
 			t.Fatal(result)
 		}
+	}
+	var gaps, present localreview.TrafficComparison
+	if json.Unmarshal(replies[3].Result.Structured, &gaps) != nil || json.Unmarshal(replies[4].Result.Structured, &present) != nil || !replies[5].Result.Failed {
+		t.Fatal(replies[3:])
+	}
+	if summary.MissingCallerArguments["caller_check"] != "missing" || gaps.Matched != 1 || gaps.Results[0].Operation != "GET /local" || present.Matched != 0 || single.WithoutStaticCaller != 12 || single.ServerErrorsWithoutCaller != 9 || gaps.Current.WithoutStaticCaller != 13 || gaps.Current.ServerErrorsWithoutCaller != 7 {
+		t.Fatal(summary, gaps, present, single)
 	}
 	if summary.Previous.Checked != 7 || summary.Previous.Unlisted != 0 || summary.Current.Checked != 13 || summary.Current.Unlisted != 7 || summary.Current.WithoutRoute != 8 {
 		t.Fatalf("%+v", summary)

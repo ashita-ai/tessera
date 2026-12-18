@@ -40,6 +40,7 @@ type TrafficRow struct {
 }
 
 type TrafficComparisonRequest struct {
+	CallerCheck       string
 	Previous, Current []TrafficRow
 	ResponseCheck     string
 	WriteGroup        int
@@ -196,6 +197,7 @@ var localTools = []toolSpec{
 		"previous_traffic": map[string]any{"type": "array", "minItems": 1, "maxItems": 100, "items": trafficRows["items"],
 			"description": "Earlier counts paired with traffic. Use equal windows, environment, logging filters and service labels. Compares logged counts only."},
 		"write_group":    map[string]any{"type": "integer", "minimum": 1, "maximum": 200, "description": "Replay next_writes_arguments for the next status sites of one traffic group."},
+		"caller_check":   map[string]any{"type": "string", "enum": []string{"missing", "present"}, "description": "Two windows only. Filter matched routes by presence of local static caller sites. Sender identity remains unknown."},
 		"response_check": map[string]any{"type": "string", "enum": []string{"unlisted", "unverified", "listed", "unchecked", "fallback"}, "description": "Two windows only. Filter by OpenAPI status coverage. Unchecked includes missing routes. Unverified requires a matched route. Fallback finds range or default selectors. Unlisted finds exceptions."},
 		"traffic_id":     textArg("Page the last comparison in this session without resending counts. Optionally filter by query."),
 		"compare_base":   flagArg("With traffic and a pinned --head, check unmatched templates against the Git base and return watch arguments for unique baseline matches."),
@@ -309,6 +311,7 @@ func (s *Server) callLocal(ctx context.Context, name string, args map[string]any
 		query, _ := args["query"].(string)
 		id, _ := args["traffic_id"].(string)
 		responseCheck, _ := args["response_check"].(string)
+		callerCheck, _ := args["caller_check"].(string)
 		if group, ok := args["write_group"].(float64); ok {
 			if id == "" || len(args) != 3 || args["offset"] == nil {
 				return nil, fmt.Errorf("replay next_writes_arguments with only traffic_id, write_group and offset")
@@ -322,8 +325,11 @@ func (s *Server) callLocal(ctx context.Context, name string, args map[string]any
 			if id == "" && (args["traffic"] == nil || offset != 0) {
 				return nil, fmt.Errorf("supply traffic with previous_traffic and use the returned traffic_id to continue")
 			}
-			return s.local.CompareTraffic(ctx, TrafficComparisonRequest{ID: id, ResponseCheck: responseCheck, Query: query, Limit: limit, Offset: int(offset),
+			return s.local.CompareTraffic(ctx, TrafficComparisonRequest{ID: id, ResponseCheck: responseCheck, CallerCheck: callerCheck, Query: query, Limit: limit, Offset: int(offset),
 				CompareBase: compare, Previous: aggregateRows(args["previous_traffic"]), Current: aggregateRows(args["traffic"])})
+		}
+		if callerCheck != "" {
+			return nil, fmt.Errorf("caller_check requires both traffic windows or traffic_id")
 		}
 		if responseCheck != "" {
 			return nil, fmt.Errorf("response_check requires both traffic windows or traffic_id")

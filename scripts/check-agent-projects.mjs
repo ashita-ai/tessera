@@ -216,6 +216,16 @@ try {
       assert.equal(summary.previous.responses_unlisted, 0);
       assert.equal(summary.current.responses_checked, 6);
       assert.equal(summary.current.responses_unlisted, 1);
+      // These synthetic records reach handlers. No local client call
+      // sites were bound to the three registrations in this checkout.
+      assert.equal(summary.current.without_static_caller, 6);
+      const noClient = await call("context", summary.missing_caller_arguments);
+      assert.equal(noClient.filtered_groups, 3);
+      assert(noClient.results.every(row => row.static_callers === 0));
+      assert.equal(noClient.next_arguments.caller_check, "missing");
+      assert.equal(noClient.unlisted_arguments.caller_check, "missing");
+      const noClientException = await call("context", noClient.unlisted_arguments);
+      assert.deepEqual(noClientException.results.map(row => row.operation), [task.operation]);
       assert.deepEqual(summary.previous.response_coverage, { "2xx": { records: 6, checked: 6 } });
       assert.deepEqual(summary.current.response_coverage, { "4xx": { records: 6, checked: 6, unlisted: 1 } });
       assert.equal(summary.unchecked_arguments, undefined);

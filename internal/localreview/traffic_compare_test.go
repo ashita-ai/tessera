@@ -40,11 +40,13 @@ func TestCompareTrafficPairing(t *testing.T) {
 	rows := slices.Concat(before, after)
 	report := compareTraffic(matchTraffic(source, rows), rows, len(before))
 	previous := TrafficTotals{
+		WithoutStaticCaller: 39, ServerErrorsWithoutCaller: 18,
 		ResponseCoverage: ResponseCoverage{"2xx": {Records: 21}, "5xx": {Records: 21}},
 		Records:          42, Matched: 39, ServerErrors: 21,
 		Ambiguous: 1, Unmatched: 1, WithoutRoute: 1, Unlocated: 3,
 	}
 	current := TrafficTotals{
+		WithoutStaticCaller: 41, ServerErrorsWithoutCaller: 10,
 		ResponseCoverage: ResponseCoverage{"2xx": {Records: 21}, "4xx": {Records: 10}, "5xx": {Records: 16}},
 		Records:          47, Matched: 41, ServerErrors: 16, ClientErrors: 10,
 		Ambiguous: 2, Unmatched: 2, WithoutRoute: 2, Unlocated: 6,

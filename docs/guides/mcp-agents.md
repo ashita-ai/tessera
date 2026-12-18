@@ -459,6 +459,20 @@ Read `response_coverage` for a single window or under `previous` and `current`. 
 
 For a comparison, pass `unchecked_arguments` to `tessera_context` to inspect gaps across pages or `unlisted_arguments` for unexpected statuses. For a narrower check, supply `traffic_id` with `response_check` set to `unverified` for mapped operations missing usable declarations or `fallback` for groups where at least one status used a class range or `default`. The `range` and `default` counts are part of `checked`. Filtering by `query` or `response_check` includes `status_matches` when available. The totals still cover the full windows.
 
+To find active routes that lack a known client, pass `missing_caller_arguments`
+to `tessera_context`. Each window counts matched records without a static caller
+in `without_static_caller` and the 5xx subset in `5xx_without_static_caller`.
+Both omit zeros. Missing route labels, ambiguous matches and unresolved
+requests have separate counts.
+
+For example, combine `caller_check: "missing"` with `response_check: "unchecked"`
+and the `traffic_id` to find requests with neither a local call site nor
+a verified response code. Use `caller_check: "present"` for controls.
+`static_callers` counts distinct local clients with an HTTP call site
+linked to that registration. Several call sites in one client count once.
+The sender of a particular request remains unknown. Check the deployed
+revision and external clients before changing a busy route.
+
 If an operation has `possible_write_count`, repeat the call with `traffic_id` and a `query` for that operation. `possible_writes` lists up to eight places per route that could emit one of the 4xx or 5xx codes in the two windows. Replay a result’s `next_writes_arguments` with `tessera_context` for the next page of that route’s sites. Server errors come first. Use `line` in the registration file unless `file` names a sibling.
 
 For a Go `net/http` forwarding helper, `forwarded_at` points to where it passes that status to `WriteHeader` or `http.Error`. Check `forwarded_file` if the helper lives in another file. A nearby `err != nil` check can identify the preceding call in `error_from` and `call_line`. An `errors.Is` guard can identify an `error_symbol`.

@@ -59,3 +59,41 @@ func TestResponseCoverageByClass(t *testing.T) {
 		t.Fatal(query)
 	}
 }
+
+func TestTrafficSpecificCallers(t *testing.T) {
+	const op = "GET /invoices/{id}"
+	hit := ContextHit{Producer: "billing", Operation: op, Registration: "billing/main.go:15", Source: "code:http", Consumer: "checkout", Call: "checkout/api.ts:10"}
+	second := hit
+	second.Consumer = "report"
+	duplicate := hit
+	duplicate.Call = "checkout/checkout.go:32"
+	source := CheckoutContext{Scope: "commit", Results: []ContextHit{hit, second, duplicate,
+		{Producer: "other", Operation: op, Registration: "other/main.go:12"},
+		{Producer: "billing", Operation: "GET /invoices", Registration: "billing/main.go:8", Source: "registration", SDKRequests: &SDKRequests{}},
+		{Producer: "billing", Operation: "GET /invoices", Source: "tessera.yaml", Consumer: "monitor", Declaration: "catalog.yaml"},
+	}}
+	rows := []mcp.TrafficRow{
+		{Service: "billing", Route: "GET /invoices/{key}", Status: 200, Count: 17},
+		{Service: "other", Route: op, Status: 503, Count: 2},
+		{Service: "billing", Route: "GET /invoices", Status: 503, Count: 3},
+		{Route: op, Status: 503, Count: 8},
+		{Status: 503, Count: 9},
+	}
+	single := matchTraffic(source, rows)
+	if single.WithoutStaticCaller != 5 || single.ServerErrorsWithoutCaller != 5 || single.Ambiguous != 8 || single.WithoutRoute != 9 || single.Results[3].StaticCallers != nil || single.Results[4].StaticCallers != nil {
+		t.Fatal(single)
+	}
+	report := compareTraffic(single, rows, 2)
+	present := report.page(mcp.TrafficComparisonRequest{Limit: 1, CallerCheck: "present"})
+	if present.Matched != 1 || *present.Results[0].StaticCallers != 2 || present.Results[0].Match != "parameter_shape" || present.Preflight == nil || present.MissingCallerArguments != nil || present.UncheckedArguments["caller_check"] != "present" {
+		t.Fatal(present)
+	}
+	gaps := report.page(mcp.TrafficComparisonRequest{Limit: 1, Query: "invoices", ResponseCheck: "unchecked", CallerCheck: "missing"})
+	if gaps.Matched != 2 || gaps.Next["query"] != "invoices" || gaps.Next["response_check"] != "unchecked" || gaps.Next["caller_check"] != "missing" || gaps.Previous.WithoutStaticCaller != 2 || gaps.Current.WithoutStaticCaller != 3 {
+		t.Fatal(gaps)
+	}
+	sample := report.page(mcp.TrafficComparisonRequest{Query: "invoices", ResponseCheck: "unchecked", Limit: 1})
+	if sample.MissingCallerArguments["query"] != "invoices" || sample.MissingCallerArguments["response_check"] != "unchecked" || sample.MissingCallerArguments["caller_check"] != "missing" {
+		t.Fatal(sample)
+	}
+}
