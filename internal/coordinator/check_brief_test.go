@@ -11,7 +11,7 @@ import (
 func TestCheckBriefKeepsDecisionAndRanksSamples(t *testing.T) {
 	r := CheckResult{
 		CheckToken: "token", RequiresProposal: true, ChangeType: domain.ChangeMajor,
-		CheckedInterfaces: []ReleaseInterface{{Name: "public"}, {Name: "events"}},
+		CheckedInterfaces: []CheckedInterface{{ReleaseInterface: ReleaseInterface{Name: "public"}}, {ReleaseInterface: ReleaseInterface{Name: "events"}}},
 		Evidence:          &ReleaseEvidence{Rows: make([]EvidenceRow, 8), OmittedRows: 3},
 		Changes: []domain.InterfaceChange{
 			{InterfaceName: "public", RawSpec: "private", Diff: domain.DiffResult{Changes: []domain.DiffChange{

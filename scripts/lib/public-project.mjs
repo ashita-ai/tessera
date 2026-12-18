@@ -71,5 +71,5 @@ export function publicProject(binary, work, repo, head, observe = () => {}) {
       assert.equal(code, 0);
     }
   }
-  return { base, head, git, local };
+  return { base, head, git, local, dir };
 }

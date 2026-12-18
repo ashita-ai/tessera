@@ -19,7 +19,7 @@ type CheckBrief struct {
 	Summary       string             `json:"summary"`
 	Missing       []string           `json:"missing_baselines,omitempty"`
 	Gaps          []string           `json:"coverage_gaps,omitempty"`
-	Interfaces    []ReleaseInterface `json:"interfaces"`
+	Interfaces    []CheckedInterface `json:"interfaces"`
 	Breaking      int                `json:"breaking_changes"`
 	Findings      []CheckFinding     `json:"findings,omitempty"`
 	MoreFindings  int                `json:"omitted_findings,omitempty"`

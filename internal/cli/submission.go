@@ -66,19 +66,30 @@ func newCheckCmd() *cobra.Command {
 			if includeEvidence && res.Evidence == nil {
 				return fmt.Errorf("no release evidence returned. Check the server version")
 			}
-			if pin || expectInitial || opts.format == "brief" {
+			if pin || expectInitial || opts.format == "brief" || opts.Base != "" || opts.Head != "" {
 				if err := verifyCheckedInputs(res, subs); err != nil {
+					return err
+				}
+			}
+			if opts.Base != "" {
+				if err := opts.verifyBaseline(res); err != nil {
 					return err
 				}
 			}
 			missing := requireBaseline && enforceBaselines(&res, subs)
 			switch opts.format {
 			case "brief":
-				if err := json.NewEncoder(cmd.OutOrStdout()).Encode(res.Brief()); err != nil {
+				if err := json.NewEncoder(cmd.OutOrStdout()).Encode(struct {
+					coordinator.CheckBrief
+					inputRevisions
+				}{res.Brief(), opts.inputRevisions}); err != nil {
 					return err
 				}
 			case "json":
-				if err := writeJSON(cmd.OutOrStdout(), res); err != nil {
+				if err := writeJSON(cmd.OutOrStdout(), struct {
+					coordinator.CheckResult
+					inputRevisions
+				}{res, opts.inputRevisions}); err != nil {
 					return err
 				}
 			case "markdown":
@@ -106,6 +117,8 @@ func newCheckCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&expectInitial, "expect-initial", false, "Require that --spec has no active contract yet")
 	cmd.Flags().BoolVar(&includeEvidence, "evidence", false, "Show declared, static and observed evidence behind this check")
 	cmd.Flags().BoolVar(&requireBaseline, "require-baseline", false, "Fail if any submitted interface lacks an active contract for comparison")
+	cmd.Flags().StringVar(&opts.Base, "base", "", "Require the active source to match --spec at this Git commit byte for byte")
+	cmd.MarkFlagsMutuallyExclusive("base", "expect-initial")
 	cmd.MarkFlagsMutuallyExclusive("expect-initial", "expected-contract-id")
 	cmd.MarkFlagsMutuallyExclusive("expect-initial", "require-baseline")
 	return cmd
@@ -189,6 +202,9 @@ func newPublishCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			if opts.Head != "" {
+				commitSHA = opts.Head
+			}
 			payload := coordinator.PublishInput{
 				Title:       title,
 				SourceRef:   sourceRef,
@@ -255,18 +271,22 @@ func newPublishCmd() *cobra.Command {
 	cmd.Flags().StringVar(&actor, "actor", os.Getenv("USER"), "Actor name")
 	cmd.Flags().BoolVar(&force, "force", false, "Force publish breaking changes (audit-logged)")
 	cmd.Flags().StringVar(&forceReason, "force-reason", "", "Reason for force publish")
+	cmd.MarkFlagsMutuallyExclusive("head", "commit-sha")
 	cmd.MarkFlagsMutuallyExclusive("check-token", "force")
 	return cmd
 }
 
 // Check and publish must submit the same interfaces for the same inputs.
 type submissionOptions struct {
+	inputRevisions
+	baseDigest                                       string
 	serverURL, apiKey, serviceRef, environment       string
 	manifestPath, specFile, ifaceName, proto, format string
 }
 
 func (o *submissionOptions) bind(cmd *cobra.Command) {
 	addServerFlags(cmd, &o.serverURL, &o.apiKey)
+	cmd.Flags().StringVar(&o.Head, "head", "", "Read --spec and protobuf imports from this Git commit")
 	cmd.Flags().StringVarP(&o.serviceRef, "service", "s", "", "Service name or ID (required for --spec)")
 	cmd.Flags().StringVar(&o.environment, "environment", "", "Service environment (overrides the manifest)")
 	cmd.Flags().StringVar(&o.manifestPath, "manifest", "tessera.yaml", "Manifest path (also detects tessera.yml)")
@@ -302,6 +322,9 @@ func (o *submissionOptions) load(cmd *cobra.Command) (string, []coordinator.Inte
 	} else if o.format != "brief" && o.format != "json" && o.format != "table" {
 		return "", nil, errors.New("--format must be table, json or brief")
 	}
+	if err := o.resolveInputs(cmd); err != nil {
+		return "", nil, err
+	}
 	if o.specFile == "" && (cmd.Flags().Changed("spec") || o.ifaceName != "" || o.proto != "") {
 		return "", nil, fmt.Errorf("provide --spec <path> and --service <name> to submit a single contract")
 	}
@@ -323,21 +346,14 @@ func (o *submissionOptions) loadSingleSpec(ctx context.Context) (string, []coord
 	if serviceRef == "" {
 		return "", nil, fmt.Errorf("--service is required when using --spec")
 	}
-	raw, err := os.ReadFile(specFile)
+	content, proto, err := o.candidate(ctx)
 	if err != nil {
 		return "", nil, err
 	}
-	proto := domain.Protocol(o.proto)
-	if proto == "" {
-		p, ok := engine.DetectProtocol(specFile, string(raw))
-		if !ok {
-			return "", nil, fmt.Errorf("could not detect protocol for %s; pass --protocol", specFile)
+	if o.Base != "" {
+		if err := o.readBase(ctx, proto); err != nil {
+			return "", nil, err
 		}
-		proto = p
-	}
-	content, err := submissionSource(proto, specFile, raw)
-	if err != nil {
-		return "", nil, err
 	}
 	if ifaceName == "" {
 		ifaceName = strings.TrimSuffix(filepath.Base(specFile), filepath.Ext(specFile))

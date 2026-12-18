@@ -15,6 +15,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/ashita-ai/tessera/internal/coordinator"
+	"github.com/ashita-ai/tessera/internal/localreview"
 )
 
 func newReleaseCmd() *cobra.Command {
@@ -105,10 +106,20 @@ func addDeploymentFlags(cmd *cobra.Command, b *coordinator.DeploymentBaselines) 
 func newReleaseVerificationCmd(format *string, live bool) *cobra.Command {
 	var server, key, service, environment string
 	var policy coordinator.ReleasePolicy
-	var file, spec string
+	var file, spec, head string
 	var trustedKeys, reports, required []string
 	cmd := &cobra.Command{Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if cmd.Flags().Changed("head") {
+				if spec == "" {
+					return fmt.Errorf("--head requires a tracked --spec")
+				}
+				resolved, err := localreview.ResolveBase(cmd.Context(), ".", head)
+				if err != nil {
+					return err
+				}
+				policy.CommitSHA = resolved
+			}
 			if cmd.Flags().Changed("commit") && strings.TrimSpace(policy.CommitSHA) == "" {
 				return fmt.Errorf("--commit cannot be empty")
 			}
@@ -138,7 +149,17 @@ func newReleaseVerificationCmd(format *string, live bool) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if cmd.Flags().Changed("spec") {
+			if cmd.Flags().Changed("head") {
+				i := slices.IndexFunc(r.Document.Interfaces, func(v coordinator.ReleaseInterface) bool { return v.ContractID == policy.ContractID })
+				if i < 0 {
+					return fmt.Errorf("expected contract is absent from publication")
+				}
+				content, _, err := localreview.ContractAt(cmd.Context(), ".", policy.CommitSHA, spec, r.Document.Interfaces[i].Protocol)
+				if err != nil {
+					return err
+				}
+				policy.SourceSHA256 = fmt.Sprintf("%x", sha256.Sum256([]byte(content)))
+			} else if cmd.Flags().Changed("spec") {
 				b, err := os.ReadFile(spec)
 				if err != nil {
 					return err
@@ -181,6 +202,8 @@ func newReleaseVerificationCmd(format *string, live bool) *cobra.Command {
 	cmd.Flags().StringVar(&policy.ContractID, "contract", "", "Expected published contract ID (required)")
 	addDeploymentFlags(cmd, &policy.Deployment)
 	cmd.Flags().StringVar(&policy.CommitSHA, "commit", "", "Expected producer commit")
+	cmd.Flags().StringVar(&head, "head", "", "Verify the commit and read --spec and protobuf imports from that Git revision")
+	cmd.MarkFlagsMutuallyExclusive("head", "commit")
 	cmd.Flags().StringVar(&spec, "spec", "", "Compare exact submitted bytes, including any protobuf bundle")
 	cmd.Flags().StringArrayVar(&policy.Consumers, "consumer", nil, "Require this consumer service ID to have approved the publication (repeatable)")
 	cmd.Flags().BoolVar(&policy.RequireBaseline, "require-baseline", false, "Require readable prior versions for every published interface")

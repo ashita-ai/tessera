@@ -45,9 +45,17 @@ type PublishInput struct {
 	Interfaces      []InterfaceSubmission `json:"interfaces"`
 }
 
+// CheckedInterface records both exact inputs without changing the canonical
+// encoding of a previously exported version 1 release receipt.
+type CheckedInterface struct {
+	ReleaseInterface
+	BaselineSourceSHA256 string `json:"baseline_source_sha256,omitempty"`
+}
+
 // CheckResult is the dry-run compatibility + live-traffic blast-radius verdict (used by PR gates & MCP).
 type CheckResult struct {
-	CheckedInterfaces []ReleaseInterface       `json:"checked_interfaces,omitempty"`
+	baselineSources   map[string]string
+	CheckedInterfaces []CheckedInterface       `json:"checked_interfaces,omitempty"`
 	baselineIDs       map[string]string        // interface name to active contract at the decision, before publication
 	Evidence          *ReleaseEvidence         `json:"evidence,omitempty"`
 	CheckToken        string                   `json:"check_token"`
@@ -117,9 +125,12 @@ func (c *Coordinator) Check(ctx context.Context, in PublishInput) (*CheckResult,
 		}
 		// Add the same input identities as the eventual receipt, after
 		// computing the token so existing clients can still submit it.
-		result.CheckedInterfaces, err = releaseInterfaces(result.Changes, nil, result.baselineIDs)
+		identities, err := releaseInterfaces(result.Changes, nil, result.baselineIDs)
 		if err != nil {
 			return nil, err
+		}
+		for _, id := range identities {
+			result.CheckedInterfaces = append(result.CheckedInterfaces, CheckedInterface{ReleaseInterface: id, BaselineSourceSHA256: result.baselineSources[id.Name]})
 		}
 		if !in.IncludeEvidence {
 			result.Evidence = nil
@@ -140,6 +151,7 @@ func (c *Coordinator) check(ctx context.Context, svc *domain.Service, in Publish
 	var unreadable []string
 	var inputs []checkedInput
 	baselineIDs := map[string]string{}
+	baselineSources := map[string]string{}
 
 	for _, sub := range in.Interfaces {
 		sub.InterfaceName = strings.TrimSpace(sub.InterfaceName)
@@ -171,6 +183,9 @@ func (c *Coordinator) check(ctx context.Context, svc *domain.Service, in Publish
 			return nil, domain.Conflict("CHECK_STALE", fmt.Sprintf("The active contract for %q changed since you opened it. Review the latest version and check your edits again.", sub.InterfaceName))
 		}
 		if issueToken {
+			if activeContract != nil {
+				baselineSources[sub.InterfaceName] = checksum([]byte(activeContract.RawSpec))
+			}
 			inputs = append(inputs, snapshotInput(sub, existingIface, activeContract))
 		}
 		if existingIface != nil && existingIface.Protocol != sub.Protocol {
@@ -300,6 +315,7 @@ func (c *Coordinator) check(ctx context.Context, svc *domain.Service, in Publish
 
 	result := &CheckResult{
 		baselineIDs:      baselineIDs,
+		baselineSources:  baselineSources,
 		MissingBaselines: missingBaselines,
 		CoverageGaps:     evidence.gaps,
 		ServiceID:        svc.ID,

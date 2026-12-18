@@ -905,6 +905,12 @@ sample also stops at five. Check `omitted_findings`, `omitted_consumers` and
 compare `check_token` to ensure the decision still matches. To keep a
 large local file out of the conversation, use [`tessera check -f brief`](ci-cd.md#publish-the-exact-reviewed-change)
 from the checkout. Both checks upload the full candidate to the server.
+For one tracked spec, pass the preflight's `base_commit` and `head_commit`
+to [`check --base … --head …`](ci-cd.md#carry-a-git-comparison-into-the-registry).
+The CLI compares `baseline_source_sha256` with the Git base and reads the
+candidate at the selected commit. A different active source means the
+local review and server decision cover different inputs. Resolve the
+discrepancy before submitting.
 
 For pending work, request `summary_only: true` and follow `next_arguments`
 unchanged. Each page returns eight headers by default. The cursor works

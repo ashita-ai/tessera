@@ -338,6 +338,38 @@ Publish with the same `--service`, `--interface` and `--spec` and the reviewed
 `--check-token`. The brief and baseline flags require a server that returns
 `checked_interfaces`.
 
+#### Carry a Git comparison into the registry
+
+For a single tracked contract, run this from the producer checkout with
+the same two commits used by local review. Set `ACTIVE_ID` from the
+registry and `BASE` and `HEAD_SHA` from the reviewed Git range.
+
+```bash
+tessera check --service "$SERVICE_ID" --interface public --spec openapi.yaml \
+  --expected-contract-id "$ACTIVE_ID" --base "$BASE" --head "$HEAD_SHA" \
+  -f brief > verdict.json
+```
+
+`--base` requires the active source to match the file in Git byte for
+byte, including whitespace. A different source or missing contract stops
+the check with `BASELINE_SOURCE_MISMATCH`. A missing server digest also
+stops the check. `--head` reads the candidate from Git. Omitting it checks
+the working file. Use a relative path within the current directory.
+Tessera reads regular files up to 8 MiB and resolves protobuf imports at
+the same revision. Neither flag applies to a manifest.
+
+Check the exit status and the decision before proceeding. Brief and JSON
+reports include the resolved `base_commit` and `head_commit` when supplied.
+For an authorized submission, use `publish --head` with that exact
+`head_commit` and the check token. The token binds the submitted content
+and review state. Two commits can contain identical bytes, so keep the
+reviewed SHA independently. Publication records that SHA. With the same
+`--spec`, `release verify --head` and `release gate --head` verify both
+the recorded commit and the submitted bytes.
+
+Git coordinates come from the local client. The registry cannot establish
+which build is running. Keep passing the deployed ID to `--from-contract`.
+
 A single-spec CLI check and `tessera_check_contract` both preserve existing
 service guarantees. When submitting the same candidate directly to the
 HTTP publish endpoint, include `preserve_guarantees: true` on that interface.

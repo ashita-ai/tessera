@@ -92,9 +92,13 @@ async function replay(project) {
   assert.equal(after.interfaces[0].source_sha256, createHash("sha256").update(next.raw).digest("hex"));
   assert.notEqual(before.check_token, after.check_token);
   assert((await check(old.raw)).safe_to_ship);
-  const concise = cli(producer, ["check", "--service", service, "--spec", "candidate.yaml", "--interface", "rest",
-    "--expected-contract-id", contract.id], 1, undefined, "brief");
-  assert.deepEqual(concise, after);
+  const pinned = (args, status = 0) => cli(producer, args, status, undefined, "brief", project.dir);
+  const compare = ["check", "--service", service, "--spec", spec, "--interface", "rest",
+    "--expected-contract-id", contract.id, "--head", head, "--base"];
+  assert.equal(pinned([...compare, head], 1).code, "BASELINE_SOURCE_MISMATCH");
+  const concise = pinned([...compare, base], 1);
+  assert.deepEqual(concise, { ...after, base_commit: base, head_commit: head });
+  assert.equal(concise.interfaces[0].baseline_source_sha256, createHash("sha256").update(old.raw).digest("hex"));
 
   const sizes = { check: bytes(after) };
   await project.local(async ({ first, call }) => {
@@ -122,10 +126,10 @@ async function replay(project) {
   // implicitly drops them must fail even if it has exactly the same source.
   const mismatched = { interfaces: [input(next.raw)], commit_sha: head, check_token: after.check_token };
   assert.equal((await request(producer, publish, mismatched, 409)).code, "CHECK_STALE");
-  const submit = ["publish", "--service", service, "--spec", "candidate.yaml", "--interface", "rest",
-    "--commit-sha", head, "--check-token"];
-  assert.equal(cli(producer, [...submit, before.check_token], 1).code, "CHECK_STALE");
-  const submission = cli(producer, [...submit, after.check_token], 0, undefined, "brief");
+  const submit = ["publish", "--service", service, "--spec", spec, "--interface", "rest",
+    "--head", concise.head_commit, "--check-token"];
+  assert.equal(pinned([...submit, before.check_token], 1).code, "CHECK_STALE");
+  const submission = pinned([...submit, concise.check_token]);
   sizes.publish = bytes(submission);
   const { changeset } = submission;
   const { next_action: action } = await mcp(reader, "get_changeset", { changeset_id: changeset.id, action_only: true });
@@ -155,10 +159,12 @@ async function replay(project) {
   assert.equal(submission.receipt.sha256, proposal.sha256);
   assert(sizes.publish < 1024 && sizes.ack < 1024);
   const gate = ["release", "gate", "--service", service, "--environment", "production",
-    "--contract", published, "--sha256", approved.publication_receipt.sha256, "--commit", head, "--from-contract", contract.id,
-    "--require-authenticated", "--require-baseline", "--spec", "candidate.yaml",
-    "--trusted-key", services[reader] + "=reader.pem", "--report", "reader.xml", ...tests];
-  assert(cli(producer, gate).current);
+    "--contract", published, "--sha256", approved.publication_receipt.sha256, "--from-contract", contract.id,
+    "--require-authenticated", "--require-baseline", "--spec", spec,
+    "--trusted-key", services[reader] + "=" + join(temp, "reader.pem"), "--report", join(temp, "reader.xml"), ...tests];
+  const deploy = (ref, status) => cli(producer, [...gate, "--head", ref], status, undefined, "json", project.dir);
+  assert.equal(deploy(base, 1).code, "RELEASE_REJECTED");
+  assert(deploy(head, 0).current);
   console.log(JSON.stringify({ base, head, operation, reader_requests: 8, historical_gate: "pass",
     compatible_reviews: after.blocking_consumers, old_reader: "rejected", updated_reader: "approved",
     current: true, response_bytes: sizes }));

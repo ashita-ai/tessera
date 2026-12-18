@@ -55,9 +55,9 @@ export function releaseFixture(binary, temp) {
     return result.structuredContent;
   }
 
-  function cli(role, args, status = 0, file, format = "json") {
+  function cli(role, args, status = 0, file, format = "json", cwd = temp) {
     const run = spawnSync(binary, [...args, "-f", format], {
-      cwd: temp, encoding: "utf8", timeout: 15000, maxBuffer: 8 << 20,
+      cwd, encoding: "utf8", timeout: 15000, maxBuffer: 8 << 20,
       env: { ...env, TESSERA_URL: role ? base : "http://127.0.0.1:1", TESSERA_API_KEY: keys[role] ?? "" },
     });
     if (run.error) throw run.error;

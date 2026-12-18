@@ -116,7 +116,7 @@ func TestBriefRequiresCompleteInputs(t *testing.T) {
 	for _, mode := range []string{"legacy", "wrong_digest", "ignored_pin", "wrong_protocol", "missing_change"} {
 		t.Run(mode, func(t *testing.T) {
 			res := coordinator.CheckResult{SafeToShip: true, CheckToken: strings.Repeat("a", 64),
-				CheckedInterfaces: []coordinator.ReleaseInterface{{Name: "api", ID: "interface", Protocol: domain.ProtocolGraphQL, BaselineContractID: "one", BaselineVersion: "1", Version: "2", SourceSHA256: fmt.Sprintf("%x", sha256.Sum256([]byte(raw)))}},
+				CheckedInterfaces: []coordinator.CheckedInterface{{ReleaseInterface: coordinator.ReleaseInterface{Name: "api", ID: "interface", Protocol: domain.ProtocolGraphQL, BaselineContractID: "one", BaselineVersion: "1", Version: "2", SourceSHA256: fmt.Sprintf("%x", sha256.Sum256([]byte(raw)))}}},
 				Changes:           []domain.InterfaceChange{{InterfaceName: "api", InterfaceID: "interface", Protocol: domain.ProtocolGraphQL, CurrentVersion: "1", ProposedVersion: "2", RawSpec: raw}}}
 			switch mode {
 			case "legacy":
