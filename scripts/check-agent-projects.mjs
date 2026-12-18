@@ -98,6 +98,31 @@ try {
       const plan = await call("plan", { operation: topic.operation, service: topic.service, change: "change_operation" });
       assert.deepEqual(plan.target.queue_payload, payload);
       assert.deepEqual(plan.target.call_sites.map(c => c.consumer), ["accounting", "fraud-detection", "fraud-detection"]);
+      const request = { change: "change_message_field", service: topic.service, operation: topic.operation };
+      for (const [field, expected] of [["shipping_tracking_id", 1], ["order_id", 2], ["items", 2], ["shipping_address", 1], ["shipping_cost", 1]]) {
+        const { target } = await call("plan", { ...request, field });
+        assert.equal(target.consumers_with_possible_read, expected);
+        assert.equal(target.local_consumers, 2);
+        for (const site of target.call_sites) {
+          const decoder = site.possible_decoder;
+          const file = site.location.split(":")[0];
+          assert.match(line(file + ":" + decoder.decode_line), /OrderResult\.(Parser\.ParseFrom|parseFrom)/);
+          const reads = decoder.possible_reads || [];
+          if (site.consumer === "fraud-detection" && expected === 1) {
+            assert.deepEqual(reads, []);
+            continue;
+          }
+          assert.deepEqual(reads.map(r => r.field), [field]);
+          if (site.consumer === "fraud-detection") {
+            assert.match(line(file + ":" + reads[0].via_line), /orderMetrics\.record\(orders\)/);
+            assert.match(line(reads[0].file + ":" + reads[0].line), /order\.get(OrderId|ItemsList)\(\)/);
+          }
+        }
+      }
+      const reader = await impact("src/accounting/Consumer.cs:118");
+      assert.deepEqual(reader.results[0].payload_field, topic.payload_field);
+      assert.deepEqual(reader.results[0].matched_by, ["payload_read"]);
+      assert.equal((await call("plan", { ...request, field: "unknown_field" })).status, "incomplete");
     });
   }
   await replay("ollama/ollama", "2e036e7cdf7baccca93045a2e313b5d8d7730ae9", async ({ first }) => {

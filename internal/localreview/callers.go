@@ -24,6 +24,7 @@ type CallerScan struct {
 // Each explore session owns one index for its fixed project directory.
 // Only the base commit is reusable. Parse the working tree on every request.
 type reviewCallerIndex struct {
+	decoders      map[string]*discovery.QueueDecoder
 	payloads      map[reviewOperation]*discovery.QueuePayload
 	clientCalls   map[string][]string
 	sourceReads   map[string][]discovery.ResponseRead // Unfiltered static hints, independent of contract ownership.
@@ -201,7 +202,7 @@ func indexReviewCallers(found *discovery.AutoDetectResult) reviewCallerIndex {
 		}
 	}
 	return reviewCallerIndex{
-		payloads: indexPayloads(found), clientCalls: found.ClientCalls, sourceReads: found.ResponseReads, reads: reads, registrations: found.RouteLocations, matches: found.RouteMatches,
+		decoders: found.QueueDecoders, payloads: indexPayloads(found), clientCalls: found.ClientCalls, sourceReads: found.ResponseReads, reads: reads, registrations: found.RouteLocations, matches: found.RouteMatches,
 		routes: discovery.NewRouteIndex(found), declarations: declarations,
 		owners: owners, operations: operations, unreadable: unreadable, byOperation: byOperation,
 	}
@@ -215,6 +216,7 @@ func (r *Report) matchCallers(idx *reviewCallerIndex) {
 		}
 		f.reads = idx.reads
 		f.subscribers = idx.queueSubscribers(f.beforeName)
+		f.decoders = idx.decoders
 		path := filepath.ToSlash(f.beforeName)
 		if err := idx.unreadable[path]; err != nil {
 			f.callerIncomplete = true

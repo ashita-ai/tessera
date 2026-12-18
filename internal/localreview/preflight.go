@@ -227,6 +227,15 @@ func preflightMatchesFinding(f BriefFinding, file string, line int, impact Impac
 			}
 		}
 	}
+	// A direct read of a different top-level field is an operation lead,
+	// not evidence for this field. Keep reused tags in scope since the
+	// candidate can read the same number through a new name.
+	if impact.Status == "located" && impact.Total == 1 && len(impact.Results) == 1 && f.Field != "" && f.Rule != "GRPC_FIELD_NUMBER_REUSED" {
+		h := impact.Results[0]
+		if len(h.MatchedBy) == 1 && h.MatchedBy[0] == "payload_read" && h.PayloadField != nil && h.PayloadField.Name != f.Field && f.queueUses[reviewOperation{h.Service, h.Operation}] {
+			return false
+		}
+	}
 	hits := impact.Results
 	if impact.allMatches != nil {
 		hits = impact.allMatches
@@ -302,6 +311,11 @@ func findingMatchesImpactOps(f BriefFinding, hits []*ImpactHit) bool {
 			}
 		}
 		return false
+	}
+	for _, h := range hits {
+		if f.queueUses[reviewOperation{h.Service, h.Operation}] {
+			return true
+		}
 	}
 	for _, link := range f.codecLinks {
 		if matchOp(link.watch.Service, link.watch.Operation) {

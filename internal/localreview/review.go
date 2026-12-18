@@ -45,6 +45,7 @@ type Report struct {
 }
 
 type File struct {
+	decoders         map[string]*discovery.QueueDecoder
 	subscribers      map[string][]BriefEvidence
 	watches          map[string]*WatchArguments
 	emptyRange       *openapi.EmptyRangeError

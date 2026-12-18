@@ -49,7 +49,9 @@ type PlanChoice struct {
 }
 
 type PlanTarget struct {
-	Payload *discovery.QueuePayload `json:"queue_payload,omitempty"`
+	PayloadField   *discovery.QueueField   `json:"payload_field,omitempty"`
+	MessageReaders *int                    `json:"consumers_with_possible_read,omitempty"`
+	Payload        *discovery.QueuePayload `json:"queue_payload,omitempty"`
 	PlanChoice
 	*PlanCallers
 	History         *PlanHistory              `json:"history,omitempty"`
@@ -90,6 +92,7 @@ type PlanRequestField struct {
 }
 
 type PlanCall struct {
+	Decoder  *discovery.QueueDecoder `json:"possible_decoder,omitempty"`
 	Body     *discovery.RequestKey   `json:"request_literal,omitempty"`
 	Consumer string                  `json:"consumer"`
 	Location string                  `json:"location"`
@@ -115,6 +118,10 @@ func validatePlan(req mcp.PlanRequest) error {
 	case "change_operation", "remove_operation":
 		if req.Field != "" {
 			return errors.New("use a field change to specify a field")
+		}
+	case "change_message_field":
+		if !planFieldName.MatchString(req.Field) || strings.ContainsAny(req.Field, "$-") {
+			return errors.New("field must be one top-level Protobuf name")
 		}
 	case "remove_response_field", "rename_response_field", "require_request_field":
 		if !planFieldName.MatchString(req.Field) {
@@ -235,6 +242,9 @@ func planMatches(index *impactIndex, req mcp.PlanRequest) []*ImpactHit {
 			continue
 		}
 		h := *raw
+		if req.Change == "change_message_field" && req.Operation == "" && h.queueField(req.Field) == nil {
+			continue
+		}
 		if req.Query != "" && !matchPlanTerms(&h, terms) {
 			continue
 		}
@@ -253,6 +263,16 @@ func planMatches(index *impactIndex, req mcp.PlanRequest) []*ImpactHit {
 // A field-only search cannot rely on a fuzzy string hit. Look up the
 // exact key in each direction separately. A writer is not a reader.
 func fieldEvidence(h *ImpactHit, req mcp.PlanRequest) []string {
+	if req.Change == "change_message_field" {
+		if h.queueField(req.Field) == nil {
+			return nil
+		}
+		evidence := []string{"payload_schema", "payload_encode"}
+		if slices.ContainsFunc(h.Calls, func(c AgentCall) bool { return c.Decoder.Read(req.Field) != nil }) {
+			evidence = append(evidence, "payload_read")
+		}
+		return evidence
+	}
 	if !logTemplate.MatchString(h.Operation) || h.Watch == nil && !(h.Contract == "invalid" && len(h.Registrations) == 1) {
 		return nil
 	}
@@ -381,7 +401,15 @@ func (out *ChangePlan) populate(ctx context.Context, p *Project, req mcp.PlanReq
 		}
 		return
 	}
-	if req.Field != "" && !logTemplate.MatchString(h.Operation) {
+	if req.Change == "change_message_field" {
+		t.PayloadField = h.queueField(req.Field)
+		if t.PayloadField == nil {
+			out.Status = "incomplete"
+			out.Next = "No single Protobuf message binding and top-level field could be verified. Check the publisher and the generated bindings."
+			return
+		}
+		t.MessageReaders = new(int)
+	} else if req.Field != "" && !logTemplate.MatchString(h.Operation) {
 		out.Status = "incomplete"
 		out.Next = "Field plans require an HTTP operation with a JSON object. Inspect the protocol declaration and caller with tessera_impact."
 		return
@@ -390,7 +418,7 @@ func (out *ChangePlan) populate(ctx context.Context, p *Project, req mcp.PlanReq
 	if t.PathChecks > 0 {
 		out.Unknowns = append(out.Unknowns, "This handler checks request paths. Use tessera_impact on its registration for branches and possible clients. The plan covers the entire registration.")
 	}
-	if req.Field != "" {
+	if req.Field != "" && t.PayloadField == nil {
 		t.Field = &PlanField{Key: req.Field, Direction: "response"}
 		if req.Change == "require_request_field" {
 			t.Field.Direction = "request"
@@ -452,6 +480,10 @@ func (out *ChangePlan) populate(ctx context.Context, p *Project, req mcp.PlanReq
 		if t.Payload != nil {
 			out.Unknowns = append(out.Unknowns, queuePayloadNote)
 		}
+		if t.PayloadField != nil {
+			t.Rollout = "Keep the old numeric tag and wire type. Introduce replacements on unused tags and check retained messages before retiring a field."
+			out.Unknowns = appendUnique(out.Unknowns, "Reads are syntactic leads. A missing read leaves usage unknown.")
+		}
 		t.Check = "Replay retained and new messages through old and new consumers. Assert decoded values and side effects."
 		out.Next = "Verify the destination, producer encoding and each subscriber's decoder. Check a separate destination as a control."
 	}
@@ -509,9 +541,13 @@ func (f *PlanField) trace(h *ImpactHit) {
 func (t *PlanTarget) callers(h *ImpactHit) {
 	t.PlanCallers = &PlanCallers{}
 	consumers := map[string]bool{}
+	readers := map[string]bool{}
 	for _, c := range sampleCalls(slices.Clone(h.Calls), impactQuery{}) {
 		consumers[c.Consumer] = true
-		call := PlanCall{Consumer: c.Consumer, Location: c.Location}
+		call := PlanCall{Consumer: c.Consumer, Location: c.Location, Decoder: focusedDecoder(c.Decoder, t.PayloadField)}
+		if t.PayloadField != nil && c.Decoder.Read(t.PayloadField.Name) != nil {
+			readers[c.Consumer] = true
+		}
 		if f := t.Field; f != nil && f.Request != nil {
 			call.Body = c.requestBody.Lookup(f.Key)
 			switch {
@@ -534,6 +570,8 @@ func (t *PlanTarget) callers(h *ImpactHit) {
 	// unverified writers. For response edits, put possible readers first.
 	rank := func(c PlanCall) int {
 		switch {
+		case t.PayloadField != nil && c.Decoder.Read(t.PayloadField.Name) != nil:
+			return 0
 		case c.Read != nil || c.Body != nil && !c.Body.Listed:
 			return 0
 		case c.Body == nil:
@@ -543,6 +581,9 @@ func (t *PlanTarget) callers(h *ImpactHit) {
 		}
 	}
 	slices.SortStableFunc(t.Calls, func(a, b PlanCall) int { return cmp.Compare(rank(a), rank(b)) })
+	if t.MessageReaders != nil {
+		*t.MessageReaders = len(readers)
+	}
 	t.ConsumerCount, t.CallCount = len(consumers), len(t.Calls)
 }
 

@@ -242,8 +242,8 @@ var sourcePlanTool = planTool(false)
 
 func planTool(git bool) toolSpec {
 	args := map[string]any{
-		"change":        map[string]any{"type": "string", "enum": []string{"change_operation", "remove_operation", "remove_response_field", "rename_response_field", "require_request_field"}},
-		"field":         textArg("Exact top-level JSON key. For a rename use the old key. Omit both operation and query to find operations by this key."),
+		"change":        map[string]any{"type": "string", "enum": []string{"change_operation", "remove_operation", "remove_response_field", "rename_response_field", "require_request_field", "change_message_field"}},
+		"field":         textArg("Top-level JSON key or Protobuf field on a Kafka topic. Use the old name. Omit operation and query to search by field."),
 		"operation":     textArg("Exact operation key, e.g. GET /books/{id}."),
 		"query":         textArg("Instead of operation, words from the route or handler. Returns choices only."),
 		"service":       textArg("Exact producer, required if the operation has multiple owners."),

@@ -121,6 +121,9 @@ func repairTask(f BriefFinding) RepairTask {
 			break
 		}
 		if e.PossibleRead.Location != "" {
+			if e.Kind == "queue_subscriber" {
+				t.Test = fmt.Sprintf("Replay retained and new %s records through both consumer versions. Assert the decoded value of %s at %s even when parsing succeeds.", e.Operation, e.PossibleRead.Field, e.PossibleRead.Location)
+			}
 			t.Consumer, t.Caller, t.Reader = e.Consumer, e.Call, &e.PossibleRead
 			break
 		}

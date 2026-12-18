@@ -127,6 +127,7 @@ const (
 )
 
 type BriefFinding struct {
+	queueUses    map[reviewOperation]bool
 	testLiteral  string
 	codecLinks   []codecLink
 	goIssue      *wire.Issue
@@ -496,7 +497,12 @@ func (b *Brief) contractEvidence(file File, ch domain.DiffChange, f *BriefFindin
 		ordered = append(ordered, row)
 	}
 	if subscribers := file.subscribers[changedQueueMessage(ch)]; len(subscribers) > 0 {
-		ordered = append(ordered, subscribers...)
+		f.queueUses = map[reviewOperation]bool{}
+		for _, sub := range subscribers {
+			f.queueUses[reviewOperation{sub.Producer, sub.Operation}] = true
+			file.queueRead(&sub, ch.FieldPath)
+			ordered = append(ordered, sub)
+		}
 		b.Unknowns = appendUnique(b.Unknowns, queuePayloadNote)
 	}
 	slices.SortFunc(ordered, func(a, d BriefEvidence) int {

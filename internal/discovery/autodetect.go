@@ -61,6 +61,7 @@ type DiscoveredOutboundCall struct {
 
 // AutoDetectResult is the complete output of scanning a directory or cloned repository.
 type AutoDetectResult struct {
+	QueueDecoders map[string]*QueueDecoder `json:"-"`
 	protoPaths    []string
 	queuePayloads map[string]map[string]*QueuePayload
 	// Standalone OpenAPI components are source hints only. They are never

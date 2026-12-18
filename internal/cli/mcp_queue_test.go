@@ -129,3 +129,103 @@ message Refund { string order_id=1; }
 		t.Fatal(row)
 	}
 }
+
+func TestMessageFieldPlansAndRetag(t *testing.T) {
+	p := newRangeFixture(t)
+	p.write("services/producer/go.mod", "module example.org/producer\n\ngo 1.24\n")
+	p.write("services/producer/send.go", `package payments
+import (
+	k "github.com/twmb/franz-go/pkg/kgo"
+	pb "example.org/gen/payments"
+	"google.golang.org/protobuf/proto"
+)
+func send(evt *pb.Payment){
+	body,_:=proto.Marshal(evt)
+	_ = k.Record{Topic:"paid",Value:body}
+}
+`)
+	const source = `syntax="proto3";
+package commerce;
+option go_package="example.org/gen/payments";
+option csharp_namespace="Billing";
+message Payment {
+	string order_id=1;
+	string reference=2;
+ string region=4;
+}
+`
+	p.write("schema/pay.proto", source)
+	p.write("services/archive/tessera.yaml", "service: archive\nconsumes_topics: [kafka:paid]\n")
+	p.write("services/ledger/ledger.csproj", "<Project/>")
+	p.write("services/ledger/Reader.cs", `using Confluent.Kafka;
+using Billing;
+class Reader {
+ private IConsumer<string,byte[]> sub;
+ void Run(){
+    sub.Subscribe("paid");
+    var entry=sub.Consume(token);
+    var result=Payment.Parser.ParseFrom(entry.Message.Value);
+    Insert(result.OrderId);
+    Log(result.Reference);
+ }
+}
+`)
+	base := p.save()
+	p.write("schema/pay.proto", strings.Replace(source, "order_id=1", "order_id=3", 1))
+	head := p.save()
+	const start = `{"name":"tessera_plan","arguments":{"change":"change_message_field",`
+	const exact = start + `"service":"producer","operation":"TOPIC paid",`
+	replies := localSession(t, p.dir, []string{
+		start + `"field":"order_id"}}`,
+		exact + `"field":"order_id","limit":1}}`,
+		exact + `"field":"region"}}`,
+		exact + `"field":"missing"}}`,
+		`{"name":"tessera_preflight","arguments":{"file":"services/ledger/Reader.cs","line":9}}`,
+		`{"name":"tessera_watch","arguments":{"operation":"TOPIC paid","service":"producer"}}`,
+		`{"name":"tessera_review","arguments":{}}`,
+		`{"name":"tessera_preflight","arguments":{"file":"services/ledger/Reader.cs","line":10}}`,
+		`{"name":"tessera_repair","arguments":{}}`,
+	}, "--head", head)
+	var plans [4]localreview.ChangePlan
+	for i, r := range replies[:4] {
+		if r.Result.Failed || json.Unmarshal(r.Result.Structured, &plans[i]) != nil || plans[i].Base != base || plans[i].Head != head {
+			t.Fatal(i, string(r.Result.Structured))
+		}
+	}
+	if plans[0].Matches != 1 || plans[0].Status != "choose_operation" || !strings.Contains(string(replies[0].Result.Structured), "payload_read") {
+		t.Fatal(string(replies[0].Result.Structured))
+	}
+	target := plans[1].Target
+	if target == nil || target.PayloadField == nil || target.PayloadField.Number != 3 || target.ConsumerCount != 2 || target.MessageReaders == nil || *target.MessageReaders != 1 || len(target.Calls) != 1 || target.Calls[0].Consumer != "ledger" || target.Calls[0].Decoder == nil || target.Calls[0].Decoder.Decode != 8 || plans[1].NextOffset != 1 {
+		t.Fatal(string(replies[1].Result.Structured))
+	}
+	if plans[2].Target.MessageReaders == nil || *plans[2].Target.MessageReaders != 0 || strings.Contains(string(replies[2].Result.Structured), "order_id") {
+		t.Fatal(string(replies[2].Result.Structured))
+	}
+	if plans[3].Status != "incomplete" || plans[3].Target.MessageReaders != nil {
+		t.Fatal(string(replies[3].Result.Structured))
+	}
+	var pf localreview.PreflightReport
+	if json.Unmarshal(replies[4].Result.Structured, &pf) != nil || pf.Impact == nil || len(pf.Impact.Results) != 1 || pf.Impact.Results[0].PayloadField == nil || pf.Impact.Results[0].PayloadField.Number != 3 || pf.Gate != "fail" {
+		t.Fatal(string(replies[4].Result.Structured))
+	}
+	var watch localreview.AgentWatchReport
+	if json.Unmarshal(replies[5].Result.Structured, &watch) != nil || watch.Target.Signal != "source_hint" || !strings.Contains(string(replies[5].Result.Structured), "decode_line") {
+		t.Fatal(string(replies[5].Result.Structured))
+	}
+	var review localreview.Brief
+	if json.Unmarshal(replies[6].Result.Structured, &review) != nil || len(review.Findings) != 1 || len(review.Findings[0].Evidence) != 2 {
+		t.Fatal(string(replies[6].Result.Structured))
+	}
+	var control localreview.PreflightReport
+	if json.Unmarshal(replies[7].Result.Structured, &control) != nil || control.Gate != "fail" || control.MatchedReview == nil || control.MatchedReview.OtherFindings != 1 {
+		t.Fatal(string(replies[7].Result.Structured))
+	}
+	if !strings.Contains(string(replies[8].Result.Structured), "even when parsing succeeds") {
+		t.Fatal(string(replies[8].Result.Structured))
+	}
+	e := review.Findings[0].Evidence[0]
+	if e.Consumer != "ledger" || e.FieldUsage != "unverified" || e.Decode != "services/ledger/Reader.cs:8" || e.PossibleRead.Location != "services/ledger/Reader.cs:9" || e.PossibleRead.Field != "order_id" {
+		t.Fatal(e)
+	}
+}

@@ -455,6 +455,7 @@ func analyzeCodebase(
 	queueContracts.addManifestBindings(res.Manifests)
 	queueContracts.resolve(signalsBySvc, res, addDep)
 	res.queueSchemas(root)
+	res.queueDecoders(root, queueContracts)
 	workflowContracts.resolve(signalsBySvc, res, addDep)
 	// Use the configured database instance before generic driver signals.
 	// Resolving one app's connection never identifies another app's host.
