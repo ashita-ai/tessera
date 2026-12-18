@@ -203,3 +203,58 @@ func TestMCPPlanFindsTestBeyondParserLimit(t *testing.T) {
 	check(0)
 	check(1, "--head", head)
 }
+
+func TestMCPPlanHistoryFollowsOnlyCitedLines(t *testing.T) {
+	p := newRangeFixture(t)
+	const file = "services/shop/routes.go"
+	const original = `package shop
+func routes(){
+ mux.HandleFunc("GET /books",list)
+ mux.HandleFunc("GET /authors",authors)
+}
+func list() {
+ write("private-value")
+}
+func authors(){ write("old") }
+`
+	p.write(file, original)
+	first := p.save()
+	changed := strings.Replace(original, "private-value", "private-value-2", 1)
+	p.write(file, changed)
+	handlerCommit := p.save()
+	changed = strings.Replace(changed, "old", "new", 1)
+	p.write(file, changed)
+	head := p.save()
+	const call = `{"name":"tessera_plan","arguments":{"operation":"GET /books","change":"remove_operation","history":true}}`
+	plan := func(flags ...string) *localreview.PlanHistory {
+		t.Helper()
+		got := planReply(t, localSession(t, p.dir, []string{call}, flags...)[0])
+		if got.Target == nil || got.Target.History == nil || len(got.Target.History.Sites) != 2 || got.Target.History.Commit != head {
+			t.Fatalf("history %+v", got.Target)
+		}
+		return got.Target.History
+	}
+	check := func(history *localreview.PlanHistory) {
+		t.Helper()
+		reg, handler := history.Sites[0], history.Sites[1]
+		if reg.Kind != "registration" || reg.File != file || reg.Start != 3 || reg.End != 3 || len(reg.Edits) != 1 || reg.Edits[0].Commit != first || !reg.Edits[0].Boundary {
+			t.Fatalf("registration %+v", reg)
+		}
+		if handler.Kind != "handler" || handler.Start != 6 || handler.End != 8 || len(handler.Edits) != 2 || handler.Edits[0].Commit != handlerCommit || handler.Edits[0].Boundary || handler.Edits[0].At.IsZero() || handler.Edits[1].Commit != first {
+			t.Fatalf("handler %+v", handler)
+		}
+	}
+	check(plan("--base", first))
+	p.write(file, "// new header\n"+changed)
+	for _, staged := range []bool{false, true} {
+		if staged {
+			p.git("add", file)
+		}
+		for _, site := range plan().Sites {
+			if site.Gap != "working_file_unverified" || len(site.Edits) != 0 {
+				t.Fatalf("misattributed staged=%t: %+v", staged, site)
+			}
+		}
+	}
+	check(plan("--head", head))
+}

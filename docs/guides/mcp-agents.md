@@ -212,6 +212,10 @@ Choose an exact operation and service. For example, before renaming a top-level 
 - In a Git checkout, verify `test_candidates` against the service and assertions before running anything. These are locations of matching route literals in a bounded search of tracked tests. Check `test_search.skipped_files`. No hit leaves coverage unknown.
 - Compare real requests in both rollout orders. After editing, use `tessera_preflight`, pass `watch_arguments` to `tessera_watch` with an independent control, and check `tessera_repair` for remaining work. A plan can include untracked source that a review cannot see.
 
+For an exact operation in a Git checkout, add `"history":true`. Inspect `target.history.sites` for up to three first-parent edits per cited registration, handler span, declaration, first response key and first caller or possible reader. Source positions refer to the current target. A working file must match the bytes at `HEAD`, even with an explicit review baseline. A modified or unverified file gets a gap instead of an attribution.
+
+These commits changed lines. Verify the actual behavior in the diff before claiming that a route was introduced, removed or deployed. A boundary can be a shallow history cutoff. For a full replay, start a separate session with `--head` and a commit that has a local parent. Line history alone does not authorize a revision selector in the current session.
+
 ### Find a removed HTTP registration
 
 1. Inspect `history.route_search`. Tessera looks for disappearing routes in changed Go, Java, JavaScript, TypeScript and Python files. Changes to literal Go response keys or their JSON types can also trigger a check, as can removed or newly optional fields in a tagged struct. A declaration alone cannot establish that a route uses the type. Tessera compares both service snapshots for up to three of the newest candidate pairs. A move within one service can leave the same route available.

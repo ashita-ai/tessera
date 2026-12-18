@@ -54,6 +54,7 @@ type SourceLocation struct {
 // PlanRequest describes an intended edit. It never identifies a revision
 // to check out, a working file to mutate or a command to execute.
 type PlanRequest struct {
+	History                                  bool
 	Change, Field, Operation, Service, Query string
 	ExpectedBase, ExpectedPlan               string
 	Limit, Offset                            int
@@ -223,6 +224,7 @@ func planTool(git bool) toolSpec {
 	description := "Before editing, trace an intended change to callers and field evidence. Use operation for an exact plan or query for candidates. No edits or compatibility verdict."
 	if git {
 		args["expected_base"] = expectedBaseArg
+		args["history"] = flagArg("Include recent Git edits to the exact operation's source lines when available.")
 		description += " Includes tracked HTTP test candidates and rollout checks."
 	}
 	return toolSpec{Name: "tessera_plan", Description: description, InputSchema: localSchema(args, "change")}
@@ -239,8 +241,10 @@ func (s *Server) callLocal(ctx context.Context, name string, args map[string]any
 	switch name {
 	case "tessera_plan":
 		str := func(k string) string { v, _ := args[k].(string); return v }
+		history, _ := args["history"].(bool)
 		return s.local.Investigate(ctx, PlanRequest{
-			Change: str("change"), Field: str("field"), Operation: str("operation"), Service: str("service"), Query: str("query"),
+			History: history,
+			Change:  str("change"), Field: str("field"), Operation: str("operation"), Service: str("service"), Query: str("query"),
 			ExpectedBase: expectedBase, ExpectedPlan: str("expected_plan"), Limit: limit, Offset: int(offset),
 		})
 	case "tessera_preflight":

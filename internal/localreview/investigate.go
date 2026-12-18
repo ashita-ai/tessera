@@ -49,6 +49,7 @@ type PlanChoice struct {
 type PlanTarget struct {
 	PlanChoice
 	*PlanCallers
+	History         *PlanHistory              `json:"history,omitempty"`
 	Field           *PlanField                `json:"field,omitempty"`
 	ServerStatus    *ServerLookupStatus       `json:"server_status,omitempty"`
 	ServerConsumers []ServerConsumer          `json:"server_consumers,omitempty"`
@@ -84,6 +85,9 @@ type PlanCall struct {
 var planFieldName = regexp.MustCompile(`^[A-Za-z_$][A-Za-z_$0-9-]{0,127}$`)
 
 func validatePlan(req mcp.PlanRequest) error {
+	if req.History && req.Operation == "" {
+		return errors.New("choose an exact operation before requesting history")
+	}
 	if (req.Query == "") == (req.Operation == "") {
 		return errors.New("provide operation for an exact plan or query for candidates")
 	}
@@ -116,6 +120,9 @@ func (p *Project) Investigate(ctx context.Context, req mcp.PlanRequest) (any, er
 	scope := p.impactScope(p.head)
 	out := ChangePlan{Scope: scope.Scope, Head: p.head, Change: req.Change, Unknowns: scope.Unknowns}
 	if p.SourceOnly() {
+		if req.History {
+			return nil, errors.New("history requires a Git comparison")
+		}
 		if req.ExpectedBase != "" {
 			return nil, errors.New("expected_base requires a Git comparison")
 		}
@@ -325,6 +332,9 @@ func (out *ChangePlan) populate(ctx context.Context, p *Project, req mcp.PlanReq
 	}
 	if !p.SourceOnly() {
 		t.Watch = h.Watch.forComparison(out.Base, out.Head, "")
+		if req.History {
+			t.History = p.planHistory(ctx, t)
+		}
 		if logTemplate.MatchString(h.Operation) {
 			r := RepairReport{Head: p.head, Tasks: []RepairTask{{Operation: h.Operation, Path: t.Declaration, Caller: t.Registration}}}
 			if err := p.findTests(ctx, &r); err != nil {
