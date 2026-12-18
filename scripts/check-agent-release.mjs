@@ -307,6 +307,12 @@ async function replay(project) {
   const stricter = approve({ ...policy, require: [...policy.require, "build_review"] });
   assert.match(checked([...stricter, ...deploymentInputs, "--require-build-review=false"], 1).error, /implementation review/);
 
+  const statusPins = { contract_id: published, from_contract_ids: [contract.id], expected_sha256: confirmed.publication_receipt.sha256,
+    section: "current", require_agreements: policy.agreements };
+  const currentTerms = await mcp(producer, "release", statusPins);
+  assert(currentTerms.current && currentTerms.checked_agreements === 1);
+  sizes.pinned_status = bytes(currentTerms);
+  assert(sizes.pinned_status < 1500);
   const coverage = (target, commits, pins = {}) => mcp(producer, "release", {
     section: "readers", contract_id: target, from_contract_ids: [contract.id],
     consumer_id: services[reader], consumer_commits: commits, ...pins,
@@ -411,6 +417,12 @@ async function replay(project) {
   const deployed = cli(producer, protectedDirect);
   assert.equal(deployed.policy_sha256, directPolicy[5]);
   assert(deployed.current && deployed.freeze_callers);
+  const rolloutPins = { ...statusPins, section: "rollout", contract_id: final, expected_sha256: direct.receipt.sha256 };
+  const rolloutTerms = await mcp(producer, "release", rolloutPins);
+  assert.equal(rolloutTerms.checked_agreements, 1);
+  assert.equal(rolloutTerms.outstanding, 0);
+  sizes.pinned_rollout = bytes(rolloutTerms);
+  assert(sizes.pinned_rollout < 1800);
   const monitorTerms = await mcp("monitor", "inspect_service", { service, section: "terms", dependency_id: monitor.id, expected_inspection: standing.sha256});
   assert.equal(monitorTerms.inspection_id, standing.sha256);
   assert.equal(monitorTerms.terms.consumer_id, services.monitor);
@@ -423,8 +435,19 @@ async function replay(project) {
   assert(cli(producer, [...frozen, strict]).current);
   assert.equal(cli(producer, [...frozen, strict, ...pin], 1).code, "AGREEMENT_CHANGED");
   assert.equal(cli(producer, protectedDirect, 1).code, "AGREEMENT_CHANGED");
+  const { require_agreements: omitted, ...onlyTransition } = rolloutPins;
+  assert.equal(omitted.length, 1);
+  assert.equal((await mcp(producer, "release", onlyTransition)).outstanding, 0);
+  const recheckTerms = async () => {
+    const { result } = await request(producer, "mcp", { jsonrpc: "2.0", id: 1, method: "tools/call",
+      params: { name: "tessera_release", arguments: rolloutPins } });
+    assert(result.isError && result.content[0].text.includes("AGREEMENT_CHANGED"));
+    assert(result.content[0].text.includes(monitor.id) && result.content[0].text.includes(service));
+  };
+  await recheckTerms();
   const again = cli("monitor", ["dependency", "condition", off.id, "--if-updated-at", off.updated_at, "--trigger", "operation_change"]);
   assert.notEqual(again.release_condition.id, monitor.release_condition.id);
+  await recheckTerms();
   assert.equal(cli(producer, [...gateDirect, ...pin], 1).code, "AGREEMENT_CHANGED");
   // Monitor already consumes another operation. It now declares a link
   // on the changed route, without requesting another approval.

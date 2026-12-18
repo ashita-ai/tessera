@@ -194,6 +194,8 @@ type BriefEvidence struct {
 	Call          string                     `json:"call,omitempty"`
 	Registration  string                     `json:"registration,omitempty"`
 	Decode        string                     `json:"decode,omitempty"`
+	Helper        string                     `json:"helper,omitempty"`
+	StrictAt      string                     `json:"strict_at,omitempty"`
 	Encode        string                     `json:"encode,omitempty"`
 }
 
@@ -226,6 +228,7 @@ func (b *Brief) evidence(f *BriefFinding, e BriefEvidence) {
 	e.Operation, e.Producer, e.Consumer = briefText(e.Operation), briefText(e.Producer), briefText(e.Consumer)
 	e.Call, e.Registration, e.Decode = briefText(e.Call), briefText(e.Registration), briefText(e.Decode)
 	e.Encode = briefText(e.Encode)
+	e.StrictAt, e.Helper = briefText(e.StrictAt), briefText(e.Helper)
 	f.Evidence = append(f.Evidence, e)
 }
 
@@ -673,6 +676,9 @@ func (b *Brief) wire(g WireGroup) {
 		Summary: fmt.Sprintf("JSON key %q is no longer exposed", g.Before),
 		Action:  "Test a complete old payload with the new reader and the reverse. Assert the decoded value in both directions."}
 	switch g.Kind {
+	case "strict_addition":
+		f.Summary = fmt.Sprintf("Older strict Go reader can reject new JSON key %q", g.After)
+		f.Action = "Send a full candidate payload with this key present to the baseline decoder. Check the error path and update readers before writers."
 	case "renamed":
 		label := "JSON key renamed"
 		if g.Candidate {
@@ -684,11 +690,11 @@ func (b *Brief) wire(g WireGroup) {
 	}
 	if g.Example != nil && len(g.Example.Payload) <= 220 {
 		f.FieldTest = g.Example
-		if g.Example.Direction == "new_to_old" {
+		if g.Example.Direction == "new_to_old" && g.Kind != "strict_addition" {
 			f.Action = "Test a complete message from the new writer against an old reader before switching writers."
 		}
 	}
-	if strings.HasPrefix(first.AfterShape, "array[") {
+	if g.Kind == "shape_changed" && strings.HasPrefix(first.AfterShape, "array[") {
 		f.Action = "Send more elements than the new array holds. Check the final length and values even when decoding succeeds."
 	}
 	if f.priority == handlerMatch {
@@ -704,6 +710,7 @@ func (b *Brief) wire(g WireGroup) {
 			e := field(s)
 			e.Kind, e.Operation, e.Consumer, e.Producer = c.Role, c.Operation, c.Consumer, c.Producer
 			e.Call, e.Registration, e.Decode = c.Call, c.Registration, c.Decode
+			e.StrictAt, e.Helper = c.StrictAt, c.Helper
 			b.evidence(&f, e)
 		}
 	}
@@ -720,7 +727,7 @@ func (b *Brief) wire(g WireGroup) {
 			e := field(s)
 			switch u.Kind {
 			case "JSON decode":
-				e.Kind, e.Decode = "decode", u.Location
+				e.Kind, e.Decode, e.StrictAt, e.Helper = "decode", u.Location, u.StrictAt, u.Helper
 			case "JSON encode":
 				e.Kind, e.Encode = "encode", u.Location
 			default:
@@ -733,7 +740,14 @@ func (b *Brief) wire(g WireGroup) {
 			b.evidence(&f, field(s))
 		}
 	}
-	b.add(f, g.Before, g.After, first.BeforeShape, first.AfterShape)
+	b.appendFinding(f, g.findingID())
+}
+
+// History compares declarations before tracing decoders. Hash the first
+// declaration in source order, independent of the order of caller evidence.
+func (g WireGroup) findingID() string {
+	first := g.Changes[0]
+	return findingID("go_json", "JSON_"+strings.ToUpper(g.Kind), "", "", g.Before, g.After, first.BeforeShape, first.AfterShape)
 }
 
 func wireGapID(issue wire.Issue) string {

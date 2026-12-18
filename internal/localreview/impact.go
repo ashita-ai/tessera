@@ -16,6 +16,7 @@ import (
 	graphqlengine "github.com/ashita-ai/tessera/internal/engine/graphql"
 	grpcengine "github.com/ashita-ai/tessera/internal/engine/grpc"
 	"github.com/ashita-ai/tessera/internal/engine/openapi"
+	"github.com/ashita-ai/tessera/internal/wireuse"
 )
 
 // Only immutable, pinned projects reuse an impact index. Hold coordinates
@@ -58,6 +59,7 @@ type HandlerWrite struct {
 }
 
 type ImpactHit struct {
+	HandlerDecode   *wireuse.HandlerDecode  `json:"handler_decode,omitempty"`
 	HTTPResult      *HTTPResultTrace        `json:"http_result,omitempty"`
 	SDKRequests     *SDKRequests            `json:"possible_sdk_requests,omitempty"`
 	Payload         *discovery.QueuePayload `json:"queue_payload,omitempty"`
@@ -758,11 +760,15 @@ func (r *ImpactReport) trace(index *impactIndex, q impactQuery, limit, offset in
 		if defs := index.wireDefs[q.file]; len(defs) > 0 {
 			wireKinds := map[reviewOperation][]string{}
 			traces := map[reviewOperation]*HTTPResultTrace{}
+			decodes := map[reviewOperation]*wireuse.HandlerDecode{}
 			for _, d := range defs {
 				if q.line != 0 && (q.line < d.Start || q.line > d.End) {
 					continue
 				}
 				for _, op := range d.Ops {
+					if trace := d.decodes[op]; earlierDecode(trace, decodes[op]) {
+						decodes[op] = trace
+					}
 					if trace := d.responses[op]; trace != nil && earlierResponse(trace, traces[op]) {
 						traces[op] = trace
 					}
@@ -778,6 +784,7 @@ func (r *ImpactReport) trace(index *impactIndex, q impactQuery, limit, offset in
 				}
 				h := *entry
 				h.HTTPResult = traces[op]
+				h.HandlerDecode = decodes[op]
 				for _, kind := range kinds {
 					h.mark(kind)
 					if kind == "wire_type" || kind == "wire_result" {
@@ -796,6 +803,9 @@ func (r *ImpactReport) trace(index *impactIndex, q impactQuery, limit, offset in
 				r.Results = append(r.Results, &h)
 			}
 		}
+	}
+	if slices.ContainsFunc(r.Results, func(h *ImpactHit) bool { return h.HandlerDecode != nil }) {
+		r.Unknowns = appendUnique(r.Unknowns, "Check request input at handler_decode. A wrapper can change the data. Caller keys and deployed readers are unknown.")
 	}
 	if matchedWireType {
 		r.Unknowns = appendUnique(r.Unknowns, wireTypeUnknownNote)
@@ -893,6 +903,9 @@ func (h *ImpactHit) mark(kind string) {
 }
 
 func (h *ImpactHit) safe() bool {
+	if trace := h.HandlerDecode; trace != nil && !safeContextHit(ContextHit{Producer: h.Service, Operation: trace.Type, Call: trace.Location, Declaration: trace.StrictAt, Registration: trace.BodyRead, CheckLocation: trace.Call}) {
+		return false
+	}
 	if trace := h.HTTPResult; trace != nil && !safeContextHit(ContextHit{Producer: h.Service, Call: trace.Call, Declaration: trace.Result, Registration: trace.Encode}) {
 		return false
 	}

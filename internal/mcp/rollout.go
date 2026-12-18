@@ -18,30 +18,31 @@ type rolloutConsumer struct {
 }
 
 type rolloutPage struct {
-	CallerChanges *coordinator.CallerChanges `json:"caller_changes,omitempty"`
-	Publication   coordinator.ReceiptRef     `json:"publication"`
-	Proposal      coordinator.ReceiptRef     `json:"proposal"`
-	ReviewSHA256  string                     `json:"review_sha256"`
-	ContractID    string                     `json:"contract_id"`
-	ScopeCurrent  bool                       `json:"scope_current"`
-	Outstanding   int                        `json:"outstanding"`
-	Required      int                        `json:"required"`
-	Offset        int                        `json:"offset"`
-	Items         []rolloutConsumer          `json:"items"`
-	Next          map[string]any             `json:"next_arguments,omitempty"`
-	Guidance      string                     `json:"guidance"`
+	CheckedAgreements int                        `json:"checked_agreements,omitempty"`
+	CallerChanges     *coordinator.CallerChanges `json:"caller_changes,omitempty"`
+	Publication       coordinator.ReceiptRef     `json:"publication"`
+	Proposal          coordinator.ReceiptRef     `json:"proposal"`
+	ReviewSHA256      string                     `json:"review_sha256"`
+	ContractID        string                     `json:"contract_id"`
+	ScopeCurrent      bool                       `json:"scope_current"`
+	Outstanding       int                        `json:"outstanding"`
+	Required          int                        `json:"required"`
+	Offset            int                        `json:"offset"`
+	Items             []rolloutConsumer          `json:"items"`
+	Next              map[string]any             `json:"next_arguments,omitempty"`
+	Guidance          string                     `json:"guidance"`
 }
 
 // Returning the original publication's obligations here would attribute
 // consent to the wrong deployment. Require the deployer's pins again.
-func (s *Server) rollout(ctx context.Context, contract, digest, expected string, deployed coordinator.DeploymentBaselines, limit, offset int) (*rolloutPage, error) {
+func (s *Server) rollout(ctx context.Context, contract, digest, expected string, deployed coordinator.DeploymentBaselines, pins standingPins, limit, offset int) (*rolloutPage, error) {
 	if !deployed.Specified() {
 		return nil, domain.InvalidInput("Supply the actual deployment pins used for section=transition.")
 	}
 	if offset != 0 && (expected == "" || digest == "") {
 		return nil, domain.InvalidInput("Use next_arguments from the rollout review.")
 	}
-	status, err := s.coordinator.CurrentRollout(ctx, contract)
+	status, err := s.coordinator.CurrentRollout(ctx, contract, pins.ids()...)
 	if err != nil {
 		return nil, err
 	}
@@ -58,10 +59,18 @@ func (s *Server) rollout(ctx context.Context, contract, digest, expected string,
 	if !status.ScopeCurrent {
 		token = "stale-" + token
 	}
+	if err := pins.check(d.ServiceID, status.AgreementDigests); err != nil {
+		return nil, err
+	}
+	cursor := pins.rolloutCursor(token)
+	if offset > 0 {
+		token = cursor
+	}
 	if expected != "" && expected != token {
 		return nil, domain.Conflict("ROLLOUT_CHANGED", "The rollout changed. Restart from the first page.")
 	}
 	page := &rolloutPage{Publication: publication, Proposal: proposal.ReceiptRef, ReviewSHA256: status.SHA256, ContractID: contract, ScopeCurrent: status.ScopeCurrent, Outstanding: len(status.Outstanding), Offset: offset, Items: []rolloutConsumer{}}
+	page.CheckedAgreements = len(pins)
 	if offset == 0 {
 		page.CallerChanges = status.CallerChanges
 	}
@@ -89,7 +98,10 @@ func (s *Server) rollout(ctx context.Context, contract, digest, expected string,
 		page.Items = append(page.Items, row)
 	}
 	if offset < page.Required-len(page.Items) {
-		page.Next = releaseNext("rollout", contract, publication.SHA256, token, deployed, limit, offset+len(page.Items))
+		page.Next = releaseNext("rollout", contract, publication.SHA256, cursor, deployed, limit, offset+len(page.Items))
+		if len(pins) > 0 {
+			page.Next["require_agreements"] = pins.pairs()
+		}
 	}
 	switch {
 	case !status.ScopeCurrent:

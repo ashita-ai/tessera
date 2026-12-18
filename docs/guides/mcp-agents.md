@@ -827,6 +827,16 @@ Older clients may omit the count. Treat missing coverage as unknown.
 
 A finding includes a rule, finding ID, summary, suggested action and up to three initial evidence items. A `response` links a decoder to a request. A `handler` places a decoder inside a registered function. Verify it reads the request body. Locations for `call`, `registration` and `decode` refer to the base. `target` refers to the candidate. Use `other_evidence` to decide whether to retrieve more. Use the full `tessera review --routes -f json` for raw diagnostics and all findings.
 
+If a history summary names a changed JSON key, pass its `example.finding_id` and `head_commit` as `finding_id` and `commit` to `tessera_review`. The detailed review can rank a decoder above the first declaration while keeping the same finding ID.
+
+A new optional key can still fail during rollout. For `JSON_STRICT_ADDITION`, look up `strict_at` in the base revision and follow the same Go decoder to `decode`. If `helper` is present, `decode` marks the typed call and `helper` marks the actual decode inside a local helper. Check what the caller sends. A call to the route alone gives no evidence that the new key is present.
+
+Send the complete new message to the old reader twice, first omitting the key and then setting a nonzero value. Assert both the returned error and the resulting value. Try the previous message with the new reader too. The synthetic `strict_unknown_key` example checks one key with Go’s standard decoder. Verify the application’s handling of errors before deciding rollout order.
+
+History checks strict readers in the changed Go package. Replay the pair with `tessera_review` to search importing packages. The check follows a straight-line `DisallowUnknownFields` call before the first decode and up to one local forwarding helper. Conditional settings, other JSON libraries and dynamic type selection can escape detection. These findings are advisory by default. Freeze mode and `--fail-on-wire` stop for review.
+
+A Go struct can embed a type from another package and add its own fields. Tessera can compare those direct fields when both revisions embed the same simple struct from the same tracked module. For example, if `Order` embeds `model.Page`, changing `Order.ID` from `id` to `number` is a potential rename when `Page` supplies neither key. The defining file must be unchanged, with no conflicting keys, competing embeddings or custom codecs in either package. Tessera checks tracked siblings for methods. Test the actual reader even when the inferred keys look compatible.
+
 For a `GO_JSON_GAP` with `custom_codec` evidence, inspect the method at `base` and `target`. A changed Go JSON or text method can alter the wire format even when all tags stay the same. Tessera lists edited methods first and flags ambiguous declarations. It compares the methods directly on tagged models, including local alias receivers. Changes confined to helpers or dependencies can escape this check. Exercise the full request in both rollout orders and assert decoded values. A successful HTTP status can hide a zero value.
 
 A `removed_json_tag` on a coverage gap points to a previously declared JSON key and its Go field in the base revision. Inspect the embedded types and custom methods before treating it as a removal. They can still supply the same key. This evidence leaves the comparison incomplete and does not generate a synthetic field test.
@@ -836,6 +846,10 @@ With route scanning enabled, look for `embedded` on the removed tag. Start at `e
 This lookup follows one anonymous imported field into the same Go module. It checks up to eight imports and 32 MiB of package source. It skips competing embeddings, named nesting, ambiguous matches and custom codecs. Missing evidence cannot prove that a field disappeared.
 
 For a multiline JavaScript or TypeScript request, `location` marks the call. An optional `url_line` points to a separate URL literal in the same file. Pass either line to `tessera_preflight`. The literal and its query values stay out of the report.
+
+For a Go request type, check `handler_decode` in the impact result. Follow `location` to the decoder and `strict_at` to the unknown-field setting when present. An `input` of `body` means the reader uses the request’s body directly. For `buffered_body`, inspect `body_read` to see where the bytes were read. For `helper`, start at `call` and follow the request and destination arguments into the local function. For `wrapper`, verify the wrapper actually returns the request data. A missing `strict_at` leaves the reader’s policy unknown.
+
+The lookup can find unexported request structs when the type declaration and decoder are unambiguous. Check a neighboring operation as a control. Compare head locations in impact with base locations in review, especially when edits moved the handler.
 
 When an HTTP handler encodes the first result of an imported Go function, a `wire_type` match on the struct or a `wire_result` match on the function signature can include `http_result`. Follow `result` to the signature, `call` to the assignment, and `encode` to the JSON writer. Check which callers depend on the field and try an unaffected operation. These lines identify one possible response. They cannot tell you which code path ran or which fields a client read.
 
@@ -1009,6 +1023,16 @@ For a dry run, add `include_evidence: true` to `tessera_check_contract` for up t
 A proposal records the initial state. Use `tessera_get_changeset` for current work. A historical approval cannot authorize a later change. Preserve `overridden` as an override and distinguish recorded approvals without credentials. Multiple evidence rows can refer to the same call. Never sum them or identify callers from anonymous server traffic. [How to read release evidence](../concepts/changesets.md#release-evidence)
 
 Before rollout, call `tessera_release` with `{"section":"current","contract_id":"CONTRACT_ID","expected_sha256":"RECEIPT_SHA256"}`. Supply the exact saved digest if available. This checks the whole publication, including sibling versions and current consumer obligations. Inspect `holds` and follow `next_arguments`. If the status changes between pages, restart from the beginning. Each consumer hold may show one example. When `reassessed` is false, the live impact counts are unavailable. A clear snapshot cannot authorize deployment. Use [the deploy job's independent checks](ci-cd.md#recheck-the-registry-at-rollout).
+
+If the protected [deployment policy](ci-cd.md#pin-a-deployment-policy)
+has `agreements`, pass that array as `require_agreements` on `current` or
+`rollout`. This checks even operations untouched by the change. Confirm
+`checked_agreements` equals the number you sent. An omitted count means
+the tool did not confirm the pins. On `AGREEMENT_CHANGED`, call
+`tessera_inspect_service` with the producer ID, `section: "terms"` and the
+reported `dependency_id`. Keep the approved digest unchanged until the
+consumer reviews the difference. An unavailable declaration also blocks
+the check. The protected job must repeat the check before deployment.
 
 For this check, supply `"from_contract_ids":["DEPLOYED_ID"]` from the last successful deployment for each changed interface and `"initial_interfaces":["NAME"]` for each first publication. Omit unused arrays. Cover the entire publication once. If `deployment_baselines_checked` is false, the result only describes registry state. On `RELEASE_BASELINE_MISMATCH`, stop and compare the actual deployed version with the target. Never substitute the candidate's recorded baseline to make a check pass.
 

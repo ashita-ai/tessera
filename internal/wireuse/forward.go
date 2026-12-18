@@ -1,14 +1,16 @@
 package wireuse
 
 import (
+	"bytes"
 	"go/ast"
 	"go/parser"
 )
 
 type function struct{ pkg, name string }
 type forwarding struct {
-	index          int
-	kind, location string
+	index                    int
+	requestParam             int // one-based parameter index for a direct request body
+	kind, location, strictAt string
 }
 
 func declarationName(decl ast.Decl) string {
@@ -41,6 +43,13 @@ func (s *source) indexHelpers(data []byte) {
 	if err != nil {
 		return
 	}
+	if bytes.Contains(data, []byte("DisallowUnknownFields")) {
+		s.strict = s.strictDecodes(file)
+	}
+	s.indexParsedHelpers(file)
+}
+
+func (s *source) indexParsedHelpers(file *ast.File) {
 	for _, decl := range file.Decls {
 		fn, ok := decl.(*ast.FuncDecl)
 		if !ok || fn.Recv != nil || fn.Body == nil {
@@ -81,7 +90,14 @@ func (s *source) indexHelpers(data []byte) {
 				}
 				if idx, ok := params[id.Obj]; ok {
 					count++
-					result = forwarding{idx, kind, s.use(x, kind).Location}
+					result = forwarding{index: idx, kind: kind, location: s.location(x), strictAt: s.strict[x].setting}
+					if kind == "JSON decode" {
+						if req := s.decoderRequest(x); req != nil {
+							if pos, ok := params[req]; ok {
+								result.requestParam = pos + 1
+							}
+						}
+					}
 				}
 			}
 			return true
@@ -105,7 +121,7 @@ func (s *source) forwardedCall(call *ast.CallExpr) {
 	m := s.codecTarget(call.Args[f.index], f.kind)
 	for _, field := range s.targets[m] {
 		u := s.use(call, f.kind)
-		u.Helper = f.location
+		u.Helper, u.StrictAt = f.location, f.strictAt
 		s.record(field, u)
 	}
 }

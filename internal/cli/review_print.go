@@ -150,7 +150,11 @@ func printWireScan(w io.Writer, scan *localreview.WireScan) {
 		if g.Candidate {
 			label = "possible rename"
 		}
-		fmt.Fprintf(w, "  [%s] %q", label, g.Before)
+		if g.Kind == "strict_addition" {
+			fmt.Fprintf(w, "  [strict baseline decoder] new key %q", g.After)
+		} else {
+			fmt.Fprintf(w, "  [%s] %q", label, g.Before)
+		}
 		switch g.Kind {
 		case "renamed":
 			fmt.Fprintf(w, " → %q", g.After)
@@ -160,7 +164,9 @@ func printWireScan(w io.Writer, scan *localreview.WireScan) {
 		fmt.Fprintln(w)
 		if e := g.Example; e != nil {
 			label := "default reader skips the unknown key"
-			if e.Outcome == "incompatible_type" {
+			if e.Outcome == "strict_unknown_key" {
+				label = "strict reader rejects the unknown key"
+			} else if e.Outcome == "incompatible_type" {
 				label = "reader rejects the value type"
 			}
 			if e.Direction == "new_to_old" {
@@ -192,6 +198,9 @@ func printWireScan(w io.Writer, scan *localreview.WireScan) {
 				fmt.Fprintf(w, "      Base %s  %s", u.Kind, u.Location)
 				if u.Symbol != "" {
 					fmt.Fprintf(w, "  %s", u.Symbol)
+				}
+				if u.StrictAt != "" {
+					fmt.Fprintf(w, " · DisallowUnknownFields %s", u.StrictAt)
 				}
 				if u.Helper != "" {
 					fmt.Fprintf(w, " via %s", u.Helper)

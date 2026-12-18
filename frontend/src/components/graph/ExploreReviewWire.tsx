@@ -126,8 +126,8 @@ function KeyChange({ group, first, head, roots, graph }: {
         <button type="button" className="flex w-full flex-wrap items-baseline gap-x-2 py-1 text-left text-t1"
           aria-expanded={open} aria-controls={id} onClick={() => setOpen(!open)}>
           <span className="font-medium text-amber">{label}</span>
-          <code className="font-semibold">{JSON.stringify(group.before)}
-            {group.after && group.after !== group.before && <> → {JSON.stringify(group.after)}</>}</code>
+          <code className="font-semibold">{JSON.stringify(group.before || group.after)}
+            {group.before && group.after && group.after !== group.before && <> → {JSON.stringify(group.after)}</>}</code>
           {shape?.before_shape && shape.after_shape && <code>{shape.before_shape} → {shape.after_shape}</code>}
           <span className="ml-auto text-accent">
             {open ? "Hide" : "Show"} {group.changes.length} {group.changes.length === 1 ? "field" : "fields"}
@@ -144,11 +144,13 @@ function KeyChange({ group, first, head, roots, graph }: {
                   <span>{group.example.direction === "new_to_old" ? "Synthetic new payload" : "Synthetic base payload"}</span>
                   <code className="select-all text-t1">{group.example.payload}</code>
                 </p>
-                {group.example.outcome === "unknown_key_ignored"
-                  ? "In this field-level test, the default Go reader accepts the message and skips the key. A strict reader rejects it."
-                  : group.example.direction === "new_to_old"
-                    ? "In this field-level test, the old Go reader rejects the new value."
-                    : "In this field-level test, the new Go reader rejects the old value."}
+                {group.example.outcome === "strict_unknown_key"
+                  ? "In this test the older strict reader returns an unknown field error. The default reader skips the new key."
+                  : group.example.outcome === "unknown_key_ignored"
+                    ? "In this field-level test, the default Go reader accepts the message and skips the key. A strict reader rejects it."
+                    : group.example.direction === "new_to_old"
+                      ? "In this field-level test, the old Go reader rejects the new value."
+                      : "In this field-level test, the new Go reader rejects the old value."}
               </div>
             )}
             {!!projects.length && (
@@ -163,7 +165,7 @@ function KeyChange({ group, first, head, roots, graph }: {
               </div>
             )}
             <ReviewPage rows={group.changes} label="fields">
-              {(visible) => visible.map((change, index) => <FieldEvidence graph={graph} key={index} change={change} head={head} />)}
+              {(visible) => visible.map((change, index) => <FieldEvidence added={group.kind === "strict_addition"} graph={graph} key={index} change={change} head={head} />)}
             </ReviewPage>
           </>
         )}
@@ -172,20 +174,20 @@ function KeyChange({ group, first, head, roots, graph }: {
   );
 }
 
-function FieldEvidence({ change, head, graph }: { change: GoJSONChange; head?: string; graph?: ServiceGraph }) {
+function FieldEvidence({ change, head, graph, added }: { added: boolean; change: GoJSONChange; head?: string; graph?: ServiceGraph }) {
   const [all, setAll] = useState(false);
   const uses = change.uses ?? [];
   return (
     <div className="space-y-1 border-t border-line py-2">
-      <p>Base field · <code className="font-semibold text-t1">{change.package}.{change.type}.{change.field}</code></p>
+      <p>{added ? "New field" : "Base field"} · <code className="font-semibold text-t1">{change.package}.{change.type}.{change.field}</code></p>
       {!!change.calls?.length && (
         <ReviewPage rows={change.calls} label="HTTP matches">
-          {(calls) => calls.map((call, i) => <BaseOperation key={i} call={call} graph={graph} />)}
+          {(calls) => calls.map((call, i) => <BaseOperation added={added} key={i} call={call} graph={graph} />)}
         </ReviewPage>
       )}
       <div className="grid gap-x-4 gap-y-1 sm:grid-cols-2">
         <div className="min-w-0">
-          <p>Base · <code className="select-all">{change.previous_location}</code>
+          <p>{added ? "Base type" : "Base"} · <code className="select-all">{change.previous_location}</code>
             {change.before_shape && <> · <code>{change.before_shape}</code></>}</p>
           {(change.location || change.after_shape) && (
             <p>{head ? "Head" : "Working tree"}{change.location && <> · <code className="select-all">{change.location}</code></>}
@@ -199,6 +201,7 @@ function FieldEvidence({ change, head, graph }: { change: GoJSONChange; head?: s
               {(visible) => visible.map((use, index) => (
                 <p key={index}>{use.kind} · <code className="select-all">{use.location}</code>
                   {use.symbol && <> · <code className="text-t1">{use.symbol}</code></>}
+                  {use.strict_at && <> · DisallowUnknownFields at <code className="select-all">{use.strict_at}</code></>}
                   {use.helper && <> via <code className="select-all">{use.helper}</code></>}
                   {use.request && !change.calls?.some((call) => call.call === use.request) &&
                     <> · Request <code className="select-all">{use.request}</code></>}
@@ -218,7 +221,7 @@ function FieldEvidence({ change, head, graph }: { change: GoJSONChange; head?: s
   );
 }
 
-function BaseOperation({ call, graph }: { call: GoJSONCall; graph?: ServiceGraph }) {
+function BaseOperation({ call, graph, added }: { added: boolean; call: GoJSONCall; graph?: ServiceGraph }) {
   const target = mappedCall(call, graph);
   return (
     <div className="rounded border border-accent/20 bg-accent-dim px-2 py-1.5">
@@ -232,7 +235,9 @@ function BaseOperation({ call, graph }: { call: GoJSONCall; graph?: ServiceGraph
           </Link>
         )}
       </div>
-      {call.role === "handler" && <p>Check whether this handler reads the field from the request body.</p>}
+      {call.role === "handler" && <p>{added
+        ? "Check whether the caller sends this key and the handler decodes the request body here."
+        : "Check whether this handler reads the field from the request body."}</p>}
       <div className="flex flex-wrap gap-x-4">
         {call.call && <p>Base request · <code className="select-all">{call.call}</code></p>}
         {call.registration && <p>Base route · <code className="select-all">{call.registration}</code></p>}

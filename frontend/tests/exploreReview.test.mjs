@@ -125,6 +125,11 @@ test("Go JSON guidance preserves uncertain renames and explains distinct migrati
   assert.equal(wireGuidance({ ...rename, candidate: false }).label, "Key renamed");
   assert.match(wireGuidance({ kind: "removed" }).advice, /optional/);
   assert.match(wireGuidance({ kind: "ignored" }).advice, /skip/);
+  const strict = { kind: "strict_addition", before: "", after: "priority", changes: [{ uses: [{ strict_at: "decoder.go:18" }] }] };
+  assert.match(wireGuidance(strict).advice, /readers before writers/);
+  for (const term of ["strict", "priority", "decoder.go:18"]) {
+    assert.equal(filterWireGroups([strict], term)[0].after, "priority");
+  }
   assert.match(wireGuidance({ kind: "shape_changed", changes: [{ after_shape: "array[2]" }] }).advice, /silently drops/);
   assert.match(wireGuidance({ kind: "shape_changed" }).advice, /both shapes/);
 });

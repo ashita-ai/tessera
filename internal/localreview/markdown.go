@@ -659,6 +659,14 @@ func renderEvidence(e BriefEvidence) string {
 			sb.WriteString(" · registration ")
 			sb.WriteString(mdCode(s, false))
 		}
+		if s := sanitizeSingleLine(e.StrictAt); s != "" {
+			sb.WriteString(" · DisallowUnknownFields ")
+			sb.WriteString(mdCode(s, false))
+		}
+		if s := sanitizeSingleLine(e.Helper); s != "" {
+			sb.WriteString(" · decoder helper ")
+			sb.WriteString(mdCode(s, false))
+		}
 		if s := sanitizeSingleLine(e.Decode); s != "" {
 			sb.WriteString(" · decode ")
 			sb.WriteString(mdCode(s, false))

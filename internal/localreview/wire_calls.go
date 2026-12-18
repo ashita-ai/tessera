@@ -22,6 +22,8 @@ type WireCall struct {
 	Call         string `json:"call,omitempty"`
 	Registration string `json:"registration,omitempty"`
 	Decode       string `json:"decode"`
+	Helper       string `json:"helper,omitempty"`
+	StrictAt     string `json:"strict_at,omitempty"`
 }
 
 func (scan *WireScan) hasDecoders() bool {
@@ -106,13 +108,13 @@ func (idx *wireCallIndex) match(scan *WireScan, full bool) {
 				}
 				if u.Request != "" {
 					if c := idx.requests[u.Request]; c.Operation != "" {
-						c.Decode = u.Location
+						c.Decode, c.StrictAt, c.Helper = u.Location, u.StrictAt, u.Helper
 						calls = append(calls, c)
 					}
 					continue
 				}
 				for _, c := range idx.handlers[handlerKey{path.Dir(u.Location), u.Symbol}] {
-					c.Decode = u.Location
+					c.Decode, c.StrictAt, c.Helper = u.Location, u.StrictAt, u.Helper
 					calls = append(calls, c)
 				}
 			}

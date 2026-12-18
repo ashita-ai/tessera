@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/ashita-ai/tessera/internal/coordinator"
 	"github.com/ashita-ai/tessera/internal/domain"
 )
 
@@ -140,6 +141,7 @@ var tools = []toolSpec{
 			"from_contract_ids":  map[string]any{"type": "array", "items": map[string]any{"type": "string", "minLength": 1}, "minItems": 1, "maxItems": 100, "uniqueItems": true, "description": "For current, transition, rollout, callers or readers, pin the actually deployed contract IDs for all reviewed interfaces. Obtain independently from deployment records."},
 			"consumer_id":        textArg("Exact consumer ID for evidence, obligations or readers."),
 			"consumer_commits":   map[string]any{"type": "array", "items": map[string]any{"type": "string", "minLength": 40}, "minItems": 1, "maxItems": 32, "uniqueItems": true, "description": "Full lowercase Git hashes from independent deployment inventory. For readers only."},
+			"require_agreements": map[string]any{"type": "array", "items": map[string]any{"type": "string", "minLength": 66}, "minItems": 1, "maxItems": coordinator.MaxAgreements, "uniqueItems": true, "description": "For current or rollout, fail on changed standing terms. Supply DECLARATION_ID=SHA256 pairs from an independently reviewed policy."},
 			"producer_artifacts": map[string]any{"type": "array", "items": map[string]any{"type": "string", "minLength": 73}, "minItems": 1, "maxItems": 16, "uniqueItems": true, "description": "Exact NAME=sha256:DIGEST set from the producer build. For readers only."},
 			"operation":          textArg("Exact evidence operation key."),
 			"interface_id":       textArg("Exact evidence interface ID."),

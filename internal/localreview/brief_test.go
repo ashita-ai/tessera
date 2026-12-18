@@ -216,3 +216,24 @@ func TestReviewIdentityIncludesHiddenRows(t *testing.T) {
 		t.Fatal("accepted changed partial hints beyond preview")
 	}
 }
+
+func TestHistoryWireIDSurvivesReaderRanking(t *testing.T) {
+	// Different sender shapes can be grouped under the same renamed key.
+	// Only the detailed review sees the reader from the second model.
+	g := WireGroup{Kind: "renamed", Before: "id", After: "order_id", Changes: []WireSite{
+		{Change: wire.Change{Type: "Order", Field: "ID", BeforeShape: "number", AfterShape: "number"}},
+		{Change: wire.Change{Type: "Item", Field: "ID", BeforeShape: "string", AfterShape: "string"}},
+	}}
+	r := Report{WireScan: &WireScan{Packages: 2, Groups: []WireGroup{g}}}
+	var row HistoryEntry
+	row.summarize(&r)
+	if row.Example.FindingID == "" || row.Example.Rule != "JSON_RENAMED" {
+		t.Fatal(row)
+	}
+	g.Changes[1].Calls = []WireCall{{Role: "response", Operation: "GET /items", Decode: "client.go:6"}}
+	page, err := r.Brief(BriefPage{ID: row.Example.FindingID, Limit: 1}, false)
+	if err != nil || len(page.Findings) != 1 || page.Findings[0].ID != row.Example.FindingID ||
+		len(page.Findings[0].Evidence) != 1 || page.Findings[0].Evidence[0].Decode != "client.go:6" {
+		t.Fatal(page, err)
+	}
+}

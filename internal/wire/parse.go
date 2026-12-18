@@ -276,10 +276,19 @@ func localName(expr ast.Expr) string {
 }
 
 func (p *sourcePackage) message(name string) message {
+	return p.structFields(name, false)
+}
+
+// directOnly is used solely to check for overlap with a separately
+// resolved, unchanged imported embedding. Never edit the cached AST.
+func (p *sourcePackage) structFields(name string, directOnly bool) message {
 	t := p.types[name]
 	m := message{
 		location: p.location(t.Name), problem: p.problems[name],
 		fields: map[string]field{}, folded: map[string]string{}, ignored: map[string]string{},
+	}
+	if directOnly && m.problem == embedProblem {
+		m.problem = ""
 	}
 	if m.problem != "" {
 		return m
@@ -319,6 +328,9 @@ func (p *sourcePackage) message(name string) message {
 					keyName = ""
 				}
 				if len(f.Names) == 0 {
+					if directOnly {
+						continue
+					}
 					embedName := embedIdentName(f.Type)
 					targetName, targetSt, ok := p.embedTarget(f.Type)
 					if !ok {

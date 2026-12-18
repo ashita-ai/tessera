@@ -1,9 +1,11 @@
 package wire
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -152,5 +154,51 @@ func TestNarrowingWitnessReplays(t *testing.T) {
 	w := Example(changes[0])
 	if w == nil || json.Unmarshal([]byte(w.Payload), &original{}) != nil || json.Unmarshal([]byte(w.Payload), &candidate{}) == nil {
 		t.Fatalf("invalid quoted example %+v", w)
+	}
+}
+
+func TestOptionalKeyAgainstStrictReader(t *testing.T) {
+	type base struct {
+		ID string `json:"id"`
+	}
+	type next struct {
+		ID       string `json:"id"`
+		Priority string `json:"priority,omitempty"`
+	}
+	w := Example(Change{Kind: "strict_addition", After: "priority", AfterShape: "string"})
+	if w == nil || w.Direction != "new_to_old" || w.Outcome != "strict_unknown_key" {
+		t.Fatal(w)
+	}
+	var sample next
+	if err := json.Unmarshal([]byte(w.Payload), &sample); err != nil || sample.Priority == "" {
+		t.Fatalf("payload %q: %v", w.Payload, err)
+	}
+	for _, msg := range []next{{ID: "x"}, {ID: "x", Priority: sample.Priority}} {
+		body, err := json.Marshal(msg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var old base
+		var current next
+		decode := func(dst any) error {
+			d := json.NewDecoder(bytes.NewReader(body))
+			d.DisallowUnknownFields()
+			return d.Decode(dst)
+		}
+		if err := decode(&current); err != nil || current != msg {
+			t.Fatalf("new reader: %+v, %v", current, err)
+		}
+		if err := json.Unmarshal(body, &old); err != nil || old.ID != msg.ID {
+			t.Fatalf("permissive: %+v, %v", old, err)
+		}
+		old = base{}
+		err = decode(&old)
+		if msg.Priority != "" {
+			if err == nil || !strings.Contains(err.Error(), `unknown field "priority"`) {
+				t.Fatalf("old strict accepted %s: %v", body, err)
+			}
+		} else if err != nil || old.ID != msg.ID {
+			t.Fatalf("old strict failed when omitted: %+v %v", old, err)
+		}
 	}
 }

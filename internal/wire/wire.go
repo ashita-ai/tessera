@@ -12,12 +12,16 @@ import (
 )
 
 type Result struct {
-	Changes []Change `json:"changes,omitempty"`
-	Issues  []Issue  `json:"issues,omitempty"`
+	// Additions alone are compatible with ordinary encoding/json readers.
+	// The review layer can pair them with strict baseline decoder evidence.
+	Additions []Change `json:"-"`
+	Changes   []Change `json:"changes,omitempty"`
+	Issues    []Issue  `json:"issues,omitempty"`
 }
 
-// Change describes a key previously available to encoding/json. Field is the
-// old Go field name. A candidate rename is a hypothesis, not an identity match.
+// Change describes a JSON key. Field is the old Go field name unless the
+// key was added, in which case PreviousLocation identifies the old type.
+// A candidate rename is a hypothesis.
 type Change struct {
 	Package          string `json:"package"`
 	Type             string `json:"type"`
@@ -54,6 +58,16 @@ func Compare(before, after map[string][]byte) Result {
 // Compare reuses unchanged source declarations between comparisons.
 // A nil receiver performs an independent comparison.
 func (cache *ParseCache) Compare(before, after map[string][]byte) Result {
+	return cache.CompareWithImports(before, after, nil)
+}
+
+// StableImport compares a tracked package across two revisions of the
+// same Go module. Missing or uncertain inputs return nil.
+type StableImport func(EmbeddedSource) *StablePackage
+
+// CompareWithImports also compares the named fields of wrappers whose
+// one imported embedding contributes a known, disjoint set of keys.
+func (cache *ParseCache) CompareWithImports(before, after map[string][]byte, stable StableImport) Result {
 	var result Result
 	old := parsePackage(cache, before, "baseline", &result)
 	next := parsePackage(cache, after, "current", &result)
@@ -70,6 +84,12 @@ func (cache *ParseCache) Compare(before, after map[string][]byte) Result {
 			codecChanged := len(methods) > 0 && methods[0].Changed
 			if !codecChanged && a.problem == b.problem && a.problem != duplicateType && declaration(old.types[name]) == declaration(next.types[name]) {
 				continue // An unrelated edit in a package with a custom codec.
+			}
+			if stable != nil && a.problem == embedProblem && b.problem == embedProblem && len(methods) == 0 {
+				if left, right, ok := disjointFields(old, next, name, stable); ok {
+					compareFields(&result, old.name, name, left, right)
+					continue
+				}
 			}
 			issue := Issue{
 				Location: cmp.Or(b.location, a.location),
@@ -173,6 +193,16 @@ func compareFields(result *Result, pkg, name string, a, b message) {
 			lost = append(lost, len(result.Changes))
 		}
 		result.Changes = append(result.Changes, change)
+	}
+	if len(lost) == 0 {
+		for _, fieldName := range slices.Sorted(maps.Keys(added)) {
+			to := added[fieldName]
+			result.Additions = append(result.Additions, Change{
+				Kind: "added", Package: pkg, Type: name, Field: to.name, After: to.key, AfterShape: to.shape,
+				PreviousLocation: a.location, Location: to.location,
+			})
+		}
+		return
 	}
 	// Preserve definite removals when multiple replacements are plausible.
 	if len(lost) != 1 || len(added) != 1 {
