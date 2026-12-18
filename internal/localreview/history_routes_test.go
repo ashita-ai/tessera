@@ -100,7 +100,7 @@ func TestHistorySkippedRegistrationSearch(t *testing.T) {
 		blobs: map[string][]byte{"a": make([]byte, (2<<20)+1)},
 	}
 	for _, batch := range []*historyBatch{nil, large} {
-		got, pending := reviewHistoryRoutes(t.Context(), t.TempDir(), batch, entries)
+		got, pending := reviewHistoryRoutes(t.Context(), t.TempDir(), batch, entries, make(map[string]routeComparison))
 		if len(pending) != 0 || got != (HistoryRouteSearch{Limited: true, Unscreened: 1}) || entries[0].Summary != "Contract edit" {
 			t.Fatalf("skipped: %+v %+v", got, entries)
 		}

@@ -361,6 +361,10 @@ Context and impact include discoverable untracked source. Review includes tracke
 
 ### Check what the history filter missed
 
+On a clean preflight, `recent_history.head_commit` is the exact baseline of the working tree comparison. Each new preflight checks tracked edits and enumerates the local first-parent window again. `reused: true` means the same session already checked this history. A different commit or newly available parents invalidate the window. To force a fresh history scan, call `tessera_history` at offset zero without a cursor.
+
+When a time limit interrupts route checks, another clean preflight can reuse completed pairs and retry unfinished ones within the same three-candidate budget. `reused_pairs` is included in `checked_pairs`. For an older candidate, use its replay arguments directly.
+
 `checked_pairs` counts full route comparisons. `candidate_pairs` counts the pairs selected for one. There are two other possibilities.
 
 - `screened_out_pairs` counts pairs that the route filter did not select.

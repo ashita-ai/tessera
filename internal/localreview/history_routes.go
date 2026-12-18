@@ -13,7 +13,10 @@ import (
 
 const historyRouteLimit = 3
 
+type routeComparison struct{ before, after HistoryEntry }
+
 type HistoryRouteSearch struct {
+	Reused      int                `json:"reused_pairs,omitempty"`
 	ScreenedOut int                `json:"screened_out_pairs,omitempty"`
 	Unscreened  int                `json:"unscreened_pairs,omitempty"`
 	Audit       *RouteContinuation `json:"audit_arguments,omitempty"`
@@ -24,7 +27,7 @@ type HistoryRouteSearch struct {
 
 // A literal edit is a reason to inspect a commit, never evidence of a
 // service-level removal. Check both complete trees before listing a result.
-func reviewHistoryRoutes(ctx context.Context, dir string, batch *historyBatch, entries []HistoryEntry) (HistoryRouteSearch, []RouteReplay) {
+func reviewHistoryRoutes(ctx context.Context, dir string, batch *historyBatch, entries []HistoryEntry, completed map[string]routeComparison) (HistoryRouteSearch, []RouteReplay) {
 	search := HistoryRouteSearch{Limited: true, Unscreened: len(entries)}
 	if batch == nil {
 		return search, nil
@@ -43,6 +46,13 @@ func reviewHistoryRoutes(ctx context.Context, dir string, batch *historyBatch, e
 		entry := &entries[index]
 		entry.routeCandidate = true
 		pair := RouteReplay{Commit: entry.Head, ExpectedBase: entry.Base}
+		before := *entry
+		if last, ok := completed[entry.Head]; ok && last.before == before {
+			*entry = last.after
+			search.Reused++
+			search.Checked++
+			continue
+		}
 		if pos >= historyRouteLimit || ctx.Err() != nil {
 			pending = append(pending, pair)
 			continue
@@ -56,9 +66,6 @@ func reviewHistoryRoutes(ctx context.Context, dir string, batch *historyBatch, e
 		}
 		search.Checked++
 		removed := report.RouteScan.Removed
-		if len(removed) == 0 && len(report.RouteScan.Responses) == 0 && len(report.RouteScan.NewCalls) == 0 && len(report.RouteScan.Branches) == 0 {
-			continue
-		}
 		entry.Missing = len(removed)
 		if len(removed) > 0 && entry.Summary == "" {
 			entry.Summary = "HTTP registration missing from tracked source"
@@ -116,6 +123,7 @@ func reviewHistoryRoutes(ctx context.Context, dir string, batch *historyBatch, e
 				}
 			}
 		}
+		completed[entry.Head] = routeComparison{before, *entry}
 	}
 	search.Limited = search.Checked < search.Candidates
 	return search, pending
