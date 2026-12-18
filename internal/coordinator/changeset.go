@@ -84,9 +84,12 @@ type ConsumerResponse struct {
 // ResponseResult identifies this write even if another reviewer responds
 // before the client reloads the review.
 type ResponseResult struct {
-	ChangeSet          *domain.ChangeSet `json:"changeset"`
-	PublishedContracts []domain.Contract `json:"published_contracts"`
-	AcknowledgmentID   string            `json:"acknowledgment_id"`
+	ConsumerServiceID  string             `json:"consumer_service_id,omitempty"`
+	Response           domain.AckResponse `json:"response,omitempty"`
+	PublicationReceipt *ReceiptRef        `json:"publication_receipt,omitempty"`
+	ChangeSet          *domain.ChangeSet  `json:"changeset"`
+	PublishedContracts []domain.Contract  `json:"published_contracts"`
+	AcknowledgmentID   string             `json:"acknowledgment_id,omitempty"`
 }
 
 // Respond can condition the update on the exact response the reviewer saw.
@@ -111,23 +114,25 @@ func (c *Coordinator) Respond(ctx context.Context, changeSetID string, in Consum
 		ChangeSetID: changeSetID, ConsumerServiceID: in.ConsumerServiceID, Response: in.Response,
 		Actor: in.Actor, Notes: in.Notes, MigrationDeadline: in.MigrationDeadline,
 	}
-	cs, published, err := c.resolve(ctx, changeSetID, in.Actor, "", ack, in.ExpectedAcknowledgmentID, in.Attestations)
-	if err != nil {
-		return ResponseResult{}, err
-	}
-	return ResponseResult{ChangeSet: cs, PublishedContracts: published, AcknowledgmentID: ack.ID}, nil
+	return c.resolve(ctx, changeSetID, in.Actor, "", ack, in.ExpectedAcknowledgmentID, in.Attestations)
 }
 
 // ForcePublishChangeSet bypasses outstanding approvals with an audited reason.
 func (c *Coordinator) ForcePublishChangeSet(ctx context.Context, changeSetID, actor, reason string) (*domain.ChangeSet, []domain.Contract, error) {
+	result, err := c.ForcePublishResult(ctx, changeSetID, actor, reason)
+	return result.ChangeSet, result.PublishedContracts, err
+}
+
+// ForcePublishResult also returns the receipt created with the audited override.
+func (c *Coordinator) ForcePublishResult(ctx context.Context, changeSetID, actor, reason string) (ResponseResult, error) {
 	if p, ok := domain.Caller(ctx); ok {
 		if !p.Admin {
-			return nil, nil, domain.ErrForbidden
+			return ResponseResult{}, domain.ErrForbidden
 		}
 		actor = p.Actor()
 	}
 	if strings.TrimSpace(reason) == "" {
-		return nil, nil, domain.InvalidInput("reason is required for force-publish")
+		return ResponseResult{}, domain.InvalidInput("reason is required for force-publish")
 	}
 	return c.resolve(ctx, changeSetID, actor, reason, nil, nil, nil)
 }
@@ -201,7 +206,8 @@ func (c *Coordinator) recordResponse(ctx context.Context, cs *domain.ChangeSet, 
 	return len(outstanding) == 0, nil
 }
 
-func (c *Coordinator) resolve(ctx context.Context, id, actor, reason string, ack *domain.Acknowledgment, expected *string, proofs []Attestation) (*domain.ChangeSet, []domain.Contract, error) {
+func (c *Coordinator) resolve(ctx context.Context, id, actor, reason string, ack *domain.Acknowledgment, expected *string, proofs []Attestation) (ResponseResult, error) {
+	var receipt *ReceiptRef
 	var contracts []domain.Contract
 	var a assessment
 	var consumerID string
@@ -250,18 +256,22 @@ func (c *Coordinator) resolve(ctx context.Context, id, actor, reason string, ack
 		if err := tx.store.UpdateChangeSet(ctx, cs); err != nil {
 			return err
 		}
-		_, err = tx.recordRelease(ctx, svc, cs.ID, cs.CommitSHA, a.current, a.changes, contracts, event)
+		receipt, err = tx.recordRelease(ctx, svc, cs.ID, cs.CommitSHA, a.current, a.changes, contracts, event)
 		return err
 	})
 	if err != nil {
-		return nil, nil, err
+		return ResponseResult{}, err
 	}
 	if cs.ForcePublished {
 		c.notifyChangeSet(ctx, "contract.force_published", cs, fmt.Sprintf("ChangeSet *%s* for *%s* was force-published by %s. Reason: %s", cs.Title, cs.ServiceName, actor, reason))
 	} else if cs.Status == domain.ChangeSetPublished {
 		c.notifyChangeSet(ctx, "changeset.resolved", cs, fmt.Sprintf("All consumers approved ChangeSet *%s* for *%s*. Published %d contract(s).", cs.Title, cs.ServiceName, len(contracts)))
 	}
-	return a.pendingView(cs), contracts, nil
+	result := ResponseResult{ChangeSet: a.pendingView(cs), PublishedContracts: contracts, PublicationReceipt: receipt}
+	if ack != nil {
+		result.AcknowledgmentID, result.ConsumerServiceID, result.Response = ack.ID, ack.ConsumerServiceID, ack.Response
+	}
+	return result, nil
 }
 
 // WithdrawChangeSet also works for proposals whose baseline has moved.

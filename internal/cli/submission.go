@@ -175,7 +175,7 @@ func newPublishCmd() *cobra.Command {
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if cmd.Flags().Changed("check-token") {
 				if _, err := hex.DecodeString(checkToken); err != nil || len(checkToken) != 64 {
-					return fmt.Errorf("--check-token requires the 64-character check_token from tessera check --format json")
+					return fmt.Errorf("--check-token requires the 64-character check_token from tessera check -f json or -f brief")
 				}
 				checkToken = strings.ToLower(checkToken)
 			}
@@ -217,6 +217,16 @@ func newPublishCmd() *cobra.Command {
 				}
 				payload.CheckToken = checkToken
 			}
+			if opts.format == "brief" {
+				var brief coordinator.PublicationBrief
+				if err := serverJSON(cmd.Context(), http.MethodPost, opts.serverURL, opts.apiKey, opts.servicePath(svc, "publish"), payload, &brief); err != nil {
+					return err
+				}
+				if brief.Action == "" {
+					return errors.New("server did not confirm the publication result. Inspect the service before retrying")
+				}
+				return json.NewEncoder(cmd.OutOrStdout()).Encode(brief)
+			}
 			var res coordinator.PublishResult
 			if err := serverJSON(cmd.Context(), http.MethodPost, opts.serverURL, opts.apiKey, opts.servicePath(svc, "publish"), payload, &res); err != nil {
 				return err
@@ -238,7 +248,7 @@ func newPublishCmd() *cobra.Command {
 		},
 	}
 	opts.bind(cmd)
-	cmd.Flags().StringVar(&checkToken, "check-token", "", "Require the exact submission and verdict from tessera check --format json")
+	cmd.Flags().StringVar(&checkToken, "check-token", "", "Require the exact submission and verdict from tessera check -f json or -f brief")
 	cmd.Flags().StringVar(&title, "title", "", "ChangeSet title if review is required")
 	cmd.Flags().StringVar(&sourceRef, "ref", "", "PR URL or commit SHA")
 	cmd.Flags().StringVar(&commitSHA, "commit-sha", "", "Git commit containing the submitted contracts")
@@ -263,16 +273,25 @@ func (o *submissionOptions) bind(cmd *cobra.Command) {
 	cmd.Flags().StringVar(&o.specFile, "spec", "", "Submit a single spec instead of a manifest")
 	cmd.Flags().StringVar(&o.ifaceName, "interface", "", "Interface name for --spec")
 	cmd.Flags().StringVarP(&o.proto, "protocol", "p", "", "Protocol override for --spec (openapi|grpc|graphql)")
-	formats := "table|json"
+	formats := "table|json|brief"
 	if cmd.Name() == "check" {
-		formats += "|markdown|brief"
+		formats += "|markdown"
 	}
 	cmd.Flags().StringVarP(&o.format, "format", "f", "table", "Output format ("+formats+")")
 	cmd.MarkFlagsMutuallyExclusive("manifest", "spec")
 }
 
 func (o *submissionOptions) servicePath(service, operation string) string {
-	return inEnvironment("/api/v1/services/"+url.PathEscape(service)+"/"+operation, o.environment)
+	path := inEnvironment("/api/v1/services/"+url.PathEscape(service)+"/"+operation, o.environment)
+	if o.format == "brief" {
+		switch operation {
+		case "check":
+			return addView(path, "compact")
+		case "publish":
+			return addView(path, "brief")
+		}
+	}
+	return path
 }
 
 func (o *submissionOptions) load(cmd *cobra.Command) (string, []coordinator.InterfaceSubmission, error) {
@@ -280,8 +299,8 @@ func (o *submissionOptions) load(cmd *cobra.Command) (string, []coordinator.Inte
 		if o.format != "table" && o.format != "json" && o.format != "markdown" && o.format != "brief" {
 			return "", nil, fmt.Errorf("--format must be table, json, brief or markdown")
 		}
-	} else if err := validateFormat(o.format); err != nil {
-		return "", nil, err
+	} else if o.format != "brief" && o.format != "json" && o.format != "table" {
+		return "", nil, errors.New("--format must be table, json or brief")
 	}
 	if o.specFile == "" && (cmd.Flags().Changed("spec") || o.ifaceName != "" || o.proto != "") {
 		return "", nil, fmt.Errorf("provide --spec <path> and --service <name> to submit a single contract")

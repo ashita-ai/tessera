@@ -125,7 +125,7 @@ async function replay(project) {
   const submit = ["publish", "--service", service, "--spec", "candidate.yaml", "--interface", "rest",
     "--commit-sha", head, "--check-token"];
   assert.equal(cli(producer, [...submit, before.check_token], 1).code, "CHECK_STALE");
-  const submission = cli(producer, [...submit, after.check_token]);
+  const submission = cli(producer, [...submit, after.check_token], 0, undefined, "brief");
   sizes.publish = bytes(submission);
   const { changeset } = submission;
   const { next_action: action } = await mcp(reader, "get_changeset", { changeset_id: changeset.id, action_only: true });
@@ -143,13 +143,19 @@ async function replay(project) {
   const ack = ["changeset", "ack", changeset.id, "--consumer", services[reader],
     "--if-response", "none", "--response", "approved", "--attestation", "proof.json"];
   assert.equal(cli(producer, ack, 1).status, 403);
-  const approved = cli(reader, ack);
+  const approved = cli(reader, ack, 0, undefined, "brief");
   sizes.ack = bytes(approved);
   const published = approved.published_contracts[0].id;
   const release = await mcp(producer, "release", { contract_id: published, section: "obligations" });
   assert.equal(release.unmet, 0);
+  assert(approved.acknowledgment_id);
+  assert.equal(approved.consumer_service_id, services[reader]);
+  assert.equal(approved.response, "approved");
+  assert.equal(approved.publication_receipt.sha256, release.receipt.sha256);
+  assert.equal(submission.receipt.sha256, proposal.sha256);
+  assert(sizes.publish < 1024 && sizes.ack < 1024);
   const gate = ["release", "gate", "--service", service, "--environment", "production",
-    "--contract", published, "--sha256", release.receipt.sha256, "--commit", head, "--from-contract", contract.id,
+    "--contract", published, "--sha256", approved.publication_receipt.sha256, "--commit", head, "--from-contract", contract.id,
     "--require-authenticated", "--require-baseline", "--spec", "candidate.yaml",
     "--trusted-key", services[reader] + "=reader.pem", "--report", "reader.xml", ...tests];
   assert(cli(producer, gate).current);

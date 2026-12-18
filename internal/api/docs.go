@@ -335,7 +335,7 @@ const apiDocsHTML = `<!doctype html>
     <section id="contracts">
       <h2>Contracts, PR Gate Check &amp; Stateless Diff</h2>
       <div class="endpoint"><div class="ep-head"><span class="method POST">POST</span><code class="path">/api/v1/services/{id}/check</code></div><p class="desc">Preview compatibility and consumer impact. For edits, include <code>expected_contract_id</code> on each interface to match the revision you opened. An empty string expects no active revision. The result includes a <code>check_token</code> and <code>checked_interfaces</code> with baseline IDs and candidate digests.</p></div>
-      <div class="endpoint"><div class="ep-head"><span class="method POST">POST</span><code class="path">/api/v1/services/{id}/publish</code></div><p class="desc">Publish contracts atomically (201) or open a blocking ChangeSet (202). To require the reviewed outcome, resend the same interfaces and force setting with the top-level <code>check_token</code> from your preview. On HTTP 409 <code>CHECK_STALE</code>, compare your draft with the current contract and check again.</p></div>
+      <div class="endpoint"><div class="ep-head"><span class="method POST">POST</span><code class="path">/api/v1/services/{id}/publish</code></div><p class="desc">Use <code>view=brief</code> for IDs and receipt references. Publish contracts atomically (201) or open a blocking ChangeSet (202). To require the reviewed outcome, resend the same interfaces and force setting with the top-level <code>check_token</code> from your preview. On HTTP 409 <code>CHECK_STALE</code>, compare your draft with the current contract and check again.</p></div>
       <div class="endpoint"><div class="ep-head"><span class="method GET">GET</span><code class="path">/api/v1/interfaces/{id}/contracts</code></div><p class="desc">List version history for a service interface.</p></div>
       <div class="endpoint"><div class="ep-head"><span class="method GET">GET</span><code class="path">/api/v1/contracts/{id}</code></div><p class="desc">Retrieve an immutable published contract revision.</p></div>
       <div class="endpoint"><div class="ep-head"><span class="method GET">GET</span><code class="path">/api/v1/contracts/{id}/release</code></div><p class="desc">Retrieve the recorded decision and evidence for the entire publication. Use <code>/api/v1/releases/{id}</code> for an exact receipt ID.</p></div>
@@ -349,7 +349,7 @@ const apiDocsHTML = `<!doctype html>
       <div class="endpoint"><div class="ep-head"><span class="method GET">GET</span><code class="path">/api/v1/changesets/{id}</code></div><p class="desc">Inspect migration plans, consumer responses, traffic coverage gaps and changes since the review began.</p></div>
       <div class="endpoint"><div class="ep-head"><span class="method GET">GET</span><code class="path">/api/v1/changesets/{id}/release</code></div><p class="desc">Retrieve the publication, or pass <code>?phase=proposed</code> for the original proposal.</p></div>
       <div class="endpoint"><div class="ep-head"><span class="method POST">POST</span><code class="path">/api/v1/changesets/{id}/approve-with-evidence</code></div><p class="desc">Send a consumer approval with signed checks in <code>attestations</code> and the previous acknowledgment ID or <code>none</code>.</p></div>
-      <div class="endpoint"><div class="ep-head"><span class="method POST">POST</span><code class="path">/api/v1/changesets/{id}/acknowledge</code></div><p class="desc">Using a key for the consumer team, record a service response (<code>approved</code>, <code>migrating</code>, or <code>blocked</code>). Auto-publishes the ChangeSet once all blocking consumers approve and there are no traffic coverage gaps.</p></div>
+      <div class="endpoint"><div class="ep-head"><span class="method POST">POST</span><code class="path">/api/v1/changesets/{id}/acknowledge</code></div><p class="desc">Using a key for the consumer team, record a service response (<code>approved</code>, <code>migrating</code>, or <code>blocked</code>). Auto-publishes the ChangeSet once all blocking consumers approve and there are no traffic coverage gaps. Keep <code>publication_receipt</code> from the publishing response. Use <code>view=brief</code> to omit contract bodies.</p></div>
       <div class="endpoint"><div class="ep-head"><span class="method POST">POST</span><code class="path">/api/v1/changesets/{id}/force-publish</code></div><p class="desc">Admin override to publish a pending ChangeSet with a mandatory audit-logged reason.</p></div>
       <div class="endpoint"><div class="ep-head"><span class="method POST">POST</span><code class="path">/api/v1/changesets/{id}/refresh</code></div><p class="desc">As the producer team or an administrator, replace a pending ChangeSet after consumer impact changes. The new review starts without approvals. For a newer contract, preview a rebase.</p></div>
       <div class="endpoint"><div class="ep-head"><span class="method POST">POST</span><code class="path">/api/v1/changesets/{id}/rebase/preview</code></div><p class="desc">Compare the proposed and published edits. Review overlapping paths, merged specifications and current callers before replacing a stale review.</p></div>
@@ -642,6 +642,7 @@ paths:
       summary: Dry-run PR compatibility check & blast radius
       description: Each interface can include expected_contract_id to require a matching active revision. An empty string requires no active revision.
       parameters:
+        - { name: view, in: query, description: Omit echoed source in the response, schema: { type: string, enum: [compact] } }
         - { name: id, in: path, required: true, schema: { type: string } }
         - { name: environment, in: query, schema: { type: string } }
       responses:
@@ -652,6 +653,7 @@ paths:
       summary: Publish contracts or create an atomic ChangeSet
       description: Requires the producer team or an administrator. Authenticated actors come from the API key. Optionally pass the check_token returned by check with identical interfaces and force setting to require the reviewed outcome.
       parameters:
+        - { name: view, in: query, description: Return IDs and receipt references without contract bodies, schema: { type: string, enum: [brief] } }
         - { name: id, in: path, required: true, schema: { type: string } }
         - { name: environment, in: query, schema: { type: string } }
       responses:
@@ -994,6 +996,7 @@ paths:
     post:
       summary: Approve for the consumer with signed checks
       parameters:
+        - { name: view, in: query, description: Return IDs and receipt references without contract bodies, schema: { type: string, enum: [brief] } }
         - { name: id, in: path, required: true, schema: { type: string } }
       requestBody:
         required: true
@@ -1025,6 +1028,7 @@ paths:
       summary: Submit consumer acknowledgment for a ChangeSet
       description: Requires the current consumer team even for admin keys. When the consumer has release conditions, pass expected_acknowledgment_id with the previous response ID or none for a first response. Use force-publish to override a review explicitly.
       parameters:
+        - { name: view, in: query, description: Return IDs and receipt references without contract bodies, schema: { type: string, enum: [brief] } }
         - { name: id, in: path, required: true, schema: { type: string } }
         - { name: environment, in: query, schema: { type: string } }
       responses:
@@ -1033,6 +1037,7 @@ paths:
     post:
       summary: Force-publish a ChangeSet with audit trail
       parameters:
+        - { name: view, in: query, description: Return IDs and receipt references without contract bodies, schema: { type: string, enum: [brief] } }
         - { name: id, in: path, required: true, schema: { type: string } }
       responses:
         "200": { description: Force-published ChangeSet }

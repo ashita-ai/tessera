@@ -20,6 +20,13 @@ import (
 	"github.com/ashita-ai/tessera/internal/localreview"
 )
 
+func addView(path, view string) string {
+	if strings.Contains(path, "?") {
+		return path + "&view=" + view
+	}
+	return path + "?view=" + view
+}
+
 func inEnvironment(path, environment string) string {
 	if environment == "" {
 		return path

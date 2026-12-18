@@ -331,8 +331,9 @@ The brief keeps every interface's baseline ID and SHA-256 of the submitted
 source, including any bundled protobuf imports. Read `omitted_findings`,
 `omitted_consumers` and, with `--evidence`, `evidence.omitted_rows`. Each
 sample stops at five. Rerun with `-f json` for the complete report and
-compare tokens before acting. Both commands send the complete files and
-receive the full check over HTTP. Brief mode limits what reaches stdout.
+compare tokens before acting. Both commands send the complete files.
+Brief mode requests an HTTP response without echoed specs. The CLI
+summarizes the findings and consumer evidence before printing them.
 Publish with the same `--service`, `--interface` and `--spec` and the reviewed
 `--check-token`. The brief and baseline flags require a server that returns
 `checked_interfaces`.
@@ -341,6 +342,18 @@ A single-spec CLI check and `tessera_check_contract` both preserve existing
 service guarantees. When submitting the same candidate directly to the
 HTTP publish endpoint, include `preserve_guarantees: true` on that interface.
 Leaving it out changes the request and invalidates the check token.
+
+### Save the result of a write
+
+Use `tessera publish -f brief` or `tessera changeset ack ... -f brief`
+for a compact JSON result. The CLI requests `view=brief` over HTTP and
+can also project a full reply from an older server. Full JSON remains
+available with `-f json`.
+
+- For `proposal_created`, keep `changeset.id` and `receipt` as the proposal reference. An existing proposal can be fetched by ID with `release show --changeset ID --proposed`.
+- For `published`, keep `contracts[].id` and `receipt.sha256` from the trusted producer job. Check `action` for an override or a no-op.
+- After a response, keep `acknowledgment_id`. Only the response that actually publishes returns `published_contracts` and `publication_receipt`. Approval can leave a review pending. Older servers may omit the receipt. Verify the resulting publication independently before deployment.
+- A lost reply can follow a successful write. Inspect the current review before retrying. Use `--if-response` on acknowledgments.
 
 ### Verify a publication before deployment
 
