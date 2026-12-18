@@ -216,6 +216,11 @@ func (w *watchEvaluation) registration(r *Report) {
 		return
 	}
 	if rule.registrationAdded && rule.Mode != "breaking" {
+		for _, route := range scan.NewSDKRoutes {
+			if route.Producer == rule.Service && route.Operation == rule.Operation && w.registrationMatches(r, route.Registration) {
+				w.hints = append(w.hints, watchReason("NEW_SDK_ROUTE", "", requestLocation(route.Sites[0])))
+			}
+		}
 		for _, call := range scan.NewCalls {
 			if call.Producer == rule.Service && call.Operation == rule.Operation && w.registrationMatches(r, call.Registration) {
 				w.hints = append(w.hints, watchReason("NEW_ROUTE_CALL", "", call.Call))

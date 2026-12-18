@@ -13,6 +13,7 @@ import (
 // Source discovery can miss dynamic registrations. Keep these findings
 // separate from verified compatibility changes and the breaking exit code.
 type RouteScan struct {
+	NewSDKRoutes      []NewSDKRoute                 `json:"new_sdk_routes,omitempty"`
 	Branches          []discovery.ErrorBranchChange `json:"go_error_branches,omitempty"`
 	HandlersCompared  int                           `json:"go_handlers_compared,omitempty"`
 	BranchesSkipped   bool                          `json:"go_error_branches_skipped,omitempty"`

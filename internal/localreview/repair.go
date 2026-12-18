@@ -35,6 +35,7 @@ type RepairReport struct {
 }
 
 type RepairTask struct {
+	TargetSDK             *SDKRequests `json:"possible_target_sdk_requests,omitempty"`
 	BaseSDK               *SDKRequests `json:"possible_base_sdk_requests,omitempty"`
 	enumStatus, enumField string
 	Decoders              []discovery.EnumDecoder `json:"base_decoder_candidates,omitempty"`
@@ -144,7 +145,7 @@ func repairTask(f BriefFinding) RepairTask {
 	switch f.Rule {
 	case "RESPONSE_ENUM_VALUE_ADDED":
 		t.Test = "Send complete responses with the new value and a known value to the old client. Assert decoding and the selected branch in each case."
-	case "GO_RESPONSE_READER_FIRST", "NEW_ROUTE_CALL":
+	case "GO_RESPONSE_READER_FIRST", "NEW_ROUTE_CALL", "NEW_SDK_ROUTE":
 		t.Order = "provider_first"
 	case "GO_RESPONSE_TYPE_CHANGED", "GO_RESPONSE_KEY_REMOVED", "GO_RESPONSE_KEY_MADE_OPTIONAL", "REGISTRATION_MISSING", "RESPONSE_FIELD_REMOVED", "RESPONSE_FIELD_MADE_OPTIONAL", "SQL_POSITIONAL_INSERT", "SQL_COLUMN_REMOVED":
 		t.Order = "consumer_first"
@@ -281,6 +282,7 @@ func (p *Project) Plan(ctx context.Context, req mcp.RepairRequest, previous *Rep
 		t := repairTask(f)
 		if req.Tests {
 			t.BaseSDK = f.baseSDK.sample(nil)
+			t.TargetSDK = f.targetSDK.sample(nil)
 		}
 		t.State = state
 		out.Tasks = append(out.Tasks, t)

@@ -41,6 +41,7 @@ type HistoryExample struct {
 }
 
 type HistoryEntry struct {
+	NewSDKRoutes        int `json:"new_sdk_routes,omitempty"`
 	routeCandidate      bool
 	ErrorBranches       int            `json:"go_error_branch_changes,omitempty"`
 	SharedComponents    int            `json:"shared_component_gaps,omitempty"`

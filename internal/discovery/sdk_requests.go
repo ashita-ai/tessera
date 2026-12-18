@@ -26,6 +26,17 @@ type sdkRequest struct {
 	site SDKRequest
 }
 
+// SDKRequestFile lets history consider edits to possible request sites
+// without interpreting SDK code as a server registration.
+func SDKRequestFile(file string) bool {
+	name := strings.ToLower(file)
+	switch path.Ext(name) {
+	case ".go", ".py", ".ts", ".tsx", ".js", ".mjs", ".cjs", ".jsx":
+		return !isTestFile(path.Base(name)) && sdkSource(name)
+	}
+	return false
+}
+
 func sdkSource(file string) bool {
 	ok := false
 	for p := range strings.SplitSeq(path.Dir(file), "/") {

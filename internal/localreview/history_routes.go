@@ -101,6 +101,18 @@ func reviewHistoryRoutes(ctx context.Context, dir string, batch *historyBatch, e
 				entry.Example = HistoryExample{FindingID: f.ID, Rule: f.Rule, Operation: f.Operation}
 			}
 		}
+		entry.NewSDKRoutes = len(report.RouteScan.NewSDKRoutes)
+		if entry.NewSDKRoutes > 0 {
+			if entry.Summary == "" {
+				entry.Summary = "Updated SDK matches a newly registered HTTP route"
+			}
+			if entry.Example.FindingID == "" {
+				var sample Brief
+				sample.newSDKRoute(report.RouteScan.NewSDKRoutes[0])
+				f := sample.Findings[0]
+				entry.Example = HistoryExample{FindingID: f.ID, Rule: f.Rule, Operation: f.Operation}
+			}
+		}
 		for _, change := range report.RouteScan.Responses {
 			entry.RemovedKeys += len(change.Removed)
 			entry.ChangedTypes += len(change.ChangedTypes)
@@ -143,7 +155,7 @@ func (b *historyBatch) routeCandidates(ctx context.Context, dir string, entries 
 	for i, entry := range entries {
 		edits := 0
 		for _, e := range b.edits[entry.Head] {
-			if e.name == e.oldName && e.after != "" && e.after != e.before && discovery.RegistrationFile(e.name) {
+			if e.name == e.oldName && e.after != "" && e.after != e.before && (discovery.RegistrationFile(e.name) || discovery.SDKRequestFile(e.name)) {
 				edits++
 			}
 		}

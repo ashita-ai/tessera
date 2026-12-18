@@ -347,7 +347,7 @@ This analysis recognizes selected single-topic C# Confluent and Kotlin Kafka con
 4. For additional pairs, pass `unchecked_routes.next_arguments` to `tessera_history` in the same session. Read the returned `unchecked_routes.preflight_arguments` and follow `next_arguments` until absent. The cursor keeps the original candidate list even if the branch advances. Refreshing history can invalidate it. Replaying a pair leaves the original search counts intact.
 5. For a row with `missing_registrations`, pass `head_commit` as `commit` to `tessera_review`. If `example.rule` is `REGISTRATION_MISSING`, include `example.finding_id` as `finding_id` to jump to the evidence. Check the previous provider and callers before deciding how to respond.
 
-Rows with `removed_response_keys`, `response_keys_made_optional`, `changed_response_types`, `new_response_reads`, `new_route_calls` or `response_maps_unresolved` also support replay with `commit` and `example.finding_id`. A helper edit alone may escape candidate selection. History can miss changes to mounts, ownership or dynamic routes. An empty list cannot establish compatibility. For a specific revision, start a local session with `--head <commit>` and use `tessera_review` directly. Add `freeze: true` to fail the gate on missing registrations.
+Rows with `removed_response_keys`, `response_keys_made_optional`, `changed_response_types`, `new_response_reads`, `new_route_calls`, `new_sdk_routes` or `response_maps_unresolved` also support replay with `commit` and `example.finding_id`. A helper edit alone may escape candidate selection. History can miss changes to mounts, ownership or dynamic routes. An empty list cannot establish compatibility. For a specific revision, start a local session with `--head <commit>` and use `tessera_review` directly. Add `freeze: true` to fail the gate on missing registrations.
 
 For a contract edit, read `breaking_count` and `warning_count` separately. A warning can warrant a test even if the gate passes. A missing warning count means zero. If the entry includes `example`, you can open one concrete finding in the same MCP session.
 
@@ -620,6 +620,10 @@ A client can switch to a new route while its old route still works. For example,
 `NEW_ROUTE_CALL` links an edited client line to a newly registered route on a known provider without a matching contract. Both `evidence[].candidate_call.call` and `registration` point to the updated revision. Tessera checks the changed lines on the target side of the Git diff and samples one call per consumer and operation. A parameter rename, a line number shift or a new registration alone is insufficient. Dynamic routes can still serve the request.
 
 Run the new client against the old server and assert the response body. Keep one unrelated operation as a control. Try `watch_arguments` in an `any` watch. Look for `new_registration`, candidate call sites and the new registration location. The rollout advisory alone passes a freeze. Check `new_route_calls` in coverage and history. History checks selected pairs and can miss new files and client languages. Replay a specific commit for a full comparison.
+
+A `NEW_SDK_ROUTE` advisory groups changed SDK requests for a newly registered operation on an existing service. Both the registration and request lines must change in different tracked files. A new OpenAPI operation can be compatible while the new SDK still needs a server update. Verify the configured destination and try the updated method against the previous server. Assert the status, object ID and the returned fields the application uses.
+
+Look for `new_sdk_routes` in coverage and history. Use `tessera_repair` with `tests: true` to get up to four `possible_target_sdk_requests.sites`. Page through `tessera_review` with the finding ID for the rest. SDK matches alone add no application callers and never block a release.
 
 ### Test a new client against the previous server
 

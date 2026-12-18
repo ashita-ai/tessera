@@ -293,22 +293,39 @@ func (base *RouteIndex) ResponseChanges(current *AutoDetectResult) (changes []Re
 	return
 }
 
-// AddedRouteCallers selects new uncontracted registrations on known
-// providers. A path parameter rename alone preserves the route shape.
-func (base *RouteIndex) AddedRouteCallers(current *RouteIndex) []RouteCallers {
+// RouteRequests separates SDK request sites from application callers.
+type RouteRequests struct {
+	RouteCallers
+	SDKRequests []SDKRequest
+}
+
+// AddedRouteRequests selects new registrations on known providers.
+// A path parameter rename alone preserves the route shape.
+func (base *RouteIndex) AddedRouteRequests(current *RouteIndex) []RouteRequests {
 	known := map[string]bool{}
 	seen := map[calledOperation]bool{}
 	for _, r := range base.routes {
 		known[r.ServiceName] = true
 		seen[calledOperation{r.ServiceName, reviewRouteShape(r.Route)}] = true
 	}
-	var out []RouteCallers
-	for _, i := range current.unmatched {
-		r := current.routes[i]
-		if len(r.Callers) == 0 || !known[r.ServiceName] || seen[calledOperation{r.ServiceName, reviewRouteShape(r.Route)}] {
+	var out []RouteRequests
+	for i, r := range current.routes {
+		if (len(r.Callers) == 0 && len(r.SDKRequests) == 0) || !known[r.ServiceName] || seen[calledOperation{r.ServiceName, reviewRouteShape(r.Route)}] {
 			continue
 		}
-		out = append(out, RouteCallers{r.ServiceName, r.Route, r.Location, cloneRouteCallers(r.Callers)})
+		// Keep the existing source-only scope for application calls.
+		// A new documented operation can still leave an updated SDK
+		// unable to talk to the previous server. Require an exact key.
+		if _, unmatched := slices.BinarySearch(current.unmatched, i); !unmatched {
+			if len(r.SDKRequests) == 0 || r.Operation != r.Route {
+				continue
+			}
+			r.Callers = nil
+		}
+		out = append(out, RouteRequests{
+			RouteCallers: RouteCallers{r.ServiceName, r.Route, r.Location, cloneRouteCallers(r.Callers)},
+			SDKRequests:  slices.Clone(r.SDKRequests),
+		})
 	}
 	return out
 }

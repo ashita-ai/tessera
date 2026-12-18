@@ -86,6 +86,7 @@ func (b *Brief) summarizeRules() {
 }
 
 type BriefCoverage struct {
+	NewSDKRoutes        int    `json:"new_sdk_routes,omitempty"`
 	SQLFiles            int    `json:"sql_files,omitempty"`
 	SQLChanges          int    `json:"sql_column_changes,omitempty"`
 	SQLFindings         int    `json:"sql_advisories,omitempty"`
@@ -134,6 +135,7 @@ const (
 )
 
 type BriefFinding struct {
+	targetSDK      *SDKRequests
 	baseSDK        *SDKRequests
 	SQLDefinitions []string `json:"possible_sql_declarations,omitempty"`
 	sql            *SQLFinding
@@ -995,7 +997,7 @@ func (b *Brief) routes(r *Report) {
 			f.baseSDK = appendRequests(nil, route.ServiceName, route.SDKRequests)
 			if f.baseSDK != nil {
 				for _, site := range f.baseSDK.Sites {
-					b.evidence(&f, BriefEvidence{Kind: "possible_sdk_request", Base: fmt.Sprintf("%s:%d", site.File, site.Line), Symbol: site.Name})
+					b.evidence(&f, BriefEvidence{Kind: "possible_sdk_request", Base: requestLocation(site), Symbol: site.Name})
 				}
 				f.Action += " Replay the base SDK against both servers. Check the destination, usage and decoded result."
 			}
@@ -1003,6 +1005,10 @@ func (b *Brief) routes(r *Report) {
 		}
 		if s.skippedNewCalls {
 			b.Unknowns = appendUnique(b.Unknowns, "Could not verify caller and registration lines for new routes. Check client-first deployments manually.")
+		}
+		c.NewSDKRoutes = len(s.NewSDKRoutes)
+		for _, route := range s.NewSDKRoutes {
+			b.newSDKRoute(route)
 		}
 		c.NewCalls = len(s.NewCalls)
 		for _, call := range s.NewCalls {
