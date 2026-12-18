@@ -246,6 +246,12 @@ Use `tessera_context` to find the exact operation, then ask `tessera_plan` for t
 
 Check the broker cluster, deployed configuration and subscriptions on both sides. A specific shared environment variable can suggest a link when one side lacks a literal and there is a single candidate destination. Two different literals never agree on that basis alone. A topic link supplies no evidence of delivery or successful decoding. Test both rollout orders and a retained message.
 
+For some Go Kafka publishers, `queue_payload` links a typed parameter through `proto.Marshal` to the record value. Use `tessera_preflight` on `encode`, `value` or a line in `possible_schema`. A top-level field on its own line includes its numeric tag in `payload_field`. Compare the generated bindings to the candidate schema before relying on it. A changed tag can leave an old decoder with an empty value even when parsing succeeds.
+
+This trace requires a single publisher site, a direct pointer parameter and a single use of the marshaled bytes in a Sarama, kafka-go or franz-go record. The schema search matches a unique top-level type by name and `go_package` path or path suffix in up to 256 scanned Protobuf files totaling 8 MiB. Skipped, duplicate, malformed or oversized inputs can leave the binding unresolved.
+
+For a breaking change to the message or one of its direct fields, a brief review can include `queue_subscriber` rows from the tracked baseline. A topic watch in `any` mode reports matching schema changes as `source_hint`, including compatible additions. This evidence does not turn the topic into a gRPC method, establish field use or change the compatibility gate. Check nested messages, alternate encoders and runtime destinations separately.
+
 ### Find a removed HTTP registration
 
 1. Inspect `history.route_search`. Tessera looks for disappearing routes in changed Go, Java, JavaScript, TypeScript and Python files. Changes to Go error branches, literal response keys or their JSON types can also trigger a check, as can removed or newly optional fields in a tagged struct. A declaration alone cannot establish that a route uses the type. Tessera compares both service snapshots for up to three of the newest candidate pairs. A move within one service can leave the same route available.

@@ -22,6 +22,7 @@ const maxQueueFanOut = 8
 // queueEvent represents a single SDK-gated producer or consumer registration
 // extracted from source code.
 type queueEvent struct {
+	payload  *QueuePayload
 	service  string
 	broker   string // "kafka", "rabbitmq", "nats", "sqs", "bullmq"
 	kind     string // "topic" or "queue"
@@ -218,6 +219,7 @@ func (idx *queueContractIndex) resolve(signalsBySvc map[string]*codeSignals, res
 	})
 
 	producers := newQueueProducers()
+	res.queuePayloads = map[string]map[string]*QueuePayload{}
 	for _, ev := range idx.events {
 		if ev.role != "producer" {
 			continue
@@ -236,6 +238,17 @@ func (idx *queueContractIndex) resolve(signalsBySvc map[string]*codeSignals, res
 			Source:      ev.kind,
 		})
 		producers.add(ev)
+		// Multiple records can be published under the same operation.
+		// Only attach a payload when a single source site owns the binding.
+		if res.queuePayloads[ev.service] == nil {
+			res.queuePayloads[ev.service] = map[string]*QueuePayload{}
+		}
+		byOp := res.queuePayloads[ev.service]
+		if _, seen := byOp[opKey]; seen {
+			byOp[opKey] = nil
+		} else {
+			byOp[opKey] = ev.payload
+		}
 	}
 
 	for _, ev := range idx.events {
@@ -608,6 +621,10 @@ func (idx *queueContractIndex) analyzeGoQueueFile(svcName, relPath, content stri
 		}
 		return resolveGoQueueExprWithHelpers(e, bindings, localHelpers)
 	}
+	var encodings map[token.Pos]*QueuePayload
+	if (hasSarama || hasKgo || hasKafkaGo) && strings.Contains(content, "Marshal") {
+		encodings = goQueueEncodings(fset, file, relPath)
+	}
 	emit := func(broker, kind, role string, b queueBinding, pos token.Pos) {
 		if name, env, tier, ok := resolveQueueBinding(broker, b, svcEnvs); ok {
 			idx.add(queueEvent{
@@ -619,6 +636,7 @@ func (idx *queueContractIndex) analyzeGoQueueFile(svcName, relPath, content stri
 				envVar:   env,
 				tier:     tier,
 				location: fmt.Sprintf("%s:%d", relPath, fset.PositionFor(pos, false).Line),
+				payload:  encodings[pos],
 			})
 		}
 	}

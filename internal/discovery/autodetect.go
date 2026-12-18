@@ -61,6 +61,8 @@ type DiscoveredOutboundCall struct {
 
 // AutoDetectResult is the complete output of scanning a directory or cloned repository.
 type AutoDetectResult struct {
+	protoPaths    []string
+	queuePayloads map[string]map[string]*QueuePayload
 	// Standalone OpenAPI components are source hints only. They are never
 	// added to Specs or resolved by the compatibility engine.
 	ComponentFragments     map[string]string `json:"-"`
@@ -548,6 +550,9 @@ func inventoryProject(absRoot string, root fs.FS, opts AutoDetectOptions) (*scan
 			// Check for contract spec first
 			if !shouldSkipSpecPath(rel) {
 				if proto, ok := DetectSpec(base, content); ok {
+					if proto == domain.ProtocolGRPC && len(res.protoPaths) <= 256 {
+						res.protoPaths = append(res.protoPaths, normalizeRelPath(rel))
+					}
 					rawSpecs = append(rawSpecs, DiscoveredSpec{
 						Path:     filepath.Join(absRoot, filepath.FromSlash(rel)),
 						RelPath:  normalizeRelPath(rel),

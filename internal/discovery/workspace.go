@@ -217,6 +217,12 @@ func (p *scanPlan) addProject(mount string, local *scanPlan, owners map[string]s
 	for _, file := range sortedKeys(src.ComponentFragments) {
 		dst.addFragment(path.Join(mount, file), src.ComponentFragments[file])
 	}
+	for _, file := range src.protoPaths {
+		if len(dst.protoPaths) > 256 {
+			break
+		}
+		dst.protoPaths = append(dst.protoPaths, path.Join(mount, file))
+	}
 	for _, spec := range src.Specs {
 		spec.RelPath = path.Join(mount, spec.RelPath)
 		dst.Specs = append(dst.Specs, spec)

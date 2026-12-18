@@ -205,6 +205,8 @@ func watchNextAction(report AgentWatchReport) string {
 	}
 	reason := report.Target.Reasons[0]
 	switch {
+	case strings.HasPrefix(reason, "Possible queue payload change"), strings.HasPrefix(reason, "Queue value message type changed"):
+		return "Check the generated bindings. Replay retained and candidate records with both decoder versions and assert the decoded values."
 	case strings.HasPrefix(reason, "GO_RESPONSE_TYPE_CHANGED"):
 		return "Test both rollout orders. Check for decoder errors and assert the decoded value even on HTTP 200."
 	case strings.HasPrefix(reason, "GO_RESPONSE_KEY_MADE_OPTIONAL"):

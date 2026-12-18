@@ -460,8 +460,11 @@ func renderFinding(f BriefFinding) string {
 func renderEvidence(e BriefEvidence) string {
 	var sb strings.Builder
 	switch e.Kind {
-	case "caller", "declaration":
+	case "caller", "declaration", "queue_subscriber":
 		label := "Caller"
+		if e.Kind == "queue_subscriber" {
+			label = "Possible queue subscriber"
+		}
 		if e.Kind == "declaration" {
 			label = "Declaration"
 		}
