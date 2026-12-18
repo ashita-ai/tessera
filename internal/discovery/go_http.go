@@ -156,6 +156,8 @@ type goHTTPValues struct {
 	envPrefix            map[*ast.Object]string
 	mutated              map[*ast.Object]bool
 	declBlock            map[*ast.Object]*ast.BlockStmt
+	routeWrites          map[*ast.Object]bool
+	routeLocals          bool
 	ctorVars             map[*ast.Object]bool
 	pathFuncs            map[string]string
 	urlBuilders          map[string]goURLBuilder
@@ -281,12 +283,32 @@ func collectGoValues(file *ast.File, index *goRouteIndex, filename string, impor
 		return true
 	})
 
+	// Client URL analysis can tolerate some writes (for example an
+	// appended query). Server registrations need an unchanged binding.
+	// Track by object so shadowed locals remain independent.
+	routeWrite := func(x ast.Expr, stmt ast.Node) {
+		id, ok := ast.Unparen(x).(*ast.Ident)
+		if !ok || id.Obj == nil || id.Obj.Decl == stmt || v.declBlock[id.Obj] == nil {
+			return
+		}
+		if v.routeWrites == nil {
+			v.routeWrites = map[*ast.Object]bool{}
+		}
+		v.routeWrites[id.Obj] = true
+	}
 	// Pass 1: collect writes, composite literal fields, mustMapEnv calls, and slice range loops.
 	var rangeStmts []*ast.RangeStmt
 	ast.Inspect(file, func(n ast.Node) bool {
 		switch node := n.(type) {
 		case *ast.AssignStmt:
+			for _, lhs := range node.Lhs {
+				routeWrite(lhs, node)
+			}
 			v.recordWrite(node, stmtBlock[node])
+		case *ast.UnaryExpr:
+			if node.Op == token.AND {
+				routeWrite(node.X, node)
+			}
 		case *ast.CompositeLit:
 			typ := localTypeName(node.Type)
 			if typ == "" {
@@ -305,6 +327,10 @@ func collectGoValues(file *ast.File, index *goRouteIndex, filename string, impor
 		case *ast.CallExpr:
 			v.recordEnvMapCall(node)
 		case *ast.RangeStmt:
+			if node.Tok == token.ASSIGN {
+				routeWrite(node.Key, node)
+				routeWrite(node.Value, node)
+			}
 			rangeStmts = append(rangeStmts, node)
 		}
 		return true
@@ -861,7 +887,10 @@ func (v goHTTPValues) path(x ast.Expr, static bool, depth int) (string, bool) {
 		if v.mutated[expr.Obj] {
 			return "", false
 		}
-		if expr.Obj == nil || static && expr.Obj.Kind != ast.Con {
+		if expr.Obj == nil {
+			break
+		}
+		if static && expr.Obj.Kind != ast.Con && (!v.routeLocals || v.declBlock[expr.Obj] == nil || v.routeWrites[expr.Obj]) {
 			break
 		}
 		var base string
@@ -1022,6 +1051,9 @@ func (v goHTTPValues) constant(expr ast.Expr) string {
 // variable (e.g. `var baseUrl = os.Getenv("BASE_URL")`) ONLY when concatenated
 // with a static literal path containing "/".
 func (v goHTTPValues) routePath(expr ast.Expr) string {
+	// The receiver is a copy. Allow only block-local, single-definition
+	// values whose complete initializer resolves under static rules.
+	v.routeLocals = true
 	if c := v.constant(expr); c != "" {
 		return c
 	}

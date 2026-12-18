@@ -322,3 +322,42 @@ func fetchReceipt(ctx context.Context, id string) {
 		t.Fatalf("missing cross-file path helper outbound call: %+v", res.OutboundCalls)
 	}
 }
+
+func TestGoLocalRoutePattern(t *testing.T) {
+	sig := newCodeSignals()
+	analyzeGoHTTP(sig, "api/routes.go", `package api
+import "net/http"
+var global = "POST /global"
+func routes(mux *http.ServeMux) {
+	base := "/books"
+	var route = http.MethodGet+" "+base+"/{id}"
+	mux.HandleFunc(route, f)
+	pattern := "POST /archive"
+	mux.Handle(pattern,h)
+	{
+		pattern := "PUT /books"
+		mux.HandleFunc(pattern,f)
+	}
+	mux.HandleFunc(global,f)
+	changed := "GET /old"
+	if flag { changed = "GET /new" }
+	mux.HandleFunc(changed,f)
+	appended := "GET /before"
+	appended += "/after"
+	mux.HandleFunc(appended,f)
+	replaced := "GET /incorrect"
+	(replaced) = dynamic()
+	mux.HandleFunc(replaced,f)
+	escaped := "GET /escape"
+	override(&(escaped))
+	mux.HandleFunc(escaped,f)
+	loop := "GET /loop"
+	for _,loop = range alternatives { mux.HandleFunc(loop,f) }
+	dynamicPattern := "GET "+loadPath()
+	mux.HandleFunc(dynamicPattern,f)
+}
+`)
+	if got := sortedKeys(sig.routes); !slices.Equal(got, []string{"GET /books/{id}", "POST /archive", "PUT /books"}) {
+		t.Fatalf("local route evidence %v", got)
+	}
+}

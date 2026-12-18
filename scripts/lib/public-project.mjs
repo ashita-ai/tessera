@@ -11,15 +11,24 @@ for (const key of Object.keys(env)) {
   if (/^GIT_(DIR|WORK_TREE|COMMON_DIR|INDEX_FILE|OBJECT_DIRECTORY|ALTERNATE_OBJECT_DIRECTORIES|CONFIG_COUNT)$/.test(key)) delete env[key];
 }
 
+function gitAt(dir) {
+  return (...args) => execFileSync("git", ["-c", "core.hooksPath=/dev/null", "-C", dir, ...args],
+    { env, encoding: "utf8", maxBuffer: 8 << 20 });
+}
+
 export function publicProject(binary, work, repo, head, observe = () => {}) {
   console.error("Checking", repo, head);
   const dir = resolve(samples || work, repo.split("/")[1]);
-  const git = (...args) => execFileSync("git", ["-c", "core.hooksPath=/dev/null", "-C", dir, ...args],
-    { env, encoding: "utf8", maxBuffer: 8 << 20 });
+  const git = gitAt(dir);
   if (!samples) {
     execFileSync("git", ["init", "-q", dir], { env });
     git("fetch", "-q", "--no-tags", "--depth=2", "https://github.com/" + repo + ".git", head);
   }
+  return localProject(binary, dir, head, observe);
+}
+
+export function localProject(binary, dir, head, observe = () => {}) {
+  const git = gitAt(dir);
   const base = git("rev-parse", head + "^1").trim();
   async function local(check, connection) {
     const args = ["mcp", "--local", dir, "--base", base, "--head", head];
