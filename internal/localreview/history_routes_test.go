@@ -101,7 +101,7 @@ func TestHistorySkippedRegistrationSearch(t *testing.T) {
 	}
 	for _, batch := range []*historyBatch{nil, large} {
 		got, pending := reviewHistoryRoutes(t.Context(), t.TempDir(), batch, entries)
-		if len(pending) != 0 || got != (HistoryRouteSearch{Limited: true}) || entries[0].Summary != "Contract edit" {
+		if len(pending) != 0 || got != (HistoryRouteSearch{Limited: true, Unscreened: 1}) || entries[0].Summary != "Contract edit" {
 			t.Fatalf("skipped: %+v %+v", got, entries)
 		}
 	}
@@ -168,5 +168,81 @@ func TestUncheckedRoutesArePagedSeparately(t *testing.T) {
 	report := runPreflight(t, project, mcp.PreflightRequest{Commit: first.Commit, ExpectedBase: first.ExpectedBase, Freeze: true})
 	if report.Head != heads[4] || report.Base != heads[3] || report.Gate != "fail" || report.Review.Coverage.Missing != 1 || report.Review.Findings[0].Operation != "GET /books/v3" {
 		t.Fatalf("incorrect replay %+v", report)
+	}
+}
+
+func TestHistoryAuditSeparatesNonCandidates(t *testing.T) {
+	p := newRangeFixture(t)
+	p.write(freezeRoutes, freezeGet)
+	base := p.save()
+	p.write("message.txt", "one")
+	first := p.save()
+	p.write(freezeRoutes, freezeGet+freezePost)
+	second := p.save()
+	p.write(freezeRoutes, freezeGet)
+	head := p.save()
+	project, err := NewProject(t.Context(), p.dir, "HEAD", "", false, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := runPreflight(t, project, mcp.PreflightRequest{Limit: 1}).RecentHistory
+	if h == nil || h.Compared != 3 || h.Routes.ScreenedOut != 2 || h.Routes.Unscreened != 0 || h.Routes.Checked != 1 || h.Routes.Candidates != 1 || h.Routes.Audit == nil || h.Unchecked != nil {
+		t.Fatalf("missing denominators %+v", h)
+	}
+	if _, _, err := project.comparison(first); err == nil {
+		t.Fatal("an audit cursor alone listed a commit")
+	}
+	page := func(cursor RouteContinuation) *UncheckedRoutes {
+		t.Helper()
+		raw, err := project.UncheckedRoutes(t.Context(), cursor.Cursor, 1, cursor.Offset)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp := raw.(map[string]any)
+		if resp["head_commit"] != head || resp["unchecked_routes"] != nil {
+			t.Fatal(raw)
+		}
+		return resp["route_audit"].(*UncheckedRoutes)
+	}
+	part := page(*h.Routes.Audit)
+	if part.Total != 2 || len(part.Checks) != 1 || part.Checks[0] != (RouteReplay{Commit: second, ExpectedBase: first}) || part.Next == nil {
+		t.Fatal(part)
+	}
+	if _, _, err := project.comparison(first); err == nil {
+		t.Fatal("later page prematurely selectable")
+	}
+	p.write("message.txt", "two")
+	p.save()
+	last := page(*part.Next)
+	if len(last.Checks) != 1 || last.Checks[0] != (RouteReplay{Commit: first, ExpectedBase: base}) || last.Next != nil {
+		t.Fatal(last)
+	}
+	if _, err := project.History(t.Context(), 1, 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := project.UncheckedRoutes(t.Context(), part.Next.Cursor, 1, 1); err == nil {
+		t.Fatal("stale cursor accepted")
+	}
+	replay := runPreflight(t, project, mcp.PreflightRequest{Commit: first, ExpectedBase: base})
+	if replay.Base != base || replay.Head != first || replay.Gate != "pass" {
+		t.Fatal(replay)
+	}
+}
+
+func TestAuditCursorBindsSelectionState(t *testing.T) {
+	window := &History{Head: "head", Routes: HistoryRouteSearch{ScreenedOut: 1}, audit: []RouteReplay{{Commit: "head", ExpectedBase: "parent"}}}
+	p := Project{listed: map[string]string{}, historyWindow: window}
+	filtered := window.auditCursor()
+	window.Routes = HistoryRouteSearch{Limited: true, Unscreened: 1}
+	if _, err := p.UncheckedRoutes(t.Context(), filtered, 1, 0); err == nil {
+		t.Fatal("screen failure accepted a cursor for a negative result")
+	}
+	raw, err := p.UncheckedRoutes(t.Context(), window.auditCursor(), 1, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response := raw.(map[string]any)
+	if !strings.Contains(response["scope"].(string), "unknown coverage") || response["route_audit"].(*UncheckedRoutes).Total != 1 {
+		t.Fatal(response)
 	}
 }

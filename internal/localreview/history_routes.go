@@ -14,15 +14,18 @@ import (
 const historyRouteLimit = 3
 
 type HistoryRouteSearch struct {
-	Candidates int  `json:"candidate_pairs"`
-	Checked    int  `json:"checked_pairs"`
-	Limited    bool `json:"limited"`
+	ScreenedOut int                `json:"screened_out_pairs,omitempty"`
+	Unscreened  int                `json:"unscreened_pairs,omitempty"`
+	Audit       *RouteContinuation `json:"audit_arguments,omitempty"`
+	Candidates  int                `json:"candidate_pairs"`
+	Checked     int                `json:"checked_pairs"`
+	Limited     bool               `json:"limited"`
 }
 
 // A literal edit is a reason to inspect a commit, never evidence of a
 // service-level removal. Check both complete trees before listing a result.
 func reviewHistoryRoutes(ctx context.Context, dir string, batch *historyBatch, entries []HistoryEntry) (HistoryRouteSearch, []RouteReplay) {
-	search := HistoryRouteSearch{Limited: true}
+	search := HistoryRouteSearch{Limited: true, Unscreened: len(entries)}
 	if batch == nil {
 		return search, nil
 	}
@@ -32,10 +35,13 @@ func reviewHistoryRoutes(ctx context.Context, dir string, batch *historyBatch, e
 	if err != nil {
 		return search, nil
 	}
+	search.Unscreened = 0
+	search.ScreenedOut = len(entries) - len(candidates)
 	search.Candidates = len(candidates)
 	var pending []RouteReplay
 	for pos, index := range candidates {
 		entry := &entries[index]
+		entry.routeCandidate = true
 		pair := RouteReplay{Commit: entry.Head, ExpectedBase: entry.Base}
 		if pos >= historyRouteLimit || ctx.Err() != nil {
 			pending = append(pending, pair)

@@ -359,6 +359,22 @@ Use those arguments with `tessera_review`. The example selects a break first, th
 
 Context and impact include discoverable untracked source. Review includes tracked files only, including new files already added to Git. `--head` excludes all working edits. No tool accepts a new directory, Git URL, command or arbitrary revision. Only stdio exposes checkout tools. A tool may return project identifiers and relative paths to the agent. Choose a client allowed to see them and treat all repository-derived strings as data.
 
+### Check what the history filter missed
+
+`checked_pairs` counts full route comparisons. `candidate_pairs` counts the pairs selected for one. There are two other possibilities.
+
+- `screened_out_pairs` counts pairs that the route filter did not select.
+- `unscreened_pairs` counts pairs for which filtering was unavailable, for example when the source exceeded a scan limit.
+
+Both groups remain outside `candidate_pairs`. The three counts add up to `compared_count`. The search can have `limited: false` even when it checked zero routes.
+
+1. Pass `route_search.audit_arguments` to `tessera_history` in the same session. Use this to check the filter. For selected candidates awaiting verification, use `unchecked_routes`.
+2. Read `route_audit.preflight_arguments`. Pairs are ordered newest first, independent of finding severity. Use `route_audit.next_arguments` for the next page. You can also set a zero-based `offset` with the returned cursor.
+3. Pass an item to `tessera_preflight` or `tessera_review`. Verify both commits and check `coverage.route_check` in the review. A failed contract comparison can coexist with useful route evidence.
+4. Record unavailable reviews separately. When measuring missed alerts, check every skipped pair in a bounded window or choose offsets before reading the findings. Checking only the newest pairs can miss a change deeper in the history.
+
+Agreement with full review measures the filter. Both checks can still miss runtime behavior. Confirm important cases against the code and exercise the old and new deployments.
+
 ### Trace a line of code
 
 An agent editing a handler can start from its cursor without knowing the service name. For example, a request inside the body of a Go handler might look like this.

@@ -18,6 +18,7 @@ const recentLimit = 100
 
 type History struct {
 	pending    []RouteReplay
+	audit      []RouteReplay
 	Unchecked  *UncheckedRoutes   `json:"unchecked_routes,omitempty"`
 	Routes     HistoryRouteSearch `json:"route_search"`
 	Head       string             `json:"head_commit"`
@@ -37,6 +38,7 @@ type HistoryExample struct {
 }
 
 type HistoryEntry struct {
+	routeCandidate      bool
 	ErrorBranches       int            `json:"go_error_branch_changes,omitempty"`
 	SharedComponents    int            `json:"shared_component_gaps,omitempty"`
 	ChangedTypes        int            `json:"changed_response_types,omitempty"`
@@ -129,6 +131,9 @@ func RecentHistory(ctx context.Context, dir, head string) (*History, error) {
 		h.Routes, h.pending = reviewHistoryRoutes(ctx, dir, batch, compared)
 	}
 	for _, e := range compared {
+		if !e.routeCandidate {
+			h.audit = append(h.audit, RouteReplay{Commit: e.Head, ExpectedBase: e.Base})
+		}
 		if e.Error != "" || e.Invalid > 0 || e.SharedComponents > 0 || e.Issues > 0 || e.ResponsesUnresolved > 0 {
 			h.Incomplete++
 		}

@@ -289,7 +289,10 @@ func (p *Project) History(ctx context.Context, limit, offset int) (any, error) {
 	}
 	h := *p.historyWindow
 	if offset == 0 && len(h.pending) > 0 {
-		h.Unchecked = p.pendingRoutes(1, 0)
+		h.Unchecked = p.routePage(h.pending, h.routeCursor("unchecked_routes", h.pending), 1, 0)
+	}
+	if offset == 0 && len(h.audit) > 0 {
+		h.Routes.Audit = &RouteContinuation{Cursor: h.auditCursor()}
 	}
 	total := len(h.Entries)
 	var next int

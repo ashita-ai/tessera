@@ -337,3 +337,42 @@ func TestTextPreflightOffersUnverifiedPairWhenRankedHistoryIsEmpty(t *testing.T)
 		t.Fatalf("replay %v %s", err, out)
 	}
 }
+
+func TestMCPRouteAuditReplay(t *testing.T) {
+	p := newRangeFixture(t)
+	p.write("services/catalog/routes.ts", "router.get('/keep', keep)\n")
+	base := p.save()
+	p.write("message.txt", "one")
+	head := p.save()
+	p.write("message.txt", "two")
+	p.save()
+	const start = `{"name":"tessera_history"}`
+	var response struct {
+		History localreview.History `json:"history"`
+	}
+	if err := json.Unmarshal(localSession(t, p.dir, []string{start})[0].Result.Structured, &response); err != nil {
+		t.Fatal(err)
+	}
+	search := response.History.Routes
+	if search.Audit == nil || search.ScreenedOut != 2 || search.Checked != 0 || search.Limited {
+		t.Fatal(search)
+	}
+	page := fmt.Sprintf(`{"name":"tessera_history","arguments":{"route_cursor":%q,"limit":1,"offset":1}}`, search.Audit.Cursor)
+	replay := fmt.Sprintf(`{"name":"tessera_preflight","arguments":{"commit":%q,"expected_base":%q}}`, head, base)
+	got := localSession(t, p.dir, []string{page, start, replay, page, replay})
+	for i, r := range got {
+		if r.Result.Failed != (i == 0 || i == 2) {
+			t.Fatalf("call %d %+v", i, r.Result.Content)
+		}
+	}
+	var audit struct {
+		Page localreview.UncheckedRoutes `json:"route_audit"`
+	}
+	if err := json.Unmarshal(got[3].Result.Structured, &audit); err != nil || audit.Page.Total != 2 || len(audit.Page.Checks) != 1 || audit.Page.Checks[0].Commit != head || audit.Page.Checks[0].ExpectedBase != base {
+		t.Fatal(audit, err)
+	}
+	var result localreview.PreflightReport
+	if err := json.Unmarshal(got[4].Result.Structured, &result); err != nil || result.Base != base || result.Head != head || result.Gate != "pass" {
+		t.Fatal(result, err)
+	}
+}

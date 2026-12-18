@@ -210,9 +210,9 @@ var localTools = []toolSpec{
 	})},
 	{
 		Name:        "tessera_history",
-		Description: "Find contract edits, Go JSON risks, changed response keys and missing HTTP registrations in up to 100 first-parent pairs. Offset zero without a route_cursor refreshes history. Pass a head_commit as commit to tessera_review and example.finding_id as finding_id for details. partial_hint_count flags provisional leads. Use unchecked_routes.next_arguments for unverified pairs.",
+		Description: "Find contract edits, Go JSON risks, changed response keys and missing HTTP registrations in up to 100 first-parent pairs. Offset zero without a route_cursor refreshes history. Pass a head_commit as commit to tessera_review and example.finding_id as finding_id for details. partial_hint_count flags provisional leads. Use unchecked_routes.next_arguments for pending candidates or route_search.audit_arguments to check pairs outside the filter.",
 		InputSchema: localSchema(map[string]any{
-			"route_cursor": textArg("Page through unverified pairs using unchecked_routes.next_arguments from this session. Pass each preflight_arguments item to tessera_preflight."),
+			"route_cursor": textArg("Use a cursor from unchecked_routes, route_search.audit_arguments or route_audit in this session. Pass each preflight_arguments item to tessera_preflight."),
 		}),
 	},
 	{Name: "tessera_watch", Description: "Check one exact operation against tracked changes. Returns static caller locations, a suggested check, a reusable rule and a simulated notification. Optional control_operation tests an expected unaffected neighbor. Never writes files, subscribes or delivers.", InputSchema: schema(map[string]any{
