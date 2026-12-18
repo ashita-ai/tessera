@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"strings"
@@ -782,7 +783,7 @@ func TestServerBridgeCapsUsedFieldsAndConsumersAndPagination(t *testing.T) {
 	byProd, status := lookupServerConsumers(t.Context(), &ServerConfig{
 		URL:        "https://tessera.internal",
 		HTTPClient: &http.Client{Transport: rt},
-	}, []string{"orders"})
+	}, []string{"orders"}, serverSelection{})
 	if pagesSeen != 2 {
 		t.Fatalf("expected 2 service pages queried, got %d", pagesSeen)
 	}
@@ -791,5 +792,153 @@ func TestServerBridgeCapsUsedFieldsAndConsumersAndPagination(t *testing.T) {
 	}
 	if len(byProd["orders"][0].UsedFields) != maxServerUsedFields {
 		t.Fatalf("expected used_fields capped at %d, got %d", maxServerUsedFields, len(byProd["orders"][0].UsedFields))
+	}
+}
+
+func TestServerBridgeScopesBeforeTruncationAndPinsHiddenRows(t *testing.T) {
+	p := newRangeFixture(t)
+	const file = "services/orders/openapi.yaml"
+	p.write(file, serverBridgeOrdersSpec)
+	p.save()
+	const op = "GET /orders/{id}"
+	deps := []domain.ServiceDependency{}
+	for i := range 204 {
+		deps = append(deps, domain.ServiceDependency{ConsumerServiceName: fmt.Sprintf("a-client-%03d", i), OperationKey: "GET /archive", Source: domain.SourceDeclared, Status: domain.DepActive})
+	}
+	for i := range 7 {
+		deps = append(deps, domain.ServiceDependency{ConsumerServiceName: fmt.Sprintf("z-client-%d", i), ProducerServiceID: "orders-id", OperationKey: op, Source: domain.SourceDeclared, Status: domain.DepActive})
+	}
+	cfg := stubServerDependencies(t, &deps)
+	proj, err := NewProject(t.Context(), p.dir, "HEAD", "", true, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	proj.WithServer(cfg)
+	req := mcp.PlanRequest{Operation: op, Service: "orders", Change: "remove_operation", Limit: 5}
+	plan := func() ChangePlan {
+		t.Helper()
+		value, err := proj.Investigate(t.Context(), req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return value.(ChangePlan)
+	}
+	first := plan()
+	if first.NextOffset != 5 || first.Target == nil || first.Target.ServerDependencies != 7 || len(first.Target.ServerConsumers) != 5 || first.Target.ServerStatus.Status != "ok" {
+		t.Fatalf("%+v", first)
+	}
+	req.Offset, req.ExpectedPlan = first.NextOffset, first.ID
+	rest := plan()
+	if rest.NextOffset != 0 || len(rest.Target.ServerConsumers) != 2 || rest.Target.ServerConsumers[1].Consumer != "z-client-6" {
+		t.Fatalf("%+v", rest)
+	}
+	deps[len(deps)-1].UsedFields = []string{"currency"}
+	if _, err := proj.Investigate(t.Context(), req); err == nil || !strings.Contains(err.Error(), "expected_plan mismatch") {
+		t.Fatal(err)
+	}
+	value, err := proj.Context(t.Context(), "z-client", 20, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, _ := json.Marshal(value)
+	if bytes.Count(data, []byte("z-client-")) != 7 || bytes.Contains(data, []byte("a-client-")) {
+		t.Fatal(string(data))
+	}
+
+	// A batched lookup covers both operations. One popular route cannot
+	// consume every row before the other receives any evidence.
+	selected := serverSelection{operations: map[reviewOperation]bool{{"orders", op}: true, {"orders", "GET /archive"}: true}}
+	found, status := lookupServerConsumers(t.Context(), cfg, []string{"orders"}, selected)
+	n := 0
+	for _, row := range found["orders"] {
+		if row.OperationKey == op {
+			n++
+		}
+	}
+	if n != 7 || status.Status != "partial" || len(found["orders"]) != 200 {
+		t.Fatal(n, status)
+	}
+	p.write(file, strings.Replace(serverBridgeOrdersSpec, "                  currency: {type: string}\n", "", 1))
+	review, err := Review(t.Context(), p.dir, Options{Base: "HEAD", Callers: true, Server: cfg})
+	if err != nil || len(review.Files) != 1 || len(review.Files[0].ServerConsumers) != 7 || review.ServerScan.Status != "ok" {
+		t.Fatal(review, err)
+	}
+}
+
+func stubServerDependencies(t *testing.T, deps *[]domain.ServiceDependency) *ServerConfig {
+	t.Helper()
+	rt := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		if req.Method != "GET" || strings.Contains(req.URL.String(), "z-client") || strings.Contains(req.URL.String(), "archive") || strings.Contains(req.URL.String(), "currency") {
+			t.Fatalf("unexpected lookup %s", req.URL)
+		}
+		switch req.URL.Path {
+		case "/api/v1/services":
+			return jsonResponse(200, map[string]any{"services": []domain.Service{{ID: "orders-id", Name: "orders", Environment: "production"}, {ID: "test-id", Name: "orders", Environment: "test"}}}), nil
+		case "/api/v1/dependencies":
+			if req.URL.Query().Get("producer_service_id") != "orders-id" {
+				t.Fatalf("wrong producer %s", req.URL)
+			}
+			return jsonResponse(200, map[string]any{"dependencies": *deps}), nil
+		}
+		return rawResponse(404, "not found", nil), nil
+	})
+	return &ServerConfig{URL: "https://tessera.internal", Environment: "production", HTTPClient: &http.Client{Transport: rt}}
+}
+
+func TestServerBridgeSeparateInterfacesAndWithholdTraceLabels(t *testing.T) {
+	p := newRangeFixture(t)
+	const file = "services/orders/openapi.yaml"
+	p.write(file, serverBridgeOrdersSpec)
+	p.save()
+	const op = "GET /orders/{id}"
+	deps := []domain.ServiceDependency{
+		{ConsumerServiceName: "billing", InterfaceID: "public-id", InterfaceName: "public", OperationKey: op, Source: domain.SourceDeclared, Status: domain.DepActive, UsedFields: []string{"currency"}},
+		{ConsumerServiceName: "billing", InterfaceID: "admin-id", InterfaceName: "admin", OperationKey: op, Source: domain.SourceDeclared, Status: domain.DepActive, UsedFields: []string{"id"}},
+		{ConsumerServiceName: "analytics", OperationKey: "GET /users/private-marker", Source: domain.SourceOTLP, Status: domain.DepActive},
+		{ConsumerServiceName: "reports", OperationKey: "GET /orders/private-marker", ContractOperationKey: op, Source: domain.SourceOTLP, Status: domain.DepActive},
+		{ConsumerServiceName: "wrong", ProducerServiceID: "test-id", OperationKey: op, Source: domain.SourceDeclared, Status: domain.DepActive},
+	}
+	cfg := stubServerDependencies(t, &deps)
+	proj, err := NewProject(t.Context(), p.dir, "HEAD", "", true, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	proj.WithServer(cfg)
+	for _, query := range []string{"billing", "analytics", "reports", "public-id", "wrong"} {
+		value, err := proj.Context(t.Context(), query, 10, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, _ := json.Marshal(value)
+		n := map[string]int{"billing": 2, "public-id": 1}[query]
+		if bytes.Count(data, []byte(`"interface_id"`)) != n || bytes.Contains(data, []byte("private-marker")) || bytes.Contains(data, []byte(`"consumer":"wrong"`)) {
+			t.Fatalf("%s %s", query, data)
+		}
+	}
+	p.write(file, strings.Replace(serverBridgeOrdersSpec, "                  currency: {type: string}\n", "", 1))
+	r, err := Review(t.Context(), p.dir, Options{Base: "HEAD", Callers: true, Server: cfg})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := r.Brief(BriefPage{Limit: 5}, false)
+	if err != nil || len(b.Findings) != 1 {
+		t.Fatal(err, b)
+	}
+	seen := map[string]string{}
+	for _, row := range b.Findings[0].Evidence {
+		if row.Consumer == "billing" {
+			seen[row.InterfaceID] = row.FieldUsage
+		}
+	}
+	if seen["public-id"] != "declared" || seen["admin-id"] != "unverified" {
+		t.Fatal(seen)
+	}
+	md := b.Markdown()
+	if !strings.Contains(md, "admin-id") || !strings.Contains(md, "public-id") || strings.Contains(md, "private-marker") {
+		t.Fatal(md)
+	}
+	data, _ := json.Marshal(r)
+	if bytes.Contains(data, []byte("private-marker")) || r.ServerScan.Status != "partial" {
+		t.Fatal(string(data))
 	}
 }

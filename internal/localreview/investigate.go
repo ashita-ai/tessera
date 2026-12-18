@@ -54,15 +54,16 @@ type PlanTarget struct {
 	Payload        *discovery.QueuePayload `json:"queue_payload,omitempty"`
 	PlanChoice
 	*PlanCallers
-	History         *PlanHistory              `json:"history,omitempty"`
-	Field           *PlanField                `json:"field,omitempty"`
-	ServerStatus    *ServerLookupStatus       `json:"server_status,omitempty"`
-	ServerConsumers []ServerConsumer          `json:"server_consumers,omitempty"`
-	Tests           []discovery.TestCandidate `json:"test_candidates,omitempty"`
-	Search          *TestSearch               `json:"test_search,omitempty"`
-	Rollout         string                    `json:"rollout,omitempty"`
-	Check           string                    `json:"check,omitempty"`
-	Watch           *WatchArguments           `json:"watch_arguments,omitempty"`
+	History            *PlanHistory              `json:"history,omitempty"`
+	Field              *PlanField                `json:"field,omitempty"`
+	ServerStatus       *ServerLookupStatus       `json:"server_status,omitempty"`
+	ServerConsumers    []ServerConsumer          `json:"server_consumers,omitempty"`
+	ServerDependencies int                       `json:"server_dependency_count,omitempty"`
+	Tests              []discovery.TestCandidate `json:"test_candidates,omitempty"`
+	Search             *TestSearch               `json:"test_search,omitempty"`
+	Rollout            string                    `json:"rollout,omitempty"`
+	Check              string                    `json:"check,omitempty"`
+	Watch              *WatchArguments           `json:"watch_arguments,omitempty"`
 }
 
 // Withheld on ambiguous targets. An unexamined set is not a count of zero.
@@ -209,6 +210,9 @@ func (p *Project) Investigate(ctx context.Context, req mcp.PlanRequest) (any, er
 	limit := min(20, cmp.Or(req.Limit, 5))
 	if out.Target != nil && out.Target.PlanCallers != nil {
 		out.Target.Calls, out.NextOffset = planPage(out.Target.Calls, req.Offset, limit)
+		var serverNext int
+		out.Target.ServerConsumers, serverNext = planPage(out.Target.ServerConsumers, req.Offset, limit)
+		out.NextOffset = max(out.NextOffset, serverNext)
 	} else {
 		out.Choices, out.NextOffset = planPage(out.Choices, req.Offset, limit)
 	}
@@ -446,14 +450,12 @@ func (out *ChangePlan) populate(ctx context.Context, p *Project, req mcp.PlanReq
 		return
 	}
 	if p.server != nil {
-		byProducer, status := lookupServerConsumers(ctx, p.server, []string{h.Service})
+		ops := map[reviewOperation]bool{{h.Service, h.Operation}: true}
+		byProducer, status := lookupServerConsumers(ctx, p.server, []string{h.Service}, serverSelection{operations: ops})
 		result := ImpactReport{Results: []*ImpactHit{h}}
-		before := h.Omitted
-		result.enrichServerConsumers(byProducer, status)
+		result.enrichServerConsumers(byProducer, status, maxServerConsumersPerService)
 		t.ServerStatus, t.ServerConsumers = status, h.ServerConsumers
-		if h.Omitted > before {
-			out.Unknowns = append(out.Unknowns, "Only the first five matching server consumers are shown.")
-		}
+		t.ServerDependencies = len(t.ServerConsumers)
 		out.Unknowns = append(out.Unknowns, result.Unknowns...)
 	}
 	if !p.SourceOnly() {

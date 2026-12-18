@@ -62,6 +62,7 @@ type ServerConsumer struct {
 	UsedFields           []string `json:"used_fields,omitempty"`
 	CallCount            int64    `json:"call_count,omitempty"`
 	CallSite             string   `json:"call_site,omitempty"`
+	InterfaceID          string   `json:"interface_id,omitempty"`
 	InterfaceName        string   `json:"interface_name,omitempty"`
 }
 
@@ -287,7 +288,31 @@ func (c *serverBridgeClient) getJSON(ctx context.Context, pathWithQuery string, 
 	return nil
 }
 
-func (c *serverBridgeClient) lookupProducer(ctx context.Context, producer string) ([]ServerConsumer, bool, []string, bool) {
+// Filter locally before the per-producer cap. A query or proposed operation
+// must never be sent to the shared server as part of this lookup.
+type serverSelection struct {
+	operations map[reviewOperation]bool
+	query      string
+}
+
+func (sel serverSelection) keep(sc *ServerConsumer) bool {
+	known := func(key string) bool { return key != "" && sel.operations[reviewOperation{sc.Producer, key}] }
+	if sc.Provenance == ProvenanceServerObserved {
+		// The raw label may contain request-specific identifiers. Only
+		// expose a contract key, or an exact key already known locally.
+		if sc.ContractOperationKey != "" {
+			sc.OperationKey = sc.ContractOperationKey
+		} else if !known(sc.OperationKey) {
+			sc.OperationKey = "*"
+		}
+	}
+	if sel.operations != nil {
+		return sc.OperationKey == "*" || known(sc.OperationKey) || known(sc.ContractOperationKey)
+	}
+	return sel.query == "" || sc.contextHit().matches(sel.query)
+}
+
+func (c *serverBridgeClient) lookupProducer(ctx context.Context, producer string, sel serverSelection) ([]ServerConsumer, bool, []string, bool) {
 	if !contextName.MatchString(producer) || len(producer) > 128 {
 		return nil, false, []string{"Skipped Tessera server lookup for an invalid producer service name."}, false
 	}
@@ -312,7 +337,7 @@ func (c *serverBridgeClient) lookupProducer(ctx context.Context, producer string
 			return nil, false, []string{lookupErr.gap}, lookupErr.fatal
 		}
 		for _, svc := range resp.Services {
-			if svc.ID == "" || seenIDs[svc.ID] {
+			if svc.ID == "" || seenIDs[svc.ID] || c.environment != "" && svc.Environment != "" && svc.Environment != c.environment {
 				continue
 			}
 			if svc.Name == producer || (svc.OTelServiceName != "" && svc.OTelServiceName == producer) {
@@ -331,10 +356,10 @@ func (c *serverBridgeClient) lookupProducer(ctx context.Context, producer string
 		}
 	}
 
+	if truncatedPages {
+		return nil, false, []string{"Tessera server service listing exceeded the pagination limit. Could not verify a unique producer."}, false
+	}
 	if len(matched) == 0 {
-		if truncatedPages {
-			gaps = append(gaps, "Tessera server service listing exceeded the pagination limit.")
-		}
 		gaps = append(gaps, fmt.Sprintf("Service %q is not registered on the Tessera server.", producer))
 		return nil, false, gaps, false
 	}
@@ -344,7 +369,6 @@ func (c *serverBridgeClient) lookupProducer(ctx context.Context, producer string
 		}
 		return nil, false, []string{fmt.Sprintf("Multiple services match %q on the Tessera server.", producer)}, false
 	}
-
 	svc := matched[0]
 	depQuery := "/api/v1/dependencies?producer_service_id=" + url.QueryEscape(svc.ID)
 	var depResp struct {
@@ -356,8 +380,12 @@ func (c *serverBridgeClient) lookupProducer(ctx context.Context, producer string
 
 	consumers := make([]ServerConsumer, 0, min(len(depResp.Dependencies), maxServerConsumersPerService))
 	for _, dep := range depResp.Dependencies {
+		if dep.ProducerServiceID != "" && dep.ProducerServiceID != svc.ID {
+			gaps = appendUnique(gaps, "Ignored dependencies for a different producer returned by the Tessera server.")
+			continue
+		}
 		sc, ok := sanitizeServerDependency(producer, dep)
-		if !ok {
+		if !ok || !sel.keep(&sc) {
 			continue
 		}
 		consumers = append(consumers, sc)
@@ -365,11 +393,24 @@ func (c *serverBridgeClient) lookupProducer(ctx context.Context, producer string
 	slices.SortFunc(consumers, compareServerConsumers)
 	consumers = compactServerConsumers(consumers)
 	if len(consumers) > maxServerConsumersPerService {
+		// Batched locations and contract removals can concern several
+		// operations. Give each a first row before a second on any one.
+		if len(sel.operations) > 0 {
+			buckets := map[string]int{}
+			var rounds [][]ServerConsumer
+			for _, sc := range consumers {
+				op := cmp.Or(sc.ContractOperationKey, sc.OperationKey)
+				n := buckets[op]
+				if n == len(rounds) {
+					rounds = append(rounds, nil)
+				}
+				rounds[n] = append(rounds[n], sc)
+				buckets[op]++
+			}
+			consumers = slices.Concat(rounds...)
+		}
 		consumers = consumers[:maxServerConsumersPerService]
-		gaps = append(gaps, fmt.Sprintf("Tessera server returned more than %d consumer dependencies for %q; showing the first %d.", maxServerConsumersPerService, producer, maxServerConsumersPerService))
-	}
-	if truncatedPages {
-		gaps = append(gaps, "Tessera server service listing exceeded the pagination limit.")
+		gaps = append(gaps, fmt.Sprintf("More than %d matching consumer dependencies for %q. Use a narrower query or inspect the service on the server.", maxServerConsumersPerService, producer))
 	}
 	return consumers, true, gaps, false
 }
@@ -404,7 +445,7 @@ func sanitizeServerDependency(producer string, dep domain.ServiceDependency) (Se
 		status = string(dep.Status)
 	}
 	var usedFields []string
-	if len(dep.UsedFields) > 0 {
+	if dep.Source == domain.SourceDeclared && len(dep.UsedFields) > 0 {
 		seen := make(map[string]bool, min(len(dep.UsedFields), maxServerUsedFields))
 		for _, rawField := range dep.UsedFields {
 			if len(usedFields) >= maxServerUsedFields {
@@ -424,10 +465,13 @@ func sanitizeServerDependency(producer string, dep domain.ServiceDependency) (Se
 		callCount = dep.CallCount
 	}
 	callSite := ""
-	if dep.CallSite != "" && safeContextHit(ContextHit{Producer: producer, Consumer: consumer, Call: dep.CallSite}) {
+	if dep.Source != domain.SourceOTLP && dep.CallSite != "" && safeContextHit(ContextHit{Producer: producer, Consumer: consumer, Call: dep.CallSite}) {
 		callSite = dep.CallSite
 	}
 	ifaceName := sanitizeServerLabel(dep.InterfaceName, 128)
+	if dep.InterfaceID != "" && (!contextName.MatchString(dep.InterfaceID) || len(dep.InterfaceID) > 128) {
+		return ServerConsumer{}, false
+	}
 	return ServerConsumer{
 		Consumer:             consumer,
 		Producer:             producer,
@@ -438,6 +482,7 @@ func sanitizeServerDependency(producer string, dep domain.ServiceDependency) (Se
 		UsedFields:           usedFields,
 		CallCount:            callCount,
 		CallSite:             callSite,
+		InterfaceID:          dep.InterfaceID,
 		InterfaceName:        ifaceName,
 	}, true
 }
@@ -483,8 +528,11 @@ func compareServerConsumers(a, b ServerConsumer) int {
 		cmp.Compare(serverProvenanceOrder(a.Provenance), serverProvenanceOrder(b.Provenance)),
 		strings.Compare(a.OperationKey, b.OperationKey),
 		strings.Compare(a.ContractOperationKey, b.ContractOperationKey),
+		strings.Compare(a.InterfaceID, b.InterfaceID),
 		strings.Compare(a.InterfaceName, b.InterfaceName),
+		slices.Compare(a.UsedFields, b.UsedFields),
 		cmp.Compare(b.CallCount, a.CallCount),
+		strings.Compare(a.CallSite, b.CallSite),
 	)
 }
 
@@ -511,7 +559,7 @@ func compactServerConsumers(items []ServerConsumer) []ServerConsumer {
 			prev := &out[len(out)-1]
 			if prev.Producer == item.Producer && prev.Consumer == item.Consumer &&
 				prev.Provenance == item.Provenance && prev.OperationKey == item.OperationKey &&
-				prev.ContractOperationKey == item.ContractOperationKey && prev.InterfaceName == item.InterfaceName &&
+				prev.ContractOperationKey == item.ContractOperationKey && prev.InterfaceID == item.InterfaceID && prev.InterfaceName == item.InterfaceName &&
 				slices.Equal(prev.UsedFields, item.UsedFields) {
 				if item.CallCount > prev.CallCount {
 					prev.CallCount = item.CallCount
@@ -527,7 +575,7 @@ func compactServerConsumers(items []ServerConsumer) []ServerConsumer {
 // lookupServerConsumers queries the Tessera server read-only for each unique
 // producer within a bounded overall timeout budget. Failures are fail-open and
 // recorded as sanitized gaps on ServerLookupStatus.
-func lookupServerConsumers(ctx context.Context, cfg *ServerConfig, producers []string) (map[string][]ServerConsumer, *ServerLookupStatus) {
+func lookupServerConsumers(ctx context.Context, cfg *ServerConfig, producers []string, sel serverSelection) (map[string][]ServerConsumer, *ServerLookupStatus) {
 	unique := make([]string, 0, len(producers))
 	seen := make(map[string]bool, len(producers))
 	for _, p := range producers {
@@ -566,7 +614,7 @@ func lookupServerConsumers(ctx context.Context, cfg *ServerConfig, producers []s
 	byProducer := make(map[string][]ServerConsumer, len(unique))
 	hadFatal := false
 	for _, producer := range unique {
-		consumers, matched, gaps, fatal := client.lookupProducer(budgetCtx, producer)
+		consumers, matched, gaps, fatal := client.lookupProducer(budgetCtx, producer, sel)
 		for _, g := range gaps {
 			status.Gaps = appendUnique(status.Gaps, g)
 		}
@@ -651,7 +699,6 @@ func (r *Report) enrichFromServer(ctx context.Context, dir string, idx *reviewCa
 
 	// Collect unique producers and affected operations per breaking file.
 	fileProducers := make(map[int][]string)
-	fileAffectedOps := make(map[int]map[string]bool)
 	fileContractRemoved := make(map[int]bool)
 	fileAllBaseOps := make(map[int][]reviewOperation)
 	var producers []string
@@ -680,7 +727,6 @@ func (r *Report) enrichFromServer(ctx context.Context, dir string, idx *reviewCa
 					affected[op] = true
 				}
 			}
-			fileAffectedOps[i] = affected
 			fileContractRemoved[i] = removed
 			seenProd := map[string]bool{}
 			for _, op := range idx.operations[specPath] {
@@ -719,7 +765,19 @@ func (r *Report) enrichFromServer(ctx context.Context, dir string, idx *reviewCa
 		return
 	}
 
-	byProducer, status := lookupServerConsumers(ctx, cfg, producers)
+	ops := map[reviewOperation]bool{}
+	for _, baseOps := range fileAllBaseOps {
+		for _, op := range baseOps {
+			ops[op] = true
+		}
+	}
+	if hasRemovedRoutes {
+		for _, route := range r.RouteScan.Removed {
+			ops[reviewOperation{route.ServiceName, route.Route}] = true
+			ops[reviewOperation{route.ServiceName, route.Operation}] = true
+		}
+	}
+	byProducer, status := lookupServerConsumers(ctx, cfg, producers, serverSelection{operations: ops})
 	if baseErr != nil {
 		status.Gaps = appendUnique(status.Gaps, "Could not map breaking contracts to base service names for Tessera server lookup.")
 		if status.Status == "ok" {

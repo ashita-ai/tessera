@@ -55,6 +55,8 @@ const pathCheckNote = "Path checks are literal URI comparisons in source. A guar
 // Project only source coordinates and API identities. Discovery also holds
 // raw manifests, parser diagnostics, environment hints and owner identities.
 type ContextHit struct {
+	InterfaceID    string                 `json:"interface_id,omitempty"`
+	InterfaceName  string                 `json:"interface_name,omitempty"`
 	Issue          *DocumentIssue         `json:"document_issue,omitempty"`
 	SDK            *SDKSurface            `json:"generated_sdk,omitempty"`
 	Message        discovery.MessageCodec `json:"message,omitzero"`
@@ -125,9 +127,10 @@ func (p *Project) Context(ctx context.Context, query string, limit, offset int) 
 	localProducers := idx.producers
 	if p.server != nil && len(localProducers) > 0 {
 		if len(localProducers) > maxServerContextProducers {
+			result.Unknowns = appendUnique(result.Unknowns, fmt.Sprintf("Only the first %d local producers were checked on the server. Use tessera_plan for one exact operation.", maxServerContextProducers))
 			localProducers = localProducers[:maxServerContextProducers]
 		}
-		byProducer, status := lookupServerConsumers(ctx, p.server, localProducers)
+		byProducer, status := lookupServerConsumers(ctx, p.server, localProducers, serverSelection{query: q})
 		if status.Status == "ok" && status.ProducersMatched > 0 && len(result.Unknowns) > 0 {
 			result.Unknowns[0] = "Local static evidence enriched with read-only Tessera server dependencies. Dynamic routes, unregistered services and uninstrumented traffic may still be missing."
 		}
@@ -136,27 +139,20 @@ func (p *Project) Context(ctx context.Context, query string, limit, offset int) 
 		}
 		for _, prod := range localProducers {
 			for _, sc := range byProducer[prod] {
-				hit := ContextHit{
-					Source:   sc.Provenance,
-					Producer: sc.Producer,
-					Consumer: sc.Consumer,
-					Call:     sc.CallSite,
-				}
-				op := sc.OperationKey
-				if sc.ContractOperationKey != "" {
-					op = sc.ContractOperationKey
-				}
-				if op != "" && op != "*" {
-					hit.Operation = op
-				}
-				if hit.matches(q) {
-					result.add(hit)
-				}
+				result.add(sc.contextHit())
 			}
 		}
 	}
 	result.finalize(q, limit, offset, p.SourceOnly())
 	return result, nil
+}
+
+func (sc ServerConsumer) contextHit() ContextHit {
+	hit := ContextHit{Source: sc.Provenance, Producer: sc.Producer, Consumer: sc.Consumer, Call: sc.CallSite, InterfaceID: sc.InterfaceID, InterfaceName: sc.InterfaceName}
+	if op := cmp.Or(sc.ContractOperationKey, sc.OperationKey); op != "*" || sc.Provenance == ProvenanceServerDeclared {
+		hit.Operation = op
+	}
+	return hit
 }
 
 // scanProject keeps checkout access identical for all local source queries.
@@ -469,7 +465,7 @@ func (index *contextIndex) collect(tree fs.FS, found *discovery.AutoDetectResult
 
 func (r *CheckoutContext) finalize(query string, limit, offset int, sourceOnly bool) {
 	slices.SortFunc(r.Results, func(a, b ContextHit) int {
-		return cmp.Or(cmp.Compare(b.rank(query), a.rank(query)), cmp.Compare(a.Producer, b.Producer), cmp.Compare(a.Operation, b.Operation),
+		return cmp.Or(cmp.Compare(b.rank(query), a.rank(query)), cmp.Compare(a.Producer, b.Producer), cmp.Compare(a.Operation, b.Operation), cmp.Compare(a.InterfaceID, b.InterfaceID), cmp.Compare(a.InterfaceName, b.InterfaceName),
 			cmp.Compare(a.Consumer, b.Consumer), cmp.Compare(a.Call, b.Call), cmp.Compare(a.Registration, b.Registration), cmp.Compare(a.SpecPath, b.SpecPath), cmp.Compare(a.Route, b.Route), cmp.Compare(a.Source, b.Source), cmp.Compare(a.Message.Opcode, b.Message.Opcode), cmp.Compare(a.Message.Name, b.Message.Name), cmp.Compare(a.Declaration, b.Declaration), cmp.Compare(a.ServiceRoot, b.ServiceRoot), cmp.Compare(a.Handler, b.Handler), cmp.Compare(a.CheckedPath, b.CheckedPath), cmp.Compare(a.CheckLocation, b.CheckLocation), cmp.Compare(a.CheckFunction, b.CheckFunction), cmp.Compare(a.PathChecks, b.PathChecks), cmp.Compare(a.RequestHint, b.RequestHint), cmp.Compare(a.InvocationHint, b.InvocationHint))
 	})
 	r.Results = slices.Compact(r.Results)
@@ -567,7 +563,7 @@ func safeContextHit(hit ContextHit) bool {
 			return false
 		}
 	}
-	for _, v := range []string{hit.Message.Definition, hit.Message.Codec, hit.Message.Name, hit.Message.Direction, hit.RequestHint, hit.InvocationHint, hit.CheckedPath, hit.CheckFunction, hit.CheckLocation, hit.Producer, hit.Consumer, hit.Operation, hit.Route, hit.Call, hit.Registration, hit.Handler, hit.SpecPath, hit.ServiceRoot, hit.Declaration} {
+	for _, v := range []string{hit.InterfaceID, hit.InterfaceName, hit.Message.Definition, hit.Message.Codec, hit.Message.Name, hit.Message.Direction, hit.RequestHint, hit.InvocationHint, hit.CheckedPath, hit.CheckFunction, hit.CheckLocation, hit.Producer, hit.Consumer, hit.Operation, hit.Route, hit.Call, hit.Registration, hit.Handler, hit.SpecPath, hit.ServiceRoot, hit.Declaration} {
 		// /@me is a common route segment. Reject URL authorities,
 		// credentials, query strings and addresses elsewhere.
 		if len(v) > 256 || strings.ContainsAny(v, "?#=") || strings.Contains(v, "://") ||
@@ -599,7 +595,7 @@ func (hit ContextHit) matches(query string) bool {
 	if query == "" {
 		return true
 	}
-	for _, v := range []string{hit.Message.Definition, hit.Message.Codec, hit.Message.Name, hit.Message.Direction, hit.RequestHint, hit.InvocationHint, hit.CheckedPath, hit.CheckFunction, hit.CheckLocation, hit.Producer, hit.Consumer, hit.Operation, hit.Route, hit.Call, hit.Registration, hit.Handler, hit.SpecPath, hit.ServiceRoot, hit.Declaration} {
+	for _, v := range []string{hit.InterfaceID, hit.InterfaceName, hit.Message.Definition, hit.Message.Codec, hit.Message.Name, hit.Message.Direction, hit.RequestHint, hit.InvocationHint, hit.CheckedPath, hit.CheckFunction, hit.CheckLocation, hit.Producer, hit.Consumer, hit.Operation, hit.Route, hit.Call, hit.Registration, hit.Handler, hit.SpecPath, hit.ServiceRoot, hit.Declaration} {
 		if strings.Contains(strings.ToLower(v), query) {
 			return true
 		}

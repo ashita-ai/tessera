@@ -134,6 +134,10 @@ tessera mcp --local . --server https://tessera.internal --environment production
 
 `--print-config` writes `--server` and `--environment` into the JSON arguments and omits `--api-key` so secrets stay out of client config files. Set `TESSERA_API_KEY` in the MCP client environment when the server requires authentication. Lookups are strictly read-only (`GET`), fail-open if the server is unreachable, and label every consumer by provenance (`local_static`, `server_declared`, `server_observed`, `server_static`).
 
+Tessera requests service and dependency lists by producer and filters locally. It keeps the search text and proposed change on the client. Check the environment and `interface_id` before attributing a server declaration to a local API. Two interfaces can expose the same operation. For observations, the client displays a server contract key or an exact operation already known from the local target. An unresolved trace stays at service scope.
+
+Search and operation filters apply before the 200-row per-producer limit. Check `unknowns` and `server_status.gaps` for missing evidence, including responses over 2 MiB. A static or observed wildcard means the operation is unknown. A declared wildcard covers the declared scope.
+
 ## Run MCP in Docker
 
 To run the local MCP server inside a container instead of installing a host binary, pass `--docker <image>` with `--print-config`:
@@ -248,7 +252,7 @@ Choose an exact operation and service. For example, before renaming a top-level 
 - A choice includes the registration or declaration when available. `checked_path` is a literal in a handler. It may reject the request. Only the parent operation has a registration.
 - Check `target.contract_state`, the implementation and the contract. An invalid or conflicting declaration blocks a rollout suggestion. With one unambiguous HTTP registration, an invalid document can still yield local caller evidence. The plan stays incomplete. Resolve the document issue and repeat the plan before relying on the contract. `located` means the operation was found. It grants no compatibility verdict.
 - `local_consumers` counts distinct static consumers. `total_call_sites` counts their source locations. For response changes, `call_sites_with_possible_read` counts sites where a supported access to that exact key was found. Inspect the first `possible_read` and confirm how that reader handles missing and null values. Check the encoder and an unrelated caller. A key named by a success schema may be optional. A handler assignment may only change local state.
-- Repeat the same arguments with `offset` set to `next_offset` and `expected_plan` set to `plan_id`. The ID covers the projected evidence before paging. A mismatch requires starting over. An unchanged ID cannot detect edits outside that evidence.
+- Repeat the same arguments with `offset` set to `next_offset` and `expected_plan` set to `plan_id`. The limit applies separately to local call sites and server dependencies. Check both arrays until the cursor disappears. `server_dependency_count` counts matching rows, including separate sources or interfaces for the same caller. The ID covers the projected evidence before paging. A mismatch requires starting over. An unchanged ID cannot detect edits outside that evidence.
 - In a Git checkout, verify `test_candidates` against the service and assertions before running anything. These are candidate locations from a bounded search of tracked tests. Check `test_search.skipped_files`. No hit leaves coverage unknown.
 - Compare real requests in both rollout orders. After editing, use `tessera_preflight`, pass `watch_arguments` to `tessera_watch` with an independent control, and check `tessera_repair` for remaining work. A plan can include untracked source that a review cannot see.
 

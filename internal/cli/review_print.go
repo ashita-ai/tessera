@@ -267,6 +267,9 @@ func printServerConsumers(w io.Writer, consumers []localreview.ServerConsumer) {
 				op = fmt.Sprintf("%s (contract: %s)", c.OperationKey, c.ContractOperationKey)
 			}
 			var extras []string
+			if c.InterfaceID != "" {
+				extras = append(extras, "interface="+c.InterfaceID)
+			}
 			if len(c.UsedFields) > 0 {
 				extras = append(extras, "used_fields="+strings.Join(c.UsedFields, ","))
 			}
