@@ -134,13 +134,14 @@ func (r *Report) compareWire(ctx context.Context, root *os.Root, dirs map[string
 	var sites []WireSite
 	err := withSelectedSnapshot(ctx, root.Name(), r.BaseCommit, keep, func(before fs.FS) error {
 		compare := func(after fs.FS) error {
+			stable := scan.stableImports(ctx, root, r.BaseCommit, r.HeadCommit, after)
 			for _, dir := range slices.Sorted(maps.Keys(dirs)) {
 				if err := ctx.Err(); err != nil {
 					return err
 				}
 				a, errA := readWirePackage(before, dir)
 				b, errB := readWirePackage(after, dir)
-				sites = scan.comparePackage(nil, sites, dir, a, b, errA != nil || errB != nil)
+				sites = scan.comparePackage(nil, stable, sites, dir, a, b, errA != nil || errB != nil)
 			}
 			return nil
 		}
@@ -207,7 +208,7 @@ func codecSites(g WireGroup) int {
 	return n
 }
 
-func (scan *WireScan) comparePackage(cache *wire.ParseCache, sites []WireSite, dir string, a, b map[string][]byte, unavailable bool) []WireSite {
+func (scan *WireScan) comparePackage(cache *wire.ParseCache, stable wire.StableImport, sites []WireSite, dir string, a, b map[string][]byte, unavailable bool) []WireSite {
 	if unavailable {
 		scan.retryRead = true
 		scan.Issues = append(scan.Issues, wire.Issue{Location: dir, Message: "Skipped package. Check tracked files and size limits (2 MiB per file, 32 MiB and 2048 files per package)."})
@@ -216,7 +217,7 @@ func (scan *WireScan) comparePackage(cache *wire.ParseCache, sites []WireSite, d
 	if len(a) == 0 || len(b) == 0 {
 		return sites
 	}
-	result := cache.Compare(a, b)
+	result := cache.CompareWithImports(a, b, stable)
 	scan.Packages++
 	scan.Issues = append(scan.Issues, result.Issues...)
 	for _, change := range result.Changes {

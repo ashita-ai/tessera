@@ -226,6 +226,9 @@ func (e *HistoryEntry) summarize(r *Report) {
 		}
 		if e.Groups > 0 && e.Summary == "" {
 			g := w.Groups[0]
+			if len(g.Changes) > 0 && e.Example.FindingID == "" {
+				e.Example = HistoryExample{FindingID: g.findingID(), Rule: "JSON_" + strings.ToUpper(g.Kind)}
+			}
 			switch g.Kind {
 			case "renamed":
 				e.Summary = fmt.Sprintf("JSON key renamed %q → %q", g.Before, g.After)

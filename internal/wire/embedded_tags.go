@@ -11,6 +11,7 @@ import (
 // Import strings are lookup inputs only and stay out of reports.
 type EmbeddedSource struct {
 	File, Import, Package, Type, Location string
+	pointer                               bool
 }
 
 // EmbeddedTag is a matching declaration, not a prediction of promotion.
@@ -30,6 +31,7 @@ func (p *sourcePackage) importedEmbedding(name string) *EmbeddedSource {
 		return nil
 	}
 	var embedded *ast.SelectorExpr
+	pointer := false
 	for _, field := range st.Fields.List {
 		if len(field.Names) != 0 {
 			continue
@@ -39,6 +41,7 @@ func (p *sourcePackage) importedEmbedding(name string) *EmbeddedSource {
 		}
 		x := ast.Unparen(field.Type)
 		if ptr, ok := x.(*ast.StarExpr); ok {
+			pointer = true
 			x = ast.Unparen(ptr.X)
 		}
 		embedded, ok = x.(*ast.SelectorExpr)
@@ -70,7 +73,7 @@ func (p *sourcePackage) importedEmbedding(name string) *EmbeddedSource {
 		if ref != nil {
 			return nil
 		}
-		ref = &EmbeddedSource{File: file, Import: value, Package: pkg, Type: embedded.Sel.Name, Location: p.location(embedded)}
+		ref = &EmbeddedSource{File: file, Import: value, Package: pkg, Type: embedded.Sel.Name, Location: p.location(embedded), pointer: pointer}
 	}
 	return ref
 }

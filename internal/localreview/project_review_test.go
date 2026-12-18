@@ -93,7 +93,7 @@ func TestLocalReviewRereadsWorkingTreeEvenWhenFrozen(t *testing.T) {
 
 func TestLocalReviewRetriesFailedScans(t *testing.T) {
 	missingPackage := newWireScan()
-	missingPackage.comparePackage(nil, nil, "catalog", nil, nil, true)
+	missingPackage.comparePackage(nil, nil, nil, "catalog", nil, nil, true)
 	missingReferences := newWireScan()
 	attachWireUses(t.Context(), t.TempDir(), strings.Repeat("a", 40), nil, missingReferences)
 	if len(missingPackage.Issues) != 1 || len(missingReferences.Issues) != 1 {

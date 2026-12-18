@@ -733,7 +733,14 @@ func (b *Brief) wire(g WireGroup) {
 			b.evidence(&f, field(s))
 		}
 	}
-	b.add(f, g.Before, g.After, first.BeforeShape, first.AfterShape)
+	b.appendFinding(f, g.findingID())
+}
+
+// History compares declarations before tracing decoders. Hash the first
+// declaration in source order, independent of the order of caller evidence.
+func (g WireGroup) findingID() string {
+	first := g.Changes[0]
+	return findingID("go_json", "JSON_"+strings.ToUpper(g.Kind), "", "", g.Before, g.After, first.BeforeShape, first.AfterShape)
 }
 
 func wireGapID(issue wire.Issue) string {

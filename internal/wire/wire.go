@@ -54,6 +54,16 @@ func Compare(before, after map[string][]byte) Result {
 // Compare reuses unchanged source declarations between comparisons.
 // A nil receiver performs an independent comparison.
 func (cache *ParseCache) Compare(before, after map[string][]byte) Result {
+	return cache.CompareWithImports(before, after, nil)
+}
+
+// StableImport compares a tracked package across two revisions of the
+// same Go module. Missing or uncertain inputs return nil.
+type StableImport func(EmbeddedSource) *StablePackage
+
+// CompareWithImports also compares the named fields of wrappers whose
+// one imported embedding contributes a known, disjoint set of keys.
+func (cache *ParseCache) CompareWithImports(before, after map[string][]byte, stable StableImport) Result {
 	var result Result
 	old := parsePackage(cache, before, "baseline", &result)
 	next := parsePackage(cache, after, "current", &result)
@@ -70,6 +80,12 @@ func (cache *ParseCache) Compare(before, after map[string][]byte) Result {
 			codecChanged := len(methods) > 0 && methods[0].Changed
 			if !codecChanged && a.problem == b.problem && a.problem != duplicateType && declaration(old.types[name]) == declaration(next.types[name]) {
 				continue // An unrelated edit in a package with a custom codec.
+			}
+			if stable != nil && a.problem == embedProblem && b.problem == embedProblem && len(methods) == 0 {
+				if left, right, ok := disjointFields(old, next, name, stable); ok {
+					compareFields(&result, old.name, name, left, right)
+					continue
+				}
 			}
 			issue := Issue{
 				Location: cmp.Or(b.location, a.location),
