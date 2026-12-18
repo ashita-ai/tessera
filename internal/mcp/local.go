@@ -254,7 +254,7 @@ func planTool(git bool) toolSpec {
 		"service":       textArg("Exact producer, required if the operation has multiple owners."),
 		"expected_plan": textArg("Require the same plan_id when paging."),
 	}
-	description := "Before editing, trace an intended change to callers and field evidence. Use operation for an exact plan or query for candidates. No edits or compatibility verdict."
+	description := "Before editing, trace an intended change to callers and field evidence. Use operation for an exact plan or query for candidates. With --server, check conditions and pass preview_arguments to tessera_preview_operation. No edits or compatibility verdict."
 	if git {
 		args["expected_base"] = expectedBaseArg
 		args["history"] = flagArg("Include recent Git edits to the exact operation's source lines when available.")

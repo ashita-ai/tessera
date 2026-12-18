@@ -101,11 +101,11 @@ type GraphSummary struct {
 
 // ActiveContractSummary is the routing and drift data for one published interface.
 type ActiveContractSummary struct {
-	ServiceID, InterfaceID string
-	Protocol               domain.Protocol
-	PublishedAt            time.Time
-	Guarantees             *domain.ServiceGuarantees
-	OperationKeys          []string
+	ServiceID, InterfaceID, ContractID string
+	Protocol                           domain.Protocol
+	PublishedAt                        time.Time
+	Guarantees                         *domain.ServiceGuarantees
+	OperationKeys                      []string
 }
 
 const KubernetesOrigin = "kubernetes"

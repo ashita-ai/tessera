@@ -134,7 +134,14 @@ tessera mcp --local . --server https://tessera.internal --environment production
 
 `--print-config` writes `--server` and `--environment` into the JSON arguments and omits `--api-key` so secrets stay out of client config files. Set `TESSERA_API_KEY` in the MCP client environment when the server requires authentication. Lookups are strictly read-only (`GET`), fail-open if the server is unreachable, and label every consumer by provenance (`local_static`, `server_declared`, `server_observed`, `server_static`).
 
-Tessera requests service and dependency lists by producer and filters locally. It keeps the search text and proposed change on the client. Check the environment and `interface_id` before attributing a server declaration to a local API. Two interfaces can expose the same operation. For observations, the client displays a server contract key or an exact operation already known from the local target. An unresolved trace stays at service scope.
+Tessera requests service and dependency lists by producer and filters locally. It keeps the search text and proposed change on the client. Check the environment and `interface_id` before attributing a server declaration to a local API. Two interfaces can expose the same operation. The compact server views return only matched contract keys for observations. Unresolved traces stay at service scope. With an older server, the client can also recognize an exact operation already known locally.
+
+For a local `tessera_plan` with `--server`, check the target in this order.
+
+1. Read `server_consumers` for links to the operation. A `review_trigger` identifies a consumer condition on a particular active declaration.
+2. Read `registered_conditions` and `conditions` separately. This counts rules, which can include a consumer that only calls another operation on the same interface. Its rule can still require review. A missing count means the scope could not be confirmed. Follow `next_offset` with `expected_plan` for more rows in both lists.
+3. Pass `preview_arguments` to `tessera_preview_operation` on the **same server**. This sends the operation and pins the active contract ID. Compare the returned environment and interface with the checkout. The match only establishes a shared key. The local source may differ. When the key is ambiguous or unavailable, pass `inspect_arguments` to `tessera_inspect_service` and resolve the interface first.
+4. Check the complete candidate for the publication decision. A break can require approvals even with zero registered rules. A multi-operation edit can activate more conditions.
 
 Search and operation filters apply before the 200-row per-producer limit. Check `unknowns` and `server_status.gaps` for missing evidence, including responses over 2 MiB. A static or observed wildcard means the operation is unknown. A declared wildcard covers the declared scope.
 

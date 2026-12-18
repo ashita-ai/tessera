@@ -55,17 +55,18 @@ type ServerConfig struct {
 // ServerConsumer is one sanitized consumer dependency retrieved read-only from
 // a Tessera server.
 type ServerConsumer struct {
-	Consumer             string   `json:"consumer"`
-	Producer             string   `json:"producer"`
-	OperationKey         string   `json:"operation_key"`
-	ContractOperationKey string   `json:"contract_operation_key,omitempty"`
-	Provenance           string   `json:"provenance"`
-	Status               string   `json:"status,omitempty"`
-	UsedFields           []string `json:"used_fields,omitempty"`
-	CallCount            int64    `json:"call_count,omitempty"`
-	CallSite             string   `json:"call_site,omitempty"`
-	InterfaceID          string   `json:"interface_id,omitempty"`
-	InterfaceName        string   `json:"interface_name,omitempty"`
+	Trigger              domain.ReleaseTrigger `json:"review_trigger,omitempty"`
+	Consumer             string                `json:"consumer"`
+	Producer             string                `json:"producer"`
+	OperationKey         string                `json:"operation_key"`
+	ContractOperationKey string                `json:"contract_operation_key,omitempty"`
+	Provenance           string                `json:"provenance"`
+	Status               string                `json:"status,omitempty"`
+	UsedFields           []string              `json:"used_fields,omitempty"`
+	CallCount            int64                 `json:"call_count,omitempty"`
+	CallSite             string                `json:"call_site,omitempty"`
+	InterfaceID          string                `json:"interface_id,omitempty"`
+	InterfaceName        string                `json:"interface_name,omitempty"`
 }
 
 // ServerLookupStatus summarizes read-only cross-repo server enrichment and any
@@ -340,6 +341,7 @@ func (c *serverBridgeClient) fetch(ctx context.Context, pathWithQuery string) ([
 // Filter locally before the per-producer cap. A query or proposed operation
 // must never be sent to the shared server as part of this lookup.
 type serverSelection struct {
+	plan       *serverDependencies
 	operations map[reviewOperation]bool
 	query      string
 }
@@ -426,18 +428,32 @@ func (c *serverBridgeClient) lookupProducer(ctx context.Context, producer string
 	}
 	svc := matched[0]
 	depQuery := "/api/v1/dependencies?producer_service_id=" + url.QueryEscape(svc.ID)
-	var depResp struct {
-		Dependencies []domain.ServiceDependency `json:"dependencies"`
+	if sel.plan != nil {
+		depQuery += "&view=plan"
+	} else {
+		depQuery += "&view=impact"
 	}
+	var depResp serverDependencies
 	if lookupErr := c.getJSON(ctx, depQuery, &depResp); lookupErr != nil {
 		c.readFailed = true
 		return nil, false, []string{lookupErr.gap}, lookupErr.fatal
+	}
+	if depResp.Producer != "" && depResp.Producer != svc.ID {
+		c.readFailed = true
+		return nil, false, []string{"Tessera server returned evidence for another producer."}, false
 	}
 	if depResp.Dependencies == nil {
 		c.readFailed = true
 		return nil, false, []string{"Tessera server response is missing the dependency list."}, false
 	}
 
+	if sel.plan != nil {
+		if depResp.Producer == "" {
+			depResp.Active = nil // Older servers returned only the dependency list.
+		}
+		depResp.Producer = svc.ID
+		*sel.plan = depResp
+	}
 	consumers := make([]ServerConsumer, 0, min(len(depResp.Dependencies), maxServerConsumersPerService))
 	for _, dep := range depResp.Dependencies {
 		if dep.ProducerServiceID != "" && dep.ProducerServiceID != svc.ID {
@@ -532,7 +548,12 @@ func sanitizeServerDependency(producer string, dep domain.ServiceDependency) (Se
 	if dep.InterfaceID != "" && (!contextName.MatchString(dep.InterfaceID) || len(dep.InterfaceID) > 128) {
 		return ServerConsumer{}, false
 	}
+	var trigger domain.ReleaseTrigger
+	if rule := dep.ReleaseCondition; dep.Source == domain.SourceDeclared && dep.Status == domain.DepActive && dep.InterfaceID != "" && rule != nil && rule.Trigger.Valid() && serverID(rule.ID) {
+		trigger = rule.Trigger
+	}
 	return ServerConsumer{
+		Trigger:              trigger,
 		Consumer:             consumer,
 		Producer:             producer,
 		OperationKey:         opKey,
@@ -590,6 +611,7 @@ func compareServerConsumers(a, b ServerConsumer) int {
 		strings.Compare(a.ContractOperationKey, b.ContractOperationKey),
 		strings.Compare(a.InterfaceID, b.InterfaceID),
 		strings.Compare(a.InterfaceName, b.InterfaceName),
+		cmp.Compare(a.Trigger, b.Trigger),
 		slices.Compare(a.UsedFields, b.UsedFields),
 		cmp.Compare(b.CallCount, a.CallCount),
 		strings.Compare(a.CallSite, b.CallSite),
@@ -620,7 +642,7 @@ func compactServerConsumers(items []ServerConsumer) []ServerConsumer {
 			if prev.Producer == item.Producer && prev.Consumer == item.Consumer &&
 				prev.Provenance == item.Provenance && prev.OperationKey == item.OperationKey &&
 				prev.ContractOperationKey == item.ContractOperationKey && prev.InterfaceID == item.InterfaceID && prev.InterfaceName == item.InterfaceName &&
-				slices.Equal(prev.UsedFields, item.UsedFields) {
+				prev.Trigger == item.Trigger && slices.Equal(prev.UsedFields, item.UsedFields) {
 				if item.CallCount > prev.CallCount {
 					prev.CallCount = item.CallCount
 				}

@@ -362,7 +362,7 @@ const apiDocsHTML = `<!doctype html>
       <div class="endpoint"><div class="ep-head"><span class="method GET">GET</span><code class="path">/api/v1/topology</code></div><p class="desc">Live service dependency graph fusing declared, static, and OTLP-observed edges with call counts and p99 latency.</p></div>
       <div class="endpoint"><div class="ep-head"><span class="method GET">GET</span><code class="path">/api/v1/topology/blast-radius/{id}</code></div><p class="desc">Transitive downstream blast-radius BFS traversal (optional <code>operation</code> and <code>depth</code> query params).</p></div>
       <div class="endpoint"><div class="ep-head"><span class="method GET">GET</span><code class="path">/api/v1/topology/drift</code></div><p class="desc">Contract-vs-reality drift report: shadow operations, zombie endpoints, undeclared consumers, stale dependencies, and SLO breaches.</p></div>
-      <div class="endpoint"><div class="ep-head"><span class="method GET">GET</span><code class="path">/api/v1/dependencies</code></div><p class="desc">List directed dependency edges filterable by <code>consumer_service_id</code> and <code>producer_service_id</code>.</p></div>
+      <div class="endpoint"><div class="ep-head"><span class="method GET">GET</span><code class="path">/api/v1/dependencies</code></div><p class="desc">List directed dependency edges filterable by <code>consumer_service_id</code> and <code>producer_service_id</code>. For a single producer, <code>view=impact</code> returns compact dependency evidence. <code>view=plan</code> adds active contract IDs and operation keys.</p></div>
       <div class="endpoint"><div class="ep-head"><span class="method POST">POST</span><code class="path">/api/v1/dependencies</code></div><p class="desc">Declare a consumer → producer dependency. Include <code>expected_updated_at</code> with the original timestamp when editing or an empty string when creating. Send <code>used_fields: []</code> for full coverage.</p></div>
       <div class="endpoint"><div class="ep-head"><span class="method DELETE">DELETE</span><code class="path">/api/v1/dependencies/{id}</code></div><p class="desc">Remove a dependency. Pass <code>expected_updated_at</code> in the query to guard against concurrent edits.</p></div>
     </section>
@@ -920,6 +920,7 @@ paths:
   /api/v1/dependencies:
     get:
       summary: List service dependencies
+      description: Use view=impact with one producer_service_id for compact evidence. Use view=plan for the same evidence with active interface and contract IDs and operation keys. Both omit raw observed paths, rejected links and verification keys. Omit consumer_service_id for these views.
       responses:
         "200": { description: Dependency list }
     post:

@@ -159,6 +159,7 @@ type BriefFinding struct {
 // Target and CandidateRead refer to the candidate (including its deployment probes).
 // Registration, call and decode locations refer to the base revision.
 type BriefEvidence struct {
+	Trigger       domain.ReleaseTrigger      `json:"review_trigger,omitempty"`
 	InterfaceID   string                     `json:"interface_id,omitempty"`
 	InterfaceName string                     `json:"interface_name,omitempty"`
 	Embedded      *wire.EmbeddedTag          `json:"embedded,omitempty"`
@@ -415,7 +416,10 @@ func (b *Brief) contractEvidence(file File, ch domain.DiffChange, f *BriefFindin
 
 	// Server consumers stay separate from local static evidence and from each
 	// other by provenance so agents can distinguish declared, observed and static signals.
-	type serverKey struct{ consumer, producer, operation, provenance, interfaceID, interfaceName string }
+	type serverKey struct {
+		consumer, producer, operation, provenance, interfaceID, interfaceName string
+		trigger                                                               domain.ReleaseTrigger
+	}
 	serverRows := map[serverKey]BriefEvidence{}
 	targetOps := make([]string, 0, 1+len(ch.AffectedOperations))
 	if ch.Operation != "" {
@@ -466,9 +470,9 @@ func (b *Brief) contractEvidence(file File, ch domain.DiffChange, f *BriefFindin
 		if matchedOp == "" {
 			continue
 		}
-		sk := serverKey{sc.Consumer, sc.Producer, matchedOp, sc.Provenance, sc.InterfaceID, sc.InterfaceName}
+		sk := serverKey{sc.Consumer, sc.Producer, matchedOp, sc.Provenance, sc.InterfaceID, sc.InterfaceName, sc.Trigger}
 		row := serverRows[sk]
-		row.InterfaceID, row.InterfaceName = sc.InterfaceID, sc.InterfaceName
+		row.InterfaceID, row.InterfaceName, row.Trigger = sc.InterfaceID, sc.InterfaceName, sc.Trigger
 		if sc.Provenance == ProvenanceServerDeclared {
 			row.Kind = "declaration"
 		} else {
@@ -523,7 +527,7 @@ func (b *Brief) contractEvidence(file File, ch domain.DiffChange, f *BriefFindin
 			cmp.Compare(a.Consumer, d.Consumer),
 			cmp.Compare(a.Producer, d.Producer),
 			cmp.Compare(a.InterfaceID, d.InterfaceID), cmp.Compare(a.InterfaceName, d.InterfaceName),
-			cmp.Compare(a.Provenance, d.Provenance), cmp.Compare(a.Call, d.Call),
+			cmp.Compare(a.Provenance, d.Provenance), cmp.Compare(a.Trigger, d.Trigger), cmp.Compare(a.Call, d.Call),
 		)
 	})
 	f.priority = unlinkedBreak
