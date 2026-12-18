@@ -301,6 +301,24 @@ async function replay(project) {
   assert.deepEqual(agreements.caller_changes.agreements, { declared: 2, conditioned: 1 });
   sizes.agreements = bytes(agreements);
   assert(sizes.agreements < 2100);
+  // The inventory includes the control operation that the rollout excludes.
+  const inspectInventory = args => mcp(producer, "inspect_service", args);
+  const inventory = await inspectInventory({ service, section: "agreements", limit: 1 });
+  assert.equal(inventory.total, 3);
+  assert.equal(inventory.service_coverage.operations_with_callers, 2);
+  assert.equal(inventory.service_coverage.declared_links, 3);
+  assert.equal(inventory.service_coverage.conditioned_links, 2);
+  assert.equal(inventory.items[0].operation, operation);
+  assert.equal(inventory.items[0].operation_callers, 2);
+  assert.equal(inventory.items[0].consumer_id, services.monitor);
+  const protectedPage = await inspectInventory(inventory.next_arguments);
+  assert.equal(protectedPage.items[0].condition_id, agreements.items[1].condition_id);
+  const controlPage = await inspectInventory(protectedPage.next_arguments);
+  assert.equal(controlPage.items[0].operation, control);
+  assert(controlPage.items[0].condition_id);
+  assert(!controlPage.next_arguments);
+  sizes.inventory = bytes(inventory);
+  assert(sizes.inventory < 1800);
   cli(reader, [...rollout, "respond", "blocked", "--consumer", services[reader], "--proposal-sha256", rolloutProposal.sha256,
     "--if-response", ready.items[0].previous_response_id]);
   assert.equal(cli(producer, gateDirect, 1).code, "ROLLOUT_REJECTED");

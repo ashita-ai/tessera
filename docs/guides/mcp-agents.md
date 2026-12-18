@@ -873,11 +873,33 @@ dependency records and rules. Live call counts can move between pages.
 | Section | What to check |
 |---|---|
 | `summary` | Counts by source and distinct consumers, with those holding release conditions first. A single caller can have several links. |
+| `agreements` | Find active operations with known callers and missing declarations or conditions. Narrow by `consumer_id`, `interface_id` or `operation_filter`. |
 | `interfaces` | Active contract ID and compatibility mode per interface. Missing baselines limit what a comparison can establish. |
 | `operations` | Narrow by `interface_id` and optional `operation_filter` substring. Preserve both interface ID and exact key. |
 | `dependencies` | Narrow by `consumer_id` or `operation_filter`. Check status, source, site and declared fields. Unknown operations and wildcards stay visible under filtering. |
 | `conditions` | Check every rule for an `interface_id` or `consumer_id`. A rule on a different operation can cover the entire interface. |
 | `fields` | Use the declaration's `dependency_id` to read all declared fields when `omitted_fields` is positive. |
+
+For example, start with a single link from the service inventory.
+
+```json
+{"service":"orders-api","section":"agreements","limit":1}
+```
+
+Compare `operations_with_callers` with `active_operations`. Two clients of
+one operation give two `specific_links` and one covered operation. A client
+seen in code and traces still counts once. The service totals include all
+active interfaces even when filters narrow the page. Each item gives the
+number of distinct callers for its operation. Undeclared links come first,
+then declarations lacking a condition. Within each group the most shared
+operations come first. Follow `next_arguments` to see more.
+
+Ambiguous matches, wildcards and missing keys stay out of the specific
+links. Check `dependencies` for these rows and `conditions` for broader
+rules. A condition recorded here may have a trigger that does not apply to
+your edit. Use `tessera_preview_operation` for a proposed edit and
+`tessera_release` for a particular transition. Missing callers can reflect
+missing coverage.
 
 A declared `*` covers all operations in scope. A static link with no operation
 only identifies the service. An observed link reports the resolved contract

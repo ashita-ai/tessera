@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/ashita-ai/tessera/internal/coordinator"
 	"github.com/ashita-ai/tessera/internal/domain"
 	"github.com/ashita-ai/tessera/internal/store"
 )
@@ -26,19 +27,20 @@ type inspectionRequest struct {
 }
 
 type inspectionPage struct {
-	ID          string             `json:"inspection_id"`
-	ServiceID   string             `json:"service_id"`
-	Name        string             `json:"service_name"`
-	Environment string             `json:"environment"`
-	Owner       string             `json:"owner_team_id,omitempty"`
-	OwnerName   string             `json:"owner_team_name,omitempty"`
-	Section     string             `json:"section"`
-	Summary     *inspectionSummary `json:"summary,omitempty"`
-	Total       int                `json:"total"`
-	Offset      int                `json:"offset"`
-	Items       []any              `json:"items"`
-	Next        *inspectionRequest `json:"next_arguments,omitempty"`
-	Unknowns    []string           `json:"unknowns,omitempty"`
+	ID          string                       `json:"inspection_id"`
+	ServiceID   string                       `json:"service_id"`
+	Name        string                       `json:"service_name"`
+	Environment string                       `json:"environment"`
+	Owner       string                       `json:"owner_team_id,omitempty"`
+	OwnerName   string                       `json:"owner_team_name,omitempty"`
+	Section     string                       `json:"section"`
+	Summary     *inspectionSummary           `json:"summary,omitempty"`
+	Coverage    *coordinator.ServiceCoverage `json:"service_coverage,omitempty"`
+	Total       int                          `json:"total"`
+	Offset      int                          `json:"offset"`
+	Items       []any                        `json:"items"`
+	Next        *inspectionRequest           `json:"next_arguments,omitempty"`
+	Unknowns    []string                     `json:"unknowns,omitempty"`
 }
 
 type inspectionSummary struct {
@@ -119,7 +121,10 @@ func inspectionID(info *inspection, deps []domain.ServiceDependency) string {
 	_ = enc.Encode(info)
 	for _, d := range deps {
 		row := inspectionRow(d)
-		row.Observed = 0
+		row.Observed = min(row.Observed, 1)
+		if row.Linked > d.CallCount {
+			row.Linked = 0
+		}
 		row.Linked = min(row.Linked, 1)
 		_ = enc.Encode(row)
 		_ = enc.Encode(d.UsedFields)
@@ -132,14 +137,14 @@ func inspectSection(ctx context.Context, st store.Store, req inspectionRequest) 
 	if (req.Section == "fields") != (req.Dependency != "") {
 		return nil, domain.InvalidInput("use dependency_id with section=fields")
 	}
-	if req.Consumer != "" && req.Section != "dependencies" && req.Section != "conditions" {
-		return nil, domain.InvalidInput("consumer_id requires dependencies or conditions")
+	if req.Consumer != "" && req.Section != "dependencies" && req.Section != "conditions" && req.Section != "agreements" {
+		return nil, domain.InvalidInput("consumer_id requires dependencies, conditions or agreements")
 	}
-	if req.Interface != "" && req.Section != "operations" && req.Section != "conditions" {
-		return nil, domain.InvalidInput("interface_id requires operations or conditions")
+	if req.Interface != "" && req.Section != "operations" && req.Section != "conditions" && req.Section != "agreements" {
+		return nil, domain.InvalidInput("interface_id requires operations, conditions or agreements")
 	}
-	if req.Filter != "" && req.Section != "operations" && req.Section != "dependencies" {
-		return nil, domain.InvalidInput("operation_filter requires operations or dependencies. Interface-wide conditions may name other operations.")
+	if req.Filter != "" && req.Section != "operations" && req.Section != "dependencies" && req.Section != "agreements" {
+		return nil, domain.InvalidInput("operation_filter requires operations, dependencies or agreements. Interface-wide conditions may name other operations.")
 	}
 	if req.Offset != 0 && req.Expected == "" {
 		return nil, domain.InvalidInput("replay next_arguments with expected_inspection to continue")
@@ -186,6 +191,27 @@ func inspectSection(ctx context.Context, st store.Store, req inspectionRequest) 
 		}
 	case "summary":
 		p.summarize(info, deps, add)
+	case "agreements":
+		keys := map[string][]string{}
+		for _, iface := range info.Interfaces {
+			if iface.ActiveContractID != "" {
+				keys[iface.InterfaceID] = iface.OperationKeys
+			}
+		}
+		p.Coverage = coordinator.InspectAgreements(keys, deps)
+		for _, v := range p.Coverage.Links {
+			if req.Consumer != "" && v.ConsumerID != req.Consumer || req.Interface != "" && v.InterfaceID != req.Interface || filter != "" && !strings.Contains(strings.ToLower(v.Operation), filter) {
+				continue
+			}
+			add(v)
+		}
+		if len(keys) == 0 || len(keys) < len(info.Interfaces) {
+			p.Unknowns = append(p.Unknowns, "Missing active baselines. Check section=interfaces.")
+		}
+		if p.Coverage.Unconfirmed+p.Coverage.Unresolved > 0 {
+			p.Unknowns = append(p.Unknowns, "Check excluded rows and wildcards in section=dependencies.")
+		}
+		p.Unknowns = append(p.Unknowns, "External callers may be missing. Check section=conditions for broader obligations. Only a release review can assess satisfaction.")
 	case "interfaces", "operations":
 		for _, iface := range info.Interfaces {
 			if req.Section == "interfaces" {

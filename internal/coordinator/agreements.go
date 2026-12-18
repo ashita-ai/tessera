@@ -40,7 +40,7 @@ func callerAgreements(current ReleaseEvidence, reviewed map[callerLink]bool) *Ca
 		if !exists {
 			i = len(summary.Links)
 			positions[k] = i
-			summary.Links = append(summary.Links, CallerAgreement{ConsumerID: k.consumer, Consumer: row.Consumer, InterfaceID: k.iface, Operation: k.op, New: !reviewed[k]})
+			summary.Links = append(summary.Links, CallerAgreement{ConsumerID: k.consumer, Consumer: row.Consumer, InterfaceID: k.iface, Operation: k.op, New: reviewed != nil && !reviewed[k]})
 		}
 		link := &summary.Links[i]
 		if !slices.Contains(link.Sources, row.Source) {
