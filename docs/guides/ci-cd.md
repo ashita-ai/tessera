@@ -466,6 +466,29 @@ Use `--require-authenticated` to require the recorded proposal or publishing cre
 
 A digest cannot authenticate its own source. Taking the expected digest from the file being checked defeats substitution detection. This check makes a statement about a recorded publication. Before rolling out, confirm the intended environment, current active version and identity of the artifact being deployed. Receipt verification does not run consumer tests or enforce an external deployment by itself.
 
+### Match every published source
+
+On `release verify` and `release gate`, use `--spec FILE` once for a
+single interface. For an atomic publication with multiple interfaces,
+repeat `--spec NAME=FILE` for **every** interface. The same rule applies
+to direct rollout reviews. Supply one member's contract ID to identify
+the group. Use exact interface names from the receipt.
+
+```sh
+tessera release gate --service "$ORDERS_ID" --environment production \
+  --contract "$CONTRACT_ID" --sha256 "$RECEIPT_SHA256" \
+  --from-contract "$ORDERS_DEPLOYED" --from-contract "$EVENTS_DEPLOYED" \
+  --head "$GIT_SHA" --require-authenticated \
+  --spec orders=api/orders.yaml --spec events=rpc/events.proto -f json
+```
+
+With `--head` the CLI reads every file and any Protobuf imports from
+that commit. Without it, each file must contain the exact submitted
+bytes. Omission of `--spec` leaves the local sources unchecked. Inspect
+`checked_interfaces` in the JSON output before relying on a source check.
+This checks contract inputs. The deployer must separately verify which
+artifact was built and selected.
+
 ### Recheck the registry at rollout
 
 An old receipt can still verify after another version replaces it. Make the deploy step depend on a successful exit from `release gate`. Point `TESSERA_URL` at the trusted registry and provide read credentials when required. Pin the producer **ID**, environment, contract ID and receipt digest in the deployment job. Include the same optional checks as for `release verify`. This example also requires Billing's signature on a specific report.

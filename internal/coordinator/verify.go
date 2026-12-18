@@ -49,11 +49,31 @@ func (t TrustedCheck) checkCommits(msg ConsumerCheck) error {
 // ReleasePolicy pins a deployment to an independently retained checksum.
 // A receipt alone cannot establish the trustworthiness of its own issuer.
 type ReleasePolicy struct {
-	TrustedChecks                               []TrustedCheck
-	SHA256, ContractID, CommitSHA, SourceSHA256 string
-	RequireBaseline, RequireAuthenticated       bool
-	Consumers                                   []string
-	Deployment                                  DeploymentBaselines
+	TrustedChecks                         []TrustedCheck
+	SHA256, ContractID, CommitSHA         string
+	Sources                               map[string]string
+	RequireBaseline, RequireAuthenticated bool
+	Consumers                             []string
+	Deployment                            DeploymentBaselines
+}
+
+// A single receipt covers one atomic group. When the deployer supplies
+// source digests, every member must match independently of argument order.
+func (d ReleaseDocument) CheckSources(sources map[string]string) error {
+	if sources == nil {
+		return nil
+	}
+	if len(sources) == 0 || len(sources) != len(d.Interfaces) {
+		return fmt.Errorf("expected a source digest for every interface")
+	}
+	seen := make(map[string]bool, len(sources))
+	for _, i := range d.Interfaces {
+		if i.Name == "" || seen[i.Name] || i.SourceSHA256 == "" || sources[i.Name] != i.SourceSHA256 {
+			return fmt.Errorf("specification differs from the submitted input for %q", i.Name)
+		}
+		seen[i.Name] = true
+	}
+	return nil
 }
 
 // DeploymentBaselines comes from the deployer, independently of the registry.
@@ -115,6 +135,9 @@ func (r ReleaseReceipt) Verify(p ReleasePolicy) error {
 	if p.CommitSHA != "" && p.CommitSHA != d.CommitSHA {
 		return fmt.Errorf("publication does not match the expected commit")
 	}
+	if err := d.CheckSources(p.Sources); err != nil {
+		return err
+	}
 	if len(d.CoverageGaps) > 0 || d.Evidence.UnknownCallers || d.Evidence.OmittedRows > 0 {
 		return fmt.Errorf("publication has unresolved coverage gaps")
 	}
@@ -147,9 +170,6 @@ func (r ReleaseReceipt) Verify(p ReleasePolicy) error {
 			return fmt.Errorf("publication includes an initial contract")
 		}
 		if p.ContractID != "" && i.ContractID == p.ContractID {
-			if p.SourceSHA256 != "" && p.SourceSHA256 != i.SourceSHA256 {
-				return fmt.Errorf("specification differs from the published input")
-			}
 			found = true
 		}
 	}

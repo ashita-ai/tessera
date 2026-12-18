@@ -68,36 +68,6 @@ func reportDigest(file string, tests []junitCase) (string, error) {
 	return fmt.Sprintf("%x", h.Sum(nil)), nil
 }
 
-// When binding tests to local source files, require the complete set.
-// A ChangeSet can publish several interfaces atomically.
-func checkProposalSources(doc coordinator.ReleaseDocument, specs []string) error {
-	if len(specs) == 0 {
-		return nil
-	}
-	expected := make(map[string]string, len(doc.Interfaces))
-	for _, iface := range doc.Interfaces {
-		expected[iface.Name] = iface.SourceSHA256
-	}
-	if len(specs) != len(doc.Interfaces) || len(expected) != len(specs) {
-		return fmt.Errorf("provide one --spec INTERFACE_NAME=FILE per proposed interface")
-	}
-	for _, entry := range specs {
-		name, file, ok := strings.Cut(entry, "=")
-		if !ok || expected[name] == "" || file == "" {
-			return fmt.Errorf("provide one --spec INTERFACE_NAME=FILE per proposed interface")
-		}
-		b, err := os.ReadFile(file)
-		if err != nil {
-			return err
-		}
-		if fmt.Sprintf("%x", sha256.Sum256(b)) != expected[name] {
-			return fmt.Errorf("specification differs from the submitted input for %q", name)
-		}
-		delete(expected, name)
-	}
-	return nil
-}
-
 func newAttestCmd() *cobra.Command {
 	var file, consumer, key, report, digest, previous, commit string
 	var specs, required, commits []string
@@ -129,7 +99,11 @@ func newAttestCmd() *cobra.Command {
 			if cmd.Flags().Changed("commit") && (strings.TrimSpace(commit) == "" || commit != r.Document.CommitSHA) {
 				return fmt.Errorf("proposal does not match the expected commit")
 			}
-			if err := checkProposalSources(r.Document, specs); err != nil {
+			sources, err := releaseSourceDigests(cmd.Context(), r.Document, specs, "", true)
+			if err != nil {
+				return err
+			}
+			if err := r.Document.CheckSources(sources); err != nil {
 				return err
 			}
 			if deployed.Specified() {

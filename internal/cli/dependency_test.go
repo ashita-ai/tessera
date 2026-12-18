@@ -242,7 +242,7 @@ func TestReleaseConditionAgainstOlderServer(t *testing.T) {
 	}
 	cmd := NewRootCmd()
 	cmd.SetContext(t.Context())
-	err = checkLiveRelease(cmd, srv.URL, "", "id", &coordinator.ReleaseReceipt{}, "json", nil)
+	err = checkLiveRelease(cmd, srv.URL, "", coordinator.ReleasePolicy{ContractID: "id"}, &coordinator.ReleaseReceipt{}, "json", nil)
 	if !errors.As(err, &problem) || problem.Code != "RELEASE_STATUS_UNAVAILABLE" {
 		t.Fatalf("missing release-status endpoint: %v", err)
 	}

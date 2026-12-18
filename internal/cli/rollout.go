@@ -3,9 +3,11 @@ package cli
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 
 	"github.com/spf13/cobra"
 
@@ -180,10 +182,10 @@ func checkLiveRollout(cmd *cobra.Command, server, key string, publication *coord
 		return &commandError{Code: "ROLLOUT_REJECTED", Message: err.Error()}
 	}
 	if format == "json" {
-		return writeJSON(cmd.OutOrStdout(), map[string]any{"current": true, "checked_at": s.CheckedAt, "contract_id": p.ContractID, "receipt": publication.ReceiptRef, "rollout": s.Review.Proposal.ReceiptRef, "rollout_event_id": s.Review.EventID(), "review_sha256": s.SHA256, "deployment_baselines_checked": true, "checked_consumer_commits": commits})
+		return writeJSON(cmd.OutOrStdout(), map[string]any{"current": true, "checked_at": s.CheckedAt, "contract_id": p.ContractID, "receipt": publication.ReceiptRef, "rollout": s.Review.Proposal.ReceiptRef, "rollout_event_id": s.Review.EventID(), "review_sha256": s.SHA256, "deployment_baselines_checked": true, "checked_consumer_commits": commits, "checked_interfaces": slices.Sorted(maps.Keys(p.Sources))})
 	}
 	fmt.Fprintf(cmd.OutOrStdout(), "Current · direct rollout %s · %s · %s · %d approved consumers\n", s.Review.Proposal.ID, publication.Document.Service, publication.Document.Environment, len(s.Review.Decisions))
-	printCheckedCommits(cmd, commits)
+	printCheckedInputs(cmd, p, commits)
 	fmt.Fprintf(cmd.OutOrStdout(), "Rollout event  %s\n", s.Review.EventID())
 	return nil
 }
@@ -202,9 +204,9 @@ func verifySavedRollout(cmd *cobra.Command, file string, pub *coordinator.Releas
 	}
 	if format == "json" {
 		return writeJSON(cmd.OutOrStdout(), map[string]any{"verified": true, "historical": true, "contract_id": p.ContractID,
-			"receipt": pub.ReceiptRef, "rollout_event_id": a.EventID, "review_sha256": digest, "deployment_baselines_checked": true, "checked_consumer_commits": commits})
+			"receipt": pub.ReceiptRef, "rollout_event_id": a.EventID, "review_sha256": digest, "deployment_baselines_checked": true, "checked_consumer_commits": commits, "checked_interfaces": slices.Sorted(maps.Keys(p.Sources))})
 	}
 	fmt.Fprintf(cmd.OutOrStdout(), "Verified historical decisions at rollout event %s. Run release gate for current status.\n", a.EventID)
-	printCheckedCommits(cmd, commits)
+	printCheckedInputs(cmd, p, commits)
 	return nil
 }

@@ -173,11 +173,18 @@ func TestProposalSourcesAreAtomic(t *testing.T) {
 		}
 		doc.Interfaces = append(doc.Interfaces, coordinator.ReleaseInterface{Name: name, SourceSHA256: fmt.Sprintf("%x", sha256.Sum256([]byte(name)))})
 	}
-	if err := checkProposalSources(doc, []string{"private=private", "public=public"}); err != nil {
+	check := func(specs []string) error {
+		sources, err := releaseSourceDigests(t.Context(), doc, specs, "", true)
+		if err != nil {
+			return err
+		}
+		return doc.CheckSources(sources)
+	}
+	if err := check([]string{"private=private", "public=public"}); err != nil {
 		t.Fatal(err)
 	}
 	for _, specs := range [][]string{{"public=public"}, {"public=public", "public=public"}, {"private=public", "public=private"}} {
-		if checkProposalSources(doc, specs) == nil {
+		if check(specs) == nil {
 			t.Errorf("accepted %v", specs)
 		}
 	}

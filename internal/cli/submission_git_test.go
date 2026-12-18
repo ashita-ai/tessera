@@ -107,6 +107,9 @@ func TestPinnedSubmission(t *testing.T) {
 	if err := verify("--head", head, "--spec", path); err != nil {
 		t.Fatal(err)
 	}
+	if err := verify("--spec", "wrong-file", "--spec", path, "--head", head); err == nil {
+		t.Fatal("silently ignored the first --spec")
+	}
 	for _, args := range [][]string{{"--head", base, "--spec", path}, {"--head", head}, {"--head", head, "--spec", path, "--commit", base}, {"--head", head, "--spec", "receipt.json"}} {
 		if verify(args...) == nil {
 			t.Fatal(args)
@@ -149,5 +152,83 @@ func TestContractAtUsesOnlyPinnedImports(t *testing.T) {
 	t.Chdir(filepath.Join(p.dir, "app"))
 	if _, _, err := localreview.ContractAt(ctx, ".", with, "api/orders.proto", ""); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestPublicationSourceSelection(t *testing.T) {
+	p := newRangeFixture(t)
+	t.Chdir(p.dir)
+	ctx := t.Context()
+	st, err := sqlstore.Open(ctx, "sqlite://:memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	reg := newEngineRegistry()
+	c := coordinator.New(st, reg, nil, false)
+	server := httptest.NewServer(api.NewServer(config.Config{AuthDisabled: true}, st, reg, c, nil, nil, nil, nil))
+	defer server.Close()
+	t.Setenv("TESSERA_URL", server.URL)
+	if err := st.CreateService(ctx, &domain.Service{ID: "catalog", Name: "catalog"}); err != nil {
+		t.Fatal(err)
+	}
+	const path = "shop=api.graphql"
+	const query = "type Query { id: ID }"
+	const other = "type Query { currency: String }"
+	p.write(path, query)
+	p.write("account.graphql", other)
+	head := p.save()
+	pub, err := c.Publish(ctx, coordinator.PublishInput{ServiceID: "catalog", CommitSHA: head, Interfaces: []coordinator.InterfaceSubmission{
+		{InterfaceName: "shop", Protocol: domain.ProtocolGraphQL, RawSpec: query},
+		{InterfaceName: "account", Protocol: domain.ProtocolGraphQL, RawSpec: other},
+	}})
+	if err != nil || len(pub.Contracts) != 2 || pub.Receipt == nil {
+		t.Fatal(pub, err)
+	}
+	id := pub.Contracts[0].ID
+	body, err := runCLI(t, "release", "show", "--contract", id, "-f", "json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.write("receipt.json", body)
+	for _, args := range [][]string{
+		{"release", "gate", "--service", "catalog", "--environment", "production"},
+		{"release", "verify", "--file", "receipt.json"},
+	} {
+		t.Run(args[1], func(t *testing.T) {
+			base := append(args, "--contract", id, "--sha256", pub.Receipt.SHA256, "--initial-interface", "account", "--initial-interface", "shop", "-f", "json")
+			run := func(ok bool, flags ...string) {
+				t.Helper()
+				out, err := runCLI(t, append(base, flags...)...)
+				if !ok {
+					if err == nil || out != "" {
+						t.Fatal(flags, err, out)
+					}
+					return
+				}
+				var result struct {
+					Checked []string `json:"checked_interfaces"`
+				}
+				if err != nil || json.Unmarshal([]byte(out), &result) != nil {
+					t.Fatal(flags, err, out)
+				}
+				if len(flags) == 0 && len(result.Checked) != 0 || len(flags) > 0 && strings.Join(result.Checked, ",") != "account,shop" {
+					t.Fatal(flags, result)
+				}
+			}
+			p.write("account.graphql", other)
+			run(true)
+			valid := []string{"--spec", "account=account.graphql", "--spec", "shop=" + path}
+			run(true, valid...)
+			run(false, "--spec", path)
+			run(false, "--spec", "account.graphql", "--spec", path)
+			run(false, "--spec", "shop="+path)
+			run(false, "--spec", "shop="+path, "--spec", "shop="+path)
+			run(false, "--spec", "shop=account.graphql", "--spec", "account="+path)
+			run(false, "--spec", "shop="+path, "--spec", "unknown=account.graphql")
+			p.write("account.graphql", other+"\n")
+			run(false, valid...)
+			run(true, append(valid, "--head", head)...)
+		})
 	}
 }

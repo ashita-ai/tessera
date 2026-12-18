@@ -134,6 +134,21 @@ func TestRolloutDirectReview(t *testing.T) {
 			live, err := c.CurrentRollout(ctx, next.Contracts[1].ID)
 			requireOK(t, err)
 			requireOK(t, live.Verify(publication, policy, live.SHA256))
+			checked := policy
+			checked.Sources = make(map[string]string)
+			for _, iface := range publication.Document.Interfaces {
+				checked.Sources[iface.Name] = iface.SourceSHA256
+			}
+			requireOK(t, live.Verify(publication, checked, live.SHA256))
+			sibling := publication.Document.Interfaces[1].Name
+			checked.Sources[sibling] = "changed"
+			if live.Verify(publication, checked, live.SHA256) == nil {
+				t.Fatal("accepted a changed sibling in the rollout")
+			}
+			delete(checked.Sources, sibling)
+			if live.Review.Verify(publication, checked, live.SHA256) == nil {
+				t.Fatal("accepted partial source verification in the saved review")
+			}
 			early, earlyDigest := live.Review.EventID(), live.SHA256
 			wrong := policy
 			wrong.Deployment.ContractIDs = []string{step[0].ID, internal.ID}
