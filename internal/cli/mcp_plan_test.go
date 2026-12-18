@@ -177,3 +177,29 @@ func TestMCPPlanPinnedRevision(t *testing.T) {
 		t.Fatalf("working scope: %+v", now)
 	}
 }
+
+func TestMCPPlanFindsTestBeyondParserLimit(t *testing.T) {
+	p := newRangeFixture(t)
+	p.write("services/catalog/openapi.yaml", callerSpec)
+	for i := 0; i < 150; i++ {
+		p.write(fmt.Sprintf("tests/a%03d.test.ts", i), `client.get("/unrelated")`)
+	}
+	p.save()
+	const name = "tests/zz.test.ts"
+	p.write(name, `client.get("/bookmarks")`)
+	head := p.save()
+	const call = `{"name":"tessera_plan","arguments":{"operation":"GET /bookmarks","change":"remove_operation"}}`
+	check := func(expected int, flags ...string) {
+		t.Helper()
+		got := planReply(t, localSession(t, p.dir, []string{call}, flags...)[0])
+		h := got.Target
+		if h == nil || h.Search == nil || h.Search.Scanned != 128 || h.Search.Screened != 151 || h.Search.Skipped != 23 || len(h.Tests) != expected || expected == 1 && h.Tests[0].File != name {
+			t.Fatalf("search: %+v, tests: %+v", h.Search, h.Tests)
+		}
+	}
+	check(1)
+	p.write(name, `// client.get("/bookmarks")`)
+	p.write("tests/other.test.ts", `client.get("/bookmarks")`)
+	check(0)
+	check(1, "--head", head)
+}

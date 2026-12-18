@@ -331,6 +331,9 @@ func (out *ChangePlan) populate(ctx context.Context, p *Project, req mcp.PlanReq
 				t.Search = &TestSearch{Unavailable: true, Scope: "Could not inspect tracked tests."}
 			} else {
 				t.Search, t.Tests = r.Search, r.Tasks[0].Candidates
+				if len(t.Tests) > 0 && !slices.ContainsFunc(t.Tests, func(c discovery.TestCandidate) bool { return c.Role != "mock_handler" }) {
+					out.Unknowns = append(out.Unknowns, "All returned test sites register mocks. Exercise the actual service and check the response against the mocked one.")
+				}
 			}
 		}
 	}

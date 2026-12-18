@@ -14,6 +14,7 @@ for (const key of Object.keys(env)) {
   if (/^GIT_(DIR|WORK_TREE|COMMON_DIR|INDEX_FILE|OBJECT_DIRECTORY|ALTERNATE_OBJECT_DIRECTORIES|CONFIG_COUNT)$/.test(key)) delete env[key];
 }
 const capture = process.argv.includes("--jsonl");
+const plans = process.argv.includes("--plans");
 const work = mkdtempSync(join(tmpdir(), "tessera-agent-replays-"));
 let calls = 0;
 let bytes = 0;
@@ -110,12 +111,32 @@ try {
   });
   await replay("apache/airflow", "6e860845b61409a5bf622b648bb5995284732e70", async ({ call, first, line }) => {
     const plan = await call("repair", { tests: true, limit: 10, expected_review: first.review.review_id });
-    const task = plan.tasks.find(t => t.test_candidates?.length);
+    const task = plan.tasks.find(t => t.operation === "GET /api/v2/triggers");
     assert.equal(task.rule, "RESPONSE_ENUM_VALUE_ADDED");
     assert.equal(task.operation, "GET /api/v2/triggers");
     const test = task.test_candidates[0];
     assert.equal(test.basis, "method_call");
     assert.match(line(test.file + ":" + test.line), /http\.get\("\/api\/v2\/triggers"/);
+    if (plans) {
+      const ui = plan.tasks.find(t => t.operation === "GET /ui/assets").test_candidates[0];
+      assert.equal(ui.role, "mock_handler");
+      assert.match(line(ui.file + ":" + ui.line), /http\.get\("\/ui\/assets"/);
+      const api = plan.tasks.find(t => t.operation === "GET /api/v2/assets").test_candidates[0];
+      assert.equal(api.basis, "method_and_path");
+      assert.match(line(api.file + ":" + api.line), /"GET", "\/api\/v2\/assets"/);
+      const proposed = await call("plan", { change: "remove_operation", operation: task.operation });
+      assert.equal(proposed.status, "located");
+      assert.equal(proposed.target.contract_state, "matched");
+      assert.equal(proposed.target.handler.name, "get_triggers");
+      assert.match(line(proposed.target.registration), /@triggers_router.get\(/);
+      assert(proposed.target.test_search.screened_files > 128);
+      assert.equal(proposed.target.test_candidates.length, 3);
+      for (const site of proposed.target.test_candidates) {
+        assert.equal(site.role, "mock_handler");
+        assert.match(line(site.file + ":" + site.line), /http\.get\("\/api\/v2\/triggers"/);
+      }
+      assert(proposed.unknowns.some(s => s.includes("register mocks")));
+    }
     const detail = await call("review", { finding_id: task.finding_id, expected_review: plan.review_id });
     assert.equal(detail.findings[0].operation, "GET /api/v2/triggers");
   });
@@ -167,6 +188,14 @@ try {
     assert.equal(row.source, "unverified_declaration");
     assert.match(line(row.declaration), /^\s*get:/);
     assert(!row.registration);
+    if (plans) {
+      const proposed = await call("plan", { change: "remove_operation", operation: row.operation });
+      assert.equal(proposed.status, "incomplete");
+      assert.equal(proposed.target.declaration, row.declaration);
+      assert.equal(proposed.target.contract_state, "invalid");
+      assert(!proposed.target.watch_arguments && !proposed.target.rollout);
+      assert.equal(proposed.target.total_call_sites, undefined);
+    }
     const file = "open-api/rest-catalog-open-api.yaml";
     assert.match(line(file + ":4499"), /CommitTableRequest:/);
     const trace = await impact(file + ":4499");
@@ -197,6 +226,17 @@ try {
       assert.match(line(row.registration), /new Route/);
       const trace = await impact(row.registration);
       assert(trace.results.some(r => r.operation === query && r.registrations.some(s => s.handler?.name === handler)));
+      if (plans) {
+        const proposed = await call("plan", { change: "remove_operation", operation: query });
+        assert.equal(proposed.target.handler.name, handler);
+        assert.equal(proposed.target.registration, row.registration);
+        assert.equal(proposed.target.total_call_sites, 0);
+        assert.equal(proposed.target.test_candidates.length, query === "GET /_search" ? 3 : 1);
+        for (const test of proposed.target.test_candidates) {
+          assert.equal(test.role, "request_constructor");
+          assert(line(test.file + ":" + test.line).includes('new Request("GET", "' + query.slice(4) + '")'));
+        }
+      }
     }
     const query = "GET /_sql/translate";
     const row = (await call("context", { query })).results.find(r => r.operation === query);
