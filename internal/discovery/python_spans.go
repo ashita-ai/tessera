@@ -11,6 +11,10 @@ import (
 // It reads only the listed Python files. Stacked registrations share a span
 // starting at the first decorator, even when it is a non-route decorator.
 func PythonRouteSpans(tree fs.FS, locations []string) map[string]HandlerSpan {
+	return pythonRouteSpans(tree, locations, nil)
+}
+
+func pythonRouteSpans(tree fs.FS, locations []string, writes map[string][]HTTPStatusWrite) map[string]HandlerSpan {
 	files := map[string]map[int]string{}
 	for _, location := range locations {
 		name, raw, ok := strings.Cut(location, ":")
@@ -32,7 +36,11 @@ func PythonRouteSpans(tree fs.FS, locations []string) map[string]HandlerSpan {
 			continue
 		}
 		if data, ok := readCandidate(tree, name, 1<<20); ok {
-			indexPythonSpans(name, string(data), lines, out)
+			src := string(data)
+			indexPythonSpans(name, src, lines, out)
+			if writes != nil && strings.Contains(src, "HTTPException") {
+				indexPythonStatus(name, src, lines, out, writes)
+			}
 		}
 	}
 	return out

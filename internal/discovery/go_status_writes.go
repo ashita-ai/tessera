@@ -9,26 +9,12 @@ import (
 	"strings"
 )
 
-// GoStatusWrite is a possible HTTP response in a named or inline net/http
-// handler. No messages, source text or log values enter the result.
-type GoStatusWrite struct {
-	File          string `json:"file,omitempty"`
-	ForwardedFile string `json:"forwarded_file,omitempty"`
-	ErrorSymbol   string `json:"error_symbol,omitempty"`
-	Status        int    `json:"status"`
-	Line          int    `json:"line"`
-	Writer        string `json:"writer"`
-	ForwardedAt   int    `json:"forwarded_at,omitempty"`
-	ErrorFrom     string `json:"error_from,omitempty"`
-	CallLine      int    `json:"call_line,omitempty"`
-}
-
 // GoRouteStatusWrites shares handler resolution and its source limits. Sites
 // are keyed by registration, with repeated handler spans sharing a slice.
-func GoRouteStatusWrites(tree fs.FS, locations []string) (map[string]HandlerSpan, map[string][]GoStatusWrite) {
-	bySpan := map[HandlerSpan][]GoStatusWrite{}
+func GoRouteStatusWrites(tree fs.FS, locations []string) (map[string]HandlerSpan, map[string][]HTTPStatusWrite) {
+	bySpan := map[HandlerSpan][]HTTPStatusWrite{}
 	spans := goRouteSpans(tree, locations, nil, bySpan)
-	out := map[string][]GoStatusWrite{}
+	out := map[string][]HTTPStatusWrite{}
 	for loc, span := range spans {
 		if sites := bySpan[span]; len(sites) > 0 {
 			out[loc] = sites
@@ -56,16 +42,16 @@ type statusDirectory struct {
 }
 
 type statusSite struct {
-	GoStatusWrite
+	HTTPStatusWrite
 	helper goSpanSymbol
 	args   []int
 }
 
-func (d *statusDirectory) resolve(decls map[goSpanSymbol]goSpanDecl, out map[HandlerSpan][]GoStatusWrite) {
+func (d *statusDirectory) resolve(decls map[goSpanSymbol]goSpanDecl, out map[HandlerSpan][]HTTPStatusWrite) {
 	for span, sites := range d.sites {
-		var writes []GoStatusWrite
+		var writes []HTTPStatusWrite
 		for _, site := range sites {
-			w := site.GoStatusWrite
+			w := site.HTTPStatusWrite
 			if site.args != nil {
 				target := decls[site.helper].span
 				h, ok := d.helpers[target]
@@ -81,7 +67,7 @@ func (d *statusDirectory) resolve(decls map[goSpanSymbol]goSpanDecl, out map[Han
 		}
 		// Prefer server errors on bounded pages. Nested blocks are visited
 		// after their parent's statements.
-		slices.SortStableFunc(writes, func(a, b GoStatusWrite) int {
+		slices.SortStableFunc(writes, func(a, b HTTPStatusWrite) int {
 			return cmp.Or(cmp.Compare(b.Status/100, a.Status/100), cmp.Compare(a.Line, b.Line))
 		})
 		out[span] = writes
@@ -208,7 +194,7 @@ func (f *statusFile) write(call *ast.CallExpr, w *ast.Object) statusSite {
 	}
 	if value, writer := f.destination(call, w); value != nil {
 		if n := code(value); n != 0 {
-			return statusSite{GoStatusWrite: GoStatusWrite{Status: n, Writer: writer, Line: f.line(call)}}
+			return statusSite{HTTPStatusWrite: HTTPStatusWrite{Status: n, Writer: writer, Line: f.line(call)}}
 		}
 		return statusSite{}
 	}
@@ -229,7 +215,7 @@ func (f *statusFile) write(call *ast.CallExpr, w *ast.Object) statusSite {
 	if args == nil {
 		return statusSite{}
 	}
-	return statusSite{GoStatusWrite: GoStatusWrite{Writer: id.Name, Line: f.line(call)}, helper: goSpanSymbol{f.pkg, id.Name}, args: args}
+	return statusSite{HTTPStatusWrite: HTTPStatusWrite{Writer: id.Name, Line: f.line(call)}, helper: goSpanSymbol{f.pkg, id.Name}, args: args}
 }
 
 func (f *statusFile) sentinel(expr ast.Expr) string {
@@ -282,11 +268,11 @@ func (f *statusFile) inspect(span HandlerSpan, typ *ast.FuncType, body *ast.Bloc
 		return
 	}
 	var sites []statusSite
-	guards := map[*ast.BlockStmt]GoStatusWrite{}
+	guards := map[*ast.BlockStmt]HTTPStatusWrite{}
 	cases := map[ast.Stmt]string{}
 	ast.Inspect(body, func(node ast.Node) bool {
 		var list []ast.Stmt
-		var guard GoStatusWrite
+		var guard HTTPStatusWrite
 		switch n := node.(type) {
 		case *ast.FuncLit:
 			return false
@@ -313,7 +299,7 @@ func (f *statusFile) inspect(span HandlerSpan, typ *ast.FuncType, body *ast.Bloc
 			switch s := stmt.(type) {
 			case *ast.IfStmt:
 				name, line := f.checkedCall(s, previous)
-				guards[s.Body] = GoStatusWrite{ErrorFrom: name, CallLine: line, ErrorSymbol: f.sentinel(s.Cond)}
+				guards[s.Body] = HTTPStatusWrite{ErrorFrom: name, CallLine: line, ErrorSymbol: f.sentinel(s.Cond)}
 			case *ast.ExprStmt:
 				if c, ok := s.X.(*ast.CallExpr); ok {
 					write := f.write(c, w)

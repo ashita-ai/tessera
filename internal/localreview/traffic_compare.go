@@ -55,9 +55,10 @@ type TrafficChange struct {
 	ResponseCheck    string         `json:"response_check,omitempty"`
 	SpecPath         string         `json:"spec_path,omitempty"`
 	StatusMatches    map[int]string `json:"status_matches,omitempty"`
-	writes           []discovery.GoStatusWrite
-	PossibleWrites   []discovery.GoStatusWrite `json:"possible_writes,omitempty"`
-	WriteCount       int                       `json:"possible_write_count,omitempty"`
+	writes           []discovery.HTTPStatusWrite
+	PossibleWrites   []discovery.HTTPStatusWrite `json:"possible_writes,omitempty"`
+	NextWrites       map[string]any              `json:"next_writes_arguments,omitempty"`
+	WriteCount       int                         `json:"possible_write_count,omitempty"`
 	width            int
 	Match            string          `json:"match"`
 	Producer         string          `json:"producer,omitempty"`
@@ -84,6 +85,9 @@ func (p *Project) CompareTraffic(ctx context.Context, req mcp.TrafficComparisonR
 		if p.lastTraffic == nil || p.lastTraffic.ID != req.ID {
 			return nil, fmt.Errorf("traffic comparison expired. Resend both windows in this session")
 		}
+		if req.WriteGroup != 0 {
+			return p.lastTraffic.writePage(req)
+		}
 	} else {
 		if len(req.Previous) == 0 || len(req.Current) == 0 {
 			return nil, fmt.Errorf("provide at least one count in each window")
@@ -108,7 +112,7 @@ func (r TrafficComparison) page(req mcp.TrafficComparisonRequest) TrafficCompari
 	all := r.Results
 	r.Results = []TrafficChange{}
 	r.Offset = req.Offset
-	for _, hit := range all {
+	for i, hit := range all {
 		if req.ResponseCheck != "" && hit.ResponseCheck != req.ResponseCheck {
 			continue
 		}
@@ -130,7 +134,7 @@ func (r TrafficComparison) page(req mcp.TrafficComparisonRequest) TrafficCompari
 			continue
 		}
 		if query != "" {
-			hit.PossibleWrites = hit.writes
+			hit.PossibleWrites, hit.NextWrites = hit.writeSlice(r.ID, i+1, 0)
 		}
 		if query != "" || req.ResponseCheck != "" {
 			hit.StatusMatches = hit.statusMatches
@@ -149,12 +153,67 @@ func (r TrafficComparison) page(req mcp.TrafficComparisonRequest) TrafficCompari
 	r.selectPreflight(query != "" || req.ResponseCheck != "")
 	if slices.ContainsFunc(r.Results, func(hit TrafficChange) bool { return hit.WriteCount > 0 }) {
 		if query == "" {
-			r.Unknowns = append(slices.Clone(r.Unknowns), "For possible Go status writes, pass traffic_id and query with the exact operation.")
+			r.Unknowns = append(slices.Clone(r.Unknowns), "For possible status writes, pass traffic_id and query with the exact operation.")
 		} else {
-			r.Unknowns = append(slices.Clone(r.Unknowns), "Up to eight possible 4xx/5xx writes per route. Lines default to the registration file. Check guards and traces. Other paths can return the same status.")
+			r.Unknowns = append(slices.Clone(r.Unknowns), "Possible 4xx/5xx sites, eight per route per page. Lines default to the registration file. Check guards and traces. Other paths can return the same status.")
 		}
 	}
 	return r
+}
+
+func safeStatusWrite(w discovery.HTTPStatusWrite) bool {
+	return validImpactFile(w.File) && (w.ForwardedFile == "" || validImpactFile(w.ForwardedFile))
+}
+
+// Keep one reference to the original sites. A registration can serve
+// many routes and each route can have a different set of logged statuses.
+func (h TrafficChange) writeSlice(id string, group, offset int) ([]discovery.HTTPStatusWrite, map[string]any) {
+	const size = 8
+	if h.WriteCount <= offset {
+		return nil, nil
+	}
+	file, _ := routeLocation(h.Registration)
+	var writes []discovery.HTTPStatusWrite
+	seen := 0
+	for _, w := range h.writes {
+		if h.Previous[w.Status]+h.Current[w.Status] == 0 || !safeStatusWrite(w) {
+			continue
+		}
+		seen++
+		if seen <= offset {
+			continue
+		}
+		if w.File == file {
+			w.File = ""
+		}
+		writes = append(writes, w)
+		if len(writes) == size && seen < h.WriteCount {
+			return writes, map[string]any{"traffic_id": id, "write_group": group, "offset": seen}
+		}
+	}
+	return writes, nil
+}
+
+type TrafficWritePage struct {
+	ID           string                      `json:"traffic_id"`
+	Scope        string                      `json:"scope"`
+	Commit       string                      `json:"commit,omitempty"`
+	Producer     string                      `json:"producer"`
+	Operation    string                      `json:"operation"`
+	Registration string                      `json:"registration"`
+	Offset       int                         `json:"offset"`
+	WriteCount   int                         `json:"possible_write_count"`
+	Writes       []discovery.HTTPStatusWrite `json:"possible_writes"`
+	Next         map[string]any              `json:"next_writes_arguments,omitempty"`
+}
+
+func (r *TrafficComparison) writePage(req mcp.TrafficComparisonRequest) (any, error) {
+	if req.WriteGroup < 1 || req.WriteGroup > len(r.Results) || req.Offset >= r.Results[req.WriteGroup-1].WriteCount {
+		return nil, fmt.Errorf("invalid status write page. Replay next_writes_arguments")
+	}
+	h := r.Results[req.WriteGroup-1]
+	writes, next := h.writeSlice(r.ID, req.WriteGroup, req.Offset)
+	return TrafficWritePage{ID: r.ID, Scope: r.Scope, Commit: r.Commit, Producer: h.Producer, Operation: h.Operation, Registration: h.Registration, Offset: req.Offset, WriteCount: h.WriteCount, Writes: writes, Next: next}, nil
 }
 
 // A focused query may select a control with no errors. Otherwise point
@@ -253,16 +312,10 @@ func compareTraffic(report TrafficReport, rows []mcp.TrafficRow, split int) *Tra
 		c := TrafficChange{width: hit.width, Match: hit.Match, Producer: hit.Producer, Operation: hit.Operation, Registration: hit.Registration, Candidates: hit.Candidates,
 			BaseMatch: hit.BaseMatch, BaseRegistration: hit.BaseRegistration, Watch: hit.Watch, Previous: map[int]int64{}, Current: map[int]int64{}}
 		c.ResponseCheck, c.SpecPath, c.statusMatches = hit.ResponseCheck, hit.SpecPath, hit.StatusMatches
-		regFile, _ := routeLocation(hit.Registration)
-		for _, w := range hit.statusWrites {
-			if hit.StatusCounts[w.Status] > 0 && validImpactFile(w.File) && (w.ForwardedFile == "" || validImpactFile(w.ForwardedFile)) {
-				if w.File == regFile {
-					w.File = ""
-				}
+		c.writes = hit.statusWrites
+		for _, w := range c.writes {
+			if hit.StatusCounts[w.Status] > 0 && safeStatusWrite(w) {
 				c.WriteCount++
-				if len(c.writes) < 8 {
-					c.writes = append(c.writes, w)
-				}
 			}
 		}
 		for _, i := range hit.Rows {

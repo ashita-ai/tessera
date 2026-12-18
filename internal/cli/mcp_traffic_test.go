@@ -312,3 +312,40 @@ paths:
 		t.Fatal(single)
 	}
 }
+
+func TestTrafficPythonWrites(t *testing.T) {
+	p := newRangeFixture(t)
+	p.write("shop/app.py", `from fastapi import FastAPI, HTTPException, status
+app = FastAPI()
+
+@app.get("/items")
+def items():
+    if blocked():
+        raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, "sensitive")
+    raise HTTPException(400)
+`)
+	p.save()
+	p.write("revision", "next")
+	head := p.save()
+	const request = `{"name":"tessera_context","arguments":{"traffic":[{"route":"GET /items","status":429,"count":6}],"previous_traffic":[{"route":"GET /items","status":200,"count":2}],"query":"items"`
+	replies := localSession(t, p.dir, []string{
+		request + `}}`,
+		request + `,"write_group":1}}`,
+		`{"name":"tessera_context","arguments":{"traffic_id":"expired","write_group":1,"offset":8}}`,
+		`{"name":"tessera_context","arguments":{"write_group":1,"offset":8}}`,
+	}, "--head", head)
+	var r localreview.TrafficComparison
+	reply := replies[0].Result
+	if reply.Failed || json.Unmarshal(reply.Structured, &r) != nil || len(r.Results) != 1 || strings.Contains(string(reply.Structured), "sensitive") {
+		t.Fatal(reply)
+	}
+	h := r.Results[0]
+	if h.WriteCount != 1 || len(h.PossibleWrites) != 1 || h.PossibleWrites[0].Status != 429 || h.PossibleWrites[0].Line != 7 || h.PossibleWrites[0].Writer != "HTTPException" || h.NextWrites != nil {
+		t.Fatal(h)
+	}
+	for _, bad := range replies[1:] {
+		if !bad.Result.Failed {
+			t.Fatal("accepted invalid write cursor")
+		}
+	}
+}

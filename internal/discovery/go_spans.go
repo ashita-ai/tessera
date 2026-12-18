@@ -50,7 +50,7 @@ func GoRouteSpans(tree fs.FS, locations []string) map[string]HandlerSpan {
 	return goRouteSpans(tree, locations, nil, nil)
 }
 
-func goRouteSpans(tree fs.FS, locations []string, checks map[HandlerSpan][]GoErrorBranch, writes map[HandlerSpan][]GoStatusWrite) map[string]HandlerSpan {
+func goRouteSpans(tree fs.FS, locations []string, checks map[HandlerSpan][]GoErrorBranch, writes map[HandlerSpan][]HTTPStatusWrite) map[string]HandlerSpan {
 	requests := map[string]map[string]map[int]string{}
 	for _, loc := range locations {
 		i := strings.LastIndexByte(loc, ':')
@@ -94,7 +94,7 @@ func conditionalGoFile(file *ast.File, name string, header []byte) bool {
 		bytes.Contains(header, []byte("//go:build")) || bytes.Contains(header, []byte("// +build"))
 }
 
-func goSpanDirectory(tree fs.FS, dir string, requested map[string]map[int]string, out map[string]HandlerSpan, remaining *int, checks map[HandlerSpan][]GoErrorBranch, writes map[HandlerSpan][]GoStatusWrite) {
+func goSpanDirectory(tree fs.FS, dir string, requested map[string]map[int]string, out map[string]HandlerSpan, remaining *int, checks map[HandlerSpan][]GoErrorBranch, writes map[HandlerSpan][]HTTPStatusWrite) {
 	// Do not follow links supplied in a registration path.
 	var parent string
 	for part := range strings.SplitSeq(dir, "/") {
