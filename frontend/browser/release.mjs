@@ -46,7 +46,26 @@ try {
       }
       await page.locator("#next").click();
     }
+    const decisions = page.locator("#decisions button");
+    for (const [index, [verdict, evidence]] of [
+      ["Hold", /outstanding = 1/],
+      ["Pass", /current = true/],
+      ["Hold", /ROLLOUT_REJECTED/],
+    ].entries()) {
+      assert.equal(await decisions.nth(index + 1).getAttribute("aria-pressed"), "true");
+      assert.equal(await text("verdict"), verdict);
+      assert.match(await text("evidence"), evidence);
+      await noOverflow();
+      await page.locator("#next").click();
+    }
     assert.equal(await text("verdict"), "Pass");
+    await steps.last().click();
+    await decisions.nth(2).click();
+    assert.equal(await text("verdict"), "Pass");
+    await decisions.last().click();
+    assert.equal(await text("verdict"), "Hold");
+    await decisions.first().click();
+    assert.match(await text("heading"), /new consumer/);
     await steps.last().click();
     assert.match(await text("heading"), /new consumer/);
     for (const [index, pair] of data.matrix.entries()) {

@@ -149,6 +149,44 @@ async function replay() {
   cli("catalog", ["release", "show", "--contract", contract], 0, "receipt.json");
   const saved = cli(null, ["release", "verify", "--file", "receipt.json", ...pins]);
   assert(saved.verified);
+  // A fresh direct review preserves the exact published bytes and uses
+  // separate evidence. Even the original signer must cover the new request.
+  const direct = ["release", "rollout", "--contract", contract];
+  const from = ["--from-contract", baseline.id];
+  const preview = cli("catalog", [...direct, "preview", ...from]);
+  assert.equal(preview.blocking_consumers, 2);
+  assert.equal(preview.signed_conditions, 1);
+  const opened = cli("catalog", [...direct, "propose", ...from, "--sha256", published.receipt.sha256,
+    "--scope-sha256", preview.scope_sha256, "--if-review", "none"]);
+  assert.equal(opened.outstanding.length, 2);
+  const proposal = cli("checkout", [...direct, "show", "--proposal"], 0, "rollout.json");
+  const respond = (role, choice, previous = "none", proofs = []) => cli(role, [...direct, "respond", choice,
+    "--proposal-sha256", proposal.sha256, "--if-response", previous, "--consumer", services[role], ...proofs]);
+  const step = ["--file", "rollout.json", "--sha256", proposal.sha256, "--if-response", "none", ...from];
+  cli(null, ["release", "attest", ...step, "--spec", "books=books.json", "--consumer", services.checkout,
+    "--private-key", "signer.pem", "--report", "checkout.xml", ...required, "--consumer-commit", newReader], 0, "direct-proof.json");
+  const proof = ["--attestation", "direct-proof.json"];
+  assert(cli(null, ["release", "verify-check", ...step, ...trust, ...proof]).verified);
+  const waiting = respond("checkout", "approved", "none", proof);
+  assert.deepEqual(waiting.outstanding, [services.indexer]);
+  const checkRollout = (review, code) => cli("catalog", [...gate, "--rollout-sha256", review.review_sha256], code);
+  assert.equal(checkRollout(waiting, 1).code, "ROLLOUT_REJECTED");
+  const approvedStep = respond("indexer", "approved");
+  const signedStep = checkRollout(approvedStep, 0);
+  const directEvidence = await mcp("checkout", "release", { contract_id: contract, section: "rollout", from_contract_ids: [baseline.id] });
+  assert.deepEqual(directEvidence.items.map(item => item.response), ["approved", "approved"]);
+  assert.equal(directEvidence.review_sha256, approvedStep.review_sha256);
+  assert.equal(signedStep.receipt.sha256, published.receipt.sha256);
+  const decision = directEvidence.items.find(item => item.consumer === "indexer");
+  const blocked = respond("indexer", "blocked", decision.previous_response_id);
+  assert.deepEqual(blocked.outstanding, [services.indexer]);
+  const withdrawn = checkRollout(approvedStep, 1);
+  assert.equal(withdrawn.code, "ROLLOUT_REJECTED");
+  assert.equal(checkRollout(blocked, 1).code, "ROLLOUT_REJECTED");
+  const defaultGate = cli("catalog", gate, 1);
+  assert(defaultGate.holds.some(h => h.code === "rollout_required"));
+  const historical = cli("catalog", ["release", "show", "--contract", contract]);
+  assert.equal(historical.sha256, published.receipt.sha256);
   // Retain just these fields. No keys, volatile IDs, reports or timestamps.
   return {
     operation, calls: calls.observed_calls,
@@ -158,6 +196,8 @@ async function replay() {
     action: action.kind, failed: failed.error, producerApproval: denied.status,
     decision: published.decision, required: published.required, unmet: published.unmet,
     mixed: mixed.code, initial: first.current, historical: saved.verified, current: status.current,
+    rollout: { required: preview.blocking_consumers, waiting: waiting.outstanding.length, approved: signedStep.current,
+      withdrawn: withdrawn.code, publicationUnchanged: historical.sha256 === published.receipt.sha256 },
     hold: { code: status.holds[0].code, consumer: status.holds[0].consumer, operation: status.holds[0].operation },
   };
 }
@@ -174,7 +214,7 @@ try {
         open + JSON.stringify(data).replaceAll("<", "\\u003c") + close));
     } else {
       assert.deepEqual(JSON.parse(page.match(marker)[2]), data);
-      console.log("Verified four decoder pairs, trace, independent approval, named test, mixed rollout and changed release conditions.");
+      console.log("Verified four decoder pairs, trace, independent approval, named test, mixed deployment, fresh rollout and withdrawal.");
     }
   }
 } finally {
