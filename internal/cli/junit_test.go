@@ -103,3 +103,23 @@ func TestJUnitUngroupedNodeCases(t *testing.T) {
 		}
 	}
 }
+
+func TestJUnitRequirementsPerConsumer(t *testing.T) {
+	a, b := strings.Repeat("a", 40), strings.Repeat("b", 64)
+	reports := []string{"one.xml", "two.xml"}
+	builds := [][]string{{a}, {b}}
+	got, err := junitRequirements(reports, []string{"one.xml=reader#health"}, []string{"two.xml=reader.{commit}#test", "one.xml=client#decode[{commit}]"}, builds)
+	if err != nil || !slices.Equal(got[0], []junitCase{{"reader", "health"}, {"client", "decode[" + a + "]"}}) || !slices.Equal(got[1], []junitCase{{"reader." + b, "test"}}) {
+		t.Fatal(got, err)
+	}
+	for _, invalid := range []string{"other.xml=r#n[{commit}]", "one.xml=r#n", "one.xml=r{commit}#n{commit}", "r#n[{commit}]", "one.xml=r{commit}#"} {
+		if _, err := junitRequirements(reports, nil, []string{invalid}, builds); err == nil {
+			t.Fatal(invalid)
+		}
+	}
+	for _, in := range [][][]string{nil, {{a}, nil}, {{a}, {"main"}}} {
+		if _, err := junitRequirements(reports, nil, []string{"two.xml=r#n[{commit}]"}, in); err == nil {
+			t.Fatal(in)
+		}
+	}
+}

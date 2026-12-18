@@ -346,6 +346,39 @@ in the JSON result. With no pins Tessera makes no claim about deployed
 consumer versions. Check the deployment inventory for missing consumers
 before building the command.
 
+#### Require a passing case per deployed build
+
+A signer can list two revisions on a report containing a single generic
+pass. To catch that mistake, have the test job run each reader and put its
+full, lowercase Git SHA in the JUnit case name. Get that SHA from the
+artifact under test. For example, a test can be named
+`test_invoice[0123456789abcdef0123456789abcdef01234567]`.
+
+Alongside the pins above, use the following selector at signing **and**
+on the independent `release verify-check`, `release verify` or
+`release gate` command. Supply the matching `--report` each time.
+
+```sh
+--junit-per-commit 'billing.orders#test_invoice[{commit}]'
+```
+
+Tessera expands `{commit}` once per requested consumer build for this
+report. The token must occur exactly once in the class or case name.
+Each expanded case must appear exactly once and pass. With multiple
+reports use `--junit-per-commit 'invoices.xml=billing.orders#test_invoice[{commit}]'`
+and give each report that needs this check its own selector. Repeat the
+option for additional tests. You can also use `--junit-test` for a common
+control. Keep the selectors in the protected deployment job. The signed
+statement binds the report bytes and claimed builds. It does not specify
+which selectors a verifier must enforce.
+
+A matching label cannot establish which executable ran or what its
+assertions covered. In the test, decode the response using that build,
+assert the expected ID and value, and confirm the assertion fails with
+a deliberately stale value in a separate control run. Keep failing
+control reports separate from the successful report being signed.
+
+
 To investigate a hold in the browser, open the published ChangeSet and
 choose **Inspect decision** under **Release evidence**. Expand the signed
 check for the reported commits. Choose **Compare deployed commits** to

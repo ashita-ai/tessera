@@ -7,6 +7,7 @@ import test from "node:test";
 
 const accepted = JSON.parse(process.env.READER_ENUM);
 const status = process.env.TRIGGER_STATUS;
+const build = process.env.READER_BUILD;
 const now = "2025-01-01T10:00:00Z";
 const trigger = {
   id: 1, kind: "asset_watcher", classpath: "example", created_date: now, queue: null, team_name: null,
@@ -24,7 +25,7 @@ for (const [route, row, read] of [
   ["triggers", trigger, result => result.triggers[0].status],
   ["assets", asset, result => result.assets[0].watchers[0].status],
 ]) {
-  test("reads " + route + " status", async t => {
+  test("reads " + route + " status [" + build + "]", async t => {
     const path = "/api/v2/" + route;
     const server = createServer((req, res) => {
       if (req.method !== "GET" || req.url !== path) return res.writeHead(404).end();

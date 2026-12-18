@@ -69,6 +69,8 @@ func testOfflineSigner(t *testing.T, proposal string) {
 	reject()
 	reject("--junit-test", "billing#other")
 	reject("--junit-test", "billing#invoice", "--assert-passed")
+	reject("--junit-per-commit", "billing#invoice[{commit}]", "--assert-passed")
+	reject("--junit-per-commit", "billing#invoice[{commit}]")
 	write("failed.xml", strings.Replace(result, "</testcase>", "<failure/></testcase>", 1))
 	reject("--report", "failed.xml", "--junit-test", "billing#invoice")
 	write("opaque", "an independently checked report")
@@ -140,6 +142,40 @@ func testOfflineSigner(t *testing.T, proposal string) {
 	covered[slices.Index(covered, "proof.json")] = "multi.json"
 	if _, err := runCLI(t, append(covered, pin, "checkout="+b, pin, "checkout="+a)...); err != nil {
 		t.Fatal(err)
+	}
+	// A single generic pass can cover a signed assertion for both builds.
+	// A deployment can independently require case evidence for each one.
+	const option = "--junit-per-commit"
+	const selector = "billing#decode[{commit}]"
+	if _, err := runCLI(t, append(covered, pin, "checkout="+a, pin, "checkout="+b, option, selector)...); err == nil {
+		t.Fatal("accepted generic report under build policy")
+	}
+	caseFor := func(sha string) string { return `<testcase classname="billing" name="decode[` + sha + `]"/>` }
+	report := func(cases string) string {
+		return `<testsuite><testcase classname="billing" name="invoice"/>` + cases + `</testsuite>`
+	}
+	matrix := append(slices.Clone(args), "--report", "both.xml", option, selector, "--consumer-commit", a, "--consumer-commit", b)
+	for _, cases := range []string{caseFor(a), caseFor(b), caseFor(a) + caseFor(b) + caseFor(b)} {
+		write("both.xml", report(cases))
+		if text, err := runCLI(t, matrix...); err == nil || text != "" {
+			t.Fatal("signed incomplete or duplicate matrix", text, err)
+		}
+	}
+	write("both.xml", report(caseFor(a)+caseFor(b)))
+	proof, err := runCLI(t, matrix...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	write("both.json", proof)
+	checked := append(slices.Clone(verify), pin, "checkout="+b, pin, "checkout="+a, option, selector)
+	checked[slices.Index(checked, "proof.json")] = "both.json"
+	checked[slices.Index(checked, "result.txt")] = "both.xml"
+	if _, err := runCLI(t, checked...); err != nil {
+		t.Fatal(err)
+	}
+	write("both.xml", report(caseFor(b)+caseFor(a)))
+	if _, err := runCLI(t, checked...); err == nil {
+		t.Fatal("accepted changed report with matching cases")
 	}
 	for _, bad := range []string{"other=" + a, a, "checkout=", "checkout=" + strings.Repeat("f", 40)} {
 		if _, err := runCLI(t, append(covered, pin, "checkout="+a, pin, bad)...); err == nil {

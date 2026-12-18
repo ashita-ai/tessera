@@ -111,7 +111,7 @@ func newReleaseVerificationCmd(format *string, live bool) *cobra.Command {
 	var policy coordinator.ReleasePolicy
 	var file, head, archive string
 	var freeze bool
-	var trustedKeys, reports, required, commits, specs []string
+	var trustedKeys, reports, required, perBuild, commits, specs []string
 	cmd := &cobra.Command{Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if cmd.Flags().Changed("rollout-sha256") && strings.TrimSpace(rollout) == "" {
@@ -170,7 +170,7 @@ func newReleaseVerificationCmd(format *string, live bool) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			policy.TrustedChecks, err = trustedChecks(trustedKeys, reports, required, commits)
+			policy.TrustedChecks, err = trustedChecks(trustedKeys, reports, required, perBuild, commits)
 			if err != nil {
 				return err
 			}
@@ -225,6 +225,7 @@ func newReleaseVerificationCmd(format *string, live bool) *cobra.Command {
 	cmd.Flags().StringArrayVar(&trustedKeys, "trusted-key", nil, "Require a signed check by CONSUMER_ID=PUBLIC_KEY_FILE (repeatable)")
 	cmd.Flags().StringArrayVar(&commits, "require-consumer-commit", nil, requireConsumerCommitHelp)
 	cmd.Flags().StringArrayVar(&reports, "report", nil, "Check local report bytes against each --trusted-key in order")
+	cmd.Flags().StringArrayVar(&perBuild, "junit-per-commit", nil, junitBuildHelp)
 	cmd.Flags().StringArrayVar(&required, "junit-test", nil, junitHelp)
 	return cmd
 }

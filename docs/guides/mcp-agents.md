@@ -1021,6 +1021,11 @@ An absent commit means the result is unknown. A block, pending response,
 stale review or held publication gets no credit. An unsigned approval or
 absence of an obligation gives no build evidence.
 
+These counts reflect the signed claims. MCP cannot inspect the consumer’s
+local report. To check for a distinct passing test per deployed build,
+verify the original report with [`--junit-per-commit`](ci-cd.md#require-a-passing-case-per-deployed-build)
+and independently supplied consumer commit pins.
+
 Once a rollout review opens, this lookup uses its latest decisions. The
 `obligations` section always describes the original receipt. To detect
 a change between calls, pin `expected_sha256` to the publication digest
