@@ -82,6 +82,8 @@ func consumerAction(ch *domain.DiffChange) string {
 		return fmt.Sprintf("Check fragment spreads on %s and validate generated clients and persisted queries against the proposed schema.", ch.OldValue)
 	case "GQL_INTERFACE_IMPLEMENTATION_ADDED":
 		return fmt.Sprintf("Handle the new concrete type in %s results. Test __typename branches and regenerate client types.", ch.NewValue)
+	case "GQL_ARG_ADDED_OPTIONAL", "GQL_INPUT_FIELD_ADDED_OPTIONAL":
+		return fmt.Sprintf("Omit %q until all servers accept it. Test the operation against both versions.", ch.Path)
 	case "GQL_ARG_ADDED_REQUIRED", "GQL_INPUT_FIELD_ADDED_REQUIRED", "GQL_ARG_DEFAULT_REMOVED", "GQL_INPUT_FIELD_DEFAULT_REMOVED":
 		return fmt.Sprintf("Supply %q explicitly. Validate variable payloads and persisted operations.", ch.Path)
 	case "GRPC_FIELD_INTEGER_WIDENED":

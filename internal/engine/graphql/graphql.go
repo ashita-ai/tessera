@@ -126,7 +126,7 @@ func (e *Engine) Diff(oldSpec, newSpec string, mode domain.CompatibilityMode) (*
 			diffObjectFields(oldT, newT, isRoot, mode, &changes)
 		case ast.InputObject:
 			diffOneOfInput(oldT, newT, mode, usage, &changes)
-			diffInputFields(oldT, newT, &changes)
+			diffInputFields(oldT, newT, mode, &changes)
 		case ast.Enum:
 			diffEnumValues(oldT, newT, &changes)
 		case ast.Union:
@@ -146,14 +146,16 @@ func (e *Engine) Diff(oldSpec, newSpec string, mode domain.CompatibilityMode) (*
 		usage.Scope(name, changes[start:])
 	}
 
+	newUsage := graphQLTypeUsage(newS)
 	for _, name := range userTypeNames(newS) {
 		if _, ok := oldS.Types[name]; !ok {
 			changes = append(changes, domain.DiffChange{
-				Code:      "GQL_TYPE_ADDED",
-				Path:      name,
-				Direction: "operation",
-				Severity:  domain.SeverityInfo,
-				Message:   fmt.Sprintf("GraphQL type %s was added", name),
+				AffectedOperations: newUsage[name],
+				Code:               "GQL_TYPE_ADDED",
+				Path:               name,
+				Direction:          "operation",
+				Severity:           domain.SeverityInfo,
+				Message:            fmt.Sprintf("GraphQL type %s was added", name),
 			})
 		}
 	}
@@ -260,7 +262,7 @@ func diffObjectFields(oldT, newT *ast.Definition, isRoot bool, mode domain.Compa
 			})
 		}
 		// Arguments (contravariant)
-		diffArguments(path, opKey, of.Arguments, nf.Arguments, changes)
+		diffArguments(path, opKey, of.Arguments, nf.Arguments, mode, changes)
 	}
 	for _, fname := range sortedKeys(newFields) {
 		if _, ok := oldFields[fname]; !ok {
@@ -282,7 +284,7 @@ func diffObjectFields(oldT, newT *ast.Definition, isRoot bool, mode domain.Compa
 	}
 }
 
-func diffArguments(fieldPath, opKey string, oldArgs, newArgs ast.ArgumentDefinitionList, changes *[]domain.DiffChange) {
+func diffArguments(fieldPath, opKey string, oldArgs, newArgs ast.ArgumentDefinitionList, mode domain.CompatibilityMode, changes *[]domain.DiffChange) {
 	om := map[string]*ast.ArgumentDefinition{}
 	for _, a := range oldArgs {
 		om[a.Name] = a
@@ -339,6 +341,12 @@ func diffArguments(fieldPath, opKey string, oldArgs, newArgs ast.ArgumentDefinit
 					NewValue:  na.Type.String(),
 					Message:   fmt.Sprintf("Required argument %s (%s) added to %s", name, na.Type.String(), fieldPath),
 				})
+			} else {
+				*changes = append(*changes, domain.DiffChange{
+					Code: "GQL_ARG_ADDED_OPTIONAL", Operation: opKey, Path: fieldPath + "(" + name + ")",
+					Direction: "request", Severity: engine.DirectionalSeverity(mode, false), NewValue: na.Type.String(),
+					Message: fmt.Sprintf("Added optional argument %s to %s. Older servers reject requests that supply it.", name, fieldPath),
+				})
 			}
 		}
 	}
@@ -366,7 +374,7 @@ func diffOneOfInput(oldT, newT *ast.Definition, mode domain.CompatibilityMode, u
 	*changes = append(*changes, ch)
 }
 
-func diffInputFields(oldT, newT *ast.Definition, changes *[]domain.DiffChange) {
+func diffInputFields(oldT, newT *ast.Definition, mode domain.CompatibilityMode, changes *[]domain.DiffChange) {
 	of := fieldMap(oldT.Fields)
 	nf := fieldMap(newT.Fields)
 	for _, name := range sortedKeys(of) {
@@ -412,6 +420,12 @@ func diffInputFields(oldT, newT *ast.Definition, changes *[]domain.DiffChange) {
 					Severity:  domain.SeverityBreaking,
 					NewValue:  f.Type.String(),
 					Message:   fmt.Sprintf("Required input field %s.%s (%s) was added", newT.Name, name, f.Type.String()),
+				})
+			} else {
+				*changes = append(*changes, domain.DiffChange{
+					Code: "GQL_INPUT_FIELD_ADDED_OPTIONAL", Path: newT.Name + "." + name,
+					Direction: "request", Severity: engine.DirectionalSeverity(mode, false), NewValue: f.Type.String(),
+					Message: fmt.Sprintf("Added optional input field %s.%s. Older servers reject requests that supply it.", newT.Name, name),
 				})
 			}
 		}
