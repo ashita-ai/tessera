@@ -187,6 +187,19 @@ async function replay() {
   assert(defaultGate.holds.some(h => h.code === "rollout_required"));
   const historical = cli("catalog", ["release", "show", "--contract", contract]);
   assert.equal(historical.sha256, published.receipt.sha256);
+  // The earlier approval remains independently verifiable after a block.
+  // No server credentials or network access are available to the verifier.
+  const archive = cli("catalog", [...direct, "show", "--at-event", signedStep.rollout_event_id], 0, "archive.json");
+  assert.equal(archive.review_sha256, signedStep.review_sha256);
+  const offline = ["release", "verify", "--file", "receipt.json", ...pins, "--rollout-file", "archive.json"];
+  const past = cli(null, [...offline, "--rollout-sha256", signedStep.review_sha256]);
+  assert(past.historical && past.verified);
+  assert.equal(past.current, undefined);
+  assert.equal(past.rollout_event_id, signedStep.rollout_event_id);
+  assert.equal(cli(null, [...offline, "--rollout-sha256", blocked.review_sha256], 1).code, "ROLLOUT_REJECTED");
+  const blockID = blocked.review.decisions.find(d => d.consumer_id === services.indexer).id;
+  cli("indexer", [...direct, "show", "--at-event", blockID], 0, "archive.json");
+  assert.equal(cli(null, [...offline, "--rollout-sha256", blocked.review_sha256], 1).code, "ROLLOUT_REJECTED");
   // Retain just these fields. No keys, volatile IDs, reports or timestamps.
   return {
     operation, calls: calls.observed_calls,

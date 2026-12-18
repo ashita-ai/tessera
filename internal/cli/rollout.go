@@ -1,9 +1,11 @@
 package cli
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/url"
+	"os"
 
 	"github.com/spf13/cobra"
 
@@ -99,8 +101,30 @@ func newRolloutCmd(format *string) *cobra.Command {
 		fmt.Fprintf(out, "%d outstanding · Run release gate with independently pinned review and deployment inputs before shipping.\n", len(status.Outstanding))
 		return nil
 	}
-	show := &cobra.Command{Use: "show", Short: "Read the review and latest decisions", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error { return run(cmd, "", nil) }}
+	var event string
+	show := &cobra.Command{Use: "show", Short: "Read the review and latest decisions", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
+		if !cmd.Flags().Changed("at-event") {
+			return run(cmd, "", nil)
+		}
+		if !commandID.MatchString(event) {
+			return fmt.Errorf("--at-event requires a rollout event ID")
+		}
+		var raw json.RawMessage
+		if err := serverJSON(cmd.Context(), http.MethodGet, server, key, path()+"/rollout/events/"+url.PathEscape(event), nil, &raw); err != nil {
+			return err
+		}
+		a, err := coordinator.DecodeRolloutArchive(raw)
+		if err != nil {
+			return err
+		}
+		if a.EventID != event {
+			return fmt.Errorf("unexpected rollout event")
+		}
+		return writeJSON(cmd.OutOrStdout(), a)
+	}}
+	show.Flags().StringVar(&event, "at-event", "", "Export the historical review at this rollout event as JSON")
 	show.Flags().BoolVar(&proposalOnly, "proposal", false, "Export the immutable proposal as JSON for release attest")
+	show.MarkFlagsMutuallyExclusive("proposal", "at-event")
 
 	var req coordinator.RolloutRequest
 	var deployed coordinator.DeploymentBaselines
@@ -156,9 +180,31 @@ func checkLiveRollout(cmd *cobra.Command, server, key string, publication *coord
 		return &commandError{Code: "ROLLOUT_REJECTED", Message: err.Error()}
 	}
 	if format == "json" {
-		return writeJSON(cmd.OutOrStdout(), map[string]any{"current": true, "checked_at": s.CheckedAt, "contract_id": p.ContractID, "receipt": publication.ReceiptRef, "rollout": s.Review.Proposal.ReceiptRef, "review_sha256": s.SHA256, "deployment_baselines_checked": true, "checked_consumer_commits": commits})
+		return writeJSON(cmd.OutOrStdout(), map[string]any{"current": true, "checked_at": s.CheckedAt, "contract_id": p.ContractID, "receipt": publication.ReceiptRef, "rollout": s.Review.Proposal.ReceiptRef, "rollout_event_id": s.Review.EventID(), "review_sha256": s.SHA256, "deployment_baselines_checked": true, "checked_consumer_commits": commits})
 	}
 	fmt.Fprintf(cmd.OutOrStdout(), "Current · direct rollout %s · %s · %s · %d approved consumers\n", s.Review.Proposal.ID, publication.Document.Service, publication.Document.Environment, len(s.Review.Decisions))
+	printCheckedCommits(cmd, commits)
+	fmt.Fprintf(cmd.OutOrStdout(), "Rollout event  %s\n", s.Review.EventID())
+	return nil
+}
+
+func verifySavedRollout(cmd *cobra.Command, file string, pub *coordinator.ReleaseReceipt, p coordinator.ReleasePolicy, digest, format string, commits []string) error {
+	raw, err := os.ReadFile(file)
+	if err != nil {
+		return err
+	}
+	a, err := coordinator.DecodeRolloutArchive(raw)
+	if err != nil {
+		return err
+	}
+	if err := a.Review.Verify(pub, p, digest); err != nil {
+		return &commandError{Code: "ROLLOUT_REJECTED", Message: err.Error()}
+	}
+	if format == "json" {
+		return writeJSON(cmd.OutOrStdout(), map[string]any{"verified": true, "historical": true, "contract_id": p.ContractID,
+			"receipt": pub.ReceiptRef, "rollout_event_id": a.EventID, "review_sha256": digest, "deployment_baselines_checked": true, "checked_consumer_commits": commits})
+	}
+	fmt.Fprintf(cmd.OutOrStdout(), "Verified historical decisions at rollout event %s. Run release gate for current status.\n", a.EventID)
 	printCheckedCommits(cmd, commits)
 	return nil
 }

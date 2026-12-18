@@ -5,6 +5,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
@@ -133,6 +134,7 @@ func TestRolloutDirectReview(t *testing.T) {
 			live, err := c.CurrentRollout(ctx, next.Contracts[1].ID)
 			requireOK(t, err)
 			requireOK(t, live.Verify(publication, policy, live.SHA256))
+			early, earlyDigest := live.Review.EventID(), live.SHA256
 			wrong := policy
 			wrong.Deployment.ContractIDs = []string{step[0].ID, internal.ID}
 			if live.Verify(publication, wrong, live.SHA256) == nil || live.Verify(publication, policy, review.SHA256) == nil {
@@ -198,6 +200,50 @@ func TestRolloutDirectReview(t *testing.T) {
 			requireOK(t, err)
 			policy.TrustedChecks = []coordinator.TrustedCheck{{ConsumerID: late, VerificationKey: key, ReportSHA256: report, ConsumerCommits: []string{sha}}}
 			requireOK(t, final.Verify(publication, policy, final.SHA256))
+			// The stream contains two proposals, an approval, a block and
+			// a new round of responses. Resolve by exact event position.
+			archive, err := c.RolloutAt(ctx, id, early)
+			requireOK(t, err)
+			if archive.SHA256 != earlyDigest || archive.EventID != early || len(archive.Review.Decisions) != 1 {
+				t.Fatal("later decision appeared in archive")
+			}
+			initialPolicy := policy
+			initialPolicy.TrustedChecks = nil
+			requireOK(t, archive.Review.Verify(publication, initialPolicy, earlyDigest))
+			if archive.Review.Verify(publication, policy, earlyDigest) == nil {
+				t.Fatal("later signature attributed to earlier proposal")
+			}
+			for _, v := range []*coordinator.RolloutStatus{review, live, replacement, final} {
+				at, err := c.RolloutAt(ctx, next.Contracts[1].ID, v.Review.EventID())
+				requireOK(t, err)
+				if at.SHA256 != v.SHA256 {
+					t.Fatal("archive digest changed")
+				}
+				if ok := at.Review.Verify(publication, policy, at.SHA256) == nil; ok != (v == final) {
+					t.Fatal("wrong historical decision")
+				}
+			}
+			if _, err := c.RolloutAt(ctx, public.ID, early); !errors.Is(err, domain.ErrNotFound) {
+				t.Fatal("cross-publication archive", err)
+			}
+			if _, err := c.RolloutAt(ctx, id, ""); !errors.Is(err, domain.ErrInvalidInput) {
+				t.Fatal("accepted empty event", err)
+			}
+			raw, err := json.MarshalIndent(archive, "", "  ")
+			requireOK(t, err)
+			_, err = coordinator.DecodeRolloutArchive(raw)
+			requireOK(t, err)
+			for _, bad := range []string{
+				strings.Replace(string(raw), early, "wrong-event", 1),
+				strings.Replace(string(raw), "approved", "blocked", 1),
+				strings.Replace(string(raw), "review_sha256", "REVIEW_SHA256", 1),
+				`{"event_id":"extra",` + string(raw)[1:],
+				`{"current":true,` + string(raw)[1:],
+			} {
+				if _, err := coordinator.DecodeRolloutArchive([]byte(bad)); err == nil {
+					t.Fatal("ambiguous archive accepted")
+				}
+			}
 			policy.TrustedChecks[0].ConsumerCommits = []string{strings.Repeat("b", 40)}
 			if final.Verify(publication, policy, final.SHA256) == nil {
 				t.Fatal("wrong reader revision")

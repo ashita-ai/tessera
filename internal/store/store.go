@@ -199,7 +199,7 @@ type Store interface {
 	AppendRelease(ctx context.Context, record ReleaseRecord, contractIDs []string) error
 	GetRelease(ctx context.Context, lookup ReleaseLookup) (*ReleaseRecord, error)
 	AppendRollout(ctx context.Context, record RolloutRecord) error
-	CurrentRollout(ctx context.Context, publicationID string) ([]RolloutRecord, error)
+	RolloutRecords(ctx context.Context, publicationID, throughEvent string) ([]RolloutRecord, error)
 
 	// API Keys
 	CreateAPIKey(ctx context.Context, k *domain.APIKey) error

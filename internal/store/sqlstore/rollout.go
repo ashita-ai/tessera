@@ -21,20 +21,27 @@ func (s *SQLStore) AppendRollout(ctx context.Context, r store.RolloutRecord) err
 	return err
 }
 
-// Return the current proposal followed by the last response of each
-// consumer since that proposal. Keep old statements for audit only.
-func (s *SQLStore) CurrentRollout(ctx context.Context, publicationID string) ([]store.RolloutRecord, error) {
-	q := s.rebind(`WITH latest AS (
-  SELECT MAX(position) AS pos FROM rollout_events
-  WHERE publication_id=? AND position >= (
-    SELECT MAX(position) FROM rollout_events WHERE publication_id=? AND consumer_id=''
-  ) GROUP BY consumer_id
- )
- SELECT r.id,r.consumer_id,r.sha256,r.document,a.payload FROM rollout_events r
- JOIN latest l ON l.pos=r.position
- LEFT JOIN audit_events a ON a.id=r.id
- WHERE publication_id=? ORDER BY r.position`)
-	rows, err := s.db.QueryContext(ctx, q, publicationID, publicationID, publicationID)
+// For a historical snapshot cut the stream before selecting the proposal
+// or latest responses. Never include a later vote or a replacement review.
+// Filtering by publication here also rejects an event from another group.
+func (s *SQLStore) RolloutRecords(ctx context.Context, publicationID, throughEvent string) ([]store.RolloutRecord, error) {
+	q := `WITH history AS (
+        SELECT position,consumer_id FROM rollout_events WHERE publication_id=?`
+	args := []any{publicationID}
+	if throughEvent != "" {
+		q += ` AND position <= (SELECT position FROM rollout_events WHERE publication_id=? AND id=?)`
+		args = append(args, publicationID, throughEvent)
+	}
+	q += `), latest AS (
+        SELECT MAX(position) AS pos FROM history
+        WHERE position >= (SELECT MAX(position) FROM history WHERE consumer_id='')
+        GROUP BY consumer_id
+    )
+    SELECT r.id,r.consumer_id,r.sha256,r.document,a.payload FROM rollout_events r
+    JOIN latest l ON l.pos=r.position
+    LEFT JOIN audit_events a ON a.id=r.id
+    WHERE publication_id=? ORDER BY r.position`
+	rows, err := s.db.QueryContext(ctx, s.rebind(q), append(args, publicationID)...)
 	if err != nil {
 		return nil, err
 	}

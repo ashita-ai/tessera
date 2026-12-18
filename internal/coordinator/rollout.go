@@ -86,8 +86,8 @@ func (r *RolloutReview) obligation(consumer string) *Obligation {
 	return nil
 }
 
-func (c *Coordinator) loadRollout(ctx context.Context, publication ReceiptRef) (*RolloutReview, error) {
-	rows, err := c.store.CurrentRollout(ctx, publication.ID)
+func (c *Coordinator) loadRollout(ctx context.Context, publication ReceiptRef, throughEvent string) (*RolloutReview, error) {
+	rows, err := c.store.RolloutRecords(ctx, publication.ID, throughEvent)
 	if err != nil || len(rows) == 0 {
 		return nil, err
 	}
@@ -154,7 +154,7 @@ func (c *Coordinator) writeRollout(ctx context.Context, contract string, write f
 		if err != nil {
 			return err
 		}
-		current, err := tx.loadRollout(ctx, pub.ReceiptRef)
+		current, err := tx.loadRollout(ctx, pub.ReceiptRef, "")
 		if err != nil {
 			return err
 		}
@@ -283,7 +283,7 @@ func (c *Coordinator) CurrentRollout(ctx context.Context, contract string) (*Rol
 }
 
 func (c *Coordinator) rolloutStatus(ctx context.Context, pub *ReleaseReceipt, contract string) (*RolloutStatus, error) {
-	r, err := c.loadRollout(ctx, pub.ReceiptRef)
+	r, err := c.loadRollout(ctx, pub.ReceiptRef, "")
 	if err != nil {
 		return nil, err
 	}
@@ -322,6 +322,15 @@ func (c *Coordinator) rolloutStatus(ctx context.Context, pub *ReleaseReceipt, co
 // the publication, and deployment and consumer pins to the direct review.
 // Only the live server can establish whether its scope is still current.
 func (s *RolloutStatus) Verify(pub *ReleaseReceipt, p ReleasePolicy, expected string) error {
+	if s.SHA256 != expected || s.CheckedAt.IsZero() || !s.ScopeCurrent || s.Outstanding == nil || len(s.Outstanding) > 0 {
+		return fmt.Errorf("rollout scope or digest has changed or required decisions are outstanding")
+	}
+	return s.Review.Verify(pub, p, expected)
+}
+
+// Verify checks the recorded decisions independently of release status.
+// A valid historical review does not establish live deployment readiness.
+func (r *RolloutReview) Verify(pub *ReleaseReceipt, p ReleasePolicy, expected string) error {
 	original := p
 	original.Deployment = DeploymentBaselines{}
 	original.Consumers = nil
@@ -330,13 +339,9 @@ func (s *RolloutStatus) Verify(pub *ReleaseReceipt, p ReleasePolicy, expected st
 	if err := pub.Verify(original); err != nil {
 		return err
 	}
-	r := &s.Review
 	hash, err := r.digest()
-	if err != nil || hash != expected || hash != s.SHA256 {
+	if err != nil || hash != expected {
 		return fmt.Errorf("rollout does not match the pinned review")
-	}
-	if s.CheckedAt.IsZero() || !s.ScopeCurrent || s.Outstanding == nil || len(s.Outstanding) > 0 {
-		return fmt.Errorf("rollout scope has changed or required decisions are outstanding")
 	}
 	proposal := r.Proposal
 	d := proposal.Document

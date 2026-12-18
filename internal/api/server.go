@@ -131,6 +131,7 @@ func (s *Server) buildRouter() http.Handler {
 	mux.HandleFunc("GET /api/v1/contracts/{contract}/release-status", s.handleReleaseStatus)
 	mux.HandleFunc("GET /api/v1/contracts/{contract}/transition", s.handleTransition)
 	mux.HandleFunc("GET /api/v1/contracts/{contract}/rollout", s.handleRollout)
+	mux.HandleFunc("GET /api/v1/contracts/{contract}/rollout/events/{event}", s.handleRolloutArchive)
 	mux.HandleFunc("POST /api/v1/contracts/{contract}/rollout", s.handleProposeRollout)
 	mux.HandleFunc("POST /api/v1/contracts/{contract}/rollout/respond", s.handleRespondRollout)
 	mux.HandleFunc("GET /api/v1/changesets/{review}/release", s.handleGetReceipt)

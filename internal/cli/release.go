@@ -109,12 +109,15 @@ func addDeploymentFlags(cmd *cobra.Command, b *coordinator.DeploymentBaselines) 
 func newReleaseVerificationCmd(format *string, live bool) *cobra.Command {
 	var server, key, service, environment, rollout string
 	var policy coordinator.ReleasePolicy
-	var file, spec, head string
+	var file, spec, head, archive string
 	var trustedKeys, reports, required, commits []string
 	cmd := &cobra.Command{Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if live && cmd.Flags().Changed("rollout-sha256") && strings.TrimSpace(rollout) == "" {
+			if cmd.Flags().Changed("rollout-sha256") && strings.TrimSpace(rollout) == "" {
 				return fmt.Errorf("--rollout-sha256 requires the independently retained review digest")
+			}
+			if !live && (cmd.Flags().Changed("rollout-file") || rollout != "") && (strings.TrimSpace(archive) == "" || rollout == "" || !policy.Deployment.Specified()) {
+				return fmt.Errorf("provide --rollout-file, --rollout-sha256 and the deployment baselines together")
 			}
 			if cmd.Flags().Changed("head") {
 				if spec == "" {
@@ -182,6 +185,9 @@ func newReleaseVerificationCmd(format *string, live bool) *cobra.Command {
 			if live && rollout != "" {
 				return checkLiveRollout(cmd, server, key, r, policy, rollout, *format, commits)
 			}
+			if archive != "" {
+				return verifySavedRollout(cmd, archive, r, policy, rollout, *format, commits)
+			}
 			if err := r.Verify(policy); err != nil {
 				return &commandError{Code: "RELEASE_REJECTED", Message: err.Error()}
 			}
@@ -203,12 +209,13 @@ func newReleaseVerificationCmd(format *string, live bool) *cobra.Command {
 		addServerFlags(cmd, &server, &key)
 		cmd.Flags().StringVar(&service, "service", "", "Exact producer service ID (required)")
 		cmd.Flags().StringVar(&environment, "environment", "", "Expected environment (required)")
-		cmd.Flags().StringVar(&rollout, "rollout-sha256", "", "Verify the separate direct rollout and all its responses against this pinned review digest")
 	} else {
 		cmd.Use = "verify"
 		cmd.Short = "Check a saved JSON publication offline against a pinned digest and contract ID"
 		cmd.Flags().StringVar(&file, "file", "", "Original JSON from tessera release show -f json")
+		cmd.Flags().StringVar(&archive, "rollout-file", "", "Historical JSON from release rollout show --at-event")
 	}
+	cmd.Flags().StringVar(&rollout, "rollout-sha256", "", "Verify the direct rollout and its decisions against this independently retained review digest")
 	cmd.Flags().StringVar(&policy.SHA256, "sha256", "", "Independently saved receipt checksum (required)")
 	cmd.Flags().StringVar(&policy.ContractID, "contract", "", "Expected published contract ID (required)")
 	addDeploymentFlags(cmd, &policy.Deployment)

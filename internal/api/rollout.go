@@ -17,6 +17,15 @@ func (s *Server) handleTransition(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, t)
 }
 
+func (s *Server) handleRolloutArchive(w http.ResponseWriter, r *http.Request) {
+	a, err := s.coordinator.RolloutAt(r.Context(), r.PathValue("contract"), r.PathValue("event"))
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, a)
+}
+
 func (s *Server) handleRollout(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	status, err := s.coordinator.CurrentRollout(r.Context(), r.PathValue("contract"))

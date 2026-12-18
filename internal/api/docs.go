@@ -730,6 +730,16 @@ paths:
       responses:
         "201": { description: New proposal without prior approvals }
         "409": { description: Stale review or incomplete evidence }
+  /api/v1/contracts/{id}/rollout/events/{event}:
+    get:
+      summary: Export the proposal and latest decisions as of one recorded event
+      description: Historical evidence only. A later decision may have superseded this review.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: event, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: Original review with event_id and review_sha256 }
+        "404": { description: No such event in this publication }
   /api/v1/contracts/{id}/rollout/respond:
     post:
       summary: Respond to the rollout as the consumer team

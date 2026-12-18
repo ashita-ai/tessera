@@ -567,6 +567,43 @@ direct review. A changed response invalidates the pin. A stale comparison,
 new requirement, missing approval or superseded contract stops the gate.
 Serialize deployments and check again after any delay.
 
+#### Reconstruct an earlier decision
+
+Keep the successful gate's `rollout_event_id`, `review_sha256`, original
+publication pins, deployment inventory and trusted verification inputs
+in the deployment record. Keep the report itself with the consumer. A
+subsequent block changes today's verdict. It must still be possible to
+check exactly which decisions the earlier job saw.
+
+```sh
+tessera release show --contract "$CONTRACT_ID" -f json > publication.json
+tessera release rollout show --contract "$CONTRACT_ID" \
+  --at-event "$ROLLOUT_EVENT_ID" > review.json
+```
+
+The archive contains the proposal and the latest response per consumer
+through that event, including the selected response itself. An event from
+another publication cannot select a review. You can retrieve old reviews
+even after a different version becomes active.
+
+Run the following check offline, restoring the exact deployment inputs
+from the trusted record. Repeat any reader commit and test requirements
+from that deployment.
+
+```sh
+tessera release verify --file publication.json --rollout-file review.json \
+  --contract "$CONTRACT_ID" --sha256 "$RECEIPT_SHA256" \
+  --rollout-sha256 "$REVIEW_SHA256" \
+  --from-contract "$DEPLOYED_ORDERS_CONTRACT_ID" \
+  --trusted-key "$BILLING_ID=billing.pub.pem" --report invoices.xml \
+  --junit-test 'billing.orders#test_invoice' -f json
+```
+
+Look for `historical: true` and `verified: true`. Only the live gate
+checks current state. An archive cannot establish whether deployment
+actually happened. Never use a digest read from the file itself as a
+trusted pin.
+
 ### Handle a stale review in automation
 
 With `--format json`, command results go to stdout. Operational errors go to stderr as a JSON object with an `error` message, a `code` when available and a numeric `status` for structured HTTP errors. Both the local publication check and the final server check report `CHECK_STALE`. A failed policy verdict such as a breaking change stays on stdout and exits nonzero.
