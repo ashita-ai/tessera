@@ -370,3 +370,56 @@ paths:
 		t.Fatalf("false precision %+v", conflict.Target)
 	}
 }
+
+func TestMCPPlanFindByFieldAndDirection(t *testing.T) {
+	p := newRangeFixture(t)
+	p.write("services/catalog/openapi.yaml", readSpec+`  /orders:
+    post:
+      requestBody:
+        content:
+          application/json:
+            schema: {type: object, properties: {sku: {type: string}}}
+      responses:
+        '201': {description: Created}
+  /other:
+    get:
+      responses:
+        '200':
+          content:
+            application/json:
+              schema: {type: object, properties: {sku: {type: string}}}
+  /sku:
+    get: {}
+`)
+	p.write("services/basket/b.ts", `async function run(){
+ const result=await fetch('/items/1')
+ const obj=await result.json()
+ return obj.sku
+}
+fetch("/orders",{method:"POST",body:JSON.stringify({sku})})`)
+	p.save()
+	const response = `{"name":"tessera_plan","arguments":{"change":"rename_response_field","field":"sku","limit":1}}`
+	replies := localSession(t, p.dir, []string{
+		response,
+		strings.Replace(response, "rename_response_field", "require_request_field", 1),
+		strings.Replace(response, "sku", "SKU", 1),
+		strings.Replace(response, `"limit":1`, `"query":"orders"`, 1),
+		strings.Replace(response, `"limit":1`, `"service":"wrong"`, 1),
+	})
+	a := planReply(t, replies[0])
+	if a.Status != "choose_operation" || a.Target != nil || a.SearchKey != "sku" || a.Matches != 2 || a.NextOffset != 1 || a.Choices[0].Operation != "GET /items/{id}" || strings.Join(a.Choices[0].Evidence, ",") != "response_schema,possible_read" {
+		t.Fatal(string(replies[0].Result.Structured))
+	}
+	b := planReply(t, replies[1])
+	if b.Status != "choose_operation" || b.Target != nil || b.Matches != 1 || b.Choices[0].Operation != "POST /orders" || strings.Join(b.Choices[0].Evidence, ",") != "request_schema,request_literal" {
+		t.Fatal(string(replies[1].Result.Structured))
+	}
+	for _, i := range []int{2, 4} {
+		if got := planReply(t, replies[i]); got.Status != "unresolved" || got.Matches != 0 {
+			t.Fatal(string(replies[i].Result.Structured))
+		}
+	}
+	if got := planReply(t, replies[3]); got.Matches != 1 || len(got.Choices[0].Evidence) > 0 {
+		t.Fatal("wrong direction for query")
+	}
+}

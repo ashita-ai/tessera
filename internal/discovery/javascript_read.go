@@ -1,6 +1,9 @@
 package discovery
 
-import "fmt"
+import (
+	"fmt"
+	"strings"
+)
 
 // ResponseRead records a syntactic property access on a response body. It is
 // separate from declared projections. Execution, response status and how a
@@ -176,7 +179,7 @@ func jsPlainProperty(t jsToken) bool {
 }
 
 func jsResponseRead(path string, body int, field jsToken) ResponseRead {
-	return ResponseRead{Field: field.value, Body: fmt.Sprintf("%s:%d", path, body), Location: fmt.Sprintf("%s:%d", path, field.line)}
+	return ResponseRead{Field: strings.Clone(field.value), Body: fmt.Sprintf("%s:%d", path, body), Location: fmt.Sprintf("%s:%d", path, field.line)}
 }
 
 // Never treat assignment or update targets as reads. Accept only a complete

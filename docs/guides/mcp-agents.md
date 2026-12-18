@@ -198,6 +198,14 @@ When the intended change is clear but its location is uncertain, use `tessera_pl
 {"change":"remove_operation","query":"remove the books endpoint"}
 ```
 
+If you know the top-level JSON key but have no route yet, omit both `query` and `operation`.
+
+```json
+{"change":"rename_response_field","field":"title"}
+```
+
+This searches for an exact key in the specified direction across supported HTTP operations. `field_evidence` distinguishes declarations, producer source, and client syntax. Results with more kinds of evidence appear first. Add `service` to narrow the search. A `query` searches route and handler words independently of key presence, which can help when adding a new field. A missed key may be nested, dynamic or outside coverage.
+
 Choose an exact operation and service. For example, before renaming a top-level response key, ask for evidence about the old key.
 
 ```json

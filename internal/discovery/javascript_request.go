@@ -1,6 +1,9 @@
 package discovery
 
-import "regexp"
+import (
+	"regexp"
+	"strings"
+)
 
 // RequestLiteral records syntax, not a serialized payload. Only a plan for
 // one named key can query the index. Keep other names and all values out
@@ -130,7 +133,8 @@ func (c *jsClientIndex) jsRequest(call, source string, obj []jsToken) {
 	}
 	body := &RequestLiteral{source: source, line: obj[0].line, keys: make(map[string]int, len(fields))}
 	for _, field := range fields {
-		body.keys[field[0].value] = field[0].line
+		// An identifier can be a substring of the entire source file.
+		body.keys[strings.Clone(field[0].value)] = field[0].line
 	}
 	if c.bodies == nil {
 		c.bodies = map[string]*RequestLiteral{}

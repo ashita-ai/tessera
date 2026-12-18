@@ -19,6 +19,7 @@ import (
 // A plan is a pre-edit investigation. It must not predict a gate or convert
 // a caller, SDK method or test name into evidence of a specific field read.
 type ChangePlan struct {
+	SearchKey  string       `json:"search_key,omitempty"`
 	ID         string       `json:"plan_id"`
 	Base       string       `json:"base_commit,omitempty"`
 	Head       string       `json:"head_commit,omitempty"`
@@ -34,6 +35,7 @@ type ChangePlan struct {
 }
 
 type PlanChoice struct {
+	Evidence     []string               `json:"field_evidence,omitempty"`
 	Service      string                 `json:"service"`
 	Operation    string                 `json:"operation"`
 	Contract     string                 `json:"contract_state"`
@@ -101,8 +103,8 @@ func validatePlan(req mcp.PlanRequest) error {
 	if req.History && req.Operation == "" {
 		return errors.New("choose an exact operation before requesting history")
 	}
-	if (req.Query == "") == (req.Operation == "") {
-		return errors.New("provide operation for an exact plan or query for candidates")
+	if req.Query != "" && req.Operation != "" || req.Query == "" && req.Operation == "" && req.Field == "" {
+		return errors.New("use operation or query, or omit both for a field search")
 	}
 	if req.Service != "" && (!contextName.MatchString(req.Service) || len(req.Service) > 256) ||
 		len(req.Query) > 256 || req.Operation != "" && !safeContextHit(ContextHit{Producer: "local", Operation: req.Operation}) {
@@ -162,16 +164,24 @@ func (p *Project) Investigate(ctx context.Context, req mcp.PlanRequest) (any, er
 	case len(hits) == 0:
 		out.Status = "unresolved"
 		out.Next = "Check the producer and operation with tessera_context. Missing evidence cannot establish safety."
-	case req.Query != "" || len(hits) > 1:
+	case req.Operation == "" || len(hits) > 1:
+		out.SearchKey = req.Field
 		out.Status = "choose_operation"
 		for _, h := range hits {
 			choice := planChoice(h)
+			if req.Field != "" {
+				choice.Evidence = fieldEvidence(h, req)
+			}
 			if choice.PathChecks > 0 {
 				out.Unknowns = appendUnique(out.Unknowns, pathCheckNote)
 			}
 			out.Choices = append(out.Choices, choice)
 		}
-		out.Next = "Call tessera_plan again with one exact service and operation instead of query."
+		if req.Field != "" {
+			slices.SortStableFunc(out.Choices, func(a, b PlanChoice) int { return cmp.Compare(len(b.Evidence), len(a.Evidence)) })
+			out.Unknowns = appendUnique(out.Unknowns, "Only supported top-level key evidence is searchable. Confirm the specific operation and field direction.")
+		}
+		out.Next = "Repeat tessera_plan with one exact service and operation. Omit query."
 	default:
 		out.populate(ctx, p, req, hits[0])
 	}
@@ -228,12 +238,69 @@ func planMatches(index *impactIndex, req mcp.PlanRequest) []*ImpactHit {
 			continue
 		}
 		h.identify()
+		if req.Operation == "" && req.Query == "" && len(fieldEvidence(&h, req)) == 0 {
+			continue
+		}
 		hits = append(hits, &h)
 	}
 	slices.SortFunc(hits, func(a, b *ImpactHit) int {
 		return cmp.Or(strings.Compare(a.Service, b.Service), strings.Compare(a.Operation, b.Operation))
 	})
 	return hits
+}
+
+// A field-only search cannot rely on a fuzzy string hit. Look up the
+// exact key in each direction separately. A writer is not a reader.
+func fieldEvidence(h *ImpactHit, req mcp.PlanRequest) []string {
+	if !logTemplate.MatchString(h.Operation) || h.Watch == nil && !(h.Contract == "invalid" && len(h.Registrations) == 1) {
+		return nil
+	}
+	var evidence []string
+	key := req.Field
+	if req.Change == "require_request_field" {
+		if len(h.Specs) == 1 {
+			if body := h.Specs[0].fields.Request; body != nil && body.Fields[key] {
+				evidence = append(evidence, "request_schema")
+			}
+		}
+		for _, call := range h.Calls {
+			if lit := call.requestBody.Lookup(key); lit != nil && lit.Listed {
+				evidence = append(evidence, "request_literal")
+				break
+			}
+		}
+		return evidence
+	}
+	f := PlanField{Key: key}
+	f.trace(h)
+	if f.Named != nil && *f.Named {
+		evidence = append(evidence, "response_schema")
+	}
+	if len(f.Encoders) > 0 {
+		evidence = append(evidence, "response_key")
+	}
+	if len(f.Writes) > 0 {
+		evidence = append(evidence, "handler_write")
+	}
+	for _, call := range h.Calls {
+		if call.possibleRead(key) != nil {
+			evidence = append(evidence, "possible_read")
+			break
+		}
+	}
+	return evidence
+}
+
+func (c *AgentCall) possibleRead(key string) *discovery.ResponseRead {
+	if c.Read.Field == key {
+		return &c.Read
+	}
+	for i := range c.AdditionalReads {
+		if c.AdditionalReads[i].Field == key {
+			return &c.AdditionalReads[i]
+		}
+	}
+	return nil
 }
 
 // Keep a matched path guard attached to its actual registration. Words
@@ -447,16 +514,7 @@ func (t *PlanTarget) callers(h *ImpactHit) {
 				f.Request.Missing++
 			}
 		} else if f != nil {
-			if c.Read.Field == f.Key {
-				call.Read = &c.Read
-			} else {
-				for _, read := range c.AdditionalReads {
-					if read.Field == f.Key {
-						call.Read = &read
-						break
-					}
-				}
-			}
+			call.Read = c.possibleRead(f.Key)
 			if call.Read != nil {
 				f.ReadSites++
 			}
