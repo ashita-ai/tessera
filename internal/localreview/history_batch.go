@@ -13,6 +13,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/ashita-ai/tessera/internal/wire"
 )
 
 // A history window usually revisits the same package many times. Ask Git
@@ -21,6 +23,7 @@ import (
 // only. On unsupported paths, incomplete objects or size limits use the
 // ordinary pairwise reviewer, which can still report partial coverage.
 type historyBatch struct {
+	cache    wire.ParseCache
 	edits    map[string]gitEdits
 	blobs    map[string][]byte
 	packages map[string]map[string][]byte
@@ -143,7 +146,7 @@ func (b *historyBatch) compare(ctx context.Context, root *os.Root, e HistoryEntr
 				return nil, err
 			}
 			a, z := b.packages[dir], after[dir]
-			sites = scan.comparePackage(sites, dir, a, z, !packageFits(a) || !packageFits(z))
+			sites = scan.comparePackage(&b.cache, sites, dir, a, z, !packageFits(a) || !packageFits(z))
 		}
 		if len(sites) > 0 {
 			scan.Groups = groupWireSites(sites)

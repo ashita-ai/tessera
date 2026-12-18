@@ -3,7 +3,6 @@ package wire
 import (
 	"fmt"
 	"go/ast"
-	"go/parser"
 	"go/printer"
 	"go/scanner"
 	"go/token"
@@ -33,9 +32,9 @@ const (
 	maxEmbedDepth = 4
 )
 
-func parsePackage(files map[string][]byte, version string, result *Result) *sourcePackage {
+func parsePackage(cache *ParseCache, files map[string][]byte, version string, result *Result) *sourcePackage {
 	p := &sourcePackage{
-		imports: map[string][]*ast.ImportSpec{}, files: token.NewFileSet(), types: map[string]*ast.TypeSpec{},
+		imports: map[string][]*ast.ImportSpec{}, files: cache.fileSet(), types: map[string]*ast.TypeSpec{},
 		problems: map[string]string{}, tagged: map[string]bool{},
 	}
 	var methods []*ast.FuncDecl
@@ -46,7 +45,7 @@ func parsePackage(files map[string][]byte, version string, result *Result) *sour
 		}
 		// A typed []byte, even if nil, keeps the parser from opening path.
 		base := p.files.Base()
-		file, err := parser.ParseFile(p.files, path, files[path], parser.SkipObjectResolution)
+		file, err := cache.parse(p.files, path, files[path])
 		if err != nil {
 			line := 1
 			if errs, ok := err.(scanner.ErrorList); ok && len(errs) > 0 {
