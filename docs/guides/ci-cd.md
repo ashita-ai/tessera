@@ -446,6 +446,9 @@ Holds go to stdout with a nonzero exit. A wrong pin, missing receipt, unsupporte
 
 The check reports the state at `checked_at`. It neither reserves that state nor observes your deployed binaries. Serialize competing deployments, run the check immediately before rollout and verify the artifact independently. In the browser, use **Version History & Spec → Release evidence → Check current status** to inspect the same registry snapshot for a contract. The browser does not apply the independent pins from your job.
 
+On a baseline mismatch, [diagnose the direct rollout in MCP](mcp-agents.md#diagnose-a-skipped-release)
+with the same deployment IDs. Keep the gate in place.
+
 ### Handle a stale review in automation
 
 With `--format json`, command results go to stdout. Operational errors go to stderr as a JSON object with an `error` message, a `code` when available and a numeric `status` for structured HTTP errors. Both the local publication check and the final server check report `CHECK_STALE`. A failed policy verdict such as a breaking change stays on stdout and exits nonzero.

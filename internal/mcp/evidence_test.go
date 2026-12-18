@@ -228,7 +228,7 @@ func TestInspectThenCheck(t *testing.T) {
 		call(t, s, "tessera_release", live, nil)
 	}
 	live["from_contract_ids"] = []string{contracts[0].ID}
-	if msg := call(t, s, "tessera_release", live, nil); !strings.Contains(msg, "RELEASE_BASELINE_MISMATCH") {
+	if msg := call(t, s, "tessera_release", live, nil); !strings.Contains(msg, "RELEASE_BASELINE_MISMATCH") || !strings.Contains(msg, "section=transition") {
 		t.Fatal(msg)
 	}
 	live["from_contract_ids"] = []string{current.ID}
@@ -263,11 +263,29 @@ func TestInspectThenCheck(t *testing.T) {
 		t.Fatal(msg)
 	}
 	blocked.Next["from_contract_ids"] = pins
+	trace := map[string]any{"section": "transition", "contract_id": contracts[0].ID, "from_contract_ids": pins, "limit": 1}
+	var firstPage, nextPage transitionPage
+	reply := call(t, s, "tessera_release", trace, &firstPage)
+	if !firstPage.BaselinesMatch || firstPage.Blocking != 3 || firstPage.ConsumersTotal != 3 || firstPage.Next == nil ||
+		len(firstPage.Consumers) != 1 || len(firstPage.Evidence.Rows) != 1 || strings.Contains(reply, "type Query") || strings.Contains(reply, "safe_to_ship") {
+		t.Fatal(reply)
+	}
+	call(t, s, "tessera_release", firstPage.Next, &nextPage)
+	if nextPage.Offset != 1 || len(nextPage.Consumers) != 1 || nextPage.Consumers[0].ID == firstPage.Consumers[0].ID {
+		t.Fatal(nextPage)
+	}
 	addCaller("reporting")
+	if msg := call(t, s, "tessera_release", firstPage.Next, nil); !strings.Contains(msg, "RELEASE_STATUS_CHANGED") {
+		t.Fatal(msg)
+	}
 	if msg := call(t, s, "tessera_release", blocked.Next, nil); !strings.Contains(msg, "RELEASE_STATUS_CHANGED") {
 		t.Fatal(msg)
 	}
 	for _, invalid := range []map[string]any{
+		{"section": "transition", "contract_id": contracts[0].ID},
+		{"section": "transition", "contract_id": contracts[0].ID, "from_contract_ids": pins, "offset": 1},
+		{"section": "transition", "contract_id": contracts[0].ID, "from_contract_ids": pins, "operation": "Query.sku"},
+		{"section": "transition", "contract_id": contracts[0].ID, "from_contract_ids": pins, "expected_sha256": "wrong"},
 		{"contract_id": contracts[0].ID, "from_contract_ids": []string{current.ID}},
 		{"contract_id": contracts[0].ID, "section": "current", "consumer_id": client.ID},
 		{"contract_id": contracts[0].ID, "section": "current", "offset": 1},

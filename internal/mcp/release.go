@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"strings"
@@ -50,9 +51,9 @@ type releasePage struct {
 func (s *Server) release(ctx context.Context, args map[string]any, limit, offset int) (any, error) {
 	arg := func(k string) string { v, _ := args[k].(string); return strings.TrimSpace(v) }
 	lookup := store.ReleaseLookup{ID: arg("receipt_id"), ContractID: arg("contract_id"), ChangeSetID: arg("changeset_id"), Phase: arg("phase")}
-	if arg("section") == "current" {
+	if arg("section") == "current" || arg("section") == "transition" {
 		if lookup.ContractID == "" || lookup.ID != "" || lookup.ChangeSetID != "" || lookup.Phase != "" || arg("consumer_id") != "" || arg("operation") != "" || arg("interface_id") != "" {
-			return nil, domain.InvalidInput("current requires a published contract_id without filters")
+			return nil, domain.InvalidInput("current and transition require a published contract_id without filters")
 		}
 		readList := func(name string) []string {
 			values, _ := args[name].([]any)
@@ -63,13 +64,16 @@ func (s *Server) release(ctx context.Context, args map[string]any, limit, offset
 			return out
 		}
 		deployed := coordinator.DeploymentBaselines{ContractIDs: readList("from_contract_ids"), InitialInterfaces: readList("initial_interfaces")}
+		if arg("section") == "transition" {
+			return s.transition(ctx, lookup.ContractID, arg("expected_sha256"), arg("expected_status"), deployed, limit, offset)
+		}
 		return s.currentRelease(ctx, lookup.ContractID, arg("expected_sha256"), arg("expected_status"), deployed, limit, offset)
 	}
 	if args["from_contract_ids"] != nil || args["initial_interfaces"] != nil {
-		return nil, domain.InvalidInput("deployment baselines require section=current")
+		return nil, domain.InvalidInput("deployment baselines require current or transition")
 	}
 	if arg("expected_status") != "" {
-		return nil, domain.InvalidInput("expected_status requires section=current")
+		return nil, domain.InvalidInput("expected_status requires current or transition")
 	}
 	r, err := s.coordinator.GetReceipt(ctx, lookup)
 	if err != nil {
@@ -163,6 +167,9 @@ func (s *Server) currentRelease(ctx context.Context, contract, digest, expected 
 	}
 	status, err := s.coordinator.ReleaseStatusFrom(ctx, contract, deployed)
 	if err != nil {
+		if e, ok := errors.AsType[*domain.AppError](err); ok && e.Code == "RELEASE_BASELINE_MISMATCH" {
+			return nil, domain.Conflict(e.Code, e.Message+". To see the direct impact, retry with section=transition and the same deployment pins.")
+		}
 		return nil, err
 	}
 	if digest != "" && digest != status.Receipt.SHA256 {
@@ -194,13 +201,18 @@ func (s *Server) currentRelease(ctx context.Context, contract, digest, expected 
 	end := start + min(limit, p.Total-start)
 	p.Holds = status.Holds[start:end]
 	if end < p.Total {
-		p.Next = map[string]any{"section": "current", "contract_id": contract, "expected_sha256": status.Receipt.SHA256, "expected_status": token, "offset": end, "limit": limit}
-		if len(deployed.ContractIDs) > 0 {
-			p.Next["from_contract_ids"] = deployed.ContractIDs
-		}
-		if len(deployed.InitialInterfaces) > 0 {
-			p.Next["initial_interfaces"] = deployed.InitialInterfaces
-		}
+		p.Next = releaseNext("current", contract, status.Receipt.SHA256, token, deployed, limit, end)
 	}
 	return p, nil
+}
+
+func releaseNext(section, contract, digest, token string, deployed coordinator.DeploymentBaselines, limit, end int) map[string]any {
+	next := map[string]any{"section": section, "contract_id": contract, "expected_sha256": digest, "expected_status": token, "offset": end, "limit": limit}
+	if len(deployed.ContractIDs) > 0 {
+		next["from_contract_ids"] = deployed.ContractIDs
+	}
+	if len(deployed.InitialInterfaces) > 0 {
+		next["initial_interfaces"] = deployed.InitialInterfaces
+	}
+	return next
 }

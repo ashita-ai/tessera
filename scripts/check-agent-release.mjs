@@ -165,9 +165,28 @@ async function replay(project) {
   const deploy = (ref, status) => cli(producer, [...gate, "--head", ref], status, undefined, "json", project.dir);
   assert.equal(deploy(base, 1).code, "RELEASE_REJECTED");
   assert(deploy(head, 0).current);
+  // Simulate a subsequent publication with one unrelated addition. A
+  // deployer still on the original parent skips the signed middle step.
+  const later = next.raw.replace("\npaths:\n", "\npaths:\n  /additional:\n    get:\n      responses:\n        '200': {description: ok}\n");
+  assert.notEqual(later, next.raw);
+  const final = (await request(producer, publish, { interfaces: [input(later)] }, 201)).contracts[0].id;
+  const compareFrom = from => mcp(producer, "release", {
+    section: "transition", contract_id: final, from_contract_ids: [from],
+  });
+  const lastStep = await compareFrom(published);
+  assert(lastStep.matches_publication_baselines);
+  assert.equal(lastStep.blocking_consumers, 0);
+  const direct = await compareFrom(contract.id);
+  assert(!direct.matches_publication_baselines);
+  assert.equal(direct.breaking_changes, 0);
+  assert.equal(direct.signed_conditions, 1);
+  assert.equal(direct.interfaces[0].reviewed_from_contract_id, published);
+  assert.deepEqual(direct.consumers.map(c => c.consumer), [reader]);
+  assert.equal(direct.safe_to_ship, undefined);
+  sizes.transition = bytes(direct);
   console.log(JSON.stringify({ base, head, operation, reader_requests: 8, historical_gate: "pass",
     compatible_reviews: after.blocking_consumers, old_reader: "rejected", updated_reader: "approved",
-    current: true, response_bytes: sizes }));
+    verified_before_next_publication: true, skipped_step_reviews: direct.blocking_consumers, response_bytes: sizes }));
 }
 
 try {

@@ -51,6 +51,9 @@ func TestReleaseStatusAtomicInterfaces(t *testing.T) {
 			requireOK(t, err)
 			checkRelease(t, c, updated.Contracts[0].ID)
 			after := checkRelease(t, c, public.ID, "superseded")
+			if _, err := c.DeploymentTransition(ctx, public.ID, coordinator.DeploymentBaselines{InitialInterfaces: []string{"public", "internal"}}); err == nil {
+				t.Fatal("compared a superseded sibling")
+			}
 			if after.Holds[0].InterfaceID != internal.InterfaceID || after.Holds[0].ActiveContractID != updated.Contracts[0].ID {
 				t.Fatal(after)
 			}
@@ -119,6 +122,34 @@ func TestReleaseStatusRequiresExactDeploymentStep(t *testing.T) {
 			checkRelease(t, c, id)
 			r, err := c.GetReceipt(ctx, store.ReleaseLookup{ContractID: id})
 			requireOK(t, err)
+			// A read-only comparison names both consumers of the public
+			// field even though neither blocks the final registry step.
+			jump := coordinator.DeploymentBaselines{ContractIDs: []string{internal.ID, pub.ID}}
+			direct, err := c.DeploymentTransition(ctx, id, jump)
+			requireOK(t, err)
+			if direct.BaselinesMatch || direct.Receipt != r.ReceiptRef || direct.Breaking != 1 || direct.Blocking != 2 || len(direct.Consumers) != 2 ||
+				len(direct.Findings) == 0 || direct.Findings[0].Field != "currency" || len(direct.Interfaces) != 2 || direct.Interfaces[0].From != pub.ID ||
+				direct.Interfaces[0].ReviewedFrom != step || !direct.Interfaces[0].Breaking || direct.Interfaces[1].Breaking {
+				t.Fatalf("wrong direct comparison %+v", direct)
+			}
+			for _, row := range direct.Evidence.Rows {
+				if row.InterfaceID != pub.InterfaceID || row.Operation != "GET /orders/{id}" {
+					t.Fatal(row)
+				}
+			}
+			last, err := c.DeploymentTransition(ctx, id, coordinator.DeploymentBaselines{ContractIDs: []string{internal.ID, step}})
+			requireOK(t, err)
+			if !last.BaselinesMatch || last.Breaking != 0 || last.Blocking != 0 {
+				t.Fatal(last)
+			}
+			for _, pins := range []coordinator.DeploymentBaselines{
+				{}, {ContractIDs: []string{step}}, {ContractIDs: []string{pub.ID, step}}, {ContractIDs: []string{step, "wrong"}},
+				{ContractIDs: []string{step}, InitialInterfaces: []string{"public"}}, {InitialInterfaces: []string{"internal", "internal"}},
+			} {
+				if _, err := c.DeploymentTransition(ctx, id, pins); err == nil {
+					t.Fatalf("accepted %+v", pins)
+				}
+			}
 			for _, tc := range []struct {
 				from []string
 				ok   bool

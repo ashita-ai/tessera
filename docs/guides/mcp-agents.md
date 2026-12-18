@@ -911,6 +911,32 @@ Before rollout, call `tessera_release` with `{"section":"current","contract_id":
 
 For this check, supply `"from_contract_ids":["DEPLOYED_ID"]` from the last successful deployment for each changed interface and `"initial_interfaces":["NAME"]` for each first publication. Omit unused arrays. Cover the entire publication once. If `deployment_baselines_checked` is false, the result only describes registry state. On `RELEASE_BASELINE_MISMATCH`, stop and compare the actual deployed version with the target. Never substitute the candidate's recorded baseline to make a check pass.
 
+#### Diagnose a skipped release
+
+Suppose production runs A, the registry published B without a field, and C
+only adds an optional field. A check of B → C misses what the consumer
+loses in A → C. After a baseline mismatch, pass the same pins to
+`tessera_release` with `section: "transition"`.
+
+```json
+{"section":"transition","contract_id":"C_ID","from_contract_ids":["A_ID"],"expected_sha256":"C_RECEIPT_SHA256"}
+```
+
+Compare `from_contract_id` with `reviewed_from_contract_id` on each
+interface. Inspect `findings`, `consumers`, `coverage_gaps` and
+`evidence.rows`. Each list is paged at the same offset. Counts cover
+the whole comparison. Follow `next_arguments` unchanged. Restart at
+the first page if the evidence changes. Only interfaces published
+together are compared. The comparison uses today's dependency records
+and the supplied deployment IDs. It cannot recover unrecorded clients
+or establish which builds are running.
+
+Keep the release on hold when the baselines differ, even with zero
+breaks. `publication_decision` records the earlier decision.
+`blocking_consumers` counts consumers whose review the direct step
+would require. This diagnostic grants no approval and never changes
+the receipt or the deployment gate.
+
 If `next_action.signed_check` is present, retain the exact consumer ID, `proposal` reference, `previous_response_id` and `verification_keys`. Check scope and identify the consumer tests. For `verify_signed_check`, collect the signed outputs from the consumer's test job. The owner can [verify them offline](ci-cd.md#require-signed-consumer-checks) before deciding. Never put private keys in tool arguments or messages. A signed assertion says what the signer reported. It cannot establish the adequacy of the tests or grant approval.
 
 ### Keep proposal bodies out of routine checks
