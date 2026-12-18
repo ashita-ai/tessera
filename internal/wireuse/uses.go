@@ -4,6 +4,7 @@
 package wireuse
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"fmt"
@@ -12,6 +13,7 @@ import (
 	"go/token"
 	"io"
 	"io/fs"
+	"maps"
 	"path"
 	"slices"
 	"strconv"
@@ -27,20 +29,25 @@ type Use struct {
 	Symbol   string `json:"symbol,omitempty"`
 	Helper   string `json:"helper,omitempty"`
 	Request  string `json:"request,omitempty"`
+	StrictAt string `json:"strict_at,omitempty"`
 }
 
 type model struct{ dir, name string }
 type lookup struct {
-	modules  gosource.Modules
-	packages map[string]string
-	targets  map[model]map[string]Field
-	found    map[Field][]Use
-	helpers  map[function]forwarding
+	strictOnly bool
+	modules    gosource.Modules
+	packages   map[string]string
+	targets    map[model]map[string]Field
+	found      map[Field][]Use
+	helpers    map[function]forwarding
 }
 
 const limit = 12
 
 func priority(u Use) int {
+	if u.StrictAt != "" {
+		return -2
+	}
 	if u.Request != "" {
 		return -1
 	}
@@ -55,6 +62,9 @@ func priority(u Use) int {
 
 // Keep examples rather than an unbounded list of repeated references.
 func (l *lookup) record(f Field, u Use) {
+	if l.strictOnly && u.StrictAt == "" {
+		return
+	}
 	list := l.found[f]
 	if slices.Contains(list, u) {
 		return
@@ -73,7 +83,17 @@ func (l *lookup) record(f Field, u Use) {
 // Find accepts an already restricted tree of production Go files and go.mod
 // manifests. Only sources in a changed package or importing it are parsed.
 func Find(ctx context.Context, tree fs.FS, fields []Field) (map[Field][]Use, error) {
-	l := lookup{modules: gosource.Modules{}, packages: map[string]string{}, targets: map[model]map[string]Field{}, found: map[Field][]Use{}}
+	return find(ctx, tree, fields, false)
+}
+
+// FindStrict needs only explicit strict readers. Skip parsing entire
+// directories without a setting. A helper can live in a sibling file.
+func FindStrict(ctx context.Context, tree fs.FS, fields []Field) (map[Field][]Use, error) {
+	return find(ctx, tree, fields, true)
+}
+
+func fieldLookup(fields []Field, strictOnly bool) *lookup {
+	l := lookup{strictOnly: strictOnly, modules: gosource.Modules{}, packages: map[string]string{}, targets: map[model]map[string]Field{}, found: map[Field][]Use{}}
 	for _, f := range fields {
 		l.packages[f.Dir] = f.Package
 		m := model{f.Dir, f.Type}
@@ -82,6 +102,21 @@ func Find(ctx context.Context, tree fs.FS, fields []Field) (map[Field][]Use, err
 		}
 		l.targets[m][f.Name] = f
 	}
+	return &l
+}
+
+// PackageStrict checks the production files already loaded for a history
+// comparison. Readers in other packages require a full repository review.
+func PackageStrict(ctx context.Context, files map[string][]byte, fields []Field) (map[Field][]Use, error) {
+	l := fieldLookup(fields, true)
+	err := l.inspectPackage(ctx, slices.Sorted(maps.Keys(files)), func(name string) ([]byte, error) {
+		return files[name], nil
+	})
+	return l.found, err
+}
+
+func find(ctx context.Context, tree fs.FS, fields []Field, strictOnly bool) (map[Field][]Use, error) {
+	l := fieldLookup(fields, strictOnly)
 	packages := map[string][]string{}
 	err := fs.WalkDir(tree, ".", func(file string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -109,8 +144,9 @@ func Find(ctx context.Context, tree fs.FS, fields []Field) (map[Field][]Use, err
 	if err != nil {
 		return nil, err
 	}
+	read := func(name string) ([]byte, error) { return readSource(tree, name) }
 	for _, files := range packages {
-		if err := l.inspectPackage(ctx, tree, files); err != nil {
+		if err := l.inspectPackage(ctx, files, read); err != nil {
 			return nil, err
 		}
 	}
@@ -149,6 +185,7 @@ type source struct {
 	httpAlias string
 	ioAlias   string
 	requests  map[*ast.CallExpr]string
+	strict    map[*ast.CallExpr]strictRead
 	local     bool
 	scope     *ast.Scope
 	symbol    string
@@ -157,14 +194,33 @@ type source struct {
 
 // Inspect one directory at a time. Index wrappers even if they do not
 // import a changed model, then revisit just the likely consumers.
-func (l *lookup) inspectPackage(ctx context.Context, tree fs.FS, files []string) error {
+func (l *lookup) inspectPackage(ctx context.Context, files []string, read func(string) ([]byte, error)) error {
+	if l.strictOnly {
+		found := false
+		for _, name := range files {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			data, err := read(name)
+			if err != nil {
+				return err
+			}
+			if bytes.Contains(data, []byte("DisallowUnknownFields")) {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return nil
+		}
+	}
 	l.helpers = make(map[function]forwarding)
 	var consumers []source
 	for _, file := range files {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		data, err := readSource(tree, file)
+		data, err := read(file)
 		if err != nil {
 			return err
 		}
@@ -186,7 +242,7 @@ func (l *lookup) inspectPackage(ctx context.Context, tree fs.FS, files []string)
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		data, err := readSource(tree, src.path)
+		data, err := read(src.path)
 		if err != nil {
 			return err
 		}
@@ -234,6 +290,9 @@ func (src *source) inspect(data []byte) {
 		return
 	}
 	src.scope = f.Scope
+	if bytes.Contains(data, []byte("DisallowUnknownFields")) {
+		src.strict = src.strictDecodes(f)
+	}
 	for _, decl := range f.Decls {
 		src.symbol = declarationName(decl)
 		src.requests = src.responseRequests(decl)
@@ -293,6 +352,7 @@ func (s *source) note(m model, node ast.Node, kind string) {
 	u := s.use(node, kind)
 	if call, ok := node.(*ast.CallExpr); ok {
 		u.Request = s.requests[call]
+		u.StrictAt = s.strict[call].setting
 	}
 	for _, f := range fields {
 		s.record(f, u)
@@ -402,6 +462,9 @@ func valueType(expr ast.Expr, depth int) ast.Expr {
 func (s *source) codec(c *ast.CallExpr) (ast.Expr, string) {
 	if s.jsonAlias == "" || len(c.Args) == 0 {
 		return nil, ""
+	}
+	if _, ok := s.strict[c]; ok {
+		return c.Args[0], "JSON decode"
 	}
 	f, ok := c.Fun.(*ast.SelectorExpr)
 	if !ok {

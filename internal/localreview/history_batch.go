@@ -147,7 +147,7 @@ func (b *historyBatch) compare(ctx context.Context, root *os.Root, e HistoryEntr
 				return nil, err
 			}
 			a, z := b.packages[dir], after[dir]
-			sites = scan.comparePackage(&b.cache, stable, sites, dir, a, z, !packageFits(a) || !packageFits(z))
+			sites = scan.comparePackage(ctx, &b.cache, stable, sites, dir, a, z, !packageFits(a) || !packageFits(z))
 		}
 		if len(sites) > 0 {
 			scan.Groups = groupWireSites(sites)

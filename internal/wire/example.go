@@ -20,6 +20,16 @@ type Witness struct {
 // shapes are modeled. No application code, field values or custom decoders
 // participate. Unsupported combinations have no witness.
 func Example(c Change) *Witness {
+	if c.Kind == "strict_addition" {
+		// Reverse the unknown-key exercise. The old strict decoder sees
+		// a new key, while an otherwise identical default decoder skips it.
+		w := Example(Change{Kind: "removed", Before: c.After, BeforeShape: c.AfterShape})
+		if w != nil {
+			w.Direction = "new_to_old"
+			w.Outcome = "strict_unknown_key"
+		}
+		return w
+	}
 	if !validName(c.Before) {
 		return nil
 	}

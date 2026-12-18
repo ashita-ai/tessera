@@ -12,12 +12,16 @@ import (
 )
 
 type Result struct {
-	Changes []Change `json:"changes,omitempty"`
-	Issues  []Issue  `json:"issues,omitempty"`
+	// Additions alone are compatible with ordinary encoding/json readers.
+	// The review layer can pair them with strict baseline decoder evidence.
+	Additions []Change `json:"-"`
+	Changes   []Change `json:"changes,omitempty"`
+	Issues    []Issue  `json:"issues,omitempty"`
 }
 
-// Change describes a key previously available to encoding/json. Field is the
-// old Go field name. A candidate rename is a hypothesis, not an identity match.
+// Change describes a JSON key. Field is the old Go field name unless the
+// key was added, in which case PreviousLocation identifies the old type.
+// A candidate rename is a hypothesis.
 type Change struct {
 	Package          string `json:"package"`
 	Type             string `json:"type"`
@@ -189,6 +193,16 @@ func compareFields(result *Result, pkg, name string, a, b message) {
 			lost = append(lost, len(result.Changes))
 		}
 		result.Changes = append(result.Changes, change)
+	}
+	if len(lost) == 0 {
+		for _, fieldName := range slices.Sorted(maps.Keys(added)) {
+			to := added[fieldName]
+			result.Additions = append(result.Additions, Change{
+				Kind: "added", Package: pkg, Type: name, Field: to.name, After: to.key, AfterShape: to.shape,
+				PreviousLocation: a.location, Location: to.location,
+			})
+		}
+		return
 	}
 	// Preserve definite removals when multiple replacements are plausible.
 	if len(lost) != 1 || len(added) != 1 {

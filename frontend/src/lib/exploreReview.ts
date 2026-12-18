@@ -83,6 +83,10 @@ export function wireGuidance(group: GoJSONGroup) {
     };
   }
   switch (group.kind) {
+    case "strict_addition": return {
+      label: "New key, strict reader",
+      advice: "A baseline decoder rejects unknown fields. Send it a full message with the new key present, then update readers before writers.",
+    };
     case "renamed": return {
       label: "Key renamed",
       advice: "Readers expecting the old key may miss the value. Teach readers both names before switching writers.",
@@ -115,7 +119,7 @@ export function filterWireGroups(groups: GoJSONGroup[], query: string) {
     const rest: GoJSONGroup["changes"] = [];
     for (const change of group.changes) {
       const uses = prioritizeMatches(change.uses, (use) =>
-        [use.kind, use.location, use.symbol, use.helper, use.request].some(matches));
+        [use.kind, use.location, use.symbol, use.helper, use.request, use.strict_at].some(matches));
       const calls = prioritizeMatches(change.calls, (call) =>
         [call.operation, call.consumer, call.producer, call.registration, call.call, call.decode].some(matches));
       if (uses || calls) hits.push({ ...change, calls: calls ?? change.calls, uses: uses ?? change.uses });

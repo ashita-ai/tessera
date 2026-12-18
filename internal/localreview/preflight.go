@@ -383,7 +383,7 @@ func evidenceMatchesFile(e BriefEvidence, file string, line int) bool {
 		}
 	}
 	for _, loc := range []string{
-		e.Base, e.Target, e.Call, e.Registration, e.Decode, e.Encode,
+		e.Base, e.Target, e.Call, e.Registration, e.Decode, e.Encode, e.StrictAt, e.Helper,
 		e.Declaration, e.PossibleRead.Body, e.PossibleRead.Location, e.PossibleRead.ClientCall,
 	} {
 		if loc == "" {

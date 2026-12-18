@@ -372,7 +372,7 @@ func (w *watchEvaluation) wire(r *Report) {
 				} else if call.Role == "response" {
 					code += " in response decoder"
 				}
-				w.hints = append(w.hints, watchReason(code, cmp.Or(group.Before, site.Field), call.Decode))
+				w.hints = append(w.hints, watchReason(code, cmp.Or(group.Before, group.After, site.Field), call.Decode))
 				if !rule.ambiguousWire {
 					w.caller(call.Consumer)
 				}

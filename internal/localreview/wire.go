@@ -26,6 +26,7 @@ type WireScan struct {
 	// Issues from wire.Compare depend only on the two package snapshots.
 	// Failed reads may recover on a later request for the same commits.
 	retryRead  bool
+	fullReview bool
 	codecLinks map[string][]codecLink
 	Packages   int          `json:"packages"`
 	Groups     []WireGroup  `json:"groups"`
@@ -59,12 +60,19 @@ func attachWireUses(ctx context.Context, dir, commit string, sites []WireSite, s
 	}
 	include := func(name string) bool { return wireFile(name) || path.Base(name) == "go.mod" }
 	err := withSelectedSnapshot(ctx, dir, commit, include, func(tree fs.FS) error {
-		uses, err := wireuse.Find(ctx, tree, fields)
+		find := wireuse.FindStrict
+		if slices.ContainsFunc(sites, func(s WireSite) bool { return s.Kind != "strict_addition" }) {
+			find = wireuse.Find
+		}
+		uses, err := find(ctx, tree, fields)
 		if err != nil {
 			return err
 		}
 		for i, f := range fields {
 			sites[i].Uses = uses[f]
+			if sites[i].Kind == "strict_addition" {
+				sites[i].Uses = slices.DeleteFunc(slices.Clone(uses[f]), func(u wireuse.Use) bool { return u.StrictAt == "" })
+			}
 		}
 		return nil
 	})
@@ -130,6 +138,7 @@ func readWirePackageLimit(tree fs.FS, dir string, remaining int) (map[string][]b
 func (r *Report) compareWire(ctx context.Context, root *os.Root, dirs map[string]bool, evidence bool) {
 	scan := newWireScan()
 	r.WireScan = scan
+	scan.fullReview = evidence
 	keep := func(name string) bool { return dirs[path.Dir(name)] && wireFile(name) }
 	var sites []WireSite
 	err := withSelectedSnapshot(ctx, root.Name(), r.BaseCommit, keep, func(before fs.FS) error {
@@ -141,7 +150,7 @@ func (r *Report) compareWire(ctx context.Context, root *os.Root, dirs map[string
 				}
 				a, errA := readWirePackage(before, dir)
 				b, errB := readWirePackage(after, dir)
-				sites = scan.comparePackage(nil, stable, sites, dir, a, b, errA != nil || errB != nil)
+				sites = scan.comparePackage(ctx, nil, stable, sites, dir, a, b, errA != nil || errB != nil)
 			}
 			return nil
 		}
@@ -163,6 +172,7 @@ func (r *Report) compareWire(ctx context.Context, root *os.Root, dirs map[string
 	}
 	if evidence {
 		attachWireUses(ctx, root.Name(), r.BaseCommit, sites, scan)
+		sites = slices.DeleteFunc(sites, func(site WireSite) bool { return site.Kind == "strict_addition" && len(site.Uses) == 0 })
 	}
 	scan.Groups = groupWireSites(sites)
 }
@@ -176,7 +186,7 @@ func groupWireSites(sites []WireSite) []WireGroup {
 	var groups []WireGroup
 	for _, s := range sites {
 		k := key{kind: s.Kind, before: s.Before, after: s.After}
-		if s.Kind == "shape_changed" {
+		if s.Kind == "shape_changed" || s.Kind == "strict_addition" {
 			k.from, k.to = s.BeforeShape, s.AfterShape
 		}
 		i, ok := index[k]
@@ -208,7 +218,7 @@ func codecSites(g WireGroup) int {
 	return n
 }
 
-func (scan *WireScan) comparePackage(cache *wire.ParseCache, stable wire.StableImport, sites []WireSite, dir string, a, b map[string][]byte, unavailable bool) []WireSite {
+func (scan *WireScan) comparePackage(ctx context.Context, cache *wire.ParseCache, stable wire.StableImport, sites []WireSite, dir string, a, b map[string][]byte, unavailable bool) []WireSite {
 	if unavailable {
 		scan.retryRead = true
 		scan.Issues = append(scan.Issues, wire.Issue{Location: dir, Message: "Skipped package. Check tracked files and size limits (2 MiB per file, 32 MiB and 2048 files per package)."})
@@ -221,6 +231,32 @@ func (scan *WireScan) comparePackage(cache *wire.ParseCache, stable wire.StableI
 	scan.Packages++
 	scan.Issues = append(scan.Issues, result.Issues...)
 	for _, change := range result.Changes {
+		sites = append(sites, WireSite{Change: change})
+	}
+	if len(result.Additions) == 0 {
+		return sites
+	}
+	// Full reviews match all changes against the baseline tree together.
+	// History has only the edited packages and should not load a whole
+	// repository for each commit. Only surface locally proven readers there.
+	var fields []wireuse.Field
+	var local map[wireuse.Field][]wireuse.Use
+	if !scan.fullReview {
+		for _, c := range result.Additions {
+			fields = append(fields, wireuse.Field{Dir: dir, Package: c.Package, Type: c.Type, Name: c.Field})
+		}
+		var err error
+		local, err = wireuse.PackageStrict(ctx, a, fields)
+		if err != nil {
+			scan.retryRead = true
+			return sites
+		}
+	}
+	for i, change := range result.Additions {
+		if !scan.fullReview && len(local[fields[i]]) == 0 {
+			continue
+		}
+		change.Kind = "strict_addition"
 		sites = append(sites, WireSite{Change: change})
 	}
 	return sites

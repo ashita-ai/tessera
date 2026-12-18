@@ -235,6 +235,8 @@ func (e *HistoryEntry) summarize(r *Report) {
 				if g.Candidate {
 					e.Summary = fmt.Sprintf("Possible JSON key rename %q → %q", g.Before, g.After)
 				}
+			case "strict_addition":
+				e.Summary = fmt.Sprintf("Older strict Go reader can reject new JSON key %q", g.After)
 			case "shape_changed":
 				e.Summary = fmt.Sprintf("JSON value type changed for %q", g.Before)
 			default:

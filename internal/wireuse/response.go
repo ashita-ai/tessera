@@ -167,7 +167,9 @@ func requestArg(do *ast.CallExpr) ast.Expr {
 // The caller has established encoding/json.Unmarshal or NewDecoder.Decode.
 func (f responseFlow) request(decode *ast.CallExpr) *ast.CallExpr {
 	var reader ast.Expr
-	if len(decode.Args) == 2 && packageMember(decode.Fun, f.jsonAlias) == "Unmarshal" {
+	if read, ok := f.strict[decode]; ok {
+		reader = read.reader
+	} else if len(decode.Args) == 2 && packageMember(decode.Fun, f.jsonAlias) == "Unmarshal" {
 		read := f.origin(decode.Args[0])
 		if read == nil || packageMember(read.Fun, f.ioAlias) != "ReadAll" || len(read.Args) != 1 {
 			return nil

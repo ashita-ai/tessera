@@ -116,16 +116,16 @@ export interface GoJSONChange {
   previous_location: string;
   before_shape?: string;
   after_shape?: string;
-  uses?: { location: string; kind: string; symbol?: string; helper?: string; request?: string }[];
+  uses?: { location: string; kind: string; symbol?: string; helper?: string; request?: string; strict_at?: string }[];
 }
 
 export interface GoJSONGroup {
-  kind: "renamed" | "removed" | "ignored" | "shape_changed";
+  kind: "renamed" | "removed" | "ignored" | "shape_changed" | "strict_addition";
   before: string;
   after?: string;
   candidate?: boolean;
   changes: GoJSONChange[];
-  example?: { direction?: "new_to_old" | "old_to_new"; payload: string; outcome: "unknown_key_ignored" | "incompatible_type" };
+  example?: { direction?: "new_to_old" | "old_to_new"; payload: string; outcome: "unknown_key_ignored" | "incompatible_type" | "strict_unknown_key" };
 }
 
 export interface GoJSONScan {

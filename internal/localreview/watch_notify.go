@@ -42,6 +42,8 @@ func alertReason(reason string) string {
 			title = "Possible JSON field rename"
 		}
 		detail = strings.TrimPrefix(detail, "in ")
+	case "JSON_STRICT_ADDITION":
+		title = "An older strict reader can reject a new JSON key. Test the reader before sending it."
 	case "GO_RESPONSE_READER_FIRST":
 		title = "New client read. Test the updated client against the previous server."
 	case "GO_RESPONSE_TYPE_CHANGED":
