@@ -937,6 +937,22 @@ breaks. `publication_decision` records the earlier decision.
 would require. This diagnostic grants no approval and never changes
 the receipt or the deployment gate.
 
+For an active publication the producer can [open a separate rollout
+review](ci-cd.md#review-a-direct-rollout) for the same bytes. Give the
+producer the proposed step, evidence and `scope_sha256` from the preview.
+After a review opens, check its decisions with the same deployment pins.
+
+```json
+{"section":"rollout","contract_id":"C_ID","from_contract_ids":["A_ID"],"expected_sha256":"C_RECEIPT_SHA256"}
+```
+
+Inspect `scope_current`, `outstanding` and each consumer's response.
+If scope changed, repeat the preview. Follow `next_arguments` for the
+remaining decisions. Distinguish the immutable proposal checksum used for
+signing from `review_sha256`, which also covers the latest responses.
+Even a complete set of decisions requires a live gate with independent
+deployment pins. MCP cannot grant approval.
+
 If `next_action.signed_check` is present, retain the exact consumer ID, `proposal` reference, `previous_response_id` and `verification_keys`. Check scope and identify the consumer tests. For `verify_signed_check`, collect the signed outputs from the consumer's test job. The owner can [verify them offline](ci-cd.md#require-signed-consumer-checks) before deciding. Never put private keys in tool arguments or messages. A signed assertion says what the signer reported. It cannot establish the adequacy of the tests or grant approval.
 
 For a published contract, ask `tessera_release` for `section: "obligations"` with the exact `consumer_id`. Inspect `attestations[].statement.consumer_commits` to see which consumer revisions the signer says were tested. Missing revisions mean coverage is unknown. Obtain active commits independently and [check those versions at rollout](ci-cd.md#check-the-consumer-versions-in-production). A current registry entry alone cannot establish which clients are deployed.

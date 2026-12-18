@@ -109,7 +109,7 @@ func (r ReleaseReceipt) Verify(p ReleasePolicy) error {
 	if err != nil || d.Version != 1 || r.ID == "" || d.ID != r.ID || r.SHA256 != p.SHA256 || checksum(b) != p.SHA256 {
 		return fmt.Errorf("release does not match the pinned receipt")
 	}
-	if d.Phase != "published" || (d.Decision != "automatic" && d.Decision != "approved") {
+	if d.Rollout != nil || d.Phase != "published" || (d.Decision != "automatic" && d.Decision != "approved") {
 		return fmt.Errorf("expected a publication without override, got %s", d.Decision)
 	}
 	if p.CommitSHA != "" && p.CommitSHA != d.CommitSHA {

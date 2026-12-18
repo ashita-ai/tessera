@@ -490,6 +490,7 @@ The client verifies the historical publication first. The server then checks **a
 | Example hold | Next check |
 |---|---|
 | `superseded` | Compare the active contract ID to the artifact. Recover the intended publication from the trusted build record. |
+| `rollout_required` | Check the latest direct review and verify it with `--rollout-sha256`. |
 | `new_consumer` or `impact_changed` | Follow the operation, affected field or call site to the current consumer. Check whether its usage changed. |
 | `conditions_changed` or `scope_removed` | Review the declaration history with its owner. Removing a condition cannot retroactively satisfy it. |
 | `producer_transferred` or `consumer_transferred` | Confirm the current team's authority and obtain a fresh decision. |
@@ -499,8 +500,72 @@ Holds go to stdout with a nonzero exit. A wrong pin, missing receipt, unsupporte
 
 The check reports the state at `checked_at`. It neither reserves that state nor observes your deployed binaries. Serialize competing deployments, run the check immediately before rollout and verify the artifact independently. In the browser, use **Version History & Spec → Release evidence → Check current status** to inspect the same registry snapshot for a contract. The browser does not apply the independent pins from your job.
 
-On a baseline mismatch, [diagnose the direct rollout in MCP](mcp-agents.md#diagnose-a-skipped-release)
-with the same deployment IDs. Keep the gate in place.
+### Review a direct rollout
+
+Use a separate rollout review when a deployment skipped a version or a
+consumer added a condition after publication. The review covers the exact
+step from the deployed contracts to the active publication. It preserves
+the original receipt and versions. **Opening a review puts the entire
+publication on hold.** From then on, the gate requires the latest review
+digest even when deploying from the original baseline. The ordinary gate
+reports `rollout_required`. Keep all registry replicas upgraded so every
+server enforces this rule.
+
+Use an authenticated registry. Keep the original publication digest and
+the deployment inventory in trusted storage. The publication must have
+authenticated authors and approvals, with no overrides or unresolved
+coverage gaps. Each required consumer must have a team.
+
+**Producer.** [Diagnose the direct rollout in MCP](mcp-agents.md#diagnose-a-skipped-release)
+or run the preview below. Check every starting contract, the candidate,
+findings and required consumers. Use the preview's `scope_sha256` as
+`SCOPE_SHA256`. Supply one baseline per interface as in the gate.
+
+```sh
+tessera release rollout preview --contract "$CONTRACT_ID" \
+  --from-contract "$DEPLOYED_ORDERS_CONTRACT_ID" -f json
+
+tessera release rollout propose --contract "$CONTRACT_ID" \
+  --from-contract "$DEPLOYED_ORDERS_CONTRACT_ID" \
+  --sha256 "$RECEIPT_SHA256" --scope-sha256 "$SCOPE_SHA256" \
+  --if-review none
+```
+
+One rollout review is current per atomic publication. To replace it,
+check `release rollout show --contract "$CONTRACT_ID"` and pass its
+`review_sha256` instead of `none`. Replacement supersedes every previous
+rollout decision, including blocks. Every required consumer starts
+unanswered. Preserve the new **proposal** digest independently.
+
+**Consumer.** Read the direct review and compare its proposal digest to
+the expected value. Inspect the starting contracts and obtain the exact
+target files. Where a signed check is required, run the consumer tests
+against the target and use [the signing and verification commands](#require-signed-consumer-checks)
+with this proposal and the actual deployment pins. A signature on the
+original ChangeSet will fail. The consumer owner can then respond.
+
+```sh
+tessera release rollout show --contract "$CONTRACT_ID" --proposal > proposal.json
+
+# After the tests, signing and independent verification
+tessera release rollout respond approved --contract "$CONTRACT_ID" \
+  --consumer "$BILLING_ID" --proposal-sha256 "$PROPOSAL_SHA256" \
+  --if-response none --attestation proof.json
+```
+
+Omit `--attestation` for an unsigned condition. Use `blocked` to hold
+deployment. To change a response, supply its exact ID from `rollout show`
+instead of `none`. Signed approvals require new proof for that ID.
+
+**Deployer.** After collecting approvals, review the decisions and
+retain the final **review** digest. Run the [deployment gate](#recheck-the-registry-at-rollout)
+with all the original inputs, including the publication checksum, deployed
+IDs, trusted keys and active consumer revisions. Add
+`--rollout-sha256 "$REVIEW_SHA256"`. This checks the target against the
+publication and applies the deployment and consumer requirements to the
+direct review. A changed response invalidates the pin. A stale comparison,
+new requirement, missing approval or superseded contract stops the gate.
+Serialize deployments and check again after any delay.
 
 ### Handle a stale review in automation
 

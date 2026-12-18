@@ -20,7 +20,8 @@ import (
 // Keep the version, JSON tags and field order stable.
 type ConsumerCheck struct {
 	Type               string   `json:"type"`
-	ChangeSetID        string   `json:"changeset_id"`
+	ChangeSetID        string   `json:"changeset_id,omitempty"`
+	RolloutID          string   `json:"rollout_id,omitempty"`
 	ConsumerID         string   `json:"consumer_id"`
 	PreviousResponseID string   `json:"previous_response_id"`
 	ProposalSHA256     string   `json:"proposal_sha256"`
@@ -96,7 +97,7 @@ func validateConsumerCommits(commits []string) error {
 }
 
 func consumerCheck(d ReleaseDocument, o Obligation, previous, proposal, report, key string, commits []string) (ConsumerCheck, error) {
-	if d.ChangeSetID == "" || o.ConsumerID == "" || previous == "" || !validDigest(proposal) || !validDigest(report) || domain.VerificationKey(key) == nil {
+	if (d.ChangeSetID == "") != (d.Rollout != nil) || o.ConsumerID == "" || previous == "" || !validDigest(proposal) || !validDigest(report) || domain.VerificationKey(key) == nil {
 		return ConsumerCheck{}, domain.InvalidInput("incomplete signed consumer check")
 	}
 	kind := "tessera.consumer-check.passed/v1"
@@ -106,17 +107,22 @@ func consumerCheck(d ReleaseDocument, o Obligation, previous, proposal, report, 
 		}
 		kind = "tessera.consumer-check.passed/v2"
 	}
+	var rollout string
+	if d.Rollout != nil {
+		kind, rollout = "tessera.rollout-check.passed/v1", d.ID
+	}
 	digest, err := submissionDigest(d, o)
 	if err != nil {
 		return ConsumerCheck{}, err
 	}
-	return ConsumerCheck{Type: kind, ConsumerCommits: commits, ChangeSetID: d.ChangeSetID, ConsumerID: o.ConsumerID,
+	return ConsumerCheck{Type: kind, ConsumerCommits: commits, ChangeSetID: d.ChangeSetID, RolloutID: rollout, ConsumerID: o.ConsumerID,
 		PreviousResponseID: previous, ProposalSHA256: proposal, SubmissionSHA256: digest, ReportSHA256: report, VerificationKey: key}, nil
 }
 
 func (r ReleaseReceipt) proposalObligation(expected, consumer string) (Obligation, error) {
 	raw, err := json.Marshal(r.Document)
-	if err != nil || r.Document.Version != 1 || r.ID == "" || r.Document.ID != r.ID || r.SHA256 != expected || checksum(raw) != expected || r.Document.Phase != "proposed" || r.Document.Decision != "pending" {
+	proposed := r.Document.Phase == "proposed" && r.Document.Rollout == nil || r.Document.Phase == "rollout" && r.Document.Rollout != nil
+	if err != nil || r.Document.Version != 1 || r.ID == "" || r.Document.ID != r.ID || r.SHA256 != expected || checksum(raw) != expected || !proposed || r.Document.Decision != "pending" {
 		return Obligation{}, fmt.Errorf("expected the original proposal and its independently retained digest")
 	}
 	for _, o := range r.Document.Obligations {

@@ -77,6 +77,16 @@ func (c *Coordinator) ReleaseStatusFrom(ctx context.Context, contract string, fr
 			if err := tx.reassessRelease(ctx, d, result); err != nil {
 				return nil, err
 			}
+			// Once the producer reopens deployment review, the original
+			// receipt alone can never clear a later block. This also covers
+			// clients predating the rollout flag and every sibling contract.
+			review, err := tx.loadRollout(ctx, r.ReceiptRef)
+			if err != nil {
+				return nil, err
+			}
+			if review != nil {
+				result.hold(ReleaseHold{Code: "rollout_required"})
+			}
 		}
 		result.Current = result.Reassessed && len(result.Holds) == 0
 		return result, nil

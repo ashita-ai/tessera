@@ -161,6 +161,9 @@ func serverJSON(ctx context.Context, method, baseURL, apiKey, path string, body,
 		if resp.StatusCode == http.StatusNotFound && strings.HasSuffix(req.URL.Path, "/release-status") {
 			return &commandError{Code: "RELEASE_STATUS_UNAVAILABLE", Message: "Check the server version and contract ID. The recorded receipt alone cannot confirm current status.", Status: resp.StatusCode}
 		}
+		if resp.StatusCode == http.StatusNotFound && (strings.HasSuffix(req.URL.Path, "/transition") || strings.HasSuffix(req.URL.Path, "/rollout") || strings.HasSuffix(req.URL.Path, "/rollout/respond")) {
+			return &commandError{Code: "ROLLOUT_UNAVAILABLE", Message: "Check the contract ID and server version. Direct rollout reviews require an upgraded registry. Keep deployment on hold.", Status: resp.StatusCode}
+		}
 		return fmt.Errorf("server returned HTTP %s: %s", resp.Status, strings.TrimSpace(string(raw)))
 	}
 	raw, err := io.ReadAll(resp.Body)

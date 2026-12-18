@@ -194,10 +194,55 @@ async function replay(project) {
   assert.deepEqual(direct.consumers.map(c => c.consumer), [reader]);
   assert.equal(direct.safe_to_ship, undefined);
   sizes.transition = bytes(direct);
-  console.log(JSON.stringify({ base, head, operation, reader_requests: 8, historical_gate: "pass",
+  // The intermediate approval covers different bytes. Exercise the
+  // direct rollout without changing the active contract or reusing it.
+  const rollout = ["release", "rollout", "--contract", final];
+  const from = ["--from-contract", contract.id];
+  const peek = cli(producer, [...rollout, "preview", ...from]);
+  assert.equal(peek.scope_sha256, direct.scope_sha256);
+  const start = [...rollout, "propose", ...from, "--sha256", direct.receipt.sha256,
+    "--scope-sha256", direct.scope_sha256, "--if-review", "none"];
+  assert.equal(cli(reader, start, 1).status, 403);
+  const opened = cli(producer, start);
+  const inspect = () => mcp(reader, "release", { section: "rollout", contract_id: final, from_contract_ids: [contract.id] });
+  const pending = await inspect();
+  assert.equal(pending.outstanding, 1);
+  assert.equal(pending.items[0].signed_conditions, 1);
+  const rolloutProposal = cli(reader, [...rollout, "show", "--proposal"], 0, "rollout.json");
+  assert.equal(rolloutProposal.sha256, pending.proposal.sha256);
+  const respond = [...rollout, "respond", "approved", "--consumer", services[reader],
+    "--proposal-sha256", rolloutProposal.sha256, "--if-response", "none", "--attestation"];
+  assert.match(cli(reader, [...respond, "proof.json"], 1).error, /attestation/);
+  save("later.yaml", later);
+  save("later.xml", exercise(next.values, "finished", true));
+  const statement = ["--file", "rollout.json", "--sha256", rolloutProposal.sha256, "--if-response", "none",
+    ...from, "--report", "later.xml", ...tests];
+  const attested = cli(null, ["release", "attest", ...statement, "--private-key", "private.pem", "--spec", "rest=later.yaml",
+    "--consumer", services[reader], "--consumer-commit", head], 0, "rollout-check.json");
+  assert.equal(attested.statement.rollout_id, rolloutProposal.id);
+  const trusted = ["--trusted-key", services[reader] + "=reader.pem", "--require-consumer-commit", readerPin(head)];
+  cli(null, ["release", "verify-check", ...statement, ...trusted, "--attestation", "rollout-check.json"]);
+  assert.equal(cli(producer, [...respond, "rollout-check.json"], 1).status, 403);
+  const closed = cli(reader, [...respond, "rollout-check.json"]);
+  const ready = await inspect();
+  assert.equal(ready.outstanding, 0);
+  assert.equal(ready.review_sha256, closed.review_sha256);
+  sizes.rollout = bytes(ready);
+  const ship = ["release", "gate", "--service", service, "--environment", "production", "--contract", final,
+    "--sha256", direct.receipt.sha256, ...from, ...trusted, "--report", "later.xml", ...tests, "--spec", "later.yaml"];
+  assert.equal(cli(producer, ship, 1).code, "RELEASE_REJECTED");
+  assert.equal(cli(producer, [...ship, "--rollout-sha256", opened.review_sha256], 1).code, "ROLLOUT_REJECTED");
+  const gateDirect = [...ship, "--rollout-sha256", closed.review_sha256];
+  assert.equal(cli(producer, [...gateDirect, "--require-consumer-commit", readerPin(base)], 1).code, "ROLLOUT_REJECTED");
+  assert(cli(producer, gateDirect).current);
+  cli(reader, [...rollout, "respond", "blocked", "--consumer", services[reader], "--proposal-sha256", rolloutProposal.sha256,
+    "--if-response", ready.items[0].previous_response_id]);
+  assert.equal(cli(producer, gateDirect, 1).code, "ROLLOUT_REJECTED");
+  assert.equal((await compareFrom(published)).receipt.sha256, direct.receipt.sha256);
+  console.log(JSON.stringify({ base, head, operation, reader_requests: 10, historical_gate: "pass",
     compatible_reviews: after.blocking_consumers, old_reader: "rejected", updated_reader: "approved",
     mixed_deployment: "rejected", verified_before_next_publication: true,
-    skipped_step_reviews: direct.blocking_consumers, response_bytes: sizes }));
+    skipped_step_reviews: direct.blocking_consumers, direct_rollout: "verified", retracted_rollout: "rejected", response_bytes: sizes }));
 }
 
 try {

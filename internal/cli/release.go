@@ -97,7 +97,7 @@ func newReleaseCmd() *cobra.Command {
 	show.Flags().StringVar(&review, "changeset", "", "ChangeSet ID (defaults to the publication)")
 	show.Flags().BoolVar(&proposed, "proposed", false, "Show original proposal evidence")
 	show.MarkFlagsMutuallyExclusive("receipt", "contract", "changeset")
-	root.AddCommand(show, newReleaseVerificationCmd(&format, false), newReleaseVerificationCmd(&format, true), newAttestCmd(), newVerifyCheckCmd(&format))
+	root.AddCommand(show, newReleaseVerificationCmd(&format, false), newReleaseVerificationCmd(&format, true), newAttestCmd(), newVerifyCheckCmd(&format), newRolloutCmd(&format))
 	return root
 }
 
@@ -107,12 +107,15 @@ func addDeploymentFlags(cmd *cobra.Command, b *coordinator.DeploymentBaselines) 
 }
 
 func newReleaseVerificationCmd(format *string, live bool) *cobra.Command {
-	var server, key, service, environment string
+	var server, key, service, environment, rollout string
 	var policy coordinator.ReleasePolicy
 	var file, spec, head string
 	var trustedKeys, reports, required, commits []string
 	cmd := &cobra.Command{Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if live && cmd.Flags().Changed("rollout-sha256") && strings.TrimSpace(rollout) == "" {
+				return fmt.Errorf("--rollout-sha256 requires the independently retained review digest")
+			}
 			if cmd.Flags().Changed("head") {
 				if spec == "" {
 					return fmt.Errorf("--head requires a tracked --spec")
@@ -173,13 +176,16 @@ func newReleaseVerificationCmd(format *string, live bool) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			if live && (service != r.Document.ServiceID || environment != r.Document.Environment) {
+				return &commandError{Code: "RELEASE_REJECTED", Message: "publication does not match the expected service ID and environment"}
+			}
+			if live && rollout != "" {
+				return checkLiveRollout(cmd, server, key, r, policy, rollout, *format, commits)
+			}
 			if err := r.Verify(policy); err != nil {
 				return &commandError{Code: "RELEASE_REJECTED", Message: err.Error()}
 			}
 			if live {
-				if service != r.Document.ServiceID || environment != r.Document.Environment {
-					return &commandError{Code: "RELEASE_REJECTED", Message: "publication does not match the expected service ID and environment"}
-				}
 				return checkLiveRelease(cmd, server, key, policy.ContractID, r, *format, commits)
 			}
 			if *format == "json" {
@@ -197,6 +203,7 @@ func newReleaseVerificationCmd(format *string, live bool) *cobra.Command {
 		addServerFlags(cmd, &server, &key)
 		cmd.Flags().StringVar(&service, "service", "", "Exact producer service ID (required)")
 		cmd.Flags().StringVar(&environment, "environment", "", "Expected environment (required)")
+		cmd.Flags().StringVar(&rollout, "rollout-sha256", "", "Verify the separate direct rollout and all its responses against this pinned review digest")
 	} else {
 		cmd.Use = "verify"
 		cmd.Short = "Check a saved JSON publication offline against a pinned digest and contract ID"
@@ -254,6 +261,10 @@ func checkLiveRelease(cmd *cobra.Command, server, key, id string, r *coordinator
 		fmt.Fprintf(out, "%s · %s in %s · %d interface(s) · %s\n", verdict, d.Service, d.Environment, s.Interfaces, s.CheckedAt.Format(time.RFC3339Nano))
 		printCheckedCommits(cmd, commits)
 		for _, h := range s.Holds {
+			if h.Code == "rollout_required" {
+				fmt.Fprintln(out, "  rollout_required  Inspect release rollout show and verify the latest review with --rollout-sha256.")
+				continue
+			}
 			fmt.Fprintf(out, "  %s", h.Code)
 			for _, item := range [][2]string{{"interface", h.InterfaceID}, {"active contract", h.ActiveContractID}, {"consumer", h.ConsumerID}, {"operation", h.Operation}, {"field", h.Field}, {"condition", h.ConditionID}, {"source", h.Source}, {"site", h.CallSite}} {
 				if item[1] != "" {

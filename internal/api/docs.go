@@ -340,6 +340,8 @@ const apiDocsHTML = `<!doctype html>
       <div class="endpoint"><div class="ep-head"><span class="method GET">GET</span><code class="path">/api/v1/contracts/{id}</code></div><p class="desc">Retrieve an immutable published contract revision.</p></div>
       <div class="endpoint"><div class="ep-head"><span class="method GET">GET</span><code class="path">/api/v1/contracts/{id}/release</code></div><p class="desc">Retrieve the recorded decision and evidence for the entire publication. Use <code>/api/v1/releases/{id}</code> for an exact receipt ID.</p></div>
       <div class="endpoint"><div class="ep-head"><span class="method GET">GET</span><code class="path">/api/v1/contracts/{id}/release-status</code></div><p class="desc">Recheck published versions, owners and current consumer requirements. Read <code>current</code> and <code>holds</code> even on HTTP 200. Use <code>tessera release gate</code> to enforce independent deployment requirements.</p></div>
+      <div class="endpoint"><div class="ep-head"><span class="method GET">GET</span><code class="path">/api/v1/contracts/{id}/transition</code></div><p class="desc">Preview a direct deployment with one <code>from_contract_id</code> or <code>initial_interface</code> per interface.</p></div>
+      <div class="endpoint"><div class="ep-head"><span class="method POST">POST</span><code class="path">/api/v1/contracts/{id}/rollout</code></div><p class="desc">As the producer team, open a separate rollout review pinned to the preview. Read it with GET. Each consumer responds at <code>/rollout/respond</code>. Run <code>release gate --rollout-sha256</code> before deployment.</p></div>
       <div class="endpoint"><div class="ep-head"><span class="method POST">POST</span><code class="path">/api/v1/diff</code></div><p class="desc">Stateless protocol-native diff between any two OpenAPI, Protobuf, or GraphQL specs (plus optional SLO guarantees).</p></div>
     </section>
 
@@ -691,6 +693,65 @@ paths:
       responses:
         "200": { description: Original proposal or publication receipt }
         "404": { description: No recorded receipt }
+  /api/v1/contracts/{id}/transition:
+    get:
+      summary: Preview the direct transition from deployed contracts
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: from_contract_id, in: query, schema: { type: array, items: { type: string } } }
+        - { name: initial_interface, in: query, schema: { type: array, items: { type: string } } }
+      responses:
+        "200": { description: Direct comparison with scope_sha256 and consumer evidence }
+        "400": { description: Invalid or missing deployment baselines }
+        "409": { description: Publication changed or baseline unreadable }
+  /api/v1/contracts/{id}/rollout:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string } }
+    get:
+      summary: Inspect the latest direct review of the atomic publication
+      responses:
+        "200": { description: Proposal and decisions with review_sha256, scope_current and outstanding consumer IDs }
+        "404": { description: No rollout review }
+    post:
+      summary: Start a fresh direct deployment review as the producer team
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [publication_sha256, scope_sha256, expected_review]
+              properties:
+                publication_sha256: { type: string }
+                scope_sha256: { type: string }
+                expected_review: { type: string, description: Current review digest or none }
+                from_contract_ids: { type: array, items: { type: string } }
+                initial_interfaces: { type: array, items: { type: string } }
+      responses:
+        "201": { description: New proposal without prior approvals }
+        "409": { description: Stale review or incomplete evidence }
+  /api/v1/contracts/{id}/rollout/respond:
+    post:
+      summary: Respond to the rollout as the consumer team
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [consumer_id, proposal_sha256, previous_response_id, response]
+              properties:
+                consumer_id: { type: string }
+                proposal_sha256: { type: string }
+                previous_response_id: { type: string, description: Previous decision ID or none }
+                response: { type: string, enum: [approved, blocked] }
+                attestations: { type: array, items: { type: object } }
+      responses:
+        "200": { description: Updated rollout review }
+        "403": { description: Requires the current consumer team }
+        "409": { description: Stale decision or review }
   /api/v1/contracts/{id}/release-status:
     get:
       summary: Recheck the published group against the current registry

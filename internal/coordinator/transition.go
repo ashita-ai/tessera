@@ -11,9 +11,10 @@ import (
 )
 
 // Transition explains one publication compared directly to the contracts
-// supplied by the deployer. It cannot issue tokens, count prior approvals
-// as consent for a different rollout or authorize a deployment.
+// supplied by the deployer. Its digest is a precondition
+// for opening a review. It never grants consent or authorizes deployment.
 type Transition struct {
+	ScopeSHA256         string           `json:"scope_sha256"`
 	Receipt             ReceiptRef       `json:"receipt"`
 	ContractID          string           `json:"contract_id"`
 	ServiceID           string           `json:"service_id"`
@@ -52,51 +53,83 @@ func (c *Coordinator) DeploymentTransition(ctx context.Context, contract string,
 		if err != nil {
 			return nil, err
 		}
-		d := r.Document
-		var status ReleaseStatus
-		if err := tx.checkActive(ctx, d, &status); err != nil {
-			return nil, err
-		}
-		if len(status.Holds) > 0 {
-			return nil, domain.Conflict("RELEASE_CHANGED", "The producer or active publication has changed. Check section=current without deployment pins.")
-		}
-		inputs, err := tx.deployedContracts(ctx, d, from)
+		comparison, err := tx.compareRollout(ctx, contract, r, from)
 		if err != nil {
 			return nil, err
 		}
-		res := &Transition{Receipt: r.ReceiptRef, ContractID: contract, ServiceID: d.ServiceID, Environment: d.Environment, CheckedAt: time.Now().UTC(), PublicationDecision: d.Decision, BaselinesMatch: true}
-		var changes []domain.InterfaceChange
-		for _, i := range d.Interfaces {
-			pair := TransitionPair{ID: i.ID, Name: i.Name, ReviewedFrom: i.BaselineContractID, To: i.ContractID}
-			i.BaselineContractID, i.BaselineVersion = "", ""
-			if old := inputs[i.ID]; old != nil {
-				i.BaselineContractID, i.BaselineVersion = old.ID, old.Version
-				pair.From = old.ID
-			}
-			if pair.ReviewedFrom != pair.From {
-				res.BaselinesMatch = false
-			}
-			ch, _, err := tx.publishedTransition(ctx, d.ServiceID, i)
-			if err != nil {
-				return nil, err
-			}
-			pair.Breaking = ch.Diff.IsBreaking
-			res.Interfaces = append(res.Interfaces, pair)
-			changes = append(changes, ch)
-		}
-		current, evidence, err := tx.computeAffectedServices(ctx, d.ServiceID, changes, inputs)
-		if err != nil {
-			return nil, err
-		}
-		res.Findings, res.Breaking, _ = checkFindings(changes, math.MaxInt)
-		res.Consumers, res.Blocking, res.Signed = checkConsumers(current)
-		res.Gaps = evidence.gaps
-		res.Evidence = evidence.release
-		res.Evidence.HasActiveDependencies = evidence.hasDependencies
-		res.Evidence.HasObservedTraffic = evidence.hasTraffic
-		res.Evidence.UnknownCallers = tx.unknownCallers(res.Breaking != 0, evidence)
-		return res, nil
+		return &comparison.Transition, nil
 	})
+}
+
+type rolloutComparison struct {
+	Transition
+	interfaces []ReleaseInterface
+	affected   []domain.AffectedService
+}
+
+// Use the same direct comparison for an agent's preview, the producer's
+// request, each consumer response and the last check before deployment.
+func (tx *Coordinator) compareRollout(ctx context.Context, contract string, r *ReleaseReceipt, from DeploymentBaselines) (*rolloutComparison, error) {
+	d := r.Document
+	var status ReleaseStatus
+	if err := tx.checkActive(ctx, d, &status); err != nil {
+		return nil, err
+	}
+	if len(status.Holds) > 0 {
+		return nil, domain.Conflict("RELEASE_CHANGED", "The producer or active publication has changed. Check section=current without deployment pins.")
+	}
+	inputs, err := tx.deployedContracts(ctx, d, from)
+	if err != nil {
+		return nil, err
+	}
+	res := &Transition{Receipt: r.ReceiptRef, ContractID: contract, ServiceID: d.ServiceID, Environment: d.Environment, CheckedAt: time.Now().UTC(), PublicationDecision: d.Decision, BaselinesMatch: true}
+	var changes []domain.InterfaceChange
+	var interfaces []ReleaseInterface
+	var checked []CheckedInterface
+	for _, i := range d.Interfaces {
+		pair := TransitionPair{ID: i.ID, Name: i.Name, ReviewedFrom: i.BaselineContractID, To: i.ContractID}
+		i.BaselineContractID, i.BaselineVersion = "", ""
+		if old := inputs[i.ID]; old != nil {
+			i.BaselineContractID, i.BaselineVersion = old.ID, old.Version
+			pair.From = old.ID
+		}
+		if pair.ReviewedFrom != pair.From {
+			res.BaselinesMatch = false
+		}
+		ch, _, err := tx.publishedTransition(ctx, d.ServiceID, i)
+		if err != nil {
+			return nil, err
+		}
+		i.Breaking = ch.Diff.IsBreaking
+		interfaces = append(interfaces, i)
+		item := CheckedInterface{ReleaseInterface: i}
+		if old := inputs[i.ID]; old != nil {
+			item.BaselineSourceSHA256 = checksum([]byte(old.RawSpec))
+		}
+		checked = append(checked, item)
+		pair.Breaking = ch.Diff.IsBreaking
+		res.Interfaces = append(res.Interfaces, pair)
+		changes = append(changes, ch)
+	}
+	current, evidence, err := tx.computeAffectedServices(ctx, d.ServiceID, changes, inputs)
+	if err != nil {
+		return nil, err
+	}
+	res.Findings, res.Breaking, _ = checkFindings(changes, math.MaxInt)
+	res.Consumers, res.Blocking, res.Signed = checkConsumers(current)
+	res.Gaps = evidence.gaps
+	res.Evidence = evidence.release
+	res.Evidence.HasActiveDependencies = evidence.hasDependencies
+	res.Evidence.HasObservedTraffic = evidence.hasTraffic
+	res.Evidence.UnknownCallers = tx.unknownCallers(res.Breaking != 0, evidence)
+
+	// Counts and dates may change while the consumer runs tests.
+	// Keep the full diff, resolved versions and approval scope pinned.
+	res.ScopeSHA256, err = checkToken(CheckResult{ServiceID: d.ServiceID, CheckedInterfaces: checked, Changes: changes, AffectedServices: current, CoverageGaps: evidence.gaps}, &domain.Service{OwnerTeamID: d.OwnerTeamID, Environment: d.Environment}, false, nil)
+	if err != nil {
+		return nil, err
+	}
+	return &rolloutComparison{Transition: *res, interfaces: interfaces, affected: current}, nil
 }
 
 func (c *Coordinator) deployedContracts(ctx context.Context, d ReleaseDocument, from DeploymentBaselines) (map[string]*domain.Contract, error) {

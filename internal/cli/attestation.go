@@ -247,7 +247,11 @@ func readAttestations(files []string, change, consumer, previous string) ([]coor
 		if decoder.Decode(&proof) != nil || decoder.Decode(new(any)) != io.EOF || proof.Signature == "" {
 			return nil, fmt.Errorf("expected a JSON statement from tessera release attest")
 		}
-		if proof.Statement.ChangeSetID != change || proof.Statement.ConsumerID != consumer || proof.Statement.PreviousResponseID != previous {
+		if change == "" {
+			if proof.Statement.RolloutID == "" || proof.Statement.ChangeSetID != "" || proof.Statement.ConsumerID != consumer || proof.Statement.PreviousResponseID != previous {
+				return nil, fmt.Errorf("attestation must match the rollout, --consumer ID and --if-response")
+			}
+		} else if proof.Statement.ChangeSetID != change || proof.Statement.RolloutID != "" || proof.Statement.ConsumerID != consumer || proof.Statement.PreviousResponseID != previous {
 			return nil, fmt.Errorf("attestation must match the exact ChangeSet ID, --consumer ID and --if-response")
 		}
 		proofs = append(proofs, proof)

@@ -51,9 +51,9 @@ type releasePage struct {
 func (s *Server) release(ctx context.Context, args map[string]any, limit, offset int) (any, error) {
 	arg := func(k string) string { v, _ := args[k].(string); return strings.TrimSpace(v) }
 	lookup := store.ReleaseLookup{ID: arg("receipt_id"), ContractID: arg("contract_id"), ChangeSetID: arg("changeset_id"), Phase: arg("phase")}
-	if arg("section") == "current" || arg("section") == "transition" {
+	if arg("section") == "current" || arg("section") == "transition" || arg("section") == "rollout" {
 		if lookup.ContractID == "" || lookup.ID != "" || lookup.ChangeSetID != "" || lookup.Phase != "" || arg("consumer_id") != "" || arg("operation") != "" || arg("interface_id") != "" {
-			return nil, domain.InvalidInput("current and transition require a published contract_id without filters")
+			return nil, domain.InvalidInput("current, transition and rollout require a published contract_id without filters")
 		}
 		readList := func(name string) []string {
 			values, _ := args[name].([]any)
@@ -64,6 +64,9 @@ func (s *Server) release(ctx context.Context, args map[string]any, limit, offset
 			return out
 		}
 		deployed := coordinator.DeploymentBaselines{ContractIDs: readList("from_contract_ids"), InitialInterfaces: readList("initial_interfaces")}
+		if arg("section") == "rollout" {
+			return s.rollout(ctx, lookup.ContractID, arg("expected_sha256"), arg("expected_status"), deployed, limit, offset)
+		}
 		if arg("section") == "transition" {
 			return s.transition(ctx, lookup.ContractID, arg("expected_sha256"), arg("expected_status"), deployed, limit, offset)
 		}
@@ -182,6 +185,11 @@ func (s *Server) currentRelease(ctx context.Context, contract, digest, expected 
 	}
 	if !status.Current {
 		p.Guidance = "Hold deployment. Check the active contracts and review changes with the affected owners."
+		for _, h := range status.Holds {
+			if h.Code == "rollout_required" {
+				p.Guidance = "Hold deployment. Inspect section=rollout with deployment pins. The original publication cannot substitute for the current rollout review."
+			}
+		}
 	}
 	// Recheck the entire publication on every page. The receipt stays the
 	// same when a caller appears, so it cannot pin the live hold list.
