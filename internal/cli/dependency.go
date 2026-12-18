@@ -133,7 +133,7 @@ Use off to remove the extra condition. Standard breaking-change checks still app
 	condition.Flags().StringVar(&verificationKey, "verification-key", "", "Ed25519 public key file in PKIX PEM format")
 	condition.Flags().StringVar(&expectedCondition, "if-condition", "", "Current condition ID (required to edit or remove signed conditions)")
 	condition.Flags().StringVar(&updated, "if-updated-at", "", "Require this exact declaration timestamp")
-	cmd.AddCommand(list, declare, condition)
+	cmd.AddCommand(list, declare, condition, inspectAgreementCmd(&server, &key, &format))
 	return cmd
 }
 

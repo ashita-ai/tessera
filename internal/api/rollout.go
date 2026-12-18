@@ -28,7 +28,7 @@ func (s *Server) handleRolloutArchive(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleRollout(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
-	status, err := s.coordinator.CurrentRollout(r.Context(), r.PathValue("contract"))
+	status, err := s.coordinator.CurrentRollout(r.Context(), r.PathValue("contract"), r.URL.Query()["agreement_id"]...)
 	if err != nil {
 		writeErr(w, err)
 		return

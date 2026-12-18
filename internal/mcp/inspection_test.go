@@ -51,6 +51,26 @@ func TestInspectSectionsAndStaleEvidence(t *testing.T) {
 		}
 	}
 	const name = "tessera_inspect_service"
+	terms := map[string]any{"service": "catalog", "section": "terms", "dependency_id": declared.ID, "limit": 3}
+	var before termsPage
+	if text := call(t, s, name, terms, &before); len(text) > 1450 || before.Total != 19 || before.Next == nil || before.Next.Expected != before.InspectionID || before.All || len(before.Terms.UsedFields) != 3 || len(before.InspectionID) != 64 {
+		t.Fatal(text)
+	}
+	next := map[string]any{"service": producer.ID, "section": "terms", "dependency_id": declared.ID, "limit": 3, "offset": 3, "expected_inspection": before.InspectionID}
+	var second termsPage
+	call(t, s, name, next, &second)
+	if second.InspectionID != before.InspectionID || second.Offset != 3 || second.Terms.UsedFields[0] == before.Terms.UsedFields[0] {
+		t.Fatal(second)
+	}
+	for _, args := range []map[string]any{
+		{"service": "archive", "section": "terms", "dependency_id": declared.ID},
+		{"service": "catalog", "section": "terms", "dependency_id": declared.ID, "offset": 1},
+		{"service": "catalog", "section": "terms", "consumer_id": buyer.ID},
+	} {
+		if got := call(t, s, name, args, nil); !strings.Contains(got, "INVALID_INPUT") {
+			t.Fatal(got)
+		}
+	}
 	type page struct {
 		ID       string `json:"inspection_id"`
 		Total    int
@@ -88,6 +108,14 @@ func TestInspectSectionsAndStaleEvidence(t *testing.T) {
 	}
 	if msg := call(t, s, name, first.Next, nil); !strings.Contains(msg, "INSPECTION_CHANGED") {
 		t.Fatal(msg)
+	}
+	if msg := call(t, s, name, next, nil); !strings.Contains(msg, "AGREEMENT_CHANGED") {
+		t.Fatal(msg)
+	}
+	var current termsPage
+	call(t, s, name, terms, &current)
+	if current.InspectionID == before.InspectionID || current.Terms.Condition == nil || current.Terms.Condition.VerificationKey != key {
+		t.Fatal(current)
 	}
 	changed := read(q)
 	if changed.ID == first.ID || changed.Summary.Signed != 1 || changed.Summary.Conditions != 1 || !strings.Contains(string(changed.Items[0]), buyer.ID) {

@@ -14,19 +14,20 @@ import (
 // ReleaseStatus is a point-in-time check of the registry. It makes no claim
 // about deployment state and never changes a historical decision.
 type ReleaseStatus struct {
-	CallerChanges      *CallerChanges `json:"caller_changes,omitempty"`
-	Receipt            ReceiptRef     `json:"receipt"`
-	CheckedAt          time.Time      `json:"checked_at"`
-	ContractID         string         `json:"contract_id"`
-	ServiceID          string         `json:"service_id"`
-	Environment        string         `json:"environment"`
-	Decision           string         `json:"decision"`
-	Interfaces         int            `json:"interfaces"`
-	Current            bool           `json:"current"`
-	Reassessed         bool           `json:"reassessed"`
-	Required           int            `json:"required"`
-	HasObservedTraffic bool           `json:"has_observed_traffic"`
-	Holds              []ReleaseHold  `json:"holds"`
+	AgreementDigests   map[string]string `json:"agreement_sha256,omitempty"`
+	CallerChanges      *CallerChanges    `json:"caller_changes,omitempty"`
+	Receipt            ReceiptRef        `json:"receipt"`
+	CheckedAt          time.Time         `json:"checked_at"`
+	ContractID         string            `json:"contract_id"`
+	ServiceID          string            `json:"service_id"`
+	Environment        string            `json:"environment"`
+	Decision           string            `json:"decision"`
+	Interfaces         int               `json:"interfaces"`
+	Current            bool              `json:"current"`
+	Reassessed         bool              `json:"reassessed"`
+	Required           int               `json:"required"`
+	HasObservedTraffic bool              `json:"has_observed_traffic"`
+	Holds              []ReleaseHold     `json:"holds"`
 }
 
 type ReleaseHold struct {
@@ -50,7 +51,7 @@ func (c *Coordinator) ReleaseStatus(ctx context.Context, contract string) (*Rele
 	return c.ReleaseStatusFrom(ctx, contract, DeploymentBaselines{})
 }
 
-func (c *Coordinator) ReleaseStatusFrom(ctx context.Context, contract string, from DeploymentBaselines) (*ReleaseStatus, error) {
+func (c *Coordinator) ReleaseStatusFrom(ctx context.Context, contract string, from DeploymentBaselines, agreementIDs ...string) (*ReleaseStatus, error) {
 	return readSnapshot(ctx, c, func(tx *Coordinator) (*ReleaseStatus, error) {
 		r, err := tx.GetReceipt(ctx, store.ReleaseLookup{ContractID: contract})
 		if err != nil {
@@ -78,6 +79,10 @@ func (c *Coordinator) ReleaseStatusFrom(ctx context.Context, contract string, fr
 				result.hold(ReleaseHold{Code: "rollout_required"})
 				result.Current = false
 			}
+		}
+		result.AgreementDigests, err = tx.agreementDigests(ctx, d.ServiceID, agreementIDs)
+		if err != nil {
+			return nil, err
 		}
 		return result, nil
 	})

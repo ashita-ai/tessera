@@ -174,22 +174,26 @@ func newRolloutCmd(format *string) *cobra.Command {
 
 func checkLiveRollout(cmd *cobra.Command, server, key string, publication *coordinator.ReleaseReceipt, p coordinator.ReleasePolicy, expected, format string, commits []string, callers callerPolicy) error {
 	var s coordinator.RolloutStatus
-	path := "/api/v1/contracts/" + url.PathEscape(p.ContractID) + "/rollout"
+	path := "/api/v1/contracts/" + url.PathEscape(p.ContractID) + "/rollout" + callers.pins.query()
 	if err := serverJSON(cmd.Context(), http.MethodGet, server, key, path, nil, &s); err != nil {
 		return err
 	}
 	if err := s.Verify(publication, p, expected); err != nil {
 		return &commandError{Code: "ROLLOUT_REJECTED", Message: err.Error()}
 	}
+	if err := callers.pins.check(s.AgreementDigests); err != nil {
+		return err
+	}
 	if err := callers.check(s.CallerChanges); err != nil {
 		return err
 	}
 	if format == "json" {
-		return writeJSON(cmd.OutOrStdout(), map[string]any{"current": true, "caller_changes": s.CallerChanges, "require_breaking_callers": callers.breaking, "freeze_callers": callers.freeze, "require_caller_conditions": callers.conditions, "checked_at": s.CheckedAt, "contract_id": p.ContractID, "receipt": publication.ReceiptRef, "rollout": s.Review.Proposal.ReceiptRef, "rollout_event_id": s.Review.EventID(), "review_sha256": s.SHA256, "deployment_baselines_checked": true, "checked_consumer_commits": commits, "checked_interfaces": slices.Sorted(maps.Keys(p.Sources))})
+		return writeJSON(cmd.OutOrStdout(), map[string]any{"current": true, "agreement_sha256": s.AgreementDigests, "caller_changes": s.CallerChanges, "require_breaking_callers": callers.breaking, "freeze_callers": callers.freeze, "require_caller_conditions": callers.conditions, "checked_at": s.CheckedAt, "contract_id": p.ContractID, "receipt": publication.ReceiptRef, "rollout": s.Review.Proposal.ReceiptRef, "rollout_event_id": s.Review.EventID(), "review_sha256": s.SHA256, "deployment_baselines_checked": true, "checked_consumer_commits": commits, "checked_interfaces": slices.Sorted(maps.Keys(p.Sources))})
 	}
 	fmt.Fprintf(cmd.OutOrStdout(), "Current · direct rollout %s · %s · %s · %d approved consumers\n", s.Review.Proposal.ID, publication.Document.Service, publication.Document.Environment, len(s.Review.Decisions))
 	printCheckedInputs(cmd, p, commits)
 	printCallerChanges(cmd.OutOrStdout(), s.CallerChanges)
+	callers.pins.print(cmd.OutOrStdout())
 	fmt.Fprintf(cmd.OutOrStdout(), "Rollout event  %s\n", s.Review.EventID())
 	return nil
 }

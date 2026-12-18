@@ -7,7 +7,10 @@ import (
 	"github.com/ashita-ai/tessera/internal/coordinator"
 )
 
-type callerPolicy struct{ freeze, conditions, breaking bool }
+type callerPolicy struct {
+	freeze, conditions, breaking bool
+	pins                         agreementPins
+}
 
 func (p callerPolicy) check(c *coordinator.CallerChanges) error {
 	if p.breaking {

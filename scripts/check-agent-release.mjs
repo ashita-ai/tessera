@@ -77,10 +77,14 @@ async function replay(project) {
   function declare(role, op, signed) {
     const dep = cli(role, ["dependency", "declare", "--producer", service, "--consumer", services[role],
       "--interface", contract.interface_id, "--operation", op]);
-    cli(role, ["dependency", "condition", dep.id, "--if-updated-at", dep.updated_at, "--trigger",
+    return cli(role, ["dependency", "condition", dep.id, "--if-updated-at", dep.updated_at, "--trigger",
       ...(signed ? ["signed_operation_change", "--verification-key", "reader.pem"] : ["operation_change"])]);
   }
-  declare("monitor", control, false);
+  const monitor = declare("monitor", control, false);
+  const standing = cli("monitor", ["dependency", "inspect", monitor.id]);
+  assert.equal(standing.terms.operation, control);
+  assert.equal(standing.terms.release_condition.id, monitor.release_condition.id);
+  const pin = ["--require-agreement", monitor.id + "=" + standing.sha256];
   const before = await check(next.raw);
   assert(before.safe_to_ship && !before.requires_proposal);
   declare(reader, operation, true);
@@ -212,6 +216,8 @@ async function replay(project) {
   assert(protectedRelease.require_breaking_callers);
   assert.equal(protectedRelease.caller_changes.agreements.conditioned, 1);
   assert(protectedRelease.require_caller_conditions);
+  const standingGate = cli(producer, [...gate, ...gateBuilds, strict, ...pin], 0, undefined, "json", project.dir);
+  assert.equal(standingGate.agreement_sha256[monitor.id], standing.sha256);
   assert.deepEqual(current.checked_consumer_commits, [readerPin(head)]);
   const coverage = (target, commits, pins = {}) => mcp(producer, "release", {
     section: "readers", contract_id: target, from_contract_ids: [contract.id],
@@ -297,6 +303,22 @@ async function replay(project) {
   const frozen = [...gateDirect, "--freeze-callers"];
   assert(cli(producer, frozen).current);
   assert(cli(producer, [...gateDirect, strict, "--require-breaking-callers"]).current);
+  const live = cli(producer, [...frozen, strict, ...pin]);
+  assert.equal(live.agreement_sha256[monitor.id], standing.sha256);
+  const monitorTerms = await mcp("monitor", "inspect_service", { service, section: "terms", dependency_id: monitor.id, expected_inspection: standing.sha256});
+  assert.equal(monitorTerms.inspection_id, standing.sha256);
+  assert.equal(monitorTerms.terms.consumer_id, services.monitor);
+  sizes.terms = bytes(monitorTerms);
+  assert(sizes.terms < 1400);
+  // Losing a rule on an unchanged operation is invisible to a transition-only
+  // check. Retaining the monitor's original terms catches both its removal
+  // and its replacement even when the new trigger has the same spelling.
+  const off = cli("monitor", ["dependency", "condition", monitor.id, "--if-updated-at", monitor.updated_at, "--trigger", "off"]);
+  assert(cli(producer, [...frozen, strict]).current);
+  assert.equal(cli(producer, [...frozen, strict, ...pin], 1).code, "AGREEMENT_CHANGED");
+  const again = cli("monitor", ["dependency", "condition", off.id, "--if-updated-at", off.updated_at, "--trigger", "operation_change"]);
+  assert.notEqual(again.release_condition.id, monitor.release_condition.id);
+  assert.equal(cli(producer, [...gateDirect, ...pin], 1).code, "AGREEMENT_CHANGED");
   // Monitor already consumes another operation. It now declares a link
   // on the changed route, without requesting another approval.
   cli("monitor", ["dependency", "declare", "--producer", service, "--consumer", services.monitor,
@@ -355,7 +377,8 @@ async function replay(project) {
   console.log(JSON.stringify({ base, head, operation, reader_requests: 10, historical_gate: "pass",
     compatible_reviews: after.blocking_consumers, old_reader: "rejected", updated_reader: "ready", producer_confirmed: true,
     mixed_deployment: "rejected", missing_build_cases: "rejected", verified_before_next_publication: true, late_caller_freeze: "rejected",
-    skipped_step_reviews: direct.blocking_consumers, direct_rollout: "verified", retracted_rollout: "rejected", response_bytes: sizes }));
+    skipped_step_reviews: direct.blocking_consumers, direct_rollout: "verified", removed_agreement: "rejected",
+    replaced_agreement: "rejected", retracted_rollout: "rejected", response_bytes: sizes }));
 }
 
 try {

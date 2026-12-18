@@ -144,6 +144,7 @@ func (s *Server) buildRouter() http.Handler {
 	mux.HandleFunc("GET /api/v1/topology/blast-radius/{id}", s.handleBlastRadius)
 	mux.HandleFunc("GET /api/v1/topology/drift", s.handleDrift)
 	mux.HandleFunc("GET /api/v1/dependencies", s.handleListDependencies)
+	mux.HandleFunc("GET /api/v1/dependencies/{id}/agreement", s.handleAgreement)
 	mux.HandleFunc("POST /api/v1/dependencies", s.handleUpsertDependency)
 	mux.HandleFunc("POST /api/v1/dependencies/{id}/release-condition", s.handleReleaseCondition)
 	mux.HandleFunc("DELETE /api/v1/dependencies/{id}", s.handleDeleteDependency)

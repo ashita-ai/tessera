@@ -10,6 +10,16 @@ import (
 	"github.com/ashita-ai/tessera/internal/store"
 )
 
+func (s *Server) handleAgreement(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	agreement, err := s.coordinator.Agreement(r.Context(), r.PathValue("id"))
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, agreement)
+}
+
 // Keep condition edits separate from ordinary declaration upserts. A client
 // syncing projections must never implicitly opt a consumer in or out.
 func (s *Server) handleReleaseCondition(w http.ResponseWriter, r *http.Request) {

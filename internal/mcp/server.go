@@ -363,10 +363,14 @@ func (s *Server) callTool(ctx context.Context, name string, args map[string]any)
 			if args["max_operations"] != nil {
 				return nil, domain.InvalidInput("use limit and offset to page a section instead of max_operations")
 			}
-			return inspectSection(ctx, s.store, inspectionRequest{
+			req := inspectionRequest{
 				Service: serviceID, Section: section, Expected: str("expected_inspection"),
 				Dependency: str("dependency_id"), Consumer: str("consumer_id"), Interface: str("interface_id"), Filter: str("operation_filter"), Limit: integer("limit", 8), Offset: integer("offset", 0),
-			})
+			}
+			if section == "terms" {
+				return s.inspectTerms(ctx, req)
+			}
+			return inspectSection(ctx, s.store, req)
 		}
 		if args["expected_inspection"] != nil || args["consumer_id"] != nil || args["interface_id"] != nil || args["dependency_id"] != nil {
 			return nil, domain.InvalidInput("specify an inspection section with expected_inspection, consumer_id, interface_id or dependency_id")

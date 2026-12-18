@@ -52,12 +52,13 @@ type RolloutReview struct {
 }
 
 type RolloutStatus struct {
-	CallerChanges *CallerChanges `json:"caller_changes,omitempty"`
-	Review        RolloutReview  `json:"review"`
-	SHA256        string         `json:"review_sha256"`
-	CheckedAt     time.Time      `json:"checked_at"`
-	ScopeCurrent  bool           `json:"scope_current"`
-	Outstanding   []string       `json:"outstanding"`
+	AgreementDigests map[string]string `json:"agreement_sha256,omitempty"`
+	CallerChanges    *CallerChanges    `json:"caller_changes,omitempty"`
+	Review           RolloutReview     `json:"review"`
+	SHA256           string            `json:"review_sha256"`
+	CheckedAt        time.Time         `json:"checked_at"`
+	ScopeCurrent     bool              `json:"scope_current"`
+	Outstanding      []string          `json:"outstanding"`
 }
 
 func (r *RolloutReview) digest() (string, error) {
@@ -273,13 +274,21 @@ func (c *Coordinator) RespondRollout(ctx context.Context, contract string, in Ro
 	})
 }
 
-func (c *Coordinator) CurrentRollout(ctx context.Context, contract string) (*RolloutStatus, error) {
+func (c *Coordinator) CurrentRollout(ctx context.Context, contract string, agreementIDs ...string) (*RolloutStatus, error) {
 	return readSnapshot(ctx, c, func(tx *Coordinator) (*RolloutStatus, error) {
 		pub, err := tx.GetReceipt(ctx, store.ReleaseLookup{ContractID: contract})
 		if err != nil {
 			return nil, err
 		}
-		return tx.rolloutStatus(ctx, pub, contract)
+		status, err := tx.rolloutStatus(ctx, pub, contract)
+		if err != nil {
+			return nil, err
+		}
+		status.AgreementDigests, err = tx.agreementDigests(ctx, pub.Document.ServiceID, agreementIDs)
+		if err != nil {
+			return nil, err
+		}
+		return status, nil
 	})
 }
 
