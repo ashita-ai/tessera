@@ -1,0 +1,166 @@
+// Trace an actual Airflow revision through a synthetic release.
+// Never execute a project's code, install its dependencies or use a shared server.
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { createHash, generateKeyPairSync } from "node:crypto";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { publicProject } from "./lib/public-project.mjs";
+import { releaseFixture } from "./lib/release-fixture.mjs";
+
+const binary = resolve(process.env.TESSERA_BIN || "bin/tessera");
+const temp = mkdtempSync(join(tmpdir(), "tessera-agent-release-"));
+const { run, team, request, connection, services, mcp, cli, save, env } = releaseFixture(binary, temp);
+const producer = "airflow-core";
+const reader = "strict-reader";
+const operation = "GET /api/v2/triggers";
+const control = "GET /api/v2/version";
+const head = "6e860845b61409a5bf622b648bb5995284732e70";
+const spec = "airflow-core/src/airflow/api_fastapi/core_api/openapi/v2-rest-api-generated.yaml";
+const models = "airflow-ctl/src/airflowctl/api/datamodels/generated.py";
+const bytes = obj => Buffer.byteLength(JSON.stringify(obj));
+
+// Limit the reader model to a strict check of two status fields. Confirm the
+// binding at both revisions so a moved or untyped field breaks this fixture.
+function members(source) {
+  const block = name => source.split("class " + name + "(")[1].split("\nclass ")[0];
+  assert.match(block("TriggerCollectionResponse"), /triggers: Annotated\[list\[TriggerDetailResponse\]/);
+  assert.match(block("AssetCollectionResponse"), /assets: Annotated\[list\[AssetResponse\]/);
+  assert.match(block("AssetResponse"), /watchers: Annotated\[list\[AssetWatcherResponse\]/);
+  for (const name of ["TriggerDetailResponse", "AssetWatcherResponse"]) {
+    assert.match(block(name), /status: Annotated\[\s*TriggerStatus,/);
+  }
+  return [...block("TriggerStatus").matchAll(/^    [A-Z_]+ = "([a-z_]+)"$/gm)].map(m => m[1]);
+}
+
+function exercise(values, status, pass) {
+  const r = spawnSync(process.execPath, ["--test", "--test-reporter=junit", resolve("testdata/release/triggers.test.mjs")], {
+    cwd: temp, env: { ...env, READER_ENUM: JSON.stringify(values), TRIGGER_STATUS: status },
+    timeout: 15000, encoding: "utf8",
+  });
+  assert.equal(r.status, pass ? 0 : 1);
+  for (const route of ["triggers", "assets"]) {
+    assert(r.stdout.includes('name="reads ' + route + ' status"'));
+    if (!pass) assert(r.stdout.includes("Unsupported " + route + " status finished"));
+  }
+  return r.stdout;
+}
+
+async function replay(project) {
+  const { base, git } = project;
+  assert.equal(base, "3cd59f28062e53f9cf5634d3e4f3d84e628338cf");
+  const [old, next] = [base, head].map(rev => {
+    const raw = git("show", rev + ":" + spec);
+    const values = members(git("show", rev + ":" + models));
+    const list = raw.match(/^    TriggerStatus:\n      type: string\n      enum:\n((?:      - [a-z_]+\n)+)/m);
+    assert(list);
+    assert.deepEqual(list[1].trim().split(/\s*-\s+/).slice(1), values);
+    return { raw, values };
+  });
+  assert.deepEqual(next.values, [...old.values, "finished"]);
+  for (const version of [old, next]) exercise(version.values, "failing", true);
+  const failed = exercise(old.values, "finished", false);
+  const passed = exercise(next.values, "finished", true);
+
+  const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+  save("reader.pem", publicKey.export({ type: "spki", format: "pem" }));
+  save("private.pem", privateKey.export({ type: "pkcs8", format: "pem" }));
+  save("candidate.yaml", next.raw);
+  for (const name of [producer, reader, "monitor"]) await team(name);
+  const service = services[producer];
+  const publish = "services/" + service + "/publish";
+  const input = raw_spec => ({ raw_spec, interface_name: "rest", protocol: "openapi" });
+  const [contract] = (await request(producer, publish, { interfaces: [input(old.raw)], commit_sha: base }, 201)).contracts;
+  const check = raw => mcp(producer, "check_contract", { service, ...input(raw),
+    expected_contract_id: contract.id, require_baseline: true, summary_only: true });
+  function declare(role, op, signed) {
+    const dep = cli(role, ["dependency", "declare", "--producer", service, "--consumer", services[role],
+      "--interface", contract.interface_id, "--operation", op]);
+    cli(role, ["dependency", "condition", dep.id, "--if-updated-at", dep.updated_at, "--trigger",
+      ...(signed ? ["signed_operation_change", "--verification-key", "reader.pem"] : ["operation_change"])]);
+  }
+  declare("monitor", control, false);
+  const before = await check(next.raw);
+  assert(before.safe_to_ship && !before.requires_proposal);
+  declare(reader, operation, true);
+  const after = await check(next.raw);
+  assert(after.requires_proposal && !after.safe_to_ship);
+  assert.deepEqual(after.consumers.map(c => c.consumer), [reader]);
+  assert.equal(after.signed_conditions, 1);
+  assert.equal(after.breaking_changes, 0);
+  assert.equal(after.interfaces[0].source_sha256, createHash("sha256").update(next.raw).digest("hex"));
+  assert.notEqual(before.check_token, after.check_token);
+  assert((await check(old.raw)).safe_to_ship);
+  const concise = cli(producer, ["check", "--service", service, "--spec", "candidate.yaml", "--interface", "rest",
+    "--expected-contract-id", contract.id], 1, undefined, "brief");
+  assert.deepEqual(concise, after);
+
+  const sizes = { check: bytes(after) };
+  await project.local(async ({ first, call }) => {
+    assert.equal(first.review.gate, "pass");
+    for (const [op, who] of [[operation, reader], [control, "monitor"], [operation + "/{trigger_id}/logs", null]]) {
+      const plan = await call("plan", { service: producer, operation: op, change: "change_operation" });
+      const t = plan.target;
+      assert.equal(t.registered_conditions, who ? 1 : 0);
+      assert.deepEqual((t.conditions || []).map(c => c.consumer), who ? [who] : []);
+      assert.equal(t.preview_arguments.expected_contract_id, contract.id);
+      const preview = await mcp(producer, "preview_operation", t.preview_arguments);
+      assert.equal(preview.reviews_if_compatible, who ? 1 : 0);
+      if (op === operation) {
+        sizes.plan = bytes(plan);
+        sizes.preview = bytes(preview);
+        assert.equal(preview.signed_conditions, 1);
+        assert(t.test_candidates.some(c => c.role !== "mock_handler"));
+      }
+    }
+  }, connection(producer));
+  for (const size of Object.values(sizes)) assert(size < 8192);
+
+
+  // Single-spec CLI and MCP preserve guarantees. An HTTP submission that
+  // implicitly drops them must fail even if it has exactly the same source.
+  const mismatched = { interfaces: [input(next.raw)], commit_sha: head, check_token: after.check_token };
+  assert.equal((await request(producer, publish, mismatched, 409)).code, "CHECK_STALE");
+  const submit = ["publish", "--service", service, "--spec", "candidate.yaml", "--interface", "rest",
+    "--commit-sha", head, "--check-token"];
+  assert.equal(cli(producer, [...submit, before.check_token], 1).code, "CHECK_STALE");
+  const submission = cli(producer, [...submit, after.check_token]);
+  sizes.publish = bytes(submission);
+  const { changeset } = submission;
+  const { next_action: action } = await mcp(reader, "get_changeset", { changeset_id: changeset.id, action_only: true });
+  assert.equal(action.kind, "verify_signed_check");
+  const proposal = cli(reader, ["release", "show", "--changeset", changeset.id, "--proposed"], 0, "proposal.json");
+  assert.equal(proposal.sha256, action.signed_check.proposal.sha256);
+  const tests = ["--junit-test", "test#reads triggers status", "--junit-test", "test#reads assets status"];
+  const sign = ["release", "attest", "--file", "proposal.json", "--sha256", proposal.sha256, "--if-response", "none",
+    "--from-contract", contract.id, "--commit", head, "--spec", "rest=candidate.yaml", "--consumer", services[reader],
+    "--report", "reader.xml", "--private-key", "private.pem", ...tests];
+  save("reader.xml", failed);
+  assert.match(cli(null, sign, 1).error, /JUnit report contains a failed/);
+  save("reader.xml", passed);
+  cli(null, sign, 0, "proof.json");
+  const ack = ["changeset", "ack", changeset.id, "--consumer", services[reader],
+    "--if-response", "none", "--response", "approved", "--attestation", "proof.json"];
+  assert.equal(cli(producer, ack, 1).status, 403);
+  const approved = cli(reader, ack);
+  sizes.ack = bytes(approved);
+  const published = approved.published_contracts[0].id;
+  const release = await mcp(producer, "release", { contract_id: published, section: "obligations" });
+  assert.equal(release.unmet, 0);
+  const gate = ["release", "gate", "--service", service, "--environment", "production",
+    "--contract", published, "--sha256", release.receipt.sha256, "--commit", head, "--from-contract", contract.id,
+    "--require-authenticated", "--require-baseline", "--spec", "candidate.yaml",
+    "--trusted-key", services[reader] + "=reader.pem", "--report", "reader.xml", ...tests];
+  assert(cli(producer, gate).current);
+  console.log(JSON.stringify({ base, head, operation, reader_requests: 8, historical_gate: "pass",
+    compatible_reviews: after.blocking_consumers, old_reader: "rejected", updated_reader: "approved",
+    current: true, response_bytes: sizes }));
+}
+
+try {
+  const project = publicProject(binary, temp, "apache/airflow", head);
+  await run(() => replay(project));
+} finally {
+  rmSync(temp, { recursive: true, force: true });
+}

@@ -1,18 +1,11 @@
 // Replay public revisions via local stdio. Never check out, build or run sample code.
 import assert from "node:assert/strict";
-import { execFileSync, spawn } from "node:child_process";
-import { once } from "node:events";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { createInterface } from "node:readline";
+import { publicProject } from "./lib/public-project.mjs";
 
 const binary = resolve(process.env.TESSERA_BIN || "bin/tessera");
-const samples = process.env.TESSERA_AGENT_SAMPLES_DIR;
-const env = { ...process.env, GIT_TERMINAL_PROMPT: "0", GIT_OPTIONAL_LOCKS: "0", GIT_LFS_SKIP_SMUDGE: "1" };
-for (const key of Object.keys(env)) {
-  if (/^GIT_(DIR|WORK_TREE|COMMON_DIR|INDEX_FILE|OBJECT_DIRECTORY|ALTERNATE_OBJECT_DIRECTORIES|CONFIG_COUNT)$/.test(key)) delete env[key];
-}
 const capture = process.argv.includes("--jsonl");
 const plans = process.argv.includes("--plans");
 const work = mkdtempSync(join(tmpdir(), "tessera-agent-replays-"));
@@ -20,63 +13,12 @@ let calls = 0;
 let bytes = 0;
 
 async function replay(repo, head, check) {
-  console.error("Checking", repo, head);
-  const dir = resolve(samples || work, repo.split("/")[1]);
-  const git = (...args) => execFileSync("git", ["-c", "core.hooksPath=/dev/null", "-C", dir, ...args],
-    { env, encoding: "utf8", maxBuffer: 8 << 20 });
-  if (!samples) {
-    execFileSync("git", ["init", "-q", dir], { env });
-    git("fetch", "-q", "--no-tags", "--depth=2", "https://github.com/" + repo + ".git", head);
-  }
-  const base = git("rev-parse", head + "^1").trim();
-  const child = spawn(binary, ["mcp", "--local", dir, "--base", base, "--head", head],
-    { env, stdio: ["pipe", "pipe", "inherit"] });
-  const closed = once(child, "close");
-  const reader = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
-  const timeout = setTimeout(() => child.kill(), 900_000);
-  let id = 0;
-  const send = msg => child.stdin.write(JSON.stringify({ jsonrpc: "2.0", ...msg }) + "\n");
-  async function request(method, params) {
-    send({ method, params, id: ++id });
-    const line = await reader.next();
-    assert(!line.done, "Server closed during " + method);
-    const response = JSON.parse(line.value);
-    assert.equal(response.id, id);
-    assert(!response.error, "RPC failed during " + method);
-    return response.result;
-  }
-  async function call(tool, args = {}) {
-    const answer = await request("tools/call", { name: "tessera_" + tool, arguments: args });
-    assert(!answer.isError, tool + " failed");
-    const raw = answer.content[0].text;
-    assert.deepEqual(JSON.parse(raw), answer.structuredContent);
+  const project = publicProject(binary, work, repo, head, (tool, raw) => {
     if (capture) console.log(JSON.stringify({ tool, raw }));
     calls++;
     bytes += Buffer.byteLength(raw);
-    return answer.structuredContent;
-  }
-  try {
-    await request("initialize", { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "replay", version: "1" } });
-    send({ method: "notifications/initialized" });
-    const first = await call("preflight", { expected_base: base });
-    assert.equal(first.base_commit, base);
-    assert.equal(first.head_commit, head);
-    const line = location => {
-      const [file, number] = location.split(":");
-      assert.match(file, /^[A-Za-z0-9._/-]+$/);
-      return git("show", head + ":" + file).split("\n")[Number(number) - 1];
-    };
-    const impact = location => {
-      const [file, number] = location.split(":");
-      return call("impact", { file, line: Number(number), limit: 20 });
-    };
-    await check({ first, call, line, impact, base, head });
-  } finally {
-    child.stdin.end();
-    const [code] = await closed;
-    clearTimeout(timeout);
-    assert.equal(code, 0);
-  }
+  });
+  await project.local(check);
 }
 
 try {

@@ -337,6 +337,11 @@ Publish with the same `--service`, `--interface` and `--spec` and the reviewed
 `--check-token`. The brief and baseline flags require a server that returns
 `checked_interfaces`.
 
+A single-spec CLI check and `tessera_check_contract` both preserve existing
+service guarantees. When submitting the same candidate directly to the
+HTTP publish endpoint, include `preserve_guarantees: true` on that interface.
+Leaving it out changes the request and invalidates the check token.
+
 ### Verify a publication before deployment
 
 Use `tessera check --evidence -f json` before submission to inspect which consumers require review and which calls were excluded. After publication, obtain the exact contract ID and receipt checksum from your trusted publication job or protected audit record. Save them independently of the downloaded file. A proposal checksum identifies only the proposal.
