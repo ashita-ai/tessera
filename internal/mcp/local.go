@@ -14,6 +14,7 @@ type LocalProject interface {
 	Preflight(ctx context.Context, request PreflightRequest) (any, error)
 	Context(ctx context.Context, query string, limit, offset int) (any, error)
 	Traffic(ctx context.Context, rows []TrafficRow, compareBase bool) (any, error)
+	CompareTraffic(ctx context.Context, req TrafficComparisonRequest) (any, error)
 	Impact(ctx context.Context, file string, line, limit, offset int) (any, error)
 	Investigate(ctx context.Context, request PlanRequest) (any, error)
 	Repair(ctx context.Context, request RepairRequest) (any, error)
@@ -35,9 +36,29 @@ type TrafficRow struct {
 	Count   int64
 }
 
+type TrafficComparisonRequest struct {
+	Previous, Current []TrafficRow
+	CompareBase       bool
+	ID, Query         string
+	Limit, Offset     int
+}
+
+func aggregateRows(value any) []TrafficRow {
+	raw, _ := value.([]any)
+	rows := make([]TrafficRow, len(raw))
+	for i, v := range raw {
+		obj := v.(map[string]any)
+		rows[i].Route, _ = obj["route"].(string)
+		rows[i].Service, _ = obj["service"].(string)
+		rows[i].Status = int(obj["status"].(float64))
+		rows[i].Count = int64(obj["count"].(float64))
+	}
+	return rows
+}
+
 var trafficRows = map[string]any{
 	"type": "array", "minItems": 1, "maxItems": 100,
-	"description": "Instead of query/limit/offset, compare grouped HTTP completion counts to local registrations. Use one environment and time window. No raw logs or URLs. Pass server_errors.preflight_arguments to tessera_preflight for 5xx sites.",
+	"description": "Grouped HTTP completions in one environment and time window. No raw logs or URLs. Alone, omit query/limit/offset. Add previous_traffic for a paged comparison. Pass server_errors.preflight_arguments to tessera_preflight for 5xx sites.",
 	"items": schema(map[string]any{
 		"service": textArg("Exact local producer if known."),
 		"route":   textArg("Registered template including method, e.g. GET /books/{id}. Omit for records without a route."),
@@ -164,7 +185,10 @@ var localTools = []toolSpec{
 		"limit":         map[string]any{"type": "integer", "minimum": 1, "maximum": MaxPreflightResults, "description": "Maximum items to show, default 5."},
 	})},
 	{Name: "tessera_context", Description: "Before editing, locate likely consumers, providers, registered handlers and API files in the selected local inputs. Search by service, file, operation, generated Python SDK method, Java message name or opcode, or concrete path checked by an Axum handler. Compare aggregate request logs with traffic. No live queries.", InputSchema: localSchema(map[string]any{
-		"traffic":      trafficRows,
+		"traffic": trafficRows,
+		"previous_traffic": map[string]any{"type": "array", "minItems": 1, "maxItems": 100, "items": trafficRows["items"],
+			"description": "Earlier counts paired with traffic. Use equal windows, environment, logging filters and service labels. Compares logged counts only."},
+		"traffic_id":   textArg("Page the last comparison in this session without resending counts. Optionally filter by query."),
 		"compare_base": flagArg("With traffic and a pinned --head, check unmatched templates against the Git base and return watch arguments for unique baseline matches."),
 		"query":        map[string]any{"type": "string", "description": "Case-insensitive substring, e.g. GET /books, services/catalog or opcode 7. Omit for a project overview."},
 	})},
@@ -261,24 +285,27 @@ func (s *Server) callLocal(ctx context.Context, name string, args map[string]any
 		return s.local.Preflight(ctx, req)
 	case "tessera_context":
 		compare, hasCompare := args["compare_base"].(bool)
+		query, _ := args["query"].(string)
+		id, _ := args["traffic_id"].(string)
+		if id != "" || args["previous_traffic"] != nil {
+			if id != "" && (hasCompare || args["traffic"] != nil || args["previous_traffic"] != nil) {
+				return nil, fmt.Errorf("use traffic_id without traffic, previous_traffic or compare_base")
+			}
+			if id == "" && (args["traffic"] == nil || offset != 0) {
+				return nil, fmt.Errorf("supply traffic with previous_traffic and use the returned traffic_id to continue")
+			}
+			return s.local.CompareTraffic(ctx, TrafficComparisonRequest{ID: id, Query: query, Limit: limit, Offset: int(offset),
+				CompareBase: compare, Previous: aggregateRows(args["previous_traffic"]), Current: aggregateRows(args["traffic"])})
+		}
 		if raw, ok := args["traffic"].([]any); ok {
 			if len(args) > 2 || len(args) == 2 && !hasCompare {
 				return nil, fmt.Errorf("omit query, limit and offset when passing traffic")
 			}
-			rows := make([]TrafficRow, len(raw))
-			for i, v := range raw {
-				obj := v.(map[string]any)
-				rows[i].Route, _ = obj["route"].(string)
-				rows[i].Service, _ = obj["service"].(string)
-				rows[i].Status = int(obj["status"].(float64))
-				rows[i].Count = int64(obj["count"].(float64))
-			}
-			return s.local.Traffic(ctx, rows, compare)
+			return s.local.Traffic(ctx, aggregateRows(raw), compare)
 		}
 		if hasCompare {
 			return nil, fmt.Errorf("compare_base requires traffic")
 		}
-		query, _ := args["query"].(string)
 		return s.local.Context(ctx, query, limit, int(offset))
 	case "tessera_impact":
 		file, _ := args["file"].(string)

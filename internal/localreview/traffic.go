@@ -43,6 +43,11 @@ type TrafficErrors struct {
 	Preflight *TrafficPreflight `json:"preflight_arguments,omitempty"`
 }
 
+func trafficLocation(registration string) (mcp.SourceLocation, bool) {
+	file, line := routeLocation(registration)
+	return mcp.SourceLocation{File: file, Line: line}, validImpactFile(file) && line >= 1 && line <= 2147483647
+}
+
 // Only use coordinates already found in the candidate tree. A row can
 // identify a registration without identifying the cause of an error.
 func (r *TrafficReport) collectServerErrors(widths map[string]int) {
@@ -60,12 +65,11 @@ func (r *TrafficReport) collectServerErrors(widths map[string]int) {
 			continue
 		}
 		group.Records += count
-		file, line := routeLocation(hit.Registration)
-		if !validImpactFile(file) || line < 1 || line > 2147483647 {
+		loc, ok := trafficLocation(hit.Registration)
+		if !ok {
 			group.Unlocated += count
 			continue
 		}
-		loc := mcp.SourceLocation{File: file, Line: line}
 		if counts[loc] == 0 {
 			sites = append(sites, loc)
 		}
@@ -96,6 +100,7 @@ func (r *TrafficReport) collectServerErrors(widths map[string]int) {
 }
 
 type TrafficMatch struct {
+	width            int
 	BaseMatch        string          `json:"base_match,omitempty"`
 	BaseRegistration string          `json:"base_registration,omitempty"`
 	Watch            *WatchArguments `json:"watch_arguments,omitempty"`
@@ -113,18 +118,26 @@ type TrafficMatch struct {
 var logTemplate = regexp.MustCompile(`^(GET|HEAD|POST|PUT|PATCH|DELETE|OPTIONS|TRACE|QUERY|CONNECT) /[a-zA-Z0-9_./:@{}~-]*$`)
 
 func (p *Project) Traffic(ctx context.Context, rows []mcp.TrafficRow, compareBase bool) (any, error) {
+	return p.trafficReport(ctx, rows, compareBase, 0)
+}
+
+func (p *Project) trafficReport(ctx context.Context, rows []mcp.TrafficRow, compareBase bool, split int) (TrafficReport, error) {
 	if compareBase && (p.SourceOnly() || p.head == "" || p.base == "") {
-		return nil, fmt.Errorf("compare_base requires a Git project started with --head")
+		return TrafficReport{}, fmt.Errorf("compare_base requires a Git project started with --head")
 	}
 	for i, r := range rows {
 		if r.Service != "" && !contextName.MatchString(r.Service) || len(r.Service) > 256 ||
 			r.Route != "" && (!logTemplate.MatchString(r.Route) || strings.Contains(r.Route, "//") || !safeContextHit(ContextHit{Producer: "local", Operation: r.Route})) {
-			return nil, fmt.Errorf("traffic[%d] requires a service name and a method plus registered path template when provided. Omit the route if unavailable. Exclude URLs, arguments and personal data", i)
+			window, row := "traffic", i-split
+			if i < split {
+				window, row = "previous_traffic", i
+			}
+			return TrafficReport{}, fmt.Errorf("%s[%d] requires a service name and a method plus registered path template when provided. Omit the route if unavailable. Exclude URLs, arguments and personal data", window, row)
 		}
 	}
 	idx, err := p.localContext(ctx)
 	if err != nil {
-		return nil, err
+		return TrafficReport{}, err
 	}
 	report := matchTraffic(idx.base, rows)
 	if report.ServerErrors != nil && report.ServerErrors.Preflight != nil && p.pinnedTarget(p.head) && !p.SourceOnly() {
@@ -140,7 +153,7 @@ func (p *Project) Traffic(ctx context.Context, rows []mcp.TrafficRow, compareBas
 	baseline := Project{dir: p.dir, head: p.base}
 	before, err := baseline.localContext(ctx)
 	if err != nil {
-		return nil, err
+		return TrafficReport{}, err
 	}
 	previous := matchTraffic(before.base, rows)
 	// Both reports group the same input in first-occurrence order.
@@ -227,6 +240,7 @@ func matchTraffic(source CheckoutContext, rows []mcp.TrafficRow) TrafficReport {
 					m.Match = "parameter_shape"
 				}
 				m.Producer, m.Operation, m.Registration = candidate.Producer, candidate.Operation, candidate.Registration
+				m.width = widths[m.Registration]
 				m.Handler, m.SpecPath = candidate.Handler, candidate.SpecPath
 				m.Candidates = 0
 			}
