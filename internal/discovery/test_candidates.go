@@ -11,24 +11,31 @@ import (
 	"strings"
 )
 
-// TestCandidate is an exact literal in a test file. A fixture or a different
+// TestCandidate is a request or literal in a test file. A fixture or a different
 // service can use the same route. Never add these sites to the caller index.
 type TestCandidate struct {
-	Basis string   `json:"basis"`
-	Role  string   `json:"role,omitempty"`
-	File  string   `json:"file"`
-	Line  int      `json:"line"`
-	Dir   string   `json:"cwd,omitempty"`
-	Args  []string `json:"argv,omitempty"`
+	Fixture        *TestPrefix `json:"fixture,omitempty"`
+	AssertionLine  int         `json:"assertion_line,omitempty"`
+	AssertedStatus int         `json:"asserted_status,omitempty"`
+	Basis          string      `json:"basis"`
+	Role           string      `json:"role,omitempty"`
+	File           string      `json:"file"`
+	Line           int         `json:"line"`
+	Dir            string      `json:"cwd,omitempty"`
+	Args           []string    `json:"argv,omitempty"`
 }
 
 func (c TestCandidate) rank() int {
 	switch {
+	case c.AssertionLine != 0:
+		return 6
+	case 200 <= c.AssertedStatus && c.AssertedStatus < 300:
+		return 5
 	case c.Role == "request_constructor":
 		return 3
 	case c.Role == "mock_handler":
 		return 1
-	case c.Basis == "method_call" || c.Basis == "method_and_path":
+	case c.Basis == "method_call" || c.Basis == "method_and_path" || c.Basis == "pytest_base_url" || c.Basis == "pytest_template":
 		return 2
 	default:
 		return 0
@@ -53,19 +60,22 @@ func ReadRouteTest(tree fs.FS, file string, budget int) ([]byte, bool) {
 // MatchRouteTests retains one site per file per route. Only files already
 // selected by the caller are eligible. No test bodies leave the scanner.
 func MatchRouteTests(tree fs.FS, file string, budget int, hits map[string][]TestCandidate) (int, bool) {
+	return (&RouteTestContext{}).Match(tree, file, budget, hits)
+}
+
+func (ctx *RouteTestContext) Match(tree fs.FS, file string, budget int, hits map[string][]TestCandidate) (int, bool) {
 	data, ok := ReadRouteTest(tree, file, budget)
 	if !ok {
 		return 0, false
 	}
 	var tests []goTestSpan
-	visitTestRouteLiterals(file, data, func(key string, line int, basis, role string) {
+	keep := func(key string, c TestCandidate) {
 		list, wanted := hits[key]
 		if !wanted {
 			return
 		}
 		// Keep one site per file. Prefer request construction over a
 		// capability check, mock or title even if the list is already full.
-		c := TestCandidate{File: file, Line: line, Basis: basis, Role: role}
 		replace := slices.IndexFunc(list, func(prev TestCandidate) bool { return prev.File == file })
 		if replace < 0 && len(list) >= 3 {
 			for i := range list {
@@ -85,7 +95,7 @@ func MatchRouteTests(tree fs.FS, file string, budget int, hits map[string][]Test
 				tests = goTestFunctions(data)
 			}
 			for _, test := range tests {
-				if test.start <= line && line <= test.end {
+				if test.start <= c.Line && c.Line <= test.end {
 					c.Dir = path.Dir(file)
 					c.Args = []string{"go", "test", "-count=1", "-run", "^" + test.name + "$", "."}
 					break
@@ -93,7 +103,14 @@ func MatchRouteTests(tree fs.FS, file string, budget int, hits map[string][]Test
 			}
 		}
 		hits[key] = append(list, c)
-	})
+	}
+	if strings.HasSuffix(file, ".py") {
+		ctx.pythonTests(file, data, hits, keep)
+	} else {
+		visitTestRouteLiterals(file, data, func(key string, line int, basis, role string) {
+			keep(key, TestCandidate{File: file, Line: line, Basis: basis, Role: role})
+		})
+	}
 	return len(data), true
 }
 

@@ -115,15 +115,38 @@ try {
     assert.equal(task.rule, "RESPONSE_ENUM_VALUE_ADDED");
     assert.equal(task.operation, "GET /api/v2/triggers");
     const test = task.test_candidates[0];
-    assert.equal(test.basis, "method_call");
-    assert.match(line(test.file + ":" + test.line), /http\.get\("\/api\/v2\/triggers"/);
+    assert.equal(test.basis, "pytest_base_url");
+    assert.match(line(test.file + ":" + test.line), /test_client\.get\("\/triggers"\)/);
+    assert.match(line(test.file + ":" + test.assertion_line), /"finished"/);
+    assert.match(line(test.fixture.file + ":" + test.fixture.client_line), /base_url=/);
+    assert.match(line(test.fixture.file + ":" + test.fixture.prefix_line), /"public": "\/api\/v2"/);
+    assert.equal(test.argv, undefined);
+    assert.equal(task.other_test_candidates, 2);
+    const trigger = plan.tasks.find(t => t.operation === "GET /api/v2/triggers/{trigger_id}").test_candidates[0];
+    assert.equal(trigger.basis, "pytest_template");
+    assert.equal(trigger.assertion_line, undefined);
+    assert.equal(trigger.asserted_status, 200);
+    assert.match(line(trigger.file + ":" + trigger.line), /test_client\.get\(f"\/triggers\/\{trigger.id\}"/);
     if (plans) {
+      const focused = await call("repair", { tests: true, finding_id: task.finding_id, expected_review: plan.review_id });
+      const selected = focused.tasks[0].test_candidates;
+      assert.equal(selected.length, 3);
+      assert.equal(selected[0].line, test.line);
+      assert.equal(selected[0].cwd, ".");
+      assert.match(selected[0].argv.at(-1), /::TestGetTriggers::test_lists_a_finished_watcher_trigger_after_its_watcher_is_gone$/);
       const ui = plan.tasks.find(t => t.operation === "GET /ui/assets").test_candidates[0];
-      assert.equal(ui.role, "mock_handler");
-      assert.match(line(ui.file + ":" + ui.line), /http\.get\("\/ui\/assets"/);
+      assert.equal(ui.asserted_status, 200);
+      assert.match(line(ui.fixture.file + ":" + ui.fixture.prefix_line), /"ui": "\/ui"/);
+      assert.match(line(ui.file + ":" + ui.line), /test_client\.get\("\/assets"\)/);
       const api = plan.tasks.find(t => t.operation === "GET /api/v2/assets").test_candidates[0];
-      assert.equal(api.basis, "method_and_path");
-      assert.match(line(api.file + ":" + api.line), /"GET", "\/api\/v2\/assets"/);
+      assert.equal(api.asserted_status, 200);
+      assert.equal(api.fixture.prefix_line, test.fixture.prefix_line);
+      assert.notEqual(api.file, ui.file);
+      assert.match(line(api.file + ":" + api.line), /test_client\.get\("\/assets"\)/);
+      const asset = plan.tasks.find(t => t.operation === "GET /api/v2/assets/{asset_id}").test_candidates[0];
+      assert.equal(asset.asserted_status, 200);
+      assert.equal(asset.basis, "pytest_template");
+      assert.match(line(asset.file + ":" + asset.line), /test_client\.get\(f"\/assets\/\{asset.id\}"/);
       const proposed = await call("plan", { change: "remove_operation", operation: task.operation });
       assert.equal(proposed.status, "located");
       assert.equal(proposed.target.contract_state, "matched");
@@ -131,11 +154,12 @@ try {
       assert.match(line(proposed.target.registration), /@triggers_router.get\(/);
       assert(proposed.target.test_search.screened_files > 128);
       assert.equal(proposed.target.test_candidates.length, 3);
-      for (const site of proposed.target.test_candidates) {
+      assert.equal(proposed.target.test_candidates[0].basis, "pytest_base_url");
+      for (const site of proposed.target.test_candidates.slice(1)) {
         assert.equal(site.role, "mock_handler");
         assert.match(line(site.file + ":" + site.line), /http\.get\("\/api\/v2\/triggers"/);
       }
-      assert(proposed.unknowns.some(s => s.includes("register mocks")));
+      assert(!proposed.unknowns.some(s => s.includes("All returned test sites register mocks")));
     }
     const detail = await call("review", { finding_id: task.finding_id, expected_review: plan.review_id });
     assert.equal(detail.findings[0].operation, "GET /api/v2/triggers");

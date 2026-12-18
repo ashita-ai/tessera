@@ -127,6 +127,7 @@ const (
 )
 
 type BriefFinding struct {
+	testLiteral  string
 	codecLinks   []codecLink
 	goIssue      *wire.Issue
 	PossibleMove *discovery.RouteMove `json:"possible_move,omitempty"`
@@ -562,6 +563,9 @@ func (b *Brief) contracts(files []File) {
 		for _, ch := range file.Diff.Changes {
 			linked := map[string]bool{}
 			f := BriefFinding{Rule: ch.Code, Direction: ch.Direction, Field: briefText(ch.FieldPath), Path: file.Path, Operation: ch.Operation, Summary: ch.Message, Action: ch.Suggestion}
+			if ch.Code == "RESPONSE_ENUM_VALUE_ADDED" && len(ch.NewValue) <= 128 {
+				f.testLiteral = ch.NewValue
+			}
 			switch ch.Severity {
 			case domain.SeverityBreaking:
 				f.Kind = "breaking"
