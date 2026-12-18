@@ -134,7 +134,16 @@ func (row *EvidenceRow) track(ch *domain.DiffChange, excludes bool) {
 	}
 }
 
-func (b *evidenceBuilder) finish() ReleaseEvidence {
+func (b *evidenceBuilder) finish(resolved []domain.ServiceDependency) ReleaseEvidence {
+	// A single trace can match several equally specific templates. Count
+	// every candidate before filtering to the changed operation. The other
+	// possible route may be outside this review.
+	matches := make(map[string]int)
+	for _, d := range resolved {
+		if d.OperationKey != b.original[d.ID].OperationKey {
+			matches[d.ID]++
+		}
+	}
 	for id, d := range b.original {
 		if b.matched[id] {
 			continue
@@ -149,6 +158,9 @@ func (b *evidenceBuilder) finish() ReleaseEvidence {
 		}
 	}
 	for _, row := range b.rows {
+		if matches[row.DependencyID] > 1 {
+			row.Match = "ambiguous_route"
+		}
 		slices.Sort(row.ExcludedFields)
 		slices.Sort(row.AffectedFields)
 		row.ExcludedFields = slices.Compact(row.ExcludedFields)

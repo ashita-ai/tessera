@@ -724,6 +724,7 @@ The same server tools are available over stdio with `tessera mcp --db sqlite:///
 |---|---|
 | `tessera_service_map` | Find IDs and dependencies. Optional `environment` and `team_id` narrow the map. |
 | `tessera_inspect_service` | Start with `service` and `section: "summary"` for consumers and evidence counts. Omit `section` for a combined view with sample operations. |
+| `tessera_preview_operation` | Compare who would need to review a breaking or compatible edit to one active operation. Use the exact `operation` key and `interface_id`. |
 | `tessera_blast_radius` | Pass `service` and optionally `operation`. Use `max_depth: 1` for direct consumers. Later hops indicate possible propagation. |
 | `tessera_check_contract` | Dry-run one `service`, `interface_name`, `protocol` and complete `raw_spec`. Use `openapi`, `grpc` or `graphql`. For edits, pass `require_baseline: true` and the inspection's `active_contract_id` as `expected_contract_id`. Reinspect on `CHECK_STALE`. |
 | `tessera_drift_report` | Compare observations with expectations across the fleet or one `service`. Check instrumentation coverage before acting on inactivity. |
@@ -753,6 +754,46 @@ only identifies the service. An observed link reports the resolved contract
 key when available and omits the original span path. A `declaration_id` links
 an observation to the declaration that covers it. None of these links alone
 proves a client read a field or approved a proposal.
+
+### Preview a change before editing
+
+Suppose you plan to remove `currency` from an order response. Start with
+the exact key from `tessera_inspect_service` and run `tessera_preview_operation`.
+
+```json
+{"service":"orders-api","operation":"GET /orders/{id}","section":"response_fields"}
+```
+
+Confirm the path appears in the active OpenAPI field list. Keep the returned
+`interface_id` and pass `active_contract_id` as `expected_contract_id`. Ask
+about that exact `response_field`, or omit it to model an operation removal.
+An empty catalog cannot establish that no clients read a field.
+
+```json
+{"service":"orders-api","operation":"GET /orders/{id}","response_field":"currency"}
+```
+
+The first page compares two scenarios using the server's review logic.
+
+- `if_breaking` includes possible callers, except when a valid declaration
+  rules out the field. An imprecise service link may require a usage check.
+  Read `scope`. Only `operation` ties that consumer to a specific key.
+  `possible_operation` signals ambiguity. `service_only` signals an unknown
+  operation. `declared_wildcard` covers the full declared scope.
+- `if_compatible` identifies consumers whose release conditions would
+  still apply. Inspect `section: "conditions"` to find signed checks and
+  rules covering the entire interface. Such a consumer might never call
+  this operation. Look for `condition_only`.
+- `section: "evidence"` shows links for the selected operation, including
+  exclusions. Check `match` for ambiguous routes and wildcards. Server and
+  client counts can overlap. Keep anonymous traffic separate.
+
+Copy `preview_id` into `expected_preview` when switching sections for the
+same scenario. Follow `next_arguments` for more rows. Restart after
+`PREVIEW_CHANGED`. A preview assumes the edit affects only this operation.
+It cannot classify the real diff, approve publication or exclude changes
+to other operations through shared schemas. Run `tessera_check_contract`
+with the complete proposed contract and the pinned baseline before deciding.
 
 For a dry run, add `include_evidence: true` to `tessera_check_contract` for up to ten decision rows. Check `omitted_rows`. For recorded decisions, start with `tessera_release`. It pages through five rows at a time. Filter evidence with exact `operation`, `interface_id` or `consumer_id`. Switch `section` to `obligations` for approvals, `interfaces` for versions and source hashes, or `coverage_gaps` for unmatched traffic on broken operations. Only `obligations` also accepts a consumer filter. Replay `next_arguments` unchanged to keep the receipt ID and digest pinned. The `required` and `unmet` counts always cover the entire decision, even on an empty filtered page.
 

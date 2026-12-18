@@ -242,7 +242,7 @@ func (c *Coordinator) computeAffectedServices(ctx context.Context, producerServi
 		}
 		return out[i].ServiceName < out[j].ServiceName
 	})
-	evidence.release = builder.finish()
+	evidence.release = builder.finish(deps)
 	return out, evidence, nil
 }
 

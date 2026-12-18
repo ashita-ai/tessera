@@ -46,6 +46,22 @@ var tools = []toolSpec{
 		}),
 	},
 	{
+		Name:        "tessera_preview_operation",
+		Description: "Before editing, compare required reviews for a breaking vs compatible change scoped to one exact active operation. Optionally model removal of a documented OpenAPI response_field. Hypothetical only. Use tessera_check_contract for the full diff.",
+		InputSchema: schema(map[string]any{
+			"service":              serviceArg,
+			"environment":          envArg,
+			"interface_id":         textArg("Required for shared operation keys."),
+			"operation":            textArg("Exact active key from tessera_inspect_service section=operations."),
+			"response_field":       textArg("Exact non-wildcard path from section=response_fields."),
+			"expected_contract_id": textArg("Pin the active revision."),
+			"expected_preview":     textArg("Pin evidence to a previous preview_id. Replay next_arguments for more."),
+			"section":              map[string]any{"type": "string", "enum": []string{"consumers", "evidence", "conditions", "response_fields"}, "default": "consumers"},
+			"limit":                limitArg,
+			"offset":               offsetArg,
+		}, "service", "operation"),
+	},
+	{
 		Name:        "tessera_inspect_service",
 		Description: "For a known service start with section=summary for consumers, evidence sources and release condition counts. Follow one section with expected_inspection. Omit section for the combined view (20 dependencies and 25 keys per interface).",
 		InputSchema: schema(map[string]any{

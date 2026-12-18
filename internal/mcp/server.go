@@ -299,6 +299,12 @@ func (s *Server) callTool(ctx context.Context, name string, args map[string]any)
 	switch name {
 	case "tessera_release":
 		return s.release(ctx, args, integer("limit", 5), integer("offset", 0))
+	case "tessera_preview_operation":
+		return s.previewOperation(ctx, previewRequest{
+			Service: serviceID, Interface: str("interface_id"), Operation: str("operation"), Field: str("response_field"),
+			Contract: str("expected_contract_id"), Expected: str("expected_preview"), Section: str("section"),
+			Limit: integer("limit", 8), Offset: integer("offset", 0),
+		})
 	case "tessera_inspect_service":
 		if section := str("section"); section != "" {
 			if args["max_operations"] != nil {
