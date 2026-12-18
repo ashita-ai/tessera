@@ -16,7 +16,7 @@ When working in a project that uses Tessera, run `tessera mcp --local /absolute/
 
 ## Start with the product
 
-Use the Go toolchain declared in `go.mod`. Run these from the Tessera checkout.
+Use the Go toolchain declared in `go.mod`. In a fresh checkout run `make all` once with Node 22 and npm. The demo and the full Go suite need the embedded UI. For subsequent Go edits, run these from the Tessera checkout.
 
 ```sh
 make build

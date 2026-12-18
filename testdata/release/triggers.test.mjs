@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { appendFileSync, readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import test from "node:test";
 
@@ -14,12 +14,12 @@ const producer = process.env.PRODUCER_BUILD;
 const now = "2025-01-01T10:00:00Z";
 // Measure the fixture used in this run, independently of the signer.
 const digest = createHash("sha256").update(readFileSync(new URL(import.meta.url))).digest("hex");
-register(status, "");
+register(status, producer);
 for (const serving of JSON.parse(process.env.SERVING_BUILDS || "[]")) {
-  register("failing", " served by " + serving);
+  register("failing", serving, " served by " + serving);
 }
 
-function register(status, suffix) {
+function register(status, serving, suffix = "") {
   const trigger = {
     id: 1, kind: "asset_watcher", classpath: "example", created_date: now, queue: null, team_name: null,
     status, triggerer_hostname: null, consecutive_failures: 1, first_failed_at: now, last_failed_at: now,
@@ -47,9 +47,17 @@ function register(status, suffix) {
       await once(server, "listening");
       const res = await fetch("http://127.0.0.1:" + server.address().port + path);
       assert.equal(res.status, 200);
-      const decoded = read(await res.json());
+      const body = await res.json();
+      const decoded = read(body);
       assert.equal(decoded, status);
-      assert(accepted.includes(decoded), "Unsupported " + route + " status " + decoded);
+      const supported = accepted.includes(decoded);
+      if (process.env.TESSERA_FIXTURE_LOG) {
+        appendFileSync(process.env.TESSERA_FIXTURE_LOG, JSON.stringify({
+          route, serving,
+          http: res.status, decoded, supported, body,
+        }) + "\n");
+      }
+      assert(supported, "Unsupported " + route + " status " + decoded);
     });
   }
 }
