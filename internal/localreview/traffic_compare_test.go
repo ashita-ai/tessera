@@ -161,3 +161,66 @@ func setup(){
 		}
 	}
 }
+
+func TestTrafficResponseFilterPreservesTotals(t *testing.T) {
+	source := CheckoutContext{Scope: "commit", Commit: "head", responseCodes: map[routeIdentity][]string{}}
+	var rows []mcp.TrafficRow
+	for i, op := range []string{"GET /books", "GET /authors", "GET /shelves", "GET /loans"} {
+		reg := fmt.Sprintf("server.go:%d", i+1)
+		hit := ContextHit{Producer: "shop", Operation: op, Registration: reg}
+		if i < 3 {
+			hit.SpecPath = "openapi.yaml"
+			source.responseCodes[routeIdentity{"shop", op, reg}] = []string{"200"}
+		}
+		source.Results = append(source.Results, hit)
+		rows = append(rows, mcp.TrafficRow{Route: op, Status: 201, Count: int64(i + 1)})
+	}
+	report := compareTraffic(matchTraffic(source, rows), rows, 2)
+	summary := report.page(mcp.TrafficComparisonRequest{Limit: 1})
+	if summary.Current.Checked != 3 || summary.Current.Unlisted != 3 || summary.Previous.Unlisted != 3 || summary.UnlistedArguments["traffic_id"] != report.ID || summary.UnlistedArguments["response_check"] != "unlisted" || summary.Results[0].StatusMatches != nil {
+		t.Fatal(summary)
+	}
+	for i := range 3 {
+		r := report.page(mcp.TrafficComparisonRequest{Limit: 1, ResponseCheck: "unlisted", Offset: i})
+		if r.Previous != summary.Previous || r.Current != summary.Current || r.Matched != 3 || len(r.Results) != 1 || r.Results[0].StatusMatches[201] != "unlisted" || r.UnlistedArguments != nil || r.Preflight == nil || r.Preflight.Locations[0].Line != i+1 {
+			t.Fatal(r)
+		}
+		if i < 2 && (r.Next["response_check"] != "unlisted" || r.Next["offset"] != i+1) || i == 2 && r.Next != nil {
+			t.Fatal(r.Next)
+		}
+	}
+	for _, q := range []string{"books", "loans"} {
+		r := report.page(mcp.TrafficComparisonRequest{Limit: 1, Query: q})
+		if (q == "loans") != (r.UnlistedArguments == nil) || q == "books" && r.UnlistedArguments["query"] != "books" {
+			t.Fatal(r)
+		}
+	}
+}
+
+func TestTrafficCompetingContracts(t *testing.T) {
+	f := rangeFixture{t, t.TempDir()}
+	f.write("shop/server.ts", `router.get('/orders', list)`)
+	const doc = `openapi: 3.0.3
+info: {title: Orders, version: "1"}
+paths:
+  /orders:
+    get:
+      responses:
+        '200': {description: example}
+`
+	f.write("shop/a.yaml", doc)
+	p := &Project{dir: f.dir, sourceOnly: true}
+	rows := []mcp.TrafficRow{{Route: "GET /orders", Status: 404, Count: 1}}
+	check := func(want string) {
+		t.Helper()
+		r, err := p.trafficReport(t.Context(), rows, false, 0)
+		if err != nil || len(r.Results) != 1 || r.Results[0].ResponseCheck != want {
+			t.Fatalf("%v %+v", err, r)
+		}
+	}
+	check("unlisted")
+	f.write("shop/b.yaml", strings.Replace(doc, "'200'", "'404'", 1))
+	check("unverified")
+	f.write("shop/b.yaml", doc+"  /orders: {}\n")
+	check("unverified")
+}

@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/ashita-ai/tessera/internal/discovery"
@@ -101,6 +102,9 @@ func (r *TrafficReport) collectServerErrors(widths map[string]int) {
 }
 
 type TrafficMatch struct {
+	responseCodes    []string
+	ResponseCheck    string         `json:"response_check,omitempty"`
+	StatusMatches    map[int]string `json:"status_matches,omitempty"`
 	statusWrites     []discovery.GoStatusWrite
 	width            int
 	BaseMatch        string          `json:"base_match,omitempty"`
@@ -115,6 +119,33 @@ type TrafficMatch struct {
 	Registration     string          `json:"registration,omitempty"`
 	Handler          string          `json:"handler,omitempty"`
 	SpecPath         string          `json:"spec_path,omitempty"`
+}
+
+// A log row can match a handler with no usable contract. Do not treat
+// this as a documented response or as evidence of drift.
+func (m *TrafficMatch) checkResponse(code int) {
+	if m.Registration == "" {
+		return
+	}
+	if len(m.responseCodes) == 0 {
+		m.ResponseCheck = "unverified"
+		return
+	}
+	if m.StatusMatches == nil {
+		m.StatusMatches = map[int]string{}
+		m.ResponseCheck = "listed"
+	}
+	if m.StatusMatches[code] != "" {
+		return
+	}
+	for _, key := range []string{strconv.Itoa(code), strconv.Itoa(code/100) + "XX", "default"} {
+		if slices.Contains(m.responseCodes, key) {
+			m.StatusMatches[code] = key
+			return
+		}
+	}
+	m.ResponseCheck = "unlisted"
+	m.StatusMatches[code] = "unlisted"
 }
 
 var logTemplate = regexp.MustCompile(`^(GET|HEAD|POST|PUT|PATCH|DELETE|OPTIONS|TRACE|QUERY|CONNECT) /[a-zA-Z0-9_./:@{}~-]*$`)
@@ -289,6 +320,11 @@ func matchTraffic(source CheckoutContext, rows []mcp.TrafficRow) TrafficReport {
 				m.Producer, m.Operation, m.Registration = candidate.Producer, candidate.Operation, candidate.Registration
 				m.width = widths[m.Registration]
 				m.Handler, m.SpecPath = candidate.Handler, candidate.SpecPath
+				op := candidate.Route
+				if op == "" {
+					op = candidate.Operation
+				}
+				m.responseCodes = source.responseCodes[routeIdentity{m.Producer, op, m.Registration}]
 				m.Candidates = 0
 			}
 			result.Results = append(result.Results, m)
@@ -296,6 +332,7 @@ func matchTraffic(source CheckoutContext, rows []mcp.TrafficRow) TrafficReport {
 		m := &result.Results[n]
 		m.Rows = append(m.Rows, i)
 		m.StatusCounts[row.Status] += row.Count
+		m.checkResponse(row.Status)
 		switch m.Match {
 		case "without_route":
 			result.WithoutRoute += row.Count

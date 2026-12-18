@@ -88,3 +88,34 @@ paths:
 		})
 	}
 }
+
+func TestResponseCodeIndex(t *testing.T) {
+	for _, tc := range []struct {
+		name, version, body string
+		want                []string
+	}{
+		{"selectors", "openapi: 3.1.0", `{200: {}, "404": {}, 4XX: {}, default: {}, x-tool: {}}`, []string{"200", "404", "4XX", "default"}},
+		{"swagger", "swagger: '2.0'", `{200: {}, default: {}}`, []string{"200", "default"}},
+		{"invalid range", "swagger: '2.0'", `{200: {}, 5XX: {}}`, nil},
+		{"missing", "openapi: 3.0.3", "null", nil},
+		{"null response", "openapi: 3.0.3", `{200: {}, 404: null}`, nil},
+		{"nonstandard", "openapi: 3.0.3", `{200: {}, private: {}}`, nil},
+		{"extensions only", "openapi: 3.0.3", `{x-other: {}}`, nil},
+		{"bad case", "openapi: 3.0.3", `{200: {}, 4xx: {}}`, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			raw := tc.version + "\npaths:\n  /one:\n    get:\n      responses: " + tc.body + "\n"
+			original, err := New().Parse(raw)
+			if err != nil {
+				t.Fatal(err)
+			}
+			parsed, codes, err := ParseWithResponseCodes(raw)
+			if err != nil || !reflect.DeepEqual(original, parsed) || !reflect.DeepEqual(codes["GET /one"], tc.want) {
+				t.Fatalf("codes %v, err %v", codes, err)
+			}
+		})
+	}
+	if _, codes, err := ParseWithResponseCodes("openapi: 3.0.3\nopenapi: 3.1.0"); err == nil || codes != nil {
+		t.Fatal("indexed invalid document")
+	}
+}

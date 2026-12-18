@@ -72,6 +72,7 @@ type AutoDetectResult struct {
 	serviceBindings        repoBindings
 	envelopes              map[string]map[string]responseEnvelope
 	ClientSnapshots        []domain.ClientSnapshot
+	responseCodes          map[domain.RouteMatch][]string
 	RouteMatches           []domain.RouteMatch
 	ImplementationFindings []domain.ImplementationFinding
 	RouteLocations         map[string]map[string]string // service -> operation -> repository-relative file:line

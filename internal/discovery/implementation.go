@@ -14,8 +14,15 @@ import (
 // client copy or a draft generated from those registrations is no baseline.
 // Never infer a missing implementation from an incomplete source scan.
 type documentedRoute struct {
-	path string
-	op   domain.Operation
+	path  string
+	op    domain.Operation
+	codes []string
+}
+
+// ResponseCodes returns the read-only OpenAPI selectors for a unique match
+// to a producer document. An inferred contract never supplies a baseline.
+func (r *AutoDetectResult) ResponseCodes(m domain.RouteMatch) []string {
+	return r.responseCodes[m]
 }
 
 type implementationIndex struct {
@@ -80,6 +87,7 @@ func sourceCallers(deps []domain.InferredDepInfo) map[calledOperation]map[string
 }
 
 func compareImplementations(res *AutoDetectResult) ([]domain.RouteMatch, []domain.ImplementationFinding) {
+	res.responseCodes = nil
 	var matches []domain.RouteMatch
 	var out []domain.ImplementationFinding
 	indexes := map[string]*implementationIndex{}
@@ -94,7 +102,7 @@ func compareImplementations(res *AutoDetectResult) ([]domain.RouteMatch, []domai
 			idx = &implementationIndex{operations: map[string]documentedRoute{}}
 			indexes[name] = idx
 		}
-		parsed, err := openapi.New().Parse(spec.Content)
+		parsed, codes, err := openapi.ParseWithResponseCodes(spec.Content)
 		if err != nil {
 			// Keep the first parser diagnostic, including duplicate key line
 			// numbers, without flooding the preview for a malformed document.
@@ -140,7 +148,7 @@ func compareImplementations(res *AutoDetectResult) ([]domain.RouteMatch, []domai
 					// coverage, but not the handler's response contract.
 					idx.operations[key] = documentedRoute{}
 				} else {
-					idx.operations[key] = documentedRoute{spec.RelPath, op}
+					idx.operations[key] = documentedRoute{path: spec.RelPath, op: op, codes: codes[op.Key]}
 				}
 			}
 		}
@@ -174,9 +182,16 @@ func compareImplementations(res *AutoDetectResult) ([]domain.RouteMatch, []domai
 			if base != "" && routeShape(key) != routeShape(route.op.Method+" "+normalizeRoutePath(base+route.op.Path)) {
 				base = "" // the application also registers unprefixed handlers
 			}
-			matches = append(matches, domain.RouteMatch{
+			match := domain.RouteMatch{
 				ServiceName: name, Route: key, Location: locations[key], Operation: route.op.Key, SpecPath: route.path,
-			})
+			}
+			matches = append(matches, match)
+			if len(route.codes) > 0 {
+				if res.responseCodes == nil {
+					res.responseCodes = map[domain.RouteMatch][]string{}
+				}
+				res.responseCodes[match] = route.codes
+			}
 			if env := res.envelopes[name][key]; len(env.fields) > 0 {
 				if msg := misplacedFields(env, route); msg != "" {
 					out = append(out, domain.ImplementationFinding{Code: "RESPONSE_ENVELOPE_MISMATCH", ServiceName: name, Operation: route.op.Key, Location: env.location, SpecPath: route.path, Message: msg})

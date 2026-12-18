@@ -248,3 +248,67 @@ func health(w http.ResponseWriter, r *http.Request) { w.WriteHeader(502) }
 		}
 	}
 }
+
+func TestTrafficResponseDeclarations(t *testing.T) {
+	p := newRangeFixture(t)
+	p.write("services/catalog/main.go", `package main
+import "net/http"
+func main(){
+ http.HandleFunc("GET /books/{id}", func(w http.ResponseWriter, r *http.Request){ w.WriteHeader(503) })
+ http.HandleFunc("GET /control", health)
+ http.HandleFunc("GET /local", local)
+}
+`)
+	const file = "services/catalog/openapi.yaml"
+	const doc = `openapi: 3.0.3
+info: {title: Books, version: "1"}
+paths:
+  /books/{isbn}:
+    get:
+      responses:
+        '200': {description: Book}
+        '404': {description: Gone}
+        '4XX': {description: Other}
+  /control:
+    get:
+      responses:
+        default: {description: Example}
+`
+	p.write(file, doc)
+	p.save()
+	p.write("revision", "v2")
+	head := p.save()
+	p.write(file, strings.Replace(doc, "'200'", "'503'", 1))
+	const before = `[{"route":"GET /books/{id}","status":404,"count":3},{"route":"GET /control","status":503,"count":4},{"route":"GET /local","status":503,"count":5}]`
+	const after = `[{"route":"GET /books/{id}","status":403,"count":6},{"route":"GET /books/{id}","status":503,"count":7},{"status":500,"count":8}]`
+	const params = `{"name":"tessera_context","arguments":{"traffic":` + after + `,"previous_traffic":` + before
+	replies := localSession(t, p.dir, []string{
+		params + `}}`, params + `,"query":"GET /books"}}`,
+		`{"name":"tessera_context","arguments":{"traffic":` + before + `}}`,
+	}, "--head", head)
+	var summary, drill localreview.TrafficComparison
+	var single localreview.TrafficReport
+	for i, dst := range []any{&summary, &drill, &single} {
+		if result := replies[i].Result; result.Failed || json.Unmarshal(result.Structured, dst) != nil {
+			t.Fatal(result)
+		}
+	}
+	if summary.Previous.Checked != 7 || summary.Previous.Unlisted != 0 || summary.Current.Checked != 13 || summary.Current.Unlisted != 7 || summary.Current.WithoutRoute != 8 {
+		t.Fatalf("%+v", summary)
+	}
+	for _, h := range summary.Results {
+		if len(h.StatusMatches) != 0 {
+			t.Fatal(h)
+		}
+	}
+	if len(drill.Results) != 1 || drill.Current != summary.Current || drill.Previous != summary.Previous {
+		t.Fatal(drill)
+	}
+	h := drill.Results[0]
+	if h.SpecPath != file || h.ResponseCheck != "unlisted" || h.StatusMatches[404] != "404" || h.StatusMatches[403] != "4XX" || h.StatusMatches[503] != "unlisted" || len(h.PossibleWrites) != 1 || h.PossibleWrites[0].Line != 4 {
+		t.Fatal(h)
+	}
+	if len(single.Results) != 3 || single.Results[0].ResponseCheck != "listed" || single.Results[1].StatusMatches[503] != "default" || single.Results[2].ResponseCheck != "unverified" {
+		t.Fatal(single)
+	}
+}
