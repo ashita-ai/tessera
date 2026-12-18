@@ -93,3 +93,111 @@ func TestSQLReviewAmbiguityAndControls(t *testing.T) {
 		t.Fatal(err, r.SQL)
 	}
 }
+
+func TestNewColumnUseFromCandidate(t *testing.T) {
+	p := newRangeFixture(t)
+	p.write("db/init.sql", "CREATE TABLE accounting.orders (id int, cost int);")
+	p.write("api/list.go", "package api\nconst statement = `SELECT id, cost FROM accounting.orders`\n")
+	base := p.save()
+	p.write("db/migrations/patch.sql", "-- +goose Up\nALTER TABLE accounting.orders ADD COLUMN tax int;\nUPDATE accounting.orders SET tax = 0;\n-- +goose Down\nALTER TABLE accounting.orders DROP COLUMN tax;")
+	p.write("db/migrations/backfill.sql", "UPDATE accounting.orders SET tax = 1;")
+	p.write("db/migrations/seed.go", "package migrations\nconst seed = `UPDATE accounting.orders SET tax = 0 WHERE tax IS NULL`\n")
+	p.write("api/list.go", "package api\nconst statement = `SELECT id, cost,\n tax\n FROM accounting.orders`\n")
+	p.write("sql/write.sql", "INSERT INTO accounting.orders(id, tax) VALUES(1,1);\nUPDATE accounting.orders SET tax = 2;\nSELECT id FROM accounting.orders WHERE tax>0;\nSELECT o.tax FROM accounting.orders o;")
+	p.write("sql/control.sql", `SELECT * FROM accounting.orders;
+SELECT cost AS tax FROM accounting.orders;
+SELECT tax FROM finance.orders;
+SELECT tax FROM accounting.orders o JOIN items i ON o.id=i.id;
+SELECT i.tax FROM accounting.orders o JOIN items i ON o.id=i.id;`)
+	if r, err := p.read(); err != nil || r.SQL != nil {
+		t.Fatal(err, r.SQL)
+	}
+	p.git("add", ".")
+	r, err := p.read("--freeze")
+	if err != nil || r.SQL == nil || len(r.SQL.Findings) != 1 || len(r.SQL.Findings[0].CandidateUses) != 5 || len(r.SQL.Findings[0].Uses) != 0 {
+		t.Fatal(err, r.SQL)
+	}
+	head := p.save()
+	p.write("api/list.go", "package api\n")
+	flags := []string{"--base", base, "--head", head}
+	const pf = `{"name":"tessera_preflight","arguments":`
+	results := localSession(t, p.dir, []string{
+		`{"name":"tessera_review","arguments":{}}`,
+		pf + `{"file":"db/migrations/patch.sql","line":2}}`,
+		pf + `{"file":"api/list.go","line":3}}`,
+		pf + `{"file":"sql/write.sql","line":4}}`,
+		pf + `{"file":"sql/control.sql","line":3}}`,
+		pf + `{"file":"api/list.go","line":2}}`,
+		pf + `{"file":"db/migrations/patch.sql","line":3}}`,
+		`{"name":"tessera_repair","arguments":{}}`,
+	}, flags...)
+	var b localreview.Brief
+	if err := json.Unmarshal(results[0].Result.Structured, &b); err != nil || b.Gate != "pass" || b.Status != "needs_review" || len(b.Findings) != 1 || b.Coverage.SQLPartial {
+		t.Fatal(err, string(results[0].Result.Structured))
+	}
+	f := b.Findings[0]
+	if f.Rule != "SQL_NEW_COLUMN_USE" || f.Path != "db/migrations/patch.sql:2" || len(f.Evidence) != 3 || f.More != 2 || f.Evidence[0].Target != "api/list.go:3" || f.Evidence[0].Base != "" {
+		t.Fatal(f)
+	}
+	for i, out := range results[1:7] {
+		var r localreview.PreflightReport
+		if err := json.Unmarshal(out.Result.Structured, &r); err != nil || r.MatchedReview == nil || (r.MatchedReview.MatchedTotal == 1) != (i < 3) {
+			t.Fatal(i, err, string(out.Result.Structured))
+		}
+	}
+	var focused localreview.PreflightReport
+	if err := json.Unmarshal(results[3].Result.Structured, &focused); err != nil || focused.MatchedReview.Findings[0].Evidence[0].Target != "sql/write.sql:4" || focused.MatchedReview.Findings[0].More != 2 {
+		t.Fatal(err, focused)
+	}
+	var repair localreview.RepairReport
+	if err := json.Unmarshal(results[7].Result.Structured, &repair); err != nil || len(repair.Tasks) != 1 || repair.Tasks[0].Caller != "api/list.go:3" || repair.Tasks[0].Order != "provider_first" {
+		t.Fatal(err, repair)
+	}
+	for _, format := range []string{"table", "markdown"} {
+		out, err := runCLI(t, "review", p.dir, "--head", head, "-f", format)
+		if err != nil || !strings.Contains(out, "candidate select") || !strings.Contains(out, "api/list.go:3") || strings.Contains(out, "baseline select") {
+			t.Fatal(format, err, out)
+		}
+	}
+}
+
+func TestNewColumnUseExcludesOldSites(t *testing.T) {
+	p := newRangeFixture(t)
+	p.write("api/read.sql", "SELECT tax FROM orders;")
+	p.save()
+	p.write("add.sql", "ALTER TABLE orders ADD COLUMN IF NOT EXISTS tax int;")
+	p.write("api/read.sql", "-- new comment\nSELECT tax FROM orders;\nSELECT tax FROM orders;")
+	p.git("add", ".")
+	if r, err := p.read(); err != nil || r.SQL == nil || len(r.SQL.Findings) != 0 {
+		t.Fatal(err, r.SQL)
+	}
+}
+
+func TestNewColumnAlternativeDefinitions(t *testing.T) {
+	p := newRangeFixture(t)
+	p.write("schema.sql", "CREATE TABLE carts (id int);")
+	base := p.save()
+	p.write("schema.sql", "CREATE TABLE carts (id int,\n title text);")
+	p.write("migrations/patch.sql", "ALTER TABLE carts ADD COLUMN title text;")
+	p.write("sql/get.sql", "SELECT title FROM carts;")
+	head := p.save()
+	results := localSession(t, p.dir, []string{
+		`{"name":"tessera_review","arguments":{}}`,
+		`{"name":"tessera_preflight","arguments":{"file":"schema.sql","line":2}}`,
+		`{"name":"tessera_preflight","arguments":{"file":"migrations/patch.sql","line":1}}`,
+	}, "--base", base, "--head", head)
+	var b localreview.Brief
+	if err := json.Unmarshal(results[0].Result.Structured, &b); err != nil || b.Coverage.SQLChanges != 2 || len(b.Findings) != 1 {
+		t.Fatal(err, string(results[0].Result.Structured))
+	}
+	f := b.Findings[0]
+	if f.Path != "migrations/patch.sql:1" || len(f.Evidence) != 2 || f.Evidence[0].Target != "sql/get.sql:1" || f.Evidence[1].Kind != "sql_add_column" || f.Evidence[1].Target != "schema.sql:2" {
+		t.Fatal(f)
+	}
+	for _, result := range results[1:] {
+		var p localreview.PreflightReport
+		if err := json.Unmarshal(result.Result.Structured, &p); err != nil || p.MatchedReview == nil || p.MatchedReview.MatchedTotal != 1 || p.MatchedReview.Findings[0].ID != f.ID {
+			t.Fatal(err, string(result.Result.Structured))
+		}
+	}
+}

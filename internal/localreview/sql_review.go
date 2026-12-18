@@ -22,12 +22,14 @@ type SQLReview struct {
 }
 
 type SQLFinding struct {
-	Definitions []string  `json:"baseline_declarations,omitempty"`
-	Path        string    `json:"path"`
-	Relation    string    `json:"relation"`
-	Column      string    `json:"column"`
-	Change      string    `json:"change"`
-	Uses        []SQLSite `json:"possible_baseline_uses"`
+	Definitions   []string  `json:"baseline_declarations,omitempty"`
+	Path          string    `json:"path"`
+	Relation      string    `json:"relation"`
+	Column        string    `json:"column"`
+	Change        string    `json:"change"`
+	Uses          []SQLSite `json:"possible_baseline_uses,omitempty"`
+	AlsoAdded     []string  `json:"other_additions,omitempty"`
+	CandidateUses []SQLSite `json:"possible_candidate_uses,omitempty"`
 }
 
 type migration struct {
@@ -36,8 +38,8 @@ type migration struct {
 }
 
 // Compare only forward actions in edited, tracked scripts. The source for
-// every candidate client is the old revision, even when the producer and
-// the client were updated together. No database or migration tool runs.
+// existing clients comes from the old revision. For a new column also
+// check edited clients in the candidate. No database or migration tool runs.
 func (r *Report) reviewSQL(ctx context.Context, dir string) {
 	var edits gitEdits
 	files := map[string]bool{}
@@ -115,19 +117,23 @@ func (r *Report) reviewSQL(ctx context.Context, dir string) {
 	if len(migrations) == 0 {
 		return
 	}
+	var known map[sqluse.Target]bool
 	err = withSelectedSnapshot(ctx, dir, r.BaseCommit, discovery.SQLSourcePath, func(base fs.FS) error {
-		scan.findUses(ctx, base, migrations)
+		known = scan.findUses(ctx, base, migrations)
 		return ctx.Err()
 	})
 	if err != nil {
 		scan.Partial = true
+		return
 	}
+	r.reviewNewSQLUses(ctx, dir, migrations, known)
 }
 
 // Parse only sites with a relevant relation name and scan each distinct
 // relation/column pair once per file. Cap retained evidence independently
 // of the MCP page size, and surface every cut-off.
-func (s *SQLReview) findUses(ctx context.Context, tree fs.FS, changes []migration) {
+func (s *SQLReview) findUses(ctx context.Context, tree fs.FS, changes []migration) map[sqluse.Target]bool {
+	known := map[sqluse.Target]bool{}
 	names := map[sqluse.Target][]byte{}
 	for _, m := range changes {
 		_, name, qualified := strings.Cut(m.Relation, ".")
@@ -149,6 +155,9 @@ func (s *SQLReview) findUses(ctx context.Context, tree fs.FS, changes []migratio
 				continue
 			}
 			ok := discovery.SQLReferences(file, data, key, func(site sqluse.Site) {
+				if site.NamedColumn() && site.Kind != "drop_column" {
+					known[key] = true
+				}
 				switch site.Kind {
 				case "declare":
 					if len(declarations[key]) < 3 {
@@ -184,6 +193,7 @@ func (s *SQLReview) findUses(ctx context.Context, tree fs.FS, changes []migratio
 			s.Findings = append(s.Findings, f)
 		}
 	}
+	return known
 }
 
 func (f SQLFinding) Description() (rule, summary, action string) {
@@ -191,12 +201,17 @@ func (f SQLFinding) Description() (rule, summary, action string) {
 	if len(f.Definitions) > 1 {
 		summary += " " + sqlAmbiguity
 	}
+	if len(f.AlsoAdded) > 0 {
+		summary += " Several scripts add this name. Verify which databases they apply to."
+	}
 	return
 }
 
 func (f SQLFinding) description() (rule, summary, action string) {
 	name := f.Relation + "." + f.Column
 	switch f.Change {
+	case newColumnUse:
+		return "SQL_NEW_COLUMN_USE", "The proposed client names " + name + " added by this migration.", "Run the proposed query on the previous schema before deploying it. Test the previous client after migration too, including any backfilled values."
 	case sqluse.Added:
 		return "SQL_POSITIONAL_INSERT", "Adding " + name + " may change the value count for baseline inserts.", "Run the old insert on the migrated schema and verify each stored value. Supply an explicit column list before extending the table."
 	case sqluse.Renamed:
@@ -218,7 +233,7 @@ func (b *Brief) sqlReview(scan *SQLReview) {
 		b.Unknowns = append(b.Unknowns, "SQL source coverage is partial. Check skipped statements, files and scan limits.")
 	}
 	if scan.Changes > 0 || scan.Partial {
-		b.Unknowns = append(b.Unknowns, "SQL advisories use possible clients in the base commit. Verify database identity, migration order and active versions independently. SQL does not affect the gate.")
+		b.Unknowns = append(b.Unknowns, "SQL evidence identifies possible clients in the base or target revision. Verify database identity, migration order and active versions independently. SQL does not affect the gate.")
 	}
 	for i := range scan.Findings {
 		item := &scan.Findings[i]
@@ -229,6 +244,9 @@ func (b *Brief) sqlReview(scan *SQLReview) {
 		}
 		for _, u := range item.Uses {
 			b.evidence(&f, BriefEvidence{Kind: "sql_" + u.Kind, Symbol: u.Relation, FieldUsage: u.Evidence, Base: fmt.Sprintf("%s:%d", u.File, u.Line)})
+		}
+		for e := range item.candidateEvidence {
+			b.evidence(&f, e)
 		}
 		b.add(f, item.Relation, item.Column)
 	}

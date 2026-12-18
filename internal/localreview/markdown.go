@@ -475,8 +475,14 @@ func renderFinding(f BriefFinding) string {
 func renderEvidence(e BriefEvidence) string {
 	var sb strings.Builder
 	switch e.Kind {
+	case "sql_add_column":
+		return "Also added at " + mdCode(sanitizeSingleLine(e.Target), false)
 	case "sql_reference", "sql_mapping", "sql_insert", "sql_update", "sql_select":
-		return "Possible baseline " + mdText(strings.TrimPrefix(e.Kind, "sql_")) + " (" + mdText(e.FieldUsage) + ") at " + mdCode(sanitizeSingleLine(e.Base), false)
+		label, at := "baseline", e.Base
+		if e.Target != "" {
+			label, at = "candidate", e.Target
+		}
+		return "Possible " + label + " " + mdText(strings.TrimPrefix(e.Kind, "sql_")) + " (" + mdText(e.FieldUsage) + ") at " + mdCode(sanitizeSingleLine(at), false)
 	case "caller", "declaration", "queue_subscriber":
 		label := "Caller"
 		if e.Kind == "queue_subscriber" {

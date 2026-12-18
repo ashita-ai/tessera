@@ -73,3 +73,38 @@ func TestSQLFiles(t *testing.T) {
 		t.Fatalf("%+v", got)
 	}
 }
+
+// Only the literal at the beginning of a Go concatenation can establish
+// the target. Never interpret later pieces as independent SQL statements.
+func TestGoSQLUpdatePrefix(t *testing.T) {
+	for _, tc := range []struct {
+		body string
+		line int
+	}{
+		{"UPDATE invoices SET total=$1 WHERE id=", 1},
+		{"WITH ok AS (\nUPDATE public.invoices AS i\nSET code = CASE WHEN i.value IS DISTINCT FROM fn($1,$2) THEN 1 ELSE 2 END,\n total=COALESCE($4,0), next=CASE WHEN ", 4},
+		{"UPDATE invoices SET \"total\" = ", 1},
+		{"UPDATE invoices SET x=fn(1, total=$1) WHERE ", 0},
+		{"UPDATE invoices SET other=1 WHERE total=$1 AND ", 0},
+		{"UPDATE invoices SET other=total, tax=0 FROM accounts WHERE ", 0},
+		{"UPDATE invoices SET other='total=1,' WHERE ", 0},
+		{"UPDATE invoices SET other=1 -- ,total=1\nWHERE ", 0},
+		{"UPDATE invoices SET to", 0},
+		{"UPDATE others SET total=1 FROM invoices WHERE ", 0},
+		{"UPDATE invoices SET x=1, total", 0},
+		{"SELECT total FROM invoices WHERE ", 0},
+		{"WITH ok AS (SELECT total FROM invoices WHERE ", 0},
+		{"INSERT INTO invoices(total) VALUES(", 0},
+	} {
+		body := "package api\nvar q=`" + tc.body + "` + dynamic + `UPDATE invoices SET total=2`"
+		var sites []sqluse.Site
+		ok := SQLReferences("invoices.go", []byte(body), sqluse.Target{Relation: "invoices", Column: "total"}, func(s sqluse.Site) { sites = append(sites, s) })
+		if tc.line == 0 {
+			if !ok || len(sites) != 0 {
+				t.Errorf("unexpected match %q %v", tc.body, sites)
+			}
+		} else if ok || len(sites) != 1 || sites[0].Kind != "update" || sites[0].Line != tc.line+1 || sites[0].Evidence != "assignment_prefix" {
+			t.Errorf("wanted partial assignment for %q, got %v %t", tc.body, sites, ok)
+		}
+	}
+}

@@ -149,7 +149,16 @@ func SQLReferences(file string, data []byte, q sqluse.Target, emit func(sqluse.S
 	}
 	switch path.Ext(file) {
 	case ".go":
-		if !goSQL(data, scan) {
+		prefix := func(src string, line int) {
+			if !strings.Contains(strings.ToLower(src), strings.ToLower(name)) {
+				return
+			}
+			q.UpdatePrefix(src, line, func(site sqluse.Site) {
+				complete = false
+				emit(site)
+			})
+		}
+		if !goSQL(data, scan, prefix) {
 			complete = false
 		}
 	case ".rs":
@@ -168,7 +177,7 @@ func SQLReferences(file string, data []byte, q sqluse.Target, emit func(sqluse.S
 	return complete
 }
 
-func goSQL(src []byte, scan func(string, int)) bool {
+func goSQL(src []byte, scan, prefix func(string, int)) bool {
 	var lex scanner.Scanner
 	f := token.NewFileSet().AddFile("", -1, len(src))
 	lex.Init(f, src, func(token.Position, string) {}, 0)
@@ -177,8 +186,12 @@ func goSQL(src []byte, scan func(string, int)) bool {
 	var line int
 	for {
 		pos, kind, lit := lex.Scan()
-		if pending != "" && kind != token.ADD {
-			scan(pending, line)
+		if pending != "" {
+			if kind == token.ADD {
+				prefix(pending, line)
+			} else {
+				scan(pending, line)
+			}
 		}
 		pending = ""
 		if kind == token.EOF {

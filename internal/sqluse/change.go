@@ -30,7 +30,7 @@ type shape struct {
 func forward(src string) (shape, bool) {
 	state := shape{map[string]int{}, map[Target]int{}, map[Target]Change{}}
 	overflow := false
-	ok := statements(src, 1, true, func(ts []token) {
+	ok := statements(src, 1, forwardMigration, func(ts []token) {
 		ddl(ts, func(d Definition) {
 			if len(state.tables)+len(state.columns)+len(state.actions) >= 20000 {
 				overflow = true
@@ -114,7 +114,7 @@ func (c Change) Relevant(site Site) bool {
 	case Added:
 		return site.Evidence == "positional"
 	case Renamed:
-		return site.Evidence == "column" || site.Evidence == "ambiguous_join"
+		return site.NamedColumn() || site.Evidence == "ambiguous_join"
 	default:
 		return true
 	}

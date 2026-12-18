@@ -108,6 +108,10 @@ func repairTask(f BriefFinding) RepairTask {
 		t.Key = key
 	}
 	for _, e := range f.Evidence {
+		if f.Kind == "sql" && e.Target != "" {
+			t.Caller = e.Target
+			break
+		}
 		if f.Kind == "sql" && e.Base != "" {
 			t.Caller = e.Base
 			break
@@ -145,7 +149,7 @@ func repairTask(f BriefFinding) RepairTask {
 	switch f.Rule {
 	case "RESPONSE_ENUM_VALUE_ADDED":
 		t.Test = "Send complete responses with the new value and a known value to the old client. Assert decoding and the selected branch in each case."
-	case "GO_RESPONSE_READER_FIRST", "NEW_ROUTE_CALL", "NEW_SDK_ROUTE":
+	case "GO_RESPONSE_READER_FIRST", "NEW_ROUTE_CALL", "NEW_SDK_ROUTE", "SQL_NEW_COLUMN_USE":
 		t.Order = "provider_first"
 	case "GO_RESPONSE_TYPE_CHANGED", "GO_RESPONSE_KEY_REMOVED", "GO_RESPONSE_KEY_MADE_OPTIONAL", "REGISTRATION_MISSING", "RESPONSE_FIELD_REMOVED", "RESPONSE_FIELD_MADE_OPTIONAL", "SQL_POSITIONAL_INSERT", "SQL_COLUMN_REMOVED":
 		t.Order = "consumer_first"
