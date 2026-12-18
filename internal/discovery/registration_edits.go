@@ -38,7 +38,7 @@ func HistoryHTTPKeys(file, src string) []string {
 		if !maybeRegistration.MatchString(src) && !strings.Contains(src, "json:") && !strings.Contains(src, "ResponseWriter") && !strings.Contains(src, ginPackage) {
 			return nil
 		}
-		analyzeGoHTTPKeys(sig, file, src, history)
+		(&goSource{path: file, content: src}).http(sig, history)
 	case ".vue":
 		return nil // The script can call a client but cannot register a route here.
 	case ".java":

@@ -1374,11 +1374,31 @@ func (v goHTTPValues) composeRouteTemplate(fn *ast.FuncDecl, c *ast.CallExpr, in
 	return out, true
 }
 
-func analyzeGoHTTP(sig *codeSignals, path, content string) string {
-	return analyzeGoHTTPKeys(sig, path, content, nil)
+// goSource lives for one file in one service. HTTP may have already parsed
+// all declarations needed by queue and workflow discovery. Imports-only
+// syntax and incomplete edits cannot supply those declarations.
+type goSource struct {
+	path, content string
+	full          *ast.File
+	tried         bool
 }
 
-func analyzeGoHTTPKeys(sig *codeSignals, path, content string, history map[string]bool) string {
+func (s *goSource) declarations() *ast.File {
+	if !s.tried {
+		s.tried = true
+		if file, err := parser.ParseFile(token.NewFileSet(), s.path, s.content, parser.SkipObjectResolution); err == nil {
+			s.full = file
+		}
+	}
+	return s.full
+}
+
+func analyzeGoHTTP(sig *codeSignals, path, content string) string {
+	return (&goSource{path: path, content: content}).http(sig, nil)
+}
+
+func (s *goSource) http(sig *codeSignals, history map[string]bool) string {
+	path, content := s.path, s.content
 	httpSource := strings.Contains(content, "http") || strings.Contains(content, ginPackage) || strings.Contains(content, "Handle") || strings.Contains(content, "Getenv") ||
 		strings.Contains(content, "Env(") || strings.Contains(content, "mux") || strings.Contains(content, "url.Parse") ||
 		strings.Contains(content, `"/`) || reGoFramework.MatchString(content)
@@ -1398,6 +1418,10 @@ func analyzeGoHTTPKeys(sig *codeSignals, path, content string, history map[strin
 		mode = parser.ImportsOnly | parser.SkipObjectResolution
 	}
 	file, err := parser.ParseFile(fset, path, content, mode)
+	if err == nil && mode&parser.ImportsOnly == 0 {
+		s.full = file
+		s.tried = true
+	}
 	if err != nil && inspect {
 		sig.responses.incompleteFile(path)
 	}

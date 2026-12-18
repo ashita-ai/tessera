@@ -135,11 +135,6 @@ func (idx *queueContractIndex) observe(svcName, relPath, content string) {
 	ext := strings.ToLower(filepath.Ext(relPath))
 	svcEnvs := idx.serviceEnvs[svcName]
 	switch ext {
-	case ".go":
-		if isGeneratedGoFile(relPath, content) {
-			return
-		}
-		idx.observeGo(svcName, relPath, content, svcEnvs)
 	case ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs":
 		idx.observeJS(svcName, relPath, content, svcEnvs)
 	case ".java", ".kt":
@@ -415,7 +410,9 @@ func rabbitCanonical(exchange, key queueBinding, svcEnvs map[string]string) (kin
 // Go Queue/Topic Extraction (go/ast)
 // ---------------------------------------------------------------------------
 
-func (idx *queueContractIndex) observeGo(svcName, relPath, content string, svcEnvs map[string]string) {
+func (idx *queueContractIndex) observeGo(svcName string, src *goSource) {
+	relPath, content := src.path, src.content
+	svcEnvs := idx.serviceEnvs[svcName]
 	// Collect same-service package-level var/const topic bindings and zero-arg
 	// env-default helper functions across sibling files/packages (e.g. `package kafka; var Topic = "orders"`).
 	hasQueueSDKHint := strings.Contains(content, "sarama") ||
@@ -430,8 +427,7 @@ func (idx *queueContractIndex) observeGo(svcName, relPath, content string, svcEn
 		(strings.Contains(content, "var ") || strings.Contains(content, "var\t") || strings.Contains(content, "var(") ||
 			strings.Contains(content, "const ") || strings.Contains(content, "const\t") || strings.Contains(content, "const(") ||
 			strings.Contains(content, "os.Getenv") || strings.Contains(content, "os.LookupEnv"))) {
-		fset := token.NewFileSet()
-		if file, err := parser.ParseFile(fset, relPath, content, parser.SkipObjectResolution); err == nil {
+		if file := src.declarations(); file != nil {
 			idx.recordGoQueueDecls(svcName, relPath, file)
 		}
 	}

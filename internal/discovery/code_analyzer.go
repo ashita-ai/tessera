@@ -321,7 +321,7 @@ func analyzeCodebase(
 			sig := signalsBySvc[rec.name]
 			if isCode {
 				grpcCalls.observe(rec.name, rel, content)
-				if ext != ".py" {
+				if ext != ".py" && ext != ".go" {
 					queueContracts.observe(rec.name, rel, content)
 					workflowContracts.observe(rec.name, rel, content)
 				}
@@ -356,7 +356,10 @@ func analyzeCodebase(
 				if rec.language == "" {
 					rec.language = "go"
 				}
-				analyzeGoSource(sig, rel, content)
+				if src := analyzeGoSource(sig, rel, content); src != nil {
+					queueContracts.observeGo(rec.name, src)
+					workflowContracts.observeGo(rec.name, src)
+				}
 			case ext == ".ts" || ext == ".tsx" || ext == ".js" || ext == ".jsx" || ext == ".mjs" || ext == ".cjs":
 				if rec.language == "" {
 					if ext == ".ts" || ext == ".tsx" {
@@ -816,9 +819,10 @@ func analyzeCodebase(
 	addHTTPDependencies(appServices, svcs, signalsBySvc, specs, res, addDep)
 }
 
-func analyzeGoSource(sig *codeSignals, relPath, content string) {
+func analyzeGoSource(sig *codeSignals, relPath, content string) *goSource {
 	generated := isGeneratedGoFile(relPath, content)
-	content = analyzeGoHTTP(sig, relPath, content)
+	src := &goSource{path: relPath, content: content}
+	content = src.http(sig, nil)
 	if !generated {
 		for _, m := range reGoGRPCReg.FindAllStringSubmatch(content, -1) {
 			if len(m) > 1 && m[1] != "" {
@@ -833,6 +837,10 @@ func analyzeGoSource(sig *codeSignals, relPath, content string) {
 
 	// Connection URIs & External/Internal URLs
 	scanURIsAndURLs(sig, content)
+	if generated {
+		return nil
+	}
+	return src
 }
 
 func analyzeJSSource(sig *codeSignals, relPath, content string) {
