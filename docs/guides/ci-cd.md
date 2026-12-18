@@ -116,6 +116,9 @@ Open **Recent changes** on the map in a single repository. The list starts at th
 
 ### Check JSON compatibility in Go
 
+Run the [shipping example](../getting-started/express.md) to compare the
+default and `--fail-on-wire` decisions against two live HTTP readers.
+
 Some messages only exist in source. A field rename can silently discard a nonzero value even when the decoder returns no error. To make these advisories block a job, run the following command.
 
 ```sh

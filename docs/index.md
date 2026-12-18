@@ -40,6 +40,7 @@ The agent gets source locations, a review of tracked changes and explicit gaps i
 |---|---|---|
 | Where is this API used? | [Repository scan](getting-started/auto-discovery.md) | A call site shows a possible dependency. Confirm the client’s assumptions in code. |
 | Is the API change compatible? | [Git review](guides/ci-cd.md#start-without-a-server) and [protocol rules](concepts/native-contracts.md) | Check coverage as well as the gate. Static analysis can miss changes in behavior. |
+| Can the new client go first? | [Try two Go readers](getting-started/express.md) | Compare an omitted key with an explicit false value. Verify the response content. |
 | Who is calling in production? | [OpenTelemetry](guides/otel-setup.md) | Check instrumentation, sampling and the observation window. |
 | Who needs to act? | [Operation watches](guides/ci-cd.md#watch-an-operation) or [ChangeSets](concepts/changesets.md) | A watch can notify a team. A pending ChangeSet coordinates publication and required approvals. |
 

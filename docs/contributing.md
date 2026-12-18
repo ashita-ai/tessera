@@ -84,6 +84,11 @@ The [release walkthrough](release.html) demonstrates an OpenAPI addition that br
 
 With Node 22, `make test-client` calls every method of Tessera’s frontend API against a local fetch stub. It compares the resulting HTTP methods and normalized paths with the static scan. It also calls local MCP to check five property reads in React, including two reads of different fields from the same Go handler. It makes no requests to a running server. Add argument fixtures in `scripts/check-client.mjs` for methods that require structured inputs.
 
+Run `bash scripts/shipping-demo.sh` to reproduce the
+[Go reader exercise](getting-started/express.md). It compares one MCP
+request with the default and stricter CLI reviews, then checks sixteen
+POST responses and two control requests against compiled snapshots.
+
 Use `node scripts/release-demo.mjs --traces` to reproduce the
 [trace coverage table](guides/otel-setup.md). The fixture sends a
 `traceparent` header over loopback. The replay changes delivery order,

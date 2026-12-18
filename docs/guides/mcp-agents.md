@@ -831,6 +831,11 @@ If a history summary names a changed JSON key, pass its `example.finding_id` and
 
 A new optional key can still fail during rollout. For `JSON_STRICT_ADDITION`, look up `strict_at` in the base revision and follow the same Go decoder to `decode`. If `helper` is present, `decode` marks the typed call and `helper` marks the actual decode inside a local helper. Check what the caller sends. A call to the route alone gives no evidence that the new key is present.
 
+In the [shipping exercise](../getting-started/express.md), the same
+field reaches two readers. The old label handler returns 400 and gets
+an advisory. The old quote handler returns 200 with the wrong delivery
+time. Use the operation list to find the second test.
+
 Send the complete new message to the old reader twice, first omitting the key and then setting a nonzero value. Assert both the returned error and the resulting value. Try the previous message with the new reader too. The synthetic `strict_unknown_key` example checks one key with Go’s standard decoder. Verify the application’s handling of errors before deciding rollout order.
 
 History checks strict readers in the changed Go package. Replay the pair with `tessera_review` to search importing packages. The check follows a straight-line `DisallowUnknownFields` call before the first decode and up to one local forwarding helper. Conditional settings, other JSON libraries and dynamic type selection can escape detection. These findings are advisory by default. Freeze mode and `--fail-on-wire` stop for review.

@@ -117,6 +117,8 @@ jobs:
         run: node scripts/bookshop-demo.mjs --check
       - name: Reproduce the release demo with independent consumer credentials
         run: node scripts/release-demo.mjs --check
+      - name: Check both delivery readers and the omitted key over HTTP
+        run: bash scripts/shipping-demo.sh
       - name: Verify silent export loss, withdrawn readiness and deployment pins
         run: node scripts/last-page.mjs --check
       - name: Prepare disposable repo for GitHub Action smoke test
