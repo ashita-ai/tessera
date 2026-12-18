@@ -231,6 +231,15 @@ func (s *SQLStore) AppendAuditEvent(ctx context.Context, ev *domain.AuditEvent) 
 	if ev.Payload == nil {
 		ev.Payload = map[string]any{}
 	}
+	if p, ok := domain.Caller(ctx); ok {
+		ev.Payload["authenticated_by"] = p
+		ev.Actor = p.Actor()
+		// Publication following the final consent is automatic. Record
+		// which credential triggered it without claiming a manual override.
+		if ev.Action != "changeset.published" {
+			ev.ActorType = p.ActorType()
+		}
+	}
 	q := s.rebind(`INSERT INTO audit_events (id, entity_type, entity_id, action, actor, actor_type, payload, occurred_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
 	_, err := s.db.ExecContext(ctx, q,
@@ -288,6 +297,33 @@ func (s *SQLStore) ListAuditEvents(ctx context.Context, f store.AuditFilter) ([]
 	return out, rows.Err()
 }
 
+// Key issuance delegates authority. Commit it together with its provenance,
+// including the first credential issued during local bootstrap.
+func (s *SQLStore) keyChange(ctx context.Context, fn func(*SQLStore) error) error {
+	if s.db != s.pool {
+		return fn(s)
+	}
+	tx, err := s.pool.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	scoped := *s
+	scoped.db = tx
+	if p, ok := domain.Caller(ctx); ok {
+		if !p.Admin {
+			return domain.ErrForbidden
+		}
+		if err := scoped.checkCredential(ctx, p); err != nil {
+			return err
+		}
+	}
+	if err := fn(&scoped); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 func (s *SQLStore) CreateAPIKey(ctx context.Context, k *domain.APIKey) error {
 	if k.ID == "" {
 		k.ID = uuid.NewString()
@@ -300,11 +336,40 @@ func (s *SQLStore) CreateAPIKey(ctx context.Context, k *domain.APIKey) error {
 	}
 	q := s.rebind(`INSERT INTO api_keys (id, key_hash, key_prefix, name, team_id, scopes, agent_name, agent_framework, created_at, expires_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-	_, err := s.db.ExecContext(ctx, q,
-		k.ID, k.KeyHash, k.KeyPrefix, k.Name, k.TeamID, marshalJSON(k.Scopes),
-		k.AgentName, k.AgentFramework, formatTime(k.CreatedAt), formatTimePtr(k.ExpiresAt),
-	)
-	return err
+	return s.keyChange(ctx, func(tx *SQLStore) error {
+		_, err := tx.db.ExecContext(ctx, q,
+			k.ID, k.KeyHash, k.KeyPrefix, k.Name, k.TeamID, marshalJSON(k.Scopes),
+			k.AgentName, k.AgentFramework, formatTime(k.CreatedAt), formatTimePtr(k.ExpiresAt),
+		)
+		if err != nil {
+			return err
+		}
+		return tx.AppendAuditEvent(ctx, &domain.AuditEvent{
+			EntityType: "api_key", EntityID: k.ID, Action: "api_key.created", Actor: "system",
+			Payload: map[string]any{"team_id": k.TeamID, "scopes": k.Scopes, "expires_at": k.ExpiresAt, "agent": k.AgentName != "" || k.AgentFramework != ""},
+		})
+	})
+}
+
+// Key assignments and scopes are immutable. Revocation is the only
+// credential mutation other than recording its last use.
+func (s *SQLStore) checkCredential(ctx context.Context, p domain.Principal) error {
+	q := "SELECT expires_at FROM api_keys WHERE id = ? AND team_id = ? AND revoked_at IS NULL"
+	if s.dialect == DialectPostgres {
+		q += " FOR SHARE"
+	}
+	var expires sql.NullString
+	err := s.db.QueryRowContext(ctx, s.rebind(q), p.KeyID, p.TeamID).Scan(&expires)
+	if errors.Is(err, sql.ErrNoRows) {
+		return domain.ErrUnauthorized
+	}
+	if err != nil {
+		return err
+	}
+	if expires.Valid && !time.Now().UTC().Before(parseTime(expires.String)) {
+		return domain.ErrUnauthorized
+	}
+	return nil
 }
 
 func (s *SQLStore) GetAPIKeyByHash(ctx context.Context, keyHash string) (*domain.APIKey, error) {
@@ -367,15 +432,21 @@ func (s *SQLStore) ListAPIKeys(ctx context.Context, teamID string) ([]domain.API
 }
 
 func (s *SQLStore) RevokeAPIKey(ctx context.Context, id string) error {
-	q := s.rebind(`UPDATE api_keys SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL`)
-	res, err := s.db.ExecContext(ctx, q, formatTime(time.Now().UTC()), id)
-	if err != nil {
-		return err
-	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return domain.NotFound("api_key", id)
-	}
-	return nil
+	q := s.rebind(`UPDATE api_keys SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL RETURNING team_id`)
+	return s.keyChange(ctx, func(tx *SQLStore) error {
+		var teamID string
+		err := tx.db.QueryRowContext(ctx, q, formatTime(time.Now().UTC()), id).Scan(&teamID)
+		if errors.Is(err, sql.ErrNoRows) {
+			return domain.NotFound("api_key", id)
+		}
+		if err != nil {
+			return err
+		}
+		return tx.AppendAuditEvent(ctx, &domain.AuditEvent{
+			EntityType: "api_key", EntityID: id, Action: "api_key.revoked", Actor: "system",
+			Payload: map[string]any{"team_id": teamID},
+		})
+	})
 }
 
 func (s *SQLStore) TouchAPIKey(ctx context.Context, id string, at time.Time) error {

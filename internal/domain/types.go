@@ -450,7 +450,7 @@ type AuditEvent struct {
 	EntityID   string         `json:"entity_id"`
 	Action     string         `json:"action"`
 	Actor      string         `json:"actor"`
-	ActorType  string         `json:"actor_type"` // "human", "agent", "system"
+	ActorType  string         `json:"actor_type"` // "human", "agent", "api_key", "system"
 	Payload    map[string]any `json:"payload,omitempty"`
 	OccurredAt time.Time      `json:"occurred_at"`
 }

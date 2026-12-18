@@ -92,6 +92,10 @@ func (s *Server) handleUpdateTeam(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
+	if err := domain.RequireManager(r.Context(), t.ID); err != nil {
+		writeErr(w, err)
+		return
+	}
 	if in.Name != nil && strings.TrimSpace(*in.Name) != "" {
 		t.Name = strings.TrimSpace(*in.Name)
 	}
@@ -166,6 +170,10 @@ func (s *Server) handleCreateService(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, err)
 			return
 		}
+	}
+	if err := domain.RequireManager(r.Context(), teamID); err != nil {
+		writeErr(w, err)
+		return
 	}
 	svc := &domain.Service{
 		Name:            strings.TrimSpace(in.Name),
@@ -285,6 +293,10 @@ func (s *Server) handleUpdateService(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
+		if err := domain.RequireManager(ctx, current.OwnerTeamID); err != nil {
+			return err
+		}
+		previousOwner := current.OwnerTeamID
 		if in.DisplayName != nil {
 			current.DisplayName = *in.DisplayName
 		}
@@ -304,6 +316,9 @@ func (s *Server) handleUpdateService(w http.ResponseWriter, r *http.Request) {
 				}
 				current.OwnerTeamID, current.OwnerTeamName = team.ID, team.Name
 			}
+		}
+		if current.OwnerTeamID != previousOwner && !s.isAdmin(r) {
+			return domain.ErrForbidden
 		}
 		if in.Kind != nil {
 			if *in.Kind != "" && !in.Kind.Valid() {
@@ -333,7 +348,16 @@ func (s *Server) handleUpdateService(w http.ResponseWriter, r *http.Request) {
 			current.Tags = in.Tags
 		}
 		svc = current
-		return st.UpdateService(ctx, current)
+		if err := st.UpdateService(ctx, current); err != nil {
+			return err
+		}
+		if current.OwnerTeamID == previousOwner {
+			return nil
+		}
+		return st.AppendAuditEvent(ctx, &domain.AuditEvent{
+			EntityType: "service", EntityID: current.ID, Action: "service.owner_changed", Actor: "api", ActorType: "human",
+			Payload: map[string]any{"previous_team_id": previousOwner, "team_id": current.OwnerTeamID},
+		})
 	})
 	if err != nil {
 		writeErr(w, err)
@@ -348,7 +372,18 @@ func (s *Server) handleDeleteService(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	if err := s.store.DeleteService(r.Context(), svc.ID); err != nil {
+	ctx := r.Context()
+	err = s.store.WithServiceTx(ctx, svc.ID, func(st store.Store) error {
+		current, err := st.GetService(ctx, svc.ID)
+		if err != nil {
+			return err
+		}
+		if err := st.DeleteService(ctx, current.ID); err != nil {
+			return err
+		}
+		return st.AppendAuditEvent(ctx, &domain.AuditEvent{EntityType: "service", EntityID: current.ID, Action: "service.deleted", Actor: "api", ActorType: "human", Payload: map[string]any{"team_id": current.OwnerTeamID}})
+	})
+	if err != nil {
 		writeErr(w, err)
 		return
 	}
@@ -408,7 +443,18 @@ func (s *Server) handleCreateInterface(w http.ResponseWriter, r *http.Request) {
 		SemverMode:        in.SemverMode,
 		BasePath:          in.BasePath,
 	}
-	if err := s.store.CreateInterface(r.Context(), iface); err != nil {
+	ctx := r.Context()
+	err = s.store.WithServiceTx(ctx, svc.ID, func(st store.Store) error {
+		current, err := st.GetService(ctx, svc.ID)
+		if err != nil {
+			return err
+		}
+		if err := domain.RequireManager(ctx, current.OwnerTeamID); err != nil {
+			return err
+		}
+		return st.CreateInterface(ctx, iface)
+	})
+	if err != nil {
 		writeErr(w, err)
 		return
 	}
@@ -601,13 +647,6 @@ func (s *Server) handleAcknowledgeChangeSet(w http.ResponseWriter, r *http.Reque
 		writeErr(w, err)
 		return
 	}
-	if !s.isAdmin(r) {
-		key, ok := r.Context().Value(authCtxKey{}).(*domain.APIKey)
-		if !ok || key.TeamID == "" || key.TeamID != cSvc.OwnerTeamID {
-			writeErr(w, domain.ErrForbidden)
-			return
-		}
-	}
 	in.ConsumerServiceID = cSvc.ID
 	result, err := s.coordinator.Respond(r.Context(), r.PathValue("id"), in)
 	if err != nil {
@@ -648,24 +687,18 @@ func (s *Server) handleForcePublishChangeSet(w http.ResponseWriter, r *http.Requ
 // Only the current producer team or an administrator may replace or
 // withdraw a review. The same check protects the three-way merge preview.
 func (s *Server) authorizeReviewChange(r *http.Request) error {
-	if !s.isAdmin(r) {
-		key, ok := r.Context().Value(authCtxKey{}).(*domain.APIKey)
-		if !ok || key.TeamID == "" {
-			return domain.ErrForbidden
-		}
-		cs, err := s.store.GetChangeSet(r.Context(), r.PathValue("id"))
-		if err != nil {
-			return err
-		}
-		svc, err := s.store.GetService(r.Context(), cs.ServiceID)
-		if err != nil {
-			return err
-		}
-		if svc.OwnerTeamID != key.TeamID {
-			return domain.ErrForbidden
-		}
+	if s.isAdmin(r) {
+		return nil
 	}
-	return nil
+	cs, err := s.store.GetChangeSet(r.Context(), r.PathValue("id"))
+	if err != nil {
+		return err
+	}
+	svc, err := s.store.GetService(r.Context(), cs.ServiceID)
+	if err != nil {
+		return err
+	}
+	return domain.RequireManager(r.Context(), svc.OwnerTeamID)
 }
 
 func (s *Server) reviewActor(r *http.Request) (string, error) {
@@ -801,6 +834,14 @@ func (s *Server) handleCreateAPIKey(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, domain.InvalidInput("name and team_id are required"))
 		return
 	}
+	for _, scope := range in.Scopes {
+		switch scope {
+		case "read", "write", "admin":
+		default:
+			writeErr(w, domain.InvalidInput("scope must be read, write or admin"))
+			return
+		}
+	}
 	raw := randomToken("tsr_")
 	k := &domain.APIKey{
 		KeyHash:        sha256Hex(raw),
@@ -871,6 +912,10 @@ func (s *Server) handleCreateWebhook(w http.ResponseWriter, r *http.Request) {
 	enabled := true
 	if in.Enabled != nil {
 		enabled = *in.Enabled
+	}
+	if err := domain.RequireManager(r.Context(), in.TeamID); err != nil {
+		writeErr(w, err)
+		return
 	}
 	wh := &domain.WebhookConfig{
 		TeamID:  in.TeamID,

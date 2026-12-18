@@ -125,6 +125,9 @@ func (s *Server) writeDependency(w http.ResponseWriter, r *http.Request, promote
 		// Validate against the same active contract that will govern the
 		// declaration. A concurrent publisher takes this producer lock too.
 		err = s.store.WithServiceTx(ctx, pSvc.ID, func(st store.Store) error {
+			if err := authorizeDeclaration(ctx, st, cSvc.ID); err != nil {
+				return err
+			}
 			if err := resolveDeclaredOperation(ctx, st, dep, promote); err != nil {
 				return err
 			}
@@ -139,7 +142,9 @@ func (s *Server) writeDependency(w http.ResponseWriter, r *http.Request, promote
 		})
 	case domain.SourceOTLP, domain.SourceStatic:
 		// Discovery can see operations before a producer publishes them.
-		if in.ExpectedUpdatedAt != nil {
+		if !s.isAdmin(r) {
+			err = domain.ErrForbidden
+		} else if in.ExpectedUpdatedAt != nil {
 			err = domain.InvalidInput("only declared dependencies support expected_updated_at")
 		} else {
 			err = s.store.UpsertDependency(ctx, dep)
@@ -152,6 +157,14 @@ func (s *Server) writeDependency(w http.ResponseWriter, r *http.Request, promote
 		return
 	}
 	writeJSON(w, http.StatusCreated, dep)
+}
+
+func authorizeDeclaration(ctx context.Context, st store.Store, consumerID string) error {
+	current, err := st.GetService(ctx, consumerID)
+	if err != nil {
+		return err
+	}
+	return domain.RequireOwner(ctx, current.OwnerTeamID)
 }
 
 func saveDeclaration(ctx context.Context, st store.Store, dep *domain.ServiceDependency, guard *string) error {
@@ -177,12 +190,8 @@ func declarationTime(value string) (time.Time, error) {
 }
 
 func auditDeclaration(r *http.Request, st store.Store, dep *domain.ServiceDependency, action, consumer, producer string) error {
-	actor := "api"
-	if key, ok := r.Context().Value(authCtxKey{}).(*domain.APIKey); ok {
-		actor = "api-key/" + key.ID
-	}
 	return st.AppendAuditEvent(r.Context(), &domain.AuditEvent{
-		EntityType: "dependency", EntityID: dep.ID, Action: action, Actor: actor, ActorType: "human",
+		EntityType: "dependency", EntityID: dep.ID, Action: action, Actor: "api", ActorType: "human",
 		Payload: map[string]any{
 			"consumer_service_id": dep.ConsumerServiceID,
 			"consumer_service":    consumer,
@@ -223,6 +232,13 @@ func (s *Server) handleDeleteDependency(w http.ResponseWriter, r *http.Request) 
 		current, err := st.GetDependency(ctx, id)
 		if err != nil {
 			return err
+		}
+		if current.Source == domain.SourceDeclared {
+			if err := authorizeDeclaration(ctx, st, current.ConsumerServiceID); err != nil {
+				return err
+			}
+		} else if !s.isAdmin(r) {
+			return domain.ErrForbidden
 		}
 		if !expected.IsZero() && !expected.Equal(current.UpdatedAt) {
 			return domain.Conflict("DECLARATION_STALE", "The dependency changed. Review the latest version before deleting it.")

@@ -369,6 +369,12 @@ func (c *Coordinator) baseline(ctx context.Context, serviceID, name string) (*do
 // Publish checks and applies a submission under a producer lock. The notifier
 // runs after commit so consumers never see a rolled-back state.
 func (c *Coordinator) Publish(ctx context.Context, in PublishInput) (*PublishResult, error) {
+	if p, ok := domain.Caller(ctx); ok {
+		if in.Force && !p.Admin {
+			return nil, domain.ErrForbidden
+		}
+		in.Actor, in.ActorType = p.Actor(), p.ActorType()
+	}
 	if in.Force && strings.TrimSpace(in.ForceReason) == "" {
 		return nil, domain.InvalidInput("force_reason is required for forced publication")
 	}
@@ -378,6 +384,9 @@ func (c *Coordinator) Publish(ctx context.Context, in PublishInput) (*PublishRes
 		var err error
 		svc, err = st.GetService(ctx, in.ServiceID)
 		if err != nil {
+			return err
+		}
+		if err := domain.RequireManager(ctx, svc.OwnerTeamID); err != nil {
 			return err
 		}
 		tx := *c
