@@ -743,6 +743,13 @@ EOF
 
 ## Read the brief
 
+Start with `coverage.contracts_compared`. It counts contract files for
+which both versions were compared, even if there were no differences.
+`contracts` also counts additions, removals and invalid inputs. Inspect
+`contracts_added`, `contracts_removed` and `invalid_contracts` to tell those
+apart. With zero comparisons a passing gate can still report source checks.
+Older clients may omit the count. Treat missing coverage as unknown.
+
 `tessera review --format brief` returns the same versioned JSON as the local review tool for the same comparison. In `tessera explore`, choose **Review changes** and **Copy brief for agent**. The browser includes HTTP registration checks after you choose **Check HTTP routes**. Check `coverage.route_check` on a pasted brief.
 
 | Status | What to do |

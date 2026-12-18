@@ -102,6 +102,9 @@ type BriefCoverage struct {
 	RemovedKeys         int    `json:"removed_response_keys,omitempty"`
 	TrackedEdits        bool   `json:"tracked_edits"`
 	Contracts           int    `json:"contracts"`
+	ContractsCompared   int    `json:"contracts_compared"`
+	ContractsAdded      int    `json:"contracts_added,omitempty"`
+	ContractsRemoved    int    `json:"contracts_removed,omitempty"`
 	Breaking            int    `json:"breaking_changes"`
 	Invalid             int    `json:"invalid_contracts"`
 	GoPackages          int    `json:"go_packages"`
@@ -584,6 +587,17 @@ func (b *Brief) contracts(files []File) {
 		}
 		if file.Diff == nil {
 			continue
+		}
+		// reviewSpec reports additions and deletions as one file-level
+		// change. Neither went through a two-revision engine comparison.
+		changes := file.Diff.Changes
+		switch {
+		case len(changes) == 1 && changes[0].Code == "CONTRACT_ADDED":
+			b.Coverage.ContractsAdded++
+		case len(changes) == 1 && changes[0].Code == "CONTRACT_REMOVED":
+			b.Coverage.ContractsRemoved++
+		default:
+			b.Coverage.ContractsCompared++
 		}
 		for _, ch := range file.Diff.Changes {
 			linked := map[string]bool{}
@@ -1117,6 +1131,10 @@ func (r *Report) Brief(page BriefPage, failWire bool) (Brief, error) {
 		b.NextAction = "Resolve the coverage gaps before relying on this review."
 	case !b.Coverage.TrackedEdits && r.HeadCommit == "":
 		b.NextAction = "Stage new files for review, or inspect recent Git history for a committed change."
+	case b.Coverage.ContractsAdded > 0 && b.Coverage.ContractsCompared == 0:
+		b.NextAction = "Only new contracts were validated. Check for an existing deployed version before assuming this is a first release."
+	case b.Coverage.TrackedEdits && b.Coverage.Contracts == 0:
+		b.NextAction = "No API contracts were compared. If behavior changed, check the specification and test existing clients."
 	default:
 		b.NextAction = "Run the affected integration tests. Dynamic behavior and unobserved consumers can still break."
 	}

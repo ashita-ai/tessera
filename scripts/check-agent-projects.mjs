@@ -104,10 +104,13 @@ try {
   }
   await replay("ollama/ollama", "2e036e7cdf7baccca93045a2e313b5d8d7730ae9", async ({ first }) => {
     assert.equal(first.review.coverage.contracts, 0);
+    assert.equal(first.review.coverage.contracts_compared, 0);
+    assert.match(first.next_action, /No API contracts were compared/);
     assert.equal(first.review.coverage.invalid_contracts, 0);
     assert.equal(first.review.coverage.route_check, "compared");
   });
   await replay("apache/airflow-client-python", "2239fa90fba4f5bc484d465e045aadf309981b5d", async ({ first, call, line, impact, base, head }) => {
+    assert(first.review.coverage.contracts_compared > 0);
     const watch = first.review.findings[0].watch_arguments;
     assert.equal(watch.operation, "GET /api/v2/assets");
     for (const [control, signal] of [["GET /api/v2/version", "none"], ["GET /api/v2/dags/{dag_id}", "breaking_contract"]]) {

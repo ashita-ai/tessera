@@ -15,9 +15,10 @@ const DefaultMarkdownMarker = "<!-- tessera-review -->"
 const maxMarkdownBytes = 24 * 1024
 
 type markdownMeta struct {
-	Gate            string `json:"gate"`
-	Status          string `json:"status"`
-	BreakingChanges int    `json:"breaking_changes"`
+	Gate              string `json:"gate"`
+	Status            string `json:"status"`
+	BreakingChanges   int    `json:"breaking_changes"`
+	ContractsCompared int    `json:"contracts_compared"`
 }
 
 // Markdown renders a bounded, GitHub-Flavored Markdown review summary suitable
@@ -32,9 +33,10 @@ func (b Brief) MarkdownWithMarker(marker string) string {
 	marker = sanitizeMarker(marker)
 
 	meta := markdownMeta{
-		Gate:            normalizeGate(b.Gate),
-		Status:          normalizeStatus(b.Status),
-		BreakingChanges: max(0, b.Coverage.Breaking),
+		Gate:              normalizeGate(b.Gate),
+		Status:            normalizeStatus(b.Status),
+		BreakingChanges:   max(0, b.Coverage.Breaking),
+		ContractsCompared: max(0, b.Coverage.ContractsCompared),
 	}
 	metaBytes, _ := json.Marshal(meta)
 
@@ -59,6 +61,9 @@ func (b Brief) MarkdownWithMarker(marker string) string {
 
 	prefix.WriteByte('\n')
 	prefix.WriteString(renderCoverageTable(b.Coverage))
+	if c := b.Coverage; c.Contracts > 0 {
+		fmt.Fprintf(&prefix, "\nCompared %d contract file(s) across revisions · %d added · %d removed · %d invalid\n", c.ContractsCompared, c.ContractsAdded, c.ContractsRemoved, c.Invalid)
+	}
 	if c := b.Coverage; c.SQLFiles > 0 {
 		fmt.Fprintf(&prefix, "\nSQL review found %d advisory item(s) across %d column change(s) in %d tracked file(s). SQL does not affect the gate.\n", c.SQLFindings, c.SQLChanges, c.SQLFiles)
 		if c.SQLPartial {
@@ -202,6 +207,10 @@ func normalizeStatus(status string) string {
 func verdictHeading(b Brief) string {
 	var heading string
 	switch {
+	case b.Gate == "pass" && b.Status == "no_findings" && b.Coverage.TrackedEdits && b.Coverage.Contracts == 0:
+		heading = "## Tessera Review: PASS — No API contracts compared"
+	case b.Gate == "pass" && b.Status == "no_findings" && b.Coverage.ContractsAdded > 0 && b.Coverage.ContractsCompared == 0:
+		heading = "## Tessera Review: PASS — Only new contracts validated"
 	case b.Gate == "pass" && b.Status == "no_findings":
 		heading = "## Tessera Review: PASS — No findings"
 	case b.Gate == "pass" && b.Status == "needs_review":

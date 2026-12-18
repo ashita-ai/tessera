@@ -215,7 +215,15 @@ tessera review --base origin/main --head HEAD -f markdown
 | `gate` | Review gate result (`pass` or `fail`). |
 | `status` | Review status (`no_findings`, `needs_review`, `incomplete`, or `breaking`). |
 | `breaking-changes` | Number of breaking contract changes detected. |
+| `contracts-compared` | Number of contract files compared across two revisions. Older binaries report `unknown`. |
 | `markdown-file` | Path to the generated Markdown report file. |
+
+A passing gate with `contracts-compared` equal to `0` can still include
+source checks. For example, a handler may change while its published API
+file stays untouched. New files are validated separately. Removed files
+still break the gate. If your job expects a particular contract to change,
+check the actual file and baseline too. A positive count can come from
+some other interface.
 
 ## Check consumers on a running server
 

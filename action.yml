@@ -72,6 +72,9 @@ outputs:
   breaking-changes:
     description: Number of breaking contract changes detected
     value: ${{ steps.review.outputs.breaking-changes }}
+  contracts-compared:
+    description: Contract files compared across two revisions, or unknown with older binaries
+    value: ${{ steps.review.outputs.contracts-compared }}
   markdown-file:
     description: Path to the generated Markdown review report
     value: ${{ steps.review.outputs.markdown-file }}
@@ -287,12 +290,16 @@ runs:
         meta_json=$(sed -n 's/^<!-- tessera-meta \(.*\) -->$/\1/p' "$md_file" | head -n 1)
         if [[ -z "$meta_json" ]]; then
           echo "::error::Tessera review did not produce a Markdown report (exit code ${exit_code})."
-          exit "${exit_code:-1}"
+          exit 1
         fi
 
         gate=$(printf '%s\n' "$meta_json" | jq -er '.gate')
         status=$(printf '%s\n' "$meta_json" | jq -er '.status')
         breaking=$(printf '%s\n' "$meta_json" | jq -er '.breaking_changes')
+        compared=$(printf '%s\n' "$meta_json" | jq -er '
+          if has("contracts_compared") then
+            .contracts_compared | select(type == "number" and . >= 0 and . == floor)
+          else "unknown" end')
 
         if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
           cat "$md_file" >> "$GITHUB_STEP_SUMMARY"
@@ -303,6 +310,7 @@ runs:
           echo "gate=${gate}"
           echo "status=${status}"
           echo "breaking-changes=${breaking}"
+          echo "contracts-compared=${compared}"
           echo "markdown-file=${md_file}"
           echo "exit-code=${exit_code}"
         } >> "$GITHUB_OUTPUT"
