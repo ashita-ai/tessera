@@ -165,6 +165,29 @@ This emits a `docker run --rm -i` client entry that mounts your checkout read-on
 - On macOS and Windows Docker Desktop, containers reach a Tessera server running on the host via `http://host.docker.internal:<port>` rather than `127.0.0.1` or `localhost` (`--print-config --docker` prints a reminder on stderr when `--server` points to loopback).
 - If the remote `--server` requires an API key, add `"-e", "TESSERA_API_KEY"` before the image name in `args` and configure `TESSERA_API_KEY` in your MCP client environment.
 
+## Measure local usage
+
+To see which answers need work, enable recording for a native stdio client. Generate its entry with the extra flag, install the entry in your client and start a new session. Printing the entry alone records nothing.
+
+```sh
+tessera mcp --git-root --record-usage --print-config
+tessera usage --days 7 --recent 10
+tessera usage --format json
+```
+
+Check `unresolved`, `no_matches` and `incomplete` alongside the gate. A passing gate can accompany a failed lookup. `returned` means the call completed without a more specific label. `rpc_error` and `tool_error` count separately. Client labels come from initialization and can be missing or inaccurate. A later page means the request had a positive `offset`. Time covers handling the request, excluding recording and transport. Bytes measure UTF-8 text returned in content blocks, excluding the duplicate structured result and protocol overhead.
+
+Judge an answer against the source and a control. Use the ID under `--recent` or in `result._meta["tessera/call_id"]`. JSON-RPC errors have no result, so look up their IDs with `--recent`. Each call has at most one current rating. Choose `useful`, `incorrect`, `missed` or `unclear`. Repeat to replace a rating, or use `clear` to remove it.
+
+```sh
+tessera usage rate CALL_ID missed
+tessera usage --days 30
+```
+
+Recording defaults off. Only enabled stdio processes contribute. HTTP MCP, other clients without the flag, shell commands and earlier sessions are outside the sample. No rating is inferred from success or frequency. The report describes activity on this device and provides no proof of authorization.
+
+The per-user `tessera-usage/calls.sqlite` file lives under the OS configuration directory (`~/Library/Application Support` on macOS, `$XDG_CONFIG_HOME` or `~/.config` on Linux, `%AppData%` on Windows). It holds random call IDs, UTC days, fixed client, scope, tool, outcome and gate labels, a later-page flag, timings, byte counts and ratings. It excludes repository names, paths, commit IDs, prompts, argument values, error messages and response content. There is no upload. The next recorded call prunes data beyond 30 UTC days or 10,000 calls. A storage error stops recording for that session and prints a warning on stderr. To stop collection, remove the flag and restart clients. Run `tessera usage clear --yes` to delete all rows, including ratings.
+
 ## Tool sequence
 
 Start with **`tessera_preflight`** as the one-call entry point, then drill down with the focused tools when you need paging, full evidence, search or a control comparison.

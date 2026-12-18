@@ -18,6 +18,7 @@ import (
 	"github.com/ashita-ai/tessera/internal/domain"
 	"github.com/ashita-ai/tessera/internal/store"
 	"github.com/ashita-ai/tessera/internal/topology"
+	"github.com/ashita-ai/tessera/internal/usage"
 )
 
 // Server exposes Tessera's service map, blast-radius, contract checking, and drift
@@ -79,7 +80,8 @@ func decodeRequest(r io.Reader, req *rpcRequest) bool {
 }
 
 // ServeStdio runs the MCP JSON-RPC server over stdin/stdout (newline-delimited JSON).
-func (s *Server) ServeStdio(ctx context.Context, r io.Reader, w io.Writer) error {
+func (s *Server) ServeStdio(ctx context.Context, r io.Reader, w io.Writer, observe usage.Observer) error {
+	client := "other"
 	scanner := bufio.NewScanner(r)
 	scanner.Buffer(make([]byte, 0, 64*1024), 8*1024*1024)
 	enc := json.NewEncoder(w)
@@ -95,8 +97,17 @@ func (s *Server) ServeStdio(ctx context.Context, r io.Reader, w io.Writer) error
 			}
 			continue
 		}
+		start := time.Now()
 		resp := s.Handle(ctx, req)
 		if resp != nil {
+			if observe != nil && req.ID != nil && req.JSONRPC == "2.0" {
+				switch req.Method {
+				case "initialize":
+					client = clientLabel(req.Params)
+				case "tools/call":
+					s.measure(client, req, resp, time.Since(start), observe)
+				}
+			}
 			if err := enc.Encode(resp); err != nil {
 				return err
 			}

@@ -66,6 +66,7 @@ func NewRootCmd() *cobra.Command {
 		newDependencyCmd(),
 		newMapCmd(),
 		newMCPCmd(),
+		newUsageCmd(),
 	)
 	return root
 }
@@ -378,7 +379,7 @@ func newMapCmd() *cobra.Command {
 func newMCPCmd() *cobra.Command {
 	var dbURL, base, head, workspaceFile, dockerImage string
 	var serverURL, apiKey, environment string
-	var printConfig, gitRoot bool
+	var printConfig, gitRoot, recordUsage bool
 	var local []string
 	cmd := &cobra.Command{
 		Use:   "mcp",
@@ -401,6 +402,8 @@ func newMCPCmd() *cobra.Command {
 					return err
 				}
 			}
+			observe, closeUsage := usageObserver(cmd, recordUsage && !printConfig)
+			defer closeUsage()
 			hasLocal := cmd.Flags().Changed("local")
 			hasWorkspace := cmd.Flags().Changed("workspace")
 			if !hasLocal && !hasWorkspace && !gitRoot {
@@ -425,7 +428,7 @@ func newMCPCmd() *cobra.Command {
 				defer st.Close()
 				coord := coordinator.New(st, newEngineRegistry(), nil, cfg.AllowZeroTrafficAutoPass)
 				srv := mcp.NewServer(st, coord, cfg.ZombieWindow)
-				return srv.ServeStdio(ctx, cmd.InOrStdin(), cmd.OutOrStdout())
+				return srv.ServeStdio(ctx, cmd.InOrStdin(), cmd.OutOrStdout(), observe)
 			}
 
 			if printConfig && cmd.Flags().Changed("api-key") {
@@ -451,7 +454,7 @@ func newMCPCmd() *cobra.Command {
 
 			if gitRoot {
 				if printConfig {
-					if err := writeMCPConfig(cmd.OutOrStdout(), mcpConfigOptions{GitRoot: true, Server: printedServer, Environment: printedEnv}); err != nil {
+					if err := writeMCPConfig(cmd.OutOrStdout(), mcpConfigOptions{RecordUsage: recordUsage, GitRoot: true, Server: printedServer, Environment: printedEnv}); err != nil {
 						return err
 					}
 					emitServerConfigNote()
@@ -479,6 +482,7 @@ func newMCPCmd() *cobra.Command {
 				defer workspace.Close()
 				if printConfig {
 					if err := writeMCPConfig(cmd.OutOrStdout(), mcpConfigOptions{
+						RecordUsage:     recordUsage,
 						WorkspaceFile:   workspaceFile,
 						WorkspaceInputs: wsInputs,
 						Server:          printedServer,
@@ -490,7 +494,7 @@ func newMCPCmd() *cobra.Command {
 					emitServerConfigNote()
 					return nil
 				}
-				return mcp.ServeLocal(cmd.Context(), cmd.InOrStdin(), cmd.OutOrStdout(), localreview.NewWorkspaceProject(workspace).WithServer(serverCfg))
+				return mcp.ServeLocal(cmd.Context(), cmd.InOrStdin(), cmd.OutOrStdout(), localreview.NewWorkspaceProject(workspace).WithServer(serverCfg), observe)
 			}
 
 			inputs, err := resolveScanInputs(local)
@@ -511,6 +515,7 @@ func newMCPCmd() *cobra.Command {
 				defer workspace.Close()
 				if printConfig {
 					if err := writeMCPConfig(cmd.OutOrStdout(), mcpConfigOptions{
+						RecordUsage: recordUsage,
 						LocalPaths:  inputs.workspace,
 						Server:      printedServer,
 						Environment: printedEnv,
@@ -521,7 +526,7 @@ func newMCPCmd() *cobra.Command {
 					emitServerConfigNote()
 					return nil
 				}
-				return mcp.ServeLocal(cmd.Context(), cmd.InOrStdin(), cmd.OutOrStdout(), localreview.NewWorkspaceProject(workspace).WithServer(serverCfg))
+				return mcp.ServeLocal(cmd.Context(), cmd.InOrStdin(), cmd.OutOrStdout(), localreview.NewWorkspaceProject(workspace).WithServer(serverCfg), observe)
 			}
 			project, err := localreview.NewProject(cmd.Context(), inputs.directory, base, head, cmd.Flags().Changed("base"), cmd.Flags().Changed("head"))
 			if err != nil {
@@ -535,6 +540,7 @@ func newMCPCmd() *cobra.Command {
 					pinned = project.Base()
 				}
 				if err := writeMCPConfig(cmd.OutOrStdout(), mcpConfigOptions{
+					RecordUsage: recordUsage,
 					LocalPaths:  []string{project.Dir()},
 					SingleDir:   true,
 					Base:        pinned,
@@ -548,10 +554,11 @@ func newMCPCmd() *cobra.Command {
 				emitServerConfigNote()
 				return nil
 			}
-			return mcp.ServeLocal(cmd.Context(), cmd.InOrStdin(), cmd.OutOrStdout(), project.WithServer(serverCfg))
+			return mcp.ServeLocal(cmd.Context(), cmd.InOrStdin(), cmd.OutOrStdout(), project.WithServer(serverCfg), observe)
 		},
 	}
 	cmd.Flags().StringVar(&dbURL, "db", "", "Database URL (sqlite://./tessera.db or postgres://...)")
+	cmd.Flags().BoolVar(&recordUsage, "record-usage", false, "Record per-user tool counts, outcomes, latency and response size for tessera usage")
 	cmd.Flags().BoolVar(&printConfig, "print-config", false, "Print local mcpServers JSON and exit without starting the server")
 	cmd.Flags().BoolVar(&gitRoot, "git-root", false, "Use the enclosing Git worktree at MCP startup, including in printed configurations")
 	cmd.Flags().StringVar(&dockerImage, "docker", "", "Generate Docker-based MCP stdio config using this image (requires --print-config), e.g. tessera:local")
@@ -566,6 +573,7 @@ func newMCPCmd() *cobra.Command {
 	cmd.MarkFlagsMutuallyExclusive("server", "db")
 	cmd.MarkFlagsMutuallyExclusive("environment", "db")
 	cmd.MarkFlagsMutuallyExclusive("api-key", "db")
+	cmd.MarkFlagsMutuallyExclusive("record-usage", "docker")
 	cmd.MarkFlagsMutuallyExclusive("docker", "db")
 	for _, flag := range []string{"local", "workspace", "db", "docker", "base", "head"} {
 		cmd.MarkFlagsMutuallyExclusive("git-root", flag)
