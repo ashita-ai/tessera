@@ -15,11 +15,15 @@ import (
 // and the endpoint setting it uses. Keep all endpoint values private.
 // Neither a matching path nor a pipeline definition establishes deployment.
 type CollectorExport struct {
-	host         string
-	File         string `json:"file"`
-	PipelineLine int    `json:"pipeline_line"`
-	EndpointLine int    `json:"endpoint_line"`
-	RuntimeBase  bool   `json:"runtime_base,omitempty"`
+	host            string
+	File            string `json:"file"`
+	PipelineLine    int    `json:"pipeline_line"`
+	EndpointLine    int    `json:"endpoint_line"`
+	RuntimeBase     bool   `json:"runtime_base,omitempty"`
+	Encoding        string `json:"encoding"`
+	EncodingLine    int    `json:"encoding_line,omitempty"`
+	Compression     string `json:"compression"`
+	CompressionLine int    `json:"compression_line,omitempty"`
 }
 
 type collectorConfig struct {
@@ -58,6 +62,18 @@ func collectorEndpoint(exporter map[string]yaml.Node, signal string) (yaml.Node,
 	return yaml.Node{}, false
 }
 
+// Emit known literals only. The running exporter decides the defaults.
+func collectorSetting(exporter map[string]yaml.Node, key string, allowed ...string) (string, int) {
+	node, ok := exporter[key]
+	if !ok {
+		return "unset", 0
+	}
+	if node.Kind == yaml.ScalarNode && node.Tag == "!!str" && slices.Contains(allowed, node.Value) {
+		return node.Value, node.Line
+	}
+	return "unknown", node.Line
+}
+
 func (r *AutoDetectResult) readCollector(file string, data []byte) {
 	if len(data) > 512<<10 || !bytes.Contains(data, []byte("otlp")) || !bytes.Contains(data, []byte("pipelines")) || !bytes.Contains(data, []byte("exporters")) {
 		return
@@ -81,7 +97,8 @@ func (r *AutoDetectResult) readCollector(file string, data []byte) {
 			if ref.Kind != yaml.ScalarNode || kind != "otlphttp" && kind != "otlp_http" {
 				continue
 			}
-			target, ok := collectorEndpoint(cfg.Exporters[ref.Value], signal)
+			exporter := cfg.Exporters[ref.Value]
+			target, ok := collectorEndpoint(exporter, signal)
 			if !ok {
 				continue
 			}
@@ -90,6 +107,8 @@ func (r *AutoDetectResult) readCollector(file string, data []byte) {
 				r.CollectorExports = map[string][]CollectorExport{}
 			}
 			hint := CollectorExport{File: file, PipelineLine: ref.Line, EndpointLine: target.Line, RuntimeBase: collectorBase.MatchString(target.Value)}
+			hint.Encoding, hint.EncodingLine = collectorSetting(exporter, "encoding", "proto", "json")
+			hint.Compression, hint.CompressionLine = collectorSetting(exporter, "compression", "none", "gzip", "zlib", "deflate", "snappy", "x-snappy-framed", "zstd", "lz4")
 			if !hint.RuntimeBase {
 				u, _ := url.Parse(target.Value)
 				hint.host = u.Hostname()

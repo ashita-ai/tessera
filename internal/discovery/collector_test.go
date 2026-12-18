@@ -39,7 +39,7 @@ service:
 	if len(r.CollectorExports) != 2 || len(logs) != 1 || len(metrics) != 1 {
 		t.Fatal(r.CollectorExports)
 	}
-	if v := logs[0]; v.PipelineLine != 19 || v.EndpointLine != 10 || v.RuntimeBase || !v.MayTarget("sink", false) || v.MayTarget("other", true) {
+	if v := logs[0]; v.Encoding != "unset" || v.Compression != "unset" || v.CompressionLine != 0 || v.PipelineLine != 19 || v.EndpointLine != 10 || v.RuntimeBase || !v.MayTarget("sink", false) || v.MayTarget("other", true) {
 		t.Fatal(v)
 	}
 	if v := metrics[0]; v.PipelineLine != 22 || v.EndpointLine != 5 || !v.RuntimeBase || !v.MayTarget("sink", true) || v.MayTarget("sink", false) {
@@ -60,6 +60,39 @@ service:
 		invalid.readCollector("bad.yml", []byte(bad))
 		if len(invalid.CollectorExports) != 0 {
 			t.Fatalf("%+v", invalid.CollectorExports)
+		}
+	}
+}
+
+func TestCollectorTransportSettings(t *testing.T) {
+	const config = `receivers: {otlp: {}}
+exporters:
+  otlphttp:
+    endpoint: https://sink
+    compression: none
+    encoding: proto
+service:
+  pipelines:
+    logs:
+      receivers: [otlp]
+      exporters: [otlphttp]
+`
+	for _, tt := range []struct{ compression, encoding, wantCompression, wantEncoding string }{
+		{"none", "proto", "none", "proto"},
+		{"gzip", "json", "gzip", "json"},
+		{"${env:PRIVATE_COMPRESSION}", "secret", "unknown", "unknown"},
+		{"[invalid]", "null", "unknown", "unknown"},
+	} {
+		data := strings.NewReplacer("none", tt.compression, "proto", tt.encoding).Replace(config)
+		var r AutoDetectResult
+		r.readCollector("test.yml", []byte(data))
+		sites := r.CollectorExports["POST /v1/logs"]
+		if len(sites) != 1 {
+			t.Fatal(sites)
+		}
+		v := sites[0]
+		if v.Compression != tt.wantCompression || v.Encoding != tt.wantEncoding || v.CompressionLine != 5 || v.EncodingLine != 6 {
+			t.Fatalf("%+v", v)
 		}
 	}
 }

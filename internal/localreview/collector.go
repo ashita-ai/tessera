@@ -29,7 +29,7 @@ func collectorHints(found *discovery.AutoDetectResult) map[reviewOperation]*Coll
 			}
 		}
 		for _, producer := range producers {
-			hints := &CollectorHints{Check: "Verify deployment and exporter base URL. Path matches alone cannot identify a caller."}
+			hints := &CollectorHints{Check: "Verify deployment, base URL and receiver support for encoding and compression. Check exporter defaults for unset options. Paths alone cannot identify a caller."}
 			for _, site := range sites {
 				if site.MayTarget(producer, len(producers) == 1) && validImpactFile(site.File) {
 					hints.Sites = append(hints.Sites, site)
@@ -60,7 +60,8 @@ func collectorHints(found *discovery.AutoDetectResult) map[reviewOperation]*Coll
 }
 
 func (q impactQuery) collectorSite(site discovery.CollectorExport) bool {
-	return q.file == site.File && (q.line == 0 || q.line == site.PipelineLine || q.line == site.EndpointLine)
+	return q.file == site.File && (q.line == 0 || q.line == site.PipelineLine || q.line == site.EndpointLine ||
+		q.line == site.EncodingLine || q.line == site.CompressionLine)
 }
 
 // Include the queried line even when it is outside the first sample.
