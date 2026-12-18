@@ -80,6 +80,41 @@ async function replay(repo, head, check) {
 }
 
 try {
+  if (process.argv.includes("--sql")) {
+    await replay("GoogleCloudPlatform/bank-of-anthos", "dd38d6c30705b8a2a3cab1f6338b9624e3ca2aaf", async ({ call, line, impact, head }) => {
+      const ddl = await impact("src/ledger/ledger-db/initdb/0_init_tables.sql:21");
+      assert.equal(ddl.status, "needs_review");
+      const args = ddl.sql_definitions.results[0].context_arguments;
+      assert.deepEqual(args, { relation: "transactions", column: "amount" });
+      const page = await call("context", args);
+      assert.equal(page.commit, head);
+      assert.equal(page.total_matches, 9);
+      const { results } = await call("context", page.next_arguments);
+      const all = page.results.concat(results);
+      const native = all.filter(x => x.kind === "select");
+      assert.equal(native.length, 4);
+      assert.equal(all.filter(x => x.kind === "mapping").length, 4);
+      for (const row of native) assert.match(line(row.file + ":" + row.line), /SUM\(AMOUNT\) FROM TRANSACTIONS/);
+      const control = await call("context", { ...args, column: "transaction_id", limit: 20 });
+      assert(!control.results.some(x => x.kind === "select"));
+      assert(control.results.some(x => x.kind === "mapping"));
+    });
+    await replay("abhinavxd/libredesk", "554b77bd6125e83a8262c7ad49a5ab506b0b7b3a", async ({ call, line, head }) => {
+      const prompt = await call("preflight", { file: "schema.sql", line: 975 });
+      const args = prompt.impact.sql_definitions.results[0].context_arguments;
+      assert.deepEqual(args, { relation: "activity_logs", column: "actor_id" });
+      const page = await call("context", args);
+      assert.equal(page.commit, head);
+      assert.deepEqual(page.results.slice(0, 2).map(x => [x.kind, x.line]), [["select", 9], ["insert", 20]]);
+      for (const row of page.results.slice(0, 2)) {
+        assert.equal(row.file, "internal/activity_log/queries.sql");
+        assert.match(line(row.file + ":" + row.line), /actor_id/);
+      }
+      const control = await call("context", { ...args, column: "created_at" });
+      assert(control.results.some(x => x.kind === "select"));
+      assert(!control.results.some(x => x.kind === "insert"));
+    });
+  }
   if (process.argv.includes("--queues")) {
     await replay("open-telemetry/opentelemetry-demo", "bc82e79f8e7224c4604e9f6bf1df2d81cd471d73", async ({ call, line, impact }) => {
       const field = await impact("pb/demo.proto:210");

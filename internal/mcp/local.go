@@ -13,6 +13,7 @@ type LocalProject interface {
 	HasServer() bool
 	Preflight(ctx context.Context, request PreflightRequest) (any, error)
 	Context(ctx context.Context, query string, limit, offset int) (any, error)
+	SQLContext(ctx context.Context, relation, column string, limit, offset int) (any, error)
 	Traffic(ctx context.Context, rows []TrafficRow, compareBase bool) (any, error)
 	CompareTraffic(ctx context.Context, req TrafficComparisonRequest) (any, error)
 	Impact(ctx context.Context, file string, line, limit, offset int) (any, error)
@@ -186,8 +187,10 @@ var localTools = []toolSpec{
 		"freeze":        map[string]any{"type": "boolean", "description": "Use the compatibility freeze gate. Missing HTTP registrations, removed or newly optional Go response keys, literal JSON type changes, Go JSON advisories and incomplete comparisons also fail. Pins the working tree baseline on first use for this session."},
 		"limit":         map[string]any{"type": "integer", "minimum": 1, "maximum": MaxPreflightResults, "description": "Maximum items to show, default 5."},
 	})},
-	{Name: "tessera_context", Description: "Before editing, locate likely consumers, providers, registered handlers and API files in the selected local inputs. Search by service, file, operation, generated Python SDK method, Java message name or opcode, or concrete path checked by an Axum handler. Compare aggregate request logs with traffic. No live queries.", InputSchema: localSchema(map[string]any{
-		"traffic": trafficRows,
+	{Name: "tessera_context", Description: "Before editing, locate callers, handlers and API files by service, file, operation, generated Python SDK method, Java message or opcode, or Axum path. Trace SQL with relation and optional column, or compare aggregate request logs with traffic. No live queries.", InputSchema: localSchema(map[string]any{
+		"relation": textArg("SQL table or schema.table in local source. A bare name searches all schemas. Use only with column, limit and offset."),
+		"column":   textArg("SQL column within relation. Distinguish named references, wildcards and positional inserts."),
+		"traffic":  trafficRows,
 		"previous_traffic": map[string]any{"type": "array", "minItems": 1, "maxItems": 100, "items": trafficRows["items"],
 			"description": "Earlier counts paired with traffic. Use equal windows, environment, logging filters and service labels. Compares logged counts only."},
 		"write_group":    map[string]any{"type": "integer", "minimum": 1, "maximum": 200, "description": "Replay next_writes_arguments for the next status sites of one traffic group."},
@@ -288,6 +291,18 @@ func (s *Server) callLocal(ctx context.Context, name string, args map[string]any
 		}
 		return s.local.Preflight(ctx, req)
 	case "tessera_context":
+		if args["relation"] != nil || args["column"] != nil {
+			for key := range args {
+				switch key {
+				case "relation", "column", "limit", "offset":
+				default:
+					return nil, fmt.Errorf("use relation only with column, limit and offset")
+				}
+			}
+			relation, _ := args["relation"].(string)
+			column, _ := args["column"].(string)
+			return s.local.SQLContext(ctx, relation, column, limit, int(offset))
+		}
 		compare, hasCompare := args["compare_base"].(bool)
 		query, _ := args["query"].(string)
 		id, _ := args["traffic_id"].(string)

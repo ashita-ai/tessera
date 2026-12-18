@@ -43,6 +43,16 @@ func writePreflightText(w io.Writer, r localreview.PreflightReport) error {
 	}
 	writeTrace := func(impact *localreview.ImpactReport) {
 		line("Trace  %s  ·  %d of %d operations", impact.Status, len(impact.Results), impact.Total)
+		if sql := impact.SQL; sql != nil {
+			line("  SQL  %d of %d definitions", len(sql.Results), sql.Total)
+			for _, d := range sql.Results {
+				name := d.Lookup.Relation
+				if d.Lookup.Column != "" {
+					name += "." + d.Lookup.Column
+				}
+				line("    %s  ·  %s at line %d", name, d.Kind, d.Line)
+			}
+		}
 		if d := impact.DynamicPath; d != nil {
 			line("  Unresolved path segment %d at %s", d.Segment, d.Call)
 			for _, c := range d.Candidates {
