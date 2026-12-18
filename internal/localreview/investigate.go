@@ -1,0 +1,416 @@
+package localreview
+
+import (
+	"cmp"
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"regexp"
+	"slices"
+	"strings"
+	"unicode"
+
+	"github.com/ashita-ai/tessera/internal/discovery"
+	"github.com/ashita-ai/tessera/internal/mcp"
+)
+
+// A plan is a pre-edit investigation. It must not predict a gate or convert
+// a caller, SDK method or test name into evidence of a specific field read.
+type ChangePlan struct {
+	ID         string       `json:"plan_id"`
+	Base       string       `json:"base_commit,omitempty"`
+	Head       string       `json:"head_commit,omitempty"`
+	Scope      string       `json:"scope"`
+	Change     string       `json:"change"`
+	Status     string       `json:"status"`
+	Matches    int          `json:"total_matches"`
+	Choices    []PlanChoice `json:"choices,omitempty"`
+	Target     *PlanTarget  `json:"target,omitempty"`
+	NextOffset int          `json:"next_offset,omitempty"`
+	Unknowns   []string     `json:"unknowns"`
+	Next       string       `json:"next_action"`
+}
+
+type PlanChoice struct {
+	Service      string                 `json:"service"`
+	Operation    string                 `json:"operation"`
+	Contract     string                 `json:"contract_state"`
+	Registration string                 `json:"registration,omitempty"`
+	Handler      *discovery.HandlerSpan `json:"handler,omitempty"`
+	Declaration  string                 `json:"declaration,omitempty"`
+	Issue        *DocumentIssue         `json:"document_issue,omitempty"`
+	PathChecks   int                    `json:"path_checks,omitempty"`
+	CheckedPath  string                 `json:"checked_path,omitempty"`
+	CheckSite    string                 `json:"check_location,omitempty"`
+}
+
+type PlanTarget struct {
+	PlanChoice
+	*PlanCallers
+	Field           *PlanField                `json:"field,omitempty"`
+	ServerStatus    *ServerLookupStatus       `json:"server_status,omitempty"`
+	ServerConsumers []ServerConsumer          `json:"server_consumers,omitempty"`
+	Tests           []discovery.TestCandidate `json:"test_candidates,omitempty"`
+	Search          *TestSearch               `json:"test_search,omitempty"`
+	Rollout         string                    `json:"rollout,omitempty"`
+	Check           string                    `json:"check,omitempty"`
+	Watch           *WatchArguments           `json:"watch_arguments,omitempty"`
+}
+
+// Withheld on ambiguous targets. An unexamined set is not a count of zero.
+type PlanCallers struct {
+	CallCount     int        `json:"total_call_sites"`
+	ConsumerCount int        `json:"local_consumers"`
+	Calls         []PlanCall `json:"call_sites,omitempty"`
+}
+
+type PlanField struct {
+	Key       string                    `json:"key"`
+	Direction string                    `json:"direction"`
+	Named     *bool                     `json:"named_in_success_response,omitempty"`
+	Encoders  []discovery.GoResponseKey `json:"response_keys,omitempty"`
+	Writes    []int                     `json:"possible_write_lines,omitempty"`
+	ReadSites int                       `json:"call_sites_with_possible_read"`
+}
+
+type PlanCall struct {
+	Consumer string                  `json:"consumer"`
+	Location string                  `json:"location"`
+	Read     *discovery.ResponseRead `json:"possible_read,omitempty"`
+}
+
+var planFieldName = regexp.MustCompile(`^[A-Za-z_$][A-Za-z_$0-9-]{0,127}$`)
+
+func validatePlan(req mcp.PlanRequest) error {
+	if (req.Query == "") == (req.Operation == "") {
+		return errors.New("provide operation for an exact plan or query for candidates")
+	}
+	if req.Service != "" && (!contextName.MatchString(req.Service) || len(req.Service) > 256) ||
+		len(req.Query) > 256 || req.Operation != "" && !safeContextHit(ContextHit{Producer: "local", Operation: req.Operation}) {
+		return errors.New("use a service name and a short search or operation key without URLs or arguments")
+	}
+	switch req.Change {
+	case "change_operation", "remove_operation":
+		if req.Field != "" {
+			return errors.New("use a field change to specify a field")
+		}
+	case "remove_response_field", "rename_response_field", "require_request_field":
+		if !planFieldName.MatchString(req.Field) {
+			return errors.New("field must be one top-level JSON key")
+		}
+	default:
+		return errors.New("unsupported proposed change")
+	}
+	if req.Offset < 0 || req.Limit < 0 {
+		return errors.New("invalid page bounds")
+	}
+	return nil
+}
+
+func (p *Project) Investigate(ctx context.Context, req mcp.PlanRequest) (any, error) {
+	if err := validatePlan(req); err != nil {
+		return nil, err
+	}
+	scope := p.impactScope(p.head)
+	out := ChangePlan{Scope: scope.Scope, Head: p.head, Change: req.Change, Unknowns: scope.Unknowns}
+	if p.SourceOnly() {
+		if req.ExpectedBase != "" {
+			return nil, errors.New("expected_base requires a Git comparison")
+		}
+	} else {
+		base, _, err := p.checkedComparison(ctx, "", req.ExpectedBase, false)
+		if err != nil {
+			return nil, err
+		}
+		if !reviewObjectID.MatchString(base) {
+			base, err = ResolveBase(ctx, p.dir, base)
+			if err != nil {
+				return nil, errors.New("cannot resolve the configured Git baseline")
+			}
+		}
+		out.Base = base
+	}
+	index, err := p.operationIndex(ctx, p.head, nil)
+	if err != nil {
+		return nil, err
+	}
+	hits := planMatches(index, req)
+	out.Matches = len(hits)
+	switch {
+	case len(hits) == 0:
+		out.Status = "unresolved"
+		out.Next = "Check the producer and operation with tessera_context. Missing evidence cannot establish safety."
+	case req.Query != "" || len(hits) > 1:
+		out.Status = "choose_operation"
+		for _, h := range hits {
+			choice := planChoice(h)
+			if choice.PathChecks > 0 {
+				out.Unknowns = appendUnique(out.Unknowns, pathCheckNote)
+			}
+			out.Choices = append(out.Choices, choice)
+		}
+		out.Next = "Call tessera_plan again with one exact service and operation instead of query."
+	default:
+		out.populate(ctx, p, req, hits[0])
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	// Include all projected sites before paging. A cursor cannot quietly
+	// traverse a different set of readers after an edit or server refresh.
+	hash := sha256.New()
+	if err := json.NewEncoder(hash).Encode(out); err != nil {
+		return nil, err
+	}
+	out.ID = fmt.Sprintf("%x", hash.Sum(nil)[:10])
+	if req.ExpectedPlan != "" && req.ExpectedPlan != out.ID {
+		return nil, errors.New("expected_plan mismatch. Restart tessera_plan from the first page")
+	}
+	limit := min(20, cmp.Or(req.Limit, 5))
+	if out.Target != nil && out.Target.PlanCallers != nil {
+		out.Target.Calls, out.NextOffset = planPage(out.Target.Calls, req.Offset, limit)
+	} else {
+		out.Choices, out.NextOffset = planPage(out.Choices, req.Offset, limit)
+	}
+	return out, nil
+}
+
+func planPage[T any](all []T, offset, limit int) ([]T, int) {
+	start := min(offset, len(all))
+	end := min(start+limit, len(all))
+	if end < len(all) {
+		return all[start:end], end
+	}
+	return all[start:end], 0
+}
+
+// Match all significant words. Free text yields choices even if there is
+// only one candidate. Never apply an edit or bind to a guessed operation.
+func planMatches(index *impactIndex, req mcp.PlanRequest) []*ImpactHit {
+	var terms []string
+	for _, word := range strings.FieldsFunc(strings.ToLower(req.Query), func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) }) {
+		switch word {
+		case "remove", "rename", "change", "require", "the", "a", "an", "endpoint", "operation", "field", "from", "to", "on":
+		default:
+			terms = append(terms, word)
+		}
+	}
+	var hits []*ImpactHit
+	for k, raw := range index.hits {
+		if req.Service != "" && k.service != req.Service || k.key == "" || k.key == "*" ||
+			len(raw.Specs)+len(raw.Registrations) == 0 || req.Operation != "" && req.Operation != k.key || !raw.safe() {
+			continue
+		}
+		h := *raw
+		if req.Query != "" && !matchPlanTerms(&h, terms) {
+			continue
+		}
+		h.identify()
+		hits = append(hits, &h)
+	}
+	slices.SortFunc(hits, func(a, b *ImpactHit) int {
+		return cmp.Or(strings.Compare(a.Service, b.Service), strings.Compare(a.Operation, b.Operation))
+	})
+	return hits
+}
+
+// Keep a matched path guard attached to its actual registration. Words
+// split across separate guards must not fabricate a single endpoint.
+func matchPlanTerms(h *ImpactHit, terms []string) bool {
+	match := func(text string) bool {
+		text = strings.ToLower(text)
+		return len(terms) > 0 && !slices.ContainsFunc(terms, func(word string) bool { return !strings.Contains(text, word) })
+	}
+	if match(h.Operation) {
+		return true
+	}
+	for _, reg := range h.Registrations {
+		if reg.Handler != nil && match(h.Operation+" "+reg.Handler.Name) {
+			return true
+		}
+	}
+	if len(h.Registrations) != 1 || h.Registrations[0].Handler == nil {
+		return false
+	}
+	reg := h.Registrations[0]
+	var candidates []discovery.PathCheck
+	for _, check := range reg.PathChecks {
+		if match(h.Operation + " " + reg.Handler.Name + " " + check.Path + " " + check.Function) {
+			candidates = append(candidates, check)
+		}
+	}
+	if len(candidates) == 0 {
+		return false
+	}
+	reg.PathChecks = candidates
+	h.Registrations = []ImpactRegistration{reg}
+	return true
+}
+
+func planChoice(h *ImpactHit) PlanChoice {
+	choice := PlanChoice{Service: h.Service, Operation: h.Operation, Contract: h.Contract}
+	if len(h.Registrations) == 1 {
+		choice.Registration = h.Registrations[0].Location
+		choice.Handler = h.Registrations[0].Handler
+		checks := h.Registrations[0].PathChecks
+		choice.PathChecks = len(checks)
+		if len(checks) == 1 && choice.Handler != nil {
+			choice.CheckedPath = checks[0].Path
+			choice.CheckSite = fmt.Sprintf("%s:%d", choice.Handler.File, checks[0].Line)
+		}
+	}
+	if len(h.Specs) == 1 {
+		spec := h.Specs[0]
+		choice.Declaration = spec.Path
+		choice.Issue = spec.Issue
+		line := 0
+		if len(spec.Declarations) == 1 {
+			line = spec.Declarations[0].MethodLine
+		} else if spec.Definition != nil {
+			line = spec.Definition.Start
+		}
+		if line > 0 {
+			choice.Declaration += fmt.Sprintf(":%d", line)
+		}
+	}
+	return choice
+}
+
+func (out *ChangePlan) populate(ctx context.Context, p *Project, req mcp.PlanRequest, h *ImpactHit) {
+	t := &PlanTarget{PlanChoice: planChoice(h)}
+	out.Target = t
+	if h.Watch == nil {
+		out.Status = "incomplete"
+		out.Next = "Resolve the invalid, ambiguous or unsupported operation with tessera_context and tessera_impact before planning a rollout."
+		if t.Issue != nil {
+			out.Next = checkDocumentIssue
+		}
+		return
+	}
+	if req.Field != "" && !logTemplate.MatchString(h.Operation) {
+		out.Status = "incomplete"
+		out.Next = "Field plans require an HTTP operation with a JSON object. Inspect the protocol declaration and caller with tessera_impact."
+		return
+	}
+	out.Status = "located"
+	if t.PathChecks > 0 {
+		out.Unknowns = append(out.Unknowns, "This handler checks request paths. Use tessera_impact on its registration for branches and possible clients. The plan covers the entire registration.")
+	}
+	if req.Field != "" {
+		t.Field = &PlanField{Key: req.Field, Direction: "response"}
+		if req.Change == "require_request_field" {
+			t.Field.Direction = "request"
+			out.Unknowns = append(out.Unknowns, "Request payloads are unverified. Check each writer for omitted and null values.")
+		} else {
+			t.Field.trace(h)
+			out.Unknowns = append(out.Unknowns, "Reads are syntactic leads. Confirm the success response and missing-key behavior in a real request.")
+		}
+	}
+	t.callers(h)
+	if h.Omitted > 0 {
+		out.Unknowns = append(out.Unknowns, "Some local call sites could not be shown.")
+	}
+	if p.server != nil {
+		byProducer, status := lookupServerConsumers(ctx, p.server, []string{h.Service})
+		result := ImpactReport{Results: []*ImpactHit{h}}
+		before := h.Omitted
+		result.enrichServerConsumers(byProducer, status)
+		t.ServerStatus, t.ServerConsumers = status, h.ServerConsumers
+		if h.Omitted > before {
+			out.Unknowns = append(out.Unknowns, "Only the first five matching server consumers are shown.")
+		}
+		out.Unknowns = append(out.Unknowns, result.Unknowns...)
+	}
+	if !p.SourceOnly() {
+		t.Watch = h.Watch.forComparison(out.Base, out.Head, "")
+		if logTemplate.MatchString(h.Operation) {
+			r := RepairReport{Head: p.head, Tasks: []RepairTask{{Operation: h.Operation, Path: t.Declaration, Caller: t.Registration}}}
+			if err := p.findTests(ctx, &r); err != nil {
+				t.Search = &TestSearch{Unavailable: true, Scope: "Could not inspect tracked tests."}
+			} else {
+				t.Search, t.Tests = r.Search, r.Tasks[0].Candidates
+			}
+		}
+	}
+	t.guidance(req.Change)
+	out.Next = "Verify the cited callers and one independent operation. Run full requests in both rollout orders."
+	if t.Field != nil && t.Field.Direction == "response" && (t.Field.Named == nil || !*t.Field.Named) && len(t.Field.Encoders)+len(t.Field.Writes)+t.Field.ReadSites == 0 {
+		out.Status = "incomplete"
+		out.Next = "No producer or reader evidence for this key. Check its spelling, nesting and response status before planning the change."
+	}
+}
+
+func (f *PlanField) trace(h *ImpactHit) {
+	if len(h.Specs) == 1 && h.Specs[0].responseKeys.Fields != nil {
+		named := h.Specs[0].responseKeys.Fields[f.Key]
+		f.Named = &named
+	}
+	for _, key := range h.goKeys {
+		if key.Field == f.Key && safeContextHit(ContextHit{Producer: h.Service, Call: key.Encode, Declaration: key.Location, Registration: key.Writer}) {
+			f.Encoders = append(f.Encoders, key)
+		}
+	}
+	for line, write := range h.writes {
+		if write.Key == f.Key {
+			f.Writes = append(f.Writes, line)
+		}
+	}
+	slices.Sort(f.Writes)
+}
+
+func (t *PlanTarget) callers(h *ImpactHit) {
+	t.PlanCallers = &PlanCallers{}
+	consumers := map[string]bool{}
+	for _, c := range sampleCalls(slices.Clone(h.Calls), impactQuery{}) {
+		consumers[c.Consumer] = true
+		call := PlanCall{Consumer: c.Consumer, Location: c.Location}
+		if f := t.Field; f != nil && f.Direction == "response" {
+			if c.Read.Field == f.Key {
+				call.Read = &c.Read
+			} else {
+				for _, read := range c.AdditionalReads {
+					if read.Field == f.Key {
+						call.Read = &read
+						break
+					}
+				}
+			}
+			if call.Read != nil {
+				f.ReadSites++
+			}
+		}
+		t.Calls = append(t.Calls, call)
+	}
+	slices.SortStableFunc(t.Calls, func(a, b PlanCall) int {
+		if (a.Read == nil) == (b.Read == nil) {
+			return 0
+		}
+		if a.Read != nil {
+			return -1
+		}
+		return 1
+	})
+	t.ConsumerCount, t.CallCount = len(consumers), len(t.Calls)
+}
+
+func (t *PlanTarget) guidance(change string) {
+	switch change {
+	case "remove_operation":
+		t.Rollout = "Migrate callers while the old operation still works. Verify deployed usage before retiring it."
+		t.Check = "Exercise the replacement and the old client. Confirm the agreed retirement behavior and an unaffected operation."
+	case "remove_response_field":
+		t.Rollout = "Deploy readers tolerant of absence before omitting the key. Keep a rollback path for old readers."
+		t.Check = "Assert decoded values with the key present, missing and null."
+	case "rename_response_field":
+		t.Rollout = "Check whether old decoders reject extra fields. Support both names during migration, switch readers, then retire the old key."
+		t.Check = "Assert decoded values for old only, new only and both keys. Define precedence when values differ."
+	case "require_request_field":
+		t.Rollout = "Accept the key optionally, migrate writers, verify old writers have drained, then enforce presence."
+		t.Check = "Send complete requests with the key present, absent and null. Check validation and side effects."
+	default:
+		t.Rollout = "Establish a compatibility period before switching producers and consumers."
+		t.Check = "Replay old and new clients against both implementations. Assert behavior and decoded values."
+	}
+}

@@ -1,0 +1,179 @@
+package cli
+
+import (
+	"encoding/json"
+	"fmt"
+	"strings"
+	"testing"
+
+	"github.com/ashita-ai/tessera/internal/localreview"
+)
+
+func planReply(t *testing.T, r localReply) localreview.ChangePlan {
+	t.Helper()
+	var got localreview.ChangePlan
+	if r.Result.Failed || json.Unmarshal(r.Result.Structured, &got) != nil || got.ID == "" || got.Next == "" || strings.Contains(string(r.Result.Structured), "private-value") {
+		t.Fatalf("invalid plan: %+v", r.Result.Content)
+	}
+	return got
+}
+
+func TestMCPPlanBeforeEditing(t *testing.T) {
+	p := newRangeFixture(t)
+	p.write("services/catalog/openapi.yaml", readSpec)
+	p.write("services/catalog/routes.go", `package catalog
+import ("net/http"; "encoding/json")
+func routes() { http.HandleFunc("GET /items/{id}",item) }
+func item(w http.ResponseWriter, r *http.Request) {
+ json.NewEncoder(w).Encode(map[string]any{"sku":"private-value"})
+}
+`)
+	p.write("services/orders/app.ts", `export async function sku(){
+ const response=await fetch("/items/1?token=private-value");
+ const obj=await response.json();
+ return obj.id + obj.sku;
+}`)
+	p.write("services/a/app.ts", strings.Repeat("fetch('/items/1');\n", 8))
+	p.write("services/catalog/routes_test.go", `package catalog
+import "testing"
+func TestGet(t *testing.T) {
+ _ = httptest.NewRequest(http.MethodGet, "/items/{id}", nil)
+}
+`)
+	base := p.save()
+	const call = `{"name":"tessera_plan","arguments":{"change":"rename_response_field","operation":"GET /items/{id}","field":"sku","limit":1%s}}`
+	page := func(extra string) string { return fmt.Sprintf(call, extra) }
+	args := page(`,"expected_base":"` + base + `"`)
+	first := planReply(t, localSession(t, p.dir, []string{args})[0])
+	h := first.Target
+	if first.Status != "located" || first.Matches != 1 || first.NextOffset != 1 || first.Base != base || first.Head != "" || h == nil || h.Contract != "matched" || h.Handler == nil || h.Handler.Name != "item" || h.Declaration != "services/catalog/openapi.yaml:5" {
+		t.Fatalf("wrong target %+v %+v", first, h)
+	}
+	if h.CallCount != 9 || h.ConsumerCount != 2 || len(h.Calls) != 1 || h.Calls[0].Read == nil || h.Calls[0].Read.Location != "services/orders/app.ts:4" || h.Calls[0].Read.Field != "sku" || h.Field.ReadSites != 1 || h.Field.Named == nil || !*h.Field.Named || len(h.Field.Encoders) != 1 || h.Field.Encoders[0].Encode != "services/catalog/routes.go:5" {
+		t.Fatalf("lost field evidence: %+v %+v", h, h.Field)
+	}
+	if h.Watch == nil || h.Watch.ExpectedBase != base || h.Watch.ExpectedHead != "working_tree" || len(h.Tests) != 1 || h.Tests[0].Line != 4 || h.Search.Scanned != 1 {
+		t.Fatalf("watch/tests: %+v", h)
+	}
+	next := page(`,"offset":1,"expected_plan":"` + first.ID + `"`)
+	second := planReply(t, localSession(t, p.dir, []string{next})[0])
+	if second.Target.Calls[0].Read != nil || second.Target.Calls[0].Consumer != "a" || second.NextOffset != 2 {
+		t.Fatalf("call site attributed the wrong field: %+v", second)
+	}
+	p.write("services/orders/app.ts", `fetch("/items/1")`)
+	got := localSession(t, p.dir, []string{next, args})
+	if !got[0].Result.Failed || !strings.Contains(got[0].Result.Content[0].Text, "expected_plan mismatch") {
+		t.Fatal("accepted a stale cursor")
+	}
+	after := planReply(t, got[1])
+	if after.Target.Field.ReadSites != 0 || after.ID == first.ID {
+		t.Fatalf("stale readers: %+v", after)
+	}
+}
+
+func TestMCPPlanSearchAndConflicts(t *testing.T) {
+	p := newRangeFixture(t)
+	p.write("services/catalog/routes.go", `package catalog
+func register(){
+ mux.HandleFunc("GET /branch-credentials/{id}", show)
+ mux.HandleFunc("POST /branch-credentials/{id}/ack", confirm)
+ mux.HandleFunc("GET /branches/{id}", control)
+}
+func confirm(){
+}`)
+	p.write("services/admin/routes.go", `package admin
+func register(){
+ mux.HandleFunc("GET /branch-credentials/{id}", get)
+}`)
+	p.save()
+	const start = `{"name":"tessera_plan","arguments":{"change":"remove_operation",`
+	const exact = `"operation":"GET /branch-credentials/{id}"`
+	calls := []string{
+		start + `"query":"Remove the branch credentials endpoint"}}`,
+		start + exact + `}}`,
+		start + exact + `,"service":"catalog"}}`,
+		start + exact + `,"service":"wrong"}}`,
+		start + `"query":"confirm"}}`,
+	}
+	replies := localSession(t, p.dir, calls)
+	for i, n := range []int{3, 2, 1, 0, 1} {
+		got := planReply(t, replies[i])
+		if got.Matches != n || i != 2 && (got.Target != nil || len(got.Choices) != n) {
+			t.Fatalf("%d: %+v", i, got)
+		}
+		if i == 2 && (got.Target == nil || got.Target.Service != "catalog" || got.Target.Contract != "source_only") {
+			t.Fatalf("missing service: %+v", got)
+		}
+	}
+}
+
+func TestMCPPlanInvalidInput(t *testing.T) {
+	p := newRangeFixture(t)
+	p.write("api.yaml", readSpec)
+	p.save()
+	var calls []string
+	for _, args := range []string{
+		`"operation":"GET /items/{id}"`,
+		`"change":"unspecified","query":"a"`,
+		`"change":"remove_operation"`,
+		`"change":"remove_operation","operation":"GET /","query":"api"`,
+		`"change":"remove_operation","operation":"GET /","field":"sku"`,
+		`"change":"remove_operation","operation":"GET /?q=private-value"`,
+		`"change":"remove_response_field","operation":"GET /"`,
+		`"change":"rename_response_field","operation":"GET /","field":"address.city"`,
+		`"change":"require_request_field","operation":"GET /","field":"id","expected_base":"` + strings.Repeat("a", 40) + `"`,
+	} {
+		calls = append(calls, `{"name":"tessera_plan","arguments":{`+args+`}}`)
+	}
+	for i, r := range localSession(t, p.dir, calls) {
+		if !r.Result.Failed || len(r.Result.Content) == 0 || strings.Contains(r.Result.Content[0].Text, "private-value") {
+			t.Fatalf("bad input %d %+v", i, r)
+		}
+	}
+}
+
+func TestMCPPlanBlockedAndAbsentFields(t *testing.T) {
+	p := newRangeFixture(t)
+	p.write("services/catalog/openapi.yaml", readSpec)
+	p.write("services/orders/app.ts", `async function load(){
+ const res=await fetch("/items/1");
+ const item=await res.json();
+ return item.sku;
+}`)
+	p.save()
+	const start = `{"name":"tessera_plan","arguments":{"operation":"GET /items/{id}","change":`
+	const absent = start + `"remove_response_field","field":"price"}}`
+	const request = start + `"require_request_field","field":"sku"}}`
+	got := localSession(t, p.dir, []string{absent, request})
+	first := planReply(t, got[0])
+	if first.Status != "incomplete" || first.Target.Field.Named == nil || *first.Target.Field.Named || first.Target.Field.ReadSites != 0 || first.Target.Calls[0].Read != nil {
+		t.Fatalf("wrong key: %+v", first.Target)
+	}
+	second := planReply(t, got[1])
+	if second.Target.Field.Direction != "request" || second.Target.Field.Named != nil || second.Target.Calls[0].Read != nil || len(second.Target.Field.Encoders) > 0 || second.Target.Field.ReadSites != 0 {
+		t.Fatalf("response evidence attributed to request: %+v", second.Target)
+	}
+	p.write("services/catalog/openapi.yaml", readSpec+"  /other:\n    get: {}\n    get: {}\n")
+	blocked := planReply(t, localSession(t, p.dir, []string{absent})[0])
+	if blocked.Status != "incomplete" || blocked.Target.Issue == nil || blocked.Target.Issue.Kind != "duplicate_key" || blocked.Target.PlanCallers != nil || blocked.Target.Watch != nil || blocked.Target.Rollout != "" {
+		t.Fatalf("unsafe plan: %+v", blocked.Target)
+	}
+}
+
+func TestMCPPlanPinnedRevision(t *testing.T) {
+	p := newRangeFixture(t)
+	p.write("services/catalog/openapi.yaml", readSpec)
+	base := p.save()
+	p.write("services/orders/app.ts", `fetch("/items/42")`)
+	head := p.save()
+	p.write("services/orders/app.ts", `fetch("/other")`)
+	const call = `{"name":"tessera_plan","arguments":{"operation":"GET /items/{id}","change":"remove_operation"}}`
+	pages := localSession(t, p.dir, []string{call, call}, "--head", head)
+	a, b := planReply(t, pages[0]), planReply(t, pages[1])
+	if a.ID != b.ID || a.Scope != "commit" || a.Base != base || a.Head != head || a.Target.CallCount != 1 || a.Target.Watch.ExpectedBase != base || a.Target.Watch.ExpectedHead != head {
+		t.Fatalf("lost pinned scope: %+v", a)
+	}
+	if now := planReply(t, localSession(t, p.dir, []string{call})[0]); now.Target.CallCount != 0 || now.ID == a.ID {
+		t.Fatalf("working scope: %+v", now)
+	}
+}

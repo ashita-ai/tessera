@@ -171,9 +171,9 @@ func (s *Server) Handle(ctx context.Context, req rpcRequest) *rpcResponse {
 		}
 		instructions := "Read-only. Start with tessera_service_map or tessera_inspect_service. Use exact IDs and operation keys. Check active baselines, coverage gaps and evidence before judging compatibility."
 		if s.local != nil && s.local.SourceOnly() {
-			instructions = "Read-only local sources. Start with tessera_preflight (pass file and optional line or locations for impact, or omit both for an overview), or drill down with tessera_context and tessera_impact. In a workspace, directories use basename/path and standalone files use stem/filename. No Git comparison or live traffic."
+			instructions = "Read-only local sources. Start with tessera_preflight (pass file and optional line or locations for impact, or omit both for an overview), or drill down with tessera_context and tessera_impact. Use tessera_plan before changing an operation. In a workspace, directories use basename/path and standalone files use stem/filename. No Git comparison or live traffic."
 		} else if s.local != nil {
-			instructions = "Read-only local project. Start with tessera_preflight (pass file and optional line or locations for impact plus matching diff findings, or omit both for tracked changes and recent history). Drill down with tessera_context, tessera_impact, tessera_review, tessera_history or tessera_watch. Use tessera_repair for a compact plan and progress after editing. Static evidence cannot establish live traffic."
+			instructions = "Read-only local project. Start with tessera_preflight (pass file and optional line or locations for impact plus matching diff findings, or omit both for tracked changes and recent history). Drill down with tessera_context, tessera_impact, tessera_review, tessera_history or tessera_watch. Use tessera_plan for intended changes and tessera_repair for tracked edits. Static evidence cannot establish live traffic."
 		}
 		if s.local != nil && s.local.HasServer() {
 			instructions += " Cross-repo consumer dependencies are enriched read-only from the configured Tessera server and labeled by provenance."

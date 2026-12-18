@@ -91,6 +91,7 @@ type OperationRange struct {
 }
 
 type ImpactSpec struct {
+	responseKeys   openapi.ResponseKeySet
 	SiblingLines   []int                   `json:"sibling_lines,omitempty"`
 	ReferenceLines []int                   `json:"reference_lines,omitempty"`
 	Issue          *DocumentIssue          `json:"document_issue,omitempty"`
@@ -166,6 +167,24 @@ func (p *Project) impactAt(ctx context.Context, targetCommit, file string, line,
 	return reports[0], nil
 }
 
+func (p *Project) operationIndex(ctx context.Context, targetCommit string, queries []impactQuery) (*impactIndex, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if p.pinnedTarget(targetCommit) {
+		if p.impact != nil {
+			return p.impact, nil
+		}
+		indexes, err := p.scanIndexes(ctx, queries)
+		return indexes.impact, err
+	}
+	var index *impactIndex
+	err := p.scanAt(ctx, targetCommit, func(tree fs.FS, found *discovery.AutoDetectResult) {
+		index = buildImpactIndex(tree, found, queries)
+	})
+	return index, err
+}
+
 // impactMany shares discovery and the optional server lookup only within
 // this request. Files in a working directory can change between calls.
 func (p *Project) impactMany(ctx context.Context, targetCommit string, queries []impactQuery, limit, offset int) ([]ImpactReport, error) {
@@ -175,23 +194,9 @@ func (p *Project) impactMany(ctx context.Context, targetCommit string, queries [
 	if limit <= 0 {
 		limit = 5
 	}
-	var index *impactIndex
-	if p.pinnedTarget(targetCommit) {
-		index = p.impact
-		if index == nil {
-			indexes, err := p.scanIndexes(ctx, queries)
-			if err != nil {
-				return nil, err
-			}
-			index = indexes.impact
-		}
-	} else {
-		err := p.scanAt(ctx, targetCommit, func(tree fs.FS, found *discovery.AutoDetectResult) {
-			index = buildImpactIndex(tree, found, queries)
-		})
-		if err != nil {
-			return nil, err
-		}
+	index, err := p.operationIndex(ctx, targetCommit, queries)
+	if err != nil {
+		return nil, err
 	}
 	reports := make([]ImpactReport, len(queries))
 	var files, producers []string
@@ -351,7 +356,7 @@ func buildImpactIndex(tree fs.FS, found *discovery.AutoDetectResult, queries []i
 	protos := map[string]protoFileSites{}
 	writes := map[string]map[int]string{}
 	for _, spec := range found.Specs {
-		keys, responses, err := reviewOperations(reg, spec, len(python) > 0)
+		keys, responses, err := reviewOperations(reg, spec, true)
 		index.invalid = index.invalid || err != nil
 		var sites map[string][]openapi.OperationSite
 		var issue *DocumentIssue
@@ -382,7 +387,7 @@ func buildImpactIndex(tree fs.FS, found *discovery.AutoDetectResult, queries []i
 		}
 		for _, k := range keys {
 			hit := get(k)
-			contract := ImpactSpec{Path: spec.RelPath, Valid: err == nil, Declarations: sites[k.key], Issue: issue}
+			contract := ImpactSpec{responseKeys: responses[k.key], Path: spec.RelPath, Valid: err == nil, Declarations: sites[k.key], Issue: issue}
 			if ps, ok := protos[spec.RelPath]; ok {
 				if site, ok := ps.ops[k.key]; ok {
 					contract.Definition = &OperationRange{site.Start, site.End}
@@ -849,13 +854,8 @@ func (h *ImpactHit) safe() bool {
 	return true
 }
 
-func (h *ImpactHit) prepare(q impactQuery) {
-	h.Registrations = slices.Clone(h.Registrations)
-	h.Specs = slices.Clone(h.Specs)
-	slices.Sort(h.MatchedBy)
-	slices.SortFunc(h.Registrations, func(a, b ImpactRegistration) int { return strings.Compare(a.Location, b.Location) })
-	slices.SortFunc(h.Specs, func(a, b ImpactSpec) int { return strings.Compare(a.Path, b.Path) })
-	h.Calls = sampleCalls(slices.Clone(h.Calls), q)
+// Resolve the operation before projecting or limiting any evidence.
+func (h *ImpactHit) identify() {
 	watch := WatchArguments{Service: h.Service, Operation: h.Operation}
 	switch {
 	case slices.ContainsFunc(h.Specs, func(s ImpactSpec) bool { return len(s.Declarations) > 1 }):
@@ -881,6 +881,16 @@ func (h *ImpactHit) prepare(q impactQuery) {
 	if (h.Contract == "matched" || h.Contract == "spec_only" || h.Contract == "source_only") && !strings.Contains(h.Operation, "*") {
 		h.Watch = &watch
 	}
+}
+
+func (h *ImpactHit) prepare(q impactQuery) {
+	h.Registrations = slices.Clone(h.Registrations)
+	h.Specs = slices.Clone(h.Specs)
+	slices.Sort(h.MatchedBy)
+	slices.SortFunc(h.Registrations, func(a, b ImpactRegistration) int { return strings.Compare(a.Location, b.Location) })
+	slices.SortFunc(h.Specs, func(a, b ImpactSpec) int { return strings.Compare(a.Path, b.Path) })
+	h.Calls = sampleCalls(slices.Clone(h.Calls), q)
+	h.identify()
 	const capSites = 5
 	trim := func(n int) int {
 		h.Omitted += max(n-capSites, 0)

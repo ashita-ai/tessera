@@ -5,6 +5,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/ashita-ai/tessera/internal/mcp"
 )
 
 func TestRustPathChecks(t *testing.T) {
@@ -54,6 +56,25 @@ fn main() {
 		if got := readContext(t, p, q, 1); got.TotalMatches != 0 {
 			t.Errorf("unrelated %s %+v", q, got)
 		}
+	}
+	p.sourceOnly = true
+	plan := func(query, operation string) ChangePlan {
+		t.Helper()
+		report, err := p.Investigate(t.Context(), mcp.PlanRequest{Change: "remove_operation", Query: query, Operation: operation})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return report.(ChangePlan)
+	}
+	if r := plan("send", ""); r.Status != "choose_operation" || len(r.Choices) != 1 || r.Choices[0].Operation != op ||
+		r.Choices[0].CheckedPath != "/jobs/send" || r.Choices[0].CheckSite != "src/main.rs:13" || !slices.Contains(r.Unknowns, pathCheckNote) {
+		t.Fatalf("branch missing: %+v", r)
+	}
+	if plan("list send", "").Matches != 0 || plan("", "POST /jobs/send").Status != "unresolved" {
+		t.Fatal("joined separate guards or promoted a literal to an operation")
+	}
+	if r := plan("", op); r.Target == nil || r.Target.PathChecks != 3 || r.Target.Watch != nil || r.Target.Search != nil {
+		t.Fatalf("source-only plan: %+v", r)
 	}
 	for line, kind := range map[int]string{4: "path_forward", 8: "path_forward", 13: "path_check", 20: "registration"} {
 		r, err := p.impactAt(t.Context(), "", file, line, 1, 0)

@@ -86,7 +86,7 @@ The command prints JSON with absolute paths and exits. Review the paths before s
 
 If the client accepts `mcpServers`, merge just the `tessera` entry into its settings. Keep existing servers. Otherwise enter `command` and each `args` item separately in its stdio settings. Restart the client connection and look for `tessera_preflight`. The client runs the process and sends JSON-RPC over standard input. Running the command without `--print-config` in a terminal waits for those messages.
 
-This configuration reads one directory selected at startup. It works offline without importing a map, opening a database or starting the application. Git is required for comparisons. A directory without a local commit offers preflight, context and impact. Restart the client after creating the first commit to enable Git tools. For a fixed comparison, add `"--base", "origin/main", "--head", "HEAD"` to the arguments. Tessera resolves explicit revisions at startup. Without `--head`, context and review reread local files on each call. Without either flag, the baseline follows local `HEAD`.
+This configuration reads one directory selected at startup. It works offline without importing a map, opening a database or starting the application. Git is required for comparisons. A directory without a local commit offers preflight, context, planning and impact. Restart the client after creating the first commit to enable Git tools. For a fixed comparison, add `"--base", "origin/main", "--head", "HEAD"` to the arguments. Tessera resolves explicit revisions at startup. Without `--head`, context and review reread local files on each call. Without either flag, the baseline follows local `HEAD`.
 
 To catch a stale connection, pass the full SHA you expect as `expected_base` to `tessera_preflight`, `tessera_review` or `tessera_watch`. A mismatch stops the check before a freeze can pin the wrong base. The assertion leaves revision selection to the configured comparison or `commit`. For a history row use its `base_commit`. The base assertion alone cannot verify the target. For a watch, pass `expected_head` to check a full commit SHA or `working_tree` to require a working comparison. Recheck after working files change.
 
@@ -122,7 +122,7 @@ For recurring multi-repo layouts or colliding directory names, save a [`tessera-
 tessera mcp --workspace ./tessera-workspace.yaml --print-config
 ```
 
-Workspace sessions offer `tessera_preflight` (impact and overview without `commit` or `freeze`), `tessera_context` and `tessera_impact`. For history, watches or a change review, start a separate session with the producer checkout as the only input. Its review covers that checkout. Retain the cross-project trace when choosing which external callers to test.
+Workspace sessions offer `tessera_preflight` (impact and overview without `commit` or `freeze`), `tessera_context`, `tessera_impact` and `tessera_plan`. For history, watches or a change review, start a separate session with the producer checkout as the only input. Its review covers that checkout. Retain the cross-project trace when choosing which external callers to test.
 
 ## Enrich with a Tessera server (optional, read-only)
 
@@ -167,12 +167,13 @@ This emits a `docker run --rm -i` client entry that mounts your checkout read-on
 
 ## Tool sequence
 
-Start with **`tessera_preflight`** as the one-call entry point, then drill down with the five focused tools when you need paging, full evidence, search or a control comparison.
+Start with **`tessera_preflight`** as the one-call entry point, then drill down with the focused tools when you need paging, full evidence, search or a control comparison.
 
 | When | Tool | Arguments |
 |---|---|---|
 | Starting any check (1-call entry point) | `tessera_preflight` | Pass `{"file":"services/catalog/routes.go","line":42}` for impact plus correlated diff findings and ready `watch_targets`, or `{}` to review tracked changes (and recent breaking history on a clean tree). Accepts optional `commit`, `freeze` and `limit` (1–10, default 5). |
 | [Checking several locations](#check-a-caller-handler-and-control-together) | `tessera_preflight` | Pass `locations` with up to eight file and optional line pairs. Match each row’s `finding_ids` to the shared review. |
+| [Before editing an operation](#plan-an-operation-change-before-editing) | `tessera_plan` | Use `change` with an exact `operation` or a short `query` for choices. |
 | At a specific line (drill-down) | `tessera_impact` | Pass `{"file":"services/catalog/routes.go","line":42}`. Omit the line to see all direct matches for the file. |
 | Searching the repo | `tessera_context` | Start with `{}` or narrow by `{"query":"GET /books"}`. Search service names, operations, files and supported Go or Rust handler symbols. |
 | For one operation | `tessera_watch` | Pass `service` and `operation` from the producer side (or copy an entry from `watch_targets`). Add a `control_operation` to test an expected unaffected neighbor in the same comparison. |
@@ -188,6 +189,28 @@ For a review, pass `next_arguments` directly to `tessera_review`. In a repositor
 To inspect a single finding, pass its ID as `finding_id` and the original `review_id` as `expected_review`. For a location preflight use `matched_review.review_id`. Keep the same comparison and freeze mode. On a mismatch discard earlier pages and request the first page again without `expected_review`. The CLI equivalent is `tessera review -f brief --offset 5 --expected-review "$review_id"` for a default five-item page. Repeat any revision and gate flags on each call.
 
 A history request considers up to 100 local first-parent pairs within 30 seconds. Check `compared_count`, `incomplete_count` and `truncated`. A shallow clone can have no available pairs. Paging keeps the same ranked history window even if `HEAD` moves. Start again with `offset: 0` and no route cursor to refresh it.
+
+### Plan an operation change before editing
+
+When the intended change is clear but its location is uncertain, use `tessera_plan`. A word search returns candidates, even if only one operation matches.
+
+```json
+{"change":"remove_operation","query":"remove the books endpoint"}
+```
+
+Choose an exact operation and service. For example, before renaming a top-level response key, ask for evidence about the old key.
+
+```json
+{"change":"rename_response_field","service":"catalog","operation":"GET /books/{id}","field":"title"}
+```
+
+- `change_operation` and `remove_operation` take an operation without a field. For `remove_response_field`, `rename_response_field` or `require_request_field`, provide the literal top-level JSON key. Request payloads need separate verification.
+- A choice includes the registration or declaration when available. `checked_path` is a literal in a handler. It may reject the request. Only the parent operation has a registration.
+- Check `target.contract_state`, the implementation and the contract. An invalid or conflicting declaration blocks a rollout suggestion. `located` means the operation was found. It grants no compatibility verdict.
+- `local_consumers` counts distinct static consumers. `total_call_sites` counts their source locations. For response changes, `call_sites_with_possible_read` counts sites where a supported access to that exact key was found. Inspect the first `possible_read` and confirm how that reader handles missing and null values. Check the encoder and an unrelated caller. A key named by a success schema may be optional. A handler assignment may only change local state.
+- Repeat the same arguments with `offset` set to `next_offset` and `expected_plan` set to `plan_id`. The ID covers the projected evidence before paging. A mismatch requires starting over. An unchanged ID cannot detect edits outside that evidence.
+- In a Git checkout, verify `test_candidates` against the service and assertions before running anything. These are locations of matching route literals in a bounded search of tracked tests. Check `test_search.skipped_files`. No hit leaves coverage unknown.
+- Compare real requests in both rollout orders. After editing, use `tessera_preflight`, pass `watch_arguments` to `tessera_watch` with an independent control, and check `tessera_repair` for remaining work. A plan can include untracked source that a review cannot see.
 
 ### Find a removed HTTP registration
 

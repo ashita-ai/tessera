@@ -15,6 +15,7 @@ type LocalProject interface {
 	Context(ctx context.Context, query string, limit, offset int) (any, error)
 	Traffic(ctx context.Context, rows []TrafficRow, compareBase bool) (any, error)
 	Impact(ctx context.Context, file string, line, limit, offset int) (any, error)
+	Investigate(ctx context.Context, request PlanRequest) (any, error)
 	Repair(ctx context.Context, request RepairRequest) (any, error)
 	Review(ctx context.Context, request ReviewRequest) (any, error)
 	History(ctx context.Context, limit, offset int) (any, error)
@@ -48,6 +49,14 @@ var trafficRows = map[string]any{
 type SourceLocation struct {
 	File string `json:"file"`
 	Line int    `json:"line,omitempty"`
+}
+
+// PlanRequest describes an intended edit. It never identifies a revision
+// to check out, a working file to mutate or a command to execute.
+type PlanRequest struct {
+	Change, Field, Operation, Service, Query string
+	ExpectedBase, ExpectedPlan               string
+	Limit, Offset                            int
 }
 
 // PreflightRequest scopes a one-call local preflight check.
@@ -111,7 +120,7 @@ func (s *Server) availableTools() []toolSpec {
 				source = append(source, spec)
 			}
 		}
-		return source
+		return append(source, sourcePlanTool)
 	}
 	return localTools
 }
@@ -197,6 +206,27 @@ var localTools = []toolSpec{
 		"freeze":          map[string]any{"type": "boolean", "description": "Use the same strict gate as tessera_review with freeze."},
 		"limit":           map[string]any{"type": "integer", "minimum": 1, "maximum": 10, "description": "Maximum tasks to return. Defaults to 3."},
 	})},
+	planTool(true),
+}
+
+var sourcePlanTool = planTool(false)
+
+func planTool(git bool) toolSpec {
+	args := map[string]any{
+		"change":        map[string]any{"type": "string", "enum": []string{"change_operation", "remove_operation", "remove_response_field", "rename_response_field", "require_request_field"}},
+		"field":         textArg("Exact top-level JSON key for a field change. For a rename use the old key."),
+		"operation":     textArg("Exact operation key, e.g. GET /books/{id}."),
+		"query":         textArg("Instead of operation, words from the route or handler. Returns choices only."),
+		"service":       textArg("Exact producer, required if the operation has multiple owners."),
+		"expected_plan": textArg("Require the same plan_id when paging."),
+	}
+	description := "Before editing, trace an intended change to callers and field evidence. Use operation for an exact plan or query for candidates. No edits or compatibility verdict."
+	if git {
+		args["expected_base"] = expectedBaseArg
+		description += " Includes tracked HTTP test candidates and rollout checks."
+	}
+	return toolSpec{Name: "tessera_plan", Description: description, InputSchema: localSchema(args, "change")}
+
 }
 
 func (s *Server) callLocal(ctx context.Context, name string, args map[string]any) (any, error) {
@@ -207,6 +237,12 @@ func (s *Server) callLocal(ctx context.Context, name string, args map[string]any
 	offset, _ := args["offset"].(float64)
 	expectedBase, _ := args["expected_base"].(string)
 	switch name {
+	case "tessera_plan":
+		str := func(k string) string { v, _ := args[k].(string); return v }
+		return s.local.Investigate(ctx, PlanRequest{
+			Change: str("change"), Field: str("field"), Operation: str("operation"), Service: str("service"), Query: str("query"),
+			ExpectedBase: expectedBase, ExpectedPlan: str("expected_plan"), Limit: limit, Offset: int(offset),
+		})
 	case "tessera_preflight":
 		file, _ := args["file"].(string)
 		line, _ := args["line"].(float64)
