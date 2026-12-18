@@ -2,6 +2,7 @@ package cli
 
 import (
 	"cmp"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -9,6 +10,7 @@ import (
 	"net"
 	"net/url"
 	"os"
+	"os/exec"
 	"path"
 	"path/filepath"
 	"strconv"
@@ -20,6 +22,7 @@ import (
 )
 
 type mcpConfigOptions struct {
+	GitRoot         bool
 	LocalPaths      []string
 	SingleDir       bool
 	WorkspaceFile   string
@@ -29,6 +32,45 @@ type mcpConfigOptions struct {
 	Server          string
 	Environment     string
 	DockerImage     string
+}
+
+// A global client entry must never silently fall back to scanning the launch
+// directory, which can be the user's home. Resolve the root once per process.
+func currentGitRoot(ctx context.Context) (string, error) {
+	for _, key := range []string{"GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES"} {
+		if os.Getenv(key) != "" {
+			return "", fmt.Errorf("--git-root requires an unambiguous checkout. Unset %s", key)
+		}
+	}
+	out, err := exec.CommandContext(ctx, "git", "rev-parse", "--show-toplevel").Output()
+	if err != nil {
+		return "", errors.New("--git-root requires Git and a working tree. Start the MCP client inside a checkout or specify --local")
+	}
+	root := filepath.Clean(strings.TrimSuffix(string(out), "\n"))
+	if !filepath.IsAbs(root) || root == filepath.Dir(root) {
+		return "", errors.New("--git-root refused an invalid worktree root")
+	}
+	// A repository's core.worktree may point somewhere else entirely.
+	cwd, err := os.Getwd()
+	if err != nil {
+		return "", err
+	}
+	cwd, err = filepath.EvalSymlinks(cwd)
+	if err != nil {
+		return "", err
+	}
+	if rel, err := filepath.Rel(root, cwd); err != nil || !filepath.IsLocal(rel) {
+		return "", errors.New("--git-root refused a worktree outside the launch directory's ancestors")
+	}
+	if _, err := os.Stat(filepath.Join(root, ".git")); err != nil {
+		return "", errors.New("--git-root requires a checkout with Git metadata")
+	}
+	if home, err := os.UserHomeDir(); err == nil {
+		if real, err := filepath.EvalSymlinks(home); err == nil && real == root {
+			return "", errors.New("--git-root refused the home directory. Use --local to choose it explicitly")
+		}
+	}
+	return root, nil
 }
 
 func validateDockerImage(image string) error {
@@ -133,7 +175,9 @@ func writeMCPConfig(out io.Writer, opts mcpConfigOptions) error {
 		return errors.New("cannot determine the absolute path of the running Tessera executable")
 	}
 	args := []string{"mcp"}
-	if opts.WorkspaceFile != "" {
+	if opts.GitRoot {
+		args = append(args, "--git-root")
+	} else if opts.WorkspaceFile != "" {
 		absolute, err := filepath.Abs(opts.WorkspaceFile)
 		if err != nil || !utf8.ValidString(absolute) {
 			return errors.New("cannot represent the workspace path as an absolute UTF-8 path")

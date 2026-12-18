@@ -30,10 +30,77 @@ func printedArgs(t *testing.T, flags ...string) []string {
 	}
 	server := config.Servers["tessera"]
 	exe, err := os.Executable()
-	if err != nil || !filepath.IsAbs(server.Command) || server.Command != exe || len(server.Args) < 3 || server.Args[0] != "mcp" {
+	if err != nil || !filepath.IsAbs(server.Command) || server.Command != exe || len(server.Args) < 2 || server.Args[0] != "mcp" {
 		t.Fatalf("server: %+v", server)
 	}
 	return server.Args
+}
+
+func TestMCPGitRootResolvesAtLaunch(t *testing.T) {
+	t.Chdir(t.TempDir())
+	args := printedArgs(t, "--git-root")
+	if !reflect.DeepEqual(args, []string{"mcp", "--git-root"}) {
+		t.Fatalf("configuration pinned a checkout: %q", args)
+	}
+	if out, err := runCLI(t, args...); err == nil || out != "" || !strings.Contains(err.Error(), "working tree") {
+		t.Fatalf("outside Git: %q %v", out, err)
+	}
+	for _, name := range []string{"first", "second"} {
+		p := newRangeFixture(t)
+		p.write("nested dir/client.ts", name)
+		p.write("api.yaml", callerSpec)
+		head := p.save()
+		t.Chdir(filepath.Join(p.dir, "nested dir"))
+		p.write("api.yaml", strings.Replace(callerSpec, "    delete: {}\n", "", 1))
+		var out strings.Builder
+		cmd := NewRootCmd()
+		cmd.SetArgs(args)
+		cmd.SetIn(strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"tessera_preflight","arguments":{"expected_base":"` + head + `"}}}` + "\n"))
+		cmd.SetOut(&out)
+		if err := cmd.ExecuteContext(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		var reply localReply
+		if err := json.Unmarshal([]byte(out.String()), &reply); err != nil || reply.Result.Failed ||
+			!strings.Contains(string(reply.Result.Structured), head) || !strings.Contains(string(reply.Result.Structured), "api.yaml") {
+			t.Fatalf("wrong worktree or missed sibling file: %s (%v)", out.String(), err)
+		}
+	}
+}
+
+func TestMCPGitRootRejectsConflictingScope(t *testing.T) {
+	p := newRangeFixture(t)
+	t.Chdir(p.dir)
+	for _, arg := range []string{"--db=x", "--local=.", "--workspace=x", "--base=HEAD", "--head=HEAD", "--docker=x"} {
+		if out, err := runCLI(t, "mcp", "--git-root", "--print-config", arg); err == nil || out != "" {
+			t.Errorf("accepted %q: %s", arg, out)
+		}
+	}
+	t.Setenv("GIT_DIR", filepath.Join(p.dir, ".git"))
+	if _, err := currentGitRoot(t.Context()); err == nil {
+		t.Fatal("accepted repository override")
+	}
+}
+
+func TestMCPGitRootLinkedCheckout(t *testing.T) {
+	p := newRangeFixture(t)
+	p.write("src/client.ts", "fetch('/books')")
+	p.save()
+	linked := filepath.Join(t.TempDir(), "linked checkout")
+	p.git("worktree", "add", "--detach", linked, "HEAD")
+	t.Chdir(filepath.Join(linked, "src"))
+	want, err := filepath.EvalSymlinks(linked)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if root, err := currentGitRoot(t.Context()); err != nil || root != want {
+		t.Fatalf("linked checkout root: %q %v", root, err)
+	}
+	t.Setenv("HOME", linked)
+	t.Setenv("USERPROFILE", linked)
+	if _, err := currentGitRoot(t.Context()); err == nil {
+		t.Fatal("accepted a home directory as the automatic scope")
+	}
 }
 
 func TestPrintMCPConfigPinsOnlyExplicitRevisions(t *testing.T) {

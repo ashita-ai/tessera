@@ -51,7 +51,7 @@ For a browser view, run `tessera explore .` and open the printed URL. Use **API 
 
 ## MCP for AI Agents
 
-From the project you want the agent to understand, print its local configuration.
+For a user-wide entry, use `tessera mcp --git-root --print-config` if your client [starts a new connection inside each checkout](docs/guides/mcp-agents.md#follow-the-checkout-where-the-agent-starts). For a fixed project, run the following from its root. The resulting path stays fixed even when you open another project.
 
 ```sh
 tessera mcp --local . --print-config

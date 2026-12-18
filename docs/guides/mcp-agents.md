@@ -49,6 +49,20 @@ Each watch target carries the reviewed `expected_base` and either a selected his
 
 The limit applies per location to operations and finding IDs. Counts include matches beyond the display limit. Each row has its own `impact` and `matched_total`. The shared review counts each matching finding once, with `other_findings` for the rest of the comparison. To see more operations, call `tessera_impact` with the location and its `impact.next_offset` on the same tree.
 
+## Follow the checkout where the agent starts
+
+For a user-wide entry, first check that your client starts a separate stdio process inside each project's directory. Generate the entry with the installed binary.
+
+```sh
+tessera mcp --git-root --print-config
+```
+
+The generated command keeps `["mcp", "--git-root"]` as its arguments. Tessera resolves the enclosing Git worktree once when the client launches it. Starting in a subdirectory still covers the whole checkout. Starting outside Git fails without scanning the launch directory. Restart the connection when switching projects. Changing directories in a tool's shell leaves the existing connection on its original checkout.
+
+To verify a connection, run `git rev-parse HEAD` in the intended checkout and pass the result as `expected_base` to `tessera_preflight`. A mismatch means the agent should stop and reconnect. Two worktrees can share a commit, so also check a known local edit when available.
+
+For clients with a fixed launch directory, Docker mounts, pinned comparisons or multiple inputs, configure explicit paths per project instead. A fixed path in user-wide settings sends every project to the same checkout.
+
 ## Connect a checkout
 
 In the checkout the agent should read, run the following command with the installed binary.
