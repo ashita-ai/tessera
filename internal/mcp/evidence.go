@@ -74,6 +74,10 @@ type compactGraphNode struct {
 }
 
 type compactGraphEdge struct {
+	DeclaredAll       bool     `json:"declared_wildcard,omitempty"`
+	Unknown           bool     `json:"service_only,omitempty"`
+	Samples           []mapKey `json:"scoped_samples,omitempty"`
+	keys              []mapKey
 	ConsumerID        string   `json:"consumer_id"`
 	ConsumerName      string   `json:"consumer_name"`
 	ProducerID        string   `json:"producer_id"`
@@ -96,13 +100,9 @@ type serviceMapSummary struct {
 	CompactSummary bool               `json:"compact_summary"`
 }
 
-func buildServiceMap(
-	ctx context.Context,
-	st store.Store,
-	graph *topology.GraphBuilder,
-	teamID, environment, serviceRef, kindFilter string,
-	includeOperations bool,
-) (any, error) {
+func buildServiceMap(ctx context.Context, st store.Store, q mapRequest) (any, error) {
+	graph := topology.NewGraphBuilder(st).WithContractKeysOnly()
+	teamID, environment, serviceRef, kindFilter := q.Team, q.Environment, q.Service, q.Kind
 	var focusID string
 	if serviceRef != "" {
 		svc, err := resolveService(ctx, st, serviceRef, environment)
@@ -160,7 +160,23 @@ func buildServiceMap(
 		nodes, edges = keptNodes, keptEdges
 	}
 
-	if includeOperations {
+	// Counts must describe the graph returned after all filters. Edges
+	// are unique per pair, so only operation evidence needs deduplication.
+	index := map[string]*topology.GraphNode{}
+	for i := range nodes {
+		n := &nodes[i]
+		n.ConsumerCount, n.DependencyCount, n.IncomingOpCount = 0, 0, 0
+		index[n.ID] = n
+	}
+	keys := make([][]mapKey, len(edges))
+	all := make([]bool, len(edges))
+	for i, e := range edges {
+		keys[i], all[i] = edgeKeys(e)
+		index[e.ConsumerID].DependencyCount++
+		index[e.ProducerID].ConsumerCount++
+		index[e.ProducerID].IncomingOpCount += len(keys[i])
+	}
+	if q.Full {
 		if nodes == nil {
 			nodes = []topology.GraphNode{}
 		}
@@ -200,35 +216,32 @@ func buildServiceMap(
 		})
 	}
 	const maxSampleOps = 3
-	for _, e := range edges {
-		exact := make([]string, 0, len(e.Operations))
-		hasWildcard := false
-		for _, op := range e.Operations {
-			if op.OperationKey == "" || op.OperationKey == "*" {
-				hasWildcard = true
-				continue
-			}
-			exact = append(exact, op.OperationKey)
-		}
-		slices.Sort(exact)
-		exact = slices.Compact(exact)
+	for i, e := range edges {
+		exact := keys[i]
 		opCount := len(exact)
 		out.TotalOpLinks += opCount
-
 		var samples []string
-		omitted := 0
-		if len(exact) > 0 {
-			if len(exact) > maxSampleOps {
-				samples = exact[:maxSampleOps]
-				omitted = len(exact) - maxSampleOps
-			} else {
-				samples = exact
+		var scoped []mapKey
+		omitted := max(0, len(exact)-maxSampleOps)
+		if q.Section != "" {
+			scoped = slices.Clone(exact[:len(exact)-omitted])
+			for i := range scoped {
+				sample := &scoped[i]
+				if len(sample.Interfaces) > maxSampleOps {
+					sample.Omitted = len(sample.Interfaces) - maxSampleOps
+					sample.Interfaces = sample.Interfaces[:maxSampleOps]
+				}
 			}
-		} else if hasWildcard {
-			samples = []string{"*"}
+		} else {
+			for _, k := range exact[:len(exact)-omitted] {
+				samples = append(samples, k.Operation)
+			}
+			if opCount == 0 {
+				samples = []string{"*"}
+			}
 		}
-
 		out.Edges = append(out.Edges, compactGraphEdge{
+			keys: exact, Samples: scoped, DeclaredAll: all[i], Unknown: q.Section != "" && !all[i] && opCount == 0,
 			ConsumerID:        e.ConsumerID,
 			ConsumerName:      e.ConsumerName,
 			ProducerID:        e.ProducerID,
@@ -241,6 +254,11 @@ func buildServiceMap(
 			CrossRepo:         e.CrossRepo,
 			Undeclared:        e.Undeclared,
 		})
+	}
+	if q.Section != "" {
+		q.Service = focusID
+		q.Environment = environment
+		return pageMap(q, out)
 	}
 	return out, nil
 }
