@@ -37,8 +37,15 @@ func (c *CallerChanges) Stable() bool {
 
 type callerLink struct{ consumer, iface, op string }
 
+// ActiveSpecificCaller requires both a resolved operation and active
+// evidence. A telemetry row without calls cannot identify a sender.
+func (r EvidenceRow) ActiveSpecificCaller() bool {
+	_, ok := activeLink(r)
+	return ok
+}
+
 func activeLink(r EvidenceRow) (callerLink, bool) {
-	if r.Status != domain.DepActive || r.ConsumerID == "" || r.InterfaceID == "" || r.Operation == "" || r.Operation == "*" ||
+	if r.Status != domain.DepActive || r.Source == string(domain.SourceOTLP) && r.ObservedCalls <= 0 || r.ConsumerID == "" || r.InterfaceID == "" || r.Operation == "" || r.Operation == "*" ||
 		(r.Match != "exact" && r.Match != "route_template") {
 		return callerLink{}, false
 	}

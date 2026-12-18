@@ -59,9 +59,9 @@ func InspectAgreements(keys map[string][]string, deps []domain.ServiceDependency
 		if iface == "" {
 			iface = active.uniqueOwner[op]
 		}
-		row := EvidenceRow{ConsumerID: d.ConsumerServiceID, Consumer: d.ConsumerServiceName, InterfaceID: iface, Operation: op, DependencyID: d.ID, Source: string(d.Source), Match: match, Status: d.Status}
+		row := EvidenceRow{ConsumerID: d.ConsumerServiceID, Consumer: d.ConsumerServiceName, InterfaceID: iface, Operation: op, DependencyID: d.ID, Source: string(d.Source), Match: match, Status: d.Status, ObservedCalls: d.CallCount}
 		k, ok := activeLink(row)
-		if !ok || !active.contains(iface, op) || (d.Source == domain.SourceOTLP && d.CallCount <= 0) {
+		if !ok || !active.contains(iface, op) {
 			c.Unresolved++
 			continue
 		}

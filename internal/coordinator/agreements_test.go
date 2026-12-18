@@ -16,6 +16,7 @@ func TestCallerAgreements(t *testing.T) {
 	obs := row
 	obs.Source = "otlp"
 	obs.LinkedServerSpans = 1
+	obs.ObservedCalls = 1
 	other := transfer
 	other.InterfaceID = "admin"
 	hint := transfer

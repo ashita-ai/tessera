@@ -70,7 +70,7 @@ func TestPreviewPagesAndApprovalScope(t *testing.T) {
 	}
 	q := map[string]any{"service": "catalog", "operation": "Query.sku", "limit": 1}
 	first := get(q)
-	if first.Total != 3 || first.ServiceOnly != 1 || first.IfBreaking != 3 || first.IfCompatible != 1 || first.Signed != 1 || len(first.Items) != 1 || first.Next == nil {
+	if first.Total != 3 || first.ActiveCallers != 1 || first.ServiceOnly != 1 || first.IfBreaking != 3 || first.IfCompatible != 1 || first.Signed != 1 || len(first.Items) != 1 || first.Next == nil {
 		t.Fatalf("wrong header %+v", first)
 	}
 	var who previewConsumer
@@ -117,7 +117,7 @@ func TestPreviewKeepsSpecificMatchAcrossSources(t *testing.T) {
 		{Source: "static", Match: "unknown_operation", CallSite: "config.go:1"},
 		{Source: "declared", Match: "declared_wildcard"},
 		{Source: "otlp", Match: "ambiguous_route", ObservedCalls: 3},
-		{Source: "static", Match: "exact", CallSite: "caller.go:123", Status: domain.DepActive},
+		{Source: "static", Match: "exact", ConsumerID: "client", InterfaceID: "rest", Operation: "GET /books", CallSite: "caller.go:123", Status: domain.DepActive},
 	}
 	for i, want := range []string{"service_only", "declared_wildcard", "possible_operation", "operation"} {
 		for _, reverse := range []bool{false, true} {
@@ -195,5 +195,40 @@ func TestPreviewDistinguishesTraceLinksFromClientHints(t *testing.T) {
 	delete(args, "interface_id")
 	if c := get(); c.Linked != 2 || c.Unconfirmed != 1 {
 		t.Fatal(c)
+	}
+}
+
+func TestPreviewRequiresActiveOperationEvidence(t *testing.T) {
+	ctx := t.Context()
+	s := databaseServer(t)
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, id := range []string{"catalog", "expired", "potential", "empty", "active"} {
+		must(s.store.CreateService(ctx, &domain.Service{ID: id, Name: id}))
+	}
+	pub, err := s.coordinator.Publish(ctx, coordinator.PublishInput{ServiceID: "catalog", Interfaces: []coordinator.InterfaceSubmission{{InterfaceName: "api", Protocol: domain.ProtocolGraphQL, RawSpec: "type Query { sku: String title: String }"}}})
+	must(err)
+	add := func(client string, source domain.DependencySource, status domain.DependencyStatus) {
+		must(s.store.UpsertDependency(ctx, &domain.ServiceDependency{ConsumerServiceID: client, ProducerServiceID: "catalog", InterfaceID: pub.Contracts[0].InterfaceID, OperationKey: "Query.sku", Source: source, Status: status}))
+	}
+	add("expired", domain.SourceStatic, domain.DepStale)
+	add("potential", domain.SourceStatic, domain.DepUnverified)
+	add("empty", domain.SourceOTLP, domain.DepActive)
+	args := map[string]any{"service": "catalog", "operation": "Query.sku"}
+	var first previewPage
+	raw := call(t, s, "tessera_preview_operation", args, &first)
+	if first.ActiveCallers != 0 || len(first.Unknowns) == 0 || strings.Count(raw, "\"verify_usage\":true") != 3 {
+		t.Fatal(raw)
+	}
+	add("active", domain.SourceDeclared, domain.DepActive)
+	add("active", domain.SourceStatic, domain.DepActive)
+	var second previewPage
+	call(t, s, "tessera_preview_operation", args, &second)
+	if second.ActiveCallers != 1 || len(second.Unknowns) > 0 || second.ID == first.ID || second.Total != 4 {
+		t.Fatalf("%+v", second)
 	}
 }

@@ -26,31 +26,32 @@ type previewRequest struct {
 }
 
 type previewPage struct {
-	ID           string                   `json:"preview_id"`
-	ServiceID    string                   `json:"service_id"`
-	Service      string                   `json:"service"`
-	Environment  string                   `json:"environment"`
-	Interface    string                   `json:"interface_id"`
-	Name         string                   `json:"interface_name"`
-	Protocol     domain.Protocol          `json:"protocol"`
-	Mode         domain.CompatibilityMode `json:"compatibility_mode"`
-	Contract     string                   `json:"active_contract_id"`
-	Operation    string                   `json:"operation"`
-	Field        string                   `json:"response_field,omitempty"`
-	Assumption   string                   `json:"assumption"`
-	IfBreaking   int                      `json:"reviews_if_breaking"`
-	IfCompatible int                      `json:"reviews_if_compatible"`
-	ServiceOnly  int                      `json:"service_only,omitempty"`
-	Signed       int                      `json:"signed_conditions"`
-	ServerCalls  int64                    `json:"server_calls,omitempty"`
-	Linked       int64                    `json:"linked_server_spans,omitempty"`
-	Unconfirmed  int64                    `json:"unconfirmed_server_spans,omitempty"`
-	Unknowns     []string                 `json:"unknowns,omitempty"`
-	Section      string                   `json:"section"`
-	Total        int                      `json:"total"`
-	Offset       int                      `json:"offset"`
-	Items        []any                    `json:"items"`
-	Next         *previewRequest          `json:"next_arguments,omitempty"`
+	ActiveCallers int                      `json:"active_specific_callers"`
+	ID            string                   `json:"preview_id"`
+	ServiceID     string                   `json:"service_id"`
+	Service       string                   `json:"service"`
+	Environment   string                   `json:"environment"`
+	Interface     string                   `json:"interface_id"`
+	Name          string                   `json:"interface_name"`
+	Protocol      domain.Protocol          `json:"protocol"`
+	Mode          domain.CompatibilityMode `json:"compatibility_mode"`
+	Contract      string                   `json:"active_contract_id"`
+	Operation     string                   `json:"operation"`
+	Field         string                   `json:"response_field,omitempty"`
+	Assumption    string                   `json:"assumption"`
+	IfBreaking    int                      `json:"reviews_if_breaking"`
+	IfCompatible  int                      `json:"reviews_if_compatible"`
+	ServiceOnly   int                      `json:"service_only,omitempty"`
+	Signed        int                      `json:"signed_conditions"`
+	ServerCalls   int64                    `json:"server_calls,omitempty"`
+	Linked        int64                    `json:"linked_server_spans,omitempty"`
+	Unconfirmed   int64                    `json:"unconfirmed_server_spans,omitempty"`
+	Unknowns      []string                 `json:"unknowns,omitempty"`
+	Section       string                   `json:"section"`
+	Total         int                      `json:"total"`
+	Offset        int                      `json:"offset"`
+	Items         []any                    `json:"items"`
+	Next          *previewRequest          `json:"next_arguments,omitempty"`
 }
 
 type previewConsumer struct {
@@ -192,17 +193,19 @@ func (s *Server) previewOperation(ctx context.Context, q previewRequest) (*previ
 		p.Unknowns = append(p.Unknowns, "The producer lacks active dependencies. A breaking edit requires review under current policy.")
 	}
 	list := make([]*previewConsumer, 0, len(consumers))
-	specific := false
+
 	for _, c := range consumers {
 		if c.Scope == "service_only" {
 			p.ServiceOnly++
 		}
-		specific = specific || c.Scope == "operation"
+		if c.confirmed {
+			p.ActiveCallers++
+		}
 		c.Verify = !c.confirmed && c.Scope != "condition_only"
 		list = append(list, c)
 	}
-	if !specific {
-		p.Unknowns = append(p.Unknowns, "No unambiguous operation link. Check wildcard scope and uninstrumented callers.")
+	if p.ActiveCallers == 0 {
+		p.Unknowns = append(p.Unknowns, "No active specific caller. Check stale links, wildcard scope and external clients. Use require_breaking_callers on the dry run.")
 	}
 	slices.SortFunc(list, func(a, b *previewConsumer) int {
 		return cmp.Or(cmp.Compare(b.priority(), a.priority()), strings.Compare(a.Name, b.Name), strings.Compare(a.ID, b.ID))
@@ -262,7 +265,7 @@ func (c *previewConsumer) observe(row coordinator.EvidenceRow) {
 		}
 	default:
 		c.Scope = "operation"
-		c.confirmed = c.confirmed || row.Status == domain.DepActive
+		c.confirmed = c.confirmed || row.ActiveSpecificCaller()
 	}
 	if len(row.ExcludedFields) > 0 {
 		c.Excluded++

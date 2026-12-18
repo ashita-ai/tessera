@@ -953,6 +953,11 @@ An empty catalog cannot establish that no clients read a field.
 {"service":"orders-api","operation":"GET /orders/{id}","response_field":"currency"}
 ```
 
+Compare `active_specific_callers` with `reviews_if_breaking`. A consumer can
+require review because of a wildcard or a condition on the interface.
+Stale links, unverified dependencies and observations with no calls also
+stay outside the active count. Check `verify_usage` before relying on a site.
+
 The first page compares two scenarios using the server's review logic.
 
 - `if_breaking` includes possible callers, except when a valid declaration
