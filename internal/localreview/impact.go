@@ -58,6 +58,7 @@ type HandlerWrite struct {
 }
 
 type ImpactHit struct {
+	HTTPResult      *HTTPResultTrace        `json:"http_result,omitempty"`
 	SDKRequests     *SDKRequests            `json:"possible_sdk_requests,omitempty"`
 	Payload         *discovery.QueuePayload `json:"queue_payload,omitempty"`
 	PayloadField    *discovery.QueueField   `json:"payload_field,omitempty"`
@@ -378,6 +379,7 @@ func buildImpactIndex(tree fs.FS, found *discovery.AutoDetectResult, queries []i
 			call.Decoder = decoderAt(found.QueueDecoders[dep.Evidence])
 		}
 		if dep.Source == "code:http" {
+			call.URLLine = found.URLLines[dep.Evidence]
 			call.addClientCalls(found.ClientCalls[dep.Evidence])
 			call.requestBody = found.RequestBodies[dep.Evidence]
 			call.addReads(found.ResponseReads[dep.Evidence])
@@ -699,7 +701,7 @@ func (r *ImpactReport) trace(index *impactIndex, q impactQuery, limit, offset in
 					h.PayloadField = h.queueField(field)
 				}
 			}
-			if q.matches(call.Location) {
+			if call.matchesSite(q) {
 				h.mark("caller")
 			}
 			if slices.ContainsFunc(call.ClientCalls, q.matches) {
@@ -755,11 +757,15 @@ func (r *ImpactReport) trace(index *impactIndex, q impactQuery, limit, offset in
 	if len(r.Results) == 0 {
 		if defs := index.wireDefs[q.file]; len(defs) > 0 {
 			wireKinds := map[reviewOperation][]string{}
+			traces := map[reviewOperation]*HTTPResultTrace{}
 			for _, d := range defs {
 				if q.line != 0 && (q.line < d.Start || q.line > d.End) {
 					continue
 				}
 				for _, op := range d.Ops {
+					if trace := d.responses[op]; trace != nil && earlierResponse(trace, traces[op]) {
+						traces[op] = trace
+					}
 					if !slices.Contains(wireKinds[op], d.Kind) {
 						wireKinds[op] = append(wireKinds[op], d.Kind)
 					}
@@ -771,9 +777,10 @@ func (r *ImpactReport) trace(index *impactIndex, q impactQuery, limit, offset in
 					continue
 				}
 				h := *entry
+				h.HTTPResult = traces[op]
 				for _, kind := range kinds {
 					h.mark(kind)
-					if kind == "wire_type" {
+					if kind == "wire_type" || kind == "wire_result" {
 						matchedWireType = true
 					} else if kind == "wire_codec" {
 						matchedCodec = true
@@ -886,6 +893,9 @@ func (h *ImpactHit) mark(kind string) {
 }
 
 func (h *ImpactHit) safe() bool {
+	if trace := h.HTTPResult; trace != nil && !safeContextHit(ContextHit{Producer: h.Service, Call: trace.Call, Declaration: trace.Result, Registration: trace.Encode}) {
+		return false
+	}
 	row := ContextHit{Producer: h.Service, Operation: h.Operation}
 	if !safeContextHit(row) {
 		return false

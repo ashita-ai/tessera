@@ -56,10 +56,16 @@ func (c AgentCall) requestMatches(q impactQuery) bool {
 
 func (c AgentCall) matches(q impactQuery) bool {
 	kind, _ := c.queueMatch(q)
-	return kind != "" || q.matches(c.Location) || c.requestMatches(q) || c.readMatches(q) || slices.ContainsFunc(c.ClientCalls, q.matches)
+	return kind != "" || c.matchesSite(q) || c.requestMatches(q) || c.readMatches(q) || slices.ContainsFunc(c.ClientCalls, q.matches)
+}
+
+func (c AgentCall) matchesSite(q impactQuery) bool {
+	file, line := routeLocation(c.Location)
+	return q.file == file && (q.line == 0 || q.line == line || q.line == c.URLLine)
 }
 
 type AgentCall struct {
+	URLLine            int                     `json:"url_line,omitempty"`
 	Decoder            *discovery.QueueDecoder `json:"possible_decoder,omitempty"`
 	requestBody        *discovery.RequestLiteral
 	ClientCalls        []string                 `json:"client_calls,omitempty"`

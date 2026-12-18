@@ -1344,9 +1344,9 @@ func (s *jsScope) argumentURLs(arg []jsToken) []string {
 	return nil
 }
 
-func (s *jsScope) requestURLs(parts [][]jsToken, firstOnly, fetch bool, axiosBase string) []string {
+func (s *jsScope) requestURLs(parts [][]jsToken, firstOnly, fetch bool, axiosBase string) ([]string, int) {
 	if fetch && !jsKnownFetchOptions(parts) {
-		return nil
+		return nil, 0
 	}
 	for i, arg := range parts {
 		if firstOnly && i > 0 {
@@ -1368,16 +1368,21 @@ func (s *jsScope) requestURLs(parts [][]jsToken, firstOnly, fetch bool, axiosBas
 				joined = append(joined, j)
 			}
 			if !valid || len(joined) == 0 {
-				return nil
+				return nil, 0
 			}
 			urls = joined
 		}
 		raw, _ := splitOrigin(urls[0])
 		if strings.HasPrefix(raw, "/") || strings.HasPrefix(raw, "http://") || strings.HasPrefix(raw, "https://") {
-			return urls
+			// Only a standalone literal can add another source coordinate.
+			// A request builder may span unrelated values, including credentials.
+			if len(arg) == 1 && arg[0].literal && !arg[0].skipped {
+				return urls, arg[0].line
+			}
+			return urls, 0
 		}
 	}
-	return nil
+	return nil, 0
 }
 
 // An awaited api.get(path, options) is a client request. A bare
@@ -1837,7 +1842,7 @@ func analyzeJSHTTP(sig *codeSignals, path, content string) string {
 		if openAPIClient {
 			basePrefix = openAPIBase
 		}
-		urls := callScope.requestURLs(parts, firstOnly, t.value == "fetch", basePrefix)
+		urls, urlLine := callScope.requestURLs(parts, firstOnly, t.value == "fetch", basePrefix)
 		if generatedSDK {
 			for _, u := range urls {
 				recordSDKOp(method, u)
@@ -1850,6 +1855,12 @@ func analyzeJSHTTP(sig *codeSignals, path, content string) string {
 			sig.addCall(method, raw, env, fmt.Sprintf("%s:%d", path, t.line))
 		}
 		if len(urls) == 1 && len(sig.calls) == start+1 {
+			if urlLine > t.line {
+				if sig.clients.urlLines == nil {
+					sig.clients.urlLines = map[string]int{}
+				}
+				sig.clients.urlLines[sig.calls[start].location] = urlLine
+			}
 			if method == "POST" || method == "PUT" || method == "PATCH" {
 				call := sig.calls[start].location
 				switch {
