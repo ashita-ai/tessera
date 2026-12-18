@@ -89,24 +89,37 @@ func scanChangeSet(row interface{ Scan(...any) error }) (*domain.ChangeSet, erro
 	return &cs, nil
 }
 
-func (s *SQLStore) participantClause() string {
-	consumer := `EXISTS (SELECT 1 FROM json_each(c.affected_services) AS a WHERE json_extract(a.value, '$.service_id') = ?)`
+func (s *SQLStore) consumerColumns() (source, id, required string) {
 	if s.dialect == DialectPostgres {
-		consumer = `EXISTS (SELECT 1 FROM jsonb_array_elements(c.affected_services) AS a(value) WHERE a.value ->> 'service_id' = ?)`
+		return `jsonb_array_elements(c.affected_services) AS a(value)`, `a.value ->> 'service_id'`, `COALESCE((a.value ->> 'blocking')::boolean,false)`
 	}
-	return "(c.service_id = ? OR " + consumer + ")"
+	return `json_each(c.affected_services) AS a`, `json_extract(a.value, '$.service_id')`, `COALESCE(json_extract(a.value, '$.blocking'),0)`
+}
+
+func (s *SQLStore) participantClause() string {
+	source, id, _ := s.consumerColumns()
+	return "(c.service_id = ? OR EXISTS (SELECT 1 FROM " + source + " WHERE " + id + " = ?))"
 }
 
 // Traverse pending work by immutable creation order. A proposal can close
 // between calls, including the last item on the previous page. Keep its
 // original position as the cursor even after it leaves the queue.
 func (s *SQLStore) ListPendingSummaries(ctx context.Context, f store.PendingFilter) ([]store.PendingSummary, error) {
-	if f.Limit <= 0 || (f.IncludeConsumer && f.ServiceID == "") {
+	if f.Limit <= 0 || (f.IncludeConsumer && f.ServiceID == "") || (f.ServiceID != "" && f.ConsumerID != "") {
 		return nil, domain.InvalidInput("invalid pending work filter")
 	}
-	scope := ""
+	var scope, extra, members string
 	var args []any
-	if f.IncludeConsumer {
+	if f.ConsumerID != "" {
+		// One immutable impact entry per affected service. Keep proposal
+		// bodies, migration steps and other services' responses out of the queue.
+		source, id, required := s.consumerColumns()
+		members = " CROSS JOIN " + source
+		scope = " AND " + id + " = ?"
+		extra = ", " + required + `, COALESCE((SELECT response FROM acknowledgments
+			WHERE changeset_id=c.id AND consumer_service_id=` + id + `),'')`
+		args = []any{f.ConsumerID}
+	} else if f.IncludeConsumer {
 		scope = " AND " + s.participantClause()
 		args = []any{f.ServiceID, f.ServiceID}
 	} else if f.ServiceID != "" {
@@ -115,11 +128,11 @@ func (s *SQLStore) ListPendingSummaries(ctx context.Context, f store.PendingFilt
 	}
 	q := `SELECT c.id,c.service_id,COALESCE(s.name,''),COALESCE(s.environment,''),
 		CASE WHEN length(c.title)>120 THEN substr(c.title,1,119)||'…' ELSE c.title END,
-		c.change_type,CASE WHEN length(c.commit_sha)<=64 THEN c.commit_sha ELSE '' END,c.created_at
-		FROM changesets c LEFT JOIN services s ON s.id=c.service_id WHERE c.status='pending'` + scope
+		c.change_type,CASE WHEN length(c.commit_sha)<=64 THEN c.commit_sha ELSE '' END,c.created_at` + extra +
+		` FROM changesets c LEFT JOIN services s ON s.id=c.service_id` + members + ` WHERE c.status='pending'` + scope
 	if f.AfterID != "" {
 		var created string
-		lookup := s.rebind("SELECT c.created_at FROM changesets c WHERE c.id=?" + scope)
+		lookup := s.rebind("SELECT c.created_at FROM changesets c" + members + " WHERE c.id=?" + scope)
 		err := s.db.QueryRowContext(ctx, lookup, append([]any{f.AfterID}, args...)...).Scan(&created)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, domain.InvalidInput("unknown after_id in this scope. Restart the pending list")
@@ -140,7 +153,12 @@ func (s *SQLStore) ListPendingSummaries(ctx context.Context, f store.PendingFilt
 	for rows.Next() {
 		var a store.PendingSummary
 		var created string
-		if err := rows.Scan(&a.ID, &a.ServiceID, &a.Producer, &a.Environment, &a.Title, &a.ChangeType, &a.Commit, &created); err != nil {
+		dest := []any{&a.ID, &a.ServiceID, &a.Producer, &a.Environment, &a.Title, &a.ChangeType, &a.Commit, &created}
+		if f.ConsumerID != "" {
+			a.Consumer = &store.PendingConsumer{ServiceID: f.ConsumerID}
+			dest = append(dest, &a.Consumer.Required, &a.Consumer.Response)
+		}
+		if err := rows.Scan(dest...); err != nil {
 			return nil, err
 		}
 		a.CreatedAt = parseTime(created)

@@ -29,6 +29,7 @@ type ChangeSetFilter struct {
 // PendingSummary is a queue entry. It deliberately excludes all proposal
 // documents. Load the current review before acting on the entry.
 type PendingSummary struct {
+	Consumer    *PendingConsumer  `json:"consumer,omitempty"`
 	ID          string            `json:"changeset_id"`
 	ServiceID   string            `json:"service_id"`
 	Producer    string            `json:"producer"`
@@ -39,8 +40,17 @@ type PendingSummary struct {
 	CreatedAt   time.Time         `json:"created_at"`
 }
 
+// PendingConsumer records this consumer's original assignment and most
+// recent response. Only a new assessment can confirm the work is current.
+type PendingConsumer struct {
+	ServiceID string             `json:"service_id"`
+	Required  bool               `json:"required_at_proposal"`
+	Response  domain.AckResponse `json:"response,omitempty"`
+}
+
 type PendingFilter struct {
 	ServiceID       string
+	ConsumerID      string
 	IncludeConsumer bool
 	AfterID         string
 	Limit           int

@@ -201,18 +201,19 @@ func (a assessment) conflict(cs *domain.ChangeSet) *ReviewConflict {
 
 func (c *Coordinator) GetReview(ctx context.Context, id string) (*Review, error) {
 	return readSnapshot(ctx, c, func(snapshot *Coordinator) (*Review, error) {
-		return snapshot.getReview(ctx, id)
+		r, _, err := snapshot.getReview(ctx, id)
+		return r, err
 	})
 }
 
-func (c *Coordinator) getReview(ctx context.Context, id string) (*Review, error) {
+func (c *Coordinator) getReview(ctx context.Context, id string) (*Review, *CheckResult, error) {
 	cs, err := c.store.GetChangeSet(ctx, id)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	acks, err := c.store.ListAcknowledgments(ctx, id)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	r := &Review{ChangeSet: cs, Acknowledgments: acks}
 	// The creation and withdrawal events belong to the same transaction
@@ -235,7 +236,7 @@ func (c *Coordinator) getReview(ctx context.Context, id string) (*Review, error)
 		return linked, nil
 	}
 	if r.ReplacesChangeSetID, err = link("changeset.created", "replaces_changeset_id", &r.ProposalReceipt); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if cs.Status == domain.ChangeSetPublished {
 		action := "changeset.published"
@@ -243,21 +244,21 @@ func (c *Coordinator) getReview(ctx context.Context, id string) (*Review, error)
 			action = "changeset.force_published"
 		}
 		if _, err = link(action, "", &r.PublicationReceipt); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	}
 	if cs.Status == domain.ChangeSetWithdrawn {
 		if r.ReplacementChangeSetID, err = link("changeset.withdrawn", "replacement_changeset_id", nil); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	}
 	if cs.Status != domain.ChangeSetPending {
 		r.NextAction = r.nextAction(nil)
-		return r, nil
+		return r, nil, nil
 	}
 	a, err := c.assess(ctx, cs)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if a.current != nil {
 		r.CoverageGaps = a.current.CoverageGaps
@@ -266,23 +267,23 @@ func (c *Coordinator) getReview(ctx context.Context, id string) (*Review, error)
 	r.Conflict = a.conflict(cs)
 	r.NextAction = r.nextAction(a.current)
 	if err := c.loadProducerOwner(ctx, r); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if r.Conflict == nil {
-		return r, nil
+		return r, a.current, nil
 	}
 	if a.current != nil {
 		r.Conflict.Details = impactDetails(cs.AffectedServices, a.current.AffectedServices)
-		return r, nil
+		return r, nil, nil
 	}
 	for _, b := range a.stale {
 		summary, err := c.baselineSummary(ctx, b)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		r.Conflict.Details = append(r.Conflict.Details, ConflictDetail{Kind: "baseline", Name: b.reviewed.InterfaceName, Summary: summary})
 	}
-	return r, nil
+	return r, nil, nil
 }
 
 // Compare reviewed → active, never active → draft. This identifies edits

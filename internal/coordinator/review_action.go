@@ -95,6 +95,11 @@ func (r *Review) nextAction(check *CheckResult) ReviewAction {
 	}
 
 	a.OtherOutstandingConsumers--
+	return r.consumerAction(a, next)
+}
+
+// The producer remains responsible for resolving a reported blocker.
+func (r *Review) consumerAction(a ReviewAction, next consumerWork) ReviewAction {
 	consumer, step := next.service, next.step
 	a.Step = step
 	target := "the proposed contract"
@@ -154,6 +159,15 @@ type consumerWork struct {
 	response domain.AckResponse
 }
 
+func workFor(s *domain.AffectedService, response domain.AckResponse) consumerWork {
+	item := consumerWork{service: s, response: response}
+	if len(s.MigrationSteps) > 0 {
+		idx := slices.IndexFunc(s.MigrationSteps, func(step domain.MigrationStep) bool { return step.NeedsUsageCheck })
+		item.step = &s.MigrationSteps[max(0, idx)]
+	}
+	return item
+}
+
 func (w consumerWork) priority() int {
 	switch {
 	case w.response == domain.AckBlocked:
@@ -183,11 +197,7 @@ func outstandingWork(services []domain.AffectedService, acks []domain.Acknowledg
 			continue
 		}
 		count++
-		item := consumerWork{service: s, response: response}
-		if len(s.MigrationSteps) > 0 {
-			idx := slices.IndexFunc(s.MigrationSteps, func(step domain.MigrationStep) bool { return step.NeedsUsageCheck })
-			item.step = &s.MigrationSteps[max(0, idx)]
-		}
+		item := workFor(s, response)
 		if next.service == nil || item.priority() < next.priority() {
 			next = item
 		}

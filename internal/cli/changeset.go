@@ -32,6 +32,8 @@ func newChangeSetCmd() *cobra.Command {
 		Short: "Review pending contract changes and respond for a consumer",
 		Example: `  tessera changeset list
   tessera changeset list --query currency
+  tessera changeset inbox --consumer <service-id>
+  tessera changeset show <id> --consumer <service-id>
   tessera changeset show <id>
   tessera changeset ack <id> --consumer billing-svc --response blocked --notes "Still reading currency"
   tessera changeset refresh <id>
@@ -102,11 +104,15 @@ func newChangeSetCmd() *cobra.Command {
 	list.Flags().IntVar(&offset, "offset", 0, "Number of proposals to skip")
 	list.Flags().StringVarP(&query, "query", "q", "", "Search titles, services, actors, sources, interfaces and migration steps")
 
+	var consumer string
 	show := &cobra.Command{
 		Use:   "show <id>",
 		Short: "Inspect affected consumers, migration steps and responses",
 		Args:  changeSetIDArg,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if cmd.Flags().Changed("consumer") {
+				return opt.showConsumer(cmd, args[0], consumer)
+			}
 			var result coordinator.Review
 			if err := opt.request(cmd, "/"+url.PathEscape(args[0]), nil, &result); err != nil || opt.format == "json" {
 				return err
@@ -115,6 +121,8 @@ func newChangeSetCmd() *cobra.Command {
 			return nil
 		},
 	}
+
+	show.Flags().StringVar(&consumer, "consumer", "", "Inspect one consumer's current work by exact service ID")
 
 	var actor string
 	refresh := &cobra.Command{
@@ -134,7 +142,7 @@ func newChangeSetCmd() *cobra.Command {
 		},
 	}
 	refresh.Flags().StringVar(&actor, "actor", os.Getenv("USER"), "Actor name")
-	cmd.AddCommand(list, show, opt.ackCmd(), refresh, opt.rebaseCmd(), opt.withdrawCmd())
+	cmd.AddCommand(list, show, opt.inboxCmd(), opt.ackCmd(), refresh, opt.rebaseCmd(), opt.withdrawCmd())
 	return cmd
 }
 
@@ -352,25 +360,7 @@ func printChangeSet(out io.Writer, result coordinator.Review, server string) {
 		if ack.Notes != "" {
 			fmt.Fprintf(out, "  Notes     %s\n", ack.Notes)
 		}
-		signed := false
-		for _, rule := range svc.Requirements {
-			fmt.Fprintf(out, "  Release condition  %s · %s · %s (%s)\n", rule.Trigger, rule.InterfaceName, rule.Operation, rule.ID)
-			if rule.Trigger.Signed() {
-				signed = true
-				fmt.Fprintf(out, "  Required public key  %s\n", rule.VerificationKey)
-			}
-		}
-		if len(svc.MigrationSteps) == 0 {
-			fmt.Fprintf(out, "  %s  %s\n", strings.Join(svc.AffectedOperations, ", "), svc.Reason)
-		}
-		for _, step := range svc.MigrationSteps {
-			location := cmp.Or(step.Operation, step.Path)
-			if step.FieldPath != "" {
-				location += " · " + step.FieldPath
-			}
-			fmt.Fprintf(out, "  [%s] %s · %s\n", step.Code, step.InterfaceName, location)
-			fmt.Fprintf(out, "    %s\n    %s\n", step.Message, migrationInstruction(step))
-		}
+		signed := printConsumerImpact(out, &svc)
 		if cs.Status == domain.ChangeSetPending && result.Conflict == nil {
 			if signed {
 				fmt.Fprintln(out, "  Approval requires --attestation FILE for each signing key. Blocking or migrating needs no signature.")
@@ -385,4 +375,27 @@ func printChangeSet(out io.Writer, result coordinator.Review, server string) {
 			fmt.Fprintln(out, "The last required approval publishes the contracts.")
 		}
 	}
+}
+
+func printConsumerImpact(out io.Writer, svc *domain.AffectedService) bool {
+	signed := false
+	for _, rule := range svc.Requirements {
+		fmt.Fprintf(out, "  Release condition  %s · %s · %s (%s)\n", rule.Trigger, rule.InterfaceName, rule.Operation, rule.ID)
+		if rule.Trigger.Signed() {
+			signed = true
+			fmt.Fprintf(out, "  Required public key  %s\n", rule.VerificationKey)
+		}
+	}
+	if len(svc.MigrationSteps) == 0 {
+		fmt.Fprintf(out, "  %s  %s\n", strings.Join(svc.AffectedOperations, ", "), svc.Reason)
+	}
+	for _, step := range svc.MigrationSteps {
+		location := cmp.Or(step.Operation, step.Path)
+		if step.FieldPath != "" {
+			location += " · " + step.FieldPath
+		}
+		fmt.Fprintf(out, "  [%s] %s · %s\n", step.Code, step.InterfaceName, location)
+		fmt.Fprintf(out, "    %s\n    %s\n", step.Message, migrationInstruction(step))
+	}
+	return signed
 }
