@@ -43,13 +43,21 @@ func readVerificationKey(path string) (string, error) {
 	return base64.StdEncoding.EncodeToString(public), nil
 }
 
-func reportDigest(file string) (string, error) {
+func reportDigest(file string, tests []junitCase) (string, error) {
 	f, err := os.Open(file)
 	if err != nil {
 		return "", err
 	}
 	defer f.Close()
 	h := sha256.New()
+	if len(tests) > 0 {
+		// Hash exactly the bytes parsed through EOF. Reopening the file
+		// after validation could sign a different test result.
+		if err := checkJUnit(io.TeeReader(f, h), tests); err != nil {
+			return "", err
+		}
+		return fmt.Sprintf("%x", h.Sum(nil)), nil
+	}
 	n, err := io.Copy(h, f)
 	if err != nil {
 		return "", err
@@ -92,14 +100,22 @@ func checkProposalSources(doc coordinator.ReleaseDocument, specs []string) error
 
 func newAttestCmd() *cobra.Command {
 	var file, consumer, key, report, digest, previous, commit string
-	var specs []string
+	var specs, required []string
+	var passed bool
 	cmd := &cobra.Command{
 		Use: "attest", Short: "Sign a successful consumer test offline and emit a JSON statement",
-		Long: "Run only after your consumer tests pass. This command signs an assertion of success for this proposal and report. It does not run tests, read a server or submit approval.",
+		Long: "Run only after your consumer tests pass. Specify --junit-test CLASS#NAME to check a JUnit report or --assert-passed to take responsibility for an independently checked result. This command signs the proposal and report digests offline. It does not run tests or submit approval.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if file == "" || consumer == "" || report == "" || key == "" || digest == "" || strings.TrimSpace(previous) == "" {
 				return fmt.Errorf("provide --file, --sha256, --consumer, --if-response, --report and --private-key")
+			}
+			if passed == (len(required) > 0) {
+				return fmt.Errorf("provide --junit-test CLASS#NAME or explicitly confirm an independently checked report with --assert-passed")
+			}
+			tests, err := junitSelectors([]string{report}, required)
+			if err != nil {
+				return err
 			}
 			raw, err := os.ReadFile(file)
 			if err != nil {
@@ -115,7 +131,7 @@ func newAttestCmd() *cobra.Command {
 			if err := checkProposalSources(r.Document, specs); err != nil {
 				return err
 			}
-			reportSHA, err := reportDigest(report)
+			reportSHA, err := reportDigest(report, tests[0])
 			if err != nil {
 				return err
 			}
@@ -140,6 +156,8 @@ func newAttestCmd() *cobra.Command {
 	cmd.Flags().StringVar(&consumer, "consumer", "", "Exact consumer service ID")
 	cmd.Flags().StringVar(&previous, "if-response", "", "Previous acknowledgment ID or none for the first response")
 	cmd.Flags().StringVar(&report, "report", "", "Nonempty successful test report to hash")
+	cmd.Flags().StringArrayVar(&required, "junit-test", nil, "Require a passing JUnit CLASS#NAME in the report (repeatable)")
+	cmd.Flags().BoolVar(&passed, "assert-passed", false, "I independently confirmed the required tests passed. Hash the report without parsing it")
 	cmd.Flags().StringVar(&commit, "commit", "", "Expected producer commit")
 	cmd.Flags().StringArrayVar(&specs, "spec", nil, "Compare exact submitted bytes for INTERFACE_NAME=FILE (repeat for every interface)")
 	cmd.Flags().StringVar(&key, "private-key", "", "Path to the CI job's Ed25519 PKCS#8 PEM file (local only)")
@@ -148,7 +166,7 @@ func newAttestCmd() *cobra.Command {
 
 func newVerifyCheckCmd(format *string) *cobra.Command {
 	var file, digest, previous string
-	var keys, reports, files []string
+	var keys, reports, files, required []string
 	cmd := &cobra.Command{
 		Use: "verify-check", Short: "Verify a consumer's signed reports offline before approving", Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -166,7 +184,7 @@ func newVerifyCheckCmd(format *string) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			trusted, err := trustedChecks(keys, reports)
+			trusted, err := trustedChecks(keys, reports, required)
 			if err != nil {
 				return err
 			}
@@ -186,6 +204,7 @@ func newVerifyCheckCmd(format *string) *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVar(&file, "file", "", "Original JSON from release show --changeset ID --proposed -f json")
+	cmd.Flags().StringArrayVar(&required, "junit-test", nil, junitHelp)
 	cmd.Flags().StringVar(&digest, "sha256", "", "Expected proposal receipt checksum")
 	cmd.Flags().StringVar(&previous, "if-response", "", "Previous acknowledgment ID or none for the first response")
 	cmd.Flags().StringArrayVar(&keys, "trusted-key", nil, "Trusted CONSUMER_ID=PUBLIC_KEY_FILE (repeat for each key)")
@@ -217,9 +236,13 @@ func readAttestations(files []string, change, consumer, previous string) ([]coor
 	return proofs, nil
 }
 
-func trustedChecks(keys, reports []string) ([]coordinator.TrustedCheck, error) {
+func trustedChecks(keys, reports, required []string) ([]coordinator.TrustedCheck, error) {
 	if len(reports) > 0 && len(reports) != len(keys) {
 		return nil, fmt.Errorf("provide one --report per --trusted-key, in the same order")
+	}
+	tests, err := junitSelectors(reports, required)
+	if err != nil {
+		return nil, err
 	}
 	var checks []coordinator.TrustedCheck
 	for i, entry := range keys {
@@ -233,7 +256,7 @@ func trustedChecks(keys, reports []string) ([]coordinator.TrustedCheck, error) {
 		}
 		check := coordinator.TrustedCheck{ConsumerID: consumer, VerificationKey: public}
 		if len(reports) > 0 {
-			check.ReportSHA256, err = reportDigest(reports[i])
+			check.ReportSHA256, err = reportDigest(reports[i], tests[i])
 			if err != nil {
 				return nil, err
 			}
