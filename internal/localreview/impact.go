@@ -66,7 +66,8 @@ type ImpactHit struct {
 	ResponseKeys    []discovery.GoResponseKey `json:"response_keys,omitempty"`
 	OmittedKeys     int                       `json:"omitted_response_keys,omitempty"`
 	writes          map[int]HandlerWrite
-	Write           *HandlerWrite `json:"handler_write,omitempty"`
+	Write           *HandlerWrite   `json:"handler_write,omitempty"`
+	Collector       *CollectorHints `json:"possible_otlp_exports,omitempty"`
 	linked          bool
 	ambiguous       bool
 	Service         string               `json:"service"`
@@ -297,6 +298,7 @@ func (p *Project) impactScope(targetCommit string) ImpactReport {
 }
 
 func buildImpactIndex(tree fs.FS, found *discovery.AutoDetectResult, queries []impactQuery) *impactIndex {
+	exports := collectorHints(found)
 	hits := map[reviewOperation]*ImpactHit{}
 	get := func(k reviewOperation) *ImpactHit {
 		if hits[k] == nil {
@@ -341,6 +343,7 @@ func buildImpactIndex(tree fs.FS, found *discovery.AutoDetectResult, queries []i
 				get(k).linked = true
 			}
 			hit := get(k)
+			hit.Collector = exports[reviewOperation{service, route}]
 			hit.attachPayload(found.QueuePayload(service, route))
 			hit.goKeys = append(hit.goKeys, found.GoResponseKeys(service, route)...)
 			reg := ImpactRegistration{Location: loc, PathChecks: checks[loc], Constants: found.RouteConstants[loc][route]}
@@ -599,6 +602,12 @@ func (r *ImpactReport) trace(index *impactIndex, q impactQuery, limit, offset in
 	uses := index.components.Uses(q.file, q.line)
 	for _, entry := range index.hits {
 		h := *entry
+		if h.Collector != nil {
+			if slices.ContainsFunc(h.Collector.Sites, q.collectorSite) {
+				h.mark("possible_otlp_export")
+			}
+			h.Collector = h.Collector.sample(q.collectorSite)
+		}
 		h.matchPayload(q)
 		if h.SDK != nil && slices.ContainsFunc(h.SDK.Methods, func(m discovery.SDKMethod) bool { return q.matches(m.Definition) || q.matches(m.Serializer) }) {
 			h.mark("generated_sdk")

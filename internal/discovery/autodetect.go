@@ -76,6 +76,7 @@ type AutoDetectResult struct {
 	envelopes              map[string]map[string]responseEnvelope
 	ClientSnapshots        []domain.ClientSnapshot
 	responseCodes          map[domain.RouteMatch][]string
+	CollectorExports       map[string][]CollectorExport `json:"-"`
 	RouteMatches           []domain.RouteMatch
 	ImplementationFindings []domain.ImplementationFinding
 	RouteLocations         map[string]map[string]string // service -> operation -> repository-relative file:line
@@ -570,6 +571,7 @@ func inventoryProject(absRoot string, root fs.FS, opts AutoDetectOptions) (*scan
 
 			// Check for Kubernetes manifests in YAML files
 			if ext == ".yaml" || ext == ".yml" {
+				res.readCollector(normalizeRelPath(rel), data)
 				if kube.skipManifest(root, rel, content) {
 					return nil
 				}

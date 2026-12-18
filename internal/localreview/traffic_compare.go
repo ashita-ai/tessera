@@ -72,6 +72,7 @@ type TrafficChange struct {
 	CurrentRows      []int           `json:"current_rows,omitempty"`
 	Previous         map[int]int64   `json:"previous,omitempty"`
 	Current          map[int]int64   `json:"current,omitempty"`
+	Collector        *CollectorHints `json:"possible_otlp_exports,omitempty"`
 	Presence         string          `json:"presence"`
 	ServerDelta      *int64          `json:"5xx_delta,omitempty"`
 	ClientDelta      *int64          `json:"4xx_delta,omitempty"`
@@ -312,6 +313,7 @@ func compareTraffic(report TrafficReport, rows []mcp.TrafficRow, split int) *Tra
 		c := TrafficChange{width: hit.width, Match: hit.Match, Producer: hit.Producer, Operation: hit.Operation, Registration: hit.Registration, Candidates: hit.Candidates,
 			BaseMatch: hit.BaseMatch, BaseRegistration: hit.BaseRegistration, Watch: hit.Watch, Previous: map[int]int64{}, Current: map[int]int64{}}
 		c.ResponseCheck, c.SpecPath, c.statusMatches = hit.ResponseCheck, hit.SpecPath, hit.StatusMatches
+		c.Collector = hit.Collector
 		c.writes = hit.statusWrites
 		for _, w := range c.writes {
 			if hit.StatusCounts[w.Status] > 0 && safeStatusWrite(w) {

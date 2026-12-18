@@ -117,6 +117,7 @@ type TrafficMatch struct {
 	Producer         string          `json:"producer,omitempty"`
 	Operation        string          `json:"operation,omitempty"`
 	Registration     string          `json:"registration,omitempty"`
+	Collector        *CollectorHints `json:"possible_otlp_exports,omitempty"`
 	Handler          string          `json:"handler,omitempty"`
 	SpecPath         string          `json:"spec_path,omitempty"`
 }
@@ -319,6 +320,7 @@ func matchTraffic(source CheckoutContext, rows []mcp.TrafficRow) TrafficReport {
 				}
 				m.Producer, m.Operation, m.Registration = candidate.Producer, candidate.Operation, candidate.Registration
 				m.width = widths[m.Registration]
+				m.Collector = candidate.Collector.sample(nil)
 				m.Handler, m.SpecPath = candidate.Handler, candidate.SpecPath
 				op := candidate.Route
 				if op == "" {
