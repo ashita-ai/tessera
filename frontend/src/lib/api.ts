@@ -7,7 +7,7 @@ export type CompatibilityMode = "backward" | "forward" | "full" | "none";
 export type SemverMode = "auto" | "suggest" | "enforce";
 export type ServiceTier = "critical" | "standard" | "internal";
 export type ChangeSetStatus = "pending" | "approved" | "published" | "rejected" | "withdrawn" | "expired";
-export type AckResponse = "approved" | "migrating" | "blocked";
+export type AckResponse = "approved" | "ready" | "migrating" | "blocked";
 export type ChangeSeverity = "breaking" | "warning" | "info";
 export type DependencySource = "declared" | "otlp" | "static";
 export type DriftFindingKind =
@@ -610,6 +610,7 @@ export interface ReviewDifference {
 }
 
 export interface ReviewAction {
+  finalization_token?: string;
   kind: string;
   attention: "mechanical" | "owner_judgment" | "none";
   service_name?: string;
@@ -655,6 +656,7 @@ export interface ReleaseStatus {
 }
 
 export interface ChangeSetDetailResponse {
+  supports_ready?: boolean;
   proposal_receipt?: ReceiptRef;
   publication_receipt?: ReceiptRef;
   next_action?: ReviewAction;
@@ -1289,6 +1291,11 @@ export const api = {
     req<{ changeset: ChangeSet; published_contracts?: Contract[]; acknowledgment_id: string }>(
       `/api/v1/changesets/${encodeURIComponent(id)}/acknowledge`,
       { method: "POST", body: JSON.stringify({ actor: "web-ui", ...body }) },
+    ),
+  finalizeChangeSet: (id: string, token: string) =>
+    req<{ changeset: ChangeSet; publication_receipt: ReceiptRef }>(
+      `/api/v1/changesets/${encodeURIComponent(id)}/finalize`,
+      { method: "POST", body: JSON.stringify({ actor: "web-ui", finalization_token: token }) },
     ),
   forcePublishChangeSet: (id: string, body: { reason: string; actor?: string }) =>
     req<{ changeset: ChangeSet; published_contracts?: Contract[] }>(

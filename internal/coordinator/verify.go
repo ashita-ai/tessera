@@ -53,6 +53,7 @@ type ReleasePolicy struct {
 	SHA256, ContractID, CommitSHA         string
 	Sources                               map[string]string
 	RequireBaseline, RequireAuthenticated bool
+	RequireProducerConfirmation           bool
 	Consumers                             []string
 	Deployment                            DeploymentBaselines
 }
@@ -149,6 +150,12 @@ func (r ReleaseReceipt) Verify(p ReleasePolicy) error {
 			return err
 		}
 	}
+	if p.RequireProducerConfirmation {
+		if d.FinalizationToken == "" {
+			return fmt.Errorf("publication lacks a separate producer confirmation")
+		}
+		p.RequireAuthenticated = true
+	}
 	if p.RequireAuthenticated {
 		author := d.AuthenticatedBy
 		if author == nil || author.KeyID == "" || author.TeamID == "" {
@@ -177,12 +184,22 @@ func (r ReleaseReceipt) Verify(p ReleasePolicy) error {
 		return fmt.Errorf("expected contract is absent from publication")
 	}
 	approved := []string{}
+	held := false
 	for _, o := range d.Obligations {
-		if !o.Satisfied || o.Response != domain.AckApproved || o.ResponseID == "" {
+		if !o.Satisfied || !o.Response.Consents() || o.ResponseID == "" {
 			if o.Blocking {
 				return fmt.Errorf("consumer approval missing for %s", o.ConsumerID)
 			}
 			continue
+		}
+		if o.Response == domain.AckReady {
+			if !o.Blocking || d.Decision != "approved" || d.FinalizationToken == "" {
+				return fmt.Errorf("missing producer confirmation for %s", o.ConsumerID)
+			}
+			if p.RequireAuthenticated && (d.OwnerTeamID == "" || d.AuthenticatedBy.TeamID != d.OwnerTeamID) {
+				return fmt.Errorf("publication does not match the producer team credential")
+			}
+			held = true
 		}
 		if p.RequireAuthenticated && (o.ResponseEventID == "" || o.AuthenticatedBy == nil || o.AuthenticatedBy.KeyID == "" || o.OwnerTeamID == "" || o.AuthenticatedBy.TeamID != o.OwnerTeamID) {
 			return fmt.Errorf("missing consumer team credential for %s", o.ConsumerID)
@@ -191,6 +208,9 @@ func (r ReleaseReceipt) Verify(p ReleasePolicy) error {
 			return err
 		}
 		approved = append(approved, o.ConsumerID)
+	}
+	if d.FinalizationToken != "" && !held {
+		return fmt.Errorf("producer confirmation has no matching consumer request")
 	}
 	for _, trusted := range p.TrustedChecks {
 		if err := trusted.verifyApproval(d.Obligations); err != nil {
@@ -207,7 +227,7 @@ func (r ReleaseReceipt) Verify(p ReleasePolicy) error {
 
 func (t TrustedCheck) verifyApproval(obligations []Obligation) error {
 	for _, o := range obligations {
-		if o.ConsumerID != t.ConsumerID || !o.Satisfied || o.Response != domain.AckApproved || o.ResponseID == "" {
+		if o.ConsumerID != t.ConsumerID || !o.Satisfied || !o.Response.Consents() || o.ResponseID == "" {
 			continue
 		}
 		for _, a := range o.Attestations {

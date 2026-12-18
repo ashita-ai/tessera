@@ -28,6 +28,7 @@ type releasePage struct {
 	CommitSHA                string                  `json:"commit_sha,omitempty"`
 	Phase                    string                  `json:"phase"`
 	Decision                 string                  `json:"decision"`
+	FinalizationToken        string                  `json:"finalization_token,omitempty"`
 	AuthenticatedBy          *domain.Principal       `json:"authenticated_by,omitempty"`
 	Required                 int                     `json:"required"`
 	Unmet                    int                     `json:"unmet"`
@@ -109,7 +110,7 @@ func (s *Server) release(ctx context.Context, args map[string]any, limit, offset
 		return nil, domain.Conflict("RECEIPT_MISMATCH", "The recorded checksum differs from the expected value. Verify the receipt ID and server.")
 	}
 	d := r.Document
-	p := &releasePage{Receipt: r.ReceiptRef, Proposal: d.Proposal, RecordedAt: d.RecordedAt, ServiceID: d.ServiceID, Service: d.Service, Environment: d.Environment, ChangeSetID: d.ChangeSetID, CommitSHA: d.CommitSHA, Phase: d.Phase, Decision: d.Decision, AuthenticatedBy: d.AuthenticatedBy,
+	p := &releasePage{Receipt: r.ReceiptRef, Proposal: d.Proposal, RecordedAt: d.RecordedAt, ServiceID: d.ServiceID, Service: d.Service, Environment: d.Environment, ChangeSetID: d.ChangeSetID, CommitSHA: d.CommitSHA, Phase: d.Phase, Decision: d.Decision, AuthenticatedBy: d.AuthenticatedBy, FinalizationToken: d.FinalizationToken,
 		Gaps: len(d.CoverageGaps), UnknownCallers: d.Evidence.UnknownCallers, Unmatched: d.Evidence.UnmatchedObservations, Dependencies: d.Evidence.Dependencies, OutsideScope: d.Evidence.OutsideScope, Retired: d.Evidence.Retired, Observed: d.Evidence.HasObservedTraffic,
 		Section: arg("section"), Offset: offset, Items: []any{}}
 	for _, o := range d.Obligations {

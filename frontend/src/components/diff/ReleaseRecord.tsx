@@ -198,9 +198,12 @@ function Evidence({ doc, raw, receipt, contract }: { doc: RecordedDecision; raw:
       <div className="space-y-1">
         <h3 className={override ? "font-medium text-amber" : "font-medium text-t1"}>
           {doc.decision === "automatic" ? "Published automatically" : published
-            ? (override ? "Override recorded" : "Published after approval") + " · " + approved.length + "/" + blocking.length + " required approvals"
+            ? (override ? "Override recorded" : doc.finalization_token ? "Producer confirmed publication" : "Published after approval") + " · " + approved.length + "/" + blocking.length + " required approvals"
             : "Proposal snapshot · See the review for subsequent responses"}
         </h3>
+        {doc.finalization_token && <p className="text-t2">{doc.authenticated_by
+          ? "Producer key " + doc.authenticated_by.key_id.slice(0, 8)
+          : "No verified producer key"} · Review {doc.finalization_token.slice(0, 12)}</p>}
         <p className="text-t2">{formatTimestamp(doc.recorded_at)} · {count(e.dependencies, "dependency record")} · {e.outside_scope} outside scope · {e.retired} retired</p>
       </div>
       <button type="button" className="rounded-md border border-line px-3 py-1.5 font-medium text-accent hover:border-accent" onClick={download}>

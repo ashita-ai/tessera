@@ -12,6 +12,7 @@ import (
 // unchanged pending proposal supplies current work and response preconditions.
 // Reading a review never gives the reader authority to respond.
 type ConsumerReview struct {
+	SupportsReady bool                    `json:"supports_ready,omitempty"`
 	ChangeSetID   string                  `json:"changeset_id"`
 	Status        domain.ChangeSetStatus  `json:"status"`
 	ProducerID    string                  `json:"producer_id"`
@@ -28,6 +29,7 @@ type ConsumerReview struct {
 	Deadline      *time.Time              `json:"migration_deadline,omitempty"`
 	PreviousID    string                  `json:"previous_response_id,omitempty"`
 	FinalApproval bool                    `json:"approval_can_publish"`
+	NeedsProducer bool                    `json:"producer_confirmation_required,omitempty"`
 	NextAction    ReviewAction            `json:"next_action"`
 	Impact        *domain.AffectedService `json:"impact,omitempty"`
 }
@@ -60,6 +62,7 @@ func (c *Coordinator) GetConsumerReview(ctx context.Context, id, consumerID stri
 		}
 
 		_, outstanding := outstandingWork(check.AffectedServices, r.Acknowledgments)
+		out.NeedsProducer = needsProducer(r.Acknowledgments, "")
 		out.NextAction = ReviewAction{Path: r.NextAction.Path, Attention: "none", OtherOutstandingConsumers: outstanding}
 		for i := range check.AffectedServices {
 			if check.AffectedServices[i].ServiceID == svc.ID {
@@ -73,17 +76,21 @@ func (c *Coordinator) GetConsumerReview(ctx context.Context, id, consumerID stri
 			return out, nil
 		}
 		out.PreviousID = "none"
+		out.SupportsReady = out.Impact.Blocking && r.SupportsReady
 		for _, ack := range r.Acknowledgments {
 			if ack.ConsumerServiceID == svc.ID {
 				out.PreviousID, out.Response, out.Deadline = ack.ID, ack.Response, ack.MigrationDeadline
 				break
 			}
 		}
-		if !out.Impact.Blocking || out.Response == domain.AckApproved {
-			out.FinalApproval = outstanding == 0 && out.CoverageGaps == 0
+		// Replacing this service's own ready response with an ordinary
+		// approval would remove its hold. Another service's hold remains.
+		canPublish := out.CoverageGaps == 0 && !needsProducer(r.Acknowledgments, svc.ID)
+		if !out.Impact.Blocking || out.Response.Consents() {
+			out.FinalApproval = outstanding == 0 && canPublish
 			out.State = "advisory"
-			if out.Response == domain.AckApproved {
-				out.State = "approved"
+			if out.Response.Consents() {
+				out.State = string(out.Response)
 			}
 			out.NextAction.Kind = out.State
 			return out, nil
@@ -94,7 +101,7 @@ func (c *Coordinator) GetConsumerReview(ctx context.Context, id, consumerID stri
 		}
 		// Unattributed calls can hold publication even after the last approval.
 		// Keep that separate from the checks an individual consumer can perform.
-		out.FinalApproval = outstanding == 1 && out.CoverageGaps == 0
+		out.FinalApproval = outstanding == 1 && canPublish
 		a := ReviewAction{Path: r.NextAction.Path, Attention: "mechanical", ServiceID: cs.ServiceID, ServiceName: cs.ServiceName, OtherOutstandingConsumers: outstanding - 1}
 		r.NextAction = r.consumerAction(a, workFor(out.Impact, out.Response))
 		if err := s.loadProducerOwner(ctx, r); err != nil {

@@ -132,6 +132,20 @@ async function replay(project) {
   const submission = pinned([...submit, concise.check_token]);
   sizes.publish = bytes(submission);
   const { changeset } = submission;
+  const inbox = await mcp(reader, "pending_changesets", { consumer_id: services[reader] });
+  assert.equal(inbox.items.length, 1);
+  assert.equal((await mcp("monitor", "pending_changesets", { consumer_id: services.monitor })).items.length, 0);
+  const assignment = await mcp(reader, "get_changeset", { ...inbox.items[0].review_arguments, action_only: true });
+  assert.equal(assignment.changeset_id, changeset.id);
+  assert.equal(assignment.approval_can_publish, true);
+  assert.equal(assignment.previous_response_id, "none");
+  assert.equal(assignment.verification_key_count, 1);
+  assert.equal(assignment.proposal_receipt.sha256, submission.receipt.sha256);
+  const terms = await mcp(reader, "get_changeset", assignment.next_arguments);
+  assert.equal(terms.impact.requirements[0].operation, operation);
+  sizes.inbox = bytes(inbox);
+  sizes.assignment = bytes(assignment);
+  assert(sizes.inbox < 1024 && sizes.assignment < 3072);
   const { next_action: action } = await mcp(reader, "get_changeset", { changeset_id: changeset.id, action_only: true });
   assert.equal(action.kind, "verify_signed_check");
   const proposal = cli(reader, ["release", "show", "--changeset", changeset.id, "--proposed"], 0, "proposal.json");
@@ -150,22 +164,33 @@ async function replay(project) {
   assert(overclaim.error.includes(base));
   cli(null, [...sign, "--consumer-commit", head], 0, "proof.json");
   const ack = ["changeset", "ack", changeset.id, "--consumer", services[reader],
-    "--if-response", "none", "--response", "approved", "--attestation", "proof.json"];
+    "--if-response", assignment.previous_response_id, "--response", "ready", "--attestation", "proof.json"];
   assert.equal(cli(producer, ack, 1).status, 403);
-  const approved = cli(reader, ack, 0, undefined, "brief");
-  sizes.ack = bytes(approved);
-  const published = approved.published_contracts[0].id;
+  const consent = cli(reader, ack, 0, undefined, "brief");
+  sizes.ack = bytes(consent);
+  assert.equal(consent.response, "ready");
+  assert.equal(consent.consumer_service_id, services[reader]);
+  assert.equal(consent.changeset.status, "pending");
+  assert(!consent.publication_receipt);
+  const decision = await mcp(producer, "get_changeset", { changeset_id: changeset.id, action_only: true });
+  assert.equal(decision.next_action.kind, "finalize");
+  const token = decision.next_action.finalization_token;
+  const finalize = ["changeset", "finalize", changeset.id, "--if-review", token];
+  assert.equal(cli(reader, finalize, 1).status, 403);
+  const confirmed = cli(producer, finalize, 0, undefined, "brief");
+  sizes.finalize = bytes(confirmed);
+  assert.equal(confirmed.changeset.status, "published");
+  const published = confirmed.published_contracts[0].id;
   const release = await mcp(producer, "release", { contract_id: published, section: "obligations" });
   assert.equal(release.unmet, 0);
   assert.deepEqual(release.items[0].attestations[0].statement.consumer_commits, [head]);
-  assert(approved.acknowledgment_id);
-  assert.equal(approved.consumer_service_id, services[reader]);
-  assert.equal(approved.response, "approved");
-  assert.equal(approved.publication_receipt.sha256, release.receipt.sha256);
+  assert.equal(release.finalization_token, token);
+  assert.equal(release.items[0].response_id, consent.acknowledgment_id);
+  assert.equal(confirmed.publication_receipt.sha256, release.receipt.sha256);
   assert.equal(submission.receipt.sha256, proposal.sha256);
-  assert(sizes.publish < 1024 && sizes.ack < 1024);
+  assert(sizes.publish < 1024 && sizes.ack < 1024 && sizes.finalize < 1024);
   const gate = ["release", "gate", "--service", service, "--environment", "production",
-    "--contract", published, "--sha256", approved.publication_receipt.sha256, "--from-contract", contract.id,
+    "--contract", published, "--sha256", confirmed.publication_receipt.sha256, "--from-contract", contract.id, "--require-producer-confirmation",
     "--require-authenticated", "--require-baseline", "--spec", spec,
     "--trusted-key", services[reader] + "=" + join(temp, "reader.pem"), "--report", join(temp, "reader.xml"), ...tests];
   const readerPin = sha => services[reader] + "=" + sha;
@@ -328,7 +353,7 @@ async function replay(project) {
   assert.equal(withdrawn.builds[0].signed_checks, 0);
   assert.equal((await compareFrom(published)).receipt.sha256, direct.receipt.sha256);
   console.log(JSON.stringify({ base, head, operation, reader_requests: 10, historical_gate: "pass",
-    compatible_reviews: after.blocking_consumers, old_reader: "rejected", updated_reader: "approved",
+    compatible_reviews: after.blocking_consumers, old_reader: "rejected", updated_reader: "ready", producer_confirmed: true,
     mixed_deployment: "rejected", missing_build_cases: "rejected", verified_before_next_publication: true, late_caller_freeze: "rejected",
     skipped_step_reviews: direct.blocking_consumers, direct_rollout: "verified", retracted_rollout: "rejected", response_bytes: sizes }));
 }
