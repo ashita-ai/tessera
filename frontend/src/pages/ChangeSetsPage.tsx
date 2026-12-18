@@ -1,6 +1,6 @@
 import { Link, useSearchParams } from "react-router-dom";
 import { useSearchTerm } from "@/lib/useSearchTerm";
-import { participantLabel, reviewFilter, reviewFilters } from "@/lib/reviewSearch";
+import { participantLabel, participantReviewPath, reviewFilter, reviewFilters } from "@/lib/reviewSearch";
 import { useChangeSets } from "@/lib/useChangeSets";
 import { ProtocolBadge, StatusBadge } from "@/components/shared/Badges";
 import { EmptyState, LoadError, Skeleton } from "@/components/shared/EmptyState";
@@ -113,7 +113,7 @@ export function ChangeSetsPage() {
             return (
               <Link
                 key={cs.id}
-                to={`/changesets/${cs.id}`}
+                to={participantReviewPath(cs, participant)}
                 className="group block rounded-xl border border-line bg-bg-raised p-4 transition-colors hover:border-line-strong"
               >
                 <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">

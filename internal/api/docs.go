@@ -1069,6 +1069,7 @@ paths:
       parameters:
         - { name: id, in: path, required: true, schema: { type: string } }
         - { name: consumerID, in: path, required: true, schema: { type: string } }
+        - { name: view, in: query, description: Include the current saved response and notes for this consumer only, schema: { type: string, enum: [editor] } }
       responses:
         "200": { description: Current state and next task for this service }
         "404": { description: Unknown ChangeSet or consumer ID }

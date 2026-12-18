@@ -2,6 +2,7 @@ package coordinator
 
 import (
 	"context"
+	"net/url"
 	"time"
 
 	"github.com/ashita-ai/tessera/internal/domain"
@@ -12,6 +13,9 @@ import (
 // unchanged pending proposal supplies current work and response preconditions.
 // Reading a review never gives the reader authority to respond.
 type ConsumerReview struct {
+	// Only the response editor requests the saved notes. Keep them out of
+	// summaries, agent context and pagination checksums.
+	SavedResponse *domain.Acknowledgment  `json:"saved_response,omitempty"`
 	SupportsReady bool                    `json:"supports_ready,omitempty"`
 	ChangeSetID   string                  `json:"changeset_id"`
 	Status        domain.ChangeSetStatus  `json:"status"`
@@ -37,7 +41,7 @@ type ConsumerReview struct {
 // GetConsumerReview reuses the assessment that validates a full review.
 // Stored migration steps can refer to an old call site even when the
 // underlying obligation has not changed.
-func (c *Coordinator) GetConsumerReview(ctx context.Context, id, consumerID string) (*ConsumerReview, error) {
+func (c *Coordinator) GetConsumerReview(ctx context.Context, id, consumerID string, includeSavedResponse bool) (*ConsumerReview, error) {
 	return readSnapshot(ctx, c, func(s *Coordinator) (*ConsumerReview, error) {
 		svc, err := s.store.GetService(ctx, consumerID)
 		if err != nil {
@@ -63,7 +67,8 @@ func (c *Coordinator) GetConsumerReview(ctx context.Context, id, consumerID stri
 
 		_, outstanding := outstandingWork(check.AffectedServices, r.Acknowledgments)
 		out.NeedsProducer = needsProducer(r.Acknowledgments, "")
-		out.NextAction = ReviewAction{Path: r.NextAction.Path, Attention: "none", OtherOutstandingConsumers: outstanding}
+		path := r.NextAction.Path + "?consumer_id=" + url.QueryEscape(svc.ID)
+		out.NextAction = ReviewAction{Path: path, Attention: "none", OtherOutstandingConsumers: outstanding}
 		for i := range check.AffectedServices {
 			if check.AffectedServices[i].ServiceID == svc.ID {
 				out.Impact = &check.AffectedServices[i]
@@ -79,6 +84,9 @@ func (c *Coordinator) GetConsumerReview(ctx context.Context, id, consumerID stri
 		out.SupportsReady = out.Impact.Blocking && r.SupportsReady
 		for _, ack := range r.Acknowledgments {
 			if ack.ConsumerServiceID == svc.ID {
+				if includeSavedResponse {
+					out.SavedResponse = &ack
+				}
 				out.PreviousID, out.Response, out.Deadline = ack.ID, ack.Response, ack.MigrationDeadline
 				break
 			}
@@ -102,7 +110,7 @@ func (c *Coordinator) GetConsumerReview(ctx context.Context, id, consumerID stri
 		// Unattributed calls can hold publication even after the last approval.
 		// Keep that separate from the checks an individual consumer can perform.
 		out.FinalApproval = outstanding == 1 && canPublish
-		a := ReviewAction{Path: r.NextAction.Path, Attention: "mechanical", ServiceID: cs.ServiceID, ServiceName: cs.ServiceName, OtherOutstandingConsumers: outstanding - 1}
+		a := ReviewAction{Path: path, Attention: "mechanical", ServiceID: cs.ServiceID, ServiceName: cs.ServiceName, OtherOutstandingConsumers: outstanding - 1}
 		r.NextAction = r.consumerAction(a, workFor(out.Impact, out.Response))
 		if err := s.loadProducerOwner(ctx, r); err != nil {
 			return nil, err

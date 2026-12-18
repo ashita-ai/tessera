@@ -5,7 +5,7 @@ import { api, type AuditEvent, type ChangeSet } from "@/lib/api";
 import { ApiMap } from "@/components/graph/ApiMap";
 import { ReviewPrompt } from "@/components/diff/ReviewPrompt";
 import { usePendingReviews } from "@/lib/useChangeSets";
-import { pendingReviewsPath } from "@/lib/reviewSearch";
+import { participantReviewPath, pendingReviewsPath } from "@/lib/reviewSearch";
 import { StatCard } from "@/components/shared/StatCard";
 import { ActivityFeed, type ActivityItem } from "@/components/shared/ActivityFeed";
 import { operationPreview, topologySource } from "@/components/graph/topologyLayout";
@@ -653,7 +653,7 @@ export function OverviewPage() {
                     {(selectedNode.has_pending_breaking || selectedReviews.length > 0 || reviewError) && (
                       <Link
                         to={!partial && selectedReviews.length === 1
-                          ? `/changesets/${selectedReviews[0].id}`
+                          ? participantReviewPath(selectedReviews[0], selectedNode.id)
                           : pendingReviewsPath(selectedNode.id)}
                         className="flex items-center justify-between rounded-lg border border-red/30 bg-red-dim px-3 py-2 text-xs text-red transition-colors hover:border-red/50"
                       >

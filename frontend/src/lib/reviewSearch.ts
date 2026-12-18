@@ -18,6 +18,15 @@ export function pendingReviewsPath(serviceId: string) {
   return `/changesets?status=pending&participant_id=${encodeURIComponent(serviceId)}`;
 }
 
+export function reviewPath(id: string, consumerId?: string) {
+  const path = `/changesets/${encodeURIComponent(id)}`;
+  return consumerId ? path + "?consumer_id=" + encodeURIComponent(consumerId) : path;
+}
+
+export function participantReviewPath(change: ChangeSet, serviceId: string) {
+  return reviewPath(change.id, change.status === "pending" && change.service_id !== serviceId ? serviceId : undefined);
+}
+
 export function participantLabel(changes: ChangeSet[], id: string) {
   for (const change of changes) {
     if (change.service_id === id) return change.service_name;

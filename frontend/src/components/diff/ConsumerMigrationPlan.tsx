@@ -5,7 +5,7 @@ import { CopyIcon } from "@/components/shared/Icons";
 import { useToast } from "@/components/shared/Toast";
 
 interface Props {
-  change: ChangeSet;
+  change: Pick<ChangeSet, "id" | "service_name">;
   consumer: AffectedService;
   canShare: boolean;
 }

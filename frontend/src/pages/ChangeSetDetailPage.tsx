@@ -1,11 +1,12 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
-import { Link, useNavigate, useParams } from "react-router-dom";
+import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, type Acknowledgment, type ReviewDifference } from "@/lib/api";
 import { invalidateContracts } from "@/lib/queryInvalidation";
 import { reviewLinks } from "@/lib/reviewLinks";
 import { StatusBadge } from "@/components/shared/Badges";
 import { ConsumerResponse } from "@/components/diff/ConsumerResponse";
+import { ConsumerReviewPage } from "./ConsumerReviewPage";
 import { ConsumerMigrationPlan } from "@/components/diff/ConsumerMigrationPlan";
 import { InterfaceChangeCard } from "@/components/diff/DiffViewer";
 import { ReleaseRecord } from "@/components/diff/ReleaseRecord";
@@ -23,6 +24,12 @@ import {
 
 export function ChangeSetDetailPage() {
   const { id } = useParams<{ id: string }>();
+  const [search] = useSearchParams();
+  const consumers = search.getAll("consumer_id");
+  if (id && consumers.length) {
+    const consumerId = consumers.length === 1 ? consumers[0] : "";
+    return <ConsumerReviewPage key={JSON.stringify([id, consumerId])} id={id} consumerId={consumerId} />;
+  }
   return id ? <ChangeSetReview key={id} id={id} /> : null;
 }
 

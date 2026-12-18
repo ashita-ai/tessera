@@ -13,6 +13,7 @@ test("copied plan contains only this consumer's matched work and a clean review 
     action: "Test the missing field.",
   };
   const consumer = {
+    service_id: "billing-id",
     service_name: "billing",
     owner_team_name: "Finance",
     reason: step.message,
@@ -43,7 +44,7 @@ Test the missing field.
 Price was removed
 Update queries.
 
-Review in Tessera at https://example.test/changesets/review-123`);
+Review in Tessera at https://example.test/changesets/review-123?consumer_id=billing-id`);
 });
 
 test("removed endpoints appear once when path and operation coincide", () => {

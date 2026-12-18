@@ -1,4 +1,5 @@
 import type { AffectedService, ChangeSet, MigrationStep } from "./api";
+import { reviewPath } from "./reviewSearch.ts";
 
 export function migrationTarget(step: MigrationStep) {
   const target = step.field_path || step.path;
@@ -22,7 +23,7 @@ export function migrationEvidence(consumer: AffectedService) {
 
 // Keep copied plans scoped to this consumer. Exclude raw specs, reviewer notes
 // and any query parameters on the current page.
-export function formatMigrationPlan(change: ChangeSet, consumer: AffectedService, origin: string) {
+export function formatMigrationPlan(change: Pick<ChangeSet, "id" | "service_name">, consumer: AffectedService, origin: string) {
   const owner = consumer.owner_team_name ? ` (${consumer.owner_team_name})` : "";
   const evidence = migrationEvidence(consumer);
   const steps = (consumer.migration_steps ?? []).map((step, index) => {
@@ -34,7 +35,7 @@ export function formatMigrationPlan(change: ChangeSet, consumer: AffectedService
       step.action,
     ].join("\n");
   });
-  const review = new URL(`/changesets/${encodeURIComponent(change.id)}`, origin);
+  const review = new URL(reviewPath(change.id, consumer.service_id), origin);
   return [
     `Migration plan for ${consumer.service_name}${owner}`,
     `Changes to ${change.service_name}`,
