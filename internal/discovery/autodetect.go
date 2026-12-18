@@ -96,6 +96,7 @@ type AutoDetectResult struct {
 	// source review. Dependencies and the public scan keep one edge per key.
 	CallSites     []domain.InferredDepInfo   `json:"-"`
 	ClientCalls   map[string][]string        `json:"-"` // Imported client invocations without a verified JSON binding.
+	URLLines      map[string]int             `json:"-"` // Unique HTTP call location to a separate URL literal line.
 	RequestBodies map[string]*RequestLiteral `json:"-"`
 	ResponseReads map[string][]ResponseRead  `json:"-"` // HTTP call location to possible response reads.
 }

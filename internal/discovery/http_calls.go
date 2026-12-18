@@ -363,6 +363,12 @@ func addHTTPDependencies(apps []*serviceRecord, svcs map[string]*serviceRecord, 
 			// requests too, but never attribute a property read to a missing route.
 			if (i == 0 || calls[i-1].location != call.location) && (i+1 == len(calls) || calls[i+1].location != call.location) {
 				clients := &signals[rec.name].clients
+				if line := clients.urlLines[call.location]; line > 0 && producer != "" && producer != rec.name {
+					if res.URLLines == nil {
+						res.URLLines = map[string]int{}
+					}
+					res.URLLines[call.location] = line
+				}
 				if sites := clients.invocations[call.location]; len(sites) > 0 {
 					if res.ClientCalls == nil {
 						res.ClientCalls = map[string][]string{}

@@ -827,6 +827,10 @@ With route scanning enabled, look for `embedded` on the removed tag. Start at `e
 
 This lookup follows one anonymous imported field into the same Go module. It checks up to eight imports and 32 MiB of package source. It skips competing embeddings, named nesting, ambiguous matches and custom codecs. Missing evidence cannot prove that a field disappeared.
 
+For a multiline JavaScript or TypeScript request, `location` marks the call. An optional `url_line` points to a separate URL literal in the same file. Pass either line to `tessera_preflight`. The literal and its query values stay out of the report.
+
+When an HTTP handler encodes the first result of an imported Go function, a `wire_type` match on the struct or a `wire_result` match on the function signature can include `http_result`. Follow `result` to the signature, `call` to the assignment, and `encode` to the JSON writer. Check which callers depend on the field and try an unaffected operation. These lines identify one possible response. They cannot tell you which code path ran or which fields a client read.
+
 A `wire_codec` match connects a method on an exported Go struct to operations that reference its type. Check the exact handler and call sites. A `type_reference` on the gap points to a candidate registration. A watch can report `incomplete` when this link crosses Go packages. The link cannot establish that the method runs for a particular payload or build variant.
 
 A source call establishes the operation only. For response field changes, read `evidence[].field_usage`. The value `declared` requires an exact `used_fields` entry for that consumer, producer and operation in the base revision’s `tessera.yaml`. Otherwise the read remains `unverified`. Check the reader and test it against a response without the field. Neither label changes the contract verdict.

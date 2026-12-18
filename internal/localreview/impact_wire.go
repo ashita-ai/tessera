@@ -3,6 +3,7 @@ package localreview
 import (
 	"bytes"
 	"cmp"
+	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -19,13 +20,15 @@ import (
 type wireDefHit struct {
 	Type       string
 	Start, End int
-	Kind       string // "wire_type", "wire_codec" or "wire_const"
+	Kind       string // "wire_type", "wire_codec" "wire_result" or "wire_const"
 	Ops        []reviewOperation
+	responses  map[reviewOperation]*HTTPResultTrace
 }
 
 type wireSymKey struct {
-	dir  string
-	name string
+	dir      string
+	name     string
+	response *HTTPResultTrace
 }
 
 type goHandlerOp struct {
@@ -45,12 +48,12 @@ type goFileOps struct {
 }
 
 const (
-	wireImpactFileLimit      = 1 << 20
-	wireImpactTotalLimit     = 64 << 20
-	wireImpactMaxKnownFiles  = 2048
-	wireImpactMaxDirFiles    = 512
-	wireImpactMaxDirs        = 1024
-	wireTransitiveMaxDepth   = 3
+	wireImpactFileLimit     = 1 << 20
+	wireImpactTotalLimit    = 64 << 20
+	wireImpactMaxKnownFiles = 2048
+	wireImpactMaxDirFiles   = 512
+	wireImpactMaxDirs       = 1024
+	wireTransitiveMaxDepth  = 3
 )
 
 const (
@@ -436,15 +439,16 @@ func scanKnownWireFileData(
 			importDirs[alias] = dir
 		}
 	}
+	scanResponseResults(set, file, importDirs, fo.handlers, addTypeOp)
 	scanGoFileWireRefs(set, file, path.Dir(filePath), importDirs, fo, addTypeOp, addConstOp)
 }
 
 type wireStructDef struct {
-	file   string
-	name   string
-	start  int
-	end    int
-	structDef bool
+	file       string
+	name       string
+	start      int
+	end        int
+	structDef  bool
 	fieldTypes []string
 }
 
@@ -476,10 +480,17 @@ func scanWireDefDir(
 	}
 
 	// Collect initial needed type and const names for this directory.
+	results := map[string]map[reviewOperation]*HTTPResultTrace{}
 	dirTypeOps := map[string][]reviewOperation{}
 	for k, ops := range typeOps {
 		if k.dir == dir && len(ops) > 0 {
-			dirTypeOps[k.name] = slices.Clone(ops)
+			if k.response != nil {
+				for _, op := range ops {
+					saveResponse(results, k.name, op, k.response)
+				}
+			} else {
+				dirTypeOps[k.name] = slices.Clone(ops)
+			}
 		}
 	}
 	dirConstOps := map[string][]reviewOperation{}
@@ -488,7 +499,7 @@ func scanWireDefDir(
 			dirConstOps[k.name] = slices.Clone(ops)
 		}
 	}
-	if len(dirTypeOps) == 0 && len(dirConstOps) == 0 {
+	if len(results) == 0 && len(dirTypeOps) == 0 && len(dirConstOps) == 0 {
 		return
 	}
 
@@ -517,6 +528,8 @@ func scanWireDefDir(
 	var constDefs []wireNamedSpan
 	type methodKey struct{ receiver, method string }
 	methods := map[methodKey]wireNamedSpan{}
+	returns := map[string]wireNamedSpan{}
+	resultIndexComplete := true
 	parsedCount := 0
 
 	readOnce := func(defFile string) ([]byte, bool) {
@@ -541,10 +554,18 @@ func scanWireDefDir(
 		set := token.NewFileSet()
 		file, err := parser.ParseFile(set, defFile, data, parser.SkipObjectResolution)
 		if err != nil {
+			resultIndexComplete = false
 			return
 		}
 		for _, decl := range file.Decls {
 			if fn, ok := decl.(*ast.FuncDecl); ok {
+				if fn.Recv == nil && results[fn.Name.Name] != nil {
+					span := wireNamedSpan{file: defFile, name: firstWireResult(fn), start: set.PositionFor(fn.Pos(), false).Line, end: set.PositionFor(fn.Type.End(), false).Line}
+					if _, dup := returns[fn.Name.Name]; dup {
+						span = wireNamedSpan{}
+					}
+					returns[fn.Name.Name] = span
+				}
 				if receiver := wire.CodecReceiver(fn); ast.IsExported(receiver) {
 					key := methodKey{receiver, fn.Name.Name}
 					if _, dup := methods[key]; dup {
@@ -624,43 +645,63 @@ func scanWireDefDir(
 		}
 	}
 
-	parseMatchingFiles := func(wantedNames map[string]bool, includeConsts bool) {
-		if len(wantedNames) == 0 && (!includeConsts || len(dirConstOps) == 0) {
-			return
-		}
-		for _, defFile := range goFiles {
-			if parsed[defFile] {
+	parseMatchingFiles := func(matches func([]byte) bool) {
+		for _, f := range goFiles {
+			if parsed[f] {
 				continue
 			}
 			if !unboundedDir && parsedCount >= wireImpactMaxDirFiles {
+				resultIndexComplete = false
 				break
 			}
-			if *remaining <= 0 {
-				break
-			}
-			data, ok := readOnce(defFile)
+			data, ok := readOnce(f)
 			if !ok {
+				resultIndexComplete = false
 				continue
 			}
-			matched := false
-			if len(wantedNames) > 0 && (bytes.Contains(data, []byte("type")) || bytes.Contains(data, []byte("Marshal")) || bytes.Contains(data, []byte("Unmarshal"))) {
-				for name := range wantedNames {
-					if bytes.Contains(data, []byte(name)) {
-						matched = true
-						break
+			if matches(data) {
+				parseDefFile(f, data)
+			}
+		}
+	}
+
+	// Resolve function signatures before expanding the type frontier. A
+	// second build variant could give the same function a different result.
+	responses := map[string]map[reviewOperation]*HTTPResultTrace{}
+	if len(results) > 0 {
+		parseMatchingFiles(func(data []byte) bool {
+			return bytes.Contains(data, []byte("func")) && mentionsWireSymbol(data, results)
+		})
+		types := map[string]bool{}
+		for _, span := range returns {
+			if span.name != "" {
+				types[span.name] = true
+			}
+		}
+		if len(types) > 0 {
+			parseMatchingFiles(func(data []byte) bool { return bytes.Contains(data, []byte("type")) && mentionsWireSymbol(data, types) })
+		}
+		if resultIndexComplete {
+			for name, span := range returns {
+				defs := typeDefsByName[span.name]
+				if span.name == "" || len(defs) != 1 || !defs[0].structDef {
+					continue
+				}
+				var ops []reviewOperation
+				for op, t := range results[name] {
+					ops = append(ops, op)
+					trace := *t
+					trace.Result = fmt.Sprintf("%s:%d", span.file, span.start)
+					results[name][op] = &trace
+					saveResponse(responses, span.name, op, &trace)
+					if !slices.Contains(dirTypeOps[span.name], op) {
+						dirTypeOps[span.name] = append(dirTypeOps[span.name], op)
 					}
 				}
-			}
-			if !matched && includeConsts && len(dirConstOps) > 0 && bytes.Contains(data, []byte("const")) {
-				for name := range dirConstOps {
-					if bytes.Contains(data, []byte(name)) {
-						matched = true
-						break
-					}
-				}
-			}
-			if matched {
-				parseDefFile(defFile, data)
+				wireDefs[span.file] = append(wireDefs[span.file], wireDefHit{
+					Start: span.start, End: span.end, Kind: "wire_result",
+					Ops: sortReviewOps(ops), responses: results[name],
+				})
 			}
 		}
 	}
@@ -671,7 +712,14 @@ func scanWireDefDir(
 		frontier[name] = true
 	}
 	for depth := 0; depth <= wireTransitiveMaxDepth; depth++ {
-		parseMatchingFiles(frontier, depth == 0)
+		if len(frontier) > 0 || depth == 0 && len(dirConstOps) > 0 {
+			parseMatchingFiles(func(data []byte) bool {
+				if depth == 0 && len(dirConstOps) > 0 && bytes.Contains(data, []byte("const")) && mentionsWireSymbol(data, dirConstOps) {
+					return true
+				}
+				return len(frontier) > 0 && (bytes.Contains(data, []byte("type")) || bytes.Contains(data, []byte("Marshal")) || bytes.Contains(data, []byte("Unmarshal"))) && mentionsWireSymbol(data, frontier)
+			})
+		}
 		if depth == wireTransitiveMaxDepth || len(frontier) == 0 {
 			break
 		}
@@ -711,7 +759,7 @@ func scanWireDefDir(
 			wireDefs[def.file] = append(wireDefs[def.file], wireDefHit{
 				Start: def.start,
 				End:   def.end,
-				Kind:  "wire_type", Type: typeName,
+				Kind:  "wire_type", Type: typeName, responses: responses[typeName],
 				Ops: sorted,
 			})
 		}
@@ -1200,4 +1248,13 @@ func sortReviewOps(ops []reviewOperation) []reviewOperation {
 		return cmp.Or(strings.Compare(a.service, b.service), strings.Compare(a.key, b.key))
 	})
 	return slices.Compact(out)
+}
+
+func mentionsWireSymbol[T any](data []byte, symbols map[string]T) bool {
+	for name := range symbols {
+		if bytes.Contains(data, []byte(name)) {
+			return true
+		}
+	}
+	return false
 }

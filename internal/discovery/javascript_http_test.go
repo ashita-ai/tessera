@@ -689,3 +689,24 @@ func TestJSConditionalURLSuffixRejectsAmbiguousPath(t *testing.T) {
 		}
 	}
 }
+
+func TestJSURLLineOnlyForDirectArgument(t *testing.T) {
+	sig := newCodeSignals()
+	analyzeJSSource(sig, "form.ts", `
+fetch("https://orders.example/a")
+fetch(
+  "https://orders.example/b?opaque=true"
+)
+const url = "https://orders.example/c"
+fetch(
+ url
+)
+fetch(
+  "https://orders.example/d" +
+  "?part=abc"
+)
+`)
+	if len(sig.calls) != 4 || len(sig.clients.urlLines) != 1 || sig.clients.urlLines["form.ts:3"] != 4 {
+		t.Fatalf("calls %+v URL coordinates %+v", sig.calls, sig.clients.urlLines)
+	}
+}

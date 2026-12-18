@@ -17,6 +17,7 @@ type jsClientIndex struct {
 	invocations map[string][]string
 	uses        []jsClientUse
 	reads       map[string][]ResponseRead
+	urlLines    map[string]int
 	bodies      map[string]*RequestLiteral
 }
 
