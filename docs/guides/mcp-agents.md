@@ -728,7 +728,7 @@ The same server tools are available over stdio with `tessera mcp --db sqlite:///
 | `tessera_blast_radius` | Pass `service` and optionally `operation`. Use `max_depth: 1` for direct consumers. Later hops indicate possible propagation. |
 | `tessera_check_contract` | Dry-run one `service`, `interface_name`, `protocol` and complete `raw_spec`. Use `openapi`, `grpc` or `graphql`. For edits, pass `require_baseline: true` and the inspection's `active_contract_id` as `expected_contract_id`. Reinspect on `CHECK_STALE`. |
 | `tessera_drift_report` | Compare observations with expectations across the fleet or one `service`. Check instrumentation coverage before acting on inactivity. |
-| `tessera_pending_changesets` | Page with `limit` and `offset`. For one `service`, set `include_consumer: true` to include proposals where it is downstream. |
+| `tessera_pending_changesets` | Start with `summary_only: true`. For one `service`, set `include_consumer: true` to include proposals where it is downstream. |
 | `tessera_release` | Explain a publication by `contract_id` or `changeset_id`. Pass `phase: "proposed"` with a ChangeSet ID for its original snapshot. Use `receipt_id` to replay a specific record. |
 | `tessera_get_changeset` | Pass `changeset_id` and `action_only: true` for the current question and verification step. Omit the flag to inspect responses, migration steps and conflicts. |
 
@@ -805,7 +805,22 @@ For this check, supply `"from_contract_ids":["DEPLOYED_ID"]` from the last succe
 
 If `next_action.signed_check` is present, retain the exact consumer ID, `proposal` reference, `previous_response_id` and `verification_keys`. Check scope and identify the consumer tests. For `verify_signed_check`, collect the signed outputs from the consumer's test job. The owner can [verify them offline](ci-cd.md#require-signed-consumer-checks) before deciding. Never put private keys in tool arguments or messages. A signed assertion says what the signer reported. It cannot establish the adequacy of the tests or grant approval.
 
-Use an exact service ID, or add `environment` when a name is ambiguous. Set `compact: true` on contract checks and both ChangeSet tools to leave out raw spec bodies. Check `missing_baselines`, `coverage_gaps`, affected services and policy together before reporting `safe_to_ship`. An explicit consumer release condition can require approval even for a compatible edit. Read `requires_proposal` and `affected_services[].requirements` before advising a release. These tools inspect and simulate. Publication and approvals use the [review workflow](../concepts/changesets.md).
+### Keep proposal bodies out of routine checks
+
+Contract checks and both ChangeSet tools now default to `compact: true`.
+They return an empty `raw_spec` while preserving the diff, requirements
+and migration steps. Clients that read the original text must pass
+`compact: false` on a full response. The check still takes a complete
+candidate as input.
+
+For pending work, request `summary_only: true` and follow `next_arguments`
+unchanged. Each page returns eight headers by default. The cursor works
+even when the previous item has since closed. Restart at the first page
+to see newer proposals. Read `tessera_get_changeset` with `changeset_id`
+and `action_only: true` for the current decision. Without `summary_only`,
+the pending tool returns a list with `limit` and `offset` pagination.
+
+Use an exact service ID, or add `environment` when a name is ambiguous. Check `missing_baselines`, `coverage_gaps`, affected services and policy together before reporting `safe_to_ship`. An explicit consumer release condition can require approval even for a compatible edit. Read `requires_proposal` and `affected_services[].requirements` before advising a release. These tools inspect and simulate. Publication and approvals use the [review workflow](../concepts/changesets.md).
 
 
 ### Decide whether a person needs to act

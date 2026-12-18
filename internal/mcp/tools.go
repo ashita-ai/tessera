@@ -30,7 +30,7 @@ var (
 	envArg     = textArg("Environment of the named service, e.g. production. Requires service.")
 	limitArg   = map[string]any{"type": "integer", "minimum": 1, "maximum": 200, "description": "Maximum results on this page."}
 	offsetArg  = map[string]any{"type": "integer", "minimum": 0, "maximum": 2147483647, "description": "Number of results to skip. Defaults to zero."}
-	compactArg = flagArg("Set true to leave raw_spec empty and save context space. Diffs and migration evidence remain.")
+	compactArg = map[string]any{"type": "boolean", "default": true, "description": "Leave raw_spec empty. Set false to include full contract text. Diffs and migration evidence remain."}
 )
 
 var tools = []toolSpec{
@@ -134,8 +134,14 @@ var tools = []toolSpec{
 	},
 	{
 		Name:        "tessera_pending_changesets",
-		Description: "Find pending proposals by producer, optionally including proposals affecting it as a consumer. Omit service for all. Default 100 entries. When a page is full, advance offset to check for more.",
-		InputSchema: schema(map[string]any{"service": serviceArg, "environment": envArg, "limit": limitArg, "offset": offsetArg, "include_consumer": flagArg("Include proposals where the specified service is an affected consumer."), "compact": compactArg}),
+		Description: "Find pending proposals. Start with summary_only for eight headers and next_arguments. Inspect a changeset_id with tessera_get_changeset action_only. Otherwise returns a list of up to 100 proposals by default.",
+		InputSchema: schema(map[string]any{
+			"service": serviceArg, "environment": envArg, "limit": limitArg, "offset": offsetArg,
+			"include_consumer": flagArg("Include proposals where the service is an affected consumer."),
+			"summary_only":     flagArg("List headers in creation order, newest first. Continue with after_id instead of offset."),
+			"after_id":         textArg("Previous page's last changeset_id. Requires summary_only."),
+			"compact":          compactArg,
+		}),
 	},
 }
 
