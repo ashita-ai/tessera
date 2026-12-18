@@ -433,5 +433,11 @@ func sameConsumerImpact(prev, svc domain.AffectedService) bool {
 }
 
 func sameStep(a, b domain.MigrationStep) bool {
-	return a.NeedsUsageCheck == b.NeedsUsageCheck && a.InterfaceName == b.InterfaceName && a.Operation == b.Operation && a.Code == b.Code && a.Path == b.Path && a.FieldPath == b.FieldPath
+	return stepIdentity(a) == stepIdentity(b)
+}
+
+func stepIdentity(s domain.MigrationStep) domain.MigrationStep {
+	// These fields help a reviewer find the work but do not change it.
+	s.Message, s.Action, s.CallSite = "", "", ""
+	return s
 }

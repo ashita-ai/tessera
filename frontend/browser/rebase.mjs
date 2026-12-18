@@ -180,4 +180,22 @@ async function checkStaleDraft(page, url, api) {
   await dialog.waitFor({ state: "hidden" });
   assert.deepEqual((await active()).guarantees, { latency_p99_ms: 100, custom: { retention_days: 60 } });
   console.log("Resolved an overlapping latency change and kept a concurrent custom guarantee");
+
+  // A checked status must disappear with its revision. Switching versions
+  // once left both decisions in the DOM, including the old success state.
+  await page.reload();
+  await page.getByRole("button", { name: "Version History & Spec" }).click();
+  const evidence = dialog.getByRole("region", { name: "Release evidence" });
+  const inspect = async (message) => {
+    await evidence.getByRole("button", { name: /Inspect decision/ }).click();
+    await evidence.getByRole("button", { name: "Check current status" }).click();
+    await evidence.getByText(message, { exact: false }).waitFor();
+    assert.equal(await evidence.count(), 1);
+  };
+  await inspect("No holds found");
+  await dialog.getByRole("button", { name: "v" + latest.version }).click();
+  await inspect("A newer contract is active");
+  assert.doesNotMatch(await evidence.innerText(), /No holds found/);
+  assert.equal(await dialog.evaluate(el => el.scrollWidth - el.clientWidth), 0);
+  console.log("Rechecked the current publication and caught a superseded contract in history");
 }

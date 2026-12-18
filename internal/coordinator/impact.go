@@ -26,9 +26,13 @@ type breakingChange struct {
 	change      *domain.DiffChange
 }
 
+func (c *Coordinator) unknownCallers(breaking bool, evidence consumerEvidence) bool {
+	return breaking && !evidence.hasDependencies && (evidence.hasTraffic || !c.allowZeroTrafficAutoPass)
+}
+
 // computeAffectedServices cross-references breaking changes against downstream dependencies
 // (both declared and OTLP-observed) and filters out consumers unaffected by field-level usage.
-func (c *Coordinator) computeAffectedServices(ctx context.Context, producerServiceID string, changes []domain.InterfaceChange) ([]domain.AffectedService, consumerEvidence, error) {
+func (c *Coordinator) computeAffectedServices(ctx context.Context, producerServiceID string, changes []domain.InterfaceChange, baselines map[string]*domain.Contract) ([]domain.AffectedService, consumerEvidence, error) {
 	var evidence consumerEvidence
 	// Keep the interface on every change. Operation names alone are not
 	// unique across a service's public and internal interfaces.
@@ -73,6 +77,14 @@ func (c *Coordinator) computeAffectedServices(ctx context.Context, producerServi
 		return nil, evidence, err
 	}
 	for _, iface := range ifaces {
+		// Replay a publication against the exact contract which consumers
+		// depended on. The replacement may have removed their route or field.
+		if before, ok := baselines[iface.ID]; ok {
+			if before != nil {
+				activeOps.addContract(iface.ID, before)
+			}
+			continue
+		}
 		if iface.ActiveContractID == "" {
 			continue
 		}

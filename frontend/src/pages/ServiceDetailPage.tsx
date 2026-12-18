@@ -37,6 +37,7 @@ import { operationGroups, orderedFields } from "@/lib/operationSearch";
 import { usePendingReviews } from "@/lib/useChangeSets";
 import { PublishContractModal } from "@/components/diff/PublishContractModal";
 import { ContractSource } from "@/components/diff/ContractSource";
+import { ContractRelease } from "@/components/diff/ReleaseRecord";
 import {
   ChevronDownIcon,
   DatabaseIcon,
@@ -1059,6 +1060,7 @@ function ServiceDetails({ id }: { id: string }) {
                   </div>
                   <span className="text-t3">{formatTimestamp(viewedContract.published_at)}</span>
                 </div>
+                {!explore && <ContractRelease key={"release-" + viewedContract.id} contract={viewedContract.id} />}
                 <ContractSource key={viewedContract.id} protocol={viewedContract.protocol} spec={viewedContract.raw_spec} />
               </div>
             )}

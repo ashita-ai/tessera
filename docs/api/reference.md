@@ -103,6 +103,7 @@ curl -s -X POST http://localhost:9440/api/v1/services/orders-api/interfaces \
 | `GET` | `/api/v1/interfaces/{id}/contracts` | List immutable contract version history for an interface. |
 | `GET` | `/api/v1/contracts/{id}` | Fetch a specific contract version including `raw_spec`, `operations`, and `guarantees`. |
 | `GET` | `/api/v1/contracts/{id}/release` | Read the recorded publication for one exact contract version. Several contracts can share one receipt. |
+| `GET` | `/api/v1/contracts/{id}/release-status` | [Recheck the entire publication](../guides/ci-cd.md#recheck-the-registry-at-rollout). HTTP 200 can report holds. Read `current` and `holds`. Older contracts may lack a receipt (404). |
 | `GET` | `/api/v1/changesets/{id}/release` | Read the published decision. Request `?phase=proposed` for the original proposal. A pending or withdrawn review has no publication. |
 | `GET` | `/api/v1/releases/{id}` | Read a receipt by its audit event ID. See [verification](../guides/ci-cd.md#verify-a-publication-before-deployment). |
 | `POST` | `/api/v1/diff` | Stateless protocol-native + SLO diff between `old_spec`/`new_spec` and optional `old_guarantees`/`new_guarantees`. |

@@ -186,69 +186,18 @@ func (c *Coordinator) check(ctx context.Context, svc *domain.Service, in Publish
 		if !mode.Valid() {
 			return nil, domain.InvalidInput(fmt.Sprintf("unsupported compatibility mode %q", mode))
 		}
-		var diffRes *domain.DiffResult
-		diffMode := mode
+		diffRes, invalid, err := compareTransition(eng, parsed, sub, existingIface, activeContract, mode)
+		if err != nil {
+			return nil, err
+		}
 		currentVersion := ""
 		if activeContract == nil {
 			missingBaselines = append(missingBaselines, sub.InterfaceName)
-			diffRes = &domain.DiffResult{
-				Protocol:   sub.Protocol,
-				IsBreaking: false,
-				ChangeType: domain.ChangeMinor,
-				Changes: []domain.DiffChange{{
-					Code:      "INITIAL_CONTRACT",
-					Path:      sub.InterfaceName,
-					Direction: "operation",
-					Severity:  domain.SeverityInfo,
-					Message:   fmt.Sprintf("Initial %s contract with %d operation(s)", sub.Protocol, len(parsed.Operations)),
-				}},
-				InfoCount: 1,
-				Summary:   fmt.Sprintf("Initial %s contract (%d operations)", sub.Protocol, len(parsed.Operations)),
-			}
 		} else {
 			currentVersion = activeContract.Version
-			diffRes, err = eng.Diff(activeContract.RawSpec, sub.RawSpec, mode)
-			if err != nil {
-				// A stricter parser can strand contracts accepted by an older
-				// release. The candidate already parsed above. Only a proven
-				// failure on the stored side permits a replacement review.
-				if _, oldErr := eng.Parse(activeContract.RawSpec); oldErr == nil {
-					return nil, fmt.Errorf("diff interface %s: %w", sub.InterfaceName, err)
-				}
-				unreadable = append(unreadable, sub.InterfaceName)
-				diffMode = domain.CompatFull
-				diffRes = engine.FinalizeDiff(sub.Protocol, diffMode, []domain.DiffChange{{
-					Code: "BASELINE_UNREADABLE", Severity: domain.SeverityBreaking, Path: sub.InterfaceName,
-					OldValue: activeContract.ID,
-					Message:  fmt.Sprintf("Tessera cannot parse the stored %s contract at %s. Review the complete replacement with every caller.", sub.InterfaceName, currentVersion),
-				}})
-			}
-			// Merge SLO / operational guarantee diffs
-			if sloChanges := slo.Diff(activeContract.Guarantees, sub.Guarantees, diffMode); len(sloChanges) > 0 {
-				allChanges := append(diffRes.Changes, sloChanges...)
-				diffRes = engine.FinalizeDiff(sub.Protocol, diffMode, allChanges)
-			}
 		}
-
-		// Preserve spec-only edits (e.g. API documentation) as patch
-		// versions. An unchanged manifest entry should remain a no-op.
-		if activeContract != nil && activeContract.SpecHash != parsed.SpecHash && len(diffRes.Changes) == 0 {
-			diffRes = engine.FinalizeDiff(sub.Protocol, mode, []domain.DiffChange{{
-				Code: "SPEC_UPDATED", Path: sub.InterfaceName, Severity: domain.SeverityInfo,
-				Message: "Specification changed without a detected compatibility difference",
-			}})
-			diffRes.ChangeType = domain.ChangePatch
-		}
-		if existingIface != nil && existingIface.CompatibilityMode != mode {
-			// Keep an explicit policy transition in the review. It applies with
-			// the contract and must also invalidate checks on an unchanged spec.
-			impact := diffRes.ChangeType
-			diffRes = engine.FinalizeDiff(sub.Protocol, diffMode, append(diffRes.Changes, domain.DiffChange{
-				Code: "COMPATIBILITY_MODE_CHANGED", Path: sub.InterfaceName, Severity: domain.SeverityInfo,
-				OldValue: string(existingIface.CompatibilityMode), NewValue: string(mode),
-				Message: fmt.Sprintf("Compatibility mode changes from %s to %s for this and future revisions", existingIface.CompatibilityMode, mode),
-			}))
-			diffRes.ChangeType = impact
+		if invalid {
+			unreadable = append(unreadable, sub.InterfaceName)
 		}
 		proposedVer := sub.Version
 		if activeContract != nil && len(diffRes.Changes) == 0 {
@@ -299,7 +248,7 @@ func (c *Coordinator) check(ctx context.Context, svc *domain.Service, in Publish
 		})
 	}
 
-	affected, evidence, err := c.computeAffectedServices(ctx, svc.ID, interfaceChanges)
+	affected, evidence, err := c.computeAffectedServices(ctx, svc.ID, interfaceChanges, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -311,7 +260,7 @@ func (c *Coordinator) check(ctx context.Context, svc *domain.Service, in Publish
 		}
 	}
 
-	unknownCallers := hasBreaking && !evidence.hasDependencies && (evidence.hasTraffic || !c.allowZeroTrafficAutoPass)
+	unknownCallers := c.unknownCallers(hasBreaking, evidence)
 	requiresProposal := blockingCount > 0 || unknownCallers || len(evidence.gaps) > 0 || len(unreadable) > 0
 	safeToShip := !requiresProposal
 
@@ -367,6 +316,77 @@ func (c *Coordinator) check(ctx context.Context, svc *domain.Service, in Publish
 	evidence.release.UnreadableBaselines = unreadable
 	result.Evidence = &evidence.release
 	return result, nil
+}
+
+// compareTransition is shared by submission and the read-only deployment
+// check. Only a new submission can reserve a version or issue a check token.
+func compareTransition(eng engine.ContractEngine, parsed *engine.ParsedSpec, sub InterfaceSubmission, existingIface *domain.ServiceInterface, activeContract *domain.Contract, mode domain.CompatibilityMode) (*domain.DiffResult, bool, error) {
+	var diffRes *domain.DiffResult
+	var err error
+	unreadable := false
+	diffMode := mode
+	currentVersion := ""
+	if activeContract == nil {
+		diffRes = &domain.DiffResult{
+			Protocol:   sub.Protocol,
+			IsBreaking: false,
+			ChangeType: domain.ChangeMinor,
+			Changes: []domain.DiffChange{{
+				Code:      "INITIAL_CONTRACT",
+				Path:      sub.InterfaceName,
+				Direction: "operation",
+				Severity:  domain.SeverityInfo,
+				Message:   fmt.Sprintf("Initial %s contract with %d operation(s)", sub.Protocol, len(parsed.Operations)),
+			}},
+			InfoCount: 1,
+			Summary:   fmt.Sprintf("Initial %s contract (%d operations)", sub.Protocol, len(parsed.Operations)),
+		}
+	} else {
+		currentVersion = activeContract.Version
+		diffRes, err = eng.Diff(activeContract.RawSpec, sub.RawSpec, mode)
+		if err != nil {
+			// A stricter parser can strand contracts accepted by an older
+			// release. The candidate already parsed above. Only a proven
+			// failure on the stored side permits a replacement review.
+			if _, oldErr := eng.Parse(activeContract.RawSpec); oldErr == nil {
+				return nil, false, fmt.Errorf("diff interface %s: %w", sub.InterfaceName, err)
+			}
+			unreadable = true
+			diffMode = domain.CompatFull
+			diffRes = engine.FinalizeDiff(sub.Protocol, diffMode, []domain.DiffChange{{
+				Code: "BASELINE_UNREADABLE", Severity: domain.SeverityBreaking, Path: sub.InterfaceName,
+				OldValue: activeContract.ID,
+				Message:  fmt.Sprintf("Tessera cannot parse the stored %s contract at %s. Review the complete replacement with every caller.", sub.InterfaceName, currentVersion),
+			}})
+		}
+		// Merge SLO / operational guarantee diffs
+		if sloChanges := slo.Diff(activeContract.Guarantees, sub.Guarantees, diffMode); len(sloChanges) > 0 {
+			allChanges := append(diffRes.Changes, sloChanges...)
+			diffRes = engine.FinalizeDiff(sub.Protocol, diffMode, allChanges)
+		}
+	}
+
+	// Preserve spec-only edits (e.g. API documentation) as patch
+	// versions. An unchanged manifest entry should remain a no-op.
+	if activeContract != nil && activeContract.SpecHash != parsed.SpecHash && len(diffRes.Changes) == 0 {
+		diffRes = engine.FinalizeDiff(sub.Protocol, mode, []domain.DiffChange{{
+			Code: "SPEC_UPDATED", Path: sub.InterfaceName, Severity: domain.SeverityInfo,
+			Message: "Specification changed without a detected compatibility difference",
+		}})
+		diffRes.ChangeType = domain.ChangePatch
+	}
+	if existingIface != nil && existingIface.CompatibilityMode != mode {
+		// Keep an explicit policy transition in the review. It applies with
+		// the contract and must also invalidate checks on an unchanged spec.
+		impact := diffRes.ChangeType
+		diffRes = engine.FinalizeDiff(sub.Protocol, diffMode, append(diffRes.Changes, domain.DiffChange{
+			Code: "COMPATIBILITY_MODE_CHANGED", Path: sub.InterfaceName, Severity: domain.SeverityInfo,
+			OldValue: string(existingIface.CompatibilityMode), NewValue: string(mode),
+			Message: fmt.Sprintf("Compatibility mode changes from %s to %s for this and future revisions", existingIface.CompatibilityMode, mode),
+		}))
+		diffRes.ChangeType = impact
+	}
+	return diffRes, unreadable, nil
 }
 
 func (c *Coordinator) baseline(ctx context.Context, serviceID, name string) (*domain.ServiceInterface, *domain.Contract, error) {

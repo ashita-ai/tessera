@@ -124,8 +124,31 @@ func testCLIReleaseCondition(t *testing.T, signed bool) {
 	if text := cli("release", "show", "--receipt", r.ID); !strings.Contains(text, "release_condition") || !strings.Contains(text, "approved") {
 		t.Fatal(text)
 	}
+	gate := []string{"release", "gate", "--service", "shop", "--environment", "production", "--contract", id, "--sha256", r.SHA256, "--require-baseline", "--consumer", "checkout", "--spec", "shop.graphql", "--commit", "abc123"}
+	if signed {
+		gate = append(gate, "--trusted-key", "checkout=public.pem", "--report", "result.txt")
+	}
+	if text := cli(gate...); !strings.Contains(text, "Current") {
+		t.Fatal(text)
+	}
+	for _, extra := range [][]string{{"--environment", "staging"}, {"--environment", ""}, {"--service", "checkout"}, {"--sha256", "untrusted"}, {"--require-authenticated"}, {"--consumer", "other"}, {"--contract", ".."}} {
+		if out, err := runCLI(t, append(gate, extra...)...); err == nil {
+			t.Fatal(extra, out)
+		}
+	}
+	// A later publication on the same interface must stop deployment.
+	spec("type Query { order(currency: String): String stock: ID }")
+	cli(append([]string{"publish"}, input...)...)
+	spec("type Query { order(currency: String): String }")
+	gate = append(gate, "-f", "json")
+	if out, err := runCLI(t, gate...); !errors.Is(err, ErrReviewRequired) || !strings.Contains(out, "superseded") {
+		t.Fatal(out, err)
+	}
 	// Verification must be independent of the running server.
 	srv.Close()
+	if out, err := runCLI(t, gate...); err == nil || len(out) != 0 {
+		t.Fatal("passed without the server", out, err)
+	}
 	save := func(body string) {
 		t.Helper()
 		if err := os.WriteFile("receipt.json", []byte(body), 0600); err != nil {
@@ -183,6 +206,12 @@ func TestReleaseConditionAgainstOlderServer(t *testing.T) {
 	var problem *commandError
 	if !errors.As(err, &problem) || problem.Code != "RELEASE_CONDITION_UNAVAILABLE" {
 		t.Fatalf("upgrade guidance: %v", err)
+	}
+	cmd := NewRootCmd()
+	cmd.SetContext(t.Context())
+	err = checkLiveRelease(cmd, srv.URL, "", "id", &coordinator.ReleaseReceipt{}, "json")
+	if !errors.As(err, &problem) || problem.Code != "RELEASE_STATUS_UNAVAILABLE" {
+		t.Fatalf("missing release-status endpoint: %v", err)
 	}
 }
 
