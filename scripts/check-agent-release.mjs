@@ -35,17 +35,23 @@ function members(source) {
 }
 
 let readerRequests = 0;
-function exercise(values, status, pass, build, server) {
+function exercise(values, status, pass, build, server, serving = []) {
   assert(server.values.includes(status));
+  for (const s of serving) assert(s.values.includes("failing"));
 
   const r = spawnSync(process.execPath, ["--test", "--test-reporter=junit", resolve("testdata/release/triggers.test.mjs")], {
-    cwd: temp, env: { ...env, READER_ENUM: JSON.stringify(values), TRIGGER_STATUS: status, READER_BUILD: build, PRODUCER_BUILD: server.rev },
+    cwd: temp, env: { ...env, READER_ENUM: JSON.stringify(values), TRIGGER_STATUS: status, READER_BUILD: build, PRODUCER_BUILD: server.rev,
+      SERVING_BUILDS: JSON.stringify(serving.map(s => s.rev)) },
     timeout: 15000, encoding: "utf8",
   });
   assert.equal(r.status, pass ? 0 : 1);
   for (const route of ["triggers", "assets"]) {
     readerRequests++;
     assert(r.stdout.includes('name="reads ' + route + ' status ' + status + ' [' + build + '] from ' + server.rev + '"'));
+    for (const s of serving) {
+      readerRequests++;
+      assert(r.stdout.includes('name="reads ' + route + ' status failing [' + build + '] from ' + server.rev + " served by " + s.rev + '"'));
+    }
     if (!pass) assert(r.stdout.includes("Unsupported " + route + " status finished"));
   }
   return r.stdout;
@@ -67,7 +73,8 @@ async function replay(project) {
   const stale = exercise(next.values, "failing", true, head, old);
   const common = exercise(next.values, "failing", true, head, next);
   const failed = exercise(old.values, "finished", false, base, next);
-  const passed = exercise(next.values, "finished", true, head, next);
+  const onlyNext = exercise(next.values, "finished", true, head, next, [next]);
+  const passed = exercise(next.values, "finished", true, head, next, [next, old]);
 
   const { privateKey, publicKey } = generateKeyPairSync("ed25519");
   save("reader.pem", publicKey.export({ type: "spki", format: "pem" }));
@@ -164,7 +171,8 @@ async function replay(project) {
   const testsFor = server => routes.flatMap(route => ["--junit-test", `test#reads ${route} status finished [${head}] from ${server}`]);
   const tests = testsFor(head);
   const cases = status => routes.flatMap(route => ["--junit-per-commit", `test#reads ${route} status ${status} [{commit}] from {producer}`]);
-  const perBuild = cases("finished");
+  const perBuild = [...cases("finished"), "--serving-commit", base,
+    ...routes.flatMap(route => ["--junit-per-commit", "test#reads " + route + " status failing [{commit}] from {producer} served by {serving}"])];
   const signing = ["release", "attest", "--file", "proposal.json", "--sha256", proposal.sha256, "--if-response", "none",
     "--from-contract", contract.id, "--commit", head, "--spec", "rest=candidate.yaml", "--consumer", services[reader],
     "--report", "reader.xml", "--private-key", "private.pem"];
@@ -181,6 +189,10 @@ async function replay(project) {
   assert.match(cli(null, [...sign, "--consumer-commit", head], 1).error, /reads triggers status finished/);
   save("reader.xml", failed);
   assert.match(cli(null, [...sign, "--consumer-commit", base], 1).error, /JUnit report contains a failed/);
+  save("reader.xml", onlyNext);
+  const skipped = cli(null, [...sign, "--consumer-commit", head], 1);
+  assert.match(skipped.error, /expected exactly one passing case/);
+  assert(skipped.error.includes("served by " + base));
   save("reader.xml", passed);
   // One passing reader must not cover two builds under the per-commit policy.
   const overclaim = cli(null, [...sign, "--consumer-commit", head, "--consumer-commit", base], 1);
@@ -234,6 +246,10 @@ async function replay(project) {
   assert(missingBuild.error.includes(base) && missingBuild.error.includes("expected exactly one passing case"));
   const current = cli(producer, [...gate, ...gateBuilds], 0, undefined, "json", project.dir);
   assert(current.current);
+  assert.deepEqual(current.checked_serving_commits, [head, base]);
+  const extra = "d".repeat(40);
+  const unknown = cli(producer, [...gate, ...gateBuilds, "--serving-commit", extra], 1, undefined, "json", project.dir);
+  assert(unknown.error.includes("served by " + extra));
   const strict = "--require-caller-conditions";
   const protectedRelease = cli(producer, [...gate, ...gateBuilds, strict, "--require-breaking-callers"], 0, undefined, "json", project.dir);
   assert(protectedRelease.require_breaking_callers);
@@ -399,7 +415,7 @@ async function replay(project) {
   assert.equal(withdrawn.status, "blocked");
   assert.equal(withdrawn.builds[0].signed_checks, 0);
   assert.equal((await compareFrom(published)).receipt.sha256, direct.receipt.sha256);
-  console.log(JSON.stringify({ base, head, operation, reader_requests: readerRequests, stale_producer: "rejected", missing_status: "rejected", historical_gate: "pass",
+  console.log(JSON.stringify({ base, head, operation, reader_requests: readerRequests, stale_producer: "rejected", missing_serving_build: "rejected", missing_status: "rejected", historical_gate: "pass",
     compatible_reviews: after.blocking_consumers, old_reader: "rejected", updated_reader: "ready", producer_confirmed: true,
     mixed_deployment: "rejected", missing_build_cases: "rejected", verified_before_next_publication: true, late_caller_freeze: "rejected",
     skipped_step_reviews: direct.blocking_consumers, direct_rollout: "verified", removed_agreement: "rejected",

@@ -392,7 +392,6 @@ assert the expected ID and value, and confirm the assertion fails with
 a deliberately stale value in a separate control run. Keep failing
 control reports separate from the successful report being signed.
 
-
 To investigate a hold in the browser, open the published ChangeSet and
 choose **Inspect decision** under **Release evidence**. Expand the signed
 check for the reported commits. Choose **Compare deployed commits** to
@@ -408,6 +407,32 @@ before retrying. Preserve the original digest.
 Omitting `--consumer-commit` preserves v1 signatures, which can still
 authorize an approval but cannot satisfy a commit pin. Commit IDs in v2
 are visible to anyone with access to the release.
+
+#### Check an overlapping deployment
+
+A database migration can run before every API instance has been replaced.
+A test using only the candidate server misses requests that still reach
+the previous binary. Include each serving revision from the deployment
+inventory, including a rollback target if it must run on the migrated
+schema. Supply these options during signing and again in the gate.
+
+```sh
+--serving-commit "$LIVE_API" \
+--junit-per-commit 'jobs#retry after {producer} served by {serving} read by {commit}'
+```
+
+- `{producer}` identifies the candidate whose migration ran.
+- `{serving}` identifies the server that answered the request. Tessera
+  includes the candidate automatically alongside each `--serving-commit`.
+- `{commit}` identifies the consumer under test.
+
+Two server revisions and two reader revisions require four distinct
+passing cases. Each report needs a selector with all three names. Repeat
+`--serving-commit` for up to 32 live revisions. Use full lowercase Git
+IDs. Check `checked_serving_commits` and `checked_consumer_commits` in
+the verifier output. Inventory comes from deployment, independently of
+the signed report. The signature covers report bytes. Enforce the same
+case selectors at deployment even when the signature is valid.
 
 ### Publish the exact reviewed change
 

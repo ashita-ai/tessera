@@ -172,7 +172,7 @@ func newRolloutCmd(format *string) *cobra.Command {
 	return root
 }
 
-func checkLiveRollout(cmd *cobra.Command, server, key string, publication *coordinator.ReleaseReceipt, p coordinator.ReleasePolicy, expected, format string, commits []string, callers callerPolicy) error {
+func checkLiveRollout(cmd *cobra.Command, server, key string, publication *coordinator.ReleaseReceipt, p coordinator.ReleasePolicy, expected, format string, builds checkedBuilds, callers callerPolicy) error {
 	var s coordinator.RolloutStatus
 	path := "/api/v1/contracts/" + url.PathEscape(p.ContractID) + "/rollout" + callers.pins.query()
 	if err := serverJSON(cmd.Context(), http.MethodGet, server, key, path, nil, &s); err != nil {
@@ -188,17 +188,17 @@ func checkLiveRollout(cmd *cobra.Command, server, key string, publication *coord
 		return err
 	}
 	if format == "json" {
-		return writeJSON(cmd.OutOrStdout(), map[string]any{"current": true, "require_build_review": p.RequireBuildReview, "agreement_sha256": s.AgreementDigests, "caller_changes": s.CallerChanges, "require_breaking_callers": callers.breaking, "freeze_callers": callers.freeze, "require_caller_conditions": callers.conditions, "checked_at": s.CheckedAt, "contract_id": p.ContractID, "receipt": publication.ReceiptRef, "rollout": s.Review.Proposal.ReceiptRef, "rollout_event_id": s.Review.EventID(), "review_sha256": s.SHA256, "deployment_baselines_checked": true, "checked_consumer_commits": commits, "checked_interfaces": slices.Sorted(maps.Keys(p.Sources))})
+		return writeJSON(cmd.OutOrStdout(), map[string]any{"current": true, "require_build_review": p.RequireBuildReview, "agreement_sha256": s.AgreementDigests, "caller_changes": s.CallerChanges, "require_breaking_callers": callers.breaking, "freeze_callers": callers.freeze, "require_caller_conditions": callers.conditions, "checked_at": s.CheckedAt, "contract_id": p.ContractID, "receipt": publication.ReceiptRef, "rollout": s.Review.Proposal.ReceiptRef, "rollout_event_id": s.Review.EventID(), "review_sha256": s.SHA256, "deployment_baselines_checked": true, "checked_consumer_commits": builds.Consumers, "checked_serving_commits": builds.Serving, "checked_interfaces": slices.Sorted(maps.Keys(p.Sources))})
 	}
 	fmt.Fprintf(cmd.OutOrStdout(), "Current · direct rollout %s · %s · %s · %d approved consumers\n", s.Review.Proposal.ID, publication.Document.Service, publication.Document.Environment, len(s.Review.Decisions))
-	printCheckedInputs(cmd, p, commits)
+	printCheckedInputs(cmd, p, builds)
 	printCallerChanges(cmd.OutOrStdout(), s.CallerChanges)
 	callers.pins.print(cmd.OutOrStdout())
 	fmt.Fprintf(cmd.OutOrStdout(), "Rollout event  %s\n", s.Review.EventID())
 	return nil
 }
 
-func verifySavedRollout(cmd *cobra.Command, file string, pub *coordinator.ReleaseReceipt, p coordinator.ReleasePolicy, digest, format string, commits []string) error {
+func verifySavedRollout(cmd *cobra.Command, file string, pub *coordinator.ReleaseReceipt, p coordinator.ReleasePolicy, digest, format string, builds checkedBuilds) error {
 	raw, err := os.ReadFile(file)
 	if err != nil {
 		return err
@@ -212,9 +212,9 @@ func verifySavedRollout(cmd *cobra.Command, file string, pub *coordinator.Releas
 	}
 	if format == "json" {
 		return writeJSON(cmd.OutOrStdout(), map[string]any{"verified": true, "historical": true, "contract_id": p.ContractID,
-			"receipt": pub.ReceiptRef, "require_build_review": p.RequireBuildReview, "rollout_event_id": a.EventID, "review_sha256": digest, "deployment_baselines_checked": true, "checked_consumer_commits": commits, "checked_interfaces": slices.Sorted(maps.Keys(p.Sources))})
+			"receipt": pub.ReceiptRef, "require_build_review": p.RequireBuildReview, "rollout_event_id": a.EventID, "review_sha256": digest, "deployment_baselines_checked": true, "checked_consumer_commits": builds.Consumers, "checked_serving_commits": builds.Serving, "checked_interfaces": slices.Sorted(maps.Keys(p.Sources))})
 	}
 	fmt.Fprintf(cmd.OutOrStdout(), "Verified historical decisions at rollout event %s. Run release gate for current status.\n", a.EventID)
-	printCheckedInputs(cmd, p, commits)
+	printCheckedInputs(cmd, p, builds)
 	return nil
 }

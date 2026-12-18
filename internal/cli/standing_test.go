@@ -58,7 +58,7 @@ func TestAgreementPinsRequireRegistrySupport(t *testing.T) {
 			cmd.SetContext(t.Context())
 			var buf strings.Builder
 			cmd.SetOut(&buf)
-			err := checkLiveRelease(cmd, srv.URL, "", coordinator.ReleasePolicy{ContractID: "version"}, &coordinator.ReleaseReceipt{}, "json", nil, callerPolicy{pins: pins})
+			err := checkLiveRelease(cmd, srv.URL, "", coordinator.ReleasePolicy{ContractID: "version"}, &coordinator.ReleaseReceipt{}, "json", checkedBuilds{}, callerPolicy{pins: pins})
 			if tc.want == "" {
 				if err != nil || !strings.Contains(buf.String(), hash) {
 					t.Fatal(err, buf.String())

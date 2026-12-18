@@ -70,7 +70,7 @@ func reportDigest(file string, tests []junitCase) (string, error) {
 
 func newAttestCmd() *cobra.Command {
 	var file, consumer, key, report, digest, previous, commit string
-	var specs, required, perBuild, commits []string
+	var specs, required, perBuild, commits, serving []string
 	var deployed coordinator.DeploymentBaselines
 	var passed bool
 	cmd := &cobra.Command{
@@ -98,7 +98,7 @@ func newAttestCmd() *cobra.Command {
 			if cmd.Flags().Changed("commit") && (strings.TrimSpace(commit) == "" || commit != r.Document.CommitSHA) {
 				return fmt.Errorf("proposal does not match the expected commit")
 			}
-			tests, err := junitRequirements([]string{report}, required, perBuild, [][]string{commits}, r.Document.CommitSHA)
+			tests, err := junitRequirements([]string{report}, required, perBuild, [][]string{commits}, r.Document.CommitSHA, serving...)
 			if err != nil {
 				return err
 			}
@@ -139,6 +139,7 @@ func newAttestCmd() *cobra.Command {
 	cmd.Flags().StringVar(&consumer, "consumer", "", "Exact consumer service ID")
 	cmd.Flags().StringVar(&previous, "if-response", "", "Previous acknowledgment ID or none for the first response")
 	cmd.Flags().StringVar(&report, "report", "", "Nonempty successful test report to hash")
+	cmd.Flags().StringArrayVar(&serving, "serving-commit", nil, servingCommitHelp)
 	cmd.Flags().StringArrayVar(&perBuild, "junit-per-commit", nil, junitBuildHelp)
 	cmd.Flags().StringArrayVar(&required, "junit-test", nil, "Require a passing JUnit CLASS#NAME in the report (repeatable)")
 	cmd.Flags().BoolVar(&passed, "assert-passed", false, "I independently confirmed the required tests passed. Hash the report without parsing it")
@@ -154,7 +155,7 @@ const requireConsumerCommitHelp = "Require every trusted key for this consumer t
 
 func newVerifyCheckCmd(format *string) *cobra.Command {
 	var file, digest, previous string
-	var keys, reports, files, required, perBuild, commits []string
+	var keys, reports, files, required, perBuild, commits, serving []string
 	var deployed coordinator.DeploymentBaselines
 	cmd := &cobra.Command{
 		Use: "verify-check", Short: "Verify a consumer's signed reports offline before approving", Args: cobra.NoArgs,
@@ -178,7 +179,7 @@ func newVerifyCheckCmd(format *string) *cobra.Command {
 					return err
 				}
 			}
-			trusted, err := trustedChecks(keys, reports, required, perBuild, commits, r.Document.CommitSHA)
+			trusted, err := trustedChecks(keys, reports, required, perBuild, commits, serving, r.Document.CommitSHA)
 			if err != nil {
 				return err
 			}
@@ -190,15 +191,17 @@ func newVerifyCheckCmd(format *string) *cobra.Command {
 			if err := r.VerifyChecks(digest, previous, trusted, proofs); err != nil {
 				return &commandError{Code: "CHECK_REJECTED", Message: err.Error()}
 			}
+			builds := checkedBuilds{commits, servingBuilds(r.Document.CommitSHA, serving)}
 			if *format == "json" {
-				return writeJSON(cmd.OutOrStdout(), map[string]any{"verified": true, "proposal": r.ReceiptRef, "consumer_id": consumer, "previous_response_id": previous, "checks": len(proofs), "checked_consumer_commits": commits})
+				return writeJSON(cmd.OutOrStdout(), map[string]any{"verified": true, "proposal": r.ReceiptRef, "consumer_id": consumer, "previous_response_id": previous, "checks": len(proofs), "checked_consumer_commits": builds.Consumers, "checked_serving_commits": builds.Serving})
 			}
 			fmt.Fprintf(cmd.OutOrStdout(), "Verified %d signed checks for %s against proposal %s. No approval submitted.\n", len(proofs), consumer, r.ID)
-			printCheckedCommits(cmd, commits)
+			printCheckedCommits(cmd, builds)
 			return nil
 		},
 	}
 	cmd.Flags().StringVar(&file, "file", "", "Original JSON from release show --changeset ID --proposed -f json")
+	cmd.Flags().StringArrayVar(&serving, "serving-commit", nil, servingCommitHelp)
 	cmd.Flags().StringArrayVar(&perBuild, "junit-per-commit", nil, junitBuildHelp)
 	cmd.Flags().StringArrayVar(&required, "junit-test", nil, junitHelp)
 	cmd.Flags().StringVar(&digest, "sha256", "", "Expected proposal receipt checksum")
@@ -238,7 +241,7 @@ func readAttestations(files []string, change, consumer, previous string) ([]coor
 	return proofs, nil
 }
 
-func trustedChecks(keys, reports, required, perBuild, commits []string, producer string) ([]coordinator.TrustedCheck, error) {
+func trustedChecks(keys, reports, required, perBuild, commits, serving []string, producer string) ([]coordinator.TrustedCheck, error) {
 	if len(reports) > 0 && len(reports) != len(keys) {
 		return nil, fmt.Errorf("provide one --report per --trusted-key, in the same order")
 	}
@@ -275,7 +278,7 @@ func trustedChecks(keys, reports, required, perBuild, commits []string, producer
 	for i, c := range checks {
 		builds[i] = c.ConsumerCommits
 	}
-	tests, err := junitRequirements(reports, required, perBuild, builds, producer)
+	tests, err := junitRequirements(reports, required, perBuild, builds, producer, serving...)
 	if err != nil {
 		return nil, err
 	}
