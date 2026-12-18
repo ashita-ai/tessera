@@ -1,5 +1,16 @@
 # CI/CD & PR Gates
 
+Choose the decision your job needs to make. A green result at one stage can leave work open at the next.
+
+| Stage | What the job checks | Start here |
+| --- | --- | --- |
+| Pull request | The tracked diff against the intended base and the limits of the comparison | [Local review](#start-without-a-server) or [GitHub Action](#github-action-no-server-required) |
+| Consumer test | Each required test ran against the relevant consumer and producer builds | [Signed checks](#require-signed-consumer-checks) and [overlapping versions](#check-an-overlapping-deployment) |
+| Publication | The current proposal has the required decisions on that exact revision | [Publish a reviewed change](#publish-the-exact-reviewed-change) or [review an unchanged spec](#review-a-build-with-an-unchanged-spec) |
+| Deployment | The signed evidence, build outputs, live registry and protected policy still agree | [Pin a policy](#pin-a-deployment-policy) and [handle holds](#registry-holds) |
+
+[Try five deployment scenarios](../last-page.html#verify) to see which check stops an edited report, a returning worker, a rebuilt output or a withdrawn condition.
+
 ## Start without a server
 
 Run `tessera review --base origin/main --format json` in a checkout with the base revision available. The comparison includes all tracked changes in the working tree, including staged files. It checks schemas including tracked Protobuf imports, flags deletions and includes migration suggestions. Stage new files first. The command exits nonzero if checks fail or it finds a breaking change. Inspect `invalid_count` and `breaking_count` in the JSON report. This comparison uses the exact revision you provide.
