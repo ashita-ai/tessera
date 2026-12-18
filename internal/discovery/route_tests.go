@@ -115,6 +115,7 @@ func visitTestRouteLiterals(file string, data []byte, match func(string, int, st
 		pythonStatements(string(data), func(ts []jsToken, _ int) { visit(ts) })
 	case ".go":
 		visit(goTokens(string(data)))
+		goPathValueTests(data, match)
 	case ".java":
 		visit(javaTokens(string(data)))
 	default:

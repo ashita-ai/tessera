@@ -47,6 +47,10 @@ type goSpanDecl struct {
 // eligible. Missing evidence is omitted, including conditional definitions.
 // Cap source at 1 MiB per file, 512 files per directory and 32 MiB per scan.
 func GoRouteSpans(tree fs.FS, locations []string) map[string]HandlerSpan {
+	return goRouteSpans(tree, locations, nil)
+}
+
+func goRouteSpans(tree fs.FS, locations []string, checks map[HandlerSpan][]GoErrorBranch) map[string]HandlerSpan {
 	requests := map[string]map[string]map[int]string{}
 	for _, loc := range locations {
 		i := strings.LastIndexByte(loc, ':')
@@ -75,7 +79,7 @@ func GoRouteSpans(tree fs.FS, locations []string) map[string]HandlerSpan {
 		if remaining <= 0 {
 			break
 		}
-		goSpanDirectory(tree, dir, requests[dir], out, &remaining)
+		goSpanDirectory(tree, dir, requests[dir], out, &remaining, checks)
 	}
 	return out
 }
@@ -85,7 +89,7 @@ func goSpanFile(name string) bool {
 		name[0] != '.' && name[0] != '_'
 }
 
-func goSpanDirectory(tree fs.FS, dir string, requested map[string]map[int]string, out map[string]HandlerSpan, remaining *int) {
+func goSpanDirectory(tree fs.FS, dir string, requested map[string]map[int]string, out map[string]HandlerSpan, remaining *int, checks map[HandlerSpan][]GoErrorBranch) {
 	// Do not follow links supplied in a registration path.
 	var parent string
 	for part := range strings.SplitSeq(dir, "/") {
@@ -131,7 +135,7 @@ func goSpanDirectory(tree fs.FS, dir string, requested map[string]map[int]string
 		}
 		set := token.NewFileSet()
 		mode := parser.ParseComments
-		if lines == nil {
+		if lines == nil && (checks == nil || !bytes.Contains(src, []byte("ResponseWriter"))) {
 			mode |= parser.SkipObjectResolution
 		}
 		file, err := parser.ParseFile(set, name, src, mode)
@@ -180,6 +184,11 @@ func goSpanDirectory(tree fs.FS, dir string, requested map[string]map[int]string
 					decl.request = goSpanRequest(fn.Type, imports)
 					decl.forwards = goSpanForwarding(fn, imports)
 					decl.arity = fn.Type.Params.NumFields()
+				}
+			}
+			if checks != nil && imports["."] == "" && mode&parser.SkipObjectResolution == 0 {
+				if branches, ok := goErrorBranches(set, fn, decl.factory, imports); ok {
+					checks[decl.span] = branches
 				}
 			}
 			decls[key] = decl

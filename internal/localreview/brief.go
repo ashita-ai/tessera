@@ -86,6 +86,8 @@ func (b *Brief) summarizeRules() {
 }
 
 type BriefCoverage struct {
+	ErrorBranches       int    `json:"go_error_branch_changes,omitempty"`
+	HandlersCompared    int    `json:"go_handlers_compared,omitempty"`
 	SharedComponents    int    `json:"shared_component_gaps,omitempty"`
 	NewCalls            int    `json:"new_route_calls,omitempty"`
 	NewReads            int    `json:"new_response_reads,omitempty"`
@@ -850,7 +852,15 @@ func (b *Brief) routes(r *Report) {
 		}
 		c.Missing = len(s.Removed)
 		c.ResponsesCompared = s.ResponsesCompared
-		if (c.Missing > 0 || len(s.Responses) > 0) && c.Callers == "not_applicable" {
+		c.ErrorBranches = len(s.Branches)
+		c.HandlersCompared = s.HandlersCompared
+		if s.BranchesSkipped {
+			b.Unknowns = appendUnique(b.Unknowns, "Some Go handler error branches could not be checked or displayed.")
+		}
+		for _, change := range s.Branches {
+			b.errorBranch(change, s.watches[reviewOperation{change.ServiceName, change.Route}])
+		}
+		if (c.Missing > 0 || len(s.Responses) > 0 || c.ErrorBranches > 0) && c.Callers == "not_applicable" {
 			c.Callers = "base_revision"
 		}
 		for _, change := range s.Responses {

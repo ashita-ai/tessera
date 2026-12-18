@@ -236,7 +236,7 @@ These commits changed lines. Verify the actual behavior in the diff before claim
 
 ### Find a removed HTTP registration
 
-1. Inspect `history.route_search`. Tessera looks for disappearing routes in changed Go, Java, JavaScript, TypeScript and Python files. Changes to literal Go response keys or their JSON types can also trigger a check, as can removed or newly optional fields in a tagged struct. A declaration alone cannot establish that a route uses the type. Tessera compares both service snapshots for up to three of the newest candidate pairs. A move within one service can leave the same route available.
+1. Inspect `history.route_search`. Tessera looks for disappearing routes in changed Go, Java, JavaScript, TypeScript and Python files. Changes to Go error branches, literal response keys or their JSON types can also trigger a check, as can removed or newly optional fields in a tagged struct. A declaration alone cannot establish that a route uses the type. Tessera compares both service snapshots for up to three of the newest candidate pairs. A move within one service can leave the same route available.
 2. Compare `checked_pairs` with `candidate_pairs`. If `limited` is true, some checks were skipped. Zero candidates with `limited: true` means the search was unavailable. The search has an 18-second budget inside the history deadline, with limits of 4,096 file versions, 2 MiB per file and 64 MiB total.
 3. Look for `recent_history.unchecked_routes` in preflight or `history.unchecked_routes` on the first history page. It holds unverified commit pairs separately from findings. Pass the first `preflight_arguments` item directly to `tessera_preflight`. It selects a commit and verifies its parent. Check both SHAs in the result. The CLI equivalent is `tessera preflight --head <commit> --expected-base <expected_base>`.
 4. For additional pairs, pass `unchecked_routes.next_arguments` to `tessera_history` in the same session. Read the returned `unchecked_routes.preflight_arguments` and follow `next_arguments` until absent. The cursor keeps the original candidate list even if the branch advances. Refreshing history can invalidate it. Replaying a pair leaves the original search counts intact.
@@ -411,6 +411,16 @@ When a page calls an imported client, trace `client_calls` to the HTTP request a
 This works with named imports and default exports of simple objects, including shorthand methods that call Axios. For Vue, Tessera checks one inline script block. Template expressions, external scripts and multiple script blocks are outside this check. Imports must resolve within one service using a relative path or a literal wildcard mapping in `jsconfig.json` or `tsconfig.json`. Dynamic bundler aliases and conflicting mappings can leave gaps.
 
 The scanner follows one named import within a service. It supports relative paths and simple wildcard paths from a literal JSON `tsconfig.json`. It recognizes an exported async function returning a fetch response's JSON, or an exported arrow function or object method forwarding a JSON helper. Consumers can await the call or destructure `data` from a simple TanStack `useQuery`. Transformations, dynamic keys, re-exports, conflicting bindings, nested callbacks, generated clients and ambiguous paths can leave gaps. The search inspects up to 512 tokens from a binding, collects up to 16 reads per binding and retains up to 64 per HTTP call. The displayed sample shows up to four per site.
+
+### Verify a changed refusal
+
+A service can start refusing a request while preserving its URL, response types and documented status codes. A review with route checks can show `GO_ERROR_BRANCH_ADDED`, `GO_ERROR_STATUS_CHANGED` or `GO_ERROR_BRANCH_NOT_FOUND`. These are source advisories and never block publication or a freeze on their own.
+
+For example, an order handler might start passing `409` to `writeError` when `errors.Is(err, stock.ErrLow)`. Verify the status and response on a disposable service. Assert that the refused request did not reserve inventory. Check that an allowed order still works. A stubbed handler test can establish the HTTP mapping while leaving the inventory change untested.
+
+The comparison checks named Go HTTP handlers in edited packages and simple factories returning a handler. It recognizes a direct `errors.Is` branch followed by one `http.Error`, `WriteHeader` or `writeError` call and a return. Helpers, nested conditions, additional statements and unresolved registrations can hide branches. Review `go_handlers_compared` and the cited lines. A refactor can remove the recognized pattern without changing behavior.
+
+For a tracked test with `httptest.NewRequest` and adjacent `SetPathValue` calls on the same request, `basis: "path_value"` links explicit path bindings to a route template. Repeated or ambiguous segment values are skipped. Verify which service and assertions the test actually covers.
 
 ### Check a Go response map
 

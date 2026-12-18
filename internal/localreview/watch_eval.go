@@ -255,6 +255,21 @@ func (w *watchEvaluation) registration(r *Report) {
 	if rule.Mode == "breaking" {
 		return
 	}
+	for _, change := range scan.Branches {
+		if change.ServiceName != rule.Service || change.Route != key || !w.registrationMatches(r, change.Location) ||
+			change.SpecPath != "" && rule.SpecPath != "" && !watchPathMatches(r, change.SpecPath, rule.SpecPath) {
+			continue
+		}
+		branch := change.After
+		if branch == nil {
+			branch = change.Before
+		}
+		code, _ := branchRule(change)
+		w.hints = append(w.hints, watchReason(code, branch.Error, fmt.Sprintf("%s:%d", change.File, branch.Line)))
+		for _, d := range change.Callers {
+			w.caller(d.Consumer)
+		}
+	}
 	for _, change := range scan.Responses {
 		if change.ServiceName != rule.Service || change.Route != key || !w.registrationMatches(r, change.Location) {
 			continue

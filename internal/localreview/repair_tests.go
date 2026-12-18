@@ -24,7 +24,7 @@ type TestSearch struct {
 // Limit the search before asking Git for any blob contents. Prefer the
 // directories of the evidence to a large unrelated suite elsewhere.
 func (p *Project) findTests(ctx context.Context, report *RepairReport) error {
-	search := &TestSearch{Scope: "Candidate revision, exact method and path literals only. Verify the service and assertions. Run suggested argv only in a trusted checkout."}
+	search := &TestSearch{Scope: "Candidate revision, exact method and path literals or explicit Go path bindings. Verify the service and assertions. Run suggested argv only in a trusted checkout."}
 	report.Search = search
 	routes := map[string][]discovery.TestCandidate{}
 	near := map[string]bool{}
@@ -151,6 +151,9 @@ func prioritizeRouteTests(ctx context.Context, dir string, working fs.FS, files 
 	for op := range routes {
 		_, route, ok := strings.Cut(op, " ")
 		if ok && len(route) > 1 {
+			if strings.Contains(route, "{") {
+				patterns = append(patterns, []byte("SetPathValue"))
+			}
 			for _, quote := range []string{"\"", "'", "`"} {
 				patterns = append(patterns, []byte(route+quote))
 			}

@@ -37,6 +37,7 @@ type HistoryExample struct {
 }
 
 type HistoryEntry struct {
+	ErrorBranches       int            `json:"go_error_branch_changes,omitempty"`
 	SharedComponents    int            `json:"shared_component_gaps,omitempty"`
 	ChangedTypes        int            `json:"changed_response_types,omitempty"`
 	OptionalKeys        int            `json:"response_keys_made_optional,omitempty"`

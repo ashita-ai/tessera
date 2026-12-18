@@ -116,7 +116,7 @@ func (idx *reviewCallerIndex) annotateTarget(ctx context.Context, dir string, r 
 			r.compareRouteCallers(ctx, dir, idx.routes)
 		}
 	}
-	if r.Breaking != 0 || r.RouteScan != nil && len(r.RouteScan.Removed)+len(r.RouteScan.Responses) > 0 {
+	if r.Breaking != 0 || r.RouteScan != nil && len(r.RouteScan.Removed)+len(r.RouteScan.Responses)+len(r.RouteScan.Branches) > 0 {
 		idx.watchArgumentsForReview(r)
 	}
 }

@@ -50,7 +50,7 @@ func reviewHistoryRoutes(ctx context.Context, dir string, batch *historyBatch, e
 		}
 		search.Checked++
 		removed := report.RouteScan.Removed
-		if len(removed) == 0 && len(report.RouteScan.Responses) == 0 && len(report.RouteScan.NewCalls) == 0 {
+		if len(removed) == 0 && len(report.RouteScan.Responses) == 0 && len(report.RouteScan.NewCalls) == 0 && len(report.RouteScan.Branches) == 0 {
 			continue
 		}
 		entry.Missing = len(removed)
@@ -62,6 +62,18 @@ func reviewHistoryRoutes(ctx context.Context, dir string, batch *historyBatch, e
 			entry.Example = HistoryExample{FindingID: registrationFindingID(r), Rule: "REGISTRATION_MISSING"}
 			if safeContextHit(ContextHit{Producer: "local", Operation: r.Route}) {
 				entry.Example.Operation = r.Route
+			}
+		}
+		entry.ErrorBranches = len(report.RouteScan.Branches)
+		if entry.ErrorBranches > 0 {
+			if entry.Summary == "" {
+				entry.Summary = "Go handler error branch changed"
+			}
+			if entry.Example.FindingID == "" {
+				var sample Brief
+				sample.errorBranch(report.RouteScan.Branches[0], nil)
+				f := sample.Findings[0]
+				entry.Example = HistoryExample{FindingID: f.ID, Rule: f.Rule, Operation: f.Operation}
 			}
 		}
 		entry.NewCalls = len(report.RouteScan.NewCalls)
@@ -171,9 +183,9 @@ func (b *historyBatch) routeCandidates(ctx context.Context, dir string, entries 
 		for _, e := range b.edits[entry.Head] {
 			before := files[registrationFile{e.before, e.oldName}]
 			after := files[registrationFile{e.after, e.name}]
-			newKey := clientEdit && slices.ContainsFunc(after, func(key string) bool {
+			newKey := slices.ContainsFunc(after, func(key string) bool {
 				_, found := slices.BinarySearch(before, key)
-				return !found && (strings.HasPrefix(key, "key:") || strings.Contains(key, " /"))
+				return !found && (strings.HasPrefix(key, "branch:") || clientEdit && (strings.HasPrefix(key, "key:") || strings.Contains(key, " /")))
 			})
 			if newKey || slices.ContainsFunc(before, func(route string) bool { _, ok := slices.BinarySearch(after, route); return !ok }) {
 				candidates = append(candidates, i)

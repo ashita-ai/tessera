@@ -32,12 +32,13 @@ var maybeRegistration = regexp.MustCompile("(?i)[.](?:handle(?:func)?|get|post|p
 // Confirm ownership and mounted paths against the full service before reporting.
 func HistoryHTTPKeys(file, src string) []string {
 	sig := newCodeSignals()
+	history := map[string]bool{}
 	switch path.Ext(strings.ToLower(file)) {
 	case ".go":
 		if !maybeRegistration.MatchString(src) && !strings.Contains(src, "json:") && !strings.Contains(src, "ResponseWriter") && !strings.Contains(src, ginPackage) {
 			return nil
 		}
-		analyzeGoHTTP(sig, file, src)
+		analyzeGoHTTPKeys(sig, file, src, history)
 	case ".vue":
 		return nil // The script can call a client but cannot register a route here.
 	case ".java":
@@ -58,7 +59,7 @@ func HistoryHTTPKeys(file, src string) []string {
 		}
 		analyzeJSSource(sig, file, src)
 	}
-	out := map[string]bool{}
+	out := history
 	for route := range sig.locations {
 		if key := reviewRouteShape(route); key != "" {
 			out[key] = true

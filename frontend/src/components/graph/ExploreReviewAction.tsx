@@ -83,7 +83,7 @@ function ReviewDialog({ sessionId, project, base, head, graph }: { sessionId: st
   };
   const showEntry = (entry: HistoryEntry, trigger: HTMLButtonElement) => {
     entryButton.current = trigger;
-    void check(hasResponseOrRouteRisk(entry) || !!entry.new_response_reads || !!entry.new_route_calls, entry);
+    void check(hasResponseOrRouteRisk(entry) || !!entry.new_response_reads || !!entry.new_route_calls || !!entry.go_error_branch_changes, entry);
     requestAnimationFrame(() => backToHistory.current?.focus());
   };
   const showList = !!history && !selected;

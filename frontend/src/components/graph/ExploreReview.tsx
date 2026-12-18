@@ -326,6 +326,25 @@ function ReviewRoutes({ report, sharedFailure }: { report: ExploreReview; shared
         </div>
       )}
       <div id={id} hidden={!open} className="space-y-2">
+        {scan.go_error_branches_skipped && <p>Some error branches could not be checked. Review the changed handlers directly.</p>}
+        {!!scan.go_error_branches?.length && (
+          <section className="space-y-2 rounded-md bg-bg p-3 [overflow-wrap:anywhere]">
+            <h4 className="font-semibold text-t1">Changed error handling</h4>
+            <p>Check that the handler returns the indicated status. Test both a refusal and a permitted request in isolation, then check for side effects.</p>
+            <ReviewPage rows={scan.go_error_branches} label="error branch changes">
+              {(rows) => rows.map(({ service_name, route, file, before, after }) => (
+                <div key={JSON.stringify([service_name, route, before?.error_symbol, after?.error_symbol])} className="space-y-1 border-t border-line pt-2">
+                  <p><code className="text-t1">{route}</code> · {service_name}</p>
+                  <p><code className="text-amber">{after?.error_symbol ?? before?.error_symbol}</code></p>
+                  {before && <p>Base · {before.writer} received {before.status_argument} at <code>{file}:{before.status_line}</code></p>}
+                  {after
+                    ? <p>Candidate · {after.writer} takes {after.status_argument} at <code>{file}:{after.status_line}</code></p>
+                    : <p>Branch no longer recognized. Check for a refactor.</p>}
+                </div>
+              ))}
+            </ReviewPage>
+          </section>
+        )}
         {!!scan.new_route_calls?.length && (
           <section className="space-y-1 rounded-md bg-bg p-3 [overflow-wrap:anywhere]">
             <h4 className="font-semibold text-t1">Calls to newly registered routes</h4>

@@ -144,6 +144,19 @@ export function routeResult(report: ExploreReview) {
       return { error: "The review returned incomplete evidence for a possible route move." };
     }
   }
+  if (scan.go_error_branches !== undefined && (!Array.isArray(scan.go_error_branches) ||
+    scan.go_error_branches.some(item => {
+      if (!item || [item.service_name, item.route, item.file].some(value => typeof value !== "string" || !value.trim())) return true;
+      if (!item.before && !item.after) return true;
+      if (item.before && item.after && (item.before.error_symbol !== item.after.error_symbol ||
+        item.before.status_argument === item.after.status_argument)) return true;
+      return [item.before, item.after].some(b => b !== undefined && (!b ||
+        [b.error_symbol, b.writer].some(value => typeof value !== "string" || !value.trim()) ||
+        !Number.isSafeInteger(b.line) || b.line < 1 || !Number.isSafeInteger(b.status_line) || b.status_line < b.line ||
+        !Number.isSafeInteger(b.status_argument) || b.status_argument < 400 || b.status_argument > 599));
+    }))) {
+    return { error: "The review returned incomplete evidence for a Go error branch." };
+  }
   if (scan.new_route_calls !== undefined && (!Array.isArray(scan.new_route_calls) ||
     scan.new_route_calls.some(c => !c || [c.producer, c.consumer, c.call, c.operation, c.registration]
       .some(value => typeof value !== "string" || !value.trim())))) {
@@ -299,12 +312,15 @@ export function routeAdvisory(scan?: ExploreReview["route_scan"]) {
   if (!scan) return;
   const routes = scan.removed.length;
   const calls = scan.new_route_calls?.length ?? 0;
+  const branches = scan.go_error_branches?.length ?? 0;
   const keys = scan.response_maps?.reduce((sum, row) => sum + (row.removed?.length ?? 0), 0) ?? 0;
   const types = scan.response_maps?.reduce((sum, row) => sum + (row.changed_types?.length ?? 0), 0) ?? 0;
   const optional = scan.response_maps?.reduce((sum, row) => sum + (row.made_optional?.length ?? 0), 0) ?? 0;
   const reads = scan.response_maps?.reduce((sum, row) => sum + (row.new_reads?.length ?? 0), 0) ?? 0;
   const gaps = scan.response_maps?.filter((row) => row.unresolved).length ?? 0;
   const labels = [
+    branches && `${branches} error branch ${branches === 1 ? "change" : "changes"}`,
+    scan.go_error_branches_skipped && "Partial error branch coverage",
     routes && `${routes} possible route ${routes === 1 ? "removal" : "removals"}`,
     calls && `${calls} ${calls === 1 ? "call to a new route" : "calls to new routes"}`,
     keys && `${keys} removed response ${keys === 1 ? "key" : "keys"}`,
