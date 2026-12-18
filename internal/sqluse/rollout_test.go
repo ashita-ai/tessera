@@ -2,9 +2,12 @@ package sqluse_test
 
 import (
 	"database/sql"
+	"os"
+	"strings"
 	"testing"
 
 	"github.com/ashita-ai/tessera/internal/sqluse"
+	_ "github.com/jackc/pgx/v5/stdlib"
 	_ "modernc.org/sqlite"
 )
 
@@ -69,4 +72,77 @@ func TestMixedSchemas(t *testing.T) {
 			}
 		}
 	}
+}
+
+// A successful SELECT can hide a change in what the application does.
+// Check an unaffected order alongside one that should still offer a receipt.
+func TestBackfillReceipt(t *testing.T) {
+	t.Run("SQLite", func(t *testing.T) { checkReceipt(t, "sqlite", ":memory:") })
+	if uri := os.Getenv("TESSERA_TEST_POSTGRES"); uri != "" {
+		t.Run("PostgreSQL", func(t *testing.T) { checkReceipt(t, "pgx", uri) })
+	}
+}
+
+func checkReceipt(t *testing.T, driver, dsn string) {
+	t.Helper()
+	db, err := sql.Open(driver, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	exec := func(stmt string) {
+		if _, err := db.Exec(stmt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec("CREATE TEMP TABLE orders(id int, state text)")
+	exec("INSERT INTO orders VALUES (1, 'paid'), (2, 'open')")
+	const old = "SELECT state FROM orders ORDER BY id"
+	const next = "SELECT COALESCE(payout, state) FROM orders ORDER BY id"
+	const add = "ALTER TABLE orders ADD COLUMN payout text"
+	const backfill = `UPDATE orders SET payout = CASE WHEN state = 'paid' THEN 'complete' ELSE 'due' END,
+		state = CASE WHEN state = 'paid' THEN 'closed' ELSE state END`
+	changes, ok := sqluse.Changes("", add+";\n"+backfill)
+	if !ok || len(changes) != 2 || changes[1].Kind != sqluse.Rewritten {
+		t.Fatal(changes)
+	}
+	values := func(query, want string, firstReceipt bool) {
+		t.Helper()
+		rows, err := db.Query(query)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rows.Close()
+		var seen []string
+		for rows.Next() {
+			var value string
+			if err := rows.Scan(&value); err != nil {
+				t.Fatal(err)
+			}
+			seen = append(seen, value)
+		}
+		if err := rows.Err(); err != nil || strings.Join(seen, ",") != want {
+			t.Fatal(err, seen, want)
+		}
+		for i, state := range seen {
+			showReceipt := state == "paid" || (query == next && state == "complete")
+			if showReceipt != (i == 0 && firstReceipt) {
+				t.Fatal(query, i, state, showReceipt)
+			}
+		}
+	}
+	values(old, "paid,open", true)
+	if rows, err := db.Query(next); err == nil {
+		rows.Close()
+		t.Fatal("new reader succeeded on the original schema")
+	} else if !strings.Contains(err.Error(), "payout") {
+		t.Fatal(err)
+	}
+	exec(add)
+	values(old, "paid,open", true)
+	values(next, "paid,open", true)
+	exec(backfill)
+	values(old, "closed,open", false)
+	values(next, "complete,due", true)
 }

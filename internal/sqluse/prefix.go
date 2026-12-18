@@ -13,43 +13,57 @@ func (q Target) UpdatePrefix(src string, line int, emit func(Site)) {
 		if ts.at(0) == "with" && ts.name(1) != "" && ts.at(2) == "as" && ts.at(3) == "(" {
 			ts = ts[4:]
 		}
-		if ts.at(0) != "update" {
-			return
-		}
-		name, i := ts.relation(1)
+		name, set := ts.update()
 		if name == "" || !q.Match(name) {
-			return
-		}
-		if ts.at(i) == "as" && ts.name(i+1) != "" {
-			i += 2
-		}
-		if ts.at(i) != "set" {
 			return
 		}
 		if q.Column == "" {
 			emit(Site{name, ts[1].line, "update", "relation_prefix"})
 			return
 		}
-		for i++; i < len(ts); i++ {
-			if ts.name(i) == "" || ts.at(i+1) != "=" {
-				return
-			}
-			if ts.name(i) == q.Column {
-				emit(Site{name, ts[i].line, "update", "assignment_prefix"})
-			}
-			i += 2
-			for ; i < len(ts) && ts.at(i) != ","; i++ {
-				switch ts.at(i) {
-				case "(":
-					i = ts.close(i)
-				case ")", "where", "returning", "[", "]":
-					return
-				case "from":
-					if ts.at(i-1) != "distinct" {
-						return
-					}
-				}
+		for field := range set.assignments {
+			if field.value == q.Column {
+				emit(Site{name, field.line, "update", "assignment_prefix"})
 			}
 		}
 	})
+}
+
+func (ts tokens) update() (string, tokens) {
+	if ts.at(0) != "update" {
+		return "", nil
+	}
+	name, i := ts.relation(1)
+	if ts.at(i) == "as" && ts.name(i+1) != "" {
+		i += 2
+	}
+	if ts.at(i) != "set" {
+		return "", nil
+	}
+	return name, ts[i+1:]
+}
+
+// Keep nested commas out of the assignment list. The last expression
+// may be incomplete when examining the prefix of a dynamic query.
+func (ts tokens) assignments(yield func(token, tokens) bool) {
+	for len(ts) > 1 && ts.name(0) != "" && ts.at(1) == "=" {
+		i := 2
+	scan:
+		for ; i < len(ts); i++ {
+			switch ts.at(i) {
+			case "(":
+				i = ts.close(i)
+			case ",", ")", "where", "returning", "[", "]":
+				break scan
+			case "from":
+				if ts.at(i-1) != "distinct" {
+					break scan
+				}
+			}
+		}
+		if !yield(ts[0], ts[2:min(i, len(ts))]) || ts.at(i) != "," {
+			return
+		}
+		ts = ts[i+1:]
+	}
 }

@@ -201,3 +201,56 @@ func TestNewColumnAlternativeDefinitions(t *testing.T) {
 		}
 	}
 }
+
+func TestBackfillRolloutOrders(t *testing.T) {
+	p := newRangeFixture(t)
+	p.write("client/orders.sql", "SELECT state FROM orders;\nSELECT id FROM orders;")
+	p.write("db/migrations/old.sql", "SELECT state FROM orders;\n")
+	base := p.save()
+	p.write("client/orders.sql", "SELECT payout FROM orders;\nSELECT id FROM orders;")
+	p.write("db/migrations/split.sql", `ALTER TABLE orders ADD COLUMN payout text;
+UPDATE orders SET payout = CASE WHEN state = 'paid' THEN 'complete' ELSE 'due' END,
+    state = CASE WHEN state = 'paid' THEN 'closed' ELSE state END;`)
+	head := p.save()
+	results := localSession(t, p.dir, []string{
+		`{"name":"tessera_preflight","arguments":{"file":"db/migrations/split.sql","line":3}}`,
+		`{"name":"tessera_repair","arguments":{}}`,
+		`{"name":"tessera_preflight","arguments":{"file":"client/orders.sql","line":1}}`,
+		`{"name":"tessera_preflight","arguments":{"file":"client/orders.sql","line":2}}`,
+	}, "--base", base, "--head", head)
+	for i, result := range results {
+		if i == 1 {
+			var repair localreview.RepairReport
+			if err := json.Unmarshal(result.Result.Structured, &repair); err != nil || len(repair.Tasks) != 2 {
+				t.Fatal(err, string(result.Result.Structured))
+			}
+			for _, task := range repair.Tasks {
+				if task.Order != "staged" || task.Caller != "client/orders.sql:1" || !strings.Contains(task.Test, "Check both orders") || strings.Contains(task.Test, "…") {
+					t.Fatal(task)
+				}
+			}
+			continue
+		}
+		var out localreview.PreflightReport
+		if err := json.Unmarshal(result.Result.Structured, &out); err != nil || out.MatchedReview == nil {
+			t.Fatal(err, string(result.Result.Structured))
+		}
+		m := out.MatchedReview
+		if i == 3 {
+			if m.MatchedTotal != 0 {
+				t.Fatal(m)
+			}
+			continue
+		}
+		if m.MatchedTotal != 1 || len(m.Findings[0].Evidence) != 1 {
+			t.Fatal(i, m)
+		}
+		f := m.Findings[0]
+		if i == 0 && (f.OtherOrderPath != "db/migrations/split.sql:1" || f.Rule != "SQL_BACKFILL_REWRITE" || f.Evidence[0].Base != "client/orders.sql:1" || f.Evidence[0].Target != "") {
+			t.Fatal(f)
+		}
+		if i == 2 && (f.OtherOrderPath != "db/migrations/split.sql:3" || f.Rule != "SQL_NEW_COLUMN_USE" || f.Evidence[0].Target != "client/orders.sql:1" || f.Evidence[0].Base != "") {
+			t.Fatal(f)
+		}
+	}
+}

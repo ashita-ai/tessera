@@ -307,6 +307,10 @@ After editing, run `tessera_review` or `tessera review -f brief`. Stage new migr
 
 For `SQL_NEW_COLUMN_USE`, follow `evidence[].target` into the proposed revision. The changed query line names a column added in the same comparison. Try the query against the previous schema. Then migrate a copy of the old data and exercise the old client, including any values the migration rewrites. A database-first rollout can still break old readers. Ask `tessera_preflight` about an exact query line to bring that site to the front of the evidence list.
 
+A `SQL_BACKFILL_REWRITE` points to an UPDATE that fills a newly added column and uses CASE to remap a second column selected by a baseline query. Exercise both outcomes of the condition. Compare what the old reader does before and after migration, including when the query succeeds. This check covers explicit columns and a single UPDATE in the forward script. It misses separate updates, functions and dynamic SQL.
+
+When the same table has risks in both orders, `other_order_path` points to one related change in the proposed revision. Inspect it with `tessera_preflight`. A `staged` repair calls for an intermediate version. Check positional writes before extending the table. Preserve old values until every reader can handle both forms, then test rollback.
+
 Tessera checks up to 256 changed source files (64 MiB total) for these uses. It skips conventional migration directories and SQL files with table definitions. An `assignment_prefix` marks a literal Go UPDATE destination before a dynamic expression. Only the fixed part was examined. Runtime queries, database selection and the deployed migration state remain unknown.
 
 The finding path points to the proposed migration. Each `evidence[].base` points into the **previous commit or selected baseline**, even when the same edit also updated the client. Follow `finding_id` for more evidence. A mapping, wildcard or ambiguous join needs confirmation. If `possible_sql_declarations` lists competing definitions, verify which database each client uses. `tessera_repair` offers a rollout check.

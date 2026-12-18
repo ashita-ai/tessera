@@ -28,6 +28,7 @@ type SQLFinding struct {
 	Column        string    `json:"column"`
 	Change        string    `json:"change"`
 	Uses          []SQLSite `json:"possible_baseline_uses,omitempty"`
+	OtherOrder    string    `json:"other_order_path,omitempty"`
 	AlsoAdded     []string  `json:"other_additions,omitempty"`
 	CandidateUses []SQLSite `json:"possible_candidate_uses,omitempty"`
 }
@@ -127,6 +128,7 @@ func (r *Report) reviewSQL(ctx context.Context, dir string) {
 		return
 	}
 	r.reviewNewSQLUses(ctx, dir, migrations, known)
+	scan.checkSQLOrder()
 }
 
 // Parse only sites with a relevant relation name and scan each distinct
@@ -182,6 +184,9 @@ func (s *SQLReview) findUses(ctx context.Context, tree fs.FS, changes []migratio
 	for _, m := range changes {
 		f := SQLFinding{Path: fmt.Sprintf("%s:%d", m.file, m.Line), Relation: sqluse.Identifier(m.Relation), Column: sqluse.Identifier(m.Column), Change: m.Kind}
 		for _, ref := range uses[m.Target] {
+			if m.Kind == sqluse.Rewritten && migrationScript(ref.File) {
+				continue
+			}
 			if m.Relevant(ref.Site) {
 				f.Uses = append(f.Uses, ref)
 			}
@@ -196,8 +201,31 @@ func (s *SQLReview) findUses(ctx context.Context, tree fs.FS, changes []migratio
 	return known
 }
 
+// Do not advise moving either side first when both upgrades have
+// prerequisites. Keep the warning even on a one-item MCP page.
+func (s *SQLReview) checkSQLOrder() {
+	for i, f := range s.Findings {
+		if f.Change != newColumnUse {
+			continue
+		}
+		for j, other := range s.Findings {
+			if other.Relation == f.Relation && other.Change != newColumnUse {
+				if s.Findings[i].OtherOrder == "" {
+					s.Findings[i].OtherOrder = other.Path
+				}
+				if s.Findings[j].OtherOrder == "" {
+					s.Findings[j].OtherOrder = f.Path
+				}
+			}
+		}
+	}
+}
+
 func (f SQLFinding) Description() (rule, summary, action string) {
 	rule, summary, action = f.description()
+	if f.OtherOrder != "" {
+		action = "Check both orders. Stage changes to preserve old queries and values. " + action
+	}
 	if len(f.Definitions) > 1 {
 		summary += " " + sqlAmbiguity
 	}
@@ -212,6 +240,8 @@ func (f SQLFinding) description() (rule, summary, action string) {
 	switch f.Change {
 	case newColumnUse:
 		return "SQL_NEW_COLUMN_USE", "The proposed client names " + name + " added by this migration.", "Run the proposed query on the previous schema before deploying it. Test the previous client after migration too, including any backfilled values."
+	case sqluse.Rewritten:
+		return "SQL_BACKFILL_REWRITE", "While filling a new column, this UPDATE also assigns " + name + " using CASE. A baseline query selects it.", "Run the old reader on migrated rows on both sides of the condition. Assert the returned values and the action the reader chooses."
 	case sqluse.Added:
 		return "SQL_POSITIONAL_INSERT", "Adding " + name + " may change the value count for baseline inserts.", "Run the old insert on the migrated schema and verify each stored value. Supply an explicit column list before extending the table."
 	case sqluse.Renamed:
@@ -238,7 +268,7 @@ func (b *Brief) sqlReview(scan *SQLReview) {
 	for i := range scan.Findings {
 		item := &scan.Findings[i]
 		rule, summary, action := item.Description()
-		f := BriefFinding{priority: advisory, Kind: "sql", Rule: rule, Path: item.Path, Field: item.Column, Summary: summary, Action: action, sql: item}
+		f := BriefFinding{priority: advisory, Kind: "sql", Rule: rule, Path: item.Path, Field: item.Column, Summary: summary, Action: action, sql: item, OtherOrderPath: briefText(item.OtherOrder)}
 		if len(item.Definitions) > 1 {
 			f.SQLDefinitions = item.Definitions
 		}

@@ -158,6 +158,9 @@ func repairTask(f BriefFinding) RepairTask {
 			t.Order = "consumer_first"
 		}
 	}
+	if f.sql != nil && f.sql.OtherOrder != "" {
+		t.Order = "staged"
+	}
 	if r := t.Reader; r != nil {
 		switch {
 		case r.Method != "":
