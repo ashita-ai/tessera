@@ -652,6 +652,9 @@ func (r *ImpactReport) trace(index *impactIndex, q impactQuery, limit, offset in
 			if slices.ContainsFunc(call.ClientCalls, q.matches) {
 				h.mark("client_call")
 			}
+			if call.requestMatches(q) {
+				h.mark("request_literal")
+			}
 			if call.readMatches(q) {
 				h.mark("response_read")
 				if q.line > 0 {
@@ -677,6 +680,9 @@ func (r *ImpactReport) trace(index *impactIndex, q impactQuery, limit, offset in
 			r.Unknowns = appendUnique(r.Unknowns, pathCheckNote)
 		}
 		h.prepare(q)
+		if slices.Contains(h.MatchedBy, "request_literal") {
+			r.Unknowns = appendUnique(r.Unknowns, requestLiteralNote)
+		}
 		if slices.Contains(h.MatchedBy, "sibling_reference") {
 			h.Watch = nil
 			r.Unknowns = appendUnique(r.Unknowns, "A literal reference names the queried sibling file. Check sibling_lines in that file. A passing gate does not verify changes to shared components in separate files.")

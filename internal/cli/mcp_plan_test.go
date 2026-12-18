@@ -319,3 +319,54 @@ fetch("/items",{method:'POST',body:JSON.stringify({
 		t.Fatalf("%s", got[1].Result.Structured)
 	}
 }
+
+func TestMCPPlanSourceEvidenceWhileContractBlocked(t *testing.T) {
+	p := newRangeFixture(t)
+	p.write("services/catalog/routes.go", `package catalog
+func register(){
+ mux.HandleFunc("POST /items", create)
+}
+func create() {}
+`)
+	const invalid = `openapi: 3.1.0
+paths:
+  /items:
+    post: {}
+  /authors:
+    post: {}
+  /authors:
+    delete: {}
+`
+	p.write("services/catalog/openapi.yaml", invalid)
+	p.write("services/client/app.ts", strings.Repeat("fetch('/items',{method:'POST',body:data});\n", 7)+`requestItem("/items",{
+    method:"POST",
+    body:JSON.stringify({
+        count: input.count,
+        privateKey: "private-value"
+    })
+})
+`)
+	p.save()
+	const args = `{"name":"tessera_plan","arguments":{"change":"require_request_field","field":"sku","operation":"POST /items","limit":1}}`
+	got := localSession(t, p.dir, []string{args,
+		`{"name":"tessera_impact","arguments":{"file":"services/client/app.ts","line":11}}`,
+		`{"name":"tessera_impact","arguments":{"file":"services/client/app.ts","line":13}}`,
+	})
+	out := planReply(t, got[0])
+	target := out.Target
+	if out.Status != "incomplete" || target.Contract != "invalid" || target.Issue == nil || target.CallCount != 8 || target.Field.Request.Named != nil || target.Field.Request.Missing != 1 || len(target.Calls) != 1 || target.Calls[0].Body.ObjectLine != 10 || target.Rollout != "" || target.Watch != nil || target.ServerStatus != nil {
+		t.Fatal(string(got[0].Result.Structured))
+	}
+	impact := impactReply(t, got[1])
+	if len(impact.Results) != 1 || impact.Results[0].MatchedBy[0] != "request_literal" || impact.Results[0].Calls[0].Location != "services/client/app.ts:8" || impact.Results[0].Watch != nil || strings.Contains(string(got[1].Result.Structured), "private") {
+		t.Fatal(string(got[1].Result.Structured))
+	}
+	if other := impactReply(t, got[2]); other.Total != 0 {
+		t.Fatal("claimed a match on a closing brace")
+	}
+	p.write("services/catalog/openapi.yaml", invalid+"  /items:\n    post: {}\n")
+	conflict := planReply(t, localSession(t, p.dir, []string{args})[0])
+	if conflict.Status != "incomplete" || conflict.Target.Contract != "conflict" || conflict.Target.PlanCallers != nil || conflict.Target.Field != nil {
+		t.Fatalf("false precision %+v", conflict.Target)
+	}
+}

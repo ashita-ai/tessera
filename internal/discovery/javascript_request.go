@@ -26,6 +26,23 @@ func (body *RequestLiteral) Lookup(key string) *RequestKey {
 	return &RequestKey{Source: body.source, ObjectLine: body.line, Listed: ok, KeyLine: line}
 }
 
+// MatchesLine lets an impact query follow an object or a specific key
+// without exposing the other keys at the same call site.
+func (body *RequestLiteral) MatchesLine(line int) bool {
+	if body == nil || line <= 0 || line < body.line {
+		return false
+	}
+	if body.line == line {
+		return true
+	}
+	for _, l := range body.keys {
+		if l == line {
+			return true
+		}
+	}
+	return false
+}
+
 // A local JSON binding, assignment or alias invalidates the assumption
 // that this file uses the built-in serializer.
 func jsGlobalJSON(tokens []jsToken) bool {

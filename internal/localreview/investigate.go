@@ -93,6 +93,8 @@ type PlanCall struct {
 	Read     *discovery.ResponseRead `json:"possible_read,omitempty"`
 }
 
+const requestLiteralNote = "Literal keys can change in wrappers and serialization. Verify omitted and null values in a real request."
+
 var planFieldName = regexp.MustCompile(`^[A-Za-z_$][A-Za-z_$0-9-]{0,127}$`)
 
 func validatePlan(req mcp.PlanRequest) error {
@@ -299,7 +301,11 @@ func planChoice(h *ImpactHit) PlanChoice {
 func (out *ChangePlan) populate(ctx context.Context, p *Project, req mcp.PlanRequest, h *ImpactHit) {
 	t := &PlanTarget{PlanChoice: planChoice(h)}
 	out.Target = t
-	if h.Watch == nil {
+	// An unrelated error in the document can block a unique local source
+	// registration. Preserve static evidence alone, never a rollout, watch,
+	// contract shape or claims about deployed consumers.
+	invalidSource := h.Contract == "invalid" && t.Registration != "" && logTemplate.MatchString(h.Operation)
+	if h.Watch == nil && !invalidSource {
 		out.Status = "incomplete"
 		out.Next = "Resolve the invalid, ambiguous or unsupported operation with tessera_context and tessera_impact before planning a rollout."
 		if t.Issue != nil {
@@ -321,7 +327,7 @@ func (out *ChangePlan) populate(ctx context.Context, p *Project, req mcp.PlanReq
 		if req.Change == "require_request_field" {
 			t.Field.Direction = "request"
 			t.Field.Request = requestField(h, req.Field)
-			out.Unknowns = append(out.Unknowns, "Literal keys can change in wrappers and serialization. Verify omitted and null values in a real request.")
+			out.Unknowns = append(out.Unknowns, requestLiteralNote)
 		} else {
 			t.Field.trace(h)
 			out.Unknowns = append(out.Unknowns, "Reads are syntactic leads. Confirm the success response and missing-key behavior in a real request.")
@@ -330,6 +336,18 @@ func (out *ChangePlan) populate(ctx context.Context, p *Project, req mcp.PlanReq
 	t.callers(h)
 	if h.Omitted > 0 {
 		out.Unknowns = append(out.Unknowns, "Some local call sites could not be shown.")
+	}
+	if invalidSource {
+		out.Status = "incomplete"
+		out.Unknowns = append(out.Unknowns, "The contract is invalid. Caller and field evidence comes only from local source.")
+		out.Next = "Validate the entire document and repeat this plan."
+		if t.Issue != nil {
+			out.Next = checkDocumentIssue
+		}
+		if req.History {
+			t.History = p.planHistory(ctx, t)
+		}
+		return
 	}
 	if p.server != nil {
 		byProducer, status := lookupServerConsumers(ctx, p.server, []string{h.Service})
