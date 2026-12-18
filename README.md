@@ -12,15 +12,19 @@
   <a href="https://ashita-ai.github.io/tessera">Documentation</a>
 </p>
 
-**Tessera gives coding agents architectural context for the line they’re editing.** Give it a checkout to find callers, handlers and contracts. Give it a diff to see what changed and how to test it. Connect live traffic and teams to coordinate a rollout.
+**Tessera helps coding agents find the consumers of a change and check their release requirements.** Start locally to trace a line to its callers, handlers and contracts. A shared registry lets downstream teams require evidence for the builds you intend to ship.
 
 Suppose Orders drops `currency` from `GET /orders/{id}`. Two services call it. Checkout declares that it reads other fields. Billing reads `currency`. Tessera gives Payments a specific question and a test to run before approving.
 
 ![Tessera asks Payments to verify Billing against a response without currency and shows the surrounding services](docs/assets/review.png)
 
-[Try the interactive bookshop](docs/bookshop.html) to rename a field, see why an empty title can break the old storefront even with HTTP 200, and test a safe rollout. The [repair replay](docs/bookshop.html#repair) shows which findings survive each edit in one MCP session. Open the HTML file in a browser from this checkout. It works offline without installing Tessera.
+Choose a failure to investigate. The examples run entirely in your browser. In a checkout you can also open the HTML files under `docs/` offline.
 
-[Try the release walkthrough](docs/release.html) to see an optional field pass OpenAPI review and break Checkout. Test both rollout orders, see why a rolling deployment still fails after approval, then drain the old reader and recheck. In the last step, let a second consumer approve the rollout or block it before deployment.
+| What did the first check miss? | Try it |
+| --- | --- |
+| All requests returned 200, but three orders went missing. | [Switch builds between pages](https://ashita.ai/tessera/last-page.html) or [reproduce the failure locally](docs/getting-started/missing-orders.md). |
+| A renamed field left a storefront with blank titles. | [Trace a reader in the bookshop](https://ashita.ai/tessera/bookshop.html) and compare rollout orders. |
+| An optional field passed contract review and broke a strict reader. | [Test a rolling deployment](https://ashita.ai/tessera/release.html) and check the signed evidence. |
 
 ## 60-Second Quickstart
 
@@ -36,7 +40,17 @@ cd /path/to/project
 tessera preflight
 ```
 
-Read the JSON report. It checks tracked edits against `HEAD` or looks for recent changes on a clean checkout. To follow a call, run `tessera preflight path/to/client.ts:42` with a real file and line. Look at `impact` for source locations and `matched_review` for related findings. The gate covers the entire comparison. Add `-f text` for a terminal view. [Check several locations together](docs/guides/mcp-agents.md#check-a-caller-handler-and-control-together) by passing up to eight paths with optional line numbers. In this checkout, try `./bin/tessera preflight -f text frontend/src/pages/ServiceDetailPage.tsx:158` to follow a React property read through the HTTP client to its Go response key.
+Read the JSON report. It checks tracked edits against `HEAD` or looks for recent changes on a clean checkout. To follow a call, run `tessera preflight path/to/client.ts:42` with a real file and line. Look at `impact` for source locations and `matched_review` for related findings. The gate covers the entire comparison. Add `-f text` for a terminal view. [Check several locations together](docs/guides/mcp-agents.md#check-a-caller-handler-and-control-together) by passing up to eight paths with optional line numbers.
+
+Try it in Tessera itself. Locate the property read by expression so the example follows the code when imports move.
+
+```sh
+page=frontend/src/pages/ServiceDetailPage.tsx
+line=$(awk 'index($0, "usePendingReviews(detail?.service.id)") {print NR; exit}' "$page")
+./bin/tessera preflight -f text "$page:${line:?expected a service read}"
+```
+
+Follow `service` through `api.getService` to `GET /api/v1/services/{id}` and the Go response key. [Check the adjacent read](docs/guides/mcp-agents.md#follow-an-imported-http-client) to see how the same component uses two different fields.
 
 For a browser view, run `tessera explore .` and open the printed URL. Use **API map → Trace code** to follow a call from a file and line, or **Recent changes** to investigate a clean Git checkout. Stop the temporary server with Ctrl+C. No live traffic, database setup or running application is required.
 

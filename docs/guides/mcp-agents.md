@@ -2,7 +2,27 @@
 
 Start with the question “If I change this field, who could break?” An agent can trace the local call before editing, check the actual diff afterwards, and bring a person a review with evidence. [Install Tessera](../getting-started/installation.md) once on the machine that runs your agent.
 
-[Try a complete example](../getting-started/first-review.md) with one broken caller and an unchanged operation for comparison.
+[Connect a checkout](#connect-a-checkout) for local evidence. [Connect the shared registry](#connect-a-shared-tessera-server) for other teams’ decisions.
+
+## Choose the next question
+
+| What you need to know | First call | What to keep |
+| --- | --- | --- |
+| Which reader could break? | Local [`tessera_preflight`](#check-a-caller-handler-and-control-together) with `locations` for a file, line and control | Exact operation, relevant read, matching finding and the comparison range |
+| What must remain true? | Local [`tessera_plan`](#plan-an-operation-change-before-editing) with the producer and operation | Declared conditions if connected, candidate tests and unresolved callers |
+| What changed in Git? | Local [`tessera_review`](#read-a-large-review) | Coverage, first relevant finding and its ID for follow-up |
+| What does my team owe? | Shared [`tessera_pending_changesets`](#decide-whether-a-person-needs-to-act) with `consumer_id`, then `tessera_get_changeset` with the returned `review_arguments` and `action_only: true` | Current review, next check and the owner who can resolve it |
+| Does a published decision still apply? | Shared [`tessera_release`](#connect-a-shared-tessera-server) with `section: "current"` and the pinned receipt | Holds to investigate before running the protected deployment gate |
+
+Try this prompt in the [bookshop exercise](../getting-started/first-review.md) with the title removed.
+
+> Trace the storefront’s title read and use the authors operation as a control. Show one failing observation, one unaffected operation and one thing the scan cannot establish. Keep the answer under 100 words. Stop before making changes.
+
+For a different kind of failure, [try the orders export](../getting-started/missing-orders.md). After reproducing the failure, an agent could summarize the evidence in five sentences.
+
+> Hold the rollout. The contract review passed with zero comparisons. With the new server, the old Billing reader exported two of five orders. The count endpoint returned five. Billing needs to check both server versions and both switch directions. We still need to confirm which workers are active.
+
+The HTTP results come from the exercise. A source scan alone cannot supply those numbers.
 
 ## Start from a shell
 
@@ -302,6 +322,11 @@ The scanner recognizes simple SQL statements in `.sql` files, Go and Rust litera
 These are static candidates. A matching name in two projects can refer to entirely separate databases. Confirm the target, test the old client against the proposed migration and the new client against the previous schema, and assert returned values. A passing repository gate gives no assurance about SQL.
 
 #### Review a proposed migration
+
+In the [parcel exercise](migrations.md), upgrading either side first loses
+work. The same insert succeeds on one database and fails on the other.
+Run the example to see which checks need the original reader and which
+need the proposed one.
 
 After editing, run `tessera_review` or `tessera review -f brief`. Stage new migrations first. The full review compares tracked `.sql` edits with the base commit. It looks for new column drops and renames in simple `ALTER TABLE` statements and changes to explicit column lists in matching `CREATE TABLE` statements. A new column can produce `SQL_POSITIONAL_INSERT` if old code inserts values by position. Removing an entire migration file does not imply a deployed drop.
 
@@ -831,6 +856,11 @@ If a history summary names a changed JSON key, pass its `example.finding_id` and
 
 A new optional key can still fail during rollout. For `JSON_STRICT_ADDITION`, look up `strict_at` in the base revision and follow the same Go decoder to `decode`. If `helper` is present, `decode` marks the typed call and `helper` marks the actual decode inside a local helper. Check what the caller sends. A call to the route alone gives no evidence that the new key is present.
 
+In the [shipping exercise](../getting-started/express.md), the same
+field reaches two readers. The old label handler returns 400 and gets
+an advisory. The old quote handler returns 200 with the wrong delivery
+time. Use the operation list to find the second test.
+
 Send the complete new message to the old reader twice, first omitting the key and then setting a nonzero value. Assert both the returned error and the resulting value. Try the previous message with the new reader too. The synthetic `strict_unknown_key` example checks one key with Go’s standard decoder. Verify the application’s handling of errors before deciding rollout order.
 
 History checks strict readers in the changed Go package. Replay the pair with `tessera_review` to search importing packages. The check follows a straight-line `DisallowUnknownFields` call before the first decode and up to one local forwarding helper. Conditional settings, other JSON libraries and dynamic type selection can escape detection. These findings are advisory by default. Freeze mode and `--fail-on-wire` stop for review.
@@ -1184,6 +1214,9 @@ with `operations`. Each operation needs a linked OTLP client and server
 span. Inspect `trace_example` for the first gap. For a published version,
 use the same release arguments with
 `section: "missing_traces"`. Look at `trace_gap` to choose a next step.
+The [trace exercise](otel-setup.md#see-the-difference-in-one-command)
+shows the same removal with a declaration, a server span, a mismatched
+client and a delayed parent.
 
 | Gap | What to check |
 | --- | --- |

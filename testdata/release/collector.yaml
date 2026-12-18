@@ -1,0 +1,18 @@
+# Loopback exercise. The Collector and Tessera share a host.
+receivers:
+  otlp:
+    protocols:
+      http:
+        endpoint: 127.0.0.1:14318
+
+exporters:
+  debug:
+    verbosity: basic
+  otlp_http/tessera:
+    endpoint: http://127.0.0.1:19440
+
+service:
+  pipelines:
+    traces:
+      receivers: [otlp]
+      exporters: [debug, otlp_http/tessera]

@@ -6,41 +6,42 @@ import { generateKeyPairSync } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { demoBinary, usage } from "./lib/demo.mjs";
 import { releaseFixture } from "./lib/release-fixture.mjs";
 
 const mode = process.argv[2] ?? "--check";
-if (!["--check", "--write", "--json", "--browser"].includes(mode)) throw Error("Use --check, --write, --json or --browser");
-const binary = resolve("bin/tessera");
+usage(`node scripts/release-demo.mjs [option]
+  --otlp      Print a trace from a local request without starting Tessera.
+  --traces    Check linked calls and compare two freshness windows.
+  --json      Print the recorded release walkthrough.
+  --check     Compare a replay with docs/release.html (default).
+  --browser   Also check reader evidence in Chrome with frontend dependencies.
+  --write     Replace the recorded results in docs/release.html.
+Run make build first for all options except --otlp. See docs/guides/otel-setup.md.`,
+  process.argv.length <= 3 && ["--check", "--write", "--json", "--browser", "--traces", "--otlp"].includes(mode));
+const binary = demoBinary(mode !== "--otlp");
 const html = resolve("docs/release.html");
 const temp = mkdtempSync(join(tmpdir(), "tessera-publisher-"));
 const { env, save, services, request, cli, mcp, team, run, connection } = releaseFixture(binary, temp);
 
 function catalog(version) {
-  const example = { id: "7", title: "The Glass Sea" };
-  if (version === "new") example.format = "audio";
-  const properties = Object.fromEntries(Object.keys(example).map(k => [k, { type: "string" }]));
-  const schema = { type: "object", required: ["id", "title"], properties };
-  const spec = {
-    openapi: "3.0.3", info: { title: "Catalog", version: "1.0" },
-    paths: {
-      "/books/{id}": { get: {
-        parameters: [{ name: "id", in: "path", required: true, schema: { type: "string" } }],
-        responses: { 200: { description: "Book", content: { "application/json": { schema, example } } } },
-      } },
-      "/authors": { get: { responses: { 200: { description: "Authors" } } } },
-    },
-  };
+  const spec = JSON.parse(readFileSync("testdata/release/books.json", "utf8"));
+  const { schema, example } = spec.paths["/books/{id}"].get.responses[200].content["application/json"];
+  if (version === "new") {
+    schema.properties.format = { type: "string" };
+    example.format = "audio";
+  }
   return { example, input: { interface_name: "books", protocol: "openapi", raw_spec: JSON.stringify(spec) } };
 }
 
 // The trusted checkout fixture runs before signing keys exist. It exercises
 // both orders against a loopback server serving the actual contract example.
-function runCase(reader, producer) {
-  const cwd = join(temp, reader + "-" + producer);
+function runCase(reader, producer, service = "catalog") {
+  const cwd = join(temp, service + "-" + reader + "-" + producer);
   mkdirSync(cwd);
   writeFileSync(join(cwd, "catalog.json"), catalog(producer).input.raw_spec);
   const result = spawnSync(process.execPath, ["--test", "--test-reporter=junit", resolve("testdata/release/checkout.test.mjs")],
-    { cwd, env: { ...env, READER: reader, CATALOG: producer }, encoding: "utf8", timeout: 15000 });
+    { cwd, env: { ...env, READER: reader, CATALOG: producer, PRODUCER: service }, encoding: "utf8", timeout: 15000 });
   const fail = reader === "old" && producer === "new";
   assert.equal(result.status, fail ? 1 : 0);
   if (fail) assert.match(result.stdout, /Unknown book property format/);
@@ -110,50 +111,69 @@ async function checkTraceCoverage(input) {
   const spec = JSON.parse(input.raw_spec);
   delete spec.paths["/books/{id}"];
   const args = { service, ...input, raw_spec: JSON.stringify(spec), expected_contract_id: baseline.id, summary_only: true };
-  async function check(linked, unconfirmed) {
-    const report = await mcp("warehouse", "check_contract", { ...args, require_breaking_traces: true });
-    const coverage = report.breaking_coverage;
+  // Start from one real HTTP exchange, then model missing spans, clock
+  // errors and different export orders. Each batch gets a new trace ID.
+  const { resourceSpans } = runCase("old", "old", "warehouse").trace;
+  const first = resource => resource.scopeSpans[0].spans[0];
+  const [source, caller] = resourceSpans.map(first);
+  assert.equal(source.traceId, caller.traceId);
+  assert.equal(source.parentSpanId, caller.spanId);
+  function pair(id, hoursAgo = 0, route = "/books/{id}") {
+    const resources = structuredClone(resourceSpans);
+    for (const resource of resources) {
+      const span = first(resource);
+      span.traceId = id.repeat(32);
+      span.name = "GET " + route;
+      span.attributes.find(x => x.key === "http.route").value.stringValue = route;
+      for (const key of ["startTimeUnixNano", "endTimeUnixNano"]) {
+        if (hoursAgo === null) delete span[key];
+        else span[key] = String(BigInt(span[key]) - BigInt(hoursAgo) * 3_600_000_000_000n);
+      }
+    }
+    return resources;
+  }
+  const send = (...resourceSpans) => request(null, "v1/traces", { resourceSpans });
+  const rows = [];
+  async function check(step, linked, unconfirmed, expected) {
+    const bare = await mcp("warehouse", "check_contract", { ...args, require_breaking_traces: true });
+    const timed = await mcp("warehouse", "check_contract", { ...args, max_breaking_trace_age: "24h" });
+    const coverage = timed.breaking_coverage;
+    assert.equal(coverage.operations, 1);
     assert.equal(coverage.without_specific_caller, 0);
     assert.equal(coverage.trace_linked_operations, linked);
-    assert.equal(coverage.trace_example?.trace_gap, linked ? undefined : unconfirmed ? "no_linked_caller" : "no_server_span");
     assert.equal(coverage.with_unconfirmed_spans ?? 0, unconfirmed);
-    assert.equal(report.summary.startsWith("Linked traces required"), !linked);
-    assert(report.requires_proposal && !report.safe_to_ship);
+    assert.equal(bare.summary.startsWith("Linked traces required"), !linked);
+    assert.equal(timed.summary.startsWith("Linked traces required"), expected !== "covered");
+    if (expected !== "covered") assert(timed.summary.includes(expected), timed.summary);
+    assert(bare.requires_proposal && timed.requires_proposal && !bare.safe_to_ship && !timed.safe_to_ship);
+    rows.push([step, linked + "/1", expected, timed.requires_proposal ? "required" : "none"]);
+    return coverage.least_recent_trace?.last_linked_at;
   }
-  const attr = (key, stringValue) => ({ key, value: { stringValue } });
-  function span(name, kind, traceId, spanId, parentSpanId) {
-    return {
-      resource: { attributes: [attr("service.name", name)] },
-      scopeSpans: [{ spans: [{ traceId, spanId, parentSpanId, kind, name: "GET /books/{id}",
-        attributes: [attr("http.request.method", "GET"), attr("url.path", "/books/7"), attr("server.address", "warehouse")] }] }],
-    };
-  }
-  await check(0, 0);
-  await request(null, "v1/traces", { resourceSpans: [span("warehouse", 2, "3".repeat(32), "4".repeat(16))] });
-  await check(0, 1);
-  const trace = "5".repeat(32), parent = "6".repeat(16);
-  await request(null, "v1/traces", { resourceSpans: [
-    span("checkout", 3, trace, parent), span("warehouse", 2, trace, "7".repeat(16), parent),
-  ] });
-  await check(1, 1);
-  const timed = () => mcp("warehouse", "check_contract", { ...args, max_breaking_trace_age: "24h" });
-  assert.match((await timed()).summary, /unknown_trace_time/);
-  async function timedPair(id, hoursAgo) {
-    const trace = id.repeat(32);
-    const child = span("warehouse", 2, trace, "7".repeat(16), parent);
-    child.scopeSpans[0].spans[0].endTimeUnixNano = String(Date.now() - hoursAgo * 3600000) + "000000";
-    await request(null, "v1/traces", { resourceSpans: [span("checkout", 3, trace, parent), child] });
-  }
-  await timedPair("8", -48); // An invalid future timestamp cannot set a high-water mark.
-  assert.match((await timed()).summary, /unknown_trace_time/);
-  await timedPair("9", 48);
-  assert.match((await timed()).summary, /stale_trace/);
-  await timedPair("a", 2);
-  const recent = await timed();
-  assert(!recent.summary.startsWith("Linked traces required") && recent.requires_proposal);
-  await timedPair("b", 48);
-  assert.equal((await timed()).breaking_coverage.least_recent_trace.last_linked_at,
-    recent.breaking_coverage.least_recent_trace.last_linked_at);
+  await check("Declaration only", 0, 0, "no_server_span");
+  await send(...pair("1", 0, "/authors"));
+  await check("Pair on GET /authors", 0, 0, "no_server_span");
+  await send(pair("2")[0]);
+  await check("Server alone", 0, 1, "no_linked_caller");
+  await send(pair("3")[1]);
+  await check("Client, wrong trace", 0, 1, "no_linked_caller");
+  await send(...pair("4", null));
+  await check("Pair, no time", 1, 1, "unknown_trace_time");
+  await send(...pair("5", -48));
+  await check("Pair, future time", 1, 1, "unknown_trace_time");
+  await send(...pair("6", 48));
+  await check("Pair, 48h old", 1, 1, "stale_trace");
+  const [server, client] = pair("7", 2);
+  await send(server);
+  await check("Server, 2h old", 1, 1, "stale_trace");
+  await send(client);
+  const timestamp = await check("Its client arrives", 1, 1, "covered");
+  assert(timestamp);
+  await send(...pair("8", 48));
+  assert.equal(await check("Older pair arrives", 1, 1, "covered"), timestamp);
+  const hint = pair("9")[1];
+  first(hint).attributes.push({ key: "peer.service", value: { stringValue: "warehouse" } });
+  await send(hint);
+  assert.equal(await check("Fresh peer hint", 1, 1, "covered"), timestamp);
   const { changeset } = await request("warehouse", "services/" + service + "/publish", {
     interfaces: [{ ...input, raw_spec: args.raw_spec }],
   }, 202);
@@ -172,6 +192,7 @@ async function checkTraceCoverage(input) {
   const relaxed = traceGate(service, target, baseline.id, live.publication.sha256, "24h");
   assert.equal(cli("warehouse", relaxed).max_breaking_trace_age, "24h0m0s");
   assert.equal(cli("warehouse", [...relaxed, "--max-breaking-trace-age", "1h"], 1).code, "MISSING_BREAKING_TRACES");
+  return rows;
 }
 
 async function replay() {
@@ -186,14 +207,30 @@ async function replay() {
   await checkUncoveredRemoval(old.input);
   await checkTraceCoverage(old.input);
   const publish = "services/" + services.catalog + "/publish";
+  const operation = "GET /books/{id}";
+  async function inspect(expected) {
+    const view = await mcp("catalog", "inspect_service", { service: "catalog", operation_filter: operation });
+    assert.equal(view.total_dependencies, 1);
+    const [row] = view.dependencies;
+    assert.equal(row.consumer_service_name, "checkout");
+    assert.equal(row.source, "otlp");
+    assert.equal(row.observed_calls, 1);
+    assert.equal(row.linked_server_spans, 1);
+    assert.equal(row.operation_key, expected);
+    assert(row.last_linked_at);
+    return row.last_linked_at;
+  }
+  // The same call acquires an operation binding once its contract exists.
+  // No second request should be necessary to see it.
+  await request(null, "v1/traces", matrix[0].trace);
+  const firstCall = await inspect("*");
   const [baseline] = (await request("catalog", publish, { interfaces: [old.input] }, 201)).contracts;
+  assert.equal(await inspect(operation), firstCall);
   const deployment = ["release", "gate", "--service", services.catalog, "--environment", "production"];
   const firstReceipt = await mcp("catalog", "release", { contract_id: baseline.id, section: "current", initial_interfaces: ["books"] });
   assert(firstReceipt.current && firstReceipt.deployment_baselines_checked);
   assert(cli("catalog", [...deployment, "--contract", baseline.id, "--sha256", firstReceipt.receipt.sha256,
     "--initial-interface", "books", "--require-breaking-traces"]).current);
-  await request(null, "v1/traces", matrix[0].trace);
-  const operation = "GET /books/{id}";
   const check = () => mcp("catalog", "check_contract", {
     service: services.catalog, ...next.input, expected_contract_id: baseline.id,
     include_evidence: true, compact: true,
@@ -353,7 +390,7 @@ async function replay() {
   };
 }
 
-try {
+async function walkthrough() {
   const data = await run(replay);
   if (mode === "--json") console.log(JSON.stringify(data, null, 2));
   else {
@@ -367,6 +404,24 @@ try {
       assert.deepEqual(JSON.parse(page.match(marker)[2]), data);
       console.log("Verified four decoder pairs, trace, independent approval, named test, mixed deployment, caller and trace policies, fresh rollout and withdrawal.");
     }
+  }
+}
+
+try {
+  if (mode === "--otlp") {
+    console.log(JSON.stringify(runCase("old", "old").trace, null, 2));
+  } else if (mode === "--traces") {
+    const rows = await run(async () => {
+      await team("checkout");
+      return checkTraceCoverage(catalog("old").input);
+    });
+    console.log("Removing GET /books/{id} from warehouse");
+    for (const [event, linked, freshness, proposal] of [["Event", "Linked", "24h check", "Proposal"], ...rows]) {
+      console.log(event.padEnd(23) + linked.padEnd(9) + freshness.padEnd(21) + proposal);
+    }
+    console.log("After Checkout approves and publication succeeds, the 24h gate passes and the 1h gate holds.");
+  } else {
+    await walkthrough();
   }
 } finally {
   rmSync(temp, { recursive: true, force: true });

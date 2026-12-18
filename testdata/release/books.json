@@ -1,0 +1,32 @@
+{
+  "openapi": "3.0.3",
+  "info": { "title": "Catalog", "version": "1.0" },
+  "paths": {
+    "/books/{id}": {
+      "get": {
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }
+        ],
+        "responses": {
+          "200": {
+            "description": "Book",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["id", "title"],
+                  "properties": {
+                    "id": { "type": "string" },
+                    "title": { "type": "string" }
+                  }
+                },
+                "example": { "id": "7", "title": "The Glass Sea" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/authors": { "get": { "responses": { "200": { "description": "Authors" } } } }
+  }
+}

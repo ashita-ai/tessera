@@ -7,14 +7,20 @@ import { createInterface } from "node:readline";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { demoBinary, usage } from "./lib/demo.mjs";
 
 const html = resolve("docs/bookshop.html");
-const binary = resolve("bin/tessera");
 const cases = ["original", "rename", "source", "array", "optional", "both", "reader"];
 const [, , mode = "--check", example] = process.argv;
-if (!["--check", "--write", "--example"].includes(mode) || (mode === "--example" ? !cases.includes(example) : example !== undefined)) {
-  throw Error("Use --check, --write or --example original|rename|source|array|optional|both|reader");
-}
+usage(`node scripts/bookshop-demo.mjs [option]
+  --example NAME  Make a disposable checkout and print its path without Tessera.
+                  Choose original, rename, source, array, optional, both or reader.
+  --check         Compare a replay with docs/bookshop.html (default).
+  --write         Replace the recorded results in docs/bookshop.html.
+Run make build first for --check or --write. See docs/getting-started/first-review.md.`,
+  mode === "--example" ? process.argv.length === 4 && cases.includes(example)
+    : process.argv.length <= 3 && ["--check", "--write"].includes(mode));
+const binary = demoBinary(mode !== "--example");
 const temp = mkdtempSync(join(tmpdir(), "tessera-lab-"));
 const env = { ...process.env, TMPDIR: temp, GOWORK: "off", GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
 for (const key of Object.keys(env)) {

@@ -12,6 +12,13 @@ Tessera v2 serves its REST v1 API, interactive API documentation (`/docs`), Open
   - `Authorization: Bearer tsr_<token>`
 - **Error Format**: Errors return JSON `{"code": "NOT_FOUND", "error": "..."}` with standard HTTP status codes (`400`, `401`, `403`, `404`, `409`, `500`).
 
+The authenticated key determines the actor on a release decision.
+A request's `actor` field cannot select a different identity. The current
+consumer team controls its response. Only the producer team can confirm
+a review containing `ready`. See [who decides](../concepts/changesets.md#who-decides).
+Restrict the [trace receivers](../guides/otel-setup.md#connect-a-collector)
+separately from API key authentication.
+
 ---
 
 ## Health, Stats & Docs
@@ -112,7 +119,7 @@ Pass `"include_evidence": true` on a check to include links, observations and fi
 
 Specify `?environment=staging` on check or publish to resolve a service ID or name within staging. A missing match returns 404. The CLI sends the manifest environment when supplied. Use `--environment` to select it explicitly for `check`, `publish` or `changeset ack`.
 
-Each version belongs to a single revision of an interface. If an edit requests a version already published on that interface, check and publish return HTTP 409 `CONTRACT_VERSION_EXISTS` before opening a review. This includes deprecated versions. Choose an unused version and recheck. A checked submission whose version was taken after the check returns `CHECK_STALE`. Retrying the unchanged active contract remains a no-op.
+Each version belongs to a single revision of an interface. If an edit requests a version already published on that interface, check and publish return HTTP 409 `CONTRACT_VERSION_EXISTS` before opening a review. This includes deprecated versions. Choose an unused version and recheck. A checked submission whose version was taken after the check returns `CHECK_STALE`. An ordinary retry of the unchanged active contract remains a no-op. A different implementation can be [reviewed explicitly](#review-a-producer-build).
 
 To protect a draft, include the active contract's ID as `expected_contract_id` on the interface submission. Use the returned `check_token` on the publish request with the same submission. If you receive `CHECK_STALE`, fetch the current contract and reconcile edits before checking again. Submitting `guarantees` replaces the entire object, including `custom`. Use `preserve_guarantees: true` without a `guarantees` object when changing only the specification.
 
@@ -176,25 +183,81 @@ Response:
 }
 ```
 
-### Publish Contracts (`POST /api/v1/services/{id}/publish`)
+### Review a producer build
+
+Use this when the application behavior may change under an unchanged
+specification. The three clients express the same intent differently.
+
+| Client | How to request review |
+| --- | --- |
+| CLI | `tessera check --review-build --head "$REVISION"` with the service and spec arguments |
+| MCP | `tessera_check_contract` with `review_commit` and the complete candidate |
+| REST | `review_build: true` and `commit_sha` on both the check and publication requests |
+
+Use a full lowercase Git commit ID. Supply the spec from that revision.
+The server cannot inspect the producer checkout. Each submitted interface
+requires an active baseline. The [build review rules](../concepts/changesets.md#when-only-the-implementation-changes)
+describe which conditions apply.
+
+In this example, the caller has a protected producer credential, an exact
+service ID, the deployed contract ID for the `orders` interface and an
+`orders.json` spec at the repository root. Set `TESSERA_URL` to the
+trusted registry origin. Use a private working directory for the request
+and response files. The commands below assume Bash and jq.
 
 ```bash
-curl -s -X POST http://localhost:9440/api/v1/services/orders-api/publish \
-  -H "Content-Type: application/json" \
-  -d '{
-    "title": "Switch total_cents encoding",
-    "source_ref": "PR#412",
-    "commit_sha": "a1b2c3d4",
-    "actor": "alice",
-    "interfaces": [
-      {
-        "interface_name": "orders-grpc",
-        "protocol": "grpc",
-        "raw_spec": "..."
-      }
-    ]
-  }' | jq
+review_dir=$(mktemp -d)
+git show "$REVISION:orders.json" >"$review_dir/orders.json"
+jq -n --arg revision "$REVISION" --arg baseline "$DEPLOYED_CONTRACT" \
+  --rawfile spec "$review_dir/orders.json" '{
+    review_build: true,
+    commit_sha: $revision,
+    interfaces: [{
+      interface_name: "orders", protocol: "openapi",
+      expected_contract_id: $baseline,
+      preserve_guarantees: true, raw_spec: $spec
+    }]
+  }' >"$review_dir/submission.json"
+
+endpoint="${TESSERA_URL%/}/api/v1/services/$SERVICE_ID"
+printf 'X-API-Key: %s\n' "$PRODUCER_KEY" |
+  curl -fsS --header @- -H 'Content-Type: application/json' \
+    --data-binary "@$review_dir/submission.json" "$endpoint/check?view=compact" \
+    >"$review_dir/check.json"
+jq -e --arg revision "$REVISION" 'select(.reviewed_commit == $revision) |
+  {reviewed_commit, requires_proposal, safe_to_ship, coverage_gaps,
+   required: [.affected_services[]? | select(.blocking) | .service_name]}' \
+  "$review_dir/check.json"
 ```
+
+Stop if a command fails or `reviewed_commit` is absent or different.
+Verify the baseline and required consumers independently. In particular,
+an older server may ignore unknown fields. A `commit_sha` on its own
+only records provenance.
+
+### Publish Contracts (`POST /api/v1/services/{id}/publish`)
+
+The next call **can publish immediately**. Run it only after reviewing
+the check and obtaining publication authority. To try a full release
+without writing to a shared registry, use the
+[disposable example](../getting-started/missing-orders.md).
+
+```bash
+jq -e --arg revision "$REVISION" --slurpfile check "$review_dir/check.json" '
+  select(.commit_sha == $revision and $check[0].reviewed_commit == $revision) |
+  ($check[0].check_token | select(type == "string" and length > 0)) as $token |
+  . + {check_token: $token}' "$review_dir/submission.json" \
+  >"$review_dir/publish.json" &&
+printf 'X-API-Key: %s\n' "$PRODUCER_KEY" |
+  curl -fsS --header @- -H 'Content-Type: application/json' \
+    --data-binary "@$review_dir/publish.json" "$endpoint/publish?view=brief"
+```
+
+Inspect `action` and the returned IDs. A new proposal returns HTTP 202.
+A new publication returns HTTP 201. An identical active submission or a
+reused pending proposal can return HTTP 200. On `CHECK_STALE`, fetch the
+latest state and review the change again. Keep `review_build` and the
+checked inputs intact on publication.
 
 ---
 
@@ -298,7 +361,7 @@ Promotion uses the producer's active operations. A request such as `GET /orders/
 | `POST` | `/api/v1/changesets/{id}/finalize` | Publish as the producer team. Send `{"finalization_token":"…"}` using the value from `next_action` after reviewing all responses. Requires every blocking consumer's consent, at least one `ready` and no unresolved traffic gaps. On 409 review the new state. Use `?view=brief` for contract IDs and the publication receipt reference. |
 | `POST` | `/api/v1/changesets/{id}/force-publish` | Bypass remaining pending acknowledgments (`reason` required, audit-logged). |
 | `POST` | `/api/v1/changesets/{id}/withdraw` | Cancel a pending ChangeSet as the producer team or an administrator. |
-| `POST` | `/api/v1/changesets/{id}/refresh` | Replace a review after a change in consumer impact. The producer team or an administrator may send an optional `{"actor":"alice"}` body. Returns `201` with `{"changeset": ...}` and a new ID. |
+| `POST` | `/api/v1/changesets/{id}/refresh` | Replace a review after a change in consumer impact. The producer team or an administrator can request a refresh. On authenticated requests the key identifies the actor. Returns `201` with `{"changeset": ...}` and a new ID. |
 
 Checks and pending review details list any observed operations with missing consumer identities in `coverage_gaps`. Each affected service can include `migration_steps` with `interface_name`, `operation`, `code`, `path`, optional `field_path`, `message` and `action`. Review detail can include `conflict.details` with `kind` (`added`, `removed`, `changed` or `baseline`), `name` and `summary`.
 
@@ -310,26 +373,34 @@ For [signed checks](../guides/ci-cd.md#require-signed-consumer-checks), submit e
 
 The CLI shows the current value in `tessera changeset show <id>`. Pass it to `tessera changeset ack <id> --consumer checkout-svc --response approved --if-response <ID-or-none>`.
 
-```bash
-# Record a first response to a pending ChangeSet
-curl -s -X POST http://localhost:9440/api/v1/changesets/<changeset-id>/acknowledge \
-  -H "Content-Type: application/json" \
-  -d '{
-    "consumer_service_id": "checkout-svc",
-    "expected_acknowledgment_id": "none",
-    "response": "approved",
-    "actor": "bob",
-    "notes": "Updated client parser in PR#889"
-  }' | jq
+For an **unsigned** condition, this example records `ready` for the first
+time. Set `CONSUMER_ID` and `CHANGESET_ID` from the current assignment.
+Check that `previous_response_id` is `none`. Run with the consumer's
+credential only after it has reviewed the proposal. A producer credential
+cannot act on another team's behalf.
 
-# Force-publish in an emergency
-curl -s -X POST http://localhost:9440/api/v1/changesets/<changeset-id>/force-publish \
-  -H "Content-Type: application/json" \
-  -d '{
-    "actor": "alice",
-    "reason": "Urgent security fix CVE-2026-1042"
-  }' | jq
+```bash
+response_dir=$(mktemp -d)
+review_url="${TESSERA_URL%/}/api/v1/changesets/$CHANGESET_ID"
+jq -n --arg consumer "$CONSUMER_ID" '{
+  consumer_service_id: $consumer,
+  expected_acknowledgment_id: "none", response: "ready"
+}' >"$response_dir/ready.json"
+printf 'X-API-Key: %s\n' "$CONSUMER_KEY" |
+  curl -fsS --header @- -H 'Content-Type: application/json' \
+    --data-binary "@$response_dir/ready.json" "$review_url/acknowledge?view=brief"
 ```
+
+Save `acknowledgment_id`. If readiness changes while the review is
+pending, the consumer can submit `blocked` with that ID and an explanation
+in `notes`. Any replacement invalidates a previously issued producer
+confirmation token. For signed conditions use `approve-with-evidence` and
+bind the proof to the expected response ID. See
+[how to withdraw readiness](../getting-started/missing-orders.md#put-the-decision-in-the-hands-of-the-consumer).
+
+An administrator may use `force-publish` with a nonempty `reason`.
+The override remains distinguishable in the publication and audit log.
+It cannot satisfy the ordinary release verifier.
 
 ---
 

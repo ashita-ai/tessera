@@ -1,5 +1,16 @@
 # CI/CD & PR Gates
 
+Choose the decision your job needs to make. A green result at one stage can leave work open at the next.
+
+| Stage | What the job checks | Start here |
+| --- | --- | --- |
+| Pull request | The tracked diff against the intended base and the limits of the comparison | [Local review](#start-without-a-server) or [GitHub Action](#github-action-no-server-required) |
+| Consumer test | Each required test ran against the relevant consumer and producer builds | [Signed checks](#require-signed-consumer-checks) and [overlapping versions](#check-an-overlapping-deployment) |
+| Publication | The current proposal has the required decisions on that exact revision | [Publish a reviewed change](#publish-the-exact-reviewed-change) or [review an unchanged spec](#review-a-build-with-an-unchanged-spec) |
+| Deployment | The signed evidence, build outputs, live registry and protected policy still agree | [Pin a policy](#pin-a-deployment-policy) and [handle holds](#registry-holds) |
+
+[Try five deployment scenarios](../last-page.html#verify) to see which check stops an edited report, a returning worker, a rebuilt output or a withdrawn condition.
+
 ## Start without a server
 
 Run `tessera review --base origin/main --format json` in a checkout with the base revision available. The comparison includes all tracked changes in the working tree, including staged files. It checks schemas including tracked Protobuf imports, flags deletions and includes migration suggestions. Stage new files first. The command exits nonzero if checks fail or it finds a breaking change. Inspect `invalid_count` and `breaking_count` in the JSON report. This comparison uses the exact revision you provide.
@@ -115,6 +126,9 @@ Both commits must be available locally. Fetch enough history in your CI checkout
 Open **Recent changes** on the map in a single repository. The list starts at the pinned head or the local `HEAD` at request time. It compares each commit to its first parent and shows contract edits, Go JSON findings, missing HTTP registrations and incomplete checks. A merge appears once. Each request stops at 100 comparisons or the time limit. A shallow checkout can end sooner. Select a row to inspect its source references. A row with missing registrations automatically checks routes again. Other rows offer **Check HTTP routes**. The map stays on the original snapshot. Use `--head` to move the map too.
 
 ### Check JSON compatibility in Go
+
+Run the [shipping example](../getting-started/express.md) to compare the
+default and `--fail-on-wire` decisions against two live HTTP readers.
 
 Some messages only exist in source. A field rename can silently discard a nonzero value even when the decoder returns no error. To make these advisories block a job, run the following command.
 
@@ -616,6 +630,10 @@ available with `-f json`.
 
 ### Verify a publication before deployment
 
+[Try the offline exercise](verify-receipt.md) to check a real signed
+report from a disposable registry. Append a newline and compare the
+test plan with the signature check.
+
 Use `tessera check --evidence -f json` before submission to inspect which consumers require review and which calls were excluded. After publication, obtain the exact contract ID and receipt checksum from your trusted publication job or protected audit record. Save them independently of the downloaded file. A proposal checksum identifies only the proposal.
 
 ```sh
@@ -736,7 +754,7 @@ checks every case even when the page is short. Pass `next_offset` to
 `--offset` for the next page and use `--limit` to choose 1 to 50 rows.
 A missing or repeated case exits nonzero. A failed, skipped or invalid
 report stops the comparison. Two selectors resolving to the same case
-also stop the check. `reports_match` covers only local XML. Run
+also stop the check. `status: "reports_match"` covers only local XML. Run
 `release gate` to verify the signatures and current release conditions.
 
 - `require` accepts `authenticated`, `baseline`, `producer_confirmation`,
@@ -780,6 +798,8 @@ Use `release gate --require-caller-conditions` when each named caller must have 
 
 Use `--require-breaking-callers` on both `tessera check` and `tessera release gate` to require an active, specific link for **each breaking operation**. For example, removing two routes can leave one with no known callers. Even if every known caller has approved the other removal, this policy holds the release. An interface-wide break without a specific operation also stops this check. A compatible change needs no link under this policy.
 
+Try [a delayed client span](otel-setup.md#see-the-difference-in-one-command)
+to see which observation changes the decision.
 For runtime evidence, use `--require-breaking-traces` on both commands or
 include `breaking_traces` in a deployment policy. Each breaking operation
 needs at least one active OTLP caller with a client span linked to a server

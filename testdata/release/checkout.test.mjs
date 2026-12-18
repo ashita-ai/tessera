@@ -26,23 +26,32 @@ test("checkout reads a book", async () => {
   const startTimeUnixNano = now();
   const spans = [];
   function span(service, data) {
+    const attributes = [
+      { key: "http.request.method", value: { stringValue: "GET" } },
+      { key: "http.route", value: { stringValue: "/books/{id}" } },
+      { key: "http.response.status_code", value: { intValue: "200" } },
+    ];
     spans.push({
       resource: { attributes: [{ key: "service.name", value: { stringValue: service } }] },
-      scopeSpans: [{ spans: [{ traceId, name: "GET /books/{id}", startTimeUnixNano, endTimeUnixNano: now(), ...data }] }],
+      scopeSpans: [{ spans: [{ name: "GET /books/{id}", attributes, startTimeUnixNano, endTimeUnixNano: now(), ...data }] }],
     });
   }
   const server = createServer((req, res) => {
     if (req.method !== "GET" || req.url !== "/books/7") return res.writeHead(404).end();
+    const context = /^00-([0-9a-f]{32})-([0-9a-f]{16})-01$/.exec(req.headers.traceparent);
+    if (!context) return res.writeHead(400).end();
     res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify(body));
-    span("catalog", { spanId: spanId(), parentSpanId: parent, kind: 2 });
+    span(process.env.PRODUCER, { traceId: context[1], spanId: spanId(), parentSpanId: context[2], kind: 2 });
   });
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
   try {
-    const response = await fetch("http://127.0.0.1:" + server.address().port + "/books/7");
+    const response = await fetch("http://127.0.0.1:" + server.address().port + "/books/7", {
+      headers: { traceparent: "00-" + traceId + "-" + parent + "-01" },
+    });
     assert.equal(response.status, 200);
     const value = await response.json();
-    span("checkout", { spanId: parent, kind: 3 });
+    span("checkout", { traceId, spanId: parent, kind: 3 });
     writeFileSync("trace.json", JSON.stringify({ resourceSpans: spans }));
     const observed = { status: response.status, body: value };
     try {

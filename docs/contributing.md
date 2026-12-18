@@ -76,13 +76,58 @@ mkdocs build --strict
 2. Run the checks above. Explain the behavior change, test coverage and any upgrade steps in the PR.
 3. End the PR description with a `## Footnote` section containing 2–4 sentences of non-obvious trivia, fictional debate, a vegan recipe or a song parody. Do not reference tesserae.
 
-## Measuring discovery changes
+## Reproduce the examples
+
+Start in a source checkout with Node 22 and Git. These commands work before building Tessera. Each driver also accepts `--help`.
+
+```sh
+node scripts/last-page.mjs --http
+node scripts/release-demo.mjs --otlp
+node scripts/bookshop-demo.mjs --example rename
+```
+
+The first two commands print JSON. The last creates a temporary Git project and prints its path. Run `make build` from the Tessera checkout before comparing those examples with CLI or MCP results. Use the [delivery](getting-started/express.md) and [migration](guides/migrations.md) exercises to check actual response values and database rows alongside the review.
 
 The [interactive bookshop](bookshop.html) is a self-contained HTML file. After `make build`, run `node scripts/bookshop-demo.mjs --check` with Node 22 to verify seven examples, nine client and server combinations and a server rollback. The repair replay uses one MCP session to check which findings remain after each of four edits. To inspect the conditional failure, create a disposable checkout with `shop=$(node scripts/bookshop-demo.mjs --example optional)`. Compare `node --experimental-strip-types "$shop/try.mjs"` with `node --experimental-strip-types "$shop/try.mjs" --empty`. For a rollback use `--example reader` and compare the updated storefront with and without `--base`. The TypeScript client calls the Go handler over loopback. The script also verifies the CLI and MCP results. To refresh captured excerpts after an intentional change, run `node scripts/bookshop-demo.mjs --write` and review the diff. With Chrome installed and frontend dependencies available, `node frontend/browser/bookshop.mjs` exercises the walkthrough offline at desktop and phone widths.
 
 The [release walkthrough](release.html) demonstrates an OpenAPI addition that breaks a strict consumer. With Node 22 and the current binary, run `node scripts/release-demo.mjs --check` to replay four loopback requests, an OTLP trace, independent consumer approval and a deployment check against a disposable SQLite database. Use `--json` to inspect the selected fields or `--write` to refresh the HTML after reviewing a change. Run `node frontend/browser/release.mjs` for the offline Chrome checks. Use `node scripts/release-demo.mjs --browser` with a fresh frontend and binary build to exercise the signed publication in the running application. It opens the receipt at three widths, takes the page offline and checks a simulated mixed deployment against the recorded statement. The demo uses synthetic commit IDs for its two reader builds. The last stage opens a separate rollout review when a new consumer adds a condition. It checks both approvals, then withdraws one and verifies that the earlier decision can no longer clear deployment.
 
 With Node 22, `make test-client` calls every method of Tessera’s frontend API against a local fetch stub. It compares the resulting HTTP methods and normalized paths with the static scan. It also calls local MCP to check five property reads in React, including two reads of different fields from the same Go handler. It makes no requests to a running server. Add argument fixtures in `scripts/check-client.mjs` for methods that require structured inputs.
+
+Run `node --experimental-sqlite scripts/migration-demo.mjs` with Node 22
+for the [database rollout](guides/migrations.md). For PostgreSQL, run
+`node scripts/migration-demo.mjs --postgres` with the server tools on
+your path. The driver creates a disposable database in each mode.
+
+Run `bash scripts/shipping-demo.sh` to reproduce the
+[Go reader exercise](getting-started/express.md). It compares one MCP
+request with the default and stricter CLI reviews, then checks sixteen
+POST responses and two control requests against compiled snapshots.
+
+Use `node scripts/release-demo.mjs --traces` to reproduce the
+[trace coverage table](guides/otel-setup.md). The fixture sends a
+`traceparent` header over loopback. The replay changes delivery order,
+timestamps and trace IDs to test which observations can affect a release.
+Use `--otlp` to print a single unmodified batch. The Collector example is
+optional. The automated check uses the embedded HTTP receiver directly.
+
+The [missing orders example](last-page.html) uses the same five IDs in
+every test. Run `node scripts/last-page.mjs --http` to check the HTTP
+behavior alone, then `node scripts/last-page.mjs --check` to compare the
+page with a fresh authenticated replay. Inspect `--json` before updating
+the embedded capture with `--write`. The example verifies the IDs in
+order, the server build on each page and the consumer's current signature.
+Use `node frontend/browser/last-page.mjs` with Chrome and the frontend
+dependencies installed to check the controls at four widths. Inspect
+`review.trials` in the JSON to compare matching test counts, offline
+verification and live deployment checks. When Billing removes its rule,
+only the live check should change.
+The check also verifies a saved receipt after shutdown and rejects a
+modified JUnit file with the same passing cases. Run
+`node scripts/last-page.mjs --evidence` to retain just the
+[offline verification files](guides/verify-receipt.md).
+
+## Measuring discovery changes
 
 Run `make test-route-behavior` with Node 22 for an independent check on Go registration alerts. It builds two disposable `net/http` servers from a fixed driver, sends each old request to both over loopback, and then asks the local MCP server to review the change. It scores every exercised operation, including those with no Tessera finding. A failed request is a former 204 that now returns 404 or 405. Read `tp` and `fn` for the alerts and misses on these failures, `fp` and `tn` for the alerts and quiet cases on unchanged behavior. The generated cases fail the check on any mismatch.
 
