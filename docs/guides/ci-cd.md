@@ -263,6 +263,24 @@ tessera publish --check-token "$(jq -er '.check_token' verdict.json)"
 
 The server rechecks the submission while holding the publication lock. A different baseline, payload, outcome or affected consumer set stops publication. Run a new check and review the new result. Changing only traffic counts does not invalidate a check. The token does not grant permissions. The CLI refuses an empty token, an older server with no token support and attempts to combine this option with `--force`.
 
+### Verify a publication before deployment
+
+Use `tessera check --evidence -f json` before submission to inspect which consumers require review and which calls were excluded. After publication, obtain the exact contract ID and receipt checksum from your trusted publication job or protected audit record. Save them independently of the downloaded file. A proposal checksum identifies only the proposal.
+
+```sh
+tessera release show --contract "$CONTRACT_ID" -f json > receipt.json
+tessera release verify --file receipt.json \
+  --contract "$CONTRACT_ID" --sha256 "$RECEIPT_SHA256" \
+  --require-authenticated --require-baseline \
+  --commit "$GIT_SHA" --spec orders.yaml --consumer "$BILLING_ID"
+```
+
+The second command runs offline. It always checks the pinned digest, contract ID, publication status, recorded coverage gaps and blocking approvals. A proposal or override fails even with the correct digest. Repeat `--consumer` for each service that **must** have explicitly approved this publication. This also rejects automatic publication when any named approval is absent. An approval covers the atomic submission.
+
+Use `--require-authenticated` to require the recorded proposal or publishing credential and each approval credential. An auth-disabled demo lacks that provenance. Use `--require-baseline` to reject first publications and unreadable previous versions. Pass `--commit-sha` at publication to record a commit for comparison. The submitter supplies this value. The `--spec` check compares exact submitted bytes, including whitespace. For a bundled Protobuf contract, use the submitted bundle. Keep the exported JSON in its original field order.
+
+A digest cannot authenticate its own source. Taking the expected digest from the file being checked defeats substitution detection. This check makes a statement about a recorded publication. Before rolling out, confirm the intended environment, current active version and identity of the artifact being deployed. Receipt verification does not run consumer tests or enforce an external deployment by itself.
+
 ### Handle a stale review in automation
 
 With `--format json`, command results go to stdout. Operational errors go to stderr as a JSON object with an `error` message, a `code` when available and a numeric `status` for structured HTTP errors. Both the local publication check and the final server check report `CHECK_STALE`. A failed policy verdict such as a breaking change stays on stdout and exits nonzero.

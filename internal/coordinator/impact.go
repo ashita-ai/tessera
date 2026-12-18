@@ -12,6 +12,8 @@ import (
 )
 
 type consumerEvidence struct {
+	release         ReleaseEvidence
+	known           map[operationScope]bool
 	hasDependencies bool
 	hasTraffic      bool
 	gaps            []string
@@ -57,10 +59,9 @@ func (c *Coordinator) computeAffectedServices(ctx context.Context, producerServi
 	if err != nil {
 		return nil, evidence, err
 	}
-	requirements := reviewRequirements(deps, changes)
-	if len(all) == 0 && len(requirements) == 0 {
-		return []domain.AffectedService{}, evidence, nil
-	}
+	changed := indexChanges(changes)
+	requirements := reviewRequirements(deps, changed)
+	builder := newEvidenceBuilder(deps)
 
 	// Traces can precede publication. A concrete path may match a literal
 	// on another interface more closely than a broken template. Also scope
@@ -87,6 +88,7 @@ func (c *Coordinator) computeAffectedServices(ctx context.Context, producerServi
 		return nil, evidence, err
 	}
 	evidence = analyzeCoverage(deps, observed, brokenOps, activeOps)
+	builder.observe(observed, activeOps, changed, evidence.known)
 	type consumerAgg struct {
 		ops     map[string]bool
 		sources map[string]bool
@@ -120,6 +122,7 @@ func (c *Coordinator) computeAffectedServices(ctx context.Context, producerServi
 		if dep.Status == domain.DepRejected {
 			continue
 		}
+		builder.consider(dep, changed, activeOps)
 		candidates := all
 		if dep.OperationKey != "*" {
 			candidates = slices.Concat(brokenOps[dep.OperationKey], brokenOps[""])
@@ -130,6 +133,9 @@ func (c *Coordinator) computeAffectedServices(ctx context.Context, producerServi
 		for _, req := range requirements[dep.ConsumerServiceID] {
 			if dep.InterfaceID == req.InterfaceID && dep.OperationKey == req.Operation {
 				agg = aggregate(dep.ConsumerServiceID)
+				row := builder.dependency(dep, req.InterfaceID, req.InterfaceName, req.Operation)
+				row.Disposition = "release_condition"
+				row.ConditionID = req.ID
 				step := requirementStep(req)
 				info := agg.steps[step]
 				if dep.Source == domain.SourceStatic && dep.CallSite != "" && (info.site == "" || dep.CallSite < info.site) {
@@ -154,7 +160,15 @@ func (c *Coordinator) computeAffectedServices(ctx context.Context, producerServi
 			// A wildcard relationship or a shared key may have a different
 			// response on each operation and interface. Only filter against
 			// the actual baseline that would be broken.
-			if activeOps.excludes(operationScope{candidate.interfaceID, op}, ch, dep.UsedFields) {
+			excluded := activeOps.excludes(operationScope{candidate.interfaceID, op}, ch, dep.UsedFields)
+			// Only record operation keys from the contract. Unmatched
+			// telemetry may contain a concrete URL, even on a scoped link.
+			key := op
+			if candidate.operation == "" && !activeOps.contains(candidate.interfaceID, op) {
+				key = ""
+			}
+			builder.dependency(dep, candidate.interfaceID, candidate.name, key).track(ch, excluded)
+			if excluded {
 				continue
 			}
 			if agg == nil {
@@ -216,6 +230,7 @@ func (c *Coordinator) computeAffectedServices(ctx context.Context, producerServi
 		}
 		return out[i].ServiceName < out[j].ServiceName
 	})
+	evidence.release = builder.finish()
 	return out, evidence, nil
 }
 
@@ -274,6 +289,7 @@ func analyzeCoverage(deps []domain.ServiceDependency, observed []domain.Observed
 			}
 		}
 	}
+	evidence.known = known
 	evidence.gaps = mapKeys(gaps)
 	return evidence
 }
@@ -346,6 +362,7 @@ func reconcileDependencies(deps []domain.ServiceDependency, active *activeOperat
 				} {
 					if projection, ok := declared[candidate]; ok {
 						match.UsedFields = projection.UsedFields
+						match.DeclarationID = projection.ID
 						break
 					}
 				}

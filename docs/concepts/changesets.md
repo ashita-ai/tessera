@@ -23,6 +23,25 @@ An unchanged contract creates no review. Field projections can narrow ordinary b
 
 Releases are enforced by the Tessera server. Use the server check in CI and require publication before deployment if the deployment depends on consumer consent. A purely local Git review has no authority over the shared release state. Deploy the upgraded server on all writers before enabling conditions. Older writers cannot enforce them.
 
+## Release evidence
+
+Open **Release evidence** on a ChangeSet to inspect a recorded decision. The proposal preserves the evidence when review opened. The publication takes a separate snapshot under the producer lock. Compare the two, especially after new callers or traces appear. For **current** decisions read the live review. Refreshing or rebasing creates a separate proposal with a new ID.
+
+Suppose the orders service removes `currency`. Billing declares that it reads `currency` and needs review. A second client declares only `id`. When the baseline confirms that projection, the record shows the excluded field and the exact declaration used to narrow the second client's impact. An explicit release condition can still require approval. A missing or unrecognized projection cannot justify excluding the client.
+
+| Recorded evidence | Interpretation |
+|---|---|
+| `declared` | The consumer specified its scope. A declared wildcard covers every operation in scope. |
+| `static` | A code or configuration link. A call site can support a candidate dependency. A scanner wildcard leaves operation usage unknown. |
+| `otlp` | A caller-side observation. A route template can match multiple interfaces. |
+| `server` | Traffic at a contract operation. Even with candidate callers, the individual requests have no verified caller identity here. |
+
+Never sum traffic across rows. One observation can match more than one operation or overlap another source. A server observation without a known caller on a breaking operation can block publication. A service-only static or telemetry link cannot close that gap. Look at unmatched observations and unreadable baselines before drawing conclusions from a quiet report.
+
+The receipt lists each required consumer, the team responsible at decision time, conditions, response ID, audit event and authenticated credential when available. A key identifies a credential. It cannot prove which person was using it or whether a test passed. An override remains visible as `overridden` and leaves unmet obligations intact. The audit event holds the override reason.
+
+Use **Download receipt** to keep the original JSON. Treat the record as private. It contains operation keys, service and team IDs, field names, call sites, observations and key IDs. Specifications appear as hashes. [Verify a publication before deployment](../guides/ci-cd.md#verify-a-publication-before-deployment).
+
 ## Lifecycle Overview
 
 ```mermaid

@@ -620,7 +620,14 @@ export interface ReviewAction {
   path: string;
 }
 
+export interface ReceiptRef {
+  id: string;
+  sha256: string;
+}
+
 export interface ChangeSetDetailResponse {
+  proposal_receipt?: ReceiptRef;
+  publication_receipt?: ReceiptRef;
   next_action?: ReviewAction;
   changeset: ChangeSet;
   acknowledgments: Acknowledgment[];
@@ -971,7 +978,7 @@ export class ApiError extends Error {
   }
 }
 
-async function req<T>(path: string, init?: RequestInit): Promise<T> {
+async function req<T>(path: string, init?: RequestInit, responseType?: "text"): Promise<T> {
   const started = generation;
   const protectedPath = path.startsWith("/api/");
   const authenticated = protectedPath && apiKey !== "";
@@ -1003,6 +1010,9 @@ async function req<T>(path: string, init?: RequestInit): Promise<T> {
   }
   if (res.status === 204) {
     return undefined as T;
+  }
+  if (responseType === "text") {
+    return await res.text() as T;
   }
   return res.json();
 }
@@ -1231,6 +1241,8 @@ export const api = {
   // ChangeSets
   listChangeSets: (params?: { service_id?: string; participant_id?: string; status?: string; q?: string; limit?: number; offset?: number }) =>
     req<{ changesets: ChangeSet[] }>(`/api/v1/changesets${buildQuery(params ?? {})}`),
+  // Keep the original export for offline checks, including large integers and escapes.
+  getReceipt: (id: string) => req<string>(`/api/v1/releases/${encodeURIComponent(id)}`, {}, "text"),
   getChangeSet: (id: string) => req<ChangeSetDetailResponse>(`/api/v1/changesets/${encodeURIComponent(id)}`),
   acknowledgeChangeSet: (
     id: string,

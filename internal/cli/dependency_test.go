@@ -74,19 +74,70 @@ func TestCLIReleaseCondition(t *testing.T) {
 		t.Fatal(text)
 	}
 	spec("type Query { order(currency: String): String }")
-	out, err := runCLI(t, append([]string{"check"}, input...)...)
-	if !errors.Is(err, ErrReviewRequired) || !strings.Contains(out, "CONSUMER_REVIEW") {
+	out, err := runCLI(t, append([]string{"check", "--evidence"}, input...)...)
+	if !errors.Is(err, ErrReviewRequired) || !strings.Contains(out, "CONSUMER_REVIEW") || !strings.Contains(out, `"disposition": "release_condition"`) {
 		t.Fatalf("compatible edit %v %s", err, out)
 	}
-	if err := json.Unmarshal([]byte(cli(append([]string{"publish"}, input...)...)), &pub); err != nil || pub.ChangeSet == nil {
+	if err := json.Unmarshal([]byte(cli(append([]string{"publish", "--commit-sha", "abc123"}, input...)...)), &pub); err != nil || pub.ChangeSet == nil {
 		t.Fatal(pub, err)
 	}
 	if text := cli("changeset", "show", pub.ChangeSet.ID); !strings.Contains(text, "operation_change") || strings.Contains(text, "Breaking") {
 		t.Fatal(text)
 	}
+	proposal := cli("release", "show", "--changeset", pub.ChangeSet.ID, "--proposed", "-f", "json")
+	if _, err := runCLI(t, "release", "show", "--changeset", pub.ChangeSet.ID); err == nil {
+		t.Fatal("unexpected publication")
+	}
 	if text := cli("changeset", "ack", pub.ChangeSet.ID, "--consumer", "checkout", "--response", "approved", "--if-response", "none", "-f", "json"); !strings.Contains(text, `"published"`) {
 		t.Fatal(text)
 	}
+	raw := cli("release", "show", "--changeset", pub.ChangeSet.ID, "-f", "json")
+	r, err := coordinator.DecodeReceipt([]byte(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := r.Document.Interfaces[0].ContractID
+	if other := cli("release", "show", "--contract", id, "-f", "json"); other != raw {
+		t.Fatal("inconsistent lookup")
+	}
+	if text := cli("release", "show", "--receipt", r.ID); !strings.Contains(text, "release_condition") || !strings.Contains(text, "approved") {
+		t.Fatal(text)
+	}
+	// Verification must be independent of the running server.
+	srv.Close()
+	save := func(body string) {
+		t.Helper()
+		if err := os.WriteFile("receipt.json", []byte(body), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	save(raw)
+	verify := []string{"release", "verify", "--file", "receipt.json", "--contract", id, "--sha256", r.SHA256, "--require-baseline", "--consumer", "checkout", "--commit", "abc123", "--spec", "shop.graphql"}
+	cli(verify...)
+	reject := func(extra ...string) {
+		t.Helper()
+		if out, err := runCLI(t, append(verify, extra...)...); err == nil {
+			t.Fatal("unexpected verification", out)
+		}
+	}
+	reject("--consumer", "control")
+	reject("--contract", "other")
+	reject("--sha256", strings.Repeat("0", 64))
+	reject("--require-authenticated")
+	reject("--commit", "different")
+	reject("--commit", "")
+	for _, altered := range []string{
+		proposal, strings.Replace(raw, "approved", "overridden", 1),
+		strings.Replace(raw, "{", `{"unknown":true,`, 1),
+		strings.Replace(raw, "{", `{"id":"other",`, 1),
+		raw + "{}", raw[:len(raw)/2],
+	} {
+		save(altered)
+		reject()
+	}
+	save(raw)
+	spec("type Query { order: String }")
+	reject()
 }
 
 func TestReleaseConditionAgainstOlderServer(t *testing.T) {

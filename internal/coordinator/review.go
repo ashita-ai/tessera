@@ -18,6 +18,8 @@ import (
 // Review presents the immutable proposal alongside current evidence. Only
 // pending reviews can conflict. Historical reviews keep their original scope.
 type Review struct {
+	ProposalReceipt        *ReceiptRef             `json:"proposal_receipt,omitempty"`
+	PublicationReceipt     *ReceiptRef             `json:"publication_receipt,omitempty"`
 	ReplacesChangeSetID    string                  `json:"replaces_changeset_id,omitempty"`
 	ReplacementChangeSetID string                  `json:"replacement_changeset_id,omitempty"`
 	CoverageGaps           []string                `json:"coverage_gaps,omitempty"`
@@ -216,12 +218,15 @@ func (c *Coordinator) getReview(ctx context.Context, id string) (*Review, error)
 	// The creation and withdrawal events belong to the same transaction
 	// as the replacement. Query each action directly so a long history of
 	// responses cannot push the link out of the first page of audit events.
-	link := func(action, field string) (string, error) {
+	link := func(action, field string, ref **ReceiptRef) (string, error) {
 		events, err := c.store.ListAuditEvents(ctx, store.AuditFilter{
 			EntityType: "changeset", EntityID: cs.ID, Action: action, Limit: 1,
 		})
 		if err != nil || len(events) == 0 {
 			return "", err
+		}
+		if ref != nil {
+			*ref = receiptRef(events[0])
 		}
 		linked, _ := events[0].Payload[field].(string)
 		if linked == cs.ID {
@@ -229,11 +234,20 @@ func (c *Coordinator) getReview(ctx context.Context, id string) (*Review, error)
 		}
 		return linked, nil
 	}
-	if r.ReplacesChangeSetID, err = link("changeset.created", "replaces_changeset_id"); err != nil {
+	if r.ReplacesChangeSetID, err = link("changeset.created", "replaces_changeset_id", &r.ProposalReceipt); err != nil {
 		return nil, err
 	}
+	if cs.Status == domain.ChangeSetPublished {
+		action := "changeset.published"
+		if cs.ForcePublished {
+			action = "changeset.force_published"
+		}
+		if _, err = link(action, "", &r.PublicationReceipt); err != nil {
+			return nil, err
+		}
+	}
 	if cs.Status == domain.ChangeSetWithdrawn {
-		if r.ReplacementChangeSetID, err = link("changeset.withdrawn", "replacement_changeset_id"); err != nil {
+		if r.ReplacementChangeSetID, err = link("changeset.withdrawn", "replacement_changeset_id", nil); err != nil {
 			return nil, err
 		}
 	}

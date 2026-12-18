@@ -102,7 +102,12 @@ curl -s -X POST http://localhost:9440/api/v1/services/orders-api/interfaces \
 | `POST` | `/api/v1/services/{id}/publish` | Publish interfaces atomically. Returns `201` (`published` / `force_published`), `202` (`proposal_created` with `changeset`), or `200` (`no_change` or `proposal_existing` on an identical retry). |
 | `GET` | `/api/v1/interfaces/{id}/contracts` | List immutable contract version history for an interface. |
 | `GET` | `/api/v1/contracts/{id}` | Fetch a specific contract version including `raw_spec`, `operations`, and `guarantees`. |
+| `GET` | `/api/v1/contracts/{id}/release` | Read the recorded publication for one exact contract version. Several contracts can share one receipt. |
+| `GET` | `/api/v1/changesets/{id}/release` | Read the published decision. Request `?phase=proposed` for the original proposal. A pending or withdrawn review has no publication. |
+| `GET` | `/api/v1/releases/{id}` | Read a receipt by its audit event ID. See [verification](../guides/ci-cd.md#verify-a-publication-before-deployment). |
 | `POST` | `/api/v1/diff` | Stateless protocol-native + SLO diff between `old_spec`/`new_spec` and optional `old_guarantees`/`new_guarantees`. |
+
+Pass `"include_evidence": true` on a check to include links, observations and field exclusions. The extra output leaves the check token unchanged. A new proposal or publication returns a `receipt` reference with `id` and `sha256`. A ChangeSet detail response can contain `proposal_receipt` and `publication_receipt`. Each receipt records the decision in the same transaction as its audit event. A lookup returns 404 if that phase has no record, including historical releases made before receipts. Never substitute today's topology. A checksum mismatch returns 409 `RECEIPT_INVALID`.
 
 Specify `?environment=staging` on check or publish to resolve a service ID or name within staging. A missing match returns 404. The CLI sends the manifest environment when supplied. Use `--environment` to select it explicitly for `check`, `publish` or `changeset ack`.
 

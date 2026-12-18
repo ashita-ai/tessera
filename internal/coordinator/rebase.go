@@ -42,11 +42,11 @@ func (c *Coordinator) PreviewRebase(ctx context.Context, id string, choices Reba
 		if err != nil {
 			return nil, err
 		}
-		return snapshot.previewRebase(ctx, cs, choices)
+		return snapshot.previewRebase(ctx, cs, choices, false)
 	})
 }
 
-func (c *Coordinator) previewRebase(ctx context.Context, cs *domain.ChangeSet, choices RebaseChoices) (*RebasePreview, error) {
+func (c *Coordinator) previewRebase(ctx context.Context, cs *domain.ChangeSet, choices RebaseChoices, includeEvidence bool) (*RebasePreview, error) {
 	a, err := c.assess(ctx, cs)
 	if err != nil {
 		return nil, err
@@ -67,7 +67,7 @@ func (c *Coordinator) previewRebase(ctx context.Context, cs *domain.ChangeSet, c
 			return nil, domain.InvalidInput("a rebase choice must select at least one path")
 		}
 	}
-	in := PublishInput{ServiceID: cs.ServiceID}
+	in := PublishInput{ServiceID: cs.ServiceID, IncludeEvidence: includeEvidence}
 	preview := &RebasePreview{}
 	for _, ch := range a.changes {
 		sub := InterfaceSubmission{InterfaceName: ch.InterfaceName, Protocol: ch.Protocol, RawSpec: ch.RawSpec, Guarantees: ch.Guarantees, CompatibilityMode: ch.CompatibilityMode, Version: ch.ProposedVersion}
@@ -187,7 +187,7 @@ func (c *Coordinator) RebaseChangeSet(ctx context.Context, id, token, actor stri
 	}
 	var replacement *domain.ChangeSet
 	_, err := c.withPending(ctx, id, "", func(tx *Coordinator, old *domain.ChangeSet) error {
-		preview, err := tx.previewRebase(ctx, old, choices)
+		preview, err := tx.previewRebase(ctx, old, choices, true)
 		if err != nil {
 			return err
 		}
@@ -197,7 +197,7 @@ func (c *Coordinator) RebaseChangeSet(ctx context.Context, id, token, actor stri
 		check := preview.Check
 		// The merge creates a new document. Preserve the PR link, but the
 		// submitted commit describes only the original review.
-		replacement, err = tx.replaceReview(ctx, old, actor, "", check.ChangeType, changedInterfaces(check.Changes), check.AffectedServices)
+		replacement, err = tx.replaceReview(ctx, old, actor, "", check, changedInterfaces(check.Changes))
 		return err
 	})
 	if err != nil {

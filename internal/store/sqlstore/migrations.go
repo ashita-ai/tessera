@@ -232,6 +232,19 @@ var schemaStatements = []string{
 	`CREATE INDEX IF NOT EXISTS idx_audit_entity ON audit_events(entity_type, entity_id)`,
 	`CREATE INDEX IF NOT EXISTS idx_audit_occurred ON audit_events(occurred_at DESC)`,
 
+	`CREATE TABLE IF NOT EXISTS release_receipts (
+		id TEXT PRIMARY KEY REFERENCES audit_events(id),
+		changeset_id TEXT REFERENCES changesets(id),
+		phase TEXT NOT NULL CHECK (phase IN ('proposed','published')),
+		sha256 TEXT NOT NULL,
+		document TEXT NOT NULL,
+		UNIQUE (changeset_id, phase)
+	)`,
+	`CREATE TABLE IF NOT EXISTS release_contracts (
+		contract_id TEXT PRIMARY KEY REFERENCES contracts(id),
+		receipt_id TEXT NOT NULL REFERENCES release_receipts(id)
+	)`,
+
 	`CREATE TABLE IF NOT EXISTS api_keys (
 		id TEXT PRIMARY KEY,
 		key_hash TEXT NOT NULL UNIQUE,

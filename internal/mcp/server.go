@@ -297,6 +297,8 @@ func (s *Server) callTool(ctx context.Context, name string, args map[string]any)
 		return fallback
 	}
 	switch name {
+	case "tessera_release":
+		return s.release(ctx, args, integer("limit", 5), integer("offset", 0))
 	case "tessera_inspect_service":
 		return inspectService(ctx, s.store, serviceID, integer("limit", 20), integer("offset", 0), str("operation_filter"), integer("max_operations", 25))
 	case "tessera_blast_radius":
@@ -313,10 +315,14 @@ func (s *Server) callTool(ctx context.Context, name string, args map[string]any)
 			sub.ExpectedContractID = &id
 		}
 		result, err := s.coordinator.Check(ctx, coordinator.PublishInput{
-			ServiceID: serviceID, Interfaces: []coordinator.InterfaceSubmission{sub},
+			IncludeEvidence: args["include_evidence"] == true, ServiceID: serviceID, Interfaces: []coordinator.InterfaceSubmission{sub},
 		})
 		if err != nil {
 			return nil, err
+		}
+		if e := result.Evidence; e != nil && len(e.Rows) > 10 {
+			e.OmittedRows = len(e.Rows) - 10
+			e.Rows = e.Rows[:10]
 		}
 		if args["require_baseline"] == true && len(result.MissingBaselines) > 0 {
 			result.SafeToShip = false

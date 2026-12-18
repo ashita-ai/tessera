@@ -78,6 +78,7 @@ var tools = []toolSpec{
 			"expected_contract_id": textArg("Active contract ID from tessera_inspect_service. A mismatch returns CHECK_STALE. Empty string expects no active contract."),
 			"require_baseline":     flagArg("If no active version exists, return safe_to_ship=false instead of treating this as an initial publication."),
 			"compact":              compactArg,
+			"include_evidence":     flagArg("Include the first ten decision evidence rows and an omitted count. Counts can overlap."),
 		}, "service", "interface_name", "protocol", "raw_spec"),
 	},
 	{
@@ -89,6 +90,23 @@ var tools = []toolSpec{
 		Name:        "tessera_get_changeset",
 		Description: "Start with action_only to identify the next verification or owner decision. Re-read the full review for responses, conflicts, coverage gaps and migration steps before acting.",
 		InputSchema: schema(map[string]any{"changeset_id": textArg("ID from tessera_pending_changesets."), "compact": compactArg, "action_only": flagArg("Return the current next_action and proposal identity only. A decision is not permission to act.")}, "changeset_id"),
+	},
+	{
+		Name:        "tessera_release",
+		Description: "Explain a recorded release. Supply exactly one contract_id, changeset_id or receipt_id. Counts of unmet requirements cover the full decision. Evidence rows may overlap. Do not sum traffic. Use next_arguments for more.",
+		InputSchema: schema(map[string]any{
+			"contract_id":     textArg("Exact contract ID from tessera_inspect_service."),
+			"changeset_id":    textArg("Review ID. Defaults to the publication, never a pending proposal."),
+			"receipt_id":      textArg("Immutable receipt ID from a review, publication or audit event."),
+			"phase":           map[string]any{"type": "string", "enum": []string{"proposed", "published"}, "description": "With changeset_id only."},
+			"expected_sha256": textArg("Fail if the recorded checksum differs."),
+			"section":         map[string]any{"type": "string", "enum": []string{"evidence", "obligations", "interfaces", "coverage_gaps"}, "default": "evidence"},
+			"consumer_id":     textArg("Exact consumer ID for evidence or obligations."),
+			"operation":       textArg("Exact evidence operation key."),
+			"interface_id":    textArg("Exact evidence interface ID."),
+			"limit":           map[string]any{"type": "integer", "minimum": 1, "maximum": 50, "default": 5},
+			"offset":          offsetArg,
+		}),
 	},
 	{
 		Name:        "tessera_pending_changesets",

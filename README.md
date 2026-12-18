@@ -73,7 +73,7 @@ Try asking your agent this question.
 
 **Separate checkouts or API files?** Repeat `--local` for each input. [Trace across projects](docs/guides/mcp-agents.md#trace-across-projects) with `tessera_preflight`, `tessera_context`, `tessera_impact` and `tessera_plan`. These tools also work on a folder before the first commit. Start a new session with one Git checkout for comparisons.
 
-For shared deployments, use `POST /mcp`. Inspect a service and its current contract before checking a candidate. With a pending proposal, `tessera_get_changeset` accepts `action_only: true`. The result names one next action, its owner when known and what to verify. A stale baseline takes precedence over a request for approval. [Agent guide and examples](docs/guides/mcp-agents.md)
+For shared deployments, use `POST /mcp`. Inspect a service and its current contract before checking a candidate. With a pending proposal, `tessera_get_changeset` accepts `action_only: true`. The result names one next action, its owner when known and what to verify. A stale baseline takes precedence over a request for approval. After publication, pass the contract ID to `tessera_release` to see [the recorded evidence and consumer approvals](docs/concepts/changesets.md#release-evidence). [Agent guide and examples](docs/guides/mcp-agents.md)
 
 ## Start with your repository
 

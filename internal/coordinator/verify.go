@@ -1,0 +1,107 @@
+package coordinator
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"slices"
+
+	"github.com/ashita-ai/tessera/internal/domain"
+)
+
+// DecodeReceipt accepts Tessera's exported JSON with optional formatting.
+// Reject duplicate keys, aliases, unknown fields and reordering instead of
+// silently normalizing an ambiguous export before checking its digest.
+func DecodeReceipt(raw []byte) (*ReleaseReceipt, error) {
+	var compact bytes.Buffer
+	var r ReleaseReceipt
+	if json.Compact(&compact, raw) != nil || json.Unmarshal(raw, &r) != nil || r.Document.Version != 1 {
+		return nil, fmt.Errorf("expected a complete version 1 release receipt")
+	}
+	encoded, err := json.Marshal(r)
+	if err != nil || !bytes.Equal(compact.Bytes(), encoded) {
+		return nil, fmt.Errorf("unexpected receipt encoding. Use the original JSON from Tessera")
+	}
+	b, err := json.Marshal(r.Document)
+	if err != nil || r.ID == "" || r.ID != r.Document.ID || checksum(b) != r.SHA256 {
+		return nil, fmt.Errorf("receipt identity or document checksum mismatch")
+	}
+	return &r, nil
+}
+
+// ReleasePolicy pins a deployment to an independently retained checksum.
+// A receipt alone cannot establish the trustworthiness of its own issuer.
+type ReleasePolicy struct {
+	SHA256, ContractID, CommitSHA, SourceSHA256 string
+	RequireBaseline, RequireAuthenticated       bool
+	Consumers                                   []string
+}
+
+func (r ReleaseReceipt) Verify(p ReleasePolicy) error {
+	d := r.Document
+	b, err := json.Marshal(d)
+	if err != nil || d.Version != 1 || r.ID == "" || d.ID != r.ID || r.SHA256 != p.SHA256 || checksum(b) != p.SHA256 {
+		return fmt.Errorf("release does not match the pinned receipt")
+	}
+	if d.Phase != "published" || (d.Decision != "automatic" && d.Decision != "approved") {
+		return fmt.Errorf("expected a publication without override, got %s", d.Decision)
+	}
+	if p.CommitSHA != "" && p.CommitSHA != d.CommitSHA {
+		return fmt.Errorf("publication does not match the expected commit")
+	}
+	if len(d.CoverageGaps) > 0 || d.Evidence.UnknownCallers || d.Evidence.OmittedRows > 0 {
+		return fmt.Errorf("publication has unresolved coverage gaps")
+	}
+	if p.RequireBaseline && len(d.Evidence.UnreadableBaselines) > 0 {
+		return fmt.Errorf("publication replaces an unreadable baseline")
+	}
+	if p.RequireAuthenticated {
+		author := d.AuthenticatedBy
+		if author == nil || author.KeyID == "" || author.TeamID == "" {
+			return fmt.Errorf("missing authenticated publication")
+		}
+		if d.Decision == "approved" {
+			author = d.ProposedBy
+			if d.Proposal == nil || author == nil || author.KeyID == "" || author.TeamID == "" {
+				return fmt.Errorf("missing authenticated proposal")
+			}
+		}
+		if !author.Admin && (author.TeamID != d.OwnerTeamID || d.OwnerTeamID == "") {
+			return fmt.Errorf("proposal does not match the producer team credential")
+		}
+	}
+	found := false
+	for _, i := range d.Interfaces {
+		if p.RequireBaseline && (i.BaselineVersion == "" || i.BaselineContractID == "") {
+			return fmt.Errorf("publication includes an initial contract")
+		}
+		if p.ContractID != "" && i.ContractID == p.ContractID {
+			if p.SourceSHA256 != "" && p.SourceSHA256 != i.SourceSHA256 {
+				return fmt.Errorf("specification differs from the published input")
+			}
+			found = true
+		}
+	}
+	if !found {
+		return fmt.Errorf("expected contract is absent from publication")
+	}
+	approved := []string{}
+	for _, o := range d.Obligations {
+		if !o.Satisfied || o.Response != domain.AckApproved || o.ResponseID == "" {
+			if o.Blocking {
+				return fmt.Errorf("consumer approval missing for %s", o.ConsumerID)
+			}
+			continue
+		}
+		if p.RequireAuthenticated && (o.ResponseEventID == "" || o.AuthenticatedBy == nil || o.AuthenticatedBy.KeyID == "" || o.OwnerTeamID == "" || o.AuthenticatedBy.TeamID != o.OwnerTeamID) {
+			return fmt.Errorf("missing consumer team credential for %s", o.ConsumerID)
+		}
+		approved = append(approved, o.ConsumerID)
+	}
+	for _, id := range p.Consumers {
+		if id == "" || !slices.Contains(approved, id) {
+			return fmt.Errorf("required consumer %q did not approve this publication", id)
+		}
+	}
+	return nil
+}
