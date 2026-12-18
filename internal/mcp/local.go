@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"io"
+
+	"github.com/ashita-ai/tessera/internal/usage"
 )
 
 // LocalProject is bound at process startup. No MCP request can select a
@@ -127,11 +129,11 @@ type WatchRequest struct {
 
 // ServeLocal exposes only repository tools over the initiating process's
 // pipes. The database-backed HTTP server never receives a LocalProject.
-func ServeLocal(ctx context.Context, r io.Reader, w io.Writer, project LocalProject) error {
+func ServeLocal(ctx context.Context, r io.Reader, w io.Writer, project LocalProject, observe usage.Observer) error {
 	if project == nil {
 		return fmt.Errorf("missing local project")
 	}
-	return (&Server{local: project}).ServeStdio(ctx, r, w)
+	return (&Server{local: project}).ServeStdio(ctx, r, w, observe)
 }
 
 func (s *Server) availableTools() []toolSpec {

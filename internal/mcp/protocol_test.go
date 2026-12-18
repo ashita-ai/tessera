@@ -22,7 +22,7 @@ func TestReadOnlyToolsAndNegotiation(t *testing.T) {
 {"jsonrpc":"2.0","id":6,"method":"initialize","params":{"protocolVersion":"future-version"}}
 {"jsonrpc":"2.0","id":7,"method":"initialize","params":{"protocolVersion":"2024-11-05"}}`
 	var out bytes.Buffer
-	if err := s.ServeStdio(t.Context(), strings.NewReader(requests), &out); err != nil {
+	if err := s.ServeStdio(t.Context(), strings.NewReader(requests), &out, nil); err != nil {
 		t.Fatal(err)
 	}
 	lines := strings.Split(strings.TrimSpace(out.String()), "\n")

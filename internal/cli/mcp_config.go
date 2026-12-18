@@ -23,6 +23,7 @@ import (
 
 type mcpConfigOptions struct {
 	GitRoot         bool
+	RecordUsage     bool
 	LocalPaths      []string
 	SingleDir       bool
 	WorkspaceFile   string
@@ -139,6 +140,9 @@ func loopbackDockerHint(raw string) string {
 }
 
 func appendMCPExtraArgs(args []string, opts mcpConfigOptions) []string {
+	if opts.RecordUsage {
+		args = append(args, "--record-usage")
+	}
 	if opts.Base != "" {
 		args = append(args, "--base", opts.Base)
 	}

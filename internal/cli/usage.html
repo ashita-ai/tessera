@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>Tessera · Local MCP usage</title>
+<style>
+:root { color-scheme: light; --ink:#162e30; --teal:#006454; --muted:#506667; --rule:#cfdbd8; --paper:#f6f8f5; --accent:#97501a }
+* { box-sizing:border-box }
+body { margin:0; color:var(--ink); background:var(--paper); font:16px/1.5 system-ui,sans-serif; font-variant-numeric:tabular-nums; overflow-wrap:anywhere }
+main { width:min(1040px,92%); margin:0 auto; padding:38px 0 60px }
+header { display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; padding-bottom:14px; border-bottom:1px solid var(--rule); font-size:.92rem }
+header b { letter-spacing:.14em; text-transform:uppercase; color:var(--teal) }
+h1 { margin:34px 0 8px; letter-spacing:-.045em; font:600 clamp(2rem,5vw,3.35rem)/1.08 system-ui,sans-serif }
+p,header span,small { color:var(--muted) }
+p { margin:0 0 1rem; max-width:81ch }
+h2 { font-size:1.15rem; margin:0 0 .65rem }
+.metrics { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); border-radius:14px; overflow:hidden; background:var(--ink); color:white; margin:24px 0 30px; padding:20px 0 }
+.metrics div { padding:6px 22px; border-left:1px solid #41605e; font-size:.92rem; color:#d7eae7 }
+.metrics strong { display:block; font-size:clamp(1.45rem,3vw,2.1rem); line-height:1.2; margin-bottom:6px; color:white; letter-spacing:-.02em }
+.metrics div:first-child strong { color:#a6edcc }
+fieldset { min-width:0; margin:0; padding:0; border:none }
+legend { font-weight:650; margin:0 0 10px; padding:0 }
+input { position:absolute; opacity:0; width:1px; height:1px }
+label { display:inline-block; font-size:.9rem; padding:9px 16px; border-radius:8px; font-weight:600; color:var(--muted); cursor:pointer }
+label:hover,summary:hover { background:#e8f2ed }
+input:checked + label { color:white; background:var(--teal) }
+input:focus-visible + label,summary:focus-visible { outline:3px solid var(--accent); outline-offset:2px }
+section { display:none; margin:16px 0 0; border-radius:12px; border:1px solid var(--rule); background:white }
+{{range .Groups}}#{{.ID}}:checked ~ .{{.ID}} { display:block }
+{{end}}
+.grid { display:grid; grid-template-columns:1.5fr 1.7fr 1fr 1fr .9fr .8fr; align-items:center; gap:16px; text-align:right; padding:15px 32px 15px 16px }
+.grid > :first-child { text-align:left }
+.keys { color:var(--muted); background:#eaf0ec; font-size:.84rem; border-radius:12px 12px 0 0; padding-block:11px }
+details { border-top:1px solid var(--rule) }
+summary { cursor:pointer; list-style:none; position:relative }
+summary::-webkit-details-marker { display:none }
+summary:after { position:absolute; right:14px; content:"+"; color:var(--teal); font-size:1.2em }
+details[open] summary { background:#eaf6ee }
+details[open] summary:after { content:"−" }
+summary b { font-size:.95rem }
+summary span { padding-right:8px }
+summary small { display:none }
+.volume { display:flex; align-items:center; justify-content:space-between; gap:10px }
+progress { min-width:0; flex:1; appearance:none; height:7px; width:100%; border:none; border-radius:6px; overflow:hidden; background:#e3ebe7; accent-color:var(--teal) }
+progress::-webkit-progress-bar { background:#e3ebe7 }
+progress::-webkit-progress-value { background:var(--teal); border-radius:6px }
+.progress-label { padding:0; flex:none; white-space:nowrap }
+.warn { color:var(--accent); font-weight:650 }
+.breakdown { display:grid; grid-template-columns:1.35fr repeat(3,1fr); gap:22px; padding:18px; font-size:.9rem }
+dl { margin:0 }
+dt { font-weight:600; margin-bottom:7px }
+dd { margin:0; display:flex; justify-content:space-between; gap:10px; color:var(--muted) }
+dd b { color:var(--ink) }
+.hint { font-size:.87rem; margin:10px 0 26px }
+footer { border-top:1px solid var(--rule); margin-top:24px; padding-top:18px; font-size:.9rem }
+code { background:#e7eeea; padding:3px 6px; color:var(--ink) }
+@media (max-width:760px) {
+ main { padding:18px 0 30px }
+ .metrics,.breakdown { grid-template-columns:repeat(2, minmax(0,1fr)); gap:12px }
+ .metrics div { border:0; padding:5px 14px }
+ .grid { grid-template-columns:repeat(2,minmax(0,1fr)); gap:7px 14px; padding:16px 28px 16px 14px; text-align:left }
+ .keys { display:none }
+ .volume { text-align:right }
+ summary small { display:block; font-size:.78rem }
+ summary:after { top:12px }
+ .breakdown { gap:18px; padding:14px }
+ details:first-of-type { border:0 }
+ label { padding:10px 7px; font-size:.86rem }
+}
+@media(max-width:440px) { .breakdown { grid-template-columns:1fr } }
+@media print { main { width:100% } label,input,.hint { display:none } section { display:block } details { break-inside:avoid } }
+</style>
+</head>
+<body>
+<main>
+<header><b>Tessera</b><span>{{.From}} – {{.Through}} UTC</span></header>
+<h1>Local MCP usage</h1>
+{{if .Total.Calls}}
+<p>Recorded stdio calls on this device. Open a row to separate coverage gaps, gate decisions, errors and feedback.</p>
+<div class="metrics">
+<div><strong>{{.Total.Calls}}</strong>Calls recorded</div>
+<div><strong>{{bytes .Total.TextBytes}}</strong>Reply text</div>
+<div><strong>{{gaps .Total}}</strong>Incomplete or unresolved</div>
+<div><strong>{{.Total.Rated}} / {{.Total.Calls}}</strong>Calls rated</div>
+</div>
+<fieldset><legend>Group by</legend>
+{{range .Groups}}<input type="radio" name="group" id="{{.ID}}" {{if eq .ID "tool"}}checked{{end}}><label for="{{.ID}}">{{.Label}}</label>
+{{end}}
+{{range .Groups}}
+<section class="{{.ID}}" aria-label="By {{.Label}}">
+<div class="grid keys"><span>{{.Label}}</span><span>Calls</span><span>Reply text</span><span>p95 time</span><span>Gaps</span><span>Rated</span></div>
+{{range .Rows}}
+<details>
+<summary class="grid">
+<b>{{.Name}}</b>
+<span class="volume"><progress aria-label="Share of all calls" max="{{$.Total.Calls}}" value="{{.Calls}}"></progress><span class="progress-label">{{.Calls}}<small>calls</small></span></span>
+<span><small>Reply text</small>{{bytes .TextBytes}}</span>
+<span><small>p95 time</small>{{latency .P95MS}}</span>
+<span {{if gaps .Summary}}class="warn"{{end}}><small>Gaps</small>{{gaps .Summary}}</span>
+<span><small>Rated</small>{{.Rated}}</span>
+</summary>
+<div class="breakdown">
+<dl><dt>Outcomes</dt>{{range $key,$n := .Outcomes}}<dd>{{$key}} <b>{{$n}}</b></dd>{{end}}</dl>
+<dl><dt>Gate</dt>{{range $key,$n := .Gates}}<dd>{{$key}} <b>{{$n}}</b></dd>{{end}}<dd>No gate <b>{{missingGate .Summary}}</b></dd></dl>
+<dl><dt>Feedback</dt>{{range $key,$n := .Ratings}}<dd>{{$key}} <b>{{$n}}</b></dd>{{end}}<dd>Unrated <b>{{unrated .Summary}}</b></dd></dl>
+<dl><dt>Response</dt><dd>Errors <b>{{.Errors}}</b></dd><dd>Later pages <b>{{.LaterPages}}</b></dd><dd>p95 size <b>{{bytes .P95Bytes}}</b></dd><dd>Bytes <b>{{.TextBytes}}</b></dd></dl>
+</div>
+</details>
+{{end}}
+</section>
+{{end}}
+</fieldset>
+<p class="hint">Bars show each row’s share of all calls. Gaps count incomplete and unresolved outcomes. A passing gate can still leave a location unresolved.</p>
+<h2>How to read this sample</h2>
+<p>{{if .Total.Rated}}Only explicit ratings measure reported usefulness.{{else}}No calls were rated. Usefulness is unknown.{{end}} A failed gate can mean the tool caught a real issue. {{.Total.Errors}} calls returned tool or protocol errors.</p>
+<p>Reply text counts the JSON content once. The 95th percentile (p95) shows a high value for processing time or reply size. Small samples can make it equal to the maximum.</p>
+{{else}}
+<p>No calls recorded in this window. To opt in, add <code>--record-usage</code> to a native Tessera stdio entry and restart the client.</p>
+{{end}}
+<footer><p>Local snapshot · Up to {{.Limit}} calls retained across 30 UTC days. Client labels are self-reported. This file contains aggregate counts and timing data. Keep it private.</p></footer>
+</main>
+</body>
+</html>

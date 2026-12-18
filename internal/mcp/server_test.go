@@ -35,7 +35,7 @@ func TestSpecOnlyCheckPreservesGuarantees(t *testing.T) {
 	s := NewServer(st, c, time.Hour)
 	const input = `{"jsonrpc":"2.0","method":"tools/call","id":1,"params":{"name":"tessera_check_contract","arguments":{"service":"orders","interface_name":"api","protocol":"graphql","raw_spec":"type Query { id: ID }"}}}`
 	var out bytes.Buffer
-	if err := s.ServeStdio(ctx, strings.NewReader(input), &out); err != nil {
+	if err := s.ServeStdio(ctx, strings.NewReader(input), &out, nil); err != nil {
 		t.Fatal(err)
 	}
 	var response struct {
