@@ -34,6 +34,12 @@ function members(source) {
   return [...block("TriggerStatus").matchAll(/^    [A-Z_]+ = "([a-z_]+)"$/gm)].map(m => m[1]);
 }
 
+// Pin the script that serves the responses. A rebuild under the same
+// revision gets different bytes, so it must fail against the original report.
+const runner = readFileSync(resolve("testdata/release/triggers.test.mjs"));
+const output = source => "fixture=sha256:" + createHash("sha256").update(source).digest("hex");
+const artifact = output(runner), rebuilt = output(Buffer.concat([runner, Buffer.from("\n")]));
+
 let readerRequests = 0;
 function exercise(values, status, pass, build, server, serving = []) {
   assert(server.values.includes(status));
@@ -47,10 +53,10 @@ function exercise(values, status, pass, build, server, serving = []) {
   assert.equal(r.status, pass ? 0 : 1);
   for (const route of ["triggers", "assets"]) {
     readerRequests++;
-    assert(r.stdout.includes('name="reads ' + route + ' status ' + status + ' [' + build + '] from ' + server.rev + '"'));
+    assert(r.stdout.includes('name="reads ' + route + ' status ' + status + ' [' + build + '] from ' + server.rev + " " + artifact + '"'));
     for (const s of serving) {
       readerRequests++;
-      assert(r.stdout.includes('name="reads ' + route + ' status failing [' + build + '] from ' + server.rev + " served by " + s.rev + '"'));
+      assert(r.stdout.includes('name="reads ' + route + ' status failing [' + build + '] from ' + server.rev + " served by " + s.rev + " " + artifact + '"'));
     }
     if (!pass) assert(r.stdout.includes("Unsupported " + route + " status finished"));
   }
@@ -168,24 +174,19 @@ async function replay(project) {
   const proposal = cli(reader, ["release", "show", "--changeset", changeset.id, "--proposed"], 0, "proposal.json");
   assert.equal(proposal.sha256, action.signed_check.proposal.sha256);
   const routes = ["triggers", "assets"];
-  const testsFor = server => routes.flatMap(route => ["--junit-test", `test#reads ${route} status finished [${head}] from ${server}`]);
+  const testsFor = (server, pin = "{artifact:fixture}") => routes.flatMap(route => ["--junit-test", `test#reads ${route} status finished [${head}] from ${server} ${pin}`]);
   const tests = testsFor(head);
-  const cases = status => routes.flatMap(route => ["--junit-per-commit", `test#reads ${route} status ${status} [{commit}] from {producer}`]);
+  const cases = status => routes.flatMap(route => ["--junit-per-commit", `test#reads ${route} status ${status} [{commit}] from {producer} {artifact:fixture}`]);
   const perBuild = [...cases("finished"), "--serving-commit", base,
-    ...routes.flatMap(route => ["--junit-per-commit", "test#reads " + route + " status failing [{commit}] from {producer} served by {serving}"])];
+    ...routes.flatMap(route => ["--junit-per-commit", "test#reads " + route + " status failing [{commit}] from {producer} served by {serving} {artifact:fixture}"])];
   const signing = ["release", "attest", "--file", "proposal.json", "--sha256", proposal.sha256, "--if-response", "none",
     "--from-contract", contract.id, "--commit", head, "--spec", "rest=candidate.yaml", "--consumer", services[reader],
     "--report", "reader.xml", "--private-key", "private.pem"];
-  // The loopback test serves the responses. Pin its exact script and a
-  // second build of the same revision with different bytes.
-  const runner = readFileSync(resolve("testdata/release/triggers.test.mjs"));
-  const output = source => "fixture=sha256:" + createHash("sha256").update(source).digest("hex");
-  const artifact = output(runner), rebuilt = output(Buffer.concat([runner, Buffer.from("\n")]));
   const requireOutput = ["--require-producer-artifact", artifact];
   const sign = [...signing, ...perBuild, "--producer-artifact", artifact];
   // Same reader, two producers, same status. Reject a passing report for
   // the old server independently of the newly required scenario.
-  const checkCommon = [...signing, "--consumer-commit", head, ...cases("failing")];
+  const checkCommon = [...signing, "--producer-artifact", artifact, "--consumer-commit", head, ...cases("failing")];
   save("reader.xml", stale);
   const wrongPair = cli(null, checkCommon, 1);
   assert.match(wrongPair.error, /expected exactly one passing case/);
@@ -204,6 +205,8 @@ async function replay(project) {
   const overclaim = cli(null, [...sign, "--consumer-commit", head, "--consumer-commit", base], 1);
   assert.match(overclaim.error, /expected exactly one passing case/);
   assert(overclaim.error.includes(base));
+  const reused = cli(null, [...sign.map(value => value === artifact ? rebuilt : value), "--consumer-commit", head], 1);
+  assert.match(reused.error, /expected exactly one passing case/);
   cli(null, [...sign, "--consumer-commit", head], 0, "proof.json");
   cli(null, ["release", "verify-check", "--file", "proposal.json", "--sha256", proposal.sha256, "--if-response", "none",
     "--report", "reader.xml", "--trusted-key", services[reader] + "=reader.pem", "--attestation", "proof.json",
@@ -250,8 +253,7 @@ async function replay(project) {
   const gateBuilds = ["--head", head, "--require-consumer-commit", readerPin(head), ...perBuild];
   const otherGate = gate.map(value => value === artifact ? rebuilt : value);
   const untested = cli(producer, [...otherGate, ...gateBuilds], 1, undefined, "json", project.dir);
-  assert.equal(untested.code, "RELEASE_REJECTED");
-  assert.match(untested.error, /producer artifacts/);
+  assert.match(untested.error, /expected exactly one passing case/);
   const missingBuild = cli(producer, [...gate, ...gateBuilds, "--require-consumer-commit", readerPin(base)], 1, undefined, "json", project.dir);
   assert(missingBuild.error.includes(base) && missingBuild.error.includes("expected exactly one passing case"));
   const current = cli(producer, [...gate, ...gateBuilds], 0, undefined, "json", project.dir);
@@ -334,7 +336,7 @@ async function replay(project) {
   save("later.yaml", later);
   // This synthetic follow-up has no Git revision, so pin its exact case names.
   save("later.xml", exercise(next.values, "finished", true, head, { ...next, rev: "synthetic" }));
-  const laterTests = testsFor("synthetic");
+  const laterTests = testsFor("synthetic", artifact);
   const statement = ["--file", "rollout.json", "--sha256", rolloutProposal.sha256, "--if-response", "none",
     ...from, "--report", "later.xml", ...laterTests];
   const attested = cli(null, ["release", "attest", ...statement, "--private-key", "private.pem", "--spec", "rest=later.yaml",
@@ -434,7 +436,7 @@ async function replay(project) {
   assert.equal(withdrawn.status, "blocked");
   assert.equal(withdrawn.builds[0].signed_checks, 0);
   assert.equal((await compareFrom(published)).receipt.sha256, direct.receipt.sha256);
-  console.log(JSON.stringify({ base, head, operation, reader_requests: readerRequests, stale_producer: "rejected", different_output: "rejected", missing_serving_build: "rejected", missing_status: "rejected", historical_gate: "pass",
+  console.log(JSON.stringify({ base, head, operation, reader_requests: readerRequests, stale_producer: "rejected", different_output: "rejected", relabeled_report: "rejected", missing_serving_build: "rejected", missing_status: "rejected", historical_gate: "pass",
     compatible_reviews: after.blocking_consumers, old_reader: "rejected", updated_reader: "ready", producer_confirmed: true,
     mixed_deployment: "rejected", missing_build_cases: "rejected", verified_before_next_publication: true, late_caller_freeze: "rejected",
     skipped_step_reviews: direct.blocking_consumers, direct_rollout: "verified", removed_agreement: "rejected",

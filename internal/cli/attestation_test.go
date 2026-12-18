@@ -153,13 +153,22 @@ func testOfflineSigner(t *testing.T, proposal string) {
 		if _, err := runCLI(t, append(slices.Clone(covered), require, api)...); err == nil {
 			t.Fatal("old signed statement carried no producer outputs")
 		}
-		signed, err := runCLI(t, append(slices.Clone(args), sign, worker, sign, api, "--consumer-commit", a)...)
+		reject(sign, api)
+		measured := []string{"--report", "outputs.xml", "--junit-test", "billing#ran {artifact:api} {artifact:worker}"}
+		write("outputs.xml", `<testsuite><testcase classname="billing" name="invoice"/><testcase classname="billing" name="ran `+api+" "+worker+`"/></testsuite>`)
+		signArgs := append(slices.Clone(args), measured...)
+		if _, err := runCLI(t, append(slices.Clone(signArgs), sign, worker, sign, second)...); err == nil || !strings.Contains(err.Error(), "expected exactly one passing case") {
+			t.Fatal("relabeled old report", err)
+		}
+		signed, err := runCLI(t, append(signArgs, sign, worker, sign, api, "--consumer-commit", a)...)
 		if err != nil || !strings.Contains(signed, "tessera.consumer-check.passed/v3") || strings.Index(signed, api) > strings.Index(signed, worker) {
 			t.Fatal(err, signed)
 		}
 		write("artifact.json", signed)
 		check := slices.Clone(verify)
 		check[slices.Index(check, "proof.json")] = "artifact.json"
+		check[slices.Index(check, "result.txt")] = "outputs.xml"
+		check = append(check, measured[2:]...)
 		check = append(check, pin, "checkout="+a)
 		test := func(more ...string) (string, error) { return runCLI(t, append(slices.Clone(check), more...)...) }
 		for _, extra := range [][]string{nil, {require, api}, {require, worker, require, second}, {require, api, require, api}} {
@@ -171,7 +180,7 @@ func testOfflineSigner(t *testing.T, proposal string) {
 			t.Fatal(err, out)
 		}
 		write("artifact.json", strings.Replace(signed, api, second, 1))
-		if _, err := test(require, worker, require, second); err == nil {
+		if _, err := test(require, worker, require, api); err == nil {
 			t.Fatal("substituted signed digest accepted")
 		}
 	})

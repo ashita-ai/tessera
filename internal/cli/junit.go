@@ -17,8 +17,8 @@ import (
 // individual cases as well as suite counters. Never echo report contents:
 // even an XML syntax error can contain fragments of application output.
 const maxJUnitBytes = 64 << 20
-const junitBuildHelp = "Require CLASS#NAME once per pinned consumer revision. Use {commit} for the consumer Git SHA and optionally {producer} for the receipt's producer SHA. Add {serving} for --serving-commit. Prefix FILE= with multiple reports (repeatable)"
-const junitHelp = "Require a passing JUnit CLASS#NAME, or FILE=CLASS#NAME with multiple reports (repeatable)"
+const junitBuildHelp = "Require CLASS#NAME once per pinned consumer revision. Use {commit} for the consumer Git SHA and optionally {producer} for the receipt's producer SHA. Add {serving} for --serving-commit and {artifact:NAME} for pinned outputs. Prefix FILE= with multiple reports (repeatable)"
+const junitHelp = "Require a passing JUnit CLASS#NAME. Include {artifact:NAME} for each pinned output. Prefix FILE= with multiple reports (repeatable)"
 
 type junitCase struct{ class, name string }
 
@@ -130,6 +130,40 @@ func junitRequirements(reports, exact, perBuild []string, commits [][]string, pr
 		}
 	}
 	return tests, nil
+}
+
+// A generic passing report can survive a rebuild. When using JUnit,
+// require each pinned output in at least one selected case in each report.
+// Use the complete role=digest pair so one output cannot stand in for another.
+func bindJUnitArtifacts(tests [][]junitCase, pins []string) error {
+	for _, list := range tests {
+		covered := map[string]bool{}
+		remaining := maxJUnitBytes
+		for i, test := range list {
+			if strings.Contains(test.name, "{artifact:") {
+				for _, pin := range pins {
+					name, _, _ := strings.Cut(pin, "=")
+					token := "{artifact:" + name + "}"
+					if strings.Contains(test.name, token) {
+						covered[name] = true
+						test.name = strings.Replace(test.name, token, pin, 1)
+					}
+				}
+			}
+			if test.count("{artifact:") != 0 {
+				return errors.New("use {artifact:NAME} once per pinned output in a JUnit case name")
+			}
+			remaining -= len(test.name) + len(test.class)
+			if remaining < 0 {
+				return errors.New("expanded JUnit cases exceed the report size limit")
+			}
+			list[i] = test
+		}
+		if len(covered) != len(pins) {
+			return errors.New("include {artifact:NAME} for each producer output in a selected JUnit case per report")
+		}
+	}
+	return nil
 }
 
 func junitSelectors(reports, selectors []string) ([][]junitCase, error) {

@@ -447,7 +447,8 @@ Here both variables contain 64 lowercase hexadecimal characters.
 
 ```sh
 --producer-artifact "api=sha256:$TESTED_IMAGE" \
---producer-artifact "migration=sha256:$TESTED_MIGRATION"
+--producer-artifact "migration=sha256:$TESTED_MIGRATION" \
+--junit-test 'orders#invoice {artifact:api} {artifact:migration}'
 ```
 
 In `release verify-check`, `release gate` and `release verify` use the
@@ -457,8 +458,19 @@ Derive them independently from the deploy job's immutable inputs.
 ```sh
 --trusted-key "$BILLING_ID=billing.pub.pem" \
 --require-producer-artifact "api=sha256:$IMAGE_TO_SHIP" \
---require-producer-artifact "migration=sha256:$MIGRATION_TO_RUN"
+--require-producer-artifact "migration=sha256:$MIGRATION_TO_RUN" \
+--junit-test 'orders#invoice {artifact:api} {artifact:migration}'
 ```
+
+When selecting JUnit cases, include `{artifact:NAME}` for every pinned
+output in each report. These markers belong in the test name after `#`.
+Each expands to the full `NAME=sha256:DIGEST`. The test runner should
+measure each output when it runs and include those values in the case
+name. A passing report from another build then fails at signing and at
+deployment. You can also use `--junit-per-commit` to keep reader and
+producer revisions in the same case. The explicit `--assert-passed`
+path signs a human or external assertion without checking case names.
+Require the selectors again at deployment to enforce this check.
 
 Each trusted key must cover the exact set, even if the Git revision
 still matches. Up to 16 distinct names are allowed. Start with a lowercase

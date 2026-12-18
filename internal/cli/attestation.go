@@ -102,6 +102,15 @@ func newAttestCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			outputs, err := coordinator.ProducerArtifacts(artifacts)
+			if err != nil {
+				return err
+			}
+			if !passed {
+				if err := bindJUnitArtifacts(tests, outputs); err != nil {
+					return err
+				}
+			}
 			sources, err := releaseSourceDigests(cmd.Context(), r.Document, specs, "", true)
 			if err != nil {
 				return err
@@ -127,7 +136,7 @@ func newAttestCmd() *cobra.Command {
 			if err != nil || !ok {
 				return fmt.Errorf("expected an Ed25519 private key in PKCS#8 format")
 			}
-			proof, err := r.AttestBuild(digest, consumer, previous, reportSHA, private, commits, artifacts)
+			proof, err := r.AttestBuild(digest, consumer, previous, reportSHA, private, commits, outputs)
 			if err != nil {
 				return err
 			}
@@ -141,7 +150,7 @@ func newAttestCmd() *cobra.Command {
 	cmd.Flags().StringVar(&report, "report", "", "Nonempty successful test report to hash")
 	cmd.Flags().StringArrayVar(&serving, "serving-commit", nil, servingCommitHelp)
 	cmd.Flags().StringArrayVar(&perBuild, "junit-per-commit", nil, junitBuildHelp)
-	cmd.Flags().StringArrayVar(&required, "junit-test", nil, "Require a passing JUnit CLASS#NAME in the report (repeatable)")
+	cmd.Flags().StringArrayVar(&required, "junit-test", nil, junitHelp)
 	cmd.Flags().BoolVar(&passed, "assert-passed", false, "I independently confirmed the required tests passed. Hash the report without parsing it")
 	cmd.Flags().StringVar(&commit, "commit", "", "Expected producer commit")
 	cmd.Flags().StringArrayVar(&artifacts, "producer-artifact", nil, "Sign a tested producer output NAME=sha256:DIGEST (repeat per output)")
@@ -304,6 +313,11 @@ func (p buildPins) trustedChecks(keys, reports, required, perBuild []string, pro
 	tests, err := junitRequirements(reports, required, perBuild, builds, producer, p.serving...)
 	if err != nil {
 		return nil, err
+	}
+	if len(required)+len(perBuild) > 0 {
+		if err := bindJUnitArtifacts(tests, artifacts); err != nil {
+			return nil, err
+		}
 	}
 	for i, report := range reports {
 		checks[i].ReportSHA256, err = reportDigest(report, tests[i])

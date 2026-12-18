@@ -2,6 +2,8 @@
 // strict reads at two specific paths, without executing any downloaded code.
 import assert from "node:assert/strict";
 import { once } from "node:events";
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import test from "node:test";
 
@@ -10,6 +12,8 @@ const status = process.env.TRIGGER_STATUS;
 const build = process.env.READER_BUILD;
 const producer = process.env.PRODUCER_BUILD;
 const now = "2025-01-01T10:00:00Z";
+// Measure the fixture used in this run, independently of the signer.
+const digest = createHash("sha256").update(readFileSync(new URL(import.meta.url))).digest("hex");
 register(status, "");
 for (const serving of JSON.parse(process.env.SERVING_BUILDS || "[]")) {
   register("failing", " served by " + serving);
@@ -32,7 +36,7 @@ function register(status, suffix) {
     ["triggers", trigger, result => result.triggers[0].status],
     ["assets", asset, result => result.assets[0].watchers[0].status],
   ]) {
-    test("reads " + route + " status " + status + " [" + build + "] from " + producer + suffix, async t => {
+    test("reads " + route + " status " + status + " [" + build + "] from " + producer + suffix + " fixture=sha256:" + digest, async t => {
       const path = "/api/v2/" + route;
       const server = createServer((req, res) => {
         if (req.method !== "GET" || req.url !== path) return res.writeHead(404).end();

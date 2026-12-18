@@ -218,3 +218,36 @@ func TestJUnitServingBuilds(t *testing.T) {
 		t.Fatal("second report missing serving cases")
 	}
 }
+
+func TestJUnitArtifactNames(t *testing.T) {
+	api := "api=sha256:" + strings.Repeat("1", 64)
+	worker := "worker=sha256:" + strings.Repeat("2", 64)
+	commit := strings.Repeat("a", 40)
+	pins := []string{api, worker}
+	reports := []string{"one", "two"}
+	got, err := junitRequirements(reports, []string{"one=ci#served {artifact:worker}", "two=ci#both {artifact:api} {artifact:worker}"}, []string{"one=ci#read {commit} on {artifact:api}"}, [][]string{{commit}, nil}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := bindJUnitArtifacts(got, pins); err != nil {
+		t.Fatal(err)
+	}
+	if got[0][1].name != "read "+commit+" on "+api || got[0][0].name != "served "+worker || got[1][0].name != "both "+api+" "+worker {
+		t.Fatal(got)
+	}
+	for _, bad := range [][]string{
+		{"one=ci#{artifact:api}", "two=ci#{artifact:worker}"},
+		{"one=ci#{artifact:api} {artifact:worker}"},
+		{"one=ci#{artifact:api} {artifact:worker}", "two=ci#{artifact:api} {artifact:worker} {artifact:unknown}"},
+		{"one=ci#{artifact:api} {artifact:api} {artifact:worker}", "two=ci#{artifact:api} {artifact:worker}"},
+		{"one={artifact:api}#case {artifact:worker}", "two=ci#{artifact:api} {artifact:worker}"},
+	} {
+		tests, err := junitSelectors(reports, bad)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := bindJUnitArtifacts(tests, pins); err == nil {
+			t.Fatal("accepted", bad)
+		}
+	}
+}
