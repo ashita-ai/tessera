@@ -537,7 +537,7 @@ func sanitizeServerDependency(producer string, dep domain.ServiceDependency) (Se
 		slices.Sort(usedFields)
 	}
 	var callCount int64
-	if dep.CallCount > 0 {
+	if dep.Source == domain.SourceOTLP && dep.CallCount > 0 {
 		callCount = dep.CallCount
 	}
 	callSite := ""

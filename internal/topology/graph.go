@@ -486,7 +486,9 @@ func (g *GraphBuilder) BlastRadius(ctx context.Context, producerServiceID, opera
 				if e.Source != "" {
 					srcSet[string(e.Source)] = true
 				}
-				calls += e.CallCount
+				if e.Source == domain.SourceOTLP {
+					calls += e.CallCount
+				}
 			}
 			ops := make([]string, 0, len(opSet))
 			for op := range opSet {

@@ -293,7 +293,7 @@ func (s *SQLStore) ListDependencies(ctx context.Context, consumerID, producerID 
 	if len(where) != 0 {
 		q += " WHERE " + strings.Join(where, " AND ")
 	}
-	q += " ORDER BY d.call_count DESC, d.updated_at DESC, d.id"
+	q += " ORDER BY CASE WHEN d.source='otlp' THEN d.call_count ELSE 0 END DESC, d.updated_at DESC, d.id"
 	return s.queryDependencies(ctx, s.rebind(q), args...)
 }
 

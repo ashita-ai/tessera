@@ -160,6 +160,7 @@ func (s *Server) writeDependency(w http.ResponseWriter, r *http.Request, promote
 		writeErr(w, err)
 		return
 	}
+	dep.ClearUnobservedMetrics()
 	writeJSON(w, http.StatusCreated, dep)
 }
 

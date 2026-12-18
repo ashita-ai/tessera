@@ -322,21 +322,25 @@ type OrderView {
 
 	now := time.Now().UTC()
 
-	// Topology edges (mix of declared + live OTLP traffic + infrastructure dependencies)
+	// Simulated OTLP calls are independent of field declarations. Keep
+	// both so the demo can show what each source actually establishes.
 	deps := []*domain.ServiceDependency{
 		{ConsumerServiceID: webBFF.ID, ProducerServiceID: checkout.ID, OperationKey: "POST /checkout", Source: domain.SourceOTLP, CallCount: 142800, ErrorCount: 12, LatencyP99Ms: 95, Confidence: 0.99, LastSeenAt: now},
 		{ConsumerServiceID: webBFF.ID, ProducerServiceID: sessionCache.ID, OperationKey: "GET session", Source: domain.SourceOTLP, CallCount: 215000, LatencyP99Ms: 3.2, Confidence: 0.99, LastSeenAt: now},
-		{ConsumerServiceID: checkout.ID, ProducerServiceID: orders.ID, OperationKey: "POST /orders", Source: domain.SourceDeclared, CallCount: 84200, LatencyP99Ms: 78, Confidence: 1.0, LastSeenAt: now},
-		{ConsumerServiceID: checkout.ID, ProducerServiceID: orders.ID, OperationKey: "GET /orders/{id}", UsedFields: []string{"id", "status", "total_cents"}, Source: domain.SourceOTLP, CallCount: 91500, ErrorCount: 4, LatencyP99Ms: 64, Confidence: 0.99, LastSeenAt: now},
+		{ConsumerServiceID: checkout.ID, ProducerServiceID: orders.ID, OperationKey: "POST /orders", Source: domain.SourceDeclared, Confidence: 1.0, LastSeenAt: now},
+		{ConsumerServiceID: checkout.ID, ProducerServiceID: orders.ID, OperationKey: "POST /orders", Source: domain.SourceOTLP, CallCount: 84200, LatencyP99Ms: 78, Confidence: 0.99, LastSeenAt: now},
+		{ConsumerServiceID: checkout.ID, ProducerServiceID: orders.ID, OperationKey: "GET /orders/{id}", UsedFields: []string{"id", "status", "total_cents"}, Source: domain.SourceDeclared, Confidence: 1.0, LastSeenAt: now},
+		{ConsumerServiceID: checkout.ID, ProducerServiceID: orders.ID, OperationKey: "GET /orders/{id}", Source: domain.SourceOTLP, CallCount: 91500, ErrorCount: 4, LatencyP99Ms: 64, Confidence: 0.99, LastSeenAt: now},
 		{ConsumerServiceID: checkout.ID, ProducerServiceID: billing.ID, OperationKey: "POST /charges", Source: domain.SourceOTLP, CallCount: 83900, ErrorCount: 18, LatencyP99Ms: 140, Confidence: 0.98, LastSeenAt: now},
 		{ConsumerServiceID: checkout.ID, ProducerServiceID: sessionCache.ID, OperationKey: "HGET cart", Source: domain.SourceOTLP, CallCount: 162000, LatencyP99Ms: 2.8, Confidence: 0.99, LastSeenAt: now},
-		{ConsumerServiceID: billing.ID, ProducerServiceID: orders.ID, OperationKey: "GET /orders/{id}", UsedFields: []string{"id", "currency", "total_cents"}, Source: domain.SourceDeclared, CallCount: 42100, LatencyP99Ms: 55, Confidence: 1.0, LastSeenAt: now},
+		{ConsumerServiceID: billing.ID, ProducerServiceID: orders.ID, OperationKey: "GET /orders/{id}", UsedFields: []string{"id", "currency", "total_cents"}, Source: domain.SourceDeclared, Confidence: 1.0, LastSeenAt: now},
+		{ConsumerServiceID: billing.ID, ProducerServiceID: orders.ID, OperationKey: "GET /orders/{id}", Source: domain.SourceOTLP, CallCount: 42100, LatencyP99Ms: 55, Confidence: 0.99, LastSeenAt: now},
 		{ConsumerServiceID: billing.ID, ProducerServiceID: ordersDB.ID, OperationKey: "INSERT ledger_entries", Source: domain.SourceOTLP, CallCount: 83900, LatencyP99Ms: 12.4, Confidence: 0.99, LastSeenAt: now},
 		{ConsumerServiceID: billing.ID, ProducerServiceID: stripeAPI.ID, OperationKey: "POST /v1/charges", Source: domain.SourceOTLP, CallCount: 83900, ErrorCount: 9, LatencyP99Ms: 210, Confidence: 0.99, LastSeenAt: now},
 		{ConsumerServiceID: orders.ID, ProducerServiceID: ordersDB.ID, OperationKey: "SELECT orders", Source: domain.SourceOTLP, CallCount: 312000, LatencyP99Ms: 8.5, Confidence: 0.99, LastSeenAt: now},
 		{ConsumerServiceID: orders.ID, ProducerServiceID: orderEvents.ID, OperationKey: "publish order-events", Source: domain.SourceOTLP, CallCount: 84200, LatencyP99Ms: 6.1, Confidence: 0.98, LastSeenAt: now},
 		{ConsumerServiceID: fulfillment.ID, ProducerServiceID: orders.ID, OperationKey: "orders.v1.OrderService/GetOrder", Source: domain.SourceOTLP, CallCount: 19400, LatencyP99Ms: 22, Confidence: 0.95, LastSeenAt: now},
-		{ConsumerServiceID: fulfillment.ID, ProducerServiceID: orderEvents.ID, OperationKey: "consume order-events", Source: domain.SourceStatic, CallCount: 84200, LatencyP99Ms: 4.5, Confidence: 0.95, LastSeenAt: now},
+		{ConsumerServiceID: fulfillment.ID, ProducerServiceID: orderEvents.ID, OperationKey: "consume order-events", Source: domain.SourceStatic, Confidence: 0.95, LastSeenAt: now},
 	}
 	for _, d := range deps {
 		if err := st.UpsertDependency(ctx, d); err != nil {

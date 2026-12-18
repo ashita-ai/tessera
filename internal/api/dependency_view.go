@@ -79,9 +79,10 @@ func (s *Server) handleImpactView(w http.ResponseWriter, r *http.Request, plan b
 				continue
 			}
 			row := impactDependency{Consumer: dep.ConsumerServiceName, Operation: dep.OperationKey, Source: dep.Source, Status: dep.Status,
-				Interface: dep.InterfaceID, Name: dep.InterfaceName, Calls: dep.CallCount}
+				Interface: dep.InterfaceID, Name: dep.InterfaceName}
 			switch dep.Source {
 			case domain.SourceOTLP:
+				row.Calls = dep.CallCount
 				row.Operation = dep.ContractOperationKey
 				if row.Operation == "" {
 					row.Operation = "*"
