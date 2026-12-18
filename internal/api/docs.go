@@ -352,8 +352,9 @@ const apiDocsHTML = `<!doctype html>
       <div class="endpoint"><div class="ep-head"><span class="method GET">GET</span><code class="path">/api/v1/changesets</code></div><p class="desc">Search with <code>q</code> and filter by <code>service_id</code> or <code>status</code> before pagination.</p></div>
       <div class="endpoint"><div class="ep-head"><span class="method GET">GET</span><code class="path">/api/v1/changesets/{id}</code></div><p class="desc">Inspect migration plans, consumer responses, traffic coverage gaps and changes since the review began.</p></div>
       <div class="endpoint"><div class="ep-head"><span class="method GET">GET</span><code class="path">/api/v1/changesets/{id}/release</code></div><p class="desc">Retrieve the publication, or pass <code>?phase=proposed</code> for the original proposal.</p></div>
-      <div class="endpoint"><div class="ep-head"><span class="method POST">POST</span><code class="path">/api/v1/changesets/{id}/approve-with-evidence</code></div><p class="desc">Send a consumer approval with signed checks in <code>attestations</code> and the previous acknowledgment ID or <code>none</code>.</p></div>
+      <div class="endpoint"><div class="ep-head"><span class="method POST">POST</span><code class="path">/api/v1/changesets/{id}/approve-with-evidence</code></div><p class="desc">Send <code>approved</code> or <code>ready</code> with signed checks in <code>attestations</code> and the previous acknowledgment ID or <code>none</code>.</p></div>
       <div class="endpoint"><div class="ep-head"><span class="method POST">POST</span><code class="path">/api/v1/changesets/{id}/acknowledge</code></div><p class="desc">Using a key for the consumer team, record a service response (<code>approved</code>, <code>migrating</code>, or <code>blocked</code>). Auto-publishes the ChangeSet once all blocking consumers approve and there are no traffic coverage gaps. Keep <code>publication_receipt</code> from the publishing response. Use <code>view=brief</code> to omit contract bodies.</p></div>
+      <div class="endpoint"><div class="ep-head"><span class="method POST">POST</span><code class="path">/api/v1/changesets/{id}/finalize</code></div><p class="desc">Publish as the producer team after consumer consent. Supply <code>finalization_token</code> from the current review’s <code>next_action</code>. Recheck the review on 409.</p></div>
       <div class="endpoint"><div class="ep-head"><span class="method POST">POST</span><code class="path">/api/v1/changesets/{id}/force-publish</code></div><p class="desc">Admin override to publish a pending ChangeSet with a mandatory audit-logged reason.</p></div>
       <div class="endpoint"><div class="ep-head"><span class="method POST">POST</span><code class="path">/api/v1/changesets/{id}/refresh</code></div><p class="desc">As the producer team or an administrator, replace a pending ChangeSet after consumer impact changes. The new review starts without approvals. For a newer contract, preview a rebase.</p></div>
       <div class="endpoint"><div class="ep-head"><span class="method POST">POST</span><code class="path">/api/v1/changesets/{id}/rebase/preview</code></div><p class="desc">Compare the proposed and published edits. Review overlapping paths, merged specifications and current callers before replacing a stale review.</p></div>
@@ -1037,6 +1038,26 @@ paths:
         "204": { description: Deleted }
         "404": { description: Dependency does not exist }
         "409": { description: Dependency changed since the given timestamp }
+  /api/v1/services/{id}/pending-reviews:
+    get:
+      summary: List pending proposals that originally named this consumer
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 200, default: 10 } }
+        - { name: after_id, in: query, schema: { type: string }, description: Copy next_after_id from the previous page }
+      responses:
+        "200": { description: Original assignments and latest response summaries }
+        "400": { description: Invalid limit or cursor }
+        "404": { description: Unknown consumer ID }
+  /api/v1/changesets/{id}/consumers/{consumerID}:
+    get:
+      summary: Check a proposal for one downstream service
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: consumerID, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: Current state and next task for this service }
+        "404": { description: Unknown ChangeSet or consumer ID }
   /api/v1/changesets:
     get:
       summary: List atomic ChangeSets
@@ -1080,7 +1101,7 @@ paths:
               required: [consumer_service_id, response, expected_acknowledgment_id, attestations]
               properties:
                 consumer_service_id: { type: string }
-                response: { type: string, enum: [approved] }
+                response: { type: string, enum: [approved, ready] }
                 expected_acknowledgment_id: { type: string, description: Previous ID or none }
                 notes: { type: string }
                 attestations:
@@ -1099,13 +1120,48 @@ paths:
   /api/v1/changesets/{id}/acknowledge:
     post:
       summary: Submit consumer acknowledgment for a ChangeSet
-      description: Requires the current consumer team even for admin keys. When the consumer has release conditions, pass expected_acknowledgment_id with the previous response ID or none for a first response. Use force-publish to override a review explicitly.
+      description: Requires the current consumer team even for admin keys. For release conditions and when submitting or replacing ready, pass expected_acknowledgment_id with the previous response ID or none for a first response. Use force-publish to override a review explicitly.
       parameters:
         - { name: view, in: query, description: Return IDs and receipt references without contract bodies, schema: { type: string, enum: [brief] } }
         - { name: id, in: path, required: true, schema: { type: string } }
         - { name: environment, in: query, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [consumer_service_id, response]
+              properties:
+                consumer_service_id: { type: string }
+                response: { type: string, enum: [approved, ready, blocked, migrating] }
+                expected_acknowledgment_id: { type: string, description: Previous ID or none }
+                notes: { type: string }
+                migration_deadline: { type: string, format: date-time }
       responses:
         "200": { description: Updated ChangeSet }
+        "403": { description: Requires the current consumer team }
+        "409": { description: Response or review changed }
+  /api/v1/changesets/{id}/finalize:
+    post:
+      summary: Confirm publication when a required consumer requested it
+      description: All required consumers must consent and coverage gaps must be resolved. Copy the token from the producer review. A response replacement invalidates it.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: view, in: query, schema: { type: string, enum: [brief] } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [finalization_token]
+              properties:
+                finalization_token: { type: string, pattern: '^[0-9a-f]{64}$' }
+      responses:
+        "200": { description: Published contracts and receipt reference }
+        "403": { description: Requires the current producer team }
+        "409": { description: Approval missing or review changed }
   /api/v1/changesets/{id}/force-publish:
     post:
       summary: Force-publish a ChangeSet with audit trail

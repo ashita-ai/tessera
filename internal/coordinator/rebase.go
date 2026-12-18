@@ -47,7 +47,7 @@ func (c *Coordinator) PreviewRebase(ctx context.Context, id string, choices Reba
 }
 
 func (c *Coordinator) previewRebase(ctx context.Context, cs *domain.ChangeSet, choices RebaseChoices, includeEvidence bool) (*RebasePreview, error) {
-	a, err := c.assess(ctx, cs)
+	a, err := c.assess(ctx, cs, false)
 	if err != nil {
 		return nil, err
 	}

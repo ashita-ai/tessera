@@ -674,12 +674,12 @@ func (s *Server) handleAcknowledgeChangeSet(w http.ResponseWriter, r *http.Reque
 		writeErr(w, err)
 		return
 	}
-	if r.Pattern == "POST /api/v1/changesets/{id}/approve-with-evidence" && (in.Response != domain.AckApproved || len(in.Attestations) == 0) {
+	if r.Pattern == "POST /api/v1/changesets/{id}/approve-with-evidence" && (!in.Response.Consents() || len(in.Attestations) == 0) {
 		writeErr(w, domain.InvalidInput("approval requires signed consumer checks"))
 		return
 	}
 	if in.ConsumerServiceID == "" || in.Response == "" {
-		writeErr(w, domain.InvalidInput("consumer_service_id and response (approved|migrating|blocked) are required"))
+		writeErr(w, domain.InvalidInput("consumer_service_id and response (approved|ready|migrating|blocked) are required"))
 		return
 	}
 	cSvc, err := s.resolveService(r, in.ConsumerServiceID)
@@ -702,6 +702,23 @@ func writeResponseResult(w http.ResponseWriter, r *http.Request, result coordina
 		return
 	}
 	writeJSON(w, http.StatusOK, result)
+}
+
+func (s *Server) handleFinalizeChangeSet(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Token string `json:"finalization_token"`
+		Actor string `json:"actor"`
+	}
+	if err := decodeJSON(r, &in); err != nil {
+		writeErr(w, err)
+		return
+	}
+	result, err := s.coordinator.Finalize(r.Context(), r.PathValue("id"), in.Token, in.Actor)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeResponseResult(w, r, result)
 }
 
 func (s *Server) handleForcePublishChangeSet(w http.ResponseWriter, r *http.Request) {

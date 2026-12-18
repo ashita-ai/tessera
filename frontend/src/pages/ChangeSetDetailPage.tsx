@@ -61,6 +61,9 @@ function ChangeSetReview({ id }: { id: string }) {
   const [confirmWithdrawal, setConfirmWithdrawal] = useState(false);
   const [forceModalOpen, setForceModalOpen] = useState(false);
   const [forceReason, setForceReason] = useState("");
+  // Pin the confirmation dialog to what the producer opened. A polling
+  // refresh must never substitute a new set of decisions under the button.
+  const [reviewedToken, setReviewedToken] = useState("");
 
   const { data, isLoading, error, refetch } = useQuery({
     queryKey: ["changeset", id],
@@ -82,6 +85,16 @@ function ChangeSetReview({ id }: { id: string }) {
       } else {
         toast.success(`Acknowledgment recorded (${vars.response})`);
       }
+    },
+  });
+
+  const finalizeMut = useMutation({
+    mutationFn: (token: string) => api.finalizeChangeSet(id, token),
+    onSuccess: () => toast.success("Producer confirmed publication"),
+    onError: (err) => toast.error("Check the latest review before retrying", extractErrorMessage(err)),
+    onSettled: () => {
+      setReviewedToken("");
+      return invalidateReview();
     },
   });
 
@@ -124,7 +137,7 @@ function ChangeSetReview({ id }: { id: string }) {
     return map;
   }, [data]);
 
-  const busy = !!error || ackMut.isPending || forceMut.isPending || withdrawMut.isPending || refreshMut.isPending;
+  const busy = !!error || ackMut.isPending || forceMut.isPending || withdrawMut.isPending || refreshMut.isPending || finalizeMut.isPending;
   const status = data?.changeset.status;
   const previousStatus = useRef(status);
   useEffect(() => {
@@ -162,13 +175,15 @@ function ChangeSetReview({ id }: { id: string }) {
   const { changeset: cs, conflict } = data;
   const affected = cs.affected_services ?? [];
   const blockingAffected = affected.filter((a) => a.blocking);
-  const approvedCount = blockingAffected.filter(
-    (a) => ackByConsumer.get(a.service_id)?.response === "approved",
-  ).length;
+  const votes = blockingAffected.map((a) => ackByConsumer.get(a.service_id)?.response);
+  const approvedCount = votes.filter((v) => v === "approved" || v === "ready").length;
+  const held = votes.includes("ready");
   const { previous, replacement, isPending } = reviewLinks(data);
   const coverageGaps = isPending ? data.coverage_gaps ?? [] : [];
 
   const canReview = isPending && !conflict;
+  const token = canReview && !coverageGaps.length && held && approvedCount === votes.length &&
+    data.next_action?.kind === "finalize" ? data.next_action.finalization_token : undefined;
 
   const handleForceSubmit = (e: FormEvent) => {
     e.preventDefault();
@@ -290,7 +305,14 @@ function ChangeSetReview({ id }: { id: string }) {
         </div>
       </div>
 
-      {canReview && !coverageGaps.length && data.next_action && <ReviewPrompt action={data.next_action} />}
+      {canReview && !coverageGaps.length && data.next_action && (
+        <ReviewPrompt action={data.next_action}>
+          {token && <button type="button" disabled={busy} onClick={() => setReviewedToken(token)}
+            className="rounded-md bg-accent px-3.5 py-2 text-xs font-semibold text-bg hover:opacity-90 disabled:opacity-40">
+            Review publication
+          </button>}
+        </ReviewPrompt>
+      )}
 
       {isPending && conflict && (
         <section className="rounded-lg border border-amber/40 bg-amber-dim p-4 text-xs">
@@ -424,10 +446,13 @@ function ChangeSetReview({ id }: { id: string }) {
               <p className="mt-3 text-xs leading-relaxed text-t2">
                 {coverageGaps.length > 0
                   ? "Approvals are recorded while publication waits."
+                  : held
+                    ? "A consumer asked the producer to confirm publication. The review stays open until the producer confirms or the responses change."
                   : approvedCount === blockingAffected.length
                     ? "All required approvals are recorded. Confirm release readiness with the producer. A renewed approval publishes the change."
                     : "The last approval publishes all changes immediately."}{" "}
-                Enter a plan and optional deadline before choosing Migrating. Choose Block to explain what needs to change.
+                {data.supports_ready && "Choose Ready to consent and leave publication to the producer. "}
+                Use Migrating for work in progress or Block to explain what needs to change.
               </p>
             )}
 
@@ -494,6 +519,7 @@ function ChangeSetReview({ id }: { id: string }) {
                         saved={ack}
                         signedKeys={[...new Set((svc.requirements ?? []).flatMap((rule) => rule.verification_key ? [rule.verification_key] : []))]}
                         canRespond={canReview}
+                        offerReady={!!data.supports_ready && svc.blocking}
                         busy={busy}
                         refreshFailed={!!error}
                         retry={() => void refetch()}
@@ -507,6 +533,41 @@ function ChangeSetReview({ id }: { id: string }) {
           </div>
         </div>
       </div>
+
+      <Modal
+        open={!!reviewedToken}
+        pendingWrite={finalizeMut.isPending}
+        onClose={() => setReviewedToken("")}
+        title="Publish these contracts?"
+        subtitle="This publishes every interface listed below and records the producer decision. It does not deploy the service."
+      >
+        {reviewedToken === token ? (
+          <div className="space-y-3 text-xs text-t2 [overflow-wrap:anywhere]">
+            <p className="text-sm font-semibold text-t1">{cs.service_name} · {cs.title}</p>
+            {cs.commit_sha && <p>Commit <code>{cs.commit_sha}</code></p>}
+            <ul className="space-y-1 rounded-lg bg-bg p-3">
+              {cs.changes.map((change) => <li key={change.interface_name}>
+                {change.interface_name} · {change.current_version ?? "new"} → {change.proposed_version}
+              </li>)}
+            </ul>
+            <ul className="space-y-1">
+              {blockingAffected.map((service) => <li key={service.service_id}>
+                <strong>{service.service_name}</strong> · {ackByConsumer.get(service.service_id)?.response}
+              </li>)}
+            </ul>
+            <p>Review <code>{reviewedToken.slice(0, 12)}</code> · Requires the producer team</p>
+          </div>
+        ) : <p role="alert" className="text-sm text-amber">This review changed. Close the dialog and inspect the latest responses.</p>}
+        <div className="mt-4 flex flex-wrap justify-end gap-2 text-xs">
+          <button type="button" disabled={finalizeMut.isPending} onClick={() => setReviewedToken("")}
+            className="rounded-md border border-line px-3 py-2 text-t2 disabled:opacity-40">Cancel</button>
+          <button type="button" disabled={busy || !reviewedToken || reviewedToken !== token}
+            onClick={() => finalizeMut.mutate(reviewedToken)}
+            className="rounded-md bg-accent px-3 py-2 font-semibold text-bg disabled:opacity-40">
+            Confirm publication
+          </button>
+        </div>
+      </Modal>
 
       <Modal
         open={isPending && confirmWithdrawal}

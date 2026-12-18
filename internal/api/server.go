@@ -154,6 +154,7 @@ func (s *Server) buildRouter() http.Handler {
 	mux.HandleFunc("GET /api/v1/changesets/{id}/consumers/{consumerID}", s.handleConsumerReview)
 	mux.HandleFunc("POST /api/v1/changesets/{id}/acknowledge", s.handleAcknowledgeChangeSet)
 	mux.HandleFunc("POST /api/v1/changesets/{id}/approve-with-evidence", s.handleAcknowledgeChangeSet)
+	mux.HandleFunc("POST /api/v1/changesets/{id}/finalize", s.handleFinalizeChangeSet)
 	mux.HandleFunc("POST /api/v1/changesets/{id}/force-publish", s.handleForcePublishChangeSet)
 	mux.HandleFunc("POST /api/v1/changesets/{id}/rebase/preview", s.handleRebasePreview)
 	mux.HandleFunc("POST /api/v1/changesets/{id}/rebase", s.handleRebaseChangeSet)

@@ -30,25 +30,26 @@ type ReleaseReceipt struct {
 // ReleaseDocument omits raw specs, request samples, free-form notes and
 // actor labels. The audit event with the same ID holds any override reason.
 type ReleaseDocument struct {
-	Version         int                `json:"version"`
-	ID              string             `json:"id"`
-	RecordedAt      time.Time          `json:"recorded_at"`
-	Phase           string             `json:"phase"`
-	Decision        string             `json:"decision"`
-	ProposedBy      *domain.Principal  `json:"proposed_by,omitempty"`
-	Proposal        *ReceiptRef        `json:"proposal,omitempty"`
-	ChangeSetID     string             `json:"changeset_id,omitempty"`
-	ServiceID       string             `json:"service_id"`
-	Service         string             `json:"service"`
-	Environment     string             `json:"environment"`
-	OwnerTeamID     string             `json:"owner_team_id,omitempty"`
-	AuthenticatedBy *domain.Principal  `json:"authenticated_by,omitempty"`
-	CommitSHA       string             `json:"commit_sha,omitempty"`
-	Interfaces      []ReleaseInterface `json:"interfaces"`
-	Obligations     []Obligation       `json:"obligations"`
-	CoverageGaps    []string           `json:"coverage_gaps,omitempty"`
-	Evidence        ReleaseEvidence    `json:"evidence"`
-	Rollout         *RolloutScope      `json:"rollout,omitempty"`
+	Version           int                `json:"version"`
+	ID                string             `json:"id"`
+	RecordedAt        time.Time          `json:"recorded_at"`
+	Phase             string             `json:"phase"`
+	Decision          string             `json:"decision"`
+	FinalizationToken string             `json:"finalization_token,omitempty"`
+	ProposedBy        *domain.Principal  `json:"proposed_by,omitempty"`
+	Proposal          *ReceiptRef        `json:"proposal,omitempty"`
+	ChangeSetID       string             `json:"changeset_id,omitempty"`
+	ServiceID         string             `json:"service_id"`
+	Service           string             `json:"service"`
+	Environment       string             `json:"environment"`
+	OwnerTeamID       string             `json:"owner_team_id,omitempty"`
+	AuthenticatedBy   *domain.Principal  `json:"authenticated_by,omitempty"`
+	CommitSHA         string             `json:"commit_sha,omitempty"`
+	Interfaces        []ReleaseInterface `json:"interfaces"`
+	Obligations       []Obligation       `json:"obligations"`
+	CoverageGaps      []string           `json:"coverage_gaps,omitempty"`
+	Evidence          ReleaseEvidence    `json:"evidence"`
+	Rollout           *RolloutScope      `json:"rollout,omitempty"`
 }
 
 type ReleaseInterface struct {
@@ -180,7 +181,7 @@ func obligations(consumers []domain.AffectedService, acks []domain.Acknowledgmen
 		o := Obligation{ConsumerID: svc.ServiceID, Consumer: svc.ServiceName, OwnerTeamID: svc.OwnerTeamID, Blocking: svc.Blocking, Requirements: svc.Requirements}
 		if ack, ok := byID[svc.ServiceID]; ok {
 			o.Response, o.ResponseID, o.RespondedAt = ack.Response, ack.ID, &ack.RespondedAt
-			o.Satisfied = ack.Response == domain.AckApproved && ack.ConsumerTeamID == svc.OwnerTeamID
+			o.Satisfied = ack.Response.Consents() && ack.ConsumerTeamID == svc.OwnerTeamID
 		}
 		out = append(out, o)
 	}
@@ -240,6 +241,7 @@ func (c *Coordinator) recordRelease(ctx context.Context, svc *domain.Service, cs
 		doc.Phase, doc.Decision = "proposed", "pending"
 	case "changeset.published":
 		doc.Phase, doc.Decision = "published", "approved"
+		doc.FinalizationToken, _ = ev.Payload["finalization_token"].(string)
 	case "contract.published":
 		doc.Phase, doc.Decision = "published", "automatic"
 	case "changeset.force_published", "contract.force_published":
@@ -250,6 +252,13 @@ func (c *Coordinator) recordRelease(ctx context.Context, svc *domain.Service, cs
 	if doc.Phase == "published" && csID != "" {
 		if err := c.linkReview(ctx, &doc); err != nil {
 			return nil, err
+		}
+	}
+	for i, o := range doc.Obligations {
+		if o.Response == domain.AckReady && doc.FinalizationToken == "" {
+			// A force publication can bypass the producer confirmation,
+			// but cannot turn conditional consent into an approval.
+			doc.Obligations[i].Satisfied = false
 		}
 	}
 	if doc.Decision == "approved" && (len(doc.CoverageGaps) > 0 || slices.ContainsFunc(doc.Obligations, func(o Obligation) bool { return o.Blocking && !o.Satisfied })) {

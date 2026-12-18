@@ -224,6 +224,7 @@ func newReleaseVerificationCmd(format *string, live bool) *cobra.Command {
 	cmd.Flags().StringArrayVar(&policy.Consumers, "consumer", nil, "Require this consumer service ID to have approved the publication (repeatable)")
 	cmd.Flags().BoolVar(&policy.RequireBaseline, "require-baseline", false, "Require readable prior versions for every published interface")
 	cmd.Flags().BoolVar(&policy.RequireAuthenticated, "require-authenticated", false, "Require recorded credentials for publication and approvals")
+	cmd.Flags().BoolVar(&policy.RequireProducerConfirmation, "require-producer-confirmation", false, "Require authenticated consumer consent and a separate publication by the producer team")
 	cmd.Flags().StringArrayVar(&trustedKeys, "trusted-key", nil, "Require a signed check by CONSUMER_ID=PUBLIC_KEY_FILE (repeatable)")
 	cmd.Flags().StringArrayVar(&commits, "require-consumer-commit", nil, requireConsumerCommitHelp)
 	cmd.Flags().StringArrayVar(&reports, "report", nil, "Check local report bytes against each --trusted-key in order")

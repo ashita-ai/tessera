@@ -55,6 +55,9 @@ func TestAuthenticatedReceiptLifecycle(t *testing.T) {
 			t.Fatal(final)
 		}
 		f.must(final.Verify(coordinator.ReleasePolicy{SHA256: final.SHA256, ContractID: final.Document.Interfaces[0].ContractID, RequireAuthenticated: true, RequireBaseline: true, Consumers: []string{f.services["consumer"], f.services["other"]}}))
+		if err := final.Verify(coordinator.ReleasePolicy{SHA256: final.SHA256, ContractID: final.Document.Interfaces[0].ContractID, RequireProducerConfirmation: true}); err == nil {
+			f.t.Fatal("credited automatic publication as a separate producer decision")
+		}
 		for _, o := range final.Document.Obligations {
 			role := "other"
 			if o.ConsumerID == f.services["consumer"] {

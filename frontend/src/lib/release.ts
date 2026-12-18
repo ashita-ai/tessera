@@ -60,6 +60,8 @@ export interface RecordedDecision {
   recorded_at: string;
   phase: "proposed" | "published";
   decision: "pending" | "approved" | "automatic" | "overridden";
+  finalization_token?: string;
+  authenticated_by?: { key_id: string; team_id: string };
   obligations: {
     consumer: string;
     consumer_id: string;

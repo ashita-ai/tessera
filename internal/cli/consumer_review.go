@@ -137,9 +137,12 @@ func (opt *changeSetOptions) showConsumer(cmd *cobra.Command, id, consumer strin
 		fmt.Fprintln(out, "Approval requires a signed check for each verification key.")
 	}
 	fmt.Fprintf(out, "Response  %s · --if-response %s · Other outstanding consumers %d\n", cmp.Or(string(review.Response), "none"), hintID(review.PreviousID, "RESPONSE_ID"), review.NextAction.OtherOutstandingConsumers)
+	if review.NeedsProducer {
+		fmt.Fprintln(out, "A ready response reserves publication for the producer. Replacing it with approved removes that request.")
+	}
 	if review.FinalApproval {
 		fmt.Fprintln(out, "An approval can publish these contracts immediately.")
-	} else if review.CoverageGaps == 0 {
+	} else if review.CoverageGaps == 0 && !review.NeedsProducer {
 		fmt.Fprintln(out, "Recheck before responding. A concurrent approval can make yours the last and publish the contracts.")
 	}
 	return nil

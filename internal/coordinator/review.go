@@ -18,6 +18,7 @@ import (
 // Review presents the immutable proposal alongside current evidence. Only
 // pending reviews can conflict. Historical reviews keep their original scope.
 type Review struct {
+	SupportsReady          bool                    `json:"supports_ready,omitempty"`
 	ProposalReceipt        *ReceiptRef             `json:"proposal_receipt,omitempty"`
 	PublicationReceipt     *ReceiptRef             `json:"publication_receipt,omitempty"`
 	ReplacesChangeSetID    string                  `json:"replaces_changeset_id,omitempty"`
@@ -79,7 +80,7 @@ func (a assessment) pendingView(cs *domain.ChangeSet) *domain.ChangeSet {
 
 // Assess using the same checks for reads and locked writes. The optional
 // comparison with historical specs is only needed to explain a stale review.
-func (c *Coordinator) assess(ctx context.Context, cs *domain.ChangeSet) (assessment, error) {
+func (c *Coordinator) assess(ctx context.Context, cs *domain.ChangeSet, issueToken bool) (assessment, error) {
 	var a assessment
 	if cs.Status != domain.ChangeSetPending {
 		return a, domain.Conflict("CHANGESET_NOT_PENDING", fmt.Sprintf("changeset is already %s", cs.Status))
@@ -127,7 +128,7 @@ func (c *Coordinator) assess(ctx context.Context, cs *domain.ChangeSet) (assessm
 	// An unowned draft may acquire its first owner during onboarding.
 	// An existing team's proposal needs endorsement by its successor.
 	a.producerTransferred = cs.ProposedByTeamID != "" && cs.ProposedByTeamID != svc.OwnerTeamID
-	check, err := c.check(ctx, svc, in, false)
+	check, err := c.check(ctx, svc, in, issueToken)
 	if err != nil {
 		// Keep rejected drafts readable and withdrawable. Storage failures and
 		// concurrent baseline changes must still reach the caller unchanged.
@@ -256,7 +257,7 @@ func (c *Coordinator) getReview(ctx context.Context, id string) (*Review, *Check
 		r.NextAction = r.nextAction(nil)
 		return r, nil, nil
 	}
-	a, err := c.assess(ctx, cs)
+	a, err := c.assess(ctx, cs, needsProducer(acks, ""))
 	if err != nil {
 		return nil, nil, err
 	}
@@ -270,6 +271,7 @@ func (c *Coordinator) getReview(ctx context.Context, id string) (*Review, *Check
 		return nil, nil, err
 	}
 	if r.Conflict == nil {
+		r.SupportsReady = true
 		return r, a.current, nil
 	}
 	if a.current != nil {

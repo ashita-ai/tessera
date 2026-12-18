@@ -107,3 +107,20 @@ test("a copied plan retains deadline precision and can be deliberately cleared",
   assert.equal(input.migration_deadline, undefined);
   assert.equal(afterResponse(cleared, cleared, "migrating", "rev-b").copied, undefined);
 });
+
+test("ready keeps the previous response ID and only the producer confirms with a review token", async (t) => {
+  const input = responseInput("app", responseDraft(saved), "ready");
+  assert.equal(input.expected_acknowledgment_id, "rev-a");
+  assert.equal(input.response, "ready");
+  assert.equal(input.migration_deadline, undefined);
+  const token = "9".repeat(64);
+  const fetch = t.mock.method(globalThis, "fetch", async (path, options) => {
+    assert.equal(path, "/api/v1/changesets/rev%2F1/finalize");
+    assert.equal(options.method, "POST");
+    assert.deepEqual(JSON.parse(options.body), { actor: "web-ui", finalization_token: token });
+    return Response.json({ code: "FINALIZATION_STALE", error: "Review changed" }, { status: 409 });
+  });
+  await assert.rejects(api.finalizeChangeSet("rev/1", token), (err) =>
+    err instanceof ApiError && err.code === "FINALIZATION_STALE");
+  assert.equal(fetch.mock.callCount(), 1);
+});

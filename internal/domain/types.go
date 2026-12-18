@@ -113,10 +113,18 @@ const (
 type AckResponse string
 
 const (
-	AckApproved  AckResponse = "approved"
+	AckApproved AckResponse = "approved"
+	// AckReady satisfies the consumer's review while reserving publication
+	// for a separate producer decision. Older servers reject this value.
+	AckReady     AckResponse = "ready"
 	AckMigrating AckResponse = "migrating"
 	AckBlocked   AckResponse = "blocked"
 )
+
+// Consents applies to ChangeSets. Rollout decisions have their own protocol.
+func (r AckResponse) Consents() bool {
+	return r == AckApproved || r == AckReady
+}
 
 // ServiceTier indicates operational criticality.
 type ServiceTier string

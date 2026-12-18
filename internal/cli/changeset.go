@@ -36,18 +36,20 @@ func newChangeSetCmd() *cobra.Command {
   tessera changeset show <id> --consumer <service-id>
   tessera changeset show <id>
   tessera changeset ack <id> --consumer billing-svc --response blocked --notes "Still reading currency"
+  tessera changeset ack <id> --consumer billing-svc --response ready --if-response <response-id>
+  tessera changeset finalize <id> --if-review <token>
   tessera changeset refresh <id>
   tessera changeset rebase <id>
   tessera changeset withdraw <id> --confirm`,
 		PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
-			if opt.format == "brief" && cmd.Name() == "ack" {
+			if opt.format == "brief" && (cmd.Name() == "ack" || cmd.Name() == "finalize") {
 				return nil
 			}
 			return validateFormat(opt.format)
 		},
 	}
 	addServerFlags(cmd, &opt.server, &opt.apiKey)
-	cmd.PersistentFlags().StringVarP(&opt.format, "format", "f", "table", "Output format (table|json, also brief for ack)")
+	cmd.PersistentFlags().StringVarP(&opt.format, "format", "f", "table", "Output format (table|json, also brief for ack and finalize)")
 
 	var limit, offset int
 	var query string
@@ -142,7 +144,7 @@ func newChangeSetCmd() *cobra.Command {
 		},
 	}
 	refresh.Flags().StringVar(&actor, "actor", os.Getenv("USER"), "Actor name")
-	cmd.AddCommand(list, show, opt.inboxCmd(), opt.ackCmd(), refresh, opt.rebaseCmd(), opt.withdrawCmd())
+	cmd.AddCommand(list, show, opt.inboxCmd(), opt.ackCmd(), opt.finalizeCmd(), refresh, opt.rebaseCmd(), opt.withdrawCmd())
 	return cmd
 }
 
@@ -186,8 +188,8 @@ func (opt *changeSetOptions) ackCmd() *cobra.Command {
 	var consumer, response, notes, deadline, actor, environment, expected string
 	var attestations []string
 	cmd := &cobra.Command{
-		Use:   "ack <id> --consumer <service> --response <approved|migrating|blocked>",
-		Short: "Record a consumer response. Final approval can publish the contracts.",
+		Use:   "ack <id> --consumer <service> --response <approved|ready|migrating|blocked>",
+		Short: "Record a response. Approved can publish immediately. Ready requires producer confirmation.",
 		Args:  changeSetIDArg,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if strings.TrimSpace(consumer) == "" {
@@ -195,8 +197,12 @@ func (opt *changeSetOptions) ackCmd() *cobra.Command {
 			}
 			switch domain.AckResponse(response) {
 			case domain.AckApproved, domain.AckMigrating, domain.AckBlocked:
+			case domain.AckReady:
+				if !cmd.Flags().Changed("if-response") {
+					return fmt.Errorf("ready requires --if-response with the current response ID or none")
+				}
 			default:
-				return fmt.Errorf("--response must be approved, migrating or blocked")
+				return fmt.Errorf("--response must be approved, ready, migrating or blocked")
 			}
 			payload := map[string]any{"consumer_service_id": consumer, "response": response, "actor": actor, "notes": notes}
 			if cmd.Flags().Changed("if-response") {
@@ -215,8 +221,8 @@ func (opt *changeSetOptions) ackCmd() *cobra.Command {
 			var result coordinator.Review
 			action := "/acknowledge"
 			if len(attestations) > 0 {
-				if response != "approved" || expected == "" {
-					return fmt.Errorf("--attestation requires --response approved and --if-response")
+				if !domain.AckResponse(response).Consents() || expected == "" {
+					return fmt.Errorf("--attestation requires --response approved or ready and --if-response")
 				}
 				proofs, err := readAttestations(attestations, args[0], consumer, expected)
 				if err != nil {
@@ -242,15 +248,15 @@ func (opt *changeSetOptions) ackCmd() *cobra.Command {
 				return err
 			}
 			fmt.Fprintf(cmd.OutOrStdout(), "Recorded %s for %s. ChangeSet %s is %s.\n", response, consumer, result.ChangeSet.ID, result.ChangeSet.Status)
-			if result.ChangeSet.Status == domain.ChangeSetPending && response == string(domain.AckApproved) {
-				fmt.Fprintf(cmd.OutOrStdout(), "Inspect outstanding reviews and unidentified callers with tessera changeset show %s%s\n", hintID(result.ChangeSet.ID, "CHANGESET_ID"), serverHint(cmd))
+			if result.ChangeSet.Status == domain.ChangeSetPending && domain.AckResponse(response).Consents() {
+				fmt.Fprintf(cmd.OutOrStdout(), "Check remaining reviews, traffic gaps and producer confirmation with tessera changeset show %s%s\n", hintID(result.ChangeSet.ID, "CHANGESET_ID"), serverHint(cmd))
 			}
 			return nil
 		},
 	}
 	cmd.Flags().StringVar(&consumer, "consumer", "", "Affected consumer service name or ID (required)")
 	cmd.Flags().StringVar(&environment, "environment", "", "Consumer service environment")
-	cmd.Flags().StringVar(&response, "response", "", "Consumer response (approved|migrating|blocked, required)")
+	cmd.Flags().StringVar(&response, "response", "", "Consumer response (approved|ready|migrating|blocked, required)")
 	cmd.Flags().StringArrayVar(&attestations, "attestation", nil, "Attach a signed consumer check JSON file (repeatable)")
 	cmd.Flags().StringVar(&expected, "if-response", "", "Require this consumer's current response ID, or none for a first response")
 	cmd.Flags().StringVar(&notes, "notes", "", "Notes for the producer and other reviewers")
@@ -332,9 +338,11 @@ func printChangeSet(out io.Writer, result coordinator.Review, server string) {
 		fmt.Fprintln(out, "\nOriginal review")
 	}
 
+	held := false
 	acks := make(map[string]domain.Acknowledgment, len(result.Acknowledgments))
 	for _, ack := range result.Acknowledgments {
 		acks[ack.ConsumerServiceID] = ack
+		held = held || ack.Response == domain.AckReady
 	}
 	if len(cs.AffectedServices) == 0 {
 		fmt.Fprintln(out, "\nNo affected consumers identified for this review.")
@@ -370,8 +378,15 @@ func printChangeSet(out io.Writer, result coordinator.Review, server string) {
 		}
 	}
 	if cs.Status == domain.ChangeSetPending && result.Conflict == nil {
-		fmt.Fprintln(out, "\nReplace RESPONSE with approved, migrating or blocked for your service.")
-		if len(result.CoverageGaps) == 0 {
+		fmt.Fprintln(out, "\nReplace RESPONSE with approved, migrating or blocked.")
+		if result.SupportsReady {
+			fmt.Fprintln(out, "A required consumer can use ready to reserve publication for the producer.")
+		}
+		if token := result.NextAction.FinalizationToken; token != "" {
+			fmt.Fprintf(out, "All required consumers consented. After reviewing the responses, the producer can publish with\n  tessera changeset finalize %s --if-review %s%s\n", hintID(cs.ID, "CHANGESET_ID"), hintID(token, "TOKEN"), server)
+		} else if held {
+			fmt.Fprintln(out, "A consumer requested producer confirmation. Publication remains pending.")
+		} else if len(result.CoverageGaps) == 0 {
 			fmt.Fprintln(out, "The last required approval publishes the contracts.")
 		}
 	}

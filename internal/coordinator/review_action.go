@@ -15,6 +15,7 @@ import (
 // owner_judgment requires a decision. Mechanical work gathers the evidence
 // for that decision. A closed review has no outstanding request.
 type ReviewAction struct {
+	FinalizationToken         string                `json:"finalization_token,omitempty"`
 	SignedCheck               *CheckRequest         `json:"signed_check,omitempty"`
 	Kind                      string                `json:"kind"`
 	Attention                 string                `json:"attention"`
@@ -88,6 +89,13 @@ func (r *Review) nextAction(check *CheckResult) ReviewAction {
 		return a
 	}
 	if outstanding == 0 {
+		if token := finalizationToken(cs, check, r.Acknowledgments); token != "" {
+			a.Kind, a.Attention = "finalize", "owner_judgment"
+			a.Question = "All required consumers consented. Should the producer publish this revision now?"
+			a.Verification = "Check the proposal, consumer responses, signed checks and release plan. Publication requires the producer team's key and this review's finalization token."
+			a.FinalizationToken = token
+			return a
+		}
 		a.Kind, a.Attention = "producer_review", "owner_judgment"
 		a.Question = "Should this proposal proceed now that no consumer decision is outstanding?"
 		a.Verification = "Confirm the affected operations and deployment plan with the recorded evidence. The proposal is still pending."
@@ -193,7 +201,7 @@ func outstandingWork(services []domain.AffectedService, acks []domain.Acknowledg
 	for i := range services {
 		s := &services[i]
 		response := responses[s.ServiceID]
-		if !s.Blocking || response == domain.AckApproved {
+		if !s.Blocking || response.Consents() {
 			continue
 		}
 		count++

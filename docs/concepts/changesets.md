@@ -57,8 +57,9 @@ stateDiagram-v2
   [*] --> Check: tessera check / publish
   Check --> AutoPublished: No approval required and coverage checks pass
   Check --> Pending: Required consumer review or unknown coverage
-  Pending --> Pending: Consumer acks (migrating / blocked / partial approved)
-  Pending --> Published: All blocking consumers approved and no coverage gaps
+  Pending --> Pending: Consumer responses or coverage gaps
+  Pending --> Published: All required approvals and no gaps
+  Pending --> Published: Producer confirms after ready and all other checks pass
   Pending --> ForcePublished: Admin force-publish (reason required, audit-logged)
   Pending --> Withdrawn: Producer withdraws proposal
 ```
@@ -69,10 +70,19 @@ stateDiagram-v2
    - **No review required**: immediately deprecates prior active contracts, publishes new immutable versions with computed semver (`patch`/`minor`/`major`), records an audit event, and returns HTTP `201` (`action: "published"`).
    - **Consumer review required**: opens **one atomic `ChangeSet`** containing all modified interfaces and all impacted consumers, notifies owning teams via signed webhooks and Slack Block Kit, and returns HTTP `202` (`action: "proposal_created"`).
 3. **Consumer Acknowledgments (`POST /api/v1/changesets/{id}/acknowledge`)** — Each impacted downstream service responds with:
-   - `approved` — Ready for the producer to ship.
+   - `approved` allows immediate publication once all requirements are met.
+   - `ready` records consent and reserves publication for the producer. Only required consumers can choose this option.
    - `migrating` — Actively updating client code (can attach a `migration_deadline` timestamp and `notes`).
    - `blocked` — Cannot migrate yet; explains blocker in `notes`.
-4. **Automatic Atomic Publishing** — When there are no traffic coverage gaps and the last blocking consumer service submits `approved`, Tessera atomically publishes **every interface contract** inside the ChangeSet, marks the ChangeSet `published`, appends an audit event, and emits `changeset.resolved` notifications.
+4. **Publication** commits every interface and the audit record together. The last approval can publish automatically if no coverage gap or `ready` response remains. A teammate can approve between your read and your response. Use `ready` when you want the producer to make a separate decision.
+
+## Reserve publication for the producer
+
+Choose **Ready** or run `tessera changeset ack ID --consumer SERVICE_ID --response ready --if-response none`. Use your previous response ID in place of `none` when updating a decision. Attach the same signed checks required for approval. A consumer can still block the change before publication.
+
+After all required consumers consent and coverage gaps clear, the producer can select **Review publication** or run `tessera changeset show ID`. Review the changes and each response. To publish, select **Confirm publication** or run `tessera changeset finalize ID --if-review TOKEN` with the token from that review. A replacement response invalidates the token even if it repeats the same decision. Re-read the review on conflict.
+
+For deployment, `tessera release gate --require-producer-confirmation` requires an authenticated producer confirmation and authenticated approvals. An ordinary automatic publication, an administrator override and an unauthenticated demo all fail this policy. Use this flag with the other [deployment checks](../guides/ci-cd.md#verify-a-publication-before-deployment).
 
 ## When a review stalls
 

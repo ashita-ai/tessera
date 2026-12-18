@@ -11,6 +11,7 @@ interface Props {
   name: string;
   saved?: Acknowledgment;
   canRespond: boolean;
+  offerReady: boolean;
   signedKeys: string[];
   busy: boolean;
   refreshFailed: boolean;
@@ -19,6 +20,7 @@ interface Props {
 }
 
 const actions = [
+  { response: "ready", label: "Ready", active: "border-accent text-accent" },
   { response: "approved", label: "Approve", active: "border-green text-green" },
   { response: "migrating", label: "Migrating", active: "border-amber bg-amber-dim text-amber" },
   { response: "blocked", label: "Block", active: "border-red bg-red-dim text-red" },
@@ -45,7 +47,7 @@ function useResponseDraft(review: string, consumer: string, saved?: Acknowledgme
   return [draft, setDraft] as const;
 }
 
-export function ConsumerResponse({ reviewId, consumerId, name, saved, canRespond, signedKeys, busy, refreshFailed, retry, respond }: Props) {
+export function ConsumerResponse({ reviewId, consumerId, name, saved, canRespond, offerReady, signedKeys, busy, refreshFailed, retry, respond }: Props) {
   const toast = useToast();
   const [draft, setDraft] = useResponseDraft(reviewId, consumerId, saved);
   const [sending, setSending] = useState(false);
@@ -172,11 +174,16 @@ export function ConsumerResponse({ reviewId, consumerId, name, saved, canRespond
             {signedKeys.length > 0 && (
               <div className="w-full space-y-1 rounded border border-line bg-bg-raised p-2 text-xs text-t2 [overflow-wrap:anywhere]">
                 <p className="font-medium text-t1">Signed checks required for approval</p>
-                <p>Check the reports against the proposal with <code>tessera release verify-check</code>. To approve, use <code>tessera changeset ack</code> with one <code>--attestation</code> file per key.</p>
+                <p>Check the reports against the proposal with <code>tessera release verify-check</code>. Use <code>tessera changeset ack</code> with one <code>--attestation</code> file per key.</p>
+                {offerReady && <p>Choose <code>--response ready</code> to require the producer to publish separately.</p>}
                 {signedKeys.map((key) => <code key={key} className="block text-[11px]">{key}</code>)}
               </div>
             )}
-            {actions.filter(({ response }) => !signedKeys.length || response !== "approved").map(({ response, label, active }) => (
+            {actions.filter(({ response }) => {
+              if (response === "ready") return offerReady && !signedKeys.length;
+              if (response === "approved") return !signedKeys.length && saved?.response !== "ready";
+              return true;
+            }).map(({ response, label, active }) => (
               <button key={response} type="button" aria-pressed={saved?.response === response} aria-disabled={disabled || unchangedResponse(draft, response, saved)}
                 onClick={() => void send(response)}
                 className={cn(

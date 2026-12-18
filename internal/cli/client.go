@@ -155,6 +155,9 @@ func serverJSON(ctx context.Context, method, baseURL, apiKey, path string, body,
 		if resp.StatusCode == http.StatusNotFound && strings.HasSuffix(path, "/release-condition") {
 			return &commandError{Code: "RELEASE_CONDITION_UNAVAILABLE", Message: "Check that the server supports release conditions and the declaration still exists.", Status: resp.StatusCode}
 		}
+		if method == http.MethodPost && resp.StatusCode == http.StatusNotFound && strings.HasSuffix(req.URL.Path, "/finalize") {
+			return &commandError{Code: "FINALIZATION_UNAVAILABLE", Message: "Check that the server supports producer confirmation and the ChangeSet still exists. Leave the proposal pending.", Status: resp.StatusCode}
+		}
 		if resp.StatusCode == http.StatusNotFound && strings.HasSuffix(req.URL.Path, "/approve-with-evidence") {
 			return &commandError{Code: "SIGNED_APPROVAL_UNAVAILABLE", Message: "Check that the server supports signed approvals and the ChangeSet still exists. Keep the signed checks attached.", Status: resp.StatusCode}
 		}
