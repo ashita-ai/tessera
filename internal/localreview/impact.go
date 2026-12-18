@@ -58,6 +58,7 @@ type HandlerWrite struct {
 }
 
 type ImpactHit struct {
+	SDKRequests     *SDKRequests            `json:"possible_sdk_requests,omitempty"`
 	Payload         *discovery.QueuePayload `json:"queue_payload,omitempty"`
 	PayloadField    *discovery.QueueField   `json:"payload_field,omitempty"`
 	SDK             *SDKSurface             `json:"generated_sdk,omitempty"`
@@ -342,6 +343,9 @@ func buildImpactIndex(tree fs.FS, found *discovery.AutoDetectResult, queries []i
 			}
 			hit := get(k)
 			hit.attachPayload(found.QueuePayload(service, route))
+			if sites := found.SDKRequests[service][route]; len(sites) > 0 {
+				hit.SDKRequests = appendRequests(hit.SDKRequests, service, sites)
+			}
 			hit.goKeys = append(hit.goKeys, found.GoResponseKeys(service, route)...)
 			reg := ImpactRegistration{Location: loc, PathChecks: checks[loc], Constants: found.RouteConstants[loc][route]}
 			if span, ok := spans[loc]; ok {
@@ -600,6 +604,9 @@ func (r *ImpactReport) trace(index *impactIndex, q impactQuery, limit, offset in
 	for _, entry := range index.hits {
 		h := *entry
 		h.matchPayload(q)
+		if h.SDKRequests != nil && slices.ContainsFunc(h.SDKRequests.Sites, q.sdkSite) {
+			h.mark("possible_sdk_request")
+		}
 		if h.SDK != nil && slices.ContainsFunc(h.SDK.Methods, func(m discovery.SDKMethod) bool { return q.matches(m.Definition) || q.matches(m.Serializer) }) {
 			h.mark("generated_sdk")
 		}
@@ -789,6 +796,9 @@ func (r *ImpactReport) trace(index *impactIndex, q impactQuery, limit, offset in
 	if slices.ContainsFunc(r.Results, func(h *ImpactHit) bool { return h.Omitted > 0 }) {
 		r.Unknowns = append(r.Unknowns, "Some locations are omitted. Search tessera_context by operation to page through call sites.")
 	}
+	if slices.ContainsFunc(r.Results, func(h *ImpactHit) bool { return h.SDKRequests != nil }) {
+		r.Unknowns = appendUnique(r.Unknowns, requestNote)
+	}
 	if slices.ContainsFunc(r.Results, func(h *ImpactHit) bool { return h.SDK != nil }) {
 		r.Unknowns = appendUnique(r.Unknowns, sdkNote)
 	}
@@ -932,6 +942,7 @@ func (h *ImpactHit) identify() {
 
 func (h *ImpactHit) prepare(q impactQuery) {
 	h.Registrations = slices.Clone(h.Registrations)
+	h.SDKRequests = h.SDKRequests.sample(q.sdkSite)
 	h.Specs = slices.Clone(h.Specs)
 	slices.Sort(h.MatchedBy)
 	slices.SortFunc(h.Registrations, func(a, b ImpactRegistration) int { return strings.Compare(a.Location, b.Location) })

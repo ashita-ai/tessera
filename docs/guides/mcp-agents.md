@@ -512,6 +512,14 @@ Tessera only looks for imported constants in uniquely named Java files already s
 
 When a pinned discovery snapshot exceeds 512 MiB, Tessera retries without common media, font and archive extensions. The same size and entry limits apply. Use the relevant source subtree if the remaining inputs are still too large.
 
+### Find a client to test
+
+Search `tessera_context` by operation or client method. If a service ships matching client code under `sdk/` or `sdks/`, a registration can include `possible_sdk_requests.sites`. Pass a site's `file` and `line` to `tessera_preflight`. Check `definition_line` for the method and, when present, `transport_line` for the helper sending the request. The overview omits these sites. A focused result shows up to four, prioritizing your query.
+
+Use this evidence to select an SDK version for a test. Confirm the configured destination and exercise the method against both server versions. Inspect an unaffected operation and check authorization separately. The location match `possible_sdk_request` adds no callers, usage counts or release obligations.
+
+The lookup covers exported Go client methods with extracted relative requests and simple Python and TypeScript client helpers forwarding a path to an HTTP library. The method and path must match one registration in the same service. Dynamic dispatch, base path rewrites and other client layouts may be missing. An invalid API description still requires repair.
+
 ### Trace a generated Python SDK method
 
 When coverage includes `generated_sdk_methods`, search `tessera_context` for an operation or a Python method such as `Books.get_book`. The overview omits per-method details. A match can include up to four entries in `generated_sdk.methods`. Pass either the definition or the serializer location to `tessera_impact` to trace the corresponding operation. Check `omitted` for additional methods.

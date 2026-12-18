@@ -36,6 +36,7 @@ type codeSignals struct {
 	locations        map[string]string
 	duplicateRoutes  map[string]bool
 	calls            []httpCall
+	sdkRequests      []sdkRequest
 	sdkMethods       map[string][]SDKMethod
 	sdkOperations    map[string]bool // generated SDK surface, never evidence of a call
 	envVars          map[string]bool
@@ -374,6 +375,7 @@ func analyzeCodebase(
 					rec.language = "python"
 				}
 				observePythonSDK(sig, rel, content)
+				sig.pythonSDKRequests(rel, content)
 				py := analyzePythonSource(sig, rel, content)
 				queueContracts.observePython(rec.name, rel, py)
 				workflowContracts.observePython(rec.name, rel, py)
@@ -757,6 +759,12 @@ func analyzeCodebase(
 
 		sig.responses.resolveAliases()
 		res.RouteLocations[rec.name] = sig.locations
+		if rows := sig.matchSDKRequests(); len(rows) > 0 {
+			if res.SDKRequests == nil {
+				res.SDKRequests = map[string]map[string][]SDKRequest{}
+			}
+			res.SDKRequests[rec.name] = rows
+		}
 		if len(sig.sdkMethods) > 0 {
 			if res.SDKMethods == nil {
 				res.SDKMethods = map[string]map[string][]SDKMethod{}

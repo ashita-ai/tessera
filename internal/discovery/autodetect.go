@@ -68,10 +68,11 @@ type AutoDetectResult struct {
 	// added to Specs or resolved by the compatibility engine.
 	ComponentFragments     map[string]string `json:"-"`
 	fragmentBytes          int
-	InheritedHandlers      map[string]HandlerSpan            `json:"-"`
-	RouteConstants         map[string]map[string][]string    `json:"-"` // registration -> operation -> literal field locations
-	SDKMethods             map[string]map[string][]SDKMethod `json:"-"`
-	MessageSites           []MessageSite                     `json:"-"`
+	InheritedHandlers      map[string]HandlerSpan             `json:"-"`
+	RouteConstants         map[string]map[string][]string     `json:"-"` // registration -> operation -> literal field locations
+	SDKRequests            map[string]map[string][]SDKRequest `json:"-"`
+	SDKMethods             map[string]map[string][]SDKMethod  `json:"-"`
+	MessageSites           []MessageSite                      `json:"-"`
 	serviceBindings        repoBindings
 	envelopes              map[string]map[string]responseEnvelope
 	ClientSnapshots        []domain.ClientSnapshot

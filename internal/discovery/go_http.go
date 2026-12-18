@@ -1458,6 +1458,7 @@ func (s *goSource) http(sig *codeSignals, history map[string]bool) string {
 	if !httpSource {
 		return content
 	}
+	firstCall := len(sig.calls)
 	values := collectGoValues(file, sig.goRoutes, path, imports)
 	hasGin := hasImportPrefix(imports, ginPackage)
 	var helpers map[string][]goRouteTemplate
@@ -1754,6 +1755,9 @@ func (s *goSource) http(sig *codeSignals, history map[string]bool) string {
 		}
 		return cont
 	})
+	if len(sig.calls) > firstCall && !isGeneratedGoFile(path, s.content) {
+		sig.goSDKRequests(path, fset, file, sig.calls[firstCall:])
+	}
 	return content
 }
 
