@@ -372,12 +372,25 @@ control. Keep the selectors in the protected deployment job. The signed
 statement binds the report bytes and claimed builds. It does not specify
 which selectors a verifier must enforce.
 
+If a passing report from the old producer would be misleading, include
+`{producer}` once in the selector. Tessera fills it from the receipt's
+producer commit. A missing or abbreviated hash stops this check. Choose
+a case name that also identifies the behavior at risk.
+
+```sh
+--junit-per-commit 'billing.orders#reads refunded [{commit}] from {producer}'
+```
+
+For example, test that the reader decodes `refunded` correctly. A report
+covering only `paid` should fail this requirement even if both revisions
+match. Use the same selector when signing and checking deployment. Have
+the test harness record the revisions it ran from its build inputs.
+
 A matching label cannot establish which executable ran or what its
 assertions covered. In the test, decode the response using that build,
 assert the expected ID and value, and confirm the assertion fails with
 a deliberately stale value in a separate control run. Keep failing
 control reports separate from the successful report being signed.
-
 
 To investigate a hold in the browser, open the published ChangeSet and
 choose **Inspect decision** under **Release evidence**. Expand the signed
@@ -394,6 +407,32 @@ before retrying. Preserve the original digest.
 Omitting `--consumer-commit` preserves v1 signatures, which can still
 authorize an approval but cannot satisfy a commit pin. Commit IDs in v2
 are visible to anyone with access to the release.
+
+#### Check an overlapping deployment
+
+A database migration can run before every API instance has been replaced.
+A test using only the candidate server misses requests that still reach
+the previous binary. Include each serving revision from the deployment
+inventory, including a rollback target if it must run on the migrated
+schema. Supply these options during signing and again in the gate.
+
+```sh
+--serving-commit "$LIVE_API" \
+--junit-per-commit 'jobs#retry after {producer} served by {serving} read by {commit}'
+```
+
+- `{producer}` identifies the candidate whose migration ran.
+- `{serving}` identifies the server that answered the request. Tessera
+  includes the candidate automatically alongside each `--serving-commit`.
+- `{commit}` identifies the consumer under test.
+
+Two server revisions and two reader revisions require four distinct
+passing cases. Each report needs a selector with all three names. Repeat
+`--serving-commit` for up to 32 live revisions. Use full lowercase Git
+IDs. Check `checked_serving_commits` and `checked_consumer_commits` in
+the verifier output. Inventory comes from deployment, independently of
+the signed report. The signature covers report bytes. Enforce the same
+case selectors at deployment even when the signature is valid.
 
 ### Publish the exact reviewed change
 
@@ -488,6 +527,28 @@ A single-spec CLI check and `tessera_check_contract` both preserve existing
 service guarantees. When submitting the same candidate directly to the
 HTTP publish endpoint, include `preserve_guarantees: true` on that interface.
 Leaving it out changes the request and invalidates the check token.
+
+#### Review a build with an unchanged spec
+
+A worker can change which status it sends after a failure while both values remain legal. The usual submission returns `no_change`. If consumers have [release conditions](#require-consumer-review), apply those checks to the implementation at a specific Git commit.
+
+```sh
+tessera check --service jobs --spec api.yaml --interface rest \
+  --base "$DEPLOYED" --head "$CANDIDATE" --review-build -f brief
+```
+
+Inspect `reviewed_commit`, `blocking_consumers` and `signed_conditions`. A required review exits nonzero even with zero breaking changes. Verify the expected consumers, then use the returned `check_token` to open that exact review.
+
+```sh
+tessera publish --service jobs --spec api.yaml --interface rest \
+  --head "$CANDIDATE" --review-build --check-token "$TOKEN" -f brief
+```
+
+Each submitted interface needs an active baseline. The producer cannot establish which operations changed from the spec alone, so every operation condition on that interface applies. An unchanged spec with a new commit advances the patch version. A repeated active build with identical inputs opens no review. Without applicable conditions a compatible build can publish automatically.
+
+For deployment add `--require-build-review --head "$CANDIDATE"` to [the live gate](#recheck-the-registry-at-rollout) or offline verification. This requires a readable baseline, authenticated responses and at least one approved condition from another team on **every** published interface. It also checks any direct rollout separately. Pin the expected agreement, consumer key and [test cases for both revisions](#require-a-passing-case-per-deployed-build) to enforce who tested what. A Git ID alone cannot establish which executable ran.
+
+In MCP send `review_commit` with the full lowercase Git ID to `tessera_check_contract`. Supply the spec from that revision and check the echoed `reviewed_commit`. The server has no access to your checkout.
 
 ### Save the result of a write
 

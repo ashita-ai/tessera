@@ -6,49 +6,126 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/ashita-ai/tessera/internal/domain"
 )
 
 // JUnit is a family of formats. Accept a small, explicit subset and check
 // individual cases as well as suite counters. Never echo report contents:
 // even an XML syntax error can contain fragments of application output.
 const maxJUnitBytes = 64 << 20
-const junitBuildHelp = "Require CLASS#NAME once per pinned consumer revision. Include {commit} for the full Git SHA. Prefix FILE= with multiple reports (repeatable)"
+const junitBuildHelp = "Require CLASS#NAME once per pinned consumer revision. Use {commit} for the consumer Git SHA and optionally {producer} for the receipt's producer SHA. Add {serving} for --serving-commit. Prefix FILE= with multiple reports (repeatable)"
 const junitHelp = "Require a passing JUnit CLASS#NAME, or FILE=CLASS#NAME with multiple reports (repeatable)"
 
 type junitCase struct{ class, name string }
 
+const servingCommitHelp = "Require JUnit cases with {serving} for this live producer commit and the candidate under the candidate change (repeat per live build)"
+
+type checkedBuilds struct {
+	Consumers []string `json:"checked_consumer_commits"`
+	Serving   []string `json:"checked_serving_commits,omitempty"`
+}
+
+func (c junitCase) count(token string) int {
+	return strings.Count(c.class, token) + strings.Count(c.name, token)
+}
+
+func (c junitCase) fill(token, value string) junitCase {
+	return junitCase{strings.Replace(c.class, token, value, 1), strings.Replace(c.name, token, value, 1)}
+}
+
+// The registry describes the candidate. Only the deployer can supply the
+// other builds still serving requests, including a rollback target.
+func servingBuilds(producer string, serving []string) []string {
+	if len(serving) == 0 {
+		return nil
+	}
+	out := []string{producer}
+	for _, rev := range serving {
+		if !slices.Contains(out, rev) {
+			out = append(out, rev)
+		}
+	}
+	return out
+}
+
 // Resolve selectors against the local signing or deployment inputs. Taking
 // the build list from a report could silently omit a deployed reader.
-func junitRequirements(reports, exact, perBuild []string, commits [][]string) ([][]junitCase, error) {
+func junitRequirements(reports, exact, perBuild []string, commits [][]string, producer string, serving ...string) ([][]junitCase, error) {
 	tests, err := junitSelectors(reports, exact)
-	if err != nil || len(perBuild) == 0 {
-		return tests, err
+	if err != nil {
+		return nil, err
+	}
+	if len(serving) > 32 {
+		return nil, errors.New("at most 32 --serving-commit values may be checked together")
+	}
+	for _, rev := range serving {
+		if !domain.FullGitCommit(rev) {
+			return nil, errors.New("--serving-commit requires a full lowercase Git hash")
+		}
+	}
+	if len(serving) > 0 && len(perBuild) == 0 {
+		return nil, errors.New("--serving-commit requires --junit-per-commit with {serving}, {producer} and {commit}")
+	}
+	if len(perBuild) == 0 {
+		return tests, nil
 	}
 	templates, err := parseJUnitSelectors(reports, perBuild, "--junit-per-commit")
 	if err != nil {
 		return nil, err
 	}
+	servers := servingBuilds(producer, serving)
 	for i, list := range templates {
+		covered := false
+		remaining := maxJUnitBytes
 		for _, test := range list {
-			if strings.Count(test.class, "{commit}")+strings.Count(test.name, "{commit}") != 1 {
+			if test.count("{commit}") != 1 {
 				return nil, errors.New("--junit-per-commit needs exactly one {commit} in CLASS#NAME")
+			}
+			if n := test.count("{producer}"); n != 0 {
+				if n != 1 {
+					return nil, errors.New("--junit-per-commit supports at most one {producer} in CLASS#NAME")
+				}
+				if !domain.FullGitCommit(producer) {
+					return nil, errors.New("--junit-per-commit with {producer} needs a full lowercase producer Git hash in the receipt")
+				}
 			}
 			if i >= len(commits) || len(commits[i]) == 0 {
 				return nil, errors.New("--junit-per-commit needs --consumer-commit when signing or --require-consumer-commit for the matching report when verifying")
 			}
-			// The signing and verification paths also check the actual IDs.
-			// Bound expansion before parsing a potentially large test report.
 			if len(commits[i]) > 32 {
 				return nil, errors.New("at most 32 consumer commits may be checked together")
 			}
+			versions := []string{""}
+			if n := test.count("{serving}"); n != 0 {
+				if n != 1 || test.count("{producer}") != 1 || len(servers) == 0 {
+					return nil, errors.New("use exactly one {serving} alongside {producer} and {commit}, with --serving-commit for each deployed producer build")
+				}
+				versions = servers
+				covered = true
+			}
+			test = test.fill("{producer}", producer)
 			for _, sha := range commits[i] {
-				if len(sha) != 40 && len(sha) != 64 {
+				if !domain.FullGitCommit(sha) {
 					return nil, errors.New("--junit-per-commit needs a full consumer commit hash")
 				}
-				tests[i] = append(tests[i], junitCase{strings.Replace(test.class, "{commit}", sha, 1), strings.Replace(test.name, "{commit}", sha, 1)})
+				reader := test.fill("{commit}", sha)
+				for _, rev := range versions {
+					tc := reader.fill("{serving}", rev)
+					// Bound the cross product before building the match index.
+					remaining -= len(tc.class) + len(tc.name)
+					if remaining < 0 {
+						return nil, errors.New("expanded JUnit cases exceed the report size limit")
+					}
+					tests[i] = append(tests[i], tc)
+				}
 			}
+		}
+		if len(servers) > 0 && !covered {
+			return nil, errors.New("--serving-commit needs a --junit-per-commit selector with {serving} for every report")
 		}
 	}
 	return tests, nil

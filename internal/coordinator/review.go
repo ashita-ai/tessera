@@ -86,8 +86,9 @@ func (c *Coordinator) assess(ctx context.Context, cs *domain.ChangeSet, issueTok
 		return a, domain.Conflict("CHANGESET_NOT_PENDING", fmt.Sprintf("changeset is already %s", cs.Status))
 	}
 	a.changes = make([]domain.InterfaceChange, 0, len(cs.Changes))
-	in := PublishInput{ServiceID: cs.ServiceID}
+	in := PublishInput{ServiceID: cs.ServiceID, CommitSHA: cs.CommitSHA}
 	for _, ch := range cs.Changes {
+		in.ReviewBuild = in.ReviewBuild || hasBuildReview(ch.Diff)
 		iface, active, err := c.baseline(ctx, cs.ServiceID, ch.InterfaceName)
 		if err != nil {
 			return a, err

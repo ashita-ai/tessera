@@ -108,18 +108,113 @@ func TestJUnitRequirementsPerConsumer(t *testing.T) {
 	a, b := strings.Repeat("a", 40), strings.Repeat("b", 64)
 	reports := []string{"one.xml", "two.xml"}
 	builds := [][]string{{a}, {b}}
-	got, err := junitRequirements(reports, []string{"one.xml=reader#health"}, []string{"two.xml=reader.{commit}#test", "one.xml=client#decode[{commit}]"}, builds)
+	got, err := junitRequirements(reports, []string{"one.xml=reader#health"}, []string{"two.xml=reader.{commit}#test", "one.xml=client#decode[{commit}]"}, builds, "")
 	if err != nil || !slices.Equal(got[0], []junitCase{{"reader", "health"}, {"client", "decode[" + a + "]"}}) || !slices.Equal(got[1], []junitCase{{"reader." + b, "test"}}) {
 		t.Fatal(got, err)
 	}
 	for _, invalid := range []string{"other.xml=r#n[{commit}]", "one.xml=r#n", "one.xml=r{commit}#n{commit}", "r#n[{commit}]", "one.xml=r{commit}#"} {
-		if _, err := junitRequirements(reports, nil, []string{invalid}, builds); err == nil {
+		if _, err := junitRequirements(reports, nil, []string{invalid}, builds, ""); err == nil {
 			t.Fatal(invalid)
 		}
 	}
 	for _, in := range [][][]string{nil, {{a}, nil}, {{a}, {"main"}}} {
-		if _, err := junitRequirements(reports, nil, []string{"two.xml=r#n[{commit}]"}, in); err == nil {
+		if _, err := junitRequirements(reports, nil, []string{"two.xml=r#n[{commit}]"}, in, ""); err == nil {
 			t.Fatal(in)
 		}
+	}
+}
+
+func TestJUnitReaderAndProducerRevisions(t *testing.T) {
+	a, b, p := strings.Repeat("a", 40), strings.Repeat("b", 64), strings.Repeat("c", 40)
+	const rule = "status.{producer}#reads finished [{commit}]"
+	compile := func(producer string, selector string) ([][]junitCase, error) {
+		return junitRequirements([]string{"result.xml"}, nil, []string{selector}, [][]string{{a, b}}, producer)
+	}
+	expected, err := compile(p, rule)
+	if err != nil || !slices.Equal(expected[0], []junitCase{{"status." + p, "reads finished [" + a + "]"}, {"status." + p, "reads finished [" + b + "]"}}) {
+		t.Fatal(expected, err)
+	}
+	row := func(sha, reader, scenario string) string {
+		return `<testcase classname="status.` + sha + `" name="reads ` + scenario + ` [` + reader + `]"/>`
+	}
+	for _, test := range []struct {
+		name, extra string
+		ok          bool
+	}{
+		{"both", row(p, b, "finished"), true},
+		{"old server", row(a, b, "finished"), false},
+		{"wrong value", row(p, b, "failing"), false},
+		{"swapped", row(b, p, "finished"), false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			report := "<testsuite>" + row(p, a, "finished") + test.extra + "</testsuite>"
+			if err := checkJUnit(strings.NewReader(report), expected[0]); (err == nil) != test.ok {
+				t.Fatal(err)
+			}
+		})
+	}
+	for _, bad := range []string{"", "main", strings.Repeat("z", 40), strings.Repeat("0", 64), strings.ToUpper(p)} {
+		if _, err := compile(bad, rule); err == nil {
+			t.Fatalf("accepted %q", bad)
+		}
+	}
+	if _, err := compile(p, rule+"{producer}"); err == nil {
+		t.Fatal("ambiguous producer")
+	}
+}
+
+func TestJUnitServingBuilds(t *testing.T) {
+	candidate, prior := strings.Repeat("a", 40), strings.Repeat("b", 64)
+	readers := []string{strings.Repeat("c", 40), strings.Repeat("d", 40)}
+	const selector = "reader.{commit}#after {producer} served by {serving}"
+	expect, err := junitRequirements([]string{"reader.xml"}, nil, []string{selector}, [][]string{readers}, candidate, prior, candidate, prior)
+	if err != nil || len(expect[0]) != 4 {
+		t.Fatal(expect, err)
+	}
+	var cases []string
+	for _, reader := range readers {
+		for _, server := range []string{candidate, prior} {
+			cases = append(cases, `<testcase classname="reader.`+reader+`" name="after `+candidate+` served by `+server+`"/>`)
+		}
+	}
+	check := func(rows []string) error {
+		return checkJUnit(strings.NewReader("<testsuite>"+strings.Join(rows, "")+"</testsuite>"), expect[0])
+	}
+	if err := check(cases); err != nil {
+		t.Fatal(err)
+	}
+	for i := range cases {
+		short := slices.Delete(slices.Clone(cases), i, i+1)
+		if err := check(short); err == nil {
+			t.Errorf("accepted missing pair %d", i)
+		}
+		if err := check(append(slices.Clone(cases), cases[i])); err == nil {
+			t.Errorf("accepted duplicate pair %d", i)
+		}
+		bad := slices.Clone(cases)
+		bad[i] = strings.Replace(bad[i], "after "+candidate, "after "+prior, 1)
+		if err := check(bad); err == nil {
+			t.Errorf("accepted previous migration for pair %d", i)
+		}
+	}
+	for _, params := range []struct {
+		serving   []string
+		templates []string
+	}{
+		{nil, []string{selector}},
+		{[]string{prior}, nil},
+		{[]string{prior}, []string{"reader#case {producer} {commit}"}},
+		{[]string{prior}, []string{"reader#case {serving} {commit}"}},
+		{[]string{prior}, []string{selector + "{serving}"}},
+		{[]string{prior[:8]}, []string{selector}},
+		{[]string{strings.Repeat("0", 40)}, []string{selector}},
+		{make([]string, 33), []string{selector}},
+	} {
+		if _, err := junitRequirements([]string{"reader.xml"}, nil, params.templates, [][]string{readers}, candidate, params.serving...); err == nil {
+			t.Errorf("accepted %+v", params)
+		}
+	}
+	if _, err := junitRequirements([]string{"one.xml", "two.xml"}, nil, []string{"one.xml=" + selector}, [][]string{readers, readers}, candidate, prior); err == nil {
+		t.Fatal("second report missing serving cases")
 	}
 }

@@ -441,7 +441,7 @@ func sameProposal(a, b *domain.ChangeSet) bool {
 		prev, ok := byName[ch.InterfaceName]
 		if !ok || prev.CompatibilityMode != ch.CompatibilityMode || prev.InterfaceID != ch.InterfaceID || prev.Protocol != ch.Protocol || prev.CurrentVersion != ch.CurrentVersion ||
 			prev.ProposedVersion != ch.ProposedVersion || prev.RawSpec != ch.RawSpec || !reflect.DeepEqual(prev.Guarantees, ch.Guarantees) ||
-			!sameBreakingChanges(prev.Diff, ch.Diff) {
+			hasBuildReview(prev.Diff) != hasBuildReview(ch.Diff) || !sameBreakingChanges(prev.Diff, ch.Diff) {
 			return false
 		}
 	}

@@ -392,7 +392,9 @@ func (s *Server) callTool(ctx context.Context, name string, args map[string]any)
 		if id, ok := args["expected_contract_id"].(string); ok {
 			sub.ExpectedContractID = &id
 		}
+		_, reviewBuild := args["review_commit"]
 		result, err := s.coordinator.Check(ctx, coordinator.PublishInput{
+			ReviewBuild: reviewBuild, CommitSHA: str("review_commit"),
 			IncludeEvidence: args["include_evidence"] == true, ServiceID: serviceID, Interfaces: []coordinator.InterfaceSubmission{sub},
 		})
 		if err != nil {

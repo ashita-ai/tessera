@@ -645,7 +645,7 @@ paths:
   /api/v1/services/{id}/check:
     post:
       summary: Dry-run PR compatibility check & blast radius
-      description: Each interface can include expected_contract_id to require a matching active revision. An empty string requires no active revision.
+      description: Each interface can include expected_contract_id to require a matching active revision. An empty string requires no active revision. Set review_build to true with a full producer commit_sha to apply consumer conditions across each active submitted interface. Verify reviewed_commit in the response.
       parameters:
         - { name: view, in: query, description: Omit echoed source in the response, schema: { type: string, enum: [compact] } }
         - { name: id, in: path, required: true, schema: { type: string } }
@@ -656,7 +656,7 @@ paths:
   /api/v1/services/{id}/publish:
     post:
       summary: Publish contracts or create an atomic ChangeSet
-      description: Requires the producer team or an administrator. Authenticated actors come from the API key. Optionally pass the check_token returned by check with identical interfaces and force setting to require the reviewed outcome.
+      description: Requires the producer team or an administrator. Authenticated actors come from the API key. Optionally pass the check_token returned by check with identical interfaces and force setting to require the reviewed outcome. Repeat review_build and the same commit_sha for implementation reviews.
       parameters:
         - { name: view, in: query, description: Return IDs and receipt references without contract bodies, schema: { type: string, enum: [brief] } }
         - { name: id, in: path, required: true, schema: { type: string } }

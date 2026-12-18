@@ -112,7 +112,7 @@ func newReleaseVerificationCmd(format *string, live bool) *cobra.Command {
 	var file, head, archive string
 	var callers callerPolicy
 	var agreements []string
-	var trustedKeys, reports, required, perBuild, commits, specs []string
+	var trustedKeys, reports, required, perBuild, commits, specs, serving []string
 	cmd := &cobra.Command{Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if cmd.Flags().Changed("rollout-sha256") && strings.TrimSpace(rollout) == "" {
@@ -176,30 +176,31 @@ func newReleaseVerificationCmd(format *string, live bool) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			policy.TrustedChecks, err = trustedChecks(trustedKeys, reports, required, perBuild, commits)
+			policy.TrustedChecks, err = trustedChecks(trustedKeys, reports, required, perBuild, commits, serving, r.Document.CommitSHA)
 			if err != nil {
 				return err
 			}
 			if live && (service != r.Document.ServiceID || environment != r.Document.Environment) {
 				return &commandError{Code: "RELEASE_REJECTED", Message: "publication does not match the expected service ID and environment"}
 			}
+			builds := checkedBuilds{commits, servingBuilds(r.Document.CommitSHA, serving)}
 			if live && rollout != "" {
-				return checkLiveRollout(cmd, server, key, r, policy, rollout, *format, commits, callers)
+				return checkLiveRollout(cmd, server, key, r, policy, rollout, *format, builds, callers)
 			}
 			if archive != "" {
-				return verifySavedRollout(cmd, archive, r, policy, rollout, *format, commits)
+				return verifySavedRollout(cmd, archive, r, policy, rollout, *format, builds)
 			}
 			if err := r.Verify(policy); err != nil {
 				return &commandError{Code: "RELEASE_REJECTED", Message: err.Error()}
 			}
 			if live {
-				return checkLiveRelease(cmd, server, key, policy, r, *format, commits, callers)
+				return checkLiveRelease(cmd, server, key, policy, r, *format, builds, callers)
 			}
 			if *format == "json" {
-				return writeJSON(cmd.OutOrStdout(), map[string]any{"verified": true, "receipt": r.ReceiptRef, "contract_id": policy.ContractID, "decision": r.Document.Decision, "deployment_baselines_checked": policy.Deployment.Specified(), "checked_consumer_commits": commits, "checked_interfaces": slices.Sorted(maps.Keys(policy.Sources))})
+				return writeJSON(cmd.OutOrStdout(), map[string]any{"verified": true, "receipt": r.ReceiptRef, "contract_id": policy.ContractID, "decision": r.Document.Decision, "require_build_review": policy.RequireBuildReview, "deployment_baselines_checked": policy.Deployment.Specified(), "checked_consumer_commits": builds.Consumers, "checked_serving_commits": builds.Serving, "checked_interfaces": slices.Sorted(maps.Keys(policy.Sources))})
 			}
 			fmt.Fprintf(cmd.OutOrStdout(), "Verified %s publication for %s against receipt %s.\n", r.Document.Decision, policy.ContractID, r.ID)
-			printCheckedInputs(cmd, policy, commits)
+			printCheckedInputs(cmd, policy, builds)
 			return nil
 		},
 	}
@@ -229,31 +230,39 @@ func newReleaseVerificationCmd(format *string, live bool) *cobra.Command {
 	cmd.MarkFlagsMutuallyExclusive("head", "commit")
 	cmd.Flags().StringArrayVar(&specs, "spec", nil, "Check exact submitted bytes. Use FILE for one interface or repeat NAME=FILE for every member of a multi-interface publication")
 	cmd.Flags().StringArrayVar(&policy.Consumers, "consumer", nil, "Require this consumer service ID to have approved the publication (repeatable)")
+	cmd.Flags().BoolVar(&policy.RequireBuildReview, "require-build-review", false, "Require --head or a full --commit and an independent authenticated consumer condition approved on each submitted interface")
 	cmd.Flags().BoolVar(&policy.RequireBaseline, "require-baseline", false, "Require readable prior versions for every published interface")
 	cmd.Flags().BoolVar(&policy.RequireAuthenticated, "require-authenticated", false, "Require recorded credentials for publication and approvals")
 	cmd.Flags().BoolVar(&policy.RequireProducerConfirmation, "require-producer-confirmation", false, "Require authenticated consumer consent and a separate publication by the producer team")
 	cmd.Flags().StringArrayVar(&trustedKeys, "trusted-key", nil, "Require a signed check by CONSUMER_ID=PUBLIC_KEY_FILE (repeatable)")
 	cmd.Flags().StringArrayVar(&commits, "require-consumer-commit", nil, requireConsumerCommitHelp)
 	cmd.Flags().StringArrayVar(&reports, "report", nil, "Check local report bytes against each --trusted-key in order")
+	cmd.Flags().StringArrayVar(&serving, "serving-commit", nil, servingCommitHelp)
 	cmd.Flags().StringArrayVar(&perBuild, "junit-per-commit", nil, junitBuildHelp)
 	cmd.Flags().StringArrayVar(&required, "junit-test", nil, junitHelp)
 	return cmd
 }
 
-func printCheckedInputs(cmd *cobra.Command, policy coordinator.ReleasePolicy, commits []string) {
+func printCheckedInputs(cmd *cobra.Command, policy coordinator.ReleasePolicy, builds checkedBuilds) {
+	if policy.RequireBuildReview {
+		fmt.Fprintf(cmd.OutOrStdout(), "  Verified consumer review of producer commit  %s\n", policy.CommitSHA)
+	}
 	for _, name := range slices.Sorted(maps.Keys(policy.Sources)) {
 		fmt.Fprintf(cmd.OutOrStdout(), "  Verified source  %s  %s\n", name, policy.Sources[name])
 	}
-	printCheckedCommits(cmd, commits)
+	printCheckedCommits(cmd, builds)
 }
 
-func printCheckedCommits(cmd *cobra.Command, commits []string) {
-	for _, pin := range commits {
+func printCheckedCommits(cmd *cobra.Command, builds checkedBuilds) {
+	for _, pin := range builds.Serving {
+		fmt.Fprintf(cmd.OutOrStdout(), "  Checked JUnit cases for serving commit  %s\n", pin)
+	}
+	for _, pin := range builds.Consumers {
 		fmt.Fprintf(cmd.OutOrStdout(), "  Verified consumer commit  %s\n", pin)
 	}
 }
 
-func checkLiveRelease(cmd *cobra.Command, server, key string, policy coordinator.ReleasePolicy, r *coordinator.ReleaseReceipt, format string, commits []string, callers callerPolicy) error {
+func checkLiveRelease(cmd *cobra.Command, server, key string, policy coordinator.ReleasePolicy, r *coordinator.ReleaseReceipt, format string, builds checkedBuilds, callers callerPolicy) error {
 	id := policy.ContractID
 	path := "/api/v1/contracts/" + url.PathEscape(id) + "/release-status" + callers.pins.query()
 	var s coordinator.ReleaseStatus
@@ -277,13 +286,14 @@ func checkLiveRelease(cmd *cobra.Command, server, key string, policy coordinator
 	if format == "json" {
 		result := struct {
 			coordinator.ReleaseStatus
-			RequireBreaking        bool     `json:"require_breaking_callers,omitempty"`
-			RequireConditions      bool     `json:"require_caller_conditions,omitempty"`
-			CallerFreeze           bool     `json:"freeze_callers,omitempty"`
-			BaselinesChecked       bool     `json:"deployment_baselines_checked"`
-			CheckedConsumerCommits []string `json:"checked_consumer_commits"`
-			CheckedInterfaces      []string `json:"checked_interfaces"`
-		}{s, callers.breaking, callers.conditions, callers.freeze, true, commits, slices.Sorted(maps.Keys(policy.Sources))}
+			RequireBuildReview bool `json:"require_build_review,omitempty"`
+			RequireBreaking    bool `json:"require_breaking_callers,omitempty"`
+			RequireConditions  bool `json:"require_caller_conditions,omitempty"`
+			CallerFreeze       bool `json:"freeze_callers,omitempty"`
+			BaselinesChecked   bool `json:"deployment_baselines_checked"`
+			checkedBuilds
+			CheckedInterfaces []string `json:"checked_interfaces"`
+		}{s, policy.RequireBuildReview, callers.breaking, callers.conditions, callers.freeze, true, builds, slices.Sorted(maps.Keys(policy.Sources))}
 		if err := writeJSON(out, result); err != nil {
 			return err
 		}
@@ -293,7 +303,7 @@ func checkLiveRelease(cmd *cobra.Command, server, key string, policy coordinator
 			verdict = "Current"
 		}
 		fmt.Fprintf(out, "%s · %s in %s · %d interface(s) · %s\n", verdict, d.Service, d.Environment, s.Interfaces, s.CheckedAt.Format(time.RFC3339Nano))
-		printCheckedInputs(cmd, policy, commits)
+		printCheckedInputs(cmd, policy, builds)
 		printCallerChanges(out, s.CallerChanges)
 		if s.Current {
 			callers.pins.print(out)

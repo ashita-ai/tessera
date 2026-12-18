@@ -54,6 +54,7 @@ type ReleasePolicy struct {
 	Sources                               map[string]string
 	RequireBaseline, RequireAuthenticated bool
 	RequireProducerConfirmation           bool
+	RequireBuildReview                    bool
 	Consumers                             []string
 	Deployment                            DeploymentBaselines
 }
@@ -132,6 +133,13 @@ func (r ReleaseReceipt) Verify(p ReleasePolicy) error {
 	}
 	if d.Rollout != nil || d.Phase != "published" || (d.Decision != "automatic" && d.Decision != "approved") {
 		return fmt.Errorf("expected a publication without override, got %s", d.Decision)
+	}
+	if p.RequireBuildReview {
+		if !domain.FullGitCommit(p.CommitSHA) {
+			return fmt.Errorf("build review requires --head or a full lowercase --commit")
+		}
+		p.RequireAuthenticated = true
+		p.RequireBaseline = true
 	}
 	if p.CommitSHA != "" && p.CommitSHA != d.CommitSHA {
 		return fmt.Errorf("publication does not match the expected commit")
@@ -212,6 +220,11 @@ func (r ReleaseReceipt) Verify(p ReleasePolicy) error {
 	if d.FinalizationToken != "" && !held {
 		return fmt.Errorf("producer confirmation has no matching consumer request")
 	}
+	if p.RequireBuildReview {
+		if err := d.verifyBuildReview(d.Obligations); err != nil {
+			return err
+		}
+	}
 	for _, trusted := range p.TrustedChecks {
 		if err := trusted.verifyApproval(d.Obligations); err != nil {
 			return err
@@ -220,6 +233,30 @@ func (r ReleaseReceipt) Verify(p ReleasePolicy) error {
 	for _, id := range p.Consumers {
 		if id == "" || !slices.Contains(approved, id) {
 			return fmt.Errorf("required consumer %q did not approve this publication", id)
+		}
+	}
+	return nil
+}
+
+// Call only after checking credentials and consent. A same-team service,
+// inferred caller or approval for a sibling interface cannot stand in for
+// a downstream team with its own condition on this interface.
+func (d ReleaseDocument) verifyBuildReview(obligations []Obligation) error {
+	covered := make(map[string]bool)
+	for _, o := range obligations {
+		if !o.Blocking || !o.Satisfied || !o.Response.Consents() || o.OwnerTeamID == "" || o.OwnerTeamID == d.OwnerTeamID {
+			continue
+		}
+		for _, req := range o.Requirements {
+			covered[req.InterfaceID] = true
+		}
+	}
+	for _, i := range d.Interfaces {
+		if !i.ReviewBuild {
+			return fmt.Errorf("no implementation review requested for %q", i.Name)
+		}
+		if i.ID == "" || !covered[i.ID] {
+			return fmt.Errorf("missing independent consumer approval of a build condition for %q", i.Name)
 		}
 	}
 	return nil

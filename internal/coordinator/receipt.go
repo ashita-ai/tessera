@@ -53,6 +53,7 @@ type ReleaseDocument struct {
 }
 
 type ReleaseInterface struct {
+	ReviewBuild        bool                     `json:"review_build,omitempty"`
 	ID                 string                   `json:"id,omitempty"`
 	Name               string                   `json:"name"`
 	Protocol           domain.Protocol          `json:"protocol"`
@@ -194,7 +195,7 @@ func releaseInterfaces(changes []domain.InterfaceChange, contracts []domain.Cont
 		return nil, fmt.Errorf("release contract count mismatch")
 	}
 	for i, ch := range changes {
-		item := ReleaseInterface{ID: ch.InterfaceID, Name: ch.InterfaceName, Protocol: ch.Protocol, CompatibilityMode: ch.CompatibilityMode,
+		item := ReleaseInterface{ReviewBuild: hasBuildReview(ch.Diff), ID: ch.InterfaceID, Name: ch.InterfaceName, Protocol: ch.Protocol, CompatibilityMode: ch.CompatibilityMode,
 			BaselineContractID: baselineIDs[ch.InterfaceName], BaselineVersion: ch.CurrentVersion, Version: ch.ProposedVersion, SourceSHA256: checksum([]byte(ch.RawSpec)), Breaking: ch.Diff.IsBreaking}
 		if ch.Guarantees != nil {
 			b, err := json.Marshal(ch.Guarantees)

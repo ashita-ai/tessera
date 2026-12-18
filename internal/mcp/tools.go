@@ -99,6 +99,7 @@ var tools = []toolSpec{
 			"interface_name":           textArg("Exact name from tessera_inspect_service. A new name starts without a baseline."),
 			"protocol":                 map[string]any{"type": "string", "enum": []string{"openapi", "grpc", "graphql"}},
 			"raw_spec":                 textArg("Full OpenAPI YAML/JSON, self-contained .proto or Tessera protobuf bundle, or GraphQL SDL. No file paths."),
+			"review_commit":            textArg("Full lowercase producer Git SHA. Apply consumer conditions across this active interface even if the spec is unchanged. Verify the spec at this commit separately."),
 			"expected_contract_id":     textArg("Active contract ID from tessera_inspect_service. A mismatch returns CHECK_STALE. Empty string expects no active contract."),
 			"require_baseline":         flagArg("If no active version exists, return safe_to_ship=false instead of treating this as an initial publication."),
 			"require_breaking_callers": flagArg("Hold this check when a breaking operation lacks a specific active caller or a break has unknown scope."),

@@ -403,6 +403,11 @@ func (r *RolloutReview) Verify(pub *ReleaseReceipt, p ReleasePolicy, expected st
 		}
 		approved = append(approved, o)
 	}
+	if p.RequireBuildReview {
+		if err := d.verifyBuildReview(approved); err != nil {
+			return err
+		}
+	}
 	if len(approved) != len(r.Decisions) {
 		return fmt.Errorf("unexpected rollout response")
 	}
