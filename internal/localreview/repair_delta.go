@@ -44,6 +44,10 @@ func (s RepairSnapshot) validate() error {
 // findings originate on the candidate and can move after a line insertion.
 // Both detectors emit at most one lead per consumer, operation and field.
 func repairKey(f BriefFinding) string {
+	if f.sql != nil {
+		file, _ := splitFileLine(f.sql.Path)
+		return findingID(f.Kind, f.Rule, file, f.sql.Relation, f.sql.Column)
+	}
 	if len(f.Evidence) > 0 && (f.Rule == "NEW_ROUTE_CALL" || f.Rule == "GO_RESPONSE_READER_FIRST") {
 		e := f.Evidence[0]
 		return findingID(f.Kind, f.Rule, e.Producer, f.Operation, e.Consumer, f.Field)
@@ -133,5 +137,5 @@ func (p *Project) rememberRepair(s *RepairSnapshot) {
 
 // Missing or partial evidence must never look like a verified repair.
 func repairGaps(b Brief, incomplete bool) bool {
-	return incomplete || b.Coverage.ServerConsumers == "failed" || b.Coverage.ServerConsumers == "partial"
+	return incomplete || b.Coverage.SQLPartial || b.Coverage.ServerConsumers == "failed" || b.Coverage.ServerConsumers == "partial"
 }

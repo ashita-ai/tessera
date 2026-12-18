@@ -18,6 +18,22 @@ func printReport(w io.Writer, r *localreview.Report) {
 	if r.WireScan != nil {
 		printWireScan(w, r.WireScan)
 	}
+	if sql := r.SQL; sql != nil {
+		fmt.Fprintf(w, "SQL review of %d tracked file(s). %d column change(s), %d advisory finding(s). SQL does not affect the gate.\n", sql.Files, sql.Changes, len(sql.Findings))
+		if sql.Partial || sql.Baseline.Truncated || sql.Baseline.Partial+sql.Baseline.Skipped > 0 {
+			fmt.Fprintln(w, "  SQL coverage is partial. Check unscanned statements and limits.")
+		}
+		for _, f := range sql.Findings {
+			rule, summary, action := f.Description()
+			fmt.Fprintf(w, "  %s  [%s]  %s\n    %s\n", f.Path, rule, summary, action)
+			for _, s := range f.Uses[:min(3, len(f.Uses))] {
+				fmt.Fprintf(w, "    Possible baseline %s (%s) at %s:%d\n", s.Kind, s.Evidence, s.File, s.Line)
+			}
+			if len(f.Uses) > 3 {
+				fmt.Fprintf(w, "    %d more baseline sites\n", len(f.Uses)-3)
+			}
+		}
+	}
 	if r.RouteScan != nil {
 		printRouteScan(w, r.RouteScan)
 	}

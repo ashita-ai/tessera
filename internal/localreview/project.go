@@ -227,6 +227,7 @@ func (b *Brief) continueReview(commit, finding string, limit int) {
 func (r *Report) reusableForPages() bool {
 	return r.HeadCommit != "" && r.RouteScan != nil && r.RouteScan.Error == "" && !r.RouteScan.skippedCallers && !r.RouteScan.skippedNewCalls &&
 		(r.CallerScan == nil || r.CallerScan.Error == "") &&
+		(r.SQL == nil || !r.SQL.Partial) &&
 		(r.WireScan == nil || r.WireScan.Error == "" && !r.WireScan.retryRead) &&
 		(r.ServerScan == nil || (r.ServerScan.Status != "failed" && r.ServerScan.Status != "partial"))
 }

@@ -27,6 +27,7 @@ func newEngineRegistry() *engine.Registry {
 var ErrBreaking = errors.New("breaking changes detected")
 
 type Report struct {
+	SQL              *SQLReview `json:"sql_review,omitempty"`
 	basePayloads     map[reviewOperation]*discovery.QueuePayload
 	SharedComponents []SharedComponentGap `json:"shared_component_gaps,omitempty"`
 	candidate        *reviewCallerIndex
@@ -245,6 +246,9 @@ func reviewResolved(ctx context.Context, dir, base, commit, target string, evide
 	}
 	if dirs := edits.goDirs(); len(dirs) > 0 {
 		report.compareWire(ctx, root, dirs, evidence)
+	}
+	if evidence {
+		report.reviewSQL(ctx, dir)
 	}
 	return report, ctx.Err()
 }

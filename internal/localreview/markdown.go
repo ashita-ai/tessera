@@ -59,6 +59,12 @@ func (b Brief) MarkdownWithMarker(marker string) string {
 
 	prefix.WriteByte('\n')
 	prefix.WriteString(renderCoverageTable(b.Coverage))
+	if c := b.Coverage; c.SQLFiles > 0 {
+		fmt.Fprintf(&prefix, "\nSQL review found %d advisory item(s) across %d column change(s) in %d tracked file(s). SQL does not affect the gate.\n", c.SQLFindings, c.SQLChanges, c.SQLFiles)
+		if c.SQLPartial {
+			prefix.WriteString("SQL coverage is partial.\n")
+		}
+	}
 
 	rulesBlock := renderBreakingRules(b.BreakingRules, b.OtherRules)
 
@@ -460,6 +466,8 @@ func renderFinding(f BriefFinding) string {
 func renderEvidence(e BriefEvidence) string {
 	var sb strings.Builder
 	switch e.Kind {
+	case "sql_reference", "sql_mapping", "sql_insert", "sql_update", "sql_select":
+		return "Possible baseline " + mdText(strings.TrimPrefix(e.Kind, "sql_")) + " (" + mdText(e.FieldUsage) + ") at " + mdCode(sanitizeSingleLine(e.Base), false)
 	case "caller", "declaration", "queue_subscriber":
 		label := "Caller"
 		if e.Kind == "queue_subscriber" {
