@@ -33,7 +33,58 @@ func jsFetchBinding(params, rest []jsToken) (jsBinding, bool) {
 	if jsFetchForwarder(args, body) {
 		return jsBinding{fetchArgs: len(args), returnsJSON: jsJSONFetch(body) >= 0}, true
 	}
+	if len(args) == 3 && jsFetchForwarder(args[:2], body) {
+		if normal, ok := jsDefaultResponse(args[2], body); ok {
+			return jsBinding{fetchArgs: 3, returnsJSON: jsJSONFetch(normal) >= 0}, true
+		}
+	}
 	return jsBinding{}, false
+}
+
+// Some clients offer a different decoder as a third parameter. Accept a
+// selector used only in a guarded return after fetch. When omitted, the
+// parameter is undefined, so the default decoder skips this branch.
+func jsDefaultResponse(arg, body []jsToken) ([]jsToken, bool) {
+	if len(arg) == 0 || arg[0].literal || !jsName.MatchString(arg[0].value) {
+		return nil, false
+	}
+	for _, t := range arg {
+		if t.value == "=" {
+			return nil, false
+		}
+	}
+	name := arg[0].value
+	start, end, fetched := -1, -1, -1
+	for i, t := range body {
+		if t.literal || t.skipped {
+			continue
+		}
+		if t.value == "fetch" {
+			_, _, fetched, _ = jsArgumentsRange(body, i+1)
+		}
+		if t.value != name {
+			continue
+		}
+		if fetched <= 0 || i < fetched+2 || start >= 0 || !startsTokens(body[i-2:], "if", "(") {
+			return nil, false
+		}
+		start = i - 2
+		close := i + 1
+		if startsTokens(body[close:], "=", "=", "=") && close+3 < len(body) && body[close+3].literal {
+			close += 4
+		}
+		if !startsTokens(body[close:], ")", "{", "return") {
+			return nil, false
+		}
+		end = jsMatchDelim(body, close+1)
+		if end < 0 || startsTokens(body[end+1:], "else") {
+			return nil, false
+		}
+	}
+	if start < 0 {
+		return nil, false
+	}
+	return append(body[:start:start], body[end+1:]...), true
 }
 
 func (s *jsScope) fetchMethod(parts [][]jsToken) string {

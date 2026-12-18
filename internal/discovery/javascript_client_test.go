@@ -184,3 +184,25 @@ func TestJSClientOverrides(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+func TestJSClientOperandsAndMutations(t *testing.T) {
+	reads := func(expression string) map[string][]ResponseRead {
+		return clientReads(jsClientFixture, `import {store} from "../client"
+        async function load(){
+            const item = await store.one("1");
+            `+expression+`;
+            return item.after;
+        }`)
+	}
+	for _, op := range []string{"+", "-", "*", "/", "%", "==", "===", "!=", "!==", "||", "??", "&&"} {
+		got := reads("const x=item.price " + op + " 1")["shop/src/client.ts:7"]
+		if len(got) != 2 || got[0].Field != "price" || got[1].Field != "after" {
+			t.Errorf("%s: %+v", op, got)
+		}
+	}
+	for _, expr := range []string{"++item.price", "--item.price", "item.price++", "item.price--", "item.price += 1", "item.price -= 1", "item.price *= 1", "item.price /= 1", "item.price %= 1", "item.price **= 1", "item.price ||= 1", "item.price ??= 1", "item.price &&= 1", "item.price = 1", "delete item.price"} {
+		if got := reads(expr); len(got) > 0 {
+			t.Errorf("%s: %+v", expr, got)
+		}
+	}
+}

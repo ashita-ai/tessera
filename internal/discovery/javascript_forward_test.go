@@ -77,3 +77,50 @@ func TestFetchForwarderOptionsAndQuery(t *testing.T) {
 		}
 	}
 }
+
+func TestFetchResponseSelector(t *testing.T) {
+	const helper = `async function send<T>(url: string, options?: RequestInit, format?: "text"): Promise<T> {
+        const response = await fetch(url, options);
+        if (format === "text") { return await response.text() as T; }
+        return response.json();
+    }
+    export const store = {
+        one: () => send<Item>("/items"),
+        raw: () => send<string>("/raw", {}, "text")
+    };
+    send("/update",{method:"PUT"},"text");
+    `
+	sig := newCodeSignals()
+	analyzeJSSource(sig, "client.ts", helper)
+	if len(sig.calls) != 3 || sig.calls[0].key != "GET /items" || sig.calls[1].key != "GET /raw" || sig.calls[2].key != "PUT /update" {
+		t.Fatalf("calls %+v", sig.calls)
+	}
+	const use = `import {store} from "../client"
+    async function load(){
+        const item = await store.one();
+        const raw = await store.raw();
+        return item.title + raw.length;
+    }`
+	reads := clientReads(helper, use)
+	if got := reads["shop/src/client.ts:7"]; len(reads) != 1 || len(got) != 1 || got[0].Field != "title" {
+		t.Fatalf("only JSON reads should propagate, got %+v", reads)
+	}
+}
+
+func TestFetchResponseSelectorAbstains(t *testing.T) {
+	for _, src := range []string{
+		`function send(url,options,mode) {return fetch(url,{...options,method:mode})}`,
+		`function send(url,options,mode) {if(mode)url="/other";return fetch(url,options)}`,
+		`function send(url,options,mode="text") {return fetch(url,options)}`,
+		`function send(url,options,mode) {return fetch(url,mode)}`,
+		`function send(url,options,mode) {return fetch(url,{...options,...mode})}`,
+	} {
+		sig := newCodeSignals()
+		analyzeJSSource(sig, "client.ts", src+` send("/ignore",{},"POST");`)
+		for _, c := range sig.calls {
+			if c.key == "GET /ignore" || c.key == "POST /ignore" {
+				t.Fatalf("unexpected HTTP call for %s", src)
+			}
+		}
+	}
+}
