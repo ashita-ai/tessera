@@ -1,6 +1,8 @@
 package localreview
 
 import (
+	"cmp"
+	"fmt"
 	"strings"
 
 	"github.com/ashita-ai/tessera/internal/discovery"
@@ -142,6 +144,81 @@ func (w *watchEvaluation) queuePayload(r *Report) {
 			if changedQueueMessage(ch) == before.Message || ch.Code == "CONTRACT_REMOVED" || ch.Code == "GRPC_PACKAGE_CHANGED" {
 				w.hints = append(w.hints, "Possible queue payload change. "+watchReason(ch.Code, ch.FieldPath, f.Path))
 			}
+		}
+	}
+}
+
+func (h *ImpactHit) queueField(key string) *discovery.QueueField {
+	if h.Payload == nil || h.Payload.Schema == nil {
+		return nil
+	}
+	for i, field := range h.Payload.Schema.Fields {
+		if field.Name == key {
+			return &h.Payload.Schema.Fields[i]
+		}
+	}
+	return nil
+}
+
+func decoderAt(d *discovery.QueueDecoder) *discovery.QueueDecoder {
+	if d == nil {
+		return nil
+	}
+	for _, read := range d.Reads {
+		if read.File != "" && !safeContextHit(ContextHit{Producer: "queue", Call: read.File}) {
+			return nil
+		}
+	}
+	return d
+}
+
+func focusedDecoder(d *discovery.QueueDecoder, field *discovery.QueueField) *discovery.QueueDecoder {
+	if d == nil || field == nil {
+		return d
+	}
+	out := *d
+	out.Reads = nil
+	if r := d.Read(field.Name); r != nil {
+		out.Reads = []discovery.QueueRead{*r}
+	}
+	return &out
+}
+
+func (c AgentCall) queueMatch(q impactQuery) (kind, field string) {
+	d := c.Decoder
+	if d == nil {
+		return "", ""
+	}
+	file, _ := routeLocation(c.Location)
+	if file == q.file && (q.line == 0 || q.line == d.Receive || q.line == d.Decode || q.line == d.Forward) {
+		return "payload_decode", ""
+	}
+	for _, read := range d.Reads {
+		if read.Via != 0 && q.file == file && q.line == read.Via {
+			return "payload_forward", ""
+		}
+		if q.file == cmp.Or(read.File, file) && (q.line == 0 || q.line == read.Line) {
+			kind = "payload_read"
+			if field != "" || q.line == 0 {
+				return kind, ""
+			}
+			field = read.Field
+		}
+	}
+	return kind, field
+}
+
+func (f File) queueRead(row *BriefEvidence, key string) {
+	d := decoderAt(f.decoders[row.Call])
+	if d == nil {
+		return
+	}
+	file, _ := routeLocation(row.Call)
+	row.Decode = fmt.Sprintf("%s:%d", file, d.Decode)
+	if read := d.Read(key); read != nil {
+		row.PossibleRead = discovery.ResponseRead{Field: key, Body: row.Decode, Location: fmt.Sprintf("%s:%d", cmp.Or(read.File, file), read.Line)}
+		if read.Via != 0 {
+			row.PossibleRead.ClientCall = fmt.Sprintf("%s:%d", file, read.Via)
 		}
 	}
 }

@@ -3,6 +3,7 @@ package discovery
 import (
 	"bytes"
 	"io/fs"
+	"path"
 	"regexp"
 	"strings"
 
@@ -53,6 +54,8 @@ func (res *AutoDetectResult) queueSchemas(tree fs.FS) {
 		if goPkg == "" {
 			continue
 		}
+		generated := QueueSchema{File: file}
+		generated.generatedNames(node, pkg)
 		for _, item := range node.Decls {
 			msg, ok := item.(*ast.MessageNode)
 			if !ok {
@@ -80,6 +83,8 @@ func (res *AutoDetectResult) queueSchemas(tree fs.FS) {
 						return
 					}
 					schema = &QueueSchema{Name: pkg + msg.Name.Val, File: file, Start: start.Line, End: end.Line}
+					schema.csharp, schema.java = generated.csharp, generated.java
+					schema.repeated = map[string]bool{}
 					names := map[string]bool{}
 					numbers := map[uint64]bool{}
 					for _, decl := range msg.Decls {
@@ -95,6 +100,7 @@ func (res *AutoDetectResult) queueSchemas(tree fs.FS) {
 						if columns < 0 || names[f.Name.Val] || numbers[f.Tag.Val] {
 							return
 						}
+						schema.repeated[f.Name.Val] = f.Label.Repeated
 						names[f.Name.Val] = true
 						numbers[f.Tag.Val] = true
 						schema.Fields = append(schema.Fields, QueueField{Name: f.Name.Val, Number: int(f.Tag.Val), Line: at.Line})
@@ -137,4 +143,79 @@ func queuePackage(file *ast.FileNode) (string, string) {
 		}
 	}
 	return pkg, goPkg
+}
+
+// Use explicit generator options when present. Keep the decoder unresolved
+// on option conflicts or a default Java outer class that clashes with a type.
+func (s *QueueSchema) generatedNames(node *ast.FileNode, pkg string) {
+	pkg = strings.TrimSuffix(pkg, ".")
+	pieces := strings.Split(pkg, ".")
+	for i, part := range pieces {
+		pieces[i] = queueMemberName(part)
+	}
+	cs := strings.Join(pieces, ".")
+	j := pkg
+	outer := queueMemberName(strings.ReplaceAll(strings.TrimSuffix(path.Base(s.File), ".proto"), "-", "_"))
+	multiple := false
+	seen := map[string]bool{}
+	for _, decl := range node.Decls {
+		item, ok := decl.(*ast.OptionNode)
+		if !ok || len(item.Name.Parts) != 1 || item.Name.Parts[0].Open != nil {
+			continue
+		}
+		option := string(item.Name.Parts[0].Name.AsIdentifier())
+		switch option {
+		case "java_multiple_files":
+			if seen[option] {
+				return
+			}
+			seen[option] = true
+			flag, ok := item.Val.(ast.IdentValueNode)
+			if !ok {
+				return
+			}
+			multiple = flag.AsIdentifier() == "true"
+		case "java_package", "java_outer_classname", "csharp_namespace":
+			if seen[option] {
+				return
+			}
+			seen[option] = true
+			value, ok := item.Val.(ast.StringValueNode)
+			if !ok || len(value.AsString()) > 192 {
+				return
+			}
+			switch option {
+			case "java_package":
+				j = value.AsString()
+			case "java_outer_classname":
+				outer = value.AsString()
+			case "csharp_namespace":
+				cs = value.AsString()
+			}
+		}
+	}
+	s.csharp = cs
+	if !multiple {
+		if !queueIdentifier.MatchString(outer) {
+			return
+		}
+		for _, decl := range node.Decls {
+			switch v := decl.(type) {
+			case *ast.MessageNode:
+				if v.Name.Val == outer {
+					return
+				}
+			case *ast.EnumNode:
+				if v.Name.Val == outer {
+					return
+				}
+			case *ast.ServiceNode:
+				if v.Name.Val == outer {
+					return
+				}
+			}
+		}
+		j = strings.TrimPrefix(j+"."+outer, ".")
+	}
+	s.java = j
 }

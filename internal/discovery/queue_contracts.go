@@ -77,6 +77,7 @@ type pendingGoQueueFile struct {
 }
 
 type queueContractIndex struct {
+	javaFiles     map[queueJavaKey]string
 	events        []queueEvent
 	serviceEnvs   map[string]map[string]string // service -> UPPER_ENV -> literal value from compose/k8s
 	goDirBindings map[goQueueDirKey]queueBinding
@@ -144,6 +145,9 @@ func (idx *queueContractIndex) observe(svcName, relPath, content string) {
 	case ".java", ".kt":
 		if ext == ".java" && !javaApplicationSource(relPath) {
 			return
+		}
+		if ext == ".java" {
+			idx.indexJava(svcName, relPath)
 		}
 		idx.observeJVM(svcName, relPath, content, ext == ".kt", svcEnvs)
 	case ".cs":

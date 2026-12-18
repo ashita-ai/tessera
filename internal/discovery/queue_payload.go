@@ -21,11 +21,13 @@ type QueuePayload struct {
 }
 
 type QueueSchema struct {
-	Name   string       `json:"name"`
-	File   string       `json:"file"`
-	Start  int          `json:"start"`
-	End    int          `json:"end"`
-	Fields []QueueField `json:"-"`
+	csharp, java string
+	repeated     map[string]bool
+	Name         string       `json:"name"`
+	File         string       `json:"file"`
+	Start        int          `json:"start"`
+	End          int          `json:"end"`
+	Fields       []QueueField `json:"-"`
 }
 
 type QueueField struct {

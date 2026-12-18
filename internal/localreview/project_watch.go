@@ -55,10 +55,12 @@ func (c AgentCall) requestMatches(q impactQuery) bool {
 }
 
 func (c AgentCall) matches(q impactQuery) bool {
-	return q.matches(c.Location) || c.requestMatches(q) || c.readMatches(q) || slices.ContainsFunc(c.ClientCalls, q.matches)
+	kind, _ := c.queueMatch(q)
+	return kind != "" || q.matches(c.Location) || c.requestMatches(q) || c.readMatches(q) || slices.ContainsFunc(c.ClientCalls, q.matches)
 }
 
 type AgentCall struct {
+	Decoder            *discovery.QueueDecoder `json:"possible_decoder,omitempty"`
 	requestBody        *discovery.RequestLiteral
 	ClientCalls        []string                 `json:"client_calls,omitempty"`
 	OmittedClientCalls int                      `json:"omitted_client_calls,omitempty"`
@@ -276,6 +278,9 @@ func (idx *reviewCallerIndex) resolveWatch(rule *OperationWatch, check *AgentWat
 			continue
 		}
 		call := AgentCall{Consumer: dep.Consumer, Location: dep.Evidence}
+		if dep.Source == "code:queue" {
+			call.Decoder = decoderAt(idx.decoders[dep.Evidence])
+		}
 		if dep.Source == "code:http" {
 			call.addClientCalls(idx.clientCalls[dep.Evidence])
 			call.addReads(idx.sourceReads[dep.Evidence])

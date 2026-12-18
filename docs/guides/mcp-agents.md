@@ -252,6 +252,18 @@ This trace requires a single publisher site, a direct pointer parameter and a si
 
 For a breaking change to the message or one of its direct fields, a brief review can include `queue_subscriber` rows from the tracked baseline. A topic watch in `any` mode reports matching schema changes as `source_hint`, including compatible additions. This evidence does not turn the topic into a gRPC method, establish field use or change the compatibility gate. Check nested messages, alternate encoders and runtime destinations separately.
 
+For a proposed change to an existing Protobuf field, pass its literal schema name.
+
+```json
+{"change":"change_message_field","field":"shipping_tracking_id","service":"checkout","operation":"TOPIC orders"}
+```
+
+Omit `service` and `operation` to discover candidates. With an exact operation, check `payload_field.number` and compare `consumers_with_possible_read` with `local_consumers`. A consumer that resubscribes counts once. Zero located reads leaves usage unknown. An unresolved schema or field produces an incomplete plan without a reader count.
+
+Follow `possible_decoder` in the subscription file from `receive_line` through any `forward_line` to `decode_line`. A `possible_reads` entry can point to a helper in another `file` via `via_line` in the subscriber. Pass the read location to `tessera_preflight` to find the publisher and field. A break on another field can remain in `other_findings` while the repository gate fails.
+
+This analysis recognizes selected single-topic C# Confluent and Kotlin Kafka consumers. It checks the generated namespace or import and follows a direct value decode, one local C# method, or a typed Java method called from Kotlin. It keeps the first supported read per field for up to 16 fields. Ambiguous subscriptions, transformations, nested fields and dynamic handlers can leave gaps. Confirm the actual decoder and replay representative records before claiming impact.
+
 ### Find a removed HTTP registration
 
 1. Inspect `history.route_search`. Tessera looks for disappearing routes in changed Go, Java, JavaScript, TypeScript and Python files. Changes to Go error branches, literal response keys or their JSON types can also trigger a check, as can removed or newly optional fields in a tagged struct. A declaration alone cannot establish that a route uses the type. Tessera compares both service snapshots for up to three of the newest candidate pairs. A move within one service can leave the same route available.

@@ -344,6 +344,9 @@ func buildImpactIndex(tree fs.FS, found *discovery.AutoDetectResult, queries []i
 			continue
 		}
 		call := AgentCall{Provenance: ProvenanceLocalStatic, Consumer: dep.Consumer, Location: dep.Evidence}
+		if dep.Source == "code:queue" {
+			call.Decoder = decoderAt(found.QueueDecoders[dep.Evidence])
+		}
 		if dep.Source == "code:http" {
 			call.addClientCalls(found.ClientCalls[dep.Evidence])
 			call.requestBody = found.RequestBodies[dep.Evidence]
@@ -651,6 +654,12 @@ func (r *ImpactReport) trace(index *impactIndex, q impactQuery, limit, offset in
 			}
 		}
 		for _, call := range h.Calls {
+			if kind, field := call.queueMatch(q); kind != "" {
+				h.mark(kind)
+				if field != "" {
+					h.PayloadField = h.queueField(field)
+				}
+			}
 			if q.matches(call.Location) {
 				h.mark("caller")
 			}
@@ -913,6 +922,7 @@ func (h *ImpactHit) prepare(q impactQuery) {
 	}
 	h.Calls = h.Calls[:trim(len(h.Calls))]
 	for i := range h.Calls {
+		h.Calls[i].Decoder = focusedDecoder(h.Calls[i].Decoder, h.PayloadField)
 		h.Calls[i].focusReads(q, h.ResponseKeys)
 	}
 	h.Registrations = h.Registrations[:trim(len(h.Registrations))]
