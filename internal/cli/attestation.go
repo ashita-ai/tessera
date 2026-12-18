@@ -253,6 +253,7 @@ func readAttestations(files []string, change, consumer, previous string) ([]coor
 }
 
 type buildPins struct {
+	checks                      []policyCheck
 	commits, serving, artifacts []string
 }
 
@@ -267,17 +268,27 @@ func (p buildPins) checked(producer string) checkedBuilds {
 }
 
 func (p buildPins) trustedChecks(keys, reports, required, perBuild []string, producer string) ([]coordinator.TrustedCheck, error) {
-	if len(p.artifacts) != 0 && len(keys) == 0 {
+	if len(p.artifacts) != 0 && len(keys)+len(p.checks) == 0 {
 		return nil, fmt.Errorf("--require-producer-artifact needs a --trusted-key")
 	}
 	artifacts, err := coordinator.ProducerArtifacts(p.artifacts)
 	if err != nil {
 		return nil, err
 	}
-	if len(reports) > 0 && len(reports) != len(keys) {
+	if len(p.checks) > 0 {
+		if len(keys)+len(required)+len(perBuild) > 0 {
+			return nil, fmt.Errorf("policy checks already specify trusted keys and JUnit selectors")
+		}
+		if len(reports) != len(p.checks) {
+			return nil, fmt.Errorf("provide %d --report files in policy order", len(p.checks))
+		}
+	} else if len(reports) > 0 && len(reports) != len(keys) {
 		return nil, fmt.Errorf("provide one --report per --trusted-key, in the same order")
 	}
 	var checks []coordinator.TrustedCheck
+	for _, c := range p.checks {
+		checks = append(checks, coordinator.TrustedCheck{ConsumerID: c.Consumer, VerificationKey: c.Key, ProducerArtifacts: artifacts})
+	}
 	for _, entry := range keys {
 		consumer, path, ok := strings.Cut(entry, "=")
 		if !ok || consumer == "" || path == "" {
@@ -310,11 +321,22 @@ func (p buildPins) trustedChecks(keys, reports, required, perBuild []string, pro
 	for i, c := range checks {
 		builds[i] = c.ConsumerCommits
 	}
-	tests, err := junitRequirements(reports, required, perBuild, builds, producer, p.serving...)
-	if err != nil {
-		return nil, err
+	var tests [][]junitCase
+	if len(p.checks) > 0 {
+		for i, c := range p.checks {
+			page, err := junitRequirements(reports[i:i+1], c.Tests, c.PerCommit, builds[i:i+1], producer, p.serving...)
+			if err != nil {
+				return nil, fmt.Errorf("policy check %d: %w", i+1, err)
+			}
+			tests = append(tests, page[0])
+		}
+	} else {
+		tests, err = junitRequirements(reports, required, perBuild, builds, producer, p.serving...)
+		if err != nil {
+			return nil, err
+		}
 	}
-	if len(required)+len(perBuild) > 0 {
+	if len(required)+len(perBuild)+len(p.checks) > 0 {
 		if err := bindJUnitArtifacts(tests, artifacts); err != nil {
 			return nil, err
 		}

@@ -100,7 +100,7 @@ func newReleaseCmd() *cobra.Command {
 	show.Flags().StringVar(&review, "changeset", "", "ChangeSet ID (defaults to the publication)")
 	show.Flags().BoolVar(&proposed, "proposed", false, "Show original proposal evidence")
 	show.MarkFlagsMutuallyExclusive("receipt", "contract", "changeset")
-	root.AddCommand(show, newReleaseVerificationCmd(&format, false), newReleaseVerificationCmd(&format, true), newAttestCmd(), newVerifyCheckCmd(&format), newRolloutCmd(&format))
+	root.AddCommand(show, releasePolicyCmd(&format), newReleaseVerificationCmd(&format, false), newReleaseVerificationCmd(&format, true), newAttestCmd(), newVerifyCheckCmd(&format), newRolloutCmd(&format))
 	return root
 }
 
@@ -110,7 +110,7 @@ func addDeploymentFlags(cmd *cobra.Command, b *coordinator.DeploymentBaselines) 
 }
 
 func newReleaseVerificationCmd(format *string, live bool) *cobra.Command {
-	var server, key, service, environment, rollout string
+	var server, key, service, environment, rollout, policyFile, policyDigest string
 	var policy coordinator.ReleasePolicy
 	var file, head, archive string
 	var callers callerPolicy
@@ -119,6 +119,27 @@ func newReleaseVerificationCmd(format *string, live bool) *cobra.Command {
 	var pins buildPins
 	cmd := &cobra.Command{Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if live && (cmd.Flags().Changed("policy") || cmd.Flags().Changed("policy-sha256")) {
+				if policyFile == "" || !validDigest(policyDigest) {
+					return fmt.Errorf("provide --policy FILE and the independently reviewed --policy-sha256")
+				}
+				rules, digest, err := readDeploymentPolicy(policyFile)
+				if err != nil {
+					return err
+				}
+				if policyDigest != digest {
+					return &commandError{Code: "POLICY_CHANGED", Message: "Deployment policy bytes differ from the approved digest"}
+				}
+				if (service != "" && service != rules.Service) || (environment != "" && environment != rules.Environment) {
+					return fmt.Errorf("service or environment conflicts with the deployment policy")
+				}
+				service, environment = rules.Service, rules.Environment
+				if err := rules.enforce(&policy, &callers, specs, head); err != nil {
+					return err
+				}
+				agreements = append(agreements, rules.Agreements...)
+				pins.checks = rules.Checks
+			}
 			if cmd.Flags().Changed("rollout-sha256") && strings.TrimSpace(rollout) == "" {
 				return fmt.Errorf("--rollout-sha256 requires the independently retained review digest")
 			}
@@ -188,6 +209,7 @@ func newReleaseVerificationCmd(format *string, live bool) *cobra.Command {
 				return &commandError{Code: "RELEASE_REJECTED", Message: "publication does not match the expected service ID and environment"}
 			}
 			builds := pins.checked(r.Document.CommitSHA)
+			builds.PolicySHA256 = policyDigest
 			if live && rollout != "" {
 				return checkLiveRollout(cmd, server, key, r, policy, rollout, *format, builds, callers)
 			}
@@ -211,6 +233,8 @@ func newReleaseVerificationCmd(format *string, live bool) *cobra.Command {
 
 	if live {
 		cmd.Use = "gate"
+		cmd.Flags().StringVar(&policyFile, "policy", "", "Version 1 JSON deployment policy from an independent reviewer")
+		cmd.Flags().StringVar(&policyDigest, "policy-sha256", "", "Independently pinned deployment policy SHA-256")
 		cmd.Flags().StringArrayVar(&agreements, "require-agreement", nil, "Require standing terms from dependency inspect as DECLARATION_ID=SHA256, including unchanged operations (repeatable)")
 		cmd.Flags().BoolVar(&callers.breaking, "require-breaking-callers", false, "Require specific active callers for every breaking operation and hold on unscoped breaks")
 		cmd.Flags().BoolVar(&callers.conditions, "require-caller-conditions", false, "Require at least one specific active caller link and an applicable release condition on each such link")
@@ -257,6 +281,9 @@ func printCheckedInputs(cmd *cobra.Command, policy coordinator.ReleasePolicy, bu
 }
 
 func printCheckedCommits(cmd *cobra.Command, builds checkedBuilds) {
+	if builds.PolicySHA256 != "" {
+		fmt.Fprintf(cmd.OutOrStdout(), "  Deployment policy SHA-256  %s\n", builds.PolicySHA256)
+	}
 	for _, pin := range builds.Artifacts {
 		fmt.Fprintf(cmd.OutOrStdout(), "  Verified producer artifact  %s\n", pin)
 	}

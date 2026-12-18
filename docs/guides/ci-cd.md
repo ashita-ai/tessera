@@ -676,6 +676,68 @@ Supply exactly one `--from-contract ID` for each updated interface and one `--in
 
 The client verifies the historical publication first. The server then checks **all** contracts published together in one registry snapshot. A newer sibling version stops rollout. For an active publication the server compares each contract with its original baseline, including operations that disappeared. It evaluates today's dependencies, conditions, owners and observed traffic. A changed call count alone leaves the review intact.
 
+#### Pin a deployment policy
+
+Keep stable requirements under independent review. A protected deploy job
+can supply the changing inventory while a downstream team checks its own
+public key and required cases. Start with an offline inspection.
+
+```sh
+tessera release policy orders.json -f json
+```
+
+This example uses sample service IDs. Replace them with registry IDs and
+replace the public key with the consumer's independently verified Ed25519
+key (32 raw bytes in standard base64). Never put private keys in this file.
+
+```json
+{
+  "version": 1,
+  "service_id": "orders",
+  "environment": "production",
+  "require": ["authenticated", "baseline", "git_source", "producer_confirmation"],
+  "checks": [
+    {
+      "consumer_id": "billing",
+      "verification_key": "Z+uaRJclgryValENarjuJBoHmZ+yEoUbaFon0GNmdTM=",
+      "junit_per_commit": ["orders#paid receipt {commit} from {producer} {artifact:api}"]
+    }
+  ]
+}
+```
+
+Review the parsed result. Store `policy_sha256` in the protected job,
+independently of the application checkout. It covers the exact UTF-8 file
+bytes, including the final newline. A deploy job that recomputes this
+approval from the candidate file lets the candidate remove its own checks.
+
+```sh
+tessera release gate --policy orders.json --policy-sha256 "$APPROVED_POLICY" \
+  --contract "$CONTRACT_ID" --sha256 "$RECEIPT_SHA256" \
+  --from-contract "$DEPLOYED_CONTRACT" --head "$GIT_SHA" --spec orders.yaml \
+  --report billing.xml --require-consumer-commit "$BILLING_ID=$BILLING_SHA" \
+  --require-producer-artifact "api=sha256:$IMAGE_DIGEST" -f json
+```
+
+- `require` accepts `authenticated`, `baseline`, `producer_confirmation`,
+  `build_review`, `spec`, `git_source`, `breaking_callers`, `caller_conditions`
+  and `freeze_callers`. `spec` requires local source verification.
+  `git_source` requires both `--head` and `--spec`. Other entries enable
+  the corresponding gate checks, even if a flag tries to turn them off.
+- `agreements` accepts an array of `DECLARATION_ID=SHA256` pins. The
+  registry rechecks them even for unchanged operations.
+- Each item in `checks` requires a distinct consumer and key pair and at
+  least one `junit_test` or `junit_per_commit` selector. Supply one `--report`
+  per check in order. Omit command-line keys and selectors when the policy
+  supplies them. Repeat inventory arguments for all deployed builds.
+- Include at least one requirement, agreement or check. Use a single
+  JSON object up to 256 KiB with exact field names and up to 32 checks.
+  Keep server addresses, paths, credentials and commands outside it.
+- The same policy works with `--rollout-sha256`. A successful live check
+  returns the policy digest. Require both policy arguments in protected
+  automation and compare that digest before deploying. Without either
+  argument the regular flag-based gate remains available.
+
 #### Hold for callers discovered after review
 
 Add `--freeze-callers` to `release gate` if your deployment policy requires another look when new callers appear. For example, a mobile client starts using the operation after Billing approves a compatible change. The default gate still honors Billing's decision. A deployment with the flag stops and identifies the new link.

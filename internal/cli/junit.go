@@ -25,9 +25,10 @@ type junitCase struct{ class, name string }
 const servingCommitHelp = "Require JUnit cases with {serving} for this live producer commit and the candidate under the candidate change (repeat per live build)"
 
 type checkedBuilds struct {
-	Consumers []string `json:"checked_consumer_commits"`
-	Artifacts []string `json:"checked_producer_artifacts,omitempty"`
-	Serving   []string `json:"checked_serving_commits,omitempty"`
+	PolicySHA256 string   `json:"policy_sha256,omitempty"`
+	Consumers    []string `json:"checked_consumer_commits"`
+	Artifacts    []string `json:"checked_producer_artifacts,omitempty"`
+	Serving      []string `json:"checked_serving_commits,omitempty"`
 }
 
 func (c junitCase) count(token string) int {

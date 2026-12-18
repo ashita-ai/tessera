@@ -270,6 +270,43 @@ async function replay(project) {
   const standingGate = cli(producer, [...gate, ...gateBuilds, strict, ...pin], 0, undefined, "json", project.dir);
   assert.equal(standingGate.agreement_sha256[monitor.id], standing.sha256);
   assert.deepEqual(current.checked_consumer_commits, [readerPin(head)]);
+  // Review stable requirements separately from the current inventory. Derive
+  // the trust anchor from the independent key, never from a returned receipt.
+  const signer = { consumer_id: services[reader], verification_key: publicKey.export({ type: "spki", format: "der" }).subarray(-32).toString("base64") };
+  const requirements = ["authenticated", "baseline", "spec", "caller_conditions", "breaking_callers"];
+  const policy = {
+    version: 1, service_id: service, environment: "production", agreements: [pin[1]],
+    require: [...requirements, "producer_confirmation", "git_source"],
+    checks: [{ ...signer, junit_per_commit: perBuild.filter(item => item.startsWith("test#")) }],
+  };
+  const approve = value => {
+    const raw = JSON.stringify(value, null, 2);
+    const digest = createHash("sha256").update(raw).digest("hex");
+    save("policy.json", raw);
+    assert.equal(cli(null, ["release", "policy", "policy.json"]).policy_sha256, digest);
+    return ["release", "gate", "--policy", join(temp, "policy.json"), "--policy-sha256", digest];
+  };
+  const deploymentInputs = ["--contract", published, "--sha256", confirmed.publication_receipt.sha256, "--from-contract", contract.id,
+    "--head", head, "--spec", spec, "--serving-commit", base, "--require-consumer-commit", readerPin(head),
+    "--report", join(temp, "reader.xml"), ...requireOutput];
+  const checked = (args, status = 0) => cli(producer, args, status, undefined, "json", project.dir);
+  const protectedGate = [...approve(policy), ...deploymentInputs];
+  const gateResult = checked(protectedGate);
+  assert.equal(gateResult.policy_sha256, protectedGate[5]);
+  assert.equal(gateResult.agreement_sha256[monitor.id], standing.sha256);
+  assert(gateResult.current && gateResult.require_breaking_callers && gateResult.require_caller_conditions);
+  for (const flag of ["--policy", "--policy-sha256", "--spec", "--head", "--serving-commit", "--require-consumer-commit", "--report", "--require-producer-artifact", "--from-contract"]) {
+    const incomplete = protectedGate.slice();
+    incomplete.splice(incomplete.indexOf(flag), 2);
+    assert(checked(incomplete, 1).error, flag);
+  }
+  assert.match(checked([...protectedGate, "--environment", "staging"], 1).error, /conflicts/);
+  assert.match(checked(protectedGate.map(v => v === artifact ? rebuilt : v), 1).error, /expected exactly one passing case/);
+  save("policy.json", JSON.stringify({ ...policy, checks: [] }));
+  assert.equal(checked(protectedGate, 1).code, "POLICY_CHANGED");
+  const stricter = approve({ ...policy, require: [...policy.require, "build_review"] });
+  assert.match(checked([...stricter, ...deploymentInputs, "--require-build-review=false"], 1).error, /implementation review/);
+
   const coverage = (target, commits, pins = {}) => mcp(producer, "release", {
     section: "readers", contract_id: target, from_contract_ids: [contract.id],
     consumer_id: services[reader], consumer_commits: commits, ...pins,
@@ -367,6 +404,13 @@ async function replay(project) {
   assert(cli(producer, [...gateDirect, strict, "--require-breaking-callers"]).current);
   const live = cli(producer, [...frozen, strict, ...pin]);
   assert.equal(live.agreement_sha256[monitor.id], standing.sha256);
+  const directPolicy = approve({ ...policy, require: [...requirements, "freeze_callers"],
+    checks: [{ ...signer, junit_test: laterTests.filter(item => item.startsWith("test#")) }] });
+  const protectedDirect = [...directPolicy, "--contract", final, "--sha256", direct.receipt.sha256, ...from,
+    "--require-consumer-commit", readerPin(head), "--report", "later.xml", "--spec", "later.yaml", "--rollout-sha256", closed.review_sha256];
+  const deployed = cli(producer, protectedDirect);
+  assert.equal(deployed.policy_sha256, directPolicy[5]);
+  assert(deployed.current && deployed.freeze_callers);
   const monitorTerms = await mcp("monitor", "inspect_service", { service, section: "terms", dependency_id: monitor.id, expected_inspection: standing.sha256});
   assert.equal(monitorTerms.inspection_id, standing.sha256);
   assert.equal(monitorTerms.terms.consumer_id, services.monitor);
@@ -378,6 +422,7 @@ async function replay(project) {
   const off = cli("monitor", ["dependency", "condition", monitor.id, "--if-updated-at", monitor.updated_at, "--trigger", "off"]);
   assert(cli(producer, [...frozen, strict]).current);
   assert.equal(cli(producer, [...frozen, strict, ...pin], 1).code, "AGREEMENT_CHANGED");
+  assert.equal(cli(producer, protectedDirect, 1).code, "AGREEMENT_CHANGED");
   const again = cli("monitor", ["dependency", "condition", off.id, "--if-updated-at", off.updated_at, "--trigger", "operation_change"]);
   assert.notEqual(again.release_condition.id, monitor.release_condition.id);
   assert.equal(cli(producer, [...gateDirect, ...pin], 1).code, "AGREEMENT_CHANGED");
@@ -436,7 +481,7 @@ async function replay(project) {
   assert.equal(withdrawn.status, "blocked");
   assert.equal(withdrawn.builds[0].signed_checks, 0);
   assert.equal((await compareFrom(published)).receipt.sha256, direct.receipt.sha256);
-  console.log(JSON.stringify({ base, head, operation, reader_requests: readerRequests, stale_producer: "rejected", different_output: "rejected", relabeled_report: "rejected", missing_serving_build: "rejected", missing_status: "rejected", historical_gate: "pass",
+  console.log(JSON.stringify({ base, head, operation, reader_requests: readerRequests, policy_changed: "rejected", stale_producer: "rejected", different_output: "rejected", relabeled_report: "rejected", missing_serving_build: "rejected", missing_status: "rejected", historical_gate: "pass",
     compatible_reviews: after.blocking_consumers, old_reader: "rejected", updated_reader: "ready", producer_confirmed: true,
     mixed_deployment: "rejected", missing_build_cases: "rejected", verified_before_next_publication: true, late_caller_freeze: "rejected",
     skipped_step_reviews: direct.blocking_consumers, direct_rollout: "verified", removed_agreement: "rejected",
