@@ -48,7 +48,7 @@ func testOfflineSigner(t *testing.T, proposal string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const result = "test output stays local"
+	const result = `<testsuite tests="1"><testcase classname="billing" name="invoice"><system-out>test output stays local</system-out></testcase></testsuite>`
 	write := func(name, text string) {
 		t.Helper()
 		if err := os.WriteFile(name, []byte(text), 0600); err != nil {
@@ -65,6 +65,16 @@ func testOfflineSigner(t *testing.T, proposal string) {
 			t.Errorf("unexpected signature for %v: %v", extra, err)
 		}
 	}
+	reject()
+	reject("--junit-test", "billing#other")
+	reject("--junit-test", "billing#invoice", "--assert-passed")
+	write("failed.xml", strings.Replace(result, "</testcase>", "<failure/></testcase>", 1))
+	reject("--report", "failed.xml", "--junit-test", "billing#invoice")
+	write("opaque", "an independently checked report")
+	if _, err := runCLI(t, append(args, "--report", "opaque", "--assert-passed")...); err != nil {
+		t.Fatal(err)
+	}
+	args = append(args, "--junit-test", "billing#invoice")
 	reject("--commit", "")
 	reject("--commit", "another")
 	reject("--spec", "public=result.txt")
@@ -82,7 +92,7 @@ func testOfflineSigner(t *testing.T, proposal string) {
 			t.Errorf("unsafe fallback %s", req.URL.Path)
 		}
 		body, err := io.ReadAll(req.Body)
-		if err != nil || strings.Contains(string(body), result) || strings.Contains(string(body), "PRIVATE KEY") || !strings.Contains(string(body), "attestations") {
+		if err != nil || strings.Contains(string(body), "test output stays local") || strings.Contains(string(body), "PRIVATE KEY") || !strings.Contains(string(body), "attestations") {
 			t.Error("expected only the public statement")
 		}
 		http.NotFound(w, req)
@@ -90,11 +100,15 @@ func testOfflineSigner(t *testing.T, proposal string) {
 	defer oldServer.Close()
 	t.Setenv("TESSERA_API_KEY", "")
 	out, err := runCLI(t, append(args, "--spec", "public=shop.graphql")...)
-	if err != nil || strings.Contains(out, result) || strings.Contains(out, "PRIVATE KEY") || !strings.Contains(out, fmt.Sprintf("%x", sha256.Sum256([]byte(result)))) {
+	if err != nil || strings.Contains(out, "test output stays local") || strings.Contains(out, "PRIVATE KEY") || !strings.Contains(out, fmt.Sprintf("%x", sha256.Sum256([]byte(result)))) {
 		t.Fatal("failed to sign report", err)
 	}
 	write("proof.json", out)
 	verify := []string{"release", "verify-check", "--file", "draft.json", "--sha256", r.SHA256, "--if-response", "none", "--trusted-key", "checkout=public.pem", "--report", "result.txt", "--attestation", "proof.json"}
+	verify = append(verify, "--junit-test", "billing#invoice")
+	if _, err := runCLI(t, append(verify, "--junit-test", "billing#other")...); err == nil {
+		t.Fatal("accepted absent test")
+	}
 	if text, err := runCLI(t, verify...); err != nil || !strings.Contains(text, "No approval submitted") {
 		t.Fatalf("verify before approval: %q %v", text, err)
 	}

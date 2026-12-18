@@ -98,7 +98,7 @@ func newReleaseVerificationCmd(format *string, live bool) *cobra.Command {
 	var server, key, service, environment string
 	var policy coordinator.ReleasePolicy
 	var file, spec string
-	var trustedKeys, reports []string
+	var trustedKeys, reports, required []string
 	cmd := &cobra.Command{Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if cmd.Flags().Changed("commit") && strings.TrimSpace(policy.CommitSHA) == "" {
@@ -134,7 +134,7 @@ func newReleaseVerificationCmd(format *string, live bool) *cobra.Command {
 				}
 				policy.SourceSHA256 = fmt.Sprintf("%x", sha256.Sum256(b))
 			}
-			policy.TrustedChecks, err = trustedChecks(trustedKeys, reports)
+			policy.TrustedChecks, err = trustedChecks(trustedKeys, reports, required)
 			if err != nil {
 				return err
 			}
@@ -175,6 +175,7 @@ func newReleaseVerificationCmd(format *string, live bool) *cobra.Command {
 	cmd.Flags().BoolVar(&policy.RequireAuthenticated, "require-authenticated", false, "Require recorded credentials for publication and approvals")
 	cmd.Flags().StringArrayVar(&trustedKeys, "trusted-key", nil, "Require a signed check by CONSUMER_ID=PUBLIC_KEY_FILE (repeatable)")
 	cmd.Flags().StringArrayVar(&reports, "report", nil, "Check local report bytes against each --trusted-key in order")
+	cmd.Flags().StringArrayVar(&required, "junit-test", nil, junitHelp)
 	return cmd
 }
 

@@ -1,0 +1,101 @@
+package cli
+
+import (
+	"crypto/sha256"
+	"fmt"
+	"os"
+	"slices"
+	"strings"
+	"testing"
+)
+
+func TestJUnitReportRequiresNamedCases(t *testing.T) {
+	t.Chdir(t.TempDir())
+	const one = `<testcase classname="billing.orders" name="test_decode[state=paid]" time="0.01"/>`
+	const two = `<testcase classname="billing.orders" name="test_empty" status="run" result="completed"><system-out><![CDATA[<failure/>]]></system-out></testcase>`
+	const report = `<?xml version="1.0" encoding="utf-8"?><testsuites tests="2"><testsuite name="pytest" failures="0" errors="0" skipped="0" tests="2"><properties><property name="note" value="local"/></properties>` + one + two + `</testsuite></testsuites>`
+	cases := []junitCase{{"billing.orders", "test_decode[state=paid]"}, {"billing.orders", "test_empty"}}
+	contents := report + " \n\t"
+	if err := os.WriteFile("report.xml", []byte(contents), 0600); err != nil {
+		t.Fatal(err)
+	}
+	digest, err := reportDigest("report.xml", cases)
+	if err != nil || digest != fmt.Sprintf("%x", sha256.Sum256([]byte(contents))) {
+		t.Fatal(digest, err)
+	}
+
+	invalid := []string{
+		"", `<testsuite/>`, report + report, report + "junk", report[:len(report)-1],
+		strings.Replace(report, `tests="2"`, `tests="1"`, 1),
+		strings.Replace(report, `tests="2"`, `tests="unknown"`, 1),
+		strings.Replace(report, one, two, 1),
+		strings.Replace(report, "test_empty", "test_absent", 1),
+		strings.Replace(report, "billing.orders", "other", 1),
+		strings.Replace(report, `result="completed"`, `result="skipped"`, 1),
+		strings.Replace(report, `status="run"`, `status="notrun"`, 1),
+		strings.Replace(report, `status="run"`, `status="run" status="run"`, 1),
+		strings.Replace(report, `status="run"`, `other:status="run"`, 1),
+		strings.Replace(report, `status="run"`, `outcome="failure"`, 1),
+		`<testsuite>` + one + one + two + `</testsuite>`,
+		`<!DOCTYPE testsuites>` + report,
+		strings.Repeat("<testsuite>", 65) + one + two + strings.Repeat("</testsuite>", 65),
+		`<testsuite><properties>` + one + two + `</properties></testsuite>`,
+		`<testsuite><testcase name="other"><error/></testcase>` + one + two + `</testsuite>`,
+		strings.Replace(report, `</testcase>`, `<private-detail>`, 1),
+	}
+	for _, field := range []string{"skipped", "disabled", "errors", "failures", "retries", "flaky"} {
+		invalid = append(invalid, `<testsuite `+field+`="1">`+one+two+`</testsuite>`)
+	}
+	for _, tag := range []string{"failure", "error", "skipped", "rerunFailure", "flakyError", "rerunError", "flakyFailure", "unknown"} {
+		invalid = append(invalid, strings.Replace(report, `</testcase>`, "<"+tag+` message="private-detail"/></testcase>`, 1))
+	}
+	for i, s := range invalid {
+		if err := checkJUnit(strings.NewReader(s), cases); err == nil || strings.Contains(err.Error(), "private-detail") {
+			t.Errorf("invalid report %d: %v", i, err)
+		}
+	}
+}
+
+func TestJUnitReportSelection(t *testing.T) {
+	files := []string{"alpha.xml", "beta.xml"}
+	got, err := junitSelectors(files, []string{"beta.xml=billing#invoice[amount=2]", "alpha.xml=shop#index", "beta.xml=billing#round"})
+	if err != nil || !slices.Equal(got[1], []junitCase{{"billing", "invoice[amount=2]"}, {"billing", "round"}}) || !slices.Equal(got[0], []junitCase{{"shop", "index"}}) {
+		t.Fatal(got, err)
+	}
+	for _, files := range [][]string{nil, {"beta.xml", "beta.xml"}, {"other.xml", "alpha.xml"}, {"beta.xml"}} {
+		if _, err := junitSelectors(files, []string{"beta.xml=billing#invoice"}); err == nil {
+			t.Fatal("unbound test", files)
+		}
+	}
+	for _, selector := range []string{"", "test", "#name", "class#", "   #t"} {
+		if _, err := junitSelectors([]string{"report"}, []string{selector}); err == nil {
+			t.Fatal("invalid selector", selector)
+		}
+	}
+}
+
+func FuzzJUnit(f *testing.F) {
+	f.Add(`<testsuite><testcase classname="billing" name="invoice"/></testsuite>`)
+	f.Add(`<testsuite tests="0"><testcase name="invoice"><error/></testcase></testsuite>`)
+	f.Fuzz(func(t *testing.T, doc string) {
+		if len(doc) > 1<<16 {
+			return
+		}
+		cases := []junitCase{{"billing", "invoice"}}
+		if err := checkJUnit(strings.NewReader(doc), cases); err == nil {
+			if checkJUnit(strings.NewReader(doc+"<testsuite/>"), cases) == nil {
+				t.Fatal("accepted second suite root")
+			}
+		}
+	})
+}
+
+func TestJUnitUngroupedNodeCases(t *testing.T) {
+	cases := []junitCase{{"test", "invoice"}}
+	for _, body := range []string{"", `<skipped type="todo" message="true"/>`, `<failure type="testCodeFailure"/>`} {
+		doc := `<testsuites><testcase name="invoice" time="0.01" classname="test">` + body + `</testcase><!-- tests 1 --></testsuites>`
+		if err := checkJUnit(strings.NewReader(doc), cases); (err == nil) != (body == "") {
+			t.Fatal(body, err)
+		}
+	}
+}

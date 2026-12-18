@@ -265,24 +265,32 @@ Use `signed_interface_change` to cover every change to this interface. To rotate
 
 **Prepare the test.** Review the open ChangeSet. Save the original proposal with `tessera release show --changeset "$REVIEW_ID" --proposed -f json > proposal.json`. Retain the trusted proposal digest separately as `PROPOSAL_SHA256`. Read the current billing response ID into `PREVIOUS`, using `none` for a first response. Use the exact consumer service ID. Obtain the producer's submitted files separately. The receipt only contains hashes.
 
-**After a successful test**, give the signing job the original proposal, expected digest, tested files and test report. In this example the submitted interface is named `public`. The producer supplied the Git revision at publication. The signing command runs offline and signs an assertion of success. It hashes the report bytes without interpreting the test result. Arrange for failed or skipped tests to prevent the signing job from running.
+**After a successful test**, give the signing job the original proposal, expected digest, tested files and test report. In this example the submitted interface is named `public`. The producer supplied the Git revision at publication. Pin the required test names in the consumer's protected configuration. Arrange for failed or skipped tests to prevent the signing job from running.
 
 ```sh
 tessera release attest --file proposal.json --sha256 "$PROPOSAL_SHA256" \
   --consumer "$BILLING_ID" --if-response "$PREVIOUS" \
   --commit "$GIT_SHA" --spec public=orders.yaml \
-  --report invoices.xml --private-key "$SIGNING_KEY_FILE" > check.json
+  --report invoices.xml --junit-test 'billing.orders#test_invoice' \
+  --private-key "$SIGNING_KEY_FILE" > check.json
 ```
 
 The optional `--spec` comparison requires one `NAME=FILE` per submitted interface, including any bundled Protobuf source. Each proof covers the entire atomic submission, including the commit, submitted source checksums, prior baselines and the consumer's conditions. It also binds the proposal checksum, consumer, previous response and SHA-256 of the report. A replacement proposal or a new response needs new checks.
 
-**Review before approving.** In the consumer owner's environment, inspect the report and verify the signatures offline. For multiple keys, repeat the three flags on the second and third lines in matching order for each distinct key. A successful verification submits nothing.
+`--junit-test` checks the exact `classname#name` of a JUnit XML case, including any parameter suffix. Repeat it for each required case. Tessera expects each named case exactly once, verifies suite totals when present and rejects failures, skips, errors and retry markers anywhere in the selected report. Use a focused suite with no skipped tests. Unsupported XML, nesting beyond 64 elements and files over 64 MiB fail this check.
+
+For a different report format, the signer must explicitly pass `--assert-passed` after independently verifying the result. This hashes any nonempty report without interpreting it. Signed statements have the same format in both modes. The server cannot tell whether a test actually ran or which result checks the signer used. A reviewer or deployer who requires a specific test should check the original report and repeat `--junit-test` independently.
+
+**Review before approving.** In the consumer owner's environment, inspect the report and verify the signatures offline. For multiple keys, repeat `--trusted-key`, `--report` and `--attestation` in matching order for each distinct key. A successful verification submits nothing.
 
 ```sh
 tessera release verify-check --file proposal.json --sha256 "$PROPOSAL_SHA256" \
   --trusted-key "$BILLING_ID=billing.pub.pem" \
-  --report invoices.xml --attestation check.json --if-response "$PREVIOUS"
+  --report invoices.xml --junit-test 'billing.orders#test_invoice' \
+  --attestation check.json --if-response "$PREVIOUS"
 ```
+
+With multiple reports, prefix every selector with the matching `--report` path, such as `--junit-test 'invoices.xml=billing.orders#test_invoice'`. Reports with no selector are verified by digest only. Keep the report and key arguments in matching order.
 
 If the review is still current and the consumer owner decides to approve, submit the exact verified file with their credential. The last approval can publish immediately. Repeat `--attestation` for each required key. Block or record a migration without an attestation if work remains.
 
@@ -337,6 +345,7 @@ tessera release gate --service "$ORDERS_ID" --environment production \
   --require-authenticated --require-baseline \
   --commit "$GIT_SHA" --spec orders.yaml \
   --trusted-key "$BILLING_ID=billing.pub.pem" --report invoices.xml \
+  --junit-test 'billing.orders#test_invoice' \
   -f json
 ```
 

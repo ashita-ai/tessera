@@ -126,7 +126,10 @@ func testCLIReleaseCondition(t *testing.T, signed bool) {
 	}
 	gate := []string{"release", "gate", "--service", "shop", "--environment", "production", "--contract", id, "--sha256", r.SHA256, "--require-baseline", "--consumer", "checkout", "--spec", "shop.graphql", "--commit", "abc123"}
 	if signed {
-		gate = append(gate, "--trusted-key", "checkout=public.pem", "--report", "result.txt")
+		gate = append(gate, "--trusted-key", "checkout=public.pem", "--report", "result.txt", "--junit-test", "billing#invoice")
+		if out, err := runCLI(t, append(gate, "--junit-test", "billing#missing")...); err == nil {
+			t.Fatal(out)
+		}
 	}
 	if text := cli(gate...); !strings.Contains(text, "Current") {
 		t.Fatal(text)
@@ -161,6 +164,10 @@ func testCLIReleaseCondition(t *testing.T, signed bool) {
 	if signed {
 		verify = append(verify, "--trusted-key", "checkout=public.pem", "--report", "result.txt")
 		cli(verify...)
+		cli(append(verify, "--junit-test", "billing#invoice")...)
+		if out, err := runCLI(t, append(verify, "--junit-test", "billing#other")...); err == nil {
+			t.Fatal(out)
+		}
 	}
 	reject := func(extra ...string) {
 		t.Helper()
