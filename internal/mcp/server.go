@@ -268,7 +268,7 @@ func (s *Server) callTool(ctx context.Context, name string, args map[string]any)
 	if name == "tessera_service_map" {
 		return buildServiceMap(ctx, s.store, s.graph, str("team_id"), str("environment"), str("service"), str("kind"), args["include_operations"] == true)
 	}
-	compact := args["compact"] == true
+	compact := args["compact"] != false
 	if name == "tessera_get_changeset" {
 		review, err := s.coordinator.GetReview(ctx, str("changeset_id"))
 		if err == nil && args["action_only"] == true {
@@ -353,6 +353,15 @@ func (s *Server) callTool(ctx context.Context, name string, args map[string]any)
 	case "tessera_drift_report":
 		return s.drift.Analyze(ctx, serviceID)
 	case "tessera_pending_changesets":
+		if args["summary_only"] == true {
+			if args["offset"] != nil || !compact {
+				return nil, domain.InvalidInput("summary_only uses after_id and excludes raw specs. Omit offset and compact=false")
+			}
+			return s.pendingSummaries(ctx, store.PendingFilter{ServiceID: serviceID, IncludeConsumer: args["include_consumer"] == true, AfterID: str("after_id"), Limit: integer("limit", 8)})
+		}
+		if args["after_id"] != nil {
+			return nil, domain.InvalidInput("after_id requires summary_only")
+		}
 		filter := store.ChangeSetFilter{ServiceID: serviceID, Status: domain.ChangeSetPending, Limit: integer("limit", 100), Offset: integer("offset", 0)}
 		if args["include_consumer"] == true {
 			filter.ServiceID, filter.ParticipantID = "", serviceID
@@ -367,6 +376,31 @@ func (s *Server) callTool(ctx context.Context, name string, args map[string]any)
 	default:
 		return nil, fmt.Errorf("unknown tool %q", name)
 	}
+}
+
+type pendingPage struct {
+	Items []store.PendingSummary `json:"items"`
+	Next  map[string]any         `json:"next_arguments,omitempty"`
+}
+
+func (s *Server) pendingSummaries(ctx context.Context, f store.PendingFilter) (*pendingPage, error) {
+	limit := f.Limit
+	f.Limit++
+	items, err := s.store.ListPendingSummaries(ctx, f)
+	if err != nil {
+		return nil, err
+	}
+	result := &pendingPage{Items: items}
+	if len(items) > limit {
+		result.Items = items[:limit]
+		next := map[string]any{"summary_only": true, "limit": limit, "after_id": items[limit-1].ID}
+		if f.ServiceID != "" {
+			next["service"] = f.ServiceID
+			next["include_consumer"] = f.IncludeConsumer
+		}
+		result.Next = next
+	}
+	return result, nil
 }
 
 func clearSpecs(changes []domain.InterfaceChange) {

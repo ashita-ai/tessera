@@ -89,6 +89,66 @@ func scanChangeSet(row interface{ Scan(...any) error }) (*domain.ChangeSet, erro
 	return &cs, nil
 }
 
+func (s *SQLStore) participantClause() string {
+	consumer := `EXISTS (SELECT 1 FROM json_each(c.affected_services) AS a WHERE json_extract(a.value, '$.service_id') = ?)`
+	if s.dialect == DialectPostgres {
+		consumer = `EXISTS (SELECT 1 FROM jsonb_array_elements(c.affected_services) AS a(value) WHERE a.value ->> 'service_id' = ?)`
+	}
+	return "(c.service_id = ? OR " + consumer + ")"
+}
+
+// Traverse pending work by immutable creation order. A proposal can close
+// between calls, including the last item on the previous page. Keep its
+// original position as the cursor even after it leaves the queue.
+func (s *SQLStore) ListPendingSummaries(ctx context.Context, f store.PendingFilter) ([]store.PendingSummary, error) {
+	if f.Limit <= 0 || (f.IncludeConsumer && f.ServiceID == "") {
+		return nil, domain.InvalidInput("invalid pending work filter")
+	}
+	scope := ""
+	var args []any
+	if f.IncludeConsumer {
+		scope = " AND " + s.participantClause()
+		args = []any{f.ServiceID, f.ServiceID}
+	} else if f.ServiceID != "" {
+		scope = " AND c.service_id = ?"
+		args = []any{f.ServiceID}
+	}
+	q := `SELECT c.id,c.service_id,COALESCE(s.name,''),COALESCE(s.environment,''),
+		CASE WHEN length(c.title)>120 THEN substr(c.title,1,119)||'…' ELSE c.title END,
+		c.change_type,CASE WHEN length(c.commit_sha)<=64 THEN c.commit_sha ELSE '' END,c.created_at
+		FROM changesets c LEFT JOIN services s ON s.id=c.service_id WHERE c.status='pending'` + scope
+	if f.AfterID != "" {
+		var created string
+		lookup := s.rebind("SELECT c.created_at FROM changesets c WHERE c.id=?" + scope)
+		err := s.db.QueryRowContext(ctx, lookup, append([]any{f.AfterID}, args...)...).Scan(&created)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, domain.InvalidInput("unknown after_id in this scope. Restart the pending list")
+		}
+		if err != nil {
+			return nil, err
+		}
+		q += " AND (c.created_at,c.id) < (?,?)"
+		args = append(args, created, f.AfterID)
+	}
+	q += " ORDER BY c.created_at DESC, c.id DESC LIMIT ?"
+	rows, err := s.db.QueryContext(ctx, s.rebind(q), append(args, f.Limit)...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []store.PendingSummary{}
+	for rows.Next() {
+		var a store.PendingSummary
+		var created string
+		if err := rows.Scan(&a.ID, &a.ServiceID, &a.Producer, &a.Environment, &a.Title, &a.ChangeType, &a.Commit, &created); err != nil {
+			return nil, err
+		}
+		a.CreatedAt = parseTime(created)
+		out = append(out, a)
+	}
+	return out, rows.Err()
+}
+
 func (s *SQLStore) ListChangeSets(ctx context.Context, f store.ChangeSetFilter) ([]domain.ChangeSet, error) {
 	var where []string
 	var args []any
@@ -97,11 +157,7 @@ func (s *SQLStore) ListChangeSets(ctx context.Context, f store.ChangeSetFilter) 
 		args = append(args, f.ServiceID)
 	}
 	if f.ParticipantID != "" {
-		consumer := `EXISTS (SELECT 1 FROM json_each(c.affected_services) AS a WHERE json_extract(a.value, '$.service_id') = ?)`
-		if s.dialect == DialectPostgres {
-			consumer = `EXISTS (SELECT 1 FROM jsonb_array_elements(c.affected_services) AS a(value) WHERE a.value ->> 'service_id' = ?)`
-		}
-		where = append(where, "(c.service_id = ? OR "+consumer+")")
+		where = append(where, s.participantClause())
 		args = append(args, f.ParticipantID, f.ParticipantID)
 	}
 	if f.Status != "" {

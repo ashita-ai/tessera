@@ -26,6 +26,26 @@ type ChangeSetFilter struct {
 	Offset        int
 }
 
+// PendingSummary is a queue entry. It deliberately excludes all proposal
+// documents. Load the current review before acting on the entry.
+type PendingSummary struct {
+	ID          string            `json:"changeset_id"`
+	ServiceID   string            `json:"service_id"`
+	Producer    string            `json:"producer"`
+	Environment string            `json:"environment"`
+	Title       string            `json:"title"`
+	ChangeType  domain.ChangeType `json:"change_type"`
+	Commit      string            `json:"commit_sha,omitempty"`
+	CreatedAt   time.Time         `json:"created_at"`
+}
+
+type PendingFilter struct {
+	ServiceID       string
+	IncludeConsumer bool
+	AfterID         string
+	Limit           int
+}
+
 // AuditFilter controls audit log listing queries.
 type AuditFilter struct {
 	EntityType string
@@ -162,6 +182,7 @@ type Store interface {
 	CreateChangeSet(ctx context.Context, cs *domain.ChangeSet) error
 	GetChangeSet(ctx context.Context, id string) (*domain.ChangeSet, error)
 	ListChangeSets(ctx context.Context, f ChangeSetFilter) ([]domain.ChangeSet, error)
+	ListPendingSummaries(ctx context.Context, f PendingFilter) ([]PendingSummary, error)
 	UpdateChangeSet(ctx context.Context, cs *domain.ChangeSet) error
 	UpsertAcknowledgment(ctx context.Context, ack *domain.Acknowledgment) error
 	ListAcknowledgments(ctx context.Context, changeSetID string) ([]domain.Acknowledgment, error)

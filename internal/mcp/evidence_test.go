@@ -180,7 +180,7 @@ func TestInspectThenCheck(t *testing.T) {
 	if review.ChangeSet.Changes[0].RawSpec != "" {
 		t.Fatal("compact review leaked spec")
 	}
-	call(t, s, "tessera_get_changeset", map[string]any{"changeset_id": pending[0].ID}, &review)
+	call(t, s, "tessera_get_changeset", map[string]any{"changeset_id": pending[0].ID, "compact": false}, &review)
 	if review.ChangeSet.Changes[0].RawSpec != candidate {
 		t.Fatal("compact read mutated original")
 	}
