@@ -142,6 +142,7 @@ func TestServerBridgeDeclaredUsedFieldsObservedAndSeparateRows(t *testing.T) {
 						ProducerServiceName: "orders",
 						OperationKey:        "GET /orders/{id}",
 						Source:              domain.SourceDeclared,
+						CallCount:           1729, // Legacy counter on a declaration cannot substantiate traffic.
 						Status:              domain.DepActive,
 						UsedFields:          []string{"currency", "id"},
 					},
@@ -232,7 +233,7 @@ func TestServerBridgeDeclaredUsedFieldsObservedAndSeparateRows(t *testing.T) {
 	if len(f.Evidence) != 4 {
 		t.Fatalf("expected 4 separate evidence rows (billing server_declared, analytics server_observed, reporting server_declared, billing local_static), got %d: %+v", len(f.Evidence), f.Evidence)
 	}
-	if f.Evidence[0].Consumer != "billing" || f.Evidence[0].Provenance != ProvenanceServerDeclared || f.Evidence[0].FieldUsage != "declared" {
+	if f.Evidence[0].Consumer != "billing" || f.Evidence[0].Provenance != ProvenanceServerDeclared || f.Evidence[0].FieldUsage != "declared" || f.Evidence[0].ObservedCalls != 0 {
 		t.Fatalf("expected billing server_declared first: %+v", f.Evidence[0])
 	}
 	if f.Evidence[1].Consumer != "analytics" || f.Evidence[1].Provenance != ProvenanceServerObserved || f.Evidence[1].ObservedCalls != 4200 || f.Evidence[1].Operation != "GET /orders/{id}" {
@@ -1056,5 +1057,20 @@ func TestLocationReadsHaveABoundedLifetime(t *testing.T) {
 	}
 	if err := newClient(cfg.forPreflight()).getJSON(t.Context(), "/first", &data); err != nil || data.N != 3 {
 		t.Fatal(data, err)
+	}
+}
+
+func TestServerCounterProvenance(t *testing.T) {
+	// Older servers may send a counter next to a declaration or call site.
+	for source, want := range map[domain.DependencySource]int64{
+		domain.SourceDeclared: 0, domain.SourceStatic: 0, domain.SourceOTLP: 97,
+	} {
+		row, ok := sanitizeServerDependency("orders", domain.ServiceDependency{
+			ConsumerServiceName: "billing", OperationKey: "GET /orders", Status: domain.DepActive,
+			Source: source, CallCount: 97,
+		})
+		if !ok || row.CallCount != want {
+			t.Fatalf("%s returned %+v", source, row)
+		}
 	}
 }

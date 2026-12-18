@@ -360,6 +360,16 @@ type ServiceDependency struct {
 	LinkedServerSpans int64 `json:"linked_server_spans,omitempty"`
 }
 
+// ClearUnobservedMetrics prepares a dependency for display. Older
+// snapshots can store incidental counters alongside declarations and
+// static call sites. Leave those records intact in storage.
+func (d *ServiceDependency) ClearUnobservedMetrics() {
+	if d.Source != SourceOTLP {
+		d.CallCount, d.ErrorCount, d.LinkedServerSpans = 0, 0, 0
+		d.LatencyP50Ms, d.LatencyP95Ms, d.LatencyP99Ms = 0, 0, 0
+	}
+}
+
 // ObservedOperation records real-time server-side traffic on a service operation
 // ingested via OTLP traces. Used for Shadow API & Zombie Endpoint detection.
 type ObservedOperation struct {

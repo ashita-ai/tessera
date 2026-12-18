@@ -63,13 +63,15 @@ func TestGraphAndBlastRadiusCrossRepoProvenance(t *testing.T) {
 			Source:            domain.SourceStatic,
 			Status:            domain.DepActive,
 			CallSite:          "src/orders.ts:14",
-			Confidence:        0.9,
+			CallCount:         50, ErrorCount: 3, LatencyP99Ms: 112,
+			Confidence: 0.9,
 		},
 		{
 			ConsumerServiceID: checkout.ID,
 			ProducerServiceID: orders.ID,
 			OperationKey:      "GET /orders/{id}",
 			Source:            domain.SourceDeclared,
+			CallCount:         60,
 			Status:            domain.DepActive,
 			Confidence:        1.0,
 		},
@@ -112,6 +114,9 @@ func TestGraphAndBlastRadiusCrossRepoProvenance(t *testing.T) {
 	if edgeByConsumer["orders-worker"].CrossRepo {
 		t.Fatalf("expected CrossRepo=false for same-repo orders-worker -> orders, got %+v", edgeByConsumer["orders-worker"])
 	}
+	if e := edgeByConsumer["checkout"]; e.TotalCalls != 0 || e.TotalErrors != 0 || e.MaxLatencyP99 != 0 {
+		t.Fatalf("declaration and scan counters presented as observed: %+v", e)
+	}
 	hasCallSite := false
 	for _, op := range edgeByConsumer["checkout"].Operations {
 		if op.CallSite == "src/orders.ts:14" {
@@ -131,6 +136,9 @@ func TestGraphAndBlastRadiusCrossRepoProvenance(t *testing.T) {
 		hopByName[h.ServiceName] = h
 	}
 	checkoutHop := hopByName["checkout"]
+	if checkoutHop.ObservedCalls != 0 || br.TotalObservedCalls != 0 {
+		t.Fatal("non-OTLP source inflated blast radius")
+	}
 	if checkoutHop.RepoURL != checkout.RepoURL || checkoutHop.RepoPath != checkout.RepoPath || checkoutHop.Environment != "production" {
 		t.Fatalf("missing repo/env provenance on BlastRadiusHop: %+v", checkoutHop)
 	}

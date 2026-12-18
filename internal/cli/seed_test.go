@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -44,6 +45,30 @@ func TestOfflineDemo(t *testing.T) {
 	blocker := cs[0].AffectedServices[0]
 	if blocker.ServiceName != "billing-svc" || !strings.Contains(blocker.Reason, "currency") {
 		t.Fatalf("wrong consumer: %+v", blocker)
+	}
+	if blocker.ObservedCalls != 42100 || !slices.Equal(blocker.DependencySources, []string{"declared", "otlp"}) {
+		t.Fatalf("expected a declaration corroborated by simulated traffic: %+v", blocker)
+	}
+	deps, err := st.ListDependencies(ctx, "", cs[0].ServiceID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var observed int64
+	for _, d := range deps {
+		if d.OperationKey != "GET /orders/{id}" {
+			continue
+		}
+		if d.Source == domain.SourceOTLP {
+			observed += d.CallCount
+			if len(d.UsedFields) != 0 {
+				t.Fatal("traffic cannot establish field use")
+			}
+		} else if d.CallCount != 0 {
+			t.Fatalf("non-traffic row with calls %+v", d)
+		}
+	}
+	if observed != 133600 {
+		t.Fatalf("GET /orders/{id} traffic %d", observed)
 	}
 	resolved, contracts, err := coord.Acknowledge(ctx, cs[0].ID, blocker.ServiceID, domain.AckApproved, "demo", "migrated", nil)
 	if err != nil || resolved.Status != domain.ChangeSetPublished || len(contracts) != 1 || contracts[0].Version != "2.0.0" {

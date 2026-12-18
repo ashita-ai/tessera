@@ -117,5 +117,6 @@ func (s *Server) handleReleaseCondition(w http.ResponseWriter, r *http.Request) 
 		writeErr(w, err)
 		return
 	}
+	dep.ClearUnobservedMetrics()
 	writeJSON(w, http.StatusOK, dep)
 }

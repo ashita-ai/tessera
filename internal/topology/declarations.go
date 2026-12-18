@@ -144,6 +144,7 @@ func annotateDeclarations(ctx context.Context, st store.Store, explainPromotion 
 	for _, deps := range groups {
 		for i := range deps {
 			d := &deps[i]
+			d.ClearUnobservedMetrics()
 			if d.Status != domain.DepRejected && (d.Source == domain.SourceDeclared || d.Source == domain.SourceOTLP) {
 				byProducer[d.ProducerServiceID] = append(byProducer[d.ProducerServiceID], d)
 			}

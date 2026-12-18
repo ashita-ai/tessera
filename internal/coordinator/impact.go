@@ -212,7 +212,7 @@ func (c *Coordinator) computeAffectedServices(ctx context.Context, producerServi
 		}
 		if agg != nil {
 			agg.sources[string(dep.Source)] = true
-			if identifiesOperation(dep) && dep.CallCount > 0 && !counted[dep.ID] {
+			if dep.Source == domain.SourceOTLP && identifiesOperation(dep) && dep.CallCount > 0 && !counted[dep.ID] {
 				agg.calls += dep.CallCount
 				counted[dep.ID] = true
 			}

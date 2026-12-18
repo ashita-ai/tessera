@@ -19,11 +19,31 @@ func TestDependencyImpactViews(t *testing.T) {
 				CallCount: 7, OperationKey: key, CallSite: "private-marker",
 			}))
 		}
+		legacy := dep
+		legacy.CallCount, legacy.ErrorCount, legacy.LatencyP99Ms = 999, 23, 541
+		f.must(f.store.UpsertDependency(ctx, &legacy))
 		id := dep.ProducerServiceID
 		path := "dependencies?producer_service_id=" + id
 		raw := f.send("producer", "GET", path, "", 200)
 		if !strings.Contains(raw, "private-marker") || !strings.Contains(raw, "updated_at") || strings.Contains(raw, "active_interfaces") {
 			t.Fatal("legacy dependency view changed")
+		}
+		var result struct {
+			Dependencies []domain.ServiceDependency `json:"dependencies"`
+		}
+		f.must(json.Unmarshal([]byte(raw), &result))
+		if len(result.Dependencies) != 3 || result.Dependencies[0].Source != domain.SourceOTLP {
+			t.Fatalf("traffic ordering: %s", raw)
+		}
+		for _, row := range result.Dependencies {
+			if row.Source == domain.SourceDeclared && (row.CallCount != 0 || row.ErrorCount != 0 || row.LatencyP99Ms != 0) {
+				t.Fatal("legacy counters reported as traffic")
+			}
+		}
+		stored, err := f.store.GetDependency(ctx, dep.ID)
+		f.must(err)
+		if stored.CallCount != 999 {
+			t.Fatal("reading the report changed the stored counter")
 		}
 		for _, mode := range []string{"impact", "plan"} {
 			f.send("producer", "GET", "dependencies?view="+mode, "", 400)
@@ -44,7 +64,7 @@ func TestDependencyImpactViews(t *testing.T) {
 				seen[d.Operation] = true
 				switch d.Operation {
 				case "Query.order":
-					if d.Condition == nil || d.Condition.ID != dep.ReleaseCondition.ID || d.Condition.Trigger != domain.ReviewInterface || d.Interface != dep.InterfaceID {
+					if d.Calls != 0 || d.Condition == nil || d.Condition.ID != dep.ReleaseCondition.ID || d.Condition.Trigger != domain.ReviewInterface || d.Interface != dep.InterfaceID {
 						t.Fatal(raw)
 					}
 				case "Query.id", "*":

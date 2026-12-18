@@ -104,8 +104,15 @@ func TestCheckedPublicationRevalidatesConsumerImpact(t *testing.T) {
 	usage := func(consumer string, count int64) {
 		requireOK(t, st.UpsertDependency(ctx, &domain.ServiceDependency{
 			ProducerServiceID: "producer", ConsumerServiceID: consumer, OperationKey: "GET /orders/{id}",
-			CallCount: count, UsedFields: []string{"currency"},
+			Source: domain.SourceDeclared, UsedFields: []string{"currency"},
+			// Legacy metadata must not contribute to the live count.
+			CallCount: 1000,
 		}))
+		if count > 0 {
+			requireOK(t, st.UpsertDependency(ctx, &domain.ServiceDependency{
+				ProducerServiceID: "producer", ConsumerServiceID: consumer, OperationKey: "GET /orders/{id}", Source: domain.SourceOTLP, CallCount: count,
+			}))
+		}
 	}
 	first := preview()
 	if !first.SafeToShip {

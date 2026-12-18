@@ -311,7 +311,7 @@ func dependencyDrift(svc domain.Service, deps []domain.ServiceDependency, routes
 		return
 	}
 	for _, d := range deps {
-		if d.Source != domain.SourceDeclared || d.Status != domain.DepActive || d.FirstSeenAt.IsZero() || d.FirstSeenAt.After(cutoff) || d.CallCount != 0 {
+		if d.Source != domain.SourceDeclared || d.Status != domain.DepActive || d.FirstSeenAt.IsZero() || d.FirstSeenAt.After(cutoff) {
 			continue
 		}
 		key := callScope{d.ConsumerServiceID, d.InterfaceID, d.OperationKey}
