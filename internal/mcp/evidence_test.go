@@ -208,8 +208,21 @@ func TestInspectThenCheck(t *testing.T) {
 	live := map[string]any{"contract_id": contracts[0].ID, "section": "current", "limit": 1, "expected_sha256": release.Receipt.SHA256}
 	var checked currentReleasePage
 	check := call(t, s, "tessera_release", live, &checked)
-	if !checked.Current || checked.Required != 1 || checked.Total != 0 || !checked.HasObservedTraffic || strings.Contains(check, "type Query") {
+	if !checked.Current || checked.BaselinesChecked || checked.Required != 1 || checked.Total != 0 || !checked.HasObservedTraffic || strings.Contains(check, "type Query") {
 		t.Fatal(check)
+	}
+	for _, pins := range []any{nil, "invalid", []any{}, []any{""}, []any{1}, []any{map[string]any{}}, []any{current.ID, current.ID}} {
+		live["from_contract_ids"] = pins
+		call(t, s, "tessera_release", live, nil)
+	}
+	live["from_contract_ids"] = []string{contracts[0].ID}
+	if msg := call(t, s, "tessera_release", live, nil); !strings.Contains(msg, "RELEASE_BASELINE_MISMATCH") {
+		t.Fatal(msg)
+	}
+	live["from_contract_ids"] = []string{current.ID}
+	call(t, s, "tessera_release", live, &checked)
+	if !checked.Current || !checked.BaselinesChecked {
+		t.Fatal(checked)
 	}
 	addCaller := func(name string) {
 		t.Helper()
@@ -229,14 +242,21 @@ func TestInspectThenCheck(t *testing.T) {
 		t.Fatal(blocked)
 	}
 	call(t, s, "tessera_release", blocked.Next, &more)
-	if more.Current || more.Offset != 1 || more.Total != 2 || len(more.Holds) != 1 || more.Holds[0].ConsumerID == blocked.Holds[0].ConsumerID || more.Next != nil {
+	if more.Current || !more.BaselinesChecked || more.Offset != 1 || more.Total != 2 || len(more.Holds) != 1 || more.Holds[0].ConsumerID == blocked.Holds[0].ConsumerID || more.Next != nil {
 		t.Fatal(more)
 	}
+	pins := blocked.Next["from_contract_ids"]
+	delete(blocked.Next, "from_contract_ids")
+	if msg := call(t, s, "tessera_release", blocked.Next, nil); !strings.Contains(msg, "RELEASE_STATUS_CHANGED") {
+		t.Fatal(msg)
+	}
+	blocked.Next["from_contract_ids"] = pins
 	addCaller("reporting")
 	if msg := call(t, s, "tessera_release", blocked.Next, nil); !strings.Contains(msg, "RELEASE_STATUS_CHANGED") {
 		t.Fatal(msg)
 	}
 	for _, invalid := range []map[string]any{
+		{"contract_id": contracts[0].ID, "from_contract_ids": []string{current.ID}},
 		{"contract_id": contracts[0].ID, "section": "current", "consumer_id": client.ID},
 		{"contract_id": contracts[0].ID, "section": "current", "offset": 1},
 		{"contract_id": contracts[0].ID, "section": "current", "expected_sha256": p.Receipt.SHA256},

@@ -75,6 +75,8 @@ func testOfflineSigner(t *testing.T, proposal string) {
 		t.Fatal(err)
 	}
 	args = append(args, "--junit-test", "billing#invoice")
+	reject("--from-contract", "skipped")
+	args = append(args, "--from-contract", r.Document.Interfaces[0].BaselineContractID)
 	reject("--commit", "")
 	reject("--commit", "another")
 	reject("--spec", "public=result.txt")
@@ -106,6 +108,10 @@ func testOfflineSigner(t *testing.T, proposal string) {
 	write("proof.json", out)
 	verify := []string{"release", "verify-check", "--file", "draft.json", "--sha256", r.SHA256, "--if-response", "none", "--trusted-key", "checkout=public.pem", "--report", "result.txt", "--attestation", "proof.json"}
 	verify = append(verify, "--junit-test", "billing#invoice")
+	if _, err := runCLI(t, append(verify, "--from-contract", "skipped")...); err == nil {
+		t.Fatal("verified another deployment baseline")
+	}
+	verify = append(verify, "--from-contract", r.Document.Interfaces[0].BaselineContractID)
 	if _, err := runCLI(t, append(verify, "--junit-test", "billing#other")...); err == nil {
 		t.Fatal("accepted absent test")
 	}

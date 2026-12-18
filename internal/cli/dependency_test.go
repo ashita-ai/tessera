@@ -63,6 +63,7 @@ func testCLIReleaseCondition(t *testing.T, signed bool) {
 	if err := json.Unmarshal([]byte(cli(append([]string{"publish"}, input...)...)), &pub); err != nil || len(pub.Contracts) != 1 {
 		t.Fatal(pub, err)
 	}
+	deployed := pub.Contracts[0].ID
 	create := []string{"dependency", "declare", "--producer", "shop", "--consumer", "checkout", "--interface", pub.Contracts[0].InterfaceID, "--operation", "Query.order", "-f", "json"}
 	var dep domain.ServiceDependency
 	if err := json.Unmarshal([]byte(cli(create...)), &dep); err != nil || dep.ID == "" {
@@ -125,6 +126,13 @@ func testCLIReleaseCondition(t *testing.T, signed bool) {
 		t.Fatal(text)
 	}
 	gate := []string{"release", "gate", "--service", "shop", "--environment", "production", "--contract", id, "--sha256", r.SHA256, "--require-baseline", "--consumer", "checkout", "--spec", "shop.graphql", "--commit", "abc123"}
+	if _, err := runCLI(t, gate...); err == nil || !strings.Contains(err.Error(), "--from-contract") {
+		t.Fatal("gate requires an independent deployment baseline", err)
+	}
+	if _, err := runCLI(t, append(gate, "--initial-interface", "public")...); err == nil {
+		t.Fatal("treated an updated interface as new")
+	}
+	gate = append(gate, "--from-contract", deployed)
 	if signed {
 		gate = append(gate, "--trusted-key", "checkout=public.pem", "--report", "result.txt", "--junit-test", "billing#invoice")
 		if out, err := runCLI(t, append(gate, "--junit-test", "billing#missing")...); err == nil {
@@ -133,6 +141,12 @@ func testCLIReleaseCondition(t *testing.T, signed bool) {
 	}
 	if text := cli(gate...); !strings.Contains(text, "Current") {
 		t.Fatal(text)
+	}
+	if text := cli(append(gate, "-f", "json")...); !strings.Contains(text, `"deployment_baselines_checked": true`) {
+		t.Fatal(text)
+	}
+	if _, err := runCLI(t, append(gate, "--from-contract", id)...); err == nil {
+		t.Fatal("accepted target as its own deployed baseline")
 	}
 	for _, extra := range [][]string{{"--environment", "staging"}, {"--environment", ""}, {"--service", "checkout"}, {"--sha256", "untrusted"}, {"--require-authenticated"}, {"--consumer", "other"}, {"--contract", ".."}} {
 		if out, err := runCLI(t, append(gate, extra...)...); err == nil {
@@ -161,6 +175,7 @@ func testCLIReleaseCondition(t *testing.T, signed bool) {
 	save(raw)
 	verify := []string{"release", "verify", "--file", "receipt.json", "--contract", id, "--sha256", r.SHA256, "--require-baseline", "--consumer", "checkout", "--commit", "abc123", "--spec", "shop.graphql"}
 	cli(verify...)
+	cli(append(verify, "--from-contract", deployed)...)
 	if signed {
 		verify = append(verify, "--trusted-key", "checkout=public.pem", "--report", "result.txt")
 		cli(verify...)
@@ -176,6 +191,9 @@ func testCLIReleaseCondition(t *testing.T, signed bool) {
 		}
 	}
 	reject("--consumer", "control")
+	reject("--from-contract", "")
+	reject("--from-contract", id)
+	reject("--from-contract", deployed, "--from-contract", deployed)
 	reject("--contract", "other")
 	reject("--sha256", strings.Repeat("0", 64))
 	reject("--require-authenticated")

@@ -61,6 +61,88 @@ func TestReleaseStatusAtomicInterfaces(t *testing.T) {
 	}
 }
 
+func TestDeploymentBaselinesMixedInterfaces(t *testing.T) {
+	d := coordinator.ReleaseDocument{Interfaces: []coordinator.ReleaseInterface{
+		{Name: "public", BaselineContractID: "old", BaselineVersion: "1.0.0"}, {Name: "events"},
+	}}
+	valid := coordinator.DeploymentBaselines{ContractIDs: []string{"old"}, InitialInterfaces: []string{"events"}}
+	requireOK(t, d.CheckBaselines(valid))
+	for _, b := range []coordinator.DeploymentBaselines{
+		{}, {ContractIDs: []string{"old"}}, {InitialInterfaces: []string{"events"}},
+		{InitialInterfaces: []string{"events", "events"}},
+		{InitialInterfaces: []string{"public", "events"}},
+		{ContractIDs: []string{"old"}, InitialInterfaces: []string{"public"}},
+		{ContractIDs: []string{"old"}, InitialInterfaces: []string{""}},
+	} {
+		if d.CheckBaselines(b) == nil {
+			t.Fatalf("accepted mismatched baselines %+v", b)
+		}
+	}
+	d.Evidence.UnreadableBaselines = []string{"public"}
+	if d.CheckBaselines(valid) == nil {
+		t.Fatal("unreadable baseline accepted")
+	}
+}
+
+func TestReleaseStatusRequiresExactDeploymentStep(t *testing.T) {
+	for name, dsn := range testDatabases(t) {
+		t.Run(name, func(t *testing.T) {
+			ctx := t.Context()
+			st, err := sqlstore.Open(ctx, dsn)
+			requireOK(t, err)
+			defer st.Close()
+			c := coordinator.New(st, engine.NewRegistry(openapi.New()), nil, false)
+			producer, billing := impactService(t, st), impactService(t, st)
+			base, err := c.Publish(ctx, submission(producer, ordersHTTPv1, ordersHTTPv1))
+			requireOK(t, err)
+			pub, internal := base.Contracts[0], base.Contracts[1]
+			requireOK(t, st.UpsertDependency(ctx, &domain.ServiceDependency{
+				ProducerServiceID: producer, ConsumerServiceID: billing, InterfaceID: pub.InterfaceID,
+				OperationKey: "GET /orders/{id}", Source: domain.SourceDeclared, UsedFields: []string{"currency"},
+			}))
+			change, err := c.Publish(ctx, submission(producer, ordersHTTPv2BreakCurrency))
+			requireOK(t, err)
+			_, published, err := c.Acknowledge(ctx, change.ChangeSet.ID, billing, domain.AckApproved, "test", "", nil)
+			requireOK(t, err)
+			step := published[0].ID
+			requireOK(t, st.UpsertDependency(ctx, &domain.ServiceDependency{
+				ProducerServiceID: producer, ConsumerServiceID: impactService(t, st), InterfaceID: pub.InterfaceID,
+				OperationKey: "GET /orders/{id}", Source: domain.SourceDeclared, UsedFields: []string{"currency"},
+			}))
+			checkRelease(t, c, step, "new_consumer")
+
+			// Both subsequent edits are compatible relative to the registry.
+			// Production still runs the old public version with currency.
+			next, err := c.Publish(ctx, submission(producer, ordersHTTPv2BreakCurrency+"\nx-build: 3\n", ordersHTTPv1+"\nx-build: 3\n"))
+			requireOK(t, err)
+			id := next.Contracts[0].ID
+			checkRelease(t, c, id)
+			r, err := c.GetReceipt(ctx, store.ReleaseLookup{ContractID: id})
+			requireOK(t, err)
+			for _, tc := range []struct {
+				from []string
+				ok   bool
+			}{
+				{[]string{pub.ID, internal.ID}, false},
+				{[]string{step}, false},
+				{[]string{step, step}, false},
+				{[]string{internal.ID, ""}, false},
+				{[]string{internal.ID, step}, true},
+			} {
+				baseline := coordinator.DeploymentBaselines{ContractIDs: tc.from}
+				live, err := c.ReleaseStatusFrom(ctx, id, baseline)
+				if (err == nil && live.Current) != tc.ok {
+					t.Fatalf("live from %v: %+v %v", tc.from, live, err)
+				}
+				err = r.Verify(coordinator.ReleasePolicy{SHA256: r.SHA256, ContractID: id, Deployment: baseline})
+				if (err == nil) != tc.ok {
+					t.Fatalf("offline from %v: %v", tc.from, err)
+				}
+			}
+		})
+	}
+}
+
 func TestReleaseStatusReplaysOriginalProjection(t *testing.T) {
 	for name, dsn := range testDatabases(t) {
 		t.Run(name, func(t *testing.T) {

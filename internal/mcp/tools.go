@@ -95,18 +95,20 @@ var tools = []toolSpec{
 		Name:        "tessera_release",
 		Description: "Explain a recorded release by contract_id, changeset_id or receipt_id. For current holds on the entire publication use contract_id with section=current. Historical counts cover the full decision. Evidence rows overlap. Use next_arguments for more.",
 		InputSchema: schema(map[string]any{
-			"contract_id":     textArg("Exact contract ID from tessera_inspect_service."),
-			"changeset_id":    textArg("Review ID. Defaults to the publication, never a pending proposal."),
-			"receipt_id":      textArg("Immutable receipt ID from a review, publication or audit event."),
-			"phase":           map[string]any{"type": "string", "enum": []string{"proposed", "published"}, "description": "With changeset_id only."},
-			"expected_sha256": textArg("Fail if the recorded checksum differs."),
-			"section":         map[string]any{"type": "string", "enum": []string{"evidence", "obligations", "interfaces", "coverage_gaps", "current"}, "default": "evidence"},
-			"expected_status": textArg("Live status digest from next_arguments for section=current."),
-			"consumer_id":     textArg("Exact consumer ID for evidence or obligations."),
-			"operation":       textArg("Exact evidence operation key."),
-			"interface_id":    textArg("Exact evidence interface ID."),
-			"limit":           map[string]any{"type": "integer", "minimum": 1, "maximum": 50, "default": 5},
-			"offset":          offsetArg,
+			"contract_id":        textArg("Exact contract ID from tessera_inspect_service."),
+			"changeset_id":       textArg("Review ID. Defaults to the publication, never a pending proposal."),
+			"receipt_id":         textArg("Immutable receipt ID from a review, publication or audit event."),
+			"phase":              map[string]any{"type": "string", "enum": []string{"proposed", "published"}, "description": "With changeset_id only."},
+			"expected_sha256":    textArg("Fail if the recorded checksum differs."),
+			"section":            map[string]any{"type": "string", "enum": []string{"evidence", "obligations", "interfaces", "coverage_gaps", "current"}, "default": "evidence"},
+			"expected_status":    textArg("Live status digest from next_arguments for section=current."),
+			"initial_interfaces": map[string]any{"type": "array", "items": map[string]any{"type": "string", "minLength": 1}, "minItems": 1, "maxItems": 100, "uniqueItems": true, "description": "For section=current, name each interface expected to have no prior contract. Include from_contract_ids for existing ones."},
+			"from_contract_ids":  map[string]any{"type": "array", "items": map[string]any{"type": "string", "minLength": 1}, "minItems": 1, "maxItems": 100, "uniqueItems": true, "description": "For section=current, pin the actually deployed contract IDs for all reviewed interfaces. Obtain independently from deployment records."},
+			"consumer_id":        textArg("Exact consumer ID for evidence or obligations."),
+			"operation":          textArg("Exact evidence operation key."),
+			"interface_id":       textArg("Exact evidence interface ID."),
+			"limit":              map[string]any{"type": "integer", "minimum": 1, "maximum": 50, "default": 5},
+			"offset":             offsetArg,
 		}),
 	},
 	{
@@ -144,14 +146,21 @@ func validateObject(schema map[string]any, name string, args map[string]any) err
 			values, ok := args[k].([]any)
 			minItems, maxItems := prop["minItems"].(int), prop["maxItems"].(int)
 			if !ok || len(values) < minItems || len(values) > maxItems {
-				return domain.InvalidInput(fmt.Sprintf("%s must be an array of %d to %d objects", k, minItems, maxItems))
+				return domain.InvalidInput(fmt.Sprintf("%s must be an array of %d to %d items", k, minItems, maxItems))
 			}
+			item := prop["items"].(map[string]any)
 			for i, value := range values {
+				if item["type"] == "string" {
+					if v, ok := value.(string); !ok || strings.TrimSpace(v) == "" {
+						return domain.InvalidInput(fmt.Sprintf("%s[%d] must be a nonempty string", k, i))
+					}
+					continue
+				}
 				obj, ok := value.(map[string]any)
 				if !ok {
 					return domain.InvalidInput(fmt.Sprintf("%s[%d] must be an object", k, i))
 				}
-				if err := validateObject(prop["items"].(map[string]any), name, obj); err != nil {
+				if err := validateObject(item, name, obj); err != nil {
 					return domain.InvalidInput(fmt.Sprintf("%s[%d]: %v", k, i, err))
 				}
 			}

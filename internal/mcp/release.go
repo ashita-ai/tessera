@@ -54,7 +54,19 @@ func (s *Server) release(ctx context.Context, args map[string]any, limit, offset
 		if lookup.ContractID == "" || lookup.ID != "" || lookup.ChangeSetID != "" || lookup.Phase != "" || arg("consumer_id") != "" || arg("operation") != "" || arg("interface_id") != "" {
 			return nil, domain.InvalidInput("current requires a published contract_id without filters")
 		}
-		return s.currentRelease(ctx, lookup.ContractID, arg("expected_sha256"), arg("expected_status"), limit, offset)
+		readList := func(name string) []string {
+			values, _ := args[name].([]any)
+			var out []string
+			for _, v := range values {
+				out = append(out, v.(string))
+			}
+			return out
+		}
+		deployed := coordinator.DeploymentBaselines{ContractIDs: readList("from_contract_ids"), InitialInterfaces: readList("initial_interfaces")}
+		return s.currentRelease(ctx, lookup.ContractID, arg("expected_sha256"), arg("expected_status"), deployed, limit, offset)
+	}
+	if args["from_contract_ids"] != nil || args["initial_interfaces"] != nil {
+		return nil, domain.InvalidInput("deployment baselines require section=current")
 	}
 	if arg("expected_status") != "" {
 		return nil, domain.InvalidInput("expected_status requires section=current")
@@ -138,17 +150,18 @@ func (s *Server) release(ctx context.Context, args map[string]any, limit, offset
 
 type currentReleasePage struct {
 	coordinator.ReleaseStatus
-	Total    int            `json:"total_holds"`
-	Offset   int            `json:"offset"`
-	Next     map[string]any `json:"next_arguments,omitempty"`
-	Guidance string         `json:"guidance"`
+	BaselinesChecked bool           `json:"deployment_baselines_checked"`
+	Total            int            `json:"total_holds"`
+	Offset           int            `json:"offset"`
+	Next             map[string]any `json:"next_arguments,omitempty"`
+	Guidance         string         `json:"guidance"`
 }
 
-func (s *Server) currentRelease(ctx context.Context, contract, digest, expected string, limit, offset int) (*currentReleasePage, error) {
+func (s *Server) currentRelease(ctx context.Context, contract, digest, expected string, deployed coordinator.DeploymentBaselines, limit, offset int) (*currentReleasePage, error) {
 	if offset != 0 && (expected == "" || digest == "") {
 		return nil, domain.InvalidInput("use next_arguments from the current release check")
 	}
-	status, err := s.coordinator.ReleaseStatus(ctx, contract)
+	status, err := s.coordinator.ReleaseStatusFrom(ctx, contract, deployed)
 	if err != nil {
 		return nil, err
 	}
@@ -156,13 +169,20 @@ func (s *Server) currentRelease(ctx context.Context, contract, digest, expected 
 		return nil, domain.Conflict("RECEIPT_MISMATCH", "Check the receipt checksum and server.")
 	}
 	p := &currentReleasePage{ReleaseStatus: *status, Total: len(status.Holds), Offset: offset, Guidance: "Registry snapshot only. Use tessera release gate with independent pins immediately before deployment."}
+	p.BaselinesChecked = deployed.Specified()
+	if !p.BaselinesChecked {
+		p.Guidance = "Deployment baseline unverified. Supply from_contract_ids from deployment records and pin --from-contract at rollout."
+	}
 	if !status.Current {
 		p.Guidance = "Hold deployment. Check the active contracts and review changes with the affected owners."
 	}
 	// Recheck the entire publication on every page. The receipt stays the
 	// same when a caller appears, so it cannot pin the live hold list.
 	status.CheckedAt = time.Time{}
-	b, err := json.Marshal(status)
+	b, err := json.Marshal(struct {
+		Status   *coordinator.ReleaseStatus
+		Deployed coordinator.DeploymentBaselines
+	}{status, deployed})
 	if err != nil {
 		return nil, err
 	}
@@ -175,6 +195,12 @@ func (s *Server) currentRelease(ctx context.Context, contract, digest, expected 
 	p.Holds = status.Holds[start:end]
 	if end < p.Total {
 		p.Next = map[string]any{"section": "current", "contract_id": contract, "expected_sha256": status.Receipt.SHA256, "expected_status": token, "offset": end, "limit": limit}
+		if len(deployed.ContractIDs) > 0 {
+			p.Next["from_contract_ids"] = deployed.ContractIDs
+		}
+		if len(deployed.InitialInterfaces) > 0 {
+			p.Next["initial_interfaces"] = deployed.InitialInterfaces
+		}
 	}
 	return p, nil
 }

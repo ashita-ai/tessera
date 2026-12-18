@@ -101,6 +101,7 @@ func checkProposalSources(doc coordinator.ReleaseDocument, specs []string) error
 func newAttestCmd() *cobra.Command {
 	var file, consumer, key, report, digest, previous, commit string
 	var specs, required []string
+	var deployed coordinator.DeploymentBaselines
 	var passed bool
 	cmd := &cobra.Command{
 		Use: "attest", Short: "Sign a successful consumer test offline and emit a JSON statement",
@@ -131,6 +132,11 @@ func newAttestCmd() *cobra.Command {
 			if err := checkProposalSources(r.Document, specs); err != nil {
 				return err
 			}
+			if deployed.Specified() {
+				if err := r.Document.CheckBaselines(deployed); err != nil {
+					return err
+				}
+			}
 			reportSHA, err := reportDigest(report, tests[0])
 			if err != nil {
 				return err
@@ -160,6 +166,7 @@ func newAttestCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&passed, "assert-passed", false, "I independently confirmed the required tests passed. Hash the report without parsing it")
 	cmd.Flags().StringVar(&commit, "commit", "", "Expected producer commit")
 	cmd.Flags().StringArrayVar(&specs, "spec", nil, "Compare exact submitted bytes for INTERFACE_NAME=FILE (repeat for every interface)")
+	addDeploymentFlags(cmd, &deployed)
 	cmd.Flags().StringVar(&key, "private-key", "", "Path to the CI job's Ed25519 PKCS#8 PEM file (local only)")
 	return cmd
 }
@@ -167,6 +174,7 @@ func newAttestCmd() *cobra.Command {
 func newVerifyCheckCmd(format *string) *cobra.Command {
 	var file, digest, previous string
 	var keys, reports, files, required []string
+	var deployed coordinator.DeploymentBaselines
 	cmd := &cobra.Command{
 		Use: "verify-check", Short: "Verify a consumer's signed reports offline before approving", Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -183,6 +191,11 @@ func newVerifyCheckCmd(format *string) *cobra.Command {
 			r, err := coordinator.DecodeReceipt(raw)
 			if err != nil {
 				return err
+			}
+			if deployed.Specified() {
+				if err := r.Document.CheckBaselines(deployed); err != nil {
+					return err
+				}
 			}
 			trusted, err := trustedChecks(keys, reports, required)
 			if err != nil {
@@ -210,6 +223,7 @@ func newVerifyCheckCmd(format *string) *cobra.Command {
 	cmd.Flags().StringArrayVar(&keys, "trusted-key", nil, "Trusted CONSUMER_ID=PUBLIC_KEY_FILE (repeat for each key)")
 	cmd.Flags().StringArrayVar(&reports, "report", nil, "Original report for each key in order")
 	cmd.Flags().StringArrayVar(&files, "attestation", nil, "JSON statement for each key in order")
+	addDeploymentFlags(cmd, &deployed)
 	return cmd
 }
 
