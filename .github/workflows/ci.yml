@@ -119,6 +119,8 @@ jobs:
         run: node scripts/release-demo.mjs --check
       - name: Check both delivery readers and the omitted key over HTTP
         run: bash scripts/shipping-demo.sh
+      - name: Check the staged migration and a late write
+        run: node --experimental-sqlite scripts/migration-demo.mjs
       - name: Verify silent export loss, withdrawn readiness and deployment pins
         run: node scripts/last-page.mjs --check
       - name: Prepare disposable repo for GitHub Action smoke test

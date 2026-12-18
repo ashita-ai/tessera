@@ -303,6 +303,11 @@ These are static candidates. A matching name in two projects can refer to entire
 
 #### Review a proposed migration
 
+In the [parcel exercise](migrations.md), upgrading either side first loses
+work. The same insert succeeds on one database and fails on the other.
+Run the example to see which checks need the original reader and which
+need the proposed one.
+
 After editing, run `tessera_review` or `tessera review -f brief`. Stage new migrations first. The full review compares tracked `.sql` edits with the base commit. It looks for new column drops and renames in simple `ALTER TABLE` statements and changes to explicit column lists in matching `CREATE TABLE` statements. A new column can produce `SQL_POSITIONAL_INSERT` if old code inserts values by position. Removing an entire migration file does not imply a deployed drop.
 
 For `SQL_NEW_COLUMN_USE`, follow `evidence[].target` into the proposed revision. The changed query line names a column added in the same comparison. Try the query against the previous schema. Then migrate a copy of the old data and exercise the old client, including any values the migration rewrites. A database-first rollout can still break old readers. Ask `tessera_preflight` about an exact query line to bring that site to the front of the evidence list.

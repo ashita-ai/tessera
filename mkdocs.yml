@@ -98,6 +98,7 @@ nav:
     - OpenAPI Contracts: guides/openapi.md
     - gRPC & Protobuf Contracts: guides/grpc.md
     - GraphQL Contracts: guides/graphql.md
+    - Rolling database migrations: guides/migrations.md
     - OpenTelemetry Setup: guides/otel-setup.md
     - Git Repository Sync: guides/git-repo-sync.md
     - CI/CD & PR Gates: guides/ci-cd.md
