@@ -53,8 +53,8 @@ function runCase(reader, producer) {
 }
 
 // Exercise policy enforcement even with the local flag explicitly disabled.
-function traceGate(service, contract, baseline, digest) {
-  save("trace-policy.json", JSON.stringify({ version: 1, service_id: service, environment: "production", require: ["breaking_traces"] }));
+function traceGate(service, contract, baseline, digest, max_breaking_trace_age) {
+  save("trace-policy.json", JSON.stringify({ version: 1, service_id: service, environment: "production", require: ["breaking_traces"], max_breaking_trace_age }));
   const policy = cli(null, ["release", "policy", "trace-policy.json"]);
   return ["release", "gate", "--policy", "trace-policy.json", "--policy-sha256", policy.policy_sha256,
     "--contract", contract, "--from-contract", baseline, "--sha256", digest, "--require-breaking-traces=false"];
@@ -136,6 +136,24 @@ async function checkTraceCoverage(input) {
     span("checkout", 3, trace, parent), span("warehouse", 2, trace, "7".repeat(16), parent),
   ] });
   await check(1, 1);
+  const timed = () => mcp("warehouse", "check_contract", { ...args, max_breaking_trace_age: "24h" });
+  assert.match((await timed()).summary, /unknown_trace_time/);
+  async function timedPair(id, hoursAgo) {
+    const trace = id.repeat(32);
+    const child = span("warehouse", 2, trace, "7".repeat(16), parent);
+    child.scopeSpans[0].spans[0].endTimeUnixNano = String(Date.now() - hoursAgo * 3600000) + "000000";
+    await request(null, "v1/traces", { resourceSpans: [span("checkout", 3, trace, parent), child] });
+  }
+  await timedPair("8", -48); // An invalid future timestamp cannot set a high-water mark.
+  assert.match((await timed()).summary, /unknown_trace_time/);
+  await timedPair("9", 48);
+  assert.match((await timed()).summary, /stale_trace/);
+  await timedPair("a", 2);
+  const recent = await timed();
+  assert(!recent.summary.startsWith("Linked traces required") && recent.requires_proposal);
+  await timedPair("b", 48);
+  assert.equal((await timed()).breaking_coverage.least_recent_trace.last_linked_at,
+    recent.breaking_coverage.least_recent_trace.last_linked_at);
   const { changeset } = await request("warehouse", "services/" + service + "/publish", {
     interfaces: [{ ...input, raw_spec: args.raw_spec }],
   }, 202);
@@ -146,6 +164,14 @@ async function checkTraceCoverage(input) {
   assert.equal(live.total, 0);
   const passed = cli("warehouse", traceGate(service, target, baseline.id, live.publication.sha256));
   assert(passed.current && passed.require_breaking_traces);
+  const stale = await mcp("warehouse", "release", { section: "missing_traces", contract_id: target,
+    from_contract_ids: [baseline.id], max_breaking_trace_age: "1h" });
+  assert.equal(stale.items[0].trace_gap, "stale_trace");
+  const strict = traceGate(service, target, baseline.id, live.publication.sha256, "1h");
+  assert.equal(cli("warehouse", [...strict, "--max-breaking-trace-age", "24h"], 1).code, "MISSING_BREAKING_TRACES");
+  const relaxed = traceGate(service, target, baseline.id, live.publication.sha256, "24h");
+  assert.equal(cli("warehouse", relaxed).max_breaking_trace_age, "24h0m0s");
+  assert.equal(cli("warehouse", [...relaxed, "--max-breaking-trace-age", "1h"], 1).code, "MISSING_BREAKING_TRACES");
 }
 
 async function replay() {

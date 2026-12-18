@@ -46,6 +46,7 @@ type EvidenceRow struct {
 	CallSite               string                  `json:"call_site,omitempty"`
 	ObservedCalls          int64                   `json:"observed_calls,omitempty"`
 	LastObservedAt         *time.Time              `json:"last_observed_at,omitempty"`
+	LastLinkedAt           *time.Time              `json:"last_linked_at,omitempty"`
 	LinkedServerSpans      int64                   `json:"linked_server_spans,omitempty"`
 	UnconfirmedServerSpans int64                   `json:"unconfirmed_server_spans,omitempty"`
 }
@@ -136,6 +137,7 @@ func (b *evidenceBuilder) dependency(d domain.ServiceDependency, ifaceID, name, 
 		row.ObservedCalls = d.CallCount
 		if scope, ok := b.linkedScope[before.OperationKey]; ok && scope == k.scope && before.Status == domain.DepActive && before.InterfaceID == "" {
 			row.LinkedServerSpans = d.LinkedServerSpans
+			row.LastLinkedAt = d.LastLinkedAt
 		}
 		if !d.LastSeenAt.IsZero() {
 			row.LastObservedAt = &d.LastSeenAt

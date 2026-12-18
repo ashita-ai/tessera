@@ -358,6 +358,9 @@ type ServiceDependency struct {
 	UpdatedAt            time.Time         `json:"updated_at"`
 	// Subset of OTLP calls with a server operation and matching client parent.
 	LinkedServerSpans int64 `json:"linked_server_spans,omitempty"`
+	// Reported server end time of the newest attributed call. A peer hint
+	// or an older row without a timestamp cannot establish recency.
+	LastLinkedAt *time.Time `json:"last_linked_at,omitempty"`
 }
 
 // ClearUnobservedMetrics prepares a dependency for display. Older
@@ -366,6 +369,7 @@ type ServiceDependency struct {
 func (d *ServiceDependency) ClearUnobservedMetrics() {
 	if d.Source != SourceOTLP {
 		d.CallCount, d.ErrorCount, d.LinkedServerSpans = 0, 0, 0
+		d.LastLinkedAt = nil
 		d.LatencyP50Ms, d.LatencyP95Ms, d.LatencyP99Ms = 0, 0, 0
 	}
 }

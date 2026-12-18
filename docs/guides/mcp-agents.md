@@ -1184,6 +1184,16 @@ use the same release arguments with
 | `ambiguous_route` | Compare matching templates and interfaces before attributing the request. |
 | `no_linked_caller` | Check client export and parent propagation across the call. |
 | `unknown_scope` | Inspect the finding and determine which operations it changes. |
+| `unknown_trace_time` | Obtain a matched request with a reported server end time. Legacy links may lack timestamps. |
+| `stale_trace` | Compare `last_linked_at` with the release window. Verify traffic on that operation. |
+| `future_trace_time` | Check clock synchronization between the collector, registry and gate. |
+
+Pass `max_breaking_trace_age: "24h"` on the dry run or the
+`missing_traces` section to request a time window. Follow
+`next_arguments` exactly. If the evidence changes or a trace expires,
+restart from page one. Use the same duration with
+`release gate --max-breaking-trace-age 24h`. A later `last_seen_at` can
+come from a peer hint and cannot refresh a linked timestamp.
 
 Use `release gate --require-breaking-traces` to repeat this check at
 deployment. One pair is enough. Confirm the affected consumer, builds and

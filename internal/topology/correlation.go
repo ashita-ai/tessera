@@ -27,6 +27,7 @@ type pendingCall struct {
 	key              spanKey
 	server           bool
 	linkable         bool
+	reportedEnd      bool
 	service, peer    nodeRef
 	peerKind         domain.NodeKind
 	operation        string
@@ -131,7 +132,7 @@ func (c *callCache) match(sp spanInfo, server bool, now time.Time) (pendingCall,
 	}
 	call := pendingCall{
 		key: key, server: server, linkable: server && sp.linkableServer(), service: sp.service.clone(), operation: strings.Clone(sp.operationKey),
-		durationMs: sp.durationMs, isError: sp.isError, endTime: sp.endTime, expires: now.Add(pendingCallWindow),
+		durationMs: sp.durationMs, isError: sp.isError, endTime: sp.endTime, reportedEnd: sp.reportedEnd, expires: now.Add(pendingCallWindow),
 	}
 	if hold {
 		if c.hints == nil {

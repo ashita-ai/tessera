@@ -246,3 +246,64 @@ func TestLiveDependencyEndpoints(t *testing.T) {
 		})
 	}
 }
+
+func TestLinkedTimeIsIndependentOfLastSeen(t *testing.T) {
+	databases := map[string]string{"sqlite": "sqlite://:memory:"}
+	if url := os.Getenv("TESSERA_TEST_POSTGRES"); url != "" {
+		databases["postgres"] = url
+	}
+	for name, url := range databases {
+		t.Run(name, func(t *testing.T) {
+			ctx := t.Context()
+			st, err := Open(ctx, url)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer st.Close()
+			a, b := &domain.Service{Name: uuid.NewString()}, &domain.Service{Name: uuid.NewString()}
+			for _, s := range []*domain.Service{a, b} {
+				if err := st.CreateService(ctx, s); err != nil {
+					t.Fatal(err)
+				}
+			}
+			now := time.Unix(1736000000, 51).UTC()
+			dep := domain.ServiceDependency{ProducerServiceID: a.ID, ConsumerServiceID: b.ID, OperationKey: "GET /orders", Source: domain.SourceOTLP, CallCount: 1}
+			add := func(seen time.Time, linked int64, stamp *time.Time) domain.ServiceDependency {
+				t.Helper()
+				row := dep
+				row.LastSeenAt = seen
+				row.LinkedServerSpans = linked
+				row.LastLinkedAt = stamp
+				if err := st.UpsertDependency(ctx, &row); err != nil {
+					t.Fatal(err)
+				}
+				return row
+			}
+			if add(now, 1, nil).LastLinkedAt != nil {
+				t.Fatal("invented timestamp")
+			}
+			old := now.Add(-time.Hour)
+			older := old.Add(-time.Second)
+			for _, row := range []domain.ServiceDependency{add(old, 1, &old), add(older, 1, &older), add(now, 0, nil), add(now, 1, nil)} {
+				if row.LastLinkedAt == nil || !row.LastLinkedAt.Equal(old) || !row.LastSeenAt.Equal(now) {
+					t.Fatal(row)
+				}
+			}
+			add(now, 1, &now)
+			rows, err := st.ListDependencies(ctx, b.ID, a.ID)
+			if err != nil || len(rows) != 1 || rows[0].LastLinkedAt == nil || !rows[0].LastLinkedAt.Equal(now) || rows[0].LinkedServerSpans != 5 {
+				t.Fatal(err, rows)
+			}
+			dep.LastLinkedAt = &now
+			dep.LastSeenAt = now
+			if st.UpsertDependency(ctx, &dep) == nil {
+				t.Fatal("timestamp without link accepted")
+			}
+			dep.LinkedServerSpans = 1
+			dep.LastSeenAt = old
+			if st.UpsertDependency(ctx, &dep) == nil {
+				t.Fatal("impossible time accepted")
+			}
+		})
+	}
+}

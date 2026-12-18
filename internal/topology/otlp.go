@@ -65,15 +65,17 @@ type spanInfo struct {
 	durationMs    float64
 	isError       bool
 	endTime       time.Time
+	reportedEnd   bool
 }
 
 type metricBucket struct {
-	calls     int64
-	linked    int64
-	errors    int64
-	latencies []float64
-	firstSeen time.Time
-	lastSeen  time.Time
+	calls      int64
+	linked     int64
+	lastLinked *time.Time
+	errors     int64
+	latencies  []float64
+	firstSeen  time.Time
+	lastSeen   time.Time
 }
 
 func (b *metricBucket) add(durMs float64, isErr bool, at time.Time) {
@@ -160,6 +162,9 @@ func (r *OTLPReceiver) IngestRequest(ctx context.Context, req *coltracepb.Export
 					}
 				}
 				endTime := time.Unix(0, int64(sp.GetEndTimeUnixNano())).UTC()
+				// Ingest time is a fallback for ordinary metrics only. A missing,
+				// inverted or future end time cannot prove recent activity.
+				reported := int64(sp.GetEndTimeUnixNano()) > 0 && sp.GetEndTimeUnixNano() >= sp.GetStartTimeUnixNano() && !endTime.After(time.Now())
 				if sp.GetEndTimeUnixNano() == 0 {
 					endTime = time.Now().UTC()
 				}
@@ -176,6 +181,7 @@ func (r *OTLPReceiver) IngestRequest(ctx context.Context, req *coltracepb.Export
 					durationMs:    durMs,
 					isError:       isErr,
 					endTime:       endTime,
+					reportedEnd:   reported,
 				}
 				spans = append(spans, info)
 				if info.key.spanID != "" && info.kind == tracepb.Span_SPAN_KIND_CLIENT {
@@ -312,7 +318,7 @@ func (r *OTLPReceiver) ingestSpans(ctx context.Context, spans []spanInfo, client
 		return key, nil
 	}
 
-	recordCall := func(caller nodeRef, fallback string, service nodeRef, operation string, durationMs float64, failed bool, at time.Time, linked bool) {
+	recordCall := func(caller nodeRef, fallback string, service nodeRef, operation string, durationMs float64, failed bool, at time.Time, linked, reported bool) {
 		if caller == service {
 			return
 		}
@@ -321,6 +327,9 @@ func (r *OTLPReceiver) ingestSpans(ctx context.Context, spans []spanInfo, client
 		b.add(durationMs, failed, at)
 		if linked {
 			b.linked++
+			if reported && (b.lastLinked == nil || at.After(*b.lastLinked)) {
+				b.lastLinked = &at
+			}
 		}
 	}
 
@@ -381,9 +390,9 @@ func (r *OTLPReceiver) ingestSpans(ctx context.Context, spans []spanInfo, client
 					continue
 				}
 				correlatedClientSpans[parent.key] = true
-				recordCall(parent.service, parent.operationKey, sp.service, sp.operationKey, sp.durationMs, sp.isError, sp.endTime, sp.linkableServer())
+				recordCall(parent.service, parent.operationKey, sp.service, sp.operationKey, sp.durationMs, sp.isError, sp.endTime, sp.linkableServer(), sp.reportedEnd)
 			} else if parent, result := r.pending.match(sp, true, time.Now()); result == matched {
-				recordCall(parent.service, parent.operation, sp.service, sp.operationKey, sp.durationMs, sp.isError, sp.endTime, sp.linkableServer())
+				recordCall(parent.service, parent.operation, sp.service, sp.operationKey, sp.durationMs, sp.isError, sp.endTime, sp.linkableServer(), sp.reportedEnd)
 			}
 		}
 	}
@@ -401,7 +410,7 @@ func (r *OTLPReceiver) ingestSpans(ctx context.Context, spans []spanInfo, client
 			case deferredPeer:
 				continue
 			case matched:
-				recordCall(sp.service, sp.operationKey, server.service, server.operation, server.durationMs, server.isError, server.endTime, server.linkable)
+				recordCall(sp.service, sp.operationKey, server.service, server.operation, server.durationMs, server.isError, server.endTime, server.linkable, server.reportedEnd)
 				continue
 			}
 		}
@@ -451,6 +460,7 @@ func (r *OTLPReceiver) ingestSpans(ctx context.Context, spans []spanInfo, client
 			Status:            domain.DepActive,
 			CallCount:         b.calls,
 			LinkedServerSpans: b.linked,
+			LastLinkedAt:      b.lastLinked,
 			ErrorCount:        b.errors,
 			LatencyP50Ms:      p50,
 			LatencyP95Ms:      p95,

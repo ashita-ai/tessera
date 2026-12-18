@@ -119,6 +119,12 @@ func newReleaseVerificationCmd(format *string, live bool) *cobra.Command {
 	var pins buildPins
 	cmd := &cobra.Command{Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if live && cmd.Flags().Changed("max-breaking-trace-age") {
+				if callers.traceAge <= 0 {
+					return fmt.Errorf("--max-breaking-trace-age must be positive")
+				}
+				callers.traces = true
+			}
 			if live && (cmd.Flags().Changed("policy") || cmd.Flags().Changed("policy-sha256")) {
 				if policyFile == "" || !validDigest(policyDigest) {
 					return fmt.Errorf("provide --policy FILE and the independently reviewed --policy-sha256")
@@ -236,6 +242,7 @@ func newReleaseVerificationCmd(format *string, live bool) *cobra.Command {
 		cmd.Flags().StringVar(&policyFile, "policy", "", "Version 1 JSON deployment policy from an independent reviewer")
 		cmd.Flags().StringVar(&policyDigest, "policy-sha256", "", "Independently pinned deployment policy SHA-256")
 		cmd.Flags().StringArrayVar(&agreements, "require-agreement", nil, "Require standing terms from dependency inspect as DECLARATION_ID=SHA256, including unchanged operations (repeatable)")
+		cmd.Flags().DurationVar(&callers.traceAge, "max-breaking-trace-age", 0, traceAgeHelp)
 		cmd.Flags().BoolVar(&callers.traces, "require-breaking-traces", false, breakingTraceHelp)
 		cmd.Flags().BoolVar(&callers.breaking, "require-breaking-callers", false, "Require specific active callers for every breaking operation and hold on unscoped breaks")
 		cmd.Flags().BoolVar(&callers.conditions, "require-caller-conditions", false, "Require at least one specific active caller link and an applicable release condition on each such link")
@@ -320,15 +327,16 @@ func checkLiveRelease(cmd *cobra.Command, server, key string, policy coordinator
 	if format == "json" {
 		result := struct {
 			coordinator.ReleaseStatus
-			RequireBuildReview bool `json:"require_build_review,omitempty"`
-			RequireTraces      bool `json:"require_breaking_traces,omitempty"`
-			RequireBreaking    bool `json:"require_breaking_callers,omitempty"`
-			RequireConditions  bool `json:"require_caller_conditions,omitempty"`
-			CallerFreeze       bool `json:"freeze_callers,omitempty"`
-			BaselinesChecked   bool `json:"deployment_baselines_checked"`
+			RequireBuildReview bool   `json:"require_build_review,omitempty"`
+			MaxTraceAge        string `json:"max_breaking_trace_age,omitempty"`
+			RequireTraces      bool   `json:"require_breaking_traces,omitempty"`
+			RequireBreaking    bool   `json:"require_breaking_callers,omitempty"`
+			RequireConditions  bool   `json:"require_caller_conditions,omitempty"`
+			CallerFreeze       bool   `json:"freeze_callers,omitempty"`
+			BaselinesChecked   bool   `json:"deployment_baselines_checked"`
 			checkedBuilds
 			CheckedInterfaces []string `json:"checked_interfaces"`
-		}{s, policy.RequireBuildReview, callers.traces, callers.breaking, callers.conditions, callers.freeze, true, builds, slices.Sorted(maps.Keys(policy.Sources))}
+		}{s, policy.RequireBuildReview, callers.ageLabel(), callers.traces, callers.breaking, callers.conditions, callers.freeze, true, builds, slices.Sorted(maps.Keys(policy.Sources))}
 		if err := writeJSON(out, result); err != nil {
 			return err
 		}
@@ -339,7 +347,7 @@ func checkLiveRelease(cmd *cobra.Command, server, key string, policy coordinator
 		}
 		fmt.Fprintf(out, "%s · %s in %s · %d interface(s) · %s\n", verdict, d.Service, d.Environment, s.Interfaces, s.CheckedAt.Format(time.RFC3339Nano))
 		printCheckedInputs(cmd, policy, builds)
-		printCallerChanges(out, s.CallerChanges)
+		callers.printChanges(out, s.CallerChanges)
 		if s.Current {
 			callers.pins.print(out)
 		}
@@ -381,6 +389,9 @@ func printReleaseEvidence(out io.Writer, e *coordinator.ReleaseEvidence) {
 		}
 		if r.LinkedServerSpans > 0 {
 			fmt.Fprintf(out, "  %d linked server spans", r.LinkedServerSpans)
+			if r.LastLinkedAt != nil {
+				fmt.Fprintf(out, "  latest %s", r.LastLinkedAt.Format(time.RFC3339Nano))
+			}
 		}
 		if r.UnconfirmedServerSpans > 0 {
 			fmt.Fprintf(out, "  %d server spans without a confirmed caller", r.UnconfirmedServerSpans)

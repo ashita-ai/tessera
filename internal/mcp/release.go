@@ -55,6 +55,17 @@ func (s *Server) release(ctx context.Context, args map[string]any, limit, offset
 	if (args["consumer_commits"] != nil || args["producer_artifacts"] != nil) && arg("section") != "readers" {
 		return nil, domain.InvalidInput("consumer_commits and producer_artifacts require section=readers")
 	}
+	var traceAge time.Duration
+	if raw, ok := args["max_breaking_trace_age"].(string); ok {
+		if arg("section") != "missing_traces" {
+			return nil, domain.InvalidInput("max_breaking_trace_age needs section=missing_traces")
+		}
+		d, err := coordinator.ParseTraceAge(raw)
+		if err != nil {
+			return nil, err
+		}
+		traceAge = d
+	}
 	if args["require_agreements"] != nil && arg("section") != "current" && arg("section") != "rollout" {
 		return nil, domain.InvalidInput("require_agreements needs section=current or section=rollout")
 	}
@@ -73,7 +84,7 @@ func (s *Server) release(ctx context.Context, args map[string]any, limit, offset
 		}
 		deployed := coordinator.DeploymentBaselines{ContractIDs: readList("from_contract_ids"), InitialInterfaces: readList("initial_interfaces")}
 		if arg("section") == "callers" || arg("section") == "agreements" || arg("section") == "missing_callers" || arg("section") == "missing_traces" {
-			return s.releaseCallers(ctx, arg("section"), lookup.ContractID, arg("expected_sha256"), arg("expected_status"), deployed, limit, offset)
+			return s.releaseCallers(ctx, traceAge, arg("section"), lookup.ContractID, arg("expected_sha256"), arg("expected_status"), deployed, limit, offset)
 		}
 		if arg("section") == "readers" {
 			if args["limit"] != nil || args["offset"] != nil {

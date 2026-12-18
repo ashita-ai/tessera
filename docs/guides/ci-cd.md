@@ -791,6 +791,23 @@ affected operations. The gate does not check when the call happened,
 which builds were serving, whether it succeeded or which fields the caller
 used. A compatible change can pass with zero traffic.
 
+To require recent activity, add `--max-breaking-trace-age 24h` on either
+command, or set `"max_breaking_trace_age": "24h"` at the top of the
+deployment policy. This implies the linked trace requirement. The shorter
+window wins when both are set. Use positive durations such as `30m` or
+`168h`. The gate uses its own clock and the timestamps the producer
+reported. Keep the clocks in sync and trust only controlled collectors.
+
+For each operation Tessera takes the newest linked server end time.
+`least_recent_trace` shows the operation with the oldest of those times,
+with unknown times first. For instance, with orders seen two hours ago and
+refunds seen two days ago, a 24-hour policy holds on refunds. An unpaired
+request now cannot refresh it. A missing, inverted or future timestamp at
+ingest cannot establish freshness. Earlier registry versions counted links
+without retaining their times. After upgrade, collect a new pair before
+applying an age requirement. Existing counts and recorded decisions remain
+intact.
+
 These checks can run together. Combine them with `--require-baseline` to require a prior contract. Only the live gate reassesses current callers against the deployment pins. Configure the checks in CI and require them before deployment. The flags apply to those invocations. They leave publication policy unchanged.
 
 For example, Billing has a signed condition on a changed endpoint. Monitor declares the same operation without a condition. The gate stops with `CALLER_CONDITIONS_MISSING` even after Billing approves. Inspect `tessera_release` with `section: "agreements"` to find the gap. Each consumer controls its own declaration. Recheck the deployment after any necessary changes to the review.

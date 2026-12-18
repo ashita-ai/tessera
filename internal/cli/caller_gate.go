@@ -3,15 +3,25 @@ package cli
 import (
 	"fmt"
 	"io"
+	"time"
 
 	"github.com/ashita-ai/tessera/internal/coordinator"
 )
 
+const traceAgeHelp = "Require a linked server span within this age on each breaking operation (e.g. 24h)"
 const breakingTraceHelp = "Require a linked OTLP client and server span for every breaking operation and hold on unknown scope"
 
 type callerPolicy struct {
+	traceAge                             time.Duration
 	freeze, conditions, breaking, traces bool
 	pins                                 agreementPins
+}
+
+func (p callerPolicy) ageLabel() string {
+	if p.traceAge == 0 {
+		return ""
+	}
+	return p.traceAge.String()
 }
 
 func (p callerPolicy) check(c *coordinator.CallerChanges) error {
@@ -19,7 +29,7 @@ func (p callerPolicy) check(c *coordinator.CallerChanges) error {
 		if c == nil || c.BreakingCoverage == nil || c.BreakingCoverage.TraceLinked == nil {
 			return &commandError{Code: "CALLER_COMPARISON_MISSING", Message: "The registry must support trace coverage for breaking operations. Upgrade the server."}
 		}
-		if gap := c.BreakingCoverage.TraceGap(); gap != "" {
+		if gap := c.BreakingCoverage.TraceGapAt(time.Now(), p.traceAge); gap != "" {
 			return &commandError{Code: "MISSING_BREAKING_TRACES", Message: gap + ". Inspect tessera_release section=missing_traces."}
 		}
 	}
@@ -73,13 +83,16 @@ func callerSummary(c *coordinator.CallerChanges) string {
 	return text
 }
 
-func printCallerChanges(out io.Writer, c *coordinator.CallerChanges) {
+func (p callerPolicy) printChanges(out io.Writer, c *coordinator.CallerChanges) {
 	if c == nil {
 		return
 	}
 	fmt.Fprintf(out, "  Changed operations · %d active caller links at review, %d now · %d operations with server traffic\n", c.ReviewedLinks, c.CurrentLinks, c.ObservedOperations)
 	if gap := c.BreakingCoverage.Gap(); gap != "" {
 		fmt.Fprintln(out, "  Coverage gap · "+gap)
+	}
+	if p.traceAge > 0 {
+		fmt.Fprintf(out, "  Maximum age of linked traces · %s\n", p.traceAge)
 	}
 	if b := c.BreakingCoverage; b != nil && b.Operations > 0 && b.TraceLinked != nil {
 		fmt.Fprintf(out, "  Linked traces · %d of %d breaking operations · %d with unconfirmed spans\n", *b.TraceLinked, b.Operations, b.WithUnconfirmed)
