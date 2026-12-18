@@ -73,10 +73,21 @@ type PlanField struct {
 	Named     *bool                     `json:"named_in_success_response,omitempty"`
 	Encoders  []discovery.GoResponseKey `json:"response_keys,omitempty"`
 	Writes    []int                     `json:"possible_write_lines,omitempty"`
-	ReadSites int                       `json:"call_sites_with_possible_read"`
+	ReadSites int                       `json:"call_sites_with_possible_read,omitempty"`
+	Request   *PlanRequestField         `json:"request,omitempty"`
+}
+
+type PlanRequestField struct {
+	Named        *bool `json:"named_in_body,omitempty"`
+	Required     *bool `json:"required_in_body,omitempty"`
+	BodyRequired *bool `json:"body_required,omitempty"`
+	Listed       int   `json:"literal_with_key"`
+	Missing      int   `json:"literal_without_key"`
+	Unknown      int   `json:"unknown_payload"`
 }
 
 type PlanCall struct {
+	Body     *discovery.RequestKey   `json:"request_literal,omitempty"`
 	Consumer string                  `json:"consumer"`
 	Location string                  `json:"location"`
 	Read     *discovery.ResponseRead `json:"possible_read,omitempty"`
@@ -309,7 +320,8 @@ func (out *ChangePlan) populate(ctx context.Context, p *Project, req mcp.PlanReq
 		t.Field = &PlanField{Key: req.Field, Direction: "response"}
 		if req.Change == "require_request_field" {
 			t.Field.Direction = "request"
-			out.Unknowns = append(out.Unknowns, "Request payloads are unverified. Check each writer for omitted and null values.")
+			t.Field.Request = requestField(h, req.Field)
+			out.Unknowns = append(out.Unknowns, "Literal keys can change in wrappers and serialization. Verify omitted and null values in a real request.")
 		} else {
 			t.Field.trace(h)
 			out.Unknowns = append(out.Unknowns, "Reads are syntactic leads. Confirm the success response and missing-key behavior in a real request.")
@@ -349,15 +361,42 @@ func (out *ChangePlan) populate(ctx context.Context, p *Project, req mcp.PlanReq
 	}
 	t.guidance(req.Change)
 	out.Next = "Verify the cited callers and one independent operation. Run full requests in both rollout orders."
+	if t.Field != nil && t.Field.Request != nil {
+		body := t.Field.Request
+		switch {
+		case body.Required != nil && *body.Required:
+			out.Next = "The schema already requires this key when a body is supplied. Check whether the body itself is required and verify enforcement."
+		case body.Missing > 0:
+			out.Next = "Start with a literal missing the key. Capture its serialized request and test it against both producer versions."
+		case body.Named == nil && body.Listed == 0:
+			out.Status = "incomplete"
+			out.Next = "No simple JSON request schema or literal listing this key. Inspect the handler and serialized inputs before enforcing a requirement."
+		}
+	}
 	if t.Field != nil && t.Field.Direction == "response" && (t.Field.Named == nil || !*t.Field.Named) && len(t.Field.Encoders)+len(t.Field.Writes)+t.Field.ReadSites == 0 {
 		out.Status = "incomplete"
 		out.Next = "No producer or reader evidence for this key. Check its spelling, nesting and response status before planning the change."
 	}
 }
 
+func requestField(h *ImpactHit, key string) *PlanRequestField {
+	f := &PlanRequestField{}
+	if len(h.Specs) == 1 {
+		if body := h.Specs[0].fields.Request; body != nil {
+			named, required := body.Fields[key], body.Required[key]
+			f.Named = &named
+			f.BodyRequired = &body.BodyRequired
+			if named {
+				f.Required = &required
+			}
+		}
+	}
+	return f
+}
+
 func (f *PlanField) trace(h *ImpactHit) {
-	if len(h.Specs) == 1 && h.Specs[0].responseKeys.Fields != nil {
-		named := h.Specs[0].responseKeys.Fields[f.Key]
+	if len(h.Specs) == 1 && h.Specs[0].fields.Response.Fields != nil {
+		named := h.Specs[0].fields.Response.Fields[f.Key]
 		f.Named = &named
 	}
 	for _, key := range h.goKeys {
@@ -379,7 +418,17 @@ func (t *PlanTarget) callers(h *ImpactHit) {
 	for _, c := range sampleCalls(slices.Clone(h.Calls), impactQuery{}) {
 		consumers[c.Consumer] = true
 		call := PlanCall{Consumer: c.Consumer, Location: c.Location}
-		if f := t.Field; f != nil && f.Direction == "response" {
+		if f := t.Field; f != nil && f.Request != nil {
+			call.Body = c.requestBody.Lookup(f.Key)
+			switch {
+			case call.Body == nil:
+				f.Request.Unknown++
+			case call.Body.Listed:
+				f.Request.Listed++
+			default:
+				f.Request.Missing++
+			}
+		} else if f != nil {
 			if c.Read.Field == f.Key {
 				call.Read = &c.Read
 			} else {
@@ -396,15 +445,19 @@ func (t *PlanTarget) callers(h *ImpactHit) {
 		}
 		t.Calls = append(t.Calls, call)
 	}
-	slices.SortStableFunc(t.Calls, func(a, b PlanCall) int {
-		if (a.Read == nil) == (b.Read == nil) {
+	// For a new requirement inspect literals lacking the key first, then
+	// unverified writers. For response edits, put possible readers first.
+	rank := func(c PlanCall) int {
+		switch {
+		case c.Read != nil || c.Body != nil && !c.Body.Listed:
 			return 0
+		case c.Body == nil:
+			return 1
+		default:
+			return 2
 		}
-		if a.Read != nil {
-			return -1
-		}
-		return 1
-	})
+	}
+	slices.SortStableFunc(t.Calls, func(a, b PlanCall) int { return cmp.Compare(rank(a), rank(b)) })
 	t.ConsumerCount, t.CallCount = len(consumers), len(t.Calls)
 }
 

@@ -204,13 +204,23 @@ Choose an exact operation and service. For example, before renaming a top-level 
 {"change":"rename_response_field","service":"catalog","operation":"GET /books/{id}","field":"title"}
 ```
 
-- `change_operation` and `remove_operation` take an operation without a field. For `remove_response_field`, `rename_response_field` or `require_request_field`, provide the literal top-level JSON key. Request payloads need separate verification.
+- `change_operation` and `remove_operation` take an operation without a field. For `remove_response_field`, `rename_response_field` or `require_request_field`, provide the literal top-level JSON key.
 - A choice includes the registration or declaration when available. `checked_path` is a literal in a handler. It may reject the request. Only the parent operation has a registration.
 - Check `target.contract_state`, the implementation and the contract. An invalid or conflicting declaration blocks a rollout suggestion. `located` means the operation was found. It grants no compatibility verdict.
 - `local_consumers` counts distinct static consumers. `total_call_sites` counts their source locations. For response changes, `call_sites_with_possible_read` counts sites where a supported access to that exact key was found. Inspect the first `possible_read` and confirm how that reader handles missing and null values. Check the encoder and an unrelated caller. A key named by a success schema may be optional. A handler assignment may only change local state.
 - Repeat the same arguments with `offset` set to `next_offset` and `expected_plan` set to `plan_id`. The ID covers the projected evidence before paging. A mismatch requires starting over. An unchanged ID cannot detect edits outside that evidence.
 - In a Git checkout, verify `test_candidates` against the service and assertions before running anything. These are locations of matching route literals in a bounded search of tracked tests. Check `test_search.skipped_files`. No hit leaves coverage unknown.
 - Compare real requests in both rollout orders. After editing, use `tessera_preflight`, pass `watch_arguments` to `tessera_watch` with an independent control, and check `tessera_repair` for remaining work. A plan can include untracked source that a review cannot see.
+
+For example, to check adding a required key to a request, start with the existing writers.
+
+```json
+{"change":"require_request_field","service":"catalog","operation":"POST /books","field":"isbn"}
+```
+
+Inspect `target.field.request`. For one simple OpenAPI 3 JSON object, `named_in_body` covers request-visible keys. A `required_in_body` key is required when a body is supplied. `body_required` says whether callers can leave out the entire body. Missing flags indicate unavailable evidence.
+
+The first callers shown are those with a supported literal lacking the selected key. Follow `request_literal.object_line` and, when present, `key_line` in the caller's file. The index recognizes direct fetch serialization, Axios data and request options passed to a wrapper in JavaScript or TypeScript. A wrapper or serializer can change the body. A key whose value is `undefined` may disappear. A spread, computed property or dynamic body contributes to `unknown_payload`. Check the real serialized request before deciding on a rollout. Neither payload values nor other key names appear in this evidence.
 
 For an exact operation in a Git checkout, add `"history":true`. Inspect `target.history.sites` for up to three first-parent edits per cited registration, handler span, declaration, first response key and first caller or possible reader. Source positions refer to the current target. A working file must match the bytes at `HEAD`, even with an explicit review baseline. A modified or unverified file gets a gap instead of an attribution.
 

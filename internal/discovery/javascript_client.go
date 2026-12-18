@@ -17,6 +17,7 @@ type jsClientIndex struct {
 	invocations map[string][]string
 	uses        []jsClientUse
 	reads       map[string][]ResponseRead
+	bodies      map[string]*RequestLiteral
 }
 
 type jsClientMethod struct{ file, name, member string }

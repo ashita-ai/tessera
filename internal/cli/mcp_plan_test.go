@@ -258,3 +258,64 @@ func authors(){ write("old") }
 	}
 	check(plan("--head", head))
 }
+
+func TestMCPPlanRequestField(t *testing.T) {
+	p := newRangeFixture(t)
+	p.write("services/catalog/openapi.yaml", `openapi: 3.1.0
+info: {title: Catalog, version: "1"}
+paths:
+  /items:
+    post:
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                sku: {type: string}
+                count: {type: integer}
+              required: [count]
+      responses:
+        "201": {description: Created}
+  /authors:
+    post:
+      responses:
+        "201": {description: Created}
+`)
+	p.write("services/orders/app.ts", `import axios from 'axios'
+axios.post("/items",{ sku, count: 1 })
+fetch("/items",{method:"POST",body:JSON.stringify({...params})})
+fetch("/items",{
+    method:"POST",
+    body:JSON.stringify({
+        count: 1, other:{sku:"private-value"}
+    })
+})
+fetch("/authors",{method:'POST',body:JSON.stringify({id})})
+fetch("/items",{method:'POST',body:JSON.stringify({sku})}); fetch("/authors",{method:'POST',body:JSON.stringify({})})
+fetch("/items",{method:'POST',body:JSON.stringify({
+    "sku":"private-value",count:1
+})})
+`)
+	p.save()
+	const args = `{"name":"tessera_plan","arguments":{"operation":"POST /items","change":"require_request_field","field":"sku","history":true}}`
+	got := localSession(t, p.dir, []string{args, strings.Replace(args, "sku", "count", 1)})
+	out := planReply(t, got[0])
+	target := out.Target
+	field := target.Field.Request
+	if out.Status != "located" || target.CallCount != 5 || target.Field.Named != nil || field == nil || field.Named == nil || !*field.Named || field.Required == nil || *field.Required || field.BodyRequired == nil || *field.BodyRequired || field.Listed != 2 || field.Missing != 1 || field.Unknown != 2 {
+		t.Fatalf("%s", got[0].Result.Structured)
+	}
+	calls := target.Calls
+	if calls[0].Body == nil || calls[0].Body.Listed || calls[0].Body.ObjectLine != 6 || calls[1].Body != nil || calls[2].Body != nil || !calls[3].Body.Listed || !calls[4].Body.Listed || calls[3].Body.KeyLine+calls[4].Body.KeyLine != 15 {
+		t.Fatalf("calls: %s", got[0].Result.Structured)
+	}
+	history := target.History.Sites
+	if site := history[len(history)-1]; site.Kind != "request_literal" || site.Start != 6 || len(site.Edits) != 1 {
+		t.Fatalf("history %+v", history)
+	}
+	other := planReply(t, got[1])
+	if !*other.Target.Field.Request.Required || other.Target.Field.Request.Listed != 3 || !strings.Contains(other.Next, "already requires") {
+		t.Fatalf("%s", got[1].Result.Structured)
+	}
+}

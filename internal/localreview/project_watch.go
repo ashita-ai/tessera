@@ -51,6 +51,7 @@ func (c AgentCall) matches(q impactQuery) bool {
 }
 
 type AgentCall struct {
+	requestBody        *discovery.RequestLiteral
 	ClientCalls        []string                 `json:"client_calls,omitempty"`
 	OmittedClientCalls int                      `json:"omitted_client_calls,omitempty"`
 	AdditionalReads    []discovery.ResponseRead `json:"additional_reads,omitempty"`

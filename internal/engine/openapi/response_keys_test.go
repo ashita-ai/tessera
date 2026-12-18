@@ -6,6 +6,18 @@ import (
 	"testing"
 )
 
+func responseOnly(raw string) (map[string]ResponseKeySet, error) {
+	ops, err := OperationKeys(raw)
+	if err != nil {
+		return nil, err
+	}
+	result := make(map[string]ResponseKeySet, len(ops))
+	for k, v := range ops {
+		result[k] = v.Response
+	}
+	return result, nil
+}
+
 func TestResponseKeys(t *testing.T) {
 	const raw = `openapi: 3.1.0
 paths:
@@ -55,7 +67,7 @@ components:
         address: {type: object, properties: {street: {type: string}}}
         'literal.name': {type: string}
 `
-	got, err := ResponseKeys(raw)
+	got, err := responseOnly(raw)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -91,7 +103,7 @@ func TestResponseKeysOpenByDefault(t *testing.T) {
 		open  bool
 	}{{"", true}, {`"additionalProperties":true,`, true}, {`"additionalProperties":false,`, false}} {
 		doc := strings.Replace(raw, `"properties":`, tc.extra+`"properties":`, 1)
-		got, err := ResponseKeys(doc)
+		got, err := responseOnly(doc)
 		set := got["GET /item"]
 		if err != nil || set.Open != tc.open || !maps.Equal(set.Fields, map[string]bool{"id": true}) {
 			t.Fatalf("%s: %+v %v", tc.extra, got, err)
@@ -114,7 +126,7 @@ paths:
 definitions:
   Item: {type: object, properties: {id: {type: string}}, additionalProperties: false}
 `
-	got, err := ResponseKeys(raw)
+	got, err := responseOnly(raw)
 	if err != nil || len(got) != 2 || !got["GET /item"].Fields["id"] || got["GET /item"].Open || got["POST /item"].Fields != nil {
 		t.Fatalf("%+v %v", got, err)
 	}
@@ -170,7 +182,7 @@ components:
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			doc := strings.ReplaceAll(raw, tc.before, tc.after)
-			got, err := ResponseKeys(doc)
+			got, err := responseOnly(doc)
 			if err != nil || len(got) != 1 {
 				t.Fatalf("lost operation: %+v %v", got, err)
 			}
@@ -203,7 +215,7 @@ paths:
         200: {content: {application/json: {schema: {type: object, additionalProperties: invalid}}}}
 `,
 	} {
-		if got, err := ResponseKeys(raw); err == nil || got != nil {
+		if got, err := responseOnly(raw); err == nil || got != nil {
 			t.Fatalf("accepted invalid spec: %+v", got)
 		}
 	}

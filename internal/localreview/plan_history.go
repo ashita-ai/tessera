@@ -52,6 +52,9 @@ func (t *PlanTarget) historySites() []PlanHistorySite {
 	if len(t.Calls) > 0 {
 		if read := t.Calls[0].Read; read != nil {
 			add("possible_read", read.Location)
+		} else if body := t.Calls[0].Body; body != nil {
+			file, _ := routeLocation(t.Calls[0].Location)
+			add("request_literal", fmt.Sprintf("%s:%d", file, max(body.KeyLine, body.ObjectLine)))
 		} else {
 			add("caller", t.Calls[0].Location)
 		}

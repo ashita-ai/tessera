@@ -91,7 +91,7 @@ type OperationRange struct {
 }
 
 type ImpactSpec struct {
-	responseKeys   openapi.ResponseKeySet
+	fields         openapi.OperationKeySets
 	SiblingLines   []int                   `json:"sibling_lines,omitempty"`
 	ReferenceLines []int                   `json:"reference_lines,omitempty"`
 	Issue          *DocumentIssue          `json:"document_issue,omitempty"`
@@ -342,6 +342,7 @@ func buildImpactIndex(tree fs.FS, found *discovery.AutoDetectResult, queries []i
 		call := AgentCall{Provenance: ProvenanceLocalStatic, Consumer: dep.Consumer, Location: dep.Evidence}
 		if dep.Source == "code:http" {
 			call.addClientCalls(found.ClientCalls[dep.Evidence])
+			call.requestBody = found.RequestBodies[dep.Evidence]
 			call.addReads(found.ResponseReads[dep.Evidence])
 		}
 		hit.Calls = append(hit.Calls, call)
@@ -387,7 +388,7 @@ func buildImpactIndex(tree fs.FS, found *discovery.AutoDetectResult, queries []i
 		}
 		for _, k := range keys {
 			hit := get(k)
-			contract := ImpactSpec{responseKeys: responses[k.key], Path: spec.RelPath, Valid: err == nil, Declarations: sites[k.key], Issue: issue}
+			contract := ImpactSpec{fields: responses[k.key], Path: spec.RelPath, Valid: err == nil, Declarations: sites[k.key], Issue: issue}
 			if ps, ok := protos[spec.RelPath]; ok {
 				if site, ok := ps.ops[k.key]; ok {
 					contract.Definition = &OperationRange{site.Start, site.End}
@@ -401,7 +402,7 @@ func buildImpactIndex(tree fs.FS, found *discovery.AutoDetectResult, queries []i
 					contract.Definition = &OperationRange{field.Start, field.End}
 				}
 			}
-			if shape := responses[k.key]; shape.Fields != nil && hit.linked && len(hit.Registrations) == 1 {
+			if shape := responses[k.key].Response; shape.Fields != nil && hit.linked && len(hit.Registrations) == 1 {
 				if span := hit.Registrations[0].Handler; span != nil && len(python[span.File]) > 0 {
 					if _, ok := writes[span.File]; !ok {
 						writes[span.File] = discovery.PythonKeyWrites(tree, span.File, python[span.File])
