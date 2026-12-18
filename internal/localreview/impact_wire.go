@@ -15,6 +15,7 @@ import (
 
 	"github.com/ashita-ai/tessera/internal/gosource"
 	"github.com/ashita-ai/tessera/internal/wire"
+	"github.com/ashita-ai/tessera/internal/wireuse"
 )
 
 type wireDefHit struct {
@@ -23,12 +24,15 @@ type wireDefHit struct {
 	Kind       string // "wire_type", "wire_codec" "wire_result" or "wire_const"
 	Ops        []reviewOperation
 	responses  map[reviewOperation]*HTTPResultTrace
+	decodes    map[reviewOperation]*wireuse.HandlerDecode
 }
 
 type wireSymKey struct {
 	dir      string
 	name     string
 	response *HTTPResultTrace
+	decode   *wireuse.HandlerDecode
+	helper   *wireuse.HandlerCall
 }
 
 type goHandlerOp struct {
@@ -439,11 +443,30 @@ func scanKnownWireFileData(
 			importDirs[alias] = dir
 		}
 	}
+	if len(fo.handlers) > 0 && bytes.Contains(data, []byte("NewDecoder")) {
+		for _, dec := range wireuse.HandlerDecodes(set, file) {
+			for _, h := range fo.handlers {
+				if h.start <= dec.Line && dec.Line <= h.end {
+					addTypeOp(wireSymKey{dir: path.Dir(filePath), name: dec.Type, decode: &dec}, h.op)
+				}
+			}
+		}
+	}
+	if len(fo.handlers) > 0 && bytes.Contains(data, []byte("net/http")) {
+		for _, c := range wireuse.HandlerCalls(set, file) {
+			for _, h := range fo.handlers {
+				if h.start <= c.Line && c.Line <= h.end {
+					addTypeOp(wireSymKey{dir: path.Dir(filePath), name: c.Name, helper: &c}, h.op)
+				}
+			}
+		}
+	}
 	scanResponseResults(set, file, importDirs, fo.handlers, addTypeOp)
 	scanGoFileWireRefs(set, file, path.Dir(filePath), importDirs, fo, addTypeOp, addConstOp)
 }
 
 type wireStructDef struct {
+	pkg        string
 	file       string
 	name       string
 	start      int
@@ -459,7 +482,7 @@ type wireNamedSpan struct {
 	end   int
 }
 
-// scanWireDefDir scans a single package directory for matching exported structs
+// scanWireDefDir scans a single package directory for matching structs
 // and string constants, propagating operations transitively across same-package
 // struct fields up to wireTransitiveMaxDepth hops.
 func scanWireDefDir(
@@ -481,10 +504,29 @@ func scanWireDefDir(
 
 	// Collect initial needed type and const names for this directory.
 	results := map[string]map[reviewOperation]*HTTPResultTrace{}
+	decodes := map[string]map[reviewOperation]*wireuse.HandlerDecode{}
+	recordDecode := func(dec *wireuse.HandlerDecode, ops []reviewOperation) {
+		if decodes[dec.Type] == nil {
+			decodes[dec.Type] = map[reviewOperation]*wireuse.HandlerDecode{}
+		}
+		for _, op := range ops {
+			if earlierDecode(dec, decodes[dec.Type][op]) {
+				decodes[dec.Type][op] = dec
+			}
+		}
+	}
+	helperNames := map[string]bool{}
+	helperTargets := map[string]bool{}
+	var helpers wireuse.HandlerHelpers
 	dirTypeOps := map[string][]reviewOperation{}
 	for k, ops := range typeOps {
 		if k.dir == dir && len(ops) > 0 {
-			if k.response != nil {
+			if k.helper != nil {
+				helperNames[k.name] = true
+				helperTargets[k.helper.Target] = true
+			} else if k.decode != nil {
+				recordDecode(k.decode, ops)
+			} else if k.response != nil {
 				for _, op := range ops {
 					saveResponse(results, k.name, op, k.response)
 				}
@@ -499,7 +541,7 @@ func scanWireDefDir(
 			dirConstOps[k.name] = slices.Clone(ops)
 		}
 	}
-	if len(results) == 0 && len(dirTypeOps) == 0 && len(dirConstOps) == 0 {
+	if len(helperNames) == 0 && len(decodes) == 0 && len(results) == 0 && len(dirTypeOps) == 0 && len(dirConstOps) == 0 {
 		return
 	}
 
@@ -552,10 +594,17 @@ func scanWireDefDir(
 		parsed[defFile] = true
 		parsedCount++
 		set := token.NewFileSet()
-		file, err := parser.ParseFile(set, defFile, data, parser.SkipObjectResolution)
+		mode := parser.SkipObjectResolution
+		if len(helperNames) > 0 && bytes.Contains(data, []byte("func")) && mentionsWireSymbol(data, helperNames) {
+			mode = 0
+		}
+		file, err := parser.ParseFile(set, defFile, data, mode)
 		if err != nil {
 			resultIndexComplete = false
 			return
+		}
+		if mode == 0 {
+			helpers.Add(set, file)
 		}
 		for _, decl := range file.Decls {
 			if fn, ok := decl.(*ast.FuncDecl); ok {
@@ -584,7 +633,7 @@ func scanWireDefDir(
 			case token.TYPE:
 				for _, spec := range gen.Specs {
 					ts, ok := spec.(*ast.TypeSpec)
-					if !ok || !ts.Name.IsExported() {
+					if !ok || (!ts.Name.IsExported() && decodes[ts.Name.Name] == nil && !helperTargets[ts.Name.Name]) {
 						continue
 					}
 					_, isStruct := ast.Unparen(ts.Type).(*ast.StructType)
@@ -610,6 +659,7 @@ func scanWireDefDir(
 					}
 					end := set.PositionFor(ts.End(), false).Line
 					typeDefsByName[ts.Name.Name] = append(typeDefsByName[ts.Name.Name], wireStructDef{
+						pkg:        file.Name.Name,
 						file:       defFile,
 						name:       ts.Name.Name,
 						start:      start,
@@ -706,6 +756,46 @@ func scanWireDefDir(
 		}
 	}
 
+	if len(helperNames) > 0 {
+		parseMatchingFiles(func(data []byte) bool {
+			return bytes.Contains(data, []byte("func")) && mentionsWireSymbol(data, helperNames)
+		})
+		if resultIndexComplete {
+			for k, ops := range typeOps {
+				if k.dir == dir && k.helper != nil {
+					if dec := helpers.Resolve(*k.helper); dec != nil {
+						recordDecode(dec, ops)
+					}
+				}
+			}
+		}
+	}
+
+	// Private types can only enter from a decoder with request input.
+	// Resolve the whole declaration before using its name, including
+	// competing definitions in files for other build targets.
+	if len(decodes) > 0 {
+		parseMatchingFiles(func(data []byte) bool {
+			return bytes.Contains(data, []byte("type")) && mentionsWireSymbol(data, decodes)
+		})
+		for name, traces := range decodes {
+			defs := typeDefsByName[name]
+			if !resultIndexComplete || len(defs) != 1 || !defs[0].structDef {
+				delete(decodes, name)
+				continue
+			}
+			for op, trace := range traces {
+				if defs[0].pkg != trace.Package {
+					delete(traces, op)
+					continue
+				}
+				if !slices.Contains(dirTypeOps[name], op) {
+					dirTypeOps[name] = append(dirTypeOps[name], op)
+				}
+			}
+		}
+	}
+
 	// Bounded transitive same-package struct-field propagation (depth 0..wireTransitiveMaxDepth).
 	frontier := map[string]bool{}
 	for name := range dirTypeOps {
@@ -759,7 +849,7 @@ func scanWireDefDir(
 			wireDefs[def.file] = append(wireDefs[def.file], wireDefHit{
 				Start: def.start,
 				End:   def.end,
-				Kind:  "wire_type", Type: typeName, responses: responses[typeName],
+				Kind:  "wire_type", Type: typeName, responses: responses[typeName], decodes: decodes[typeName],
 				Ops: sorted,
 			})
 		}
@@ -1257,4 +1347,25 @@ func mentionsWireSymbol[T any](data []byte, symbols map[string]T) bool {
 		}
 	}
 	return false
+}
+
+// Keep a single representative decoder on a whole-file lookup. Prefer a
+// strict reader, then stable source order regardless of map iteration.
+func earlierDecode(a, b *wireuse.HandlerDecode) bool {
+	if a == nil {
+		return false
+	}
+	if b == nil {
+		return true
+	}
+	if (a.StrictAt == "") != (b.StrictAt == "") {
+		return a.StrictAt != ""
+	}
+	if a.Location != b.Location {
+		return a.Location < b.Location
+	}
+	if a.Call != b.Call {
+		return a.Call < b.Call
+	}
+	return a.Type < b.Type
 }

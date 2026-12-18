@@ -847,6 +847,10 @@ This lookup follows one anonymous imported field into the same Go module. It che
 
 For a multiline JavaScript or TypeScript request, `location` marks the call. An optional `url_line` points to a separate URL literal in the same file. Pass either line to `tessera_preflight`. The literal and its query values stay out of the report.
 
+For a Go request type, check `handler_decode` in the impact result. Follow `location` to the decoder and `strict_at` to the unknown-field setting when present. An `input` of `body` means the reader uses the request’s body directly. For `buffered_body`, inspect `body_read` to see where the bytes were read. For `helper`, start at `call` and follow the request and destination arguments into the local function. For `wrapper`, verify the wrapper actually returns the request data. A missing `strict_at` leaves the reader’s policy unknown.
+
+The lookup can find unexported request structs when the type declaration and decoder are unambiguous. Check a neighboring operation as a control. Compare head locations in impact with base locations in review, especially when edits moved the handler.
+
 When an HTTP handler encodes the first result of an imported Go function, a `wire_type` match on the struct or a `wire_result` match on the function signature can include `http_result`. Follow `result` to the signature, `call` to the assignment, and `encode` to the JSON writer. Check which callers depend on the field and try an unaffected operation. These lines identify one possible response. They cannot tell you which code path ran or which fields a client read.
 
 A `wire_codec` match connects a method on an exported Go struct to operations that reference its type. Check the exact handler and call sites. A `type_reference` on the gap points to a candidate registration. A watch can report `incomplete` when this link crosses Go packages. The link cannot establish that the method runs for a particular payload or build variant.

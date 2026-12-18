@@ -178,18 +178,19 @@ func readSource(tree fs.FS, name string) ([]byte, error) {
 
 type source struct {
 	*lookup
-	path      string
-	fs        *token.FileSet
-	imports   map[string]string
-	jsonAlias string
-	httpAlias string
-	ioAlias   string
-	requests  map[*ast.CallExpr]string
-	strict    map[*ast.CallExpr]strictRead
-	local     bool
-	scope     *ast.Scope
-	symbol    string
-	pkg       string
+	path       string
+	fs         *token.FileSet
+	imports    map[string]string
+	jsonAlias  string
+	httpAlias  string
+	bytesAlias string
+	ioAlias    string
+	requests   map[*ast.CallExpr]string
+	strict     map[*ast.CallExpr]strictRead
+	local      bool
+	scope      *ast.Scope
+	symbol     string
+	pkg        string
 }
 
 // Inspect one directory at a time. Index wrappers even if they do not
@@ -256,7 +257,7 @@ func (src *source) readImports(header *ast.File) {
 		name, _ := strconv.Unquote(imp.Path.Value)
 		dir := src.modules.Resolve(src.path, name)
 		alias := src.packages[dir]
-		if name == "encoding/json" || name == "net/http" || name == "io" {
+		if name == "encoding/json" || name == "net/http" || name == "io" || name == "bytes" {
 			alias = path.Base(name)
 		}
 		if imp.Name != nil {
@@ -271,6 +272,9 @@ func (src *source) readImports(header *ast.File) {
 			continue
 		case "net/http":
 			src.httpAlias = alias
+			continue
+		case "bytes":
+			src.bytesAlias = alias
 			continue
 		case "io":
 			src.ioAlias = alias

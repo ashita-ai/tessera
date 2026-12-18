@@ -111,6 +111,10 @@ func (f responseFlow) origin(x ast.Expr) *ast.CallExpr {
 	if !ok || id.Obj == nil || f.changed[id.Obj] {
 		return nil
 	}
+	return twoResultCall(id, f.start)
+}
+
+func twoResultCall(id *ast.Ident, start token.Pos) *ast.CallExpr {
 	var rhs ast.Expr
 	switch d := id.Obj.Decl.(type) {
 	case *ast.AssignStmt:
@@ -123,7 +127,7 @@ func (f responseFlow) origin(x ast.Expr) *ast.CallExpr {
 		}
 	}
 	call, ok := ast.Unparen(rhs).(*ast.CallExpr)
-	if !ok || call.Pos() <= f.start || call.End() >= id.Pos() {
+	if !ok || call.Pos() <= start || call.End() >= id.Pos() {
 		return nil
 	}
 	return call
