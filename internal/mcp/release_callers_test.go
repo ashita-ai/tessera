@@ -1,6 +1,7 @@
 package mcp
 
 import (
+	"encoding/json"
 	"maps"
 	"strings"
 	"testing"
@@ -32,7 +33,7 @@ func TestReleaseCallerPagesBindUnderlyingLinks(t *testing.T) {
 	args := map[string]any{"section": "callers", "contract_id": after.ID, "limit": 1}
 	call(t, s, "tessera_release", args, nil)
 	args["from_contract_ids"] = []string{before.ID}
-	var empty releaseCallerPage
+	var empty releaseCallerPage[coordinator.CallerChange]
 	call(t, s, "tessera_release", args, &empty)
 	if empty.Status != "publication" || empty.Total != 0 || empty.Items == nil {
 		t.Fatal(empty)
@@ -45,11 +46,36 @@ func TestReleaseCallerPagesBindUnderlyingLinks(t *testing.T) {
 	}
 	add("a", "Query.sku")
 	old := add("b", "Query.sku")
-	var first, last releaseCallerPage
+	var first, last releaseCallerPage[coordinator.CallerChange]
 	text := call(t, s, "tessera_release", args, &first)
 	if first.Total != 2 || len(first.Items) != 1 || first.Items[0].ConsumerID != "a" || first.Next == nil || len(text) > 1600 {
 		t.Fatal(text)
 	}
+	// Decode the flat envelope and the first row as a client predating
+	// agreement pages would. The shared page struct must preserve both.
+	var oldClient struct {
+		Contract string `json:"contract_id"`
+		Summary  struct {
+			New int `json:"new_links"`
+		} `json:"caller_changes"`
+		Items []struct {
+			Consumer string `json:"consumer_id"`
+			Op       string `json:"operation"`
+		} `json:"items"`
+	}
+	if err := json.Unmarshal([]byte(text), &oldClient); err != nil || oldClient.Contract != after.ID || oldClient.Summary.New != 2 || len(oldClient.Items) != 1 || oldClient.Items[0].Consumer != "a" || oldClient.Items[0].Op != "Query.sku" {
+		t.Fatalf("client lost caller details: %+v, %v", oldClient, err)
+	}
+	filtered := maps.Clone(args)
+	filtered["section"] = "agreements"
+	var links releaseCallerPage[coordinator.CallerAgreement]
+	call(t, s, "tessera_release", filtered, &links)
+	if links.Total != 2 || len(links.Items) != 1 || links.Items[0].ConsumerID != "a" || links.Next == nil || links.Next["section"] != "agreements" || links.Summary.Agreements.Declared != 0 {
+		t.Fatal(links)
+	}
+	wrong := maps.Clone(links.Next)
+	wrong["section"] = "callers"
+	call(t, s, "tessera_release", wrong, nil)
 	add("c", "Query.price")
 	call(t, s, "tessera_release", first.Next, &last)
 	if last.Next != nil || len(last.Items) != 1 || last.Items[0].ConsumerID != "b" || last.Summary.NewLinks != 2 {
@@ -60,8 +86,16 @@ func TestReleaseCallerPagesBindUnderlyingLinks(t *testing.T) {
 		bad[name] = value
 		call(t, s, "tessera_release", bad, nil)
 	}
+	var later releaseCallerPage[coordinator.CallerAgreement]
+	call(t, s, "tessera_release", links.Next, &later)
+	if later.Next != nil || len(later.Items) != 1 || later.Items[0].ConsumerID != "b" {
+		t.Fatal(later)
+	}
 	must(s.store.DeleteDependency(ctx, old))
 	add("c", "Query.sku")
+	if text := call(t, s, "tessera_release", links.Next, nil); !strings.Contains(text, "CALLER_COMPARISON_CHANGED") {
+		t.Fatal(text)
+	}
 	if text := call(t, s, "tessera_release", first.Next, nil); !strings.Contains(text, "CALLER_COMPARISON_CHANGED") {
 		t.Fatal(text)
 	}

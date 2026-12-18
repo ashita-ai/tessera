@@ -957,6 +957,16 @@ Check `caller_changes` in `section: "current"` or on the first page of `section:
 
 For the full list, use `section: "callers"` with `contract_id`, `expected_sha256` and the same deployment baselines. Tessera selects the direct review if one exists. Check `proposal` and `review_sha256` before using its results. Each `new_link` names the consumer and operation. `unconfirmed_increased` compares server counts on one operation. `missing_span_split` means the receipt lacks comparable counts. Follow `next_arguments` unchanged and restart after `CALLER_COMPARISON_CHANGED`. An empty page cannot establish that a rollout was approved.
 
+#### Find callers without a condition
+
+Use `tessera_release` with `section: "agreements"`, `contract_id`, `expected_sha256` and the actual deployment baselines. This includes existing active links as well as new ones for operations in scope. Check the least protected links first.
+
+1. A missing `declaration_id` means the registry found no matching active declaration on that specific link. Check the evidence in `sources` and confirm usage with the consumer.
+2. A declaration without a `condition_id` records a dependency. A compatible change can proceed without this consumer's approval under the default policy.
+3. A `condition_id` identifies an applicable requirement. Check the live review for its outcome. The same consumer's condition on a different link cannot fill this gap.
+
+`trace_linked` indicates a confirmed server span. Multiple sources for one link count once. Missing instrumentation, unknown operations and ambiguous routes can leave consumers outside this list. Follow `next_arguments` to page through links. Use `release gate --require-caller-conditions` for enforcement.
+
 #### Diagnose a skipped release
 
 Suppose production runs A, the registry published B without a field, and C

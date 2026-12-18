@@ -264,7 +264,7 @@ func TestReleaseConditionAgainstOlderServer(t *testing.T) {
 	}
 	cmd := NewRootCmd()
 	cmd.SetContext(t.Context())
-	err = checkLiveRelease(cmd, srv.URL, "", coordinator.ReleasePolicy{ContractID: "id"}, &coordinator.ReleaseReceipt{}, "json", nil, false)
+	err = checkLiveRelease(cmd, srv.URL, "", coordinator.ReleasePolicy{ContractID: "id"}, &coordinator.ReleaseReceipt{}, "json", nil, callerPolicy{})
 	if !errors.As(err, &problem) || problem.Code != "RELEASE_STATUS_UNAVAILABLE" {
 		t.Fatalf("missing release-status endpoint: %v", err)
 	}
@@ -273,6 +273,15 @@ func TestReleaseConditionAgainstOlderServer(t *testing.T) {
 	}
 	if err := checkCallerFreeze(&coordinator.CallerChanges{}); !errors.As(err, &problem) || problem.Code != "CALLER_COMPARISON_MISSING" {
 		t.Fatal("accepted a comparison limited to previous operations", err)
+	}
+}
+
+func TestCallerConditionPolicy(t *testing.T) {
+	p := callerPolicy{conditions: true}
+	for _, c := range []*coordinator.CallerChanges{nil, {}, {IncludesAdditions: true, Agreements: &coordinator.CallerAgreements{}}, {IncludesAdditions: true, CurrentLinks: 1, Agreements: &coordinator.CallerAgreements{Declared: 1}}, {IncludesAdditions: true, CurrentLinks: 2, Agreements: &coordinator.CallerAgreements{Declared: 2, Conditioned: 1}}} {
+		if err := p.check(c); err == nil {
+			t.Fatalf("accepted missing conditions %+v", c)
+		}
 	}
 }
 

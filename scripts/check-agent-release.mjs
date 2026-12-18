@@ -182,6 +182,10 @@ async function replay(project) {
   assert(missingBuild.error.includes(base) && missingBuild.error.includes("expected exactly one passing case"));
   const current = cli(producer, [...gate, ...gateBuilds], 0, undefined, "json", project.dir);
   assert(current.current);
+  const strict = "--require-caller-conditions";
+  const protectedRelease = cli(producer, [...gate, ...gateBuilds, strict], 0, undefined, "json", project.dir);
+  assert.equal(protectedRelease.caller_changes.agreements.conditioned, 1);
+  assert(protectedRelease.require_caller_conditions);
   assert.deepEqual(current.checked_consumer_commits, [readerPin(head)]);
   const coverage = (target, commits, pins = {}) => mcp(producer, "release", {
     section: "readers", contract_id: target, from_contract_ids: [contract.id],
@@ -266,6 +270,7 @@ async function replay(project) {
   assert.equal(cli(producer, [...gateDirect, "--require-consumer-commit", readerPin(base)], 1).code, "ROLLOUT_REJECTED");
   const frozen = [...gateDirect, "--freeze-callers"];
   assert(cli(producer, frozen).current);
+  assert(cli(producer, [...gateDirect, strict]).current);
   // Monitor already consumes another operation. It now declares a link
   // on the changed route, without requesting another approval.
   cli("monitor", ["dependency", "declare", "--producer", service, "--consumer", services.monitor,
@@ -284,6 +289,18 @@ async function replay(project) {
   sizes.callers = bytes(callers);
   assert(sizes.callers < 1400);
   assert.equal(cli(producer, frozen, 1).code, "CALLER_EVIDENCE_CHANGED");
+  assert.equal(cli(producer, [...gateDirect, strict], 1).code, "CALLER_CONDITIONS_MISSING");
+  const agreements = await mcp(producer, "release", {
+    section: "agreements", contract_id: final, from_contract_ids: [contract.id], expected_sha256: direct.receipt.sha256,
+  });
+  assert.equal(agreements.total, 2);
+  assert.equal(agreements.items[0].consumer_id, services.monitor);
+  assert(agreements.items[0].declaration_id && !agreements.items[0].condition_id);
+  assert.equal(agreements.items[1].consumer_id, services[reader]);
+  assert(agreements.items[1].condition_id);
+  assert.deepEqual(agreements.caller_changes.agreements, { declared: 2, conditioned: 1 });
+  sizes.agreements = bytes(agreements);
+  assert(sizes.agreements < 2100);
   cli(reader, [...rollout, "respond", "blocked", "--consumer", services[reader], "--proposal-sha256", rolloutProposal.sha256,
     "--if-response", ready.items[0].previous_response_id]);
   assert.equal(cli(producer, gateDirect, 1).code, "ROLLOUT_REJECTED");

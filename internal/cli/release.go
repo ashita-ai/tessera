@@ -110,7 +110,7 @@ func newReleaseVerificationCmd(format *string, live bool) *cobra.Command {
 	var server, key, service, environment, rollout string
 	var policy coordinator.ReleasePolicy
 	var file, head, archive string
-	var freeze bool
+	var callers callerPolicy
 	var trustedKeys, reports, required, perBuild, commits, specs []string
 	cmd := &cobra.Command{Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -178,7 +178,7 @@ func newReleaseVerificationCmd(format *string, live bool) *cobra.Command {
 				return &commandError{Code: "RELEASE_REJECTED", Message: "publication does not match the expected service ID and environment"}
 			}
 			if live && rollout != "" {
-				return checkLiveRollout(cmd, server, key, r, policy, rollout, *format, commits, freeze)
+				return checkLiveRollout(cmd, server, key, r, policy, rollout, *format, commits, callers)
 			}
 			if archive != "" {
 				return verifySavedRollout(cmd, archive, r, policy, rollout, *format, commits)
@@ -187,7 +187,7 @@ func newReleaseVerificationCmd(format *string, live bool) *cobra.Command {
 				return &commandError{Code: "RELEASE_REJECTED", Message: err.Error()}
 			}
 			if live {
-				return checkLiveRelease(cmd, server, key, policy, r, *format, commits, freeze)
+				return checkLiveRelease(cmd, server, key, policy, r, *format, commits, callers)
 			}
 			if *format == "json" {
 				return writeJSON(cmd.OutOrStdout(), map[string]any{"verified": true, "receipt": r.ReceiptRef, "contract_id": policy.ContractID, "decision": r.Document.Decision, "deployment_baselines_checked": policy.Deployment.Specified(), "checked_consumer_commits": commits, "checked_interfaces": slices.Sorted(maps.Keys(policy.Sources))})
@@ -200,7 +200,8 @@ func newReleaseVerificationCmd(format *string, live bool) *cobra.Command {
 
 	if live {
 		cmd.Use = "gate"
-		cmd.Flags().BoolVar(&freeze, "freeze-callers", false, "Hold for new links on changed operations, more unconfirmed server spans or unavailable comparisons")
+		cmd.Flags().BoolVar(&callers.conditions, "require-caller-conditions", false, "Require at least one specific active caller link and an applicable release condition on each such link")
+		cmd.Flags().BoolVar(&callers.freeze, "freeze-callers", false, "Hold for new links on changed operations, more unconfirmed server spans or unavailable comparisons")
 		cmd.Short = "Verify a pinned receipt and recheck the entire publication on the server"
 		addServerFlags(cmd, &server, &key)
 		cmd.Flags().StringVar(&service, "service", "", "Exact producer service ID (required)")
@@ -243,7 +244,7 @@ func printCheckedCommits(cmd *cobra.Command, commits []string) {
 	}
 }
 
-func checkLiveRelease(cmd *cobra.Command, server, key string, policy coordinator.ReleasePolicy, r *coordinator.ReleaseReceipt, format string, commits []string, freeze bool) error {
+func checkLiveRelease(cmd *cobra.Command, server, key string, policy coordinator.ReleasePolicy, r *coordinator.ReleaseReceipt, format string, commits []string, callers callerPolicy) error {
 	id := policy.ContractID
 	path := "/api/v1/contracts/" + url.PathEscape(id) + "/release-status"
 	var s coordinator.ReleaseStatus
@@ -255,8 +256,8 @@ func checkLiveRelease(cmd *cobra.Command, server, key string, policy coordinator
 		s.CheckedAt.IsZero() || s.Holds == nil || s.Current != (len(s.Holds) == 0) || s.Current && !s.Reassessed {
 		return &commandError{Code: "RELEASE_STATUS_INVALID", Message: "server did not return a consistent status for the pinned publication"}
 	}
-	if freeze && s.Current {
-		if err := checkCallerFreeze(s.CallerChanges); err != nil {
+	if s.Current {
+		if err := callers.check(s.CallerChanges); err != nil {
 			return err
 		}
 	}
@@ -264,11 +265,12 @@ func checkLiveRelease(cmd *cobra.Command, server, key string, policy coordinator
 	if format == "json" {
 		result := struct {
 			coordinator.ReleaseStatus
+			RequireConditions      bool     `json:"require_caller_conditions,omitempty"`
 			CallerFreeze           bool     `json:"freeze_callers,omitempty"`
 			BaselinesChecked       bool     `json:"deployment_baselines_checked"`
 			CheckedConsumerCommits []string `json:"checked_consumer_commits"`
 			CheckedInterfaces      []string `json:"checked_interfaces"`
-		}{s, freeze, true, commits, slices.Sorted(maps.Keys(policy.Sources))}
+		}{s, callers.conditions, callers.freeze, true, commits, slices.Sorted(maps.Keys(policy.Sources))}
 		if err := writeJSON(out, result); err != nil {
 			return err
 		}

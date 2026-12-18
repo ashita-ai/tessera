@@ -172,7 +172,7 @@ func newRolloutCmd(format *string) *cobra.Command {
 	return root
 }
 
-func checkLiveRollout(cmd *cobra.Command, server, key string, publication *coordinator.ReleaseReceipt, p coordinator.ReleasePolicy, expected, format string, commits []string, freeze bool) error {
+func checkLiveRollout(cmd *cobra.Command, server, key string, publication *coordinator.ReleaseReceipt, p coordinator.ReleasePolicy, expected, format string, commits []string, callers callerPolicy) error {
 	var s coordinator.RolloutStatus
 	path := "/api/v1/contracts/" + url.PathEscape(p.ContractID) + "/rollout"
 	if err := serverJSON(cmd.Context(), http.MethodGet, server, key, path, nil, &s); err != nil {
@@ -181,13 +181,11 @@ func checkLiveRollout(cmd *cobra.Command, server, key string, publication *coord
 	if err := s.Verify(publication, p, expected); err != nil {
 		return &commandError{Code: "ROLLOUT_REJECTED", Message: err.Error()}
 	}
-	if freeze {
-		if err := checkCallerFreeze(s.CallerChanges); err != nil {
-			return err
-		}
+	if err := callers.check(s.CallerChanges); err != nil {
+		return err
 	}
 	if format == "json" {
-		return writeJSON(cmd.OutOrStdout(), map[string]any{"current": true, "caller_changes": s.CallerChanges, "freeze_callers": freeze, "checked_at": s.CheckedAt, "contract_id": p.ContractID, "receipt": publication.ReceiptRef, "rollout": s.Review.Proposal.ReceiptRef, "rollout_event_id": s.Review.EventID(), "review_sha256": s.SHA256, "deployment_baselines_checked": true, "checked_consumer_commits": commits, "checked_interfaces": slices.Sorted(maps.Keys(p.Sources))})
+		return writeJSON(cmd.OutOrStdout(), map[string]any{"current": true, "caller_changes": s.CallerChanges, "freeze_callers": callers.freeze, "require_caller_conditions": callers.conditions, "checked_at": s.CheckedAt, "contract_id": p.ContractID, "receipt": publication.ReceiptRef, "rollout": s.Review.Proposal.ReceiptRef, "rollout_event_id": s.Review.EventID(), "review_sha256": s.SHA256, "deployment_baselines_checked": true, "checked_consumer_commits": commits, "checked_interfaces": slices.Sorted(maps.Keys(p.Sources))})
 	}
 	fmt.Fprintf(cmd.OutOrStdout(), "Current · direct rollout %s · %s · %s · %d approved consumers\n", s.Review.Proposal.ID, publication.Document.Service, publication.Document.Environment, len(s.Review.Decisions))
 	printCheckedInputs(cmd, p, commits)

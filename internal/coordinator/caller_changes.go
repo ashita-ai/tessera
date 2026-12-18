@@ -6,15 +6,16 @@ import "github.com/ashita-ai/tessera/internal/domain"
 // Count distinct links by consumer, interface and operation. A single
 // service can acquire a new link without changing its release obligations.
 type CallerChanges struct {
-	IncludesAdditions    bool           `json:"includes_additions"`
-	ReviewedLinks        int            `json:"reviewed_links"`
-	CurrentLinks         int            `json:"current_links"`
-	ObservedOperations   int            `json:"observed_operations"`
-	NewLinks             int            `json:"new_links"`
-	IncreasedUnconfirmed int            `json:"increased_unconfirmed"`
-	Incomparable         int            `json:"incomparable"`
-	Example              *CallerChange  `json:"example,omitempty"`
-	Changes              []CallerChange `json:"-"`
+	Agreements           *CallerAgreements `json:"agreements,omitempty"`
+	IncludesAdditions    bool              `json:"includes_additions"`
+	ReviewedLinks        int               `json:"reviewed_links"`
+	CurrentLinks         int               `json:"current_links"`
+	ObservedOperations   int               `json:"observed_operations"`
+	NewLinks             int               `json:"new_links"`
+	IncreasedUnconfirmed int               `json:"increased_unconfirmed"`
+	Incomparable         int               `json:"incomparable"`
+	Example              *CallerChange     `json:"example,omitempty"`
+	Changes              []CallerChange    `json:"-"`
 }
 
 type CallerChange struct {
@@ -61,6 +62,7 @@ func compareCallers(reviewed, current ReleaseEvidence) *CallerChanges {
 		}
 	}
 	result.ReviewedLinks = len(known)
+	result.Agreements = callerAgreements(current, known)
 	// Rows are sorted by the evidence builder. Keep that order for a
 	// deterministic first example, even with several sources for one link.
 	seen := map[callerLink]int{}

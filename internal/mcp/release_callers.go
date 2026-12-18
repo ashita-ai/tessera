@@ -10,16 +10,16 @@ import (
 	"github.com/ashita-ai/tessera/internal/domain"
 )
 
-type releaseCallerPage struct {
+type releaseCallerPage[T any] struct {
 	coordinator.DeploymentCallers
-	Total    int                        `json:"total"`
-	Offset   int                        `json:"offset"`
-	Items    []coordinator.CallerChange `json:"items"`
-	Next     map[string]any             `json:"next_arguments,omitempty"`
-	Guidance string                     `json:"guidance"`
+	Total    int            `json:"total"`
+	Offset   int            `json:"offset"`
+	Items    []T            `json:"items"`
+	Next     map[string]any `json:"next_arguments,omitempty"`
+	Guidance string         `json:"guidance"`
 }
 
-func (s *Server) releaseCallers(ctx context.Context, contract, digest, expected string, from coordinator.DeploymentBaselines, limit, offset int) (*releaseCallerPage, error) {
+func (s *Server) releaseCallers(ctx context.Context, section, contract, digest, expected string, from coordinator.DeploymentBaselines, limit, offset int) (any, error) {
 	if offset != 0 && (digest == "" || expected == "") {
 		return nil, domain.InvalidInput("Use next_arguments from the caller comparison.")
 	}
@@ -30,28 +30,33 @@ func (s *Server) releaseCallers(ctx context.Context, contract, digest, expected 
 	if digest != "" && digest != report.Publication.SHA256 {
 		return nil, domain.Conflict("RECEIPT_MISMATCH", "Check the publication checksum and server.")
 	}
-	changes := report.Summary.Changes
 	report.Summary.Example = nil
-	// Bind even the undisplayed links. Replacing one reader with another
-	// can leave all totals and the first example unchanged.
+	if section == "agreements" {
+		return linkPage(section, report, report.Summary.Agreements.Links, from, expected, limit, offset, "Active specific links on changed operations. Check unmatched traffic separately. Conditions identify required reviews. Check the live gate for consent.")
+	}
+	return linkPage(section, report, report.Summary.Changes, from, expected, limit, offset, "Caller comparison only. Check approvals separately and rerun release gate --freeze-callers at deployment.")
+}
+
+func linkPage[T any](section string, report *coordinator.DeploymentCallers, items []T, from coordinator.DeploymentBaselines, expected string, limit, offset int, guidance string) (*releaseCallerPage[T], error) {
 	hash := sha256.New()
 	if err := json.NewEncoder(hash).Encode(struct {
+		Section string
 		Report  *coordinator.DeploymentCallers
-		Changes []coordinator.CallerChange
+		Items   []T
 		From    coordinator.DeploymentBaselines
-	}{report, changes, from}); err != nil {
+	}{section, report, items, from}); err != nil {
 		return nil, err
 	}
 	token := fmt.Sprintf("%x", hash.Sum(nil))
 	if expected != "" && expected != token {
 		return nil, domain.Conflict("CALLER_COMPARISON_CHANGED", "Caller evidence or the review changed. Restart at the first page.")
 	}
-	total := len(changes)
+	total := len(items)
 	start := min(total, offset)
 	end := start + min(total-start, limit)
-	page := &releaseCallerPage{DeploymentCallers: *report, Total: total, Offset: offset, Items: append([]coordinator.CallerChange{}, changes[start:end]...), Guidance: "Caller comparison only. Check approvals separately and rerun release gate --freeze-callers at deployment."}
+	page := &releaseCallerPage[T]{DeploymentCallers: *report, Total: total, Offset: offset, Items: append([]T{}, items[start:end]...), Guidance: guidance}
 	if end < total {
-		page.Next = releaseNext("callers", contract, report.Publication.SHA256, token, from, limit, end)
+		page.Next = releaseNext(section, report.ContractID, report.Publication.SHA256, token, from, limit, end)
 	}
 	return page, nil
 }

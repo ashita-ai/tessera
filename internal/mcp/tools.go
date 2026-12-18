@@ -118,14 +118,14 @@ var tools = []toolSpec{
 	},
 	{
 		Name:        "tessera_release",
-		Description: "Explain a recorded release by contract_id, changeset_id or receipt_id. For current holds on the entire publication use contract_id with section=current. On baseline mismatch, section=transition explains a direct rollout from your deployment pins without granting approval. For a separate direct review use section=rollout with the same pins. Use section=callers with deployed baselines to page through new links and increased unconfirmed spans since review. Use section=readers with consumer_id, consumer_commits and deployed baselines to find untested builds. Evidence rows overlap. Use next_arguments for more.",
+		Description: "Explain a recorded release by contract_id, changeset_id or receipt_id. For current holds on the entire publication use contract_id with section=current. On baseline mismatch, section=transition explains a direct rollout from your deployment pins without granting approval. For a separate direct review use section=rollout with the same pins. Use section=agreements with deployed baselines for current caller links, declarations and release conditions. Use section=callers with deployed baselines to page through new links and increased unconfirmed spans since review. Use section=readers with consumer_id, consumer_commits and deployed baselines to find untested builds. Evidence rows overlap. Use next_arguments for more.",
 		InputSchema: schema(map[string]any{
 			"contract_id":        textArg("Exact contract ID from tessera_inspect_service."),
 			"changeset_id":       textArg("Review ID. Defaults to the publication, never a pending proposal."),
 			"receipt_id":         textArg("Immutable receipt ID from a review, publication or audit event."),
 			"phase":              map[string]any{"type": "string", "enum": []string{"proposed", "published"}, "description": "With changeset_id only."},
 			"expected_sha256":    textArg("Fail if the recorded checksum differs."),
-			"section":            map[string]any{"type": "string", "enum": []string{"evidence", "obligations", "interfaces", "coverage_gaps", "current", "transition", "rollout", "readers", "callers"}, "default": "evidence"},
+			"section":            map[string]any{"type": "string", "enum": []string{"evidence", "obligations", "interfaces", "coverage_gaps", "current", "transition", "rollout", "readers", "callers", "agreements"}, "default": "evidence"},
 			"expected_status":    textArg("Live status digest from next_arguments. For readers, provide review_sha256 or none to require no rollout."),
 			"initial_interfaces": map[string]any{"type": "array", "items": map[string]any{"type": "string", "minLength": 1}, "minItems": 1, "maxItems": 100, "uniqueItems": true, "description": "For current, transition, rollout, callers or readers, name each interface expected to have no prior contract. Include from_contract_ids for existing ones."},
 			"from_contract_ids":  map[string]any{"type": "array", "items": map[string]any{"type": "string", "minLength": 1}, "minItems": 1, "maxItems": 100, "uniqueItems": true, "description": "For current, transition, rollout, callers or readers, pin the actually deployed contract IDs for all reviewed interfaces. Obtain independently from deployment records."},

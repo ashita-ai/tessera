@@ -578,6 +578,14 @@ For example, adding `Query.summary` can be compatible. A reader that registers f
 
 The comparison uses cumulative counts at two points in time. Later trace matches can offset new unconfirmed spans. Unmatched operations outside the comparison and missing instrumentation remain unknown. The flag can pass with zero observed operations. It cannot require that clients actually exercised a particular build.
 
+#### Require conditions for known callers
+
+Use `release gate --require-caller-conditions` when each named caller must have its own release condition. This policy checks active, specific consumer, interface and operation links in the transition. It requires at least one link. An unchanged caller that has no condition stops this gate even if `--freeze-callers` passes. You can combine the two flags.
+
+For example, Billing has a signed condition on a changed endpoint. Monitor declares the same operation without a condition. The gate stops with `CALLER_CONDITIONS_MISSING` even after Billing approves. Inspect `tessera_release` with `section: "agreements"` to find the gap. Each consumer controls its own declaration. Recheck the deployment after any necessary changes to the review.
+
+This policy checks the named links Tessera found. It cannot establish complete discovery, require that a particular consumer was found or prove that a client exercised the new version. Service hints, wildcards, ambiguous links and unattributed server requests cannot satisfy it. Check traffic coverage separately. Pin trusted consumer keys and test reports when specific signed checks are required.
+
 #### Registry holds
 
 | Example hold | Next check |

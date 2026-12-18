@@ -7,6 +7,30 @@ import (
 	"github.com/ashita-ai/tessera/internal/coordinator"
 )
 
+type callerPolicy struct{ freeze, conditions bool }
+
+func (p callerPolicy) check(c *coordinator.CallerChanges) error {
+	if p.freeze {
+		if err := checkCallerFreeze(c); err != nil {
+			return err
+		}
+	}
+	if !p.conditions {
+		return nil
+	}
+	if c == nil || !c.IncludesAdditions || c.Agreements == nil {
+		return &commandError{Code: "CALLER_COMPARISON_MISSING", Message: "The registry must support caller agreement coverage. Upgrade the server."}
+	}
+	a := c.Agreements
+	if c.CurrentLinks <= 0 {
+		return &commandError{Code: "NO_SPECIFIC_CALLERS", Message: "No active specific caller links in scope. Verify discovery and declarations for these operations."}
+	}
+	if a.Declared != c.CurrentLinks || a.Conditioned != c.CurrentLinks {
+		return &commandError{Code: "CALLER_CONDITIONS_MISSING", Message: fmt.Sprintf("%d active operation links, %d declared, %d with release conditions. Inspect tessera_release section=agreements.", c.CurrentLinks, a.Declared, a.Conditioned)}
+	}
+	return nil
+}
+
 func checkCallerFreeze(c *coordinator.CallerChanges) error {
 	if c == nil || !c.IncludesAdditions {
 		return &commandError{Code: "CALLER_COMPARISON_MISSING", Message: "Server did not return a live caller comparison covering operation additions. Check the server version and the release review."}
