@@ -713,7 +713,7 @@ A server with published contracts, consumer declarations and optional traces ans
 
 ```sh
 curl -sS http://127.0.0.1:9440/mcp -H 'Content-Type: application/json' \
-  -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"tessera_inspect_service","arguments":{"service":"orders-api"}}}'
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"tessera_inspect_service","arguments":{"service":"orders-api","section":"summary"}}}'
 ```
 
 The same server tools are available over stdio with `tessera mcp --db sqlite:///absolute/path/to/tessera.db`. Without `--local` or `--db`, the process uses `DATABASE_URL` or `sqlite://./tessera.db`. Opening the store can create a database and run migrations. Prefer the server endpoint for a shared deployment. An empty database has no imported topology.
@@ -723,13 +723,36 @@ The same server tools are available over stdio with `tessera mcp --db sqlite:///
 | Tool | Use |
 |---|---|
 | `tessera_service_map` | Find IDs and dependencies. Optional `environment` and `team_id` narrow the map. |
-| `tessera_inspect_service` | Pass `service` to get owner, interfaces, active contract IDs, operation keys, consumer evidence and unknowns. Page dependencies with `limit` and `offset`. |
+| `tessera_inspect_service` | Start with `service` and `section: "summary"` for consumers and evidence counts. Omit `section` for a combined view with sample operations. |
 | `tessera_blast_radius` | Pass `service` and optionally `operation`. Use `max_depth: 1` for direct consumers. Later hops indicate possible propagation. |
 | `tessera_check_contract` | Dry-run one `service`, `interface_name`, `protocol` and complete `raw_spec`. Use `openapi`, `grpc` or `graphql`. For edits, pass `require_baseline: true` and the inspection's `active_contract_id` as `expected_contract_id`. Reinspect on `CHECK_STALE`. |
 | `tessera_drift_report` | Compare observations with expectations across the fleet or one `service`. Check instrumentation coverage before acting on inactivity. |
 | `tessera_pending_changesets` | Page with `limit` and `offset`. For one `service`, set `include_consumer: true` to include proposals where it is downstream. |
 | `tessera_release` | Explain a publication by `contract_id` or `changeset_id`. Pass `phase: "proposed"` with a ChangeSet ID for its original snapshot. Use `receipt_id` to replay a specific record. |
 | `tessera_get_changeset` | Pass `changeset_id` and `action_only: true` for the current question and verification step. Omit the flag to inspect responses, migration steps and conflicts. |
+
+### Inspect one dependency at a time
+
+Use the `service_id` from the summary as `service` and copy `inspection_id` to
+`expected_inspection` on follow-ups. Each section returns eight items by
+default. Follow `next_arguments` unchanged until it disappears. Restart from
+the summary on `INSPECTION_CHANGED`. The pin covers the producer, baselines,
+dependency records and rules. Live call counts can move between pages.
+
+| Section | What to check |
+|---|---|
+| `summary` | Counts by source and distinct consumers, with those holding release conditions first. A single caller can have several links. |
+| `interfaces` | Active contract ID and compatibility mode per interface. Missing baselines limit what a comparison can establish. |
+| `operations` | Narrow by `interface_id` and optional `operation_filter` substring. Preserve both interface ID and exact key. |
+| `dependencies` | Narrow by `consumer_id` or `operation_filter`. Check status, source, site and declared fields. Unknown operations and wildcards stay visible under filtering. |
+| `conditions` | Check every rule for an `interface_id` or `consumer_id`. A rule on a different operation can cover the entire interface. |
+| `fields` | Use the declaration's `dependency_id` to read all declared fields when `omitted_fields` is positive. |
+
+A declared `*` covers all operations in scope. A static link with no operation
+only identifies the service. An observed link reports the resolved contract
+key when available and omits the original span path. A `declaration_id` links
+an observation to the declaration that covers it. None of these links alone
+proves a client read a field or approved a proposal.
 
 For a dry run, add `include_evidence: true` to `tessera_check_contract` for up to ten decision rows. Check `omitted_rows`. For recorded decisions, start with `tessera_release`. It pages through five rows at a time. Filter evidence with exact `operation`, `interface_id` or `consumer_id`. Switch `section` to `obligations` for approvals, `interfaces` for versions and source hashes, or `coverage_gaps` for unmatched traffic on broken operations. Only `obligations` also accepts a consumer filter. Replay `next_arguments` unchanged to keep the receipt ID and digest pinned. The `required` and `unmet` counts always cover the entire decision, even on an empty filtered page.
 
