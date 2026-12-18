@@ -67,6 +67,7 @@ type ContextHit struct {
 	CheckedPath    string                 `json:"checked_path,omitempty"`
 	CheckLocation  string                 `json:"check_location,omitempty"`
 	CheckFunction  string                 `json:"check_function,omitempty"`
+	Collector      *CollectorHints        `json:"possible_otlp_exports,omitempty"`
 	Declaration    string                 `json:"declaration,omitempty"`
 	Source         string                 `json:"source"`
 	Producer       string                 `json:"producer"`
@@ -304,6 +305,7 @@ func (index *contextIndex) search(query string) CheckoutContext {
 
 func (index *contextIndex) collect(tree fs.FS, found *discovery.AutoDetectResult) []string {
 	r := &index.base
+	exports := collectorHints(found)
 	idx := indexReviewCallers(found)
 	r.Coverage = ContextCoverage{Specs: len(found.Specs), InvalidSpecs: len(idx.unreadable), MatchedOperations: len(found.RouteMatches)}
 	r.Coverage.MessageDeclarations = len(found.MessageSites)
@@ -347,6 +349,7 @@ func (index *contextIndex) collect(tree fs.FS, found *discovery.AutoDetectResult
 					row.Route = route
 				}
 			}
+			row.Collector = exports[reviewOperation{service, route}]
 			if span, ok := rust[loc]; ok {
 				row.Handler = span.Name
 				row.PathChecks = len(checks[loc])
@@ -474,6 +477,9 @@ func (r *CheckoutContext) finalize(query string, limit, offset int, sourceOnly b
 	r.Results = slices.Compact(r.Results)
 	r.TotalMatches = len(r.Results)
 	r.Results, r.NextOffset = reviewPage(r.Results, limit, offset)
+	for i, h := range r.Results {
+		r.Results[i].Collector = h.Collector.sample(func(site discovery.CollectorExport) bool { return strings.Contains(strings.ToLower(site.File), query) })
+	}
 	r.Omitted = r.TotalMatches - len(r.Results)
 	r.NextAction = "Inspect the cited source before editing. Use tessera_impact for an exact file and line."
 	if !sourceOnly {
@@ -600,6 +606,9 @@ func (hit ContextHit) matches(query string) bool {
 				return true
 			}
 		}
+	}
+	if hit.Collector != nil && slices.ContainsFunc(hit.Collector.Sites, func(site discovery.CollectorExport) bool { return strings.Contains(strings.ToLower(site.File), query) }) {
+		return true
 	}
 	if hit.Source == "message_codec" && strings.HasPrefix(query, "opcode ") {
 		return query == fmt.Sprintf("opcode %d", hit.Message.Opcode)

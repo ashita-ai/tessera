@@ -214,6 +214,15 @@ func (p *scanPlan) addProject(mount string, local *scanPlan, owners map[string]s
 	p.compose = append(p.compose, local.compose...)
 
 	dst, src := p.result, local.result
+	for op, exports := range src.CollectorExports {
+		if dst.CollectorExports == nil {
+			dst.CollectorExports = map[string][]CollectorExport{}
+		}
+		for _, site := range exports {
+			site.File = path.Join(mount, site.File)
+			dst.CollectorExports[op] = append(dst.CollectorExports[op], site)
+		}
+	}
 	for _, file := range sortedKeys(src.ComponentFragments) {
 		dst.addFragment(path.Join(mount, file), src.ComponentFragments[file])
 	}

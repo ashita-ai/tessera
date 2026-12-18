@@ -481,6 +481,12 @@ For FastAPI and Starlette, check direct `raise HTTPException(...)` statements in
 
 Treat these as leads. Check the guard, any earlier response and a matching trace or diagnostic. Middleware, other packages, computed codes and deeper calls can be missed. Several branches can return the same code.
 
+For `POST /v1/logs`, `POST /v1/metrics` and `POST /v1/traces`, `possible_otlp_exports` lists up to four OpenTelemetry Collector configuration sites and counts any omitted sites. Pass `file` and `pipeline_line` or `endpoint_line` as `file` and `line` to `tessera_preflight`. Check which configuration was deployed and where the exporter pointed. These hints add no callers or release obligations.
+
+You can also check `compression_line` and `encoding_line`. For example, removing `compression: none` can change the wire format even when the URL stays the same. Check the installed exporter's default and send a request to a test receiver. `unset` means the key is absent, while `unknown` means Tessera could not identify a supported literal. These settings do not establish receiver compatibility.
+
+Tessera follows YAML pipeline references to OTLP/HTTP exporters when a literal destination matches the service and standard path. A whole environment variable as the base URL requires a unique route registration in the workspace. Tessera never resolves the variable or includes endpoint values or headers in these hints. Dynamic signal overrides, generated configurations and nonstandard paths can be missed.
+
 Only the latest successful comparison stays in session memory. Paging returns that snapshot even after a working file changes. Resend both windows to rescan. Optional `compare_base` checks unmatched templates against a pinned Git baseline. The two log windows have no implied association with either Git revision.
 
 
