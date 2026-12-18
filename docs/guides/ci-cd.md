@@ -503,6 +503,28 @@ service guarantees. When submitting the same candidate directly to the
 HTTP publish endpoint, include `preserve_guarantees: true` on that interface.
 Leaving it out changes the request and invalidates the check token.
 
+#### Review a build with an unchanged spec
+
+A worker can change which status it sends after a failure while both values remain legal. The usual submission returns `no_change`. If consumers have [release conditions](#require-consumer-review), apply those checks to the implementation at a specific Git commit.
+
+```sh
+tessera check --service jobs --spec api.yaml --interface rest \
+  --base "$DEPLOYED" --head "$CANDIDATE" --review-build -f brief
+```
+
+Inspect `reviewed_commit`, `blocking_consumers` and `signed_conditions`. A required review exits nonzero even with zero breaking changes. Verify the expected consumers, then use the returned `check_token` to open that exact review.
+
+```sh
+tessera publish --service jobs --spec api.yaml --interface rest \
+  --head "$CANDIDATE" --review-build --check-token "$TOKEN" -f brief
+```
+
+Each submitted interface needs an active baseline. The producer cannot establish which operations changed from the spec alone, so every operation condition on that interface applies. An unchanged spec with a new commit advances the patch version. A repeated active build with identical inputs opens no review. Without applicable conditions a compatible build can publish automatically.
+
+For deployment add `--require-build-review --head "$CANDIDATE"` to [the live gate](#recheck-the-registry-at-rollout) or offline verification. This requires a readable baseline, authenticated responses and at least one approved condition from another team on **every** published interface. It also checks any direct rollout separately. Pin the expected agreement, consumer key and [test cases for both revisions](#require-a-passing-case-per-deployed-build) to enforce who tested what. A Git ID alone cannot establish which executable ran.
+
+In MCP send `review_commit` with the full lowercase Git ID to `tessera_check_contract`. Supply the spec from that revision and check the echoed `reviewed_commit`. The server has no access to your checkout.
+
 ### Save the result of a write
 
 Use `tessera publish -f brief` or `tessera changeset ack ... -f brief`

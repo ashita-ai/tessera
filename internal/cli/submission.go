@@ -58,10 +58,16 @@ func newCheckCmd() *cobra.Command {
 			if pin || expectInitial {
 				subs[0].ExpectedContractID = &expectedContract
 			}
-			payload := coordinator.PublishInput{Interfaces: subs, IncludeEvidence: includeEvidence}
+			payload := coordinator.PublishInput{Interfaces: subs, IncludeEvidence: includeEvidence, ReviewBuild: opts.reviewBuild}
+			if opts.reviewBuild {
+				payload.CommitSHA = opts.Head
+			}
 			var res coordinator.CheckResult
 			if err := serverJSON(cmd.Context(), http.MethodPost, opts.serverURL, opts.apiKey, opts.servicePath(svc, "check"), payload, &res); err != nil {
 				return err
+			}
+			if opts.reviewBuild && res.ReviewedCommit != opts.Head {
+				return fmt.Errorf("server did not confirm --review-build for the requested commit. Check the server version")
 			}
 			if includeEvidence && res.Evidence == nil {
 				return fmt.Errorf("no release evidence returned. Check the server version")
@@ -210,6 +216,7 @@ func newPublishCmd() *cobra.Command {
 				commitSHA = opts.Head
 			}
 			payload := coordinator.PublishInput{
+				ReviewBuild: opts.reviewBuild,
 				Title:       title,
 				SourceRef:   sourceRef,
 				CommitSHA:   strings.TrimSpace(commitSHA),
@@ -218,7 +225,7 @@ func newPublishCmd() *cobra.Command {
 				ForceReason: forceReason,
 				Interfaces:  subs,
 			}
-			if checkToken != "" {
+			if checkToken != "" || opts.reviewBuild {
 				// Older servers silently ignore unknown JSON fields. Check for
 				// support before sending any state-changing request. The server
 				// compares again under the producer lock at publication time.
@@ -229,13 +236,16 @@ func newPublishCmd() *cobra.Command {
 				if latest.CheckToken == "" {
 					return fmt.Errorf("server does not support --check-token. Upgrade the server before publishing")
 				}
-				if latest.CheckToken != checkToken {
+				if opts.reviewBuild && latest.ReviewedCommit != payload.CommitSHA {
+					return fmt.Errorf("server did not confirm --review-build for the requested commit. Check the server version before publishing")
+				}
+				if checkToken != "" && latest.CheckToken != checkToken {
 					return &commandError{
 						Code:    "CHECK_STALE",
 						Message: "The submitted edits, active contract or affected consumers changed. Run tessera check again and review the updated result.",
 					}
 				}
-				payload.CheckToken = checkToken
+				payload.CheckToken = latest.CheckToken
 			}
 			if opts.format == "brief" {
 				var brief coordinator.PublicationBrief
@@ -283,6 +293,7 @@ func newPublishCmd() *cobra.Command {
 // Check and publish must submit the same interfaces for the same inputs.
 type submissionOptions struct {
 	inputRevisions
+	reviewBuild                                      bool
 	baseDigests                                      map[string]string
 	serverURL, apiKey, serviceRef, environment       string
 	manifestPath, specFile, ifaceName, proto, format string
@@ -290,6 +301,7 @@ type submissionOptions struct {
 
 func (o *submissionOptions) bind(cmd *cobra.Command) {
 	addServerFlags(cmd, &o.serverURL, &o.apiKey)
+	cmd.Flags().BoolVar(&o.reviewBuild, "review-build", false, "Apply existing consumer conditions to the --head implementation across each submitted interface, even with unchanged specs")
 	cmd.Flags().StringVar(&o.Head, "head", "", "Read --spec or an explicit --manifest and its specs, including protobuf imports, from this Git commit")
 	cmd.Flags().StringVarP(&o.serviceRef, "service", "s", "", "Service name or ID (required for --spec)")
 	cmd.Flags().StringVar(&o.environment, "environment", "", "Service environment (overrides the manifest)")
@@ -338,6 +350,9 @@ func (o *submissionOptions) load(cmd *cobra.Command) (string, []coordinator.Inte
 		}
 	} else if o.format != "brief" && o.format != "json" && o.format != "table" {
 		return "", nil, errors.New("--format must be table, json or brief")
+	}
+	if o.reviewBuild && !cmd.Flags().Changed("head") {
+		return "", nil, errors.New("--review-build requires --head with a Git revision")
 	}
 	if err := o.resolveInputs(cmd); err != nil {
 		return "", nil, err

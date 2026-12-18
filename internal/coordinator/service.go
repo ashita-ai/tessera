@@ -31,6 +31,7 @@ type InterfaceSubmission struct {
 
 // PublishInput submits one or more interface updates atomically for a service (e.g. a PR).
 type PublishInput struct {
+	ReviewBuild     bool                  `json:"review_build,omitempty"`
 	IncludeEvidence bool                  `json:"include_evidence,omitempty"`
 	CheckToken      string                `json:"check_token,omitempty"`
 	ServiceID       string                `json:"service_id"`
@@ -54,6 +55,7 @@ type CheckedInterface struct {
 
 // CheckResult is the dry-run compatibility + live-traffic blast-radius verdict (used by PR gates & MCP).
 type CheckResult struct {
+	ReviewedCommit    string            `json:"reviewed_commit,omitempty"`
 	BreakingCoverage  *BreakingCoverage `json:"breaking_coverage,omitempty"`
 	baselineSources   map[string]string
 	CheckedInterfaces []CheckedInterface       `json:"checked_interfaces,omitempty"`
@@ -141,6 +143,9 @@ func (c *Coordinator) Check(ctx context.Context, in PublishInput) (*CheckResult,
 }
 
 func (c *Coordinator) check(ctx context.Context, svc *domain.Service, in PublishInput, issueToken bool) (*CheckResult, error) {
+	if in.ReviewBuild && !domain.FullGitCommit(in.CommitSHA) {
+		return nil, domain.InvalidInput("review_build requires a full lowercase Git commit_sha")
+	}
 	if len(in.Interfaces) == 0 {
 		return nil, domain.InvalidInput("at least one interface submission is required")
 	}
@@ -216,6 +221,14 @@ func (c *Coordinator) check(ctx context.Context, svc *domain.Service, in Publish
 		diffRes, invalid, err := compareTransition(eng, parsed, sub, existingIface, activeContract, mode)
 		if err != nil {
 			return nil, err
+		}
+		if in.ReviewBuild {
+			if activeContract == nil {
+				return nil, domain.InvalidInput("review_build requires an active contract for " + sub.InterfaceName)
+			}
+			if activeContract.CommitSHA != in.CommitSHA || len(diffRes.Changes) > 0 {
+				addBuildReview(diffRes, sub.InterfaceName, in.CommitSHA)
+			}
 		}
 		currentVersion := ""
 		if activeContract == nil {
@@ -296,6 +309,12 @@ func (c *Coordinator) check(ctx context.Context, svc *domain.Service, in Publish
 	switch {
 	case len(unreadable) > 0:
 		summary = fmt.Sprintf("Stored contract unreadable for %s. Review the complete replacement before publication.", summarize(unreadable))
+	case in.ReviewBuild && !hasBreaking && len(changedInterfaces(interfaceChanges)) == 0:
+		summary = "The submitted build and contracts are already active. No new review will open. Verify the existing receipt before deployment."
+	case in.ReviewBuild && !hasBreaking && blockingCount == 0:
+		summary = "No applicable release condition requires consumer approval for this build. Verify expected agreements before deployment."
+	case in.ReviewBuild && !hasBreaking:
+		summary = fmt.Sprintf("Implementation review for %s requires approval from %d consumer(s). Test behavior against this exact build.", svc.Name, blockingCount)
 	case !hasBreaking && blockingCount > 0:
 		summary = fmt.Sprintf("Compatible update to %s. Release conditions require approval from %d consumer(s).", svc.Name, blockingCount)
 	case !hasBreaking && len(missingBaselines) > 0:
@@ -330,6 +349,9 @@ func (c *Coordinator) check(ctx context.Context, svc *domain.Service, in Publish
 		AffectedServices: affected,
 		Summary:          summary,
 	}
+	if in.ReviewBuild {
+		result.ReviewedCommit = in.CommitSHA
+	}
 	if issueToken {
 		token, err := checkToken(*result, svc, in.Force, inputs)
 		if err != nil {
@@ -348,6 +370,26 @@ func (c *Coordinator) check(ctx context.Context, svc *domain.Service, in Publish
 		result.BreakingCoverage = evidence.breaking
 	}
 	return result, nil
+}
+
+const buildReviewCode = "IMPLEMENTATION_REVIEW"
+
+// An implementation can alter behavior on any operation in this interface.
+// Preserve the protocol verdict and let indexChanges apply existing conditions.
+func addBuildReview(diff *domain.DiffResult, name, commit string) {
+	if len(diff.Changes) == 0 {
+		diff.ChangeType = domain.ChangePatch
+		diff.Summary = "Implementation review requested without a detected contract change"
+	}
+	diff.Changes = append(diff.Changes, domain.DiffChange{
+		Code: buildReviewCode, Severity: domain.SeverityInfo, Path: name, NewValue: commit,
+		Message: "The producer requested behavior checks for this commit across the submitted interface.",
+	})
+	diff.InfoCount++
+}
+
+func hasBuildReview(diff domain.DiffResult) bool {
+	return slices.ContainsFunc(diff.Changes, func(d domain.DiffChange) bool { return d.Code == buildReviewCode })
 }
 
 // compareTransition is shared by submission and the read-only deployment

@@ -2,13 +2,14 @@ package cli
 
 import (
 	"bytes"
-	"encoding/hex"
 	"encoding/xml"
 	"errors"
 	"fmt"
 	"io"
 	"strconv"
 	"strings"
+
+	"github.com/ashita-ai/tessera/internal/domain"
 )
 
 // JUnit is a family of formats. Accept a small, explicit subset and check
@@ -42,7 +43,7 @@ func junitRequirements(reports, exact, perBuild []string, commits [][]string, pr
 				if n != 1 {
 					return nil, errors.New("--junit-per-commit supports at most one {producer} in CLASS#NAME")
 				}
-				if !fullJUnitCommit(producer) {
+				if !domain.FullGitCommit(producer) {
 					return nil, errors.New("--junit-per-commit with {producer} needs a full lowercase producer Git hash in the receipt")
 				}
 				test.class = strings.Replace(test.class, "{producer}", producer, 1)
@@ -57,7 +58,7 @@ func junitRequirements(reports, exact, perBuild []string, commits [][]string, pr
 				return nil, errors.New("at most 32 consumer commits may be checked together")
 			}
 			for _, sha := range commits[i] {
-				if !fullJUnitCommit(sha) {
+				if !domain.FullGitCommit(sha) {
 					return nil, errors.New("--junit-per-commit needs a full consumer commit hash")
 				}
 				tests[i] = append(tests[i], junitCase{strings.Replace(test.class, "{commit}", sha, 1), strings.Replace(test.name, "{commit}", sha, 1)})
@@ -65,14 +66,6 @@ func junitRequirements(reports, exact, perBuild []string, commits [][]string, pr
 		}
 	}
 	return tests, nil
-}
-
-func fullJUnitCommit(sha string) bool {
-	if len(sha) != 40 && len(sha) != 64 || strings.Trim(sha, "0") == "" || strings.ToLower(sha) != sha {
-		return false
-	}
-	_, err := hex.DecodeString(sha)
-	return err == nil
 }
 
 func junitSelectors(reports, selectors []string) ([][]junitCase, error) {

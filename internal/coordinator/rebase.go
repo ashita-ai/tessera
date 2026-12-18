@@ -54,6 +54,11 @@ func (c *Coordinator) previewRebase(ctx context.Context, cs *domain.ChangeSet, c
 	if len(a.stale) == 0 {
 		return nil, domain.Conflict("BASELINE_CURRENT", "This review already uses the active contract. If the callers changed, refresh the review instead.")
 	}
+	for _, ch := range cs.Changes {
+		if hasBuildReview(ch.Diff) {
+			return nil, domain.Conflict("BUILD_REVIEW_STALE", "Reconcile the implementation with the active baseline in Git. Submit a fresh build review for the resulting commit.")
+		}
+	}
 	stale := make(map[string]baselineChange, len(a.stale))
 	for _, b := range a.stale {
 		stale[b.reviewed.InterfaceName] = b

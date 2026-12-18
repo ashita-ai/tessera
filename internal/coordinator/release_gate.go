@@ -207,6 +207,9 @@ func (c *Coordinator) publishedTransition(ctx context.Context, service string, i
 	if invalid {
 		return ch, nil, domain.Conflict("RELEASE_UNREADABLE", "The current engine could not parse the prior contract.")
 	}
+	if i.ReviewBuild {
+		addBuildReview(diff, i.Name, active.CommitSHA)
+	}
 	proposed[i.ID] = parsed.Operations
 	ch.Diff = *diff
 	return ch, old, nil

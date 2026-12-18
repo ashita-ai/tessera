@@ -10,6 +10,7 @@ import (
 // CheckBrief projects an existing dry run. The token binds the full result,
 // including the consumers, requirements and changes beyond the samples.
 type CheckBrief struct {
+	ReviewedCommit   string             `json:"reviewed_commit,omitempty"`
 	BreakingCoverage *BreakingCoverage  `json:"breaking_coverage,omitempty"`
 	ServiceID        string             `json:"service_id"`
 	Service          string             `json:"service_name"`
@@ -54,7 +55,7 @@ type CheckConsumer struct {
 }
 
 func (r CheckResult) Brief() CheckBrief {
-	b := CheckBrief{BreakingCoverage: r.BreakingCoverage, ServiceID: r.ServiceID, Service: r.ServiceName, Token: r.CheckToken, Safe: r.SafeToShip, Proposal: r.RequiresProposal,
+	b := CheckBrief{ReviewedCommit: r.ReviewedCommit, BreakingCoverage: r.BreakingCoverage, ServiceID: r.ServiceID, Service: r.ServiceName, Token: r.CheckToken, Safe: r.SafeToShip, Proposal: r.RequiresProposal,
 		ChangeType: r.ChangeType, Summary: r.Summary, Missing: r.MissingBaselines, Gaps: r.CoverageGaps, Interfaces: r.CheckedInterfaces}
 	const limit = 5
 	b.Findings, b.Breaking, b.MoreFindings = checkFindings(r.Changes, limit)
