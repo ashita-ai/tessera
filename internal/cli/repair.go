@@ -147,14 +147,29 @@ func writeRepairText(w io.Writer, p localreview.RepairReport) error {
 		fmt.Fprintln(w, "  Check ", task.Test)
 		for _, c := range task.Candidates {
 			fmt.Fprintf(w, "  Possible test  %s:%d  (%s)", c.File, c.Line, c.Basis)
+			if c.Role != "" {
+				fmt.Fprint(w, "  ", c.Role)
+			}
+			if c.AssertedStatus != 0 {
+				fmt.Fprintf(w, "  expects HTTP %d", c.AssertedStatus)
+			}
+			if c.AssertionLine != 0 {
+				fmt.Fprintf(w, "  assertion mentions changed value at line %d", c.AssertionLine)
+			}
 			if len(c.Args) > 0 {
 				fmt.Fprintf(w, "  cwd %q  argv %q", c.Dir, c.Args)
 			}
 			fmt.Fprintln(w)
+			if f := c.Fixture; f != nil {
+				fmt.Fprintf(w, "    Fixture  %s:%d  base path at line %d\n", f.File, f.ClientLine, f.PrefixLine)
+			}
 		}
 	}
 	if s := p.Search; s != nil {
 		fmt.Fprintf(w, "Test files scanned %d, skipped %d. %s\n", s.Scanned, s.Skipped, s.Scope)
+		if s.Fixtures+s.SkippedFixtures > 0 {
+			fmt.Fprintf(w, "Pytest fixture files scanned %d, skipped %d.\n", s.Fixtures, s.SkippedFixtures)
+		}
 	}
 	if p.Next != "" {
 		fmt.Fprintln(w, p.Next)

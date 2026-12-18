@@ -34,6 +34,9 @@ type RepairReport struct {
 }
 
 type RepairTask struct {
+	testLiteral string
+	MoreTests   int `json:"other_test_candidates,omitempty"`
+
 	Operation  string                    `json:"operation,omitempty"`
 	Examples   []string                  `json:"example_operations,omitempty"`
 	Reference  *ReferenceSites           `json:"unresolved_reference,omitempty"`
@@ -90,6 +93,7 @@ func fixtureValue(kind string) (any, bool) {
 
 func repairTask(f BriefFinding) RepairTask {
 	t := RepairTask{Reference: f.Reference, ID: f.ID, Kind: f.Kind, Rule: f.Rule, Summary: f.Summary, Path: f.Path, Test: f.Action, Watch: f.Watch, Witness: f.FieldTest}
+	t.testLiteral = f.testLiteral
 	if t.Watch == nil || t.Watch.Operation != f.Operation {
 		t.Operation = f.Operation
 	}
@@ -167,6 +171,21 @@ func (p *Project) Repair(ctx context.Context, req mcp.RepairRequest) (any, error
 		p.rememberRepair(out.Snapshot)
 		out.Recheck = &mcp.RepairRequest{ExpectedBase: out.Base, Commit: req.Commit, Freeze: req.Freeze, Since: out.Review, Limit: req.Limit, Tests: req.Tests}
 		out.Snapshot = nil
+	}
+	// Keep the MCP list short without changing CLI output. A focused
+	// request returns selectors and alternatives for just that finding.
+	if len(out.Tasks) > 1 && out.Search != nil && !out.Search.Unavailable {
+		for i := range out.Tasks {
+			t := &out.Tasks[i]
+			if len(t.Candidates) == 0 {
+				continue
+			}
+			t.MoreTests = len(t.Candidates) - 1
+			first := t.Candidates[0]
+			first.Args, first.Dir = nil, ""
+			t.Candidates = []discovery.TestCandidate{first}
+		}
+		out.Search.Scope = "Top candidate per task. Repeat with tests:true, finding_id and this review_id as expected_review for selectors and alternatives. Verify service and assertions."
 	}
 	return out, nil
 }
