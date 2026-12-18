@@ -345,7 +345,7 @@ const apiDocsHTML = `<!doctype html>
       <h2>Atomic ChangeSets &amp; Acknowledgments</h2>
       <div class="endpoint"><div class="ep-head"><span class="method GET">GET</span><code class="path">/api/v1/changesets</code></div><p class="desc">Search with <code>q</code> and filter by <code>service_id</code> or <code>status</code> before pagination.</p></div>
       <div class="endpoint"><div class="ep-head"><span class="method GET">GET</span><code class="path">/api/v1/changesets/{id}</code></div><p class="desc">Inspect migration plans, consumer responses, traffic coverage gaps and changes since the review began.</p></div>
-      <div class="endpoint"><div class="ep-head"><span class="method POST">POST</span><code class="path">/api/v1/changesets/{id}/acknowledge</code></div><p class="desc">Record a consumer service response (<code>approved</code>, <code>migrating</code>, or <code>blocked</code>). Auto-publishes the ChangeSet once all blocking consumers approve and there are no traffic coverage gaps.</p></div>
+      <div class="endpoint"><div class="ep-head"><span class="method POST">POST</span><code class="path">/api/v1/changesets/{id}/acknowledge</code></div><p class="desc">Using a key for the consumer team, record a service response (<code>approved</code>, <code>migrating</code>, or <code>blocked</code>). Auto-publishes the ChangeSet once all blocking consumers approve and there are no traffic coverage gaps.</p></div>
       <div class="endpoint"><div class="ep-head"><span class="method POST">POST</span><code class="path">/api/v1/changesets/{id}/force-publish</code></div><p class="desc">Admin override to publish a pending ChangeSet with a mandatory audit-logged reason.</p></div>
       <div class="endpoint"><div class="ep-head"><span class="method POST">POST</span><code class="path">/api/v1/changesets/{id}/refresh</code></div><p class="desc">As the producer team or an administrator, replace a pending ChangeSet after consumer impact changes. The new review starts without approvals. For a newer contract, preview a rebase.</p></div>
       <div class="endpoint"><div class="ep-head"><span class="method POST">POST</span><code class="path">/api/v1/changesets/{id}/rebase/preview</code></div><p class="desc">Compare the proposed and published edits. Review overlapping paths, merged specifications and current callers before replacing a stale review.</p></div>
@@ -646,7 +646,7 @@ paths:
   /api/v1/services/{id}/publish:
     post:
       summary: Publish contracts or create an atomic ChangeSet
-      description: Optionally pass the check_token returned by check with identical interfaces and force setting to require the reviewed outcome.
+      description: Requires the producer team or an administrator. Authenticated actors come from the API key. Optionally pass the check_token returned by check with identical interfaces and force setting to require the reviewed outcome.
       parameters:
         - { name: id, in: path, required: true, schema: { type: string } }
         - { name: environment, in: query, schema: { type: string } }
@@ -856,13 +856,14 @@ paths:
         "200": { description: Dependency list }
     post:
       summary: Upsert a service dependency
-      description: Use expected_updated_at with the original updated_at timestamp for edits or an empty string for creation only. Omit it to allow unconditional writes. Send an empty used_fields array to restore full response coverage.
+      description: Only the consumer team can declare usage. Administrative access is required to submit static or OTLP evidence here. Use expected_updated_at with the original updated_at timestamp for edits or an empty string for creation only. Omit it to allow unconditional writes. Send an empty used_fields array to restore full response coverage.
       responses:
         "201": { description: Dependency saved }
         "409": { description: Declaration changed or was removed }
   /api/v1/dependencies/{id}:
     delete:
       summary: Delete a dependency
+      description: Only the consumer team can delete its declarations. Other sources require admin scope.
       parameters:
         - { name: id, in: path, required: true, schema: { type: string } }
         - { name: expected_updated_at, in: query, schema: { type: string, format: date-time } }
@@ -892,6 +893,7 @@ paths:
   /api/v1/changesets/{id}/acknowledge:
     post:
       summary: Submit consumer acknowledgment for a ChangeSet
+      description: Requires the current consumer team even for admin keys. Use force-publish to override a review explicitly.
       parameters:
         - { name: id, in: path, required: true, schema: { type: string } }
         - { name: environment, in: query, schema: { type: string } }

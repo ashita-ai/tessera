@@ -21,7 +21,7 @@ func versionLabel(version string) string {
 
 // The first read identifies the producer. Re-read status and contents after
 // acquiring the lock so two concurrent final approvals cannot both publish.
-func (c *Coordinator) withPending(ctx context.Context, id string, fn func(*Coordinator, *domain.ChangeSet) error) (*domain.ChangeSet, error) {
+func (c *Coordinator) withPending(ctx context.Context, id string, consumerID string, fn func(*Coordinator, *domain.ChangeSet) error) (*domain.ChangeSet, error) {
 	cs, err := c.store.GetChangeSet(ctx, id)
 	if err != nil {
 		return nil, err
@@ -31,6 +31,24 @@ func (c *Coordinator) withPending(ctx context.Context, id string, fn func(*Coord
 		cs, err = st.GetChangeSet(ctx, id)
 		if err != nil {
 			return err
+		}
+		if _, ok := domain.Caller(ctx); ok {
+			serviceID := cs.ServiceID
+			if consumerID != "" {
+				serviceID = consumerID
+			}
+			svc, err := st.GetService(ctx, serviceID)
+			if err != nil {
+				return err
+			}
+			if consumerID != "" {
+				err = domain.RequireOwner(ctx, svc.OwnerTeamID)
+			} else {
+				err = domain.RequireManager(ctx, svc.OwnerTeamID)
+			}
+			if err != nil {
+				return err
+			}
 		}
 		if cs.Status != domain.ChangeSetPending {
 			return domain.Conflict("CHANGESET_NOT_PENDING", fmt.Sprintf("changeset is already %s", cs.Status))
@@ -73,6 +91,12 @@ type ResponseResult struct {
 // Respond can condition the update on the exact response the reviewer saw.
 // "none" requires a first response. Omitting the condition preserves legacy clients.
 func (c *Coordinator) Respond(ctx context.Context, changeSetID string, in ConsumerResponse) (ResponseResult, error) {
+	if in.ConsumerServiceID == "" {
+		return ResponseResult{}, domain.InvalidInput("consumer_service_id is required")
+	}
+	if p, ok := domain.Caller(ctx); ok {
+		in.Actor = p.Actor()
+	}
 	if id := in.ExpectedAcknowledgmentID; id != nil && strings.TrimSpace(*id) == "" {
 		return ResponseResult{}, domain.InvalidInput("expected_acknowledgment_id must be a response ID or none")
 	}
@@ -94,6 +118,12 @@ func (c *Coordinator) Respond(ctx context.Context, changeSetID string, in Consum
 
 // ForcePublishChangeSet bypasses outstanding approvals with an audited reason.
 func (c *Coordinator) ForcePublishChangeSet(ctx context.Context, changeSetID, actor, reason string) (*domain.ChangeSet, []domain.Contract, error) {
+	if p, ok := domain.Caller(ctx); ok {
+		if !p.Admin {
+			return nil, nil, domain.ErrForbidden
+		}
+		actor = p.Actor()
+	}
 	if strings.TrimSpace(reason) == "" {
 		return nil, nil, domain.InvalidInput("reason is required for force-publish")
 	}
@@ -143,7 +173,7 @@ func (c *Coordinator) recordResponse(ctx context.Context, cs *domain.ChangeSet, 
 	if err := c.store.AppendAuditEvent(ctx, &domain.AuditEvent{
 		EntityType: "changeset", EntityID: cs.ID, Action: "changeset.acknowledged", Actor: ack.Actor, ActorType: "human",
 		Payload: map[string]any{
-			"consumer_service": consumer.Name, "response": ack.Response, "notes": ack.Notes, "migration_deadline": ack.MigrationDeadline,
+			"consumer_service_id": consumer.ID, "consumer_team_id": consumer.OwnerTeamID, "consumer_service": consumer.Name, "response": ack.Response, "notes": ack.Notes, "migration_deadline": ack.MigrationDeadline,
 			"acknowledgment_id": ack.ID, "previous_acknowledgment_id": previous,
 		},
 	}); err != nil {
@@ -158,7 +188,11 @@ func (c *Coordinator) recordResponse(ctx context.Context, cs *domain.ChangeSet, 
 func (c *Coordinator) resolve(ctx context.Context, id, actor, reason string, ack *domain.Acknowledgment, expected *string) (*domain.ChangeSet, []domain.Contract, error) {
 	var contracts []domain.Contract
 	var a assessment
-	cs, err := c.withPending(ctx, id, func(tx *Coordinator, cs *domain.ChangeSet) error {
+	var consumerID string
+	if ack != nil {
+		consumerID = ack.ConsumerServiceID
+	}
+	cs, err := c.withPending(ctx, id, consumerID, func(tx *Coordinator, cs *domain.ChangeSet) error {
 		var err error
 		a, err = tx.assess(ctx, cs)
 		if err != nil {
@@ -215,7 +249,7 @@ func (c *Coordinator) resolve(ctx context.Context, id, actor, reason string, ack
 
 // WithdrawChangeSet also works for proposals whose baseline has moved.
 func (c *Coordinator) WithdrawChangeSet(ctx context.Context, changeSetID, actor string) (*domain.ChangeSet, error) {
-	return c.withPending(ctx, changeSetID, func(tx *Coordinator, cs *domain.ChangeSet) error {
+	return c.withPending(ctx, changeSetID, "", func(tx *Coordinator, cs *domain.ChangeSet) error {
 		return tx.withdraw(ctx, cs, actor, "")
 	})
 }
@@ -239,7 +273,7 @@ func (c *Coordinator) withdraw(ctx context.Context, cs *domain.ChangeSet, actor,
 // cause an implicit publication during a refresh.
 func (c *Coordinator) RefreshChangeSet(ctx context.Context, id, actor string) (*domain.ChangeSet, error) {
 	var replacement *domain.ChangeSet
-	_, err := c.withPending(ctx, id, func(tx *Coordinator, old *domain.ChangeSet) error {
+	_, err := c.withPending(ctx, id, "", func(tx *Coordinator, old *domain.ChangeSet) error {
 		a, err := tx.assess(ctx, old)
 		if err != nil {
 			return err
@@ -337,7 +371,7 @@ func (c *Coordinator) pendingMatch(ctx context.Context, proposed *domain.ChangeS
 }
 
 func sameProposal(a, b *domain.ChangeSet) bool {
-	if a.SourceRef != b.SourceRef || a.CommitSHA != b.CommitSHA || a.ProposedByActor != b.ProposedByActor || a.Title != b.Title || a.Description != b.Description ||
+	if a.ProposedByTeamID != b.ProposedByTeamID || a.SourceRef != b.SourceRef || a.CommitSHA != b.CommitSHA || a.ProposedByActor != b.ProposedByActor || a.Title != b.Title || a.Description != b.Description ||
 		len(a.Changes) != len(b.Changes) {
 		return false
 	}

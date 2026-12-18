@@ -1,7 +1,6 @@
 package api
 
 import (
-	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
@@ -95,22 +94,22 @@ func (s *Server) buildRouter() http.Handler {
 
 	// Repositories & Auto-Discovery
 	mux.HandleFunc("GET /api/v1/repos", s.handleListRepos)
-	mux.HandleFunc("POST /api/v1/repos", s.handleCreateRepo)
+	mux.HandleFunc("POST /api/v1/repos", s.adminOnly(s.handleCreateRepo))
 	mux.HandleFunc("GET /api/v1/repos/{id}", s.handleGetRepo)
-	mux.HandleFunc("PATCH /api/v1/repos/{id}", s.handleUpdateRepo)
+	mux.HandleFunc("PATCH /api/v1/repos/{id}", s.adminOnly(s.handleUpdateRepo))
 	mux.HandleFunc("DELETE /api/v1/repos/{id}", s.handleDeleteRepo)
-	mux.HandleFunc("POST /api/v1/repos/{id}/sync", s.handleSyncRepo)
-	mux.HandleFunc("POST /api/v1/discover/scan", s.handleDiscoverScan)
-	mux.HandleFunc("POST /api/v1/discover/relink", s.handleDiscoverRelink)
-	mux.HandleFunc("POST /api/v1/discover/docker", s.handleDiscoverDocker)
-	mux.HandleFunc("POST /api/v1/discover/k8s", s.handleDiscoverK8s)
+	mux.HandleFunc("POST /api/v1/repos/{id}/sync", s.adminOnly(s.handleSyncRepo))
+	mux.HandleFunc("POST /api/v1/discover/scan", s.adminOnly(s.handleDiscoverScan))
+	mux.HandleFunc("POST /api/v1/discover/relink", s.adminOnly(s.handleDiscoverRelink))
+	mux.HandleFunc("POST /api/v1/discover/docker", s.adminOnly(s.handleDiscoverDocker))
+	mux.HandleFunc("POST /api/v1/discover/k8s", s.adminOnly(s.handleDiscoverK8s))
 	mux.HandleFunc("POST /api/v1/discover/k8s/snapshot", s.handleKubernetesSnapshot)
 	mux.HandleFunc("POST /api/v1/discover/promote-edge", s.handlePromoteEdge)
-	mux.HandleFunc("POST /api/v1/discover/simulate-trace", s.handleSimulateTrace)
+	mux.HandleFunc("POST /api/v1/discover/simulate-trace", s.adminOnly(s.handleSimulateTrace))
 
 	// Teams
 	mux.HandleFunc("GET /api/v1/teams", s.handleListTeams)
-	mux.HandleFunc("POST /api/v1/teams", s.handleCreateTeam)
+	mux.HandleFunc("POST /api/v1/teams", s.adminOnly(s.handleCreateTeam))
 	mux.HandleFunc("GET /api/v1/teams/{id}", s.handleGetTeam)
 	mux.HandleFunc("PATCH /api/v1/teams/{id}", s.handleUpdateTeam)
 
@@ -163,8 +162,6 @@ func (s *Server) buildRouter() http.Handler {
 	return s.withCORS(s.withAuth(s.withRecovery(mux)))
 }
 
-type authCtxKey struct{}
-
 func (s *Server) withRecovery(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		defer func() {
@@ -194,9 +191,20 @@ func (s *Server) withCORS(next http.Handler) http.Handler {
 	})
 }
 
+// Global discovery writes can replace evidence for many different owners.
+func (s *Server) adminOnly(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if !s.isAdmin(r) {
+			writeErr(w, domain.ErrForbidden)
+			return
+		}
+		next(w, r)
+	}
+}
+
 func (s *Server) isAdmin(r *http.Request) bool {
-	key, ok := r.Context().Value(authCtxKey{}).(*domain.APIKey)
-	return s.cfg.AuthDisabled || (ok && hasScope(key.Scopes, "admin"))
+	p, ok := domain.Caller(r.Context())
+	return s.cfg.AuthDisabled || (ok && p.Admin)
 }
 
 func (s *Server) withAuth(next http.Handler) http.Handler {
@@ -226,6 +234,10 @@ func (s *Server) withAuth(next http.Handler) http.Handler {
 			required = "write"
 		case http.MethodDelete:
 			required = "admin"
+			if strings.HasPrefix(r.URL.Path, "/api/v1/dependencies/") {
+				// The handler checks the declaration owner under the producer lock.
+				required = "write"
+			}
 		}
 		if r.URL.Path == "/mcp" {
 			required = "read"
@@ -235,7 +247,10 @@ func (s *Server) withAuth(next http.Handler) http.Handler {
 			return
 		}
 		_ = s.store.TouchAPIKey(r.Context(), key.ID, time.Now().UTC())
-		ctx := context.WithValue(r.Context(), authCtxKey{}, key)
+		ctx := domain.WithPrincipal(r.Context(), domain.Principal{
+			KeyID: key.ID, TeamID: key.TeamID, Admin: hasScope(key.Scopes, "admin"),
+			Agent: key.AgentName != "" || key.AgentFramework != "",
+		})
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})
 }

@@ -45,10 +45,11 @@ type baselineChange struct {
 }
 
 type assessment struct {
-	stale   []baselineChange
-	changes []domain.InterfaceChange // original work, excluding unchanged legacy siblings
-	current *CheckResult             // re-evaluated only on the reviewed baselines
-	invalid string
+	stale               []baselineChange
+	changes             []domain.InterfaceChange // original work, excluding unchanged legacy siblings
+	current             *CheckResult             // re-evaluated only on the reviewed baselines
+	invalid             string
+	producerTransferred bool
 }
 
 // Early v2 stored every submitted interface in a pending review, including
@@ -117,7 +118,13 @@ func (c *Coordinator) assess(ctx context.Context, cs *domain.ChangeSet) (assessm
 	// A newer engine can detect breaks that were absent from the persisted
 	// diff. Re-run the same checks as publication, including SLOs and policy,
 	// before trusting the original approvals. Keep the stored review immutable.
-	svc := &domain.Service{ID: cs.ServiceID, Name: cs.ServiceName}
+	svc, err := c.store.GetService(ctx, cs.ServiceID)
+	if err != nil {
+		return a, err
+	}
+	// An unowned draft may acquire its first owner during onboarding.
+	// An existing team's proposal needs endorsement by its successor.
+	a.producerTransferred = cs.ProposedByTeamID != "" && cs.ProposedByTeamID != svc.OwnerTeamID
 	check, err := c.check(ctx, svc, in, false)
 	if err != nil {
 		// Keep rejected drafts readable and withdrawable. Storage failures and
@@ -171,6 +178,9 @@ func (a assessment) conflict(cs *domain.ChangeSet) *ReviewConflict {
 	}
 	if a.invalid != "" {
 		return &ReviewConflict{Code: "CHANGESET_INVALID", Message: "This draft no longer passes validation. Withdraw it and resubmit a corrected proposal. " + a.invalid}
+	}
+	if a.producerTransferred {
+		return &ReviewConflict{Code: "CHANGESET_IMPACT_CHANGED", Message: "The producer changed teams. The current owner must refresh the proposal and collect new approvals."}
 	}
 	var changed []string
 	for i, ch := range a.changes {

@@ -64,10 +64,18 @@ Before enabling authentication on a new database, create a team and an admin key
 | Scope | Allowed Operations |
 |---|---|
 | `read` | HTTP MCP and all `GET` endpoints under `/api/` |
-| `write` | Read access, checks, normal publications, repo sync, dependencies, acknowledgments for the team’s consumers, and refresh or withdrawal for the team’s producers |
-| `admin` | Full access including key creation, deletion, approval across teams and both force publication paths |
+| `write` | Read, check and diff. Manage your team's services, interfaces, settings and webhooks. Publish, rebase, refresh or withdraw for your producers. Create, edit or delete declarations and respond to reviews for your consumers. |
+| `admin` | Manage teams, keys, service ownership, global hooks, repositories, discovery and simulated evidence. Manage any producer. Override publication with a recorded reason. Consumer declarations and responses still require a key for the consumer's team. |
 
-Note that non-`/api/` endpoints (`/healthz`, `/v1/traces`, `/docs`, `/openapi.yaml`, and the embedded UI) remain accessible without `/api/` key enforcement so collectors and health probes work cleanly; place Tessera behind your internal ingress/network policy when exposing `/v1/traces` or `/mcp`.
+### Assign separate producer and consumer keys
+
+Give each independently managed service a team. Use separate write keys for producer CI and each consumer's review process. A single team that owns both ends can still act on both sides. Assign unowned services before asking for an authenticated response. To migrate an existing installation, move repository sync and global discovery to an administrator credential and replace shared approval keys with team keys. A transfer between producer teams requires refreshing pending reviews.
+
+Authenticated requests use `api-key/<id>` for the actor. A client-supplied `actor` or `actor_type` cannot change that attribution. The audit event includes `authenticated_by` with key ID, team ID, admin scope and whether the credential is registered for an agent. A credential identifies a delegate. It cannot establish the identity of a person using it. Key creation, revocation and service ownership changes have their own audit events. Historical events and events from local auth-disabled sessions lack this authentication evidence.
+
+An administrator can issue credentials, configure trusted repository imports and transfer ownership. Treat that administrator, the database operator and configured repository sources as trusted. Reads span teams. These controls govern changes inside one Tessera installation. They do not isolate tenants, independently authenticate code in a manifest, or prevent a deployment that bypasses Tessera.
+
+Health checks, `/v1/traces`, the gRPC collector, docs and the embedded UI remain accessible without an API key. Protect collectors with network policy. A reported trace is evidence of activity and cannot grant consent. HTTP MCP requires read scope when authentication is enabled.
 
 ## Webhook Security (SSRF & HMAC)
 

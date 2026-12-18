@@ -143,6 +143,13 @@ func (s *SQLStore) WithServiceTx(ctx context.Context, serviceID string, fn func(
 	}
 	scoped := *s
 	scoped.db = tx
+	// A request may have waited for the producer after authentication.
+	// Recheck revocation and expiry and hold the key through commit.
+	if p, ok := domain.Caller(ctx); ok {
+		if err := scoped.checkCredential(ctx, p); err != nil {
+			return err
+		}
+	}
 	if err := fn(&scoped); err != nil {
 		return err
 	}

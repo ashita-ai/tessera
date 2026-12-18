@@ -186,7 +186,7 @@ func (c *Coordinator) RebaseChangeSet(ctx context.Context, id, token, actor stri
 		return nil, domain.InvalidInput("preview the rebase and provide its rebase_token")
 	}
 	var replacement *domain.ChangeSet
-	_, err := c.withPending(ctx, id, func(tx *Coordinator, old *domain.ChangeSet) error {
+	_, err := c.withPending(ctx, id, "", func(tx *Coordinator, old *domain.ChangeSet) error {
 		preview, err := tx.previewRebase(ctx, old, choices)
 		if err != nil {
 			return err
