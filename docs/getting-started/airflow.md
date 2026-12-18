@@ -2,7 +2,9 @@
 
 Follow an HTTP request from a caller to its Python handler, test a breaking change and compare the repository with a rendered Kubernetes chart. You can do all three without starting Airflow, connecting to a cluster or creating a Tessera account.
 
-Use a [local Tessera binary](installation.md), Git and a POSIX shell. The final step also uses Helm. This walkthrough uses the same [Airflow revision](https://github.com/apache/airflow/tree/8d7eed76a97ef2c3e0032503d47933bf7ab31eda) as Tessera's public project tests.
+Use a [local Tessera binary](installation.md), Git and a POSIX shell. The chart step also uses Helm. This walkthrough uses the same [Airflow revision](https://github.com/apache/airflow/tree/8d7eed76a97ef2c3e0032503d47933bf7ab31eda) as Tessera's public project tests.
+
+For an independent release exercise, [test two versions of a reader](#can-the-old-reader-accept-a-new-status). It uses a separate revision pair and works without the checkout below.
 
 ## Find the code behind an operation
 
@@ -87,3 +89,80 @@ Expect **eight workloads** and **zero inferred connections**. Search for `airflo
 The chart has 51 references to Secret-backed environment values. Tessera counts those references without resolving their values. A workload list cannot establish who actually called PostgreSQL. For a deployed cluster, send traces with namespace and workload attributes to a [reachable receiver](../guides/docker.md#map-a-kubernetes-application). A Pod cannot reach the local preview through its own loopback address.
 
 The checkout and edited copy stay in the temporary directory. Use `printf '%s\n' "$sample"` to locate it when you are finished.
+
+## Can the old reader accept a new status?
+
+Airflow [added `finished` to `TriggerStatus`](https://github.com/apache/airflow/commit/6e860845b61409a5bf622b648bb5995284732e70).
+Imagine deploying that producer first. An old reader still accepts
+`failing`. Which response fields could stop it when a trigger finishes?
+
+From the **Tessera source checkout**, use Node 22 and Git. You can skip
+the earlier steps. The script fetches the change and its first parent
+into a temporary directory. For an offline run, set
+`TESSERA_AGENT_SAMPLES_DIR` to the parent directory of an `airflow`
+repository containing both commits. The single shallow revision in the
+map exercise is insufficient.
+
+```sh
+node scripts/check-agent-release.mjs --readers
+```
+
+The exercise reads the enum and field declarations from the OpenAPI
+document and generated Python models. A local HTTP fixture serves the
+responses. The reader checks enum membership at two paths. No downloaded
+project code runs.
+
+| Request | Field to decode |
+| --- | --- |
+| `GET /api/v2/triggers` | `triggers[0].status` |
+| `GET /api/v2/assets` | `assets[0].watchers[0].status` |
+
+All twelve requests return HTTP 200. Both readers accept `failing` from
+either server. Only the updated reader accepts `finished` from the new
+server. The original reader rejects it on **both paths**. The table
+checks the value the reader received, so an empty array or a missing
+request cannot count as success.
+
+### Check the conclusion with your own decoder
+
+Capture the twelve observed responses. Use jq to isolate the two
+rejections without printing the other bodies.
+
+```sh
+cases=$(mktemp)
+node scripts/check-agent-release.mjs --readers --json > "$cases"
+jq '.observations[] | select(.supported == false) |
+    {reader, serving, route, http, decoded}' "$cases"
+```
+
+Use each row’s `body` as input to the consumer you actually deploy.
+For Airflow’s generated models, decode the whole response with
+`TriggerCollectionResponse` or `AssetCollectionResponse`. Check the exact
+field and error. Repeat with `failing` and a value outside both enums.
+A reader that preserves unknown values might succeed. A different field
+might fail first. Either result changes the rollout advice.
+
+### Compare the release decision
+
+```sh
+make build
+node scripts/check-agent-release.mjs
+```
+
+The longer replay starts an isolated registry. It tests the same change
+first with a condition on `GET /api/v2/version`, then with a signed
+requirement on `GET /api/v2/triggers`. The version monitor has no say
+on the trigger edit. The strict reader does.
+
+- **`compatible_reviews: 1`** means the consumer requires evidence even
+  though the API comparison found zero breaking changes.
+- **`planned_cases: 6`** covers two paths with the new status and those
+  paths with the common status from each of two serving builds.
+- **`mixed_deployment: "rejected"`** means the updated reader’s proof
+  cannot cover a rollout that still includes the original reader.
+- **`retracted_rollout: "rejected"`** concerns a later simulated direct
+  rollout. The consumer withdrew readiness after that rollout was verified.
+
+The exercise establishes a possible failure for a strict reader. It
+doesn’t tell you which Airflow versions run in production or how often
+either endpoint returns `finished`.

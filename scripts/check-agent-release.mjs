@@ -8,8 +8,19 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { publicProject } from "./lib/public-project.mjs";
 import { releaseFixture } from "./lib/release-fixture.mjs";
+import { demoBinary, usage } from "./lib/demo.mjs";
 
-const binary = resolve(process.env.TESSERA_BIN || "bin/tessera");
+const readersOnly = process.argv[2] === "--readers";
+const includeBodies = process.argv[3] === "--json";
+const valid = process.argv.length === 2 ||
+  (readersOnly && (process.argv.length === 3 || (process.argv.length === 4 && includeBodies)));
+usage(`node scripts/check-agent-release.mjs [--readers [--json]]
+  --readers   Compare two strict readers over loopback without Tessera.
+  --json      Include the observed fixture bodies with --readers.
+  No options  Run the complete release review and print a JSON summary after make build.
+Both use Git to fetch two pinned Airflow revisions unless TESSERA_AGENT_SAMPLES_DIR/airflow contains them.
+See docs/getting-started/airflow.md.`, valid);
+const binary = demoBinary(!readersOnly, process.env.TESSERA_BIN || undefined);
 const temp = mkdtempSync(join(tmpdir(), "tessera-agent-release-"));
 const { run, team, request, connection, services, mcp, cli, save, env } = releaseFixture(binary, temp);
 const producer = "airflow-core";
@@ -40,22 +51,39 @@ const runner = readFileSync(resolve("testdata/release/triggers.test.mjs"));
 const output = source => "fixture=sha256:" + createHash("sha256").update(source).digest("hex");
 const artifact = output(runner), rebuilt = output(Buffer.concat([runner, Buffer.from("\n")]));
 
-let readerRequests = 0;
+// A test name alone cannot establish that the request completed or the
+// reader saw the expected status. Check the observations separately.
+const observations = [];
 function exercise(values, status, pass, build, server, serving = []) {
   assert(server.values.includes(status));
   for (const s of serving) assert(s.values.includes("failing"));
 
+  const log = join(temp, "requests.jsonl");
+  save("requests.jsonl", "");
   const r = spawnSync(process.execPath, ["--test", "--test-reporter=junit", resolve("testdata/release/triggers.test.mjs")], {
-    cwd: temp, env: { ...env, READER_ENUM: JSON.stringify(values), TRIGGER_STATUS: status, READER_BUILD: build, PRODUCER_BUILD: server.rev,
+    cwd: temp, env: { ...env, TESSERA_FIXTURE_LOG: log, READER_ENUM: JSON.stringify(values), TRIGGER_STATUS: status, READER_BUILD: build, PRODUCER_BUILD: server.rev,
       SERVING_BUILDS: JSON.stringify(serving.map(s => s.rev)) },
     timeout: 15000, encoding: "utf8",
   });
   assert.equal(r.status, pass ? 0 : 1);
+  const rows = readFileSync(log, "utf8").trim().split("\n").filter(Boolean).map(line => JSON.parse(line));
+  const expected = [{ rev: server.rev, decoded: status }, ...serving.map(s => ({ rev: s.rev, decoded: "failing" }))];
+  assert.equal(rows.length, 2 * expected.length, "Need both response bodies for each serving revision and status");
+  for (const { rev, decoded } of expected) {
+    for (const route of ["triggers", "assets"]) {
+      const row = rows.find(r => r.route === route && r.serving === rev && r.decoded === decoded);
+      assert(row, "Missing " + route + " response with status " + decoded + " from " + rev);
+      assert.equal(row.http, 200);
+      assert.equal(row.supported, pass);
+      const { body } = row;
+      const field = route === "triggers" ? body.triggers?.[0]?.status : body.assets?.[0]?.watchers?.[0]?.status;
+      assert.equal(field, decoded, "Unexpected " + route + " status in response body");
+      observations.push({ reader: build, ...row });
+    }
+  }
   for (const route of ["triggers", "assets"]) {
-    readerRequests++;
     assert(r.stdout.includes('name="reads ' + route + ' status ' + status + ' [' + build + '] from ' + server.rev + " " + artifact + '"'));
     for (const s of serving) {
-      readerRequests++;
       assert(r.stdout.includes('name="reads ' + route + ' status failing [' + build + '] from ' + server.rev + " served by " + s.rev + " " + artifact + '"'));
     }
     if (!pass) assert(r.stdout.includes("Unsupported " + route + " status finished"));
@@ -77,8 +105,28 @@ async function replay(project) {
   assert.deepEqual(next.values, [...old.values, "finished"]);
   exercise(old.values, "failing", true, base, old);
   const stale = exercise(next.values, "failing", true, head, old);
+  exercise(old.values, "failing", true, base, next);
   const common = exercise(next.values, "failing", true, head, next);
   const failed = exercise(old.values, "finished", false, base, next);
+  if (readersOnly) {
+    exercise(next.values, "finished", true, head, next);
+    if (includeBodies) {
+      console.log(JSON.stringify({ base, head, observations }));
+      return;
+    }
+    console.log("Airflow TriggerStatus · strict field checks over loopback");
+    console.log("Parent " + base + "\nChange " + head);
+    console.log("\nReader   Server   HTTP   Status     Triggers  Asset watchers");
+    const version = sha => (sha === base ? "Parent" : "Change").padEnd(9);
+    const verdict = accepted => accepted ? "accept" : "reject";
+    for (let i = 0; i < observations.length; i += 2) {
+      const row = observations[i];
+      console.log(version(row.reader) + version(row.serving) + String(row.http).padEnd(7) +
+        row.decoded.padEnd(11) + verdict(row.supported).padEnd(10) + verdict(observations[i + 1].supported));
+    }
+    console.log("\nThe responses are fixtures. The accepted values come from the pinned reader definitions.");
+    return;
+  }
   const onlyNext = exercise(next.values, "finished", true, head, next, [next]);
   const passed = exercise(next.values, "finished", true, head, next, [next, old]);
 
@@ -520,7 +568,7 @@ async function replay(project) {
   assert.equal(withdrawn.status, "blocked");
   assert.equal(withdrawn.builds[0].signed_checks, 0);
   assert.equal((await compareFrom(published)).receipt.sha256, direct.receipt.sha256);
-  console.log(JSON.stringify({ base, head, operation, reader_requests: readerRequests, planned_cases: work.required_cases, missing_reader_cases: gaps.missing_cases, policy_changed: "rejected", stale_producer: "rejected", different_output: "rejected", relabeled_report: "rejected", missing_serving_build: "rejected", missing_status: "rejected", historical_gate: "pass",
+  console.log(JSON.stringify({ base, head, operation, reader_requests: observations.length, planned_cases: work.required_cases, missing_reader_cases: gaps.missing_cases, policy_changed: "rejected", stale_producer: "rejected", different_output: "rejected", relabeled_report: "rejected", missing_serving_build: "rejected", missing_status: "rejected", historical_gate: "pass",
     compatible_reviews: after.blocking_consumers, old_reader: "rejected", updated_reader: "ready", producer_confirmed: true,
     mixed_deployment: "rejected", missing_build_cases: "rejected", verified_before_next_publication: true, late_caller_freeze: "rejected",
     skipped_step_reviews: direct.blocking_consumers, direct_rollout: "verified", removed_agreement: "rejected",
@@ -529,7 +577,8 @@ async function replay(project) {
 
 try {
   const project = publicProject(binary, temp, "apache/airflow", head);
-  await run(() => replay(project));
+  if (readersOnly) await replay(project);
+  else await run(() => replay(project));
 } finally {
   rmSync(temp, { recursive: true, force: true });
 }
