@@ -530,6 +530,21 @@ Supply exactly one `--from-contract ID` for each updated interface and one `--in
 
 The client verifies the historical publication first. The server then checks **all** contracts published together in one registry snapshot. A newer sibling version stops rollout. For an active publication the server compares each contract with its original baseline, including operations that disappeared. It evaluates today's dependencies, conditions, owners and observed traffic. A changed call count alone leaves the review intact.
 
+#### Hold for callers discovered after review
+
+Add `--freeze-callers` to `release gate` if your deployment policy requires another look when new callers appear. For example, a mobile client starts using the operation after Billing approves a compatible change. The default gate still honors Billing's decision. A deployment with the flag stops and identifies the new link.
+
+Tessera compares the current evidence with the publication, or with the proposal for the pinned direct rollout. The comparison covers the operations in that transition. The flag stops deployment when any of these checks fail.
+
+- **New links.** Compare active, specific links by consumer ID, interface ID and operation. A new declaration, static call or telemetry link can add a caller. A second source for the same link does not add another. Service hints, ambiguous matches and wildcards cannot establish specific usage.
+- **Unconfirmed spans.** Check each operation for an increase in server spans without a confirmed client link. More paired traffic from known callers passes. Old receipts with no comparable split and servers without the comparison cannot satisfy the flag.
+
+Inspect `caller_changes` in the normal gate's JSON to see the counts and an example. Check the source and trace propagation, then open a fresh direct rollout review if the new evidence changes the deployment decision. Keep the flag in the protected deploy job.
+
+The comparison uses cumulative counts at two points in time. Later trace matches can offset new unconfirmed spans. Unmatched operations outside the comparison and missing instrumentation remain unknown. The flag can pass with zero observed operations. It cannot require that clients actually exercised a particular build.
+
+#### Registry holds
+
 | Example hold | Next check |
 |---|---|
 | `superseded` | Compare the active contract ID to the artifact. Recover the intended publication from the trusted build record. |

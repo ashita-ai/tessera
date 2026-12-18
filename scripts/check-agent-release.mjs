@@ -256,7 +256,18 @@ async function replay(project) {
   assert.equal(cli(producer, [...ship, "--rollout-sha256", opened.review_sha256], 1).code, "ROLLOUT_REJECTED");
   const gateDirect = [...ship, "--rollout-sha256", closed.review_sha256];
   assert.equal(cli(producer, [...gateDirect, "--require-consumer-commit", readerPin(base)], 1).code, "ROLLOUT_REJECTED");
-  assert(cli(producer, gateDirect).current);
+  const frozen = [...gateDirect, "--freeze-callers"];
+  assert(cli(producer, frozen).current);
+  // Monitor already consumes another operation. It now declares a link
+  // on the changed route, without requesting another approval.
+  cli("monitor", ["dependency", "declare", "--producer", service, "--consumer", services.monitor,
+    "--interface", contract.interface_id, "--operation", operation]);
+  const changed = cli(producer, gateDirect);
+  assert(changed.current);
+  assert.equal(changed.caller_changes.new_links, 1);
+  assert.equal(changed.caller_changes.example.operation, operation);
+  assert.equal(changed.caller_changes.example.consumer_id, services.monitor);
+  assert.equal(cli(producer, frozen, 1).code, "CALLER_EVIDENCE_CHANGED");
   cli(reader, [...rollout, "respond", "blocked", "--consumer", services[reader], "--proposal-sha256", rolloutProposal.sha256,
     "--if-response", ready.items[0].previous_response_id]);
   assert.equal(cli(producer, gateDirect, 1).code, "ROLLOUT_REJECTED");
@@ -266,7 +277,7 @@ async function replay(project) {
   assert.equal((await compareFrom(published)).receipt.sha256, direct.receipt.sha256);
   console.log(JSON.stringify({ base, head, operation, reader_requests: 10, historical_gate: "pass",
     compatible_reviews: after.blocking_consumers, old_reader: "rejected", updated_reader: "approved",
-    mixed_deployment: "rejected", verified_before_next_publication: true,
+    mixed_deployment: "rejected", verified_before_next_publication: true, late_caller_freeze: "rejected",
     skipped_step_reviews: direct.blocking_consumers, direct_rollout: "verified", retracted_rollout: "rejected", response_bytes: sizes }));
 }
 

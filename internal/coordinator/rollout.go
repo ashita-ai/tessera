@@ -52,11 +52,12 @@ type RolloutReview struct {
 }
 
 type RolloutStatus struct {
-	Review       RolloutReview `json:"review"`
-	SHA256       string        `json:"review_sha256"`
-	CheckedAt    time.Time     `json:"checked_at"`
-	ScopeCurrent bool          `json:"scope_current"`
-	Outstanding  []string      `json:"outstanding"`
+	CallerChanges *CallerChanges `json:"caller_changes,omitempty"`
+	Review        RolloutReview  `json:"review"`
+	SHA256        string         `json:"review_sha256"`
+	CheckedAt     time.Time      `json:"checked_at"`
+	ScopeCurrent  bool           `json:"scope_current"`
+	Outstanding   []string       `json:"outstanding"`
 }
 
 func (r *RolloutReview) digest() (string, error) {
@@ -312,6 +313,7 @@ func (c *Coordinator) reviewStatus(ctx context.Context, pub *ReleaseReceipt, con
 	if err != nil {
 		return nil, err
 	}
+	s.CallerChanges = compareCallers(d.Evidence, t.Evidence)
 	s.ScopeCurrent = t.complete() && t.ScopeSHA256 == d.Rollout.ScopeSHA256
 	for _, o := range d.Obligations {
 		decision := r.decision(o.ConsumerID)

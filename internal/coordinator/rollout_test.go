@@ -176,6 +176,9 @@ func TestRolloutDirectReview(t *testing.T) {
 			}
 			stale, err := c.CurrentRollout(ctx, id)
 			requireOK(t, err)
+			if stale.CallerChanges.Stable() || stale.CallerChanges.NewLinks != 1 || stale.CallerChanges.Example.ConsumerID != late {
+				t.Fatal(stale.CallerChanges)
+			}
 			if stale.ScopeCurrent || stale.SHA256 != live.SHA256 || events() != 3 {
 				t.Fatal("failed response changed the review")
 			}

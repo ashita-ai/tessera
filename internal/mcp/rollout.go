@@ -18,17 +18,18 @@ type rolloutConsumer struct {
 }
 
 type rolloutPage struct {
-	Publication  coordinator.ReceiptRef `json:"publication"`
-	Proposal     coordinator.ReceiptRef `json:"proposal"`
-	ReviewSHA256 string                 `json:"review_sha256"`
-	ContractID   string                 `json:"contract_id"`
-	ScopeCurrent bool                   `json:"scope_current"`
-	Outstanding  int                    `json:"outstanding"`
-	Required     int                    `json:"required"`
-	Offset       int                    `json:"offset"`
-	Items        []rolloutConsumer      `json:"items"`
-	Next         map[string]any         `json:"next_arguments,omitempty"`
-	Guidance     string                 `json:"guidance"`
+	CallerChanges *coordinator.CallerChanges `json:"caller_changes,omitempty"`
+	Publication   coordinator.ReceiptRef     `json:"publication"`
+	Proposal      coordinator.ReceiptRef     `json:"proposal"`
+	ReviewSHA256  string                     `json:"review_sha256"`
+	ContractID    string                     `json:"contract_id"`
+	ScopeCurrent  bool                       `json:"scope_current"`
+	Outstanding   int                        `json:"outstanding"`
+	Required      int                        `json:"required"`
+	Offset        int                        `json:"offset"`
+	Items         []rolloutConsumer          `json:"items"`
+	Next          map[string]any             `json:"next_arguments,omitempty"`
+	Guidance      string                     `json:"guidance"`
 }
 
 // Returning the original publication's obligations here would attribute
@@ -61,6 +62,9 @@ func (s *Server) rollout(ctx context.Context, contract, digest, expected string,
 		return nil, domain.Conflict("ROLLOUT_CHANGED", "The rollout changed. Restart from the first page.")
 	}
 	page := &rolloutPage{Publication: publication, Proposal: proposal.ReceiptRef, ReviewSHA256: status.SHA256, ContractID: contract, ScopeCurrent: status.ScopeCurrent, Outstanding: len(status.Outstanding), Offset: offset, Items: []rolloutConsumer{}}
+	if offset == 0 {
+		page.CallerChanges = status.CallerChanges
+	}
 	decided := map[string]coordinator.RolloutDecision{}
 	for _, decision := range status.Review.Decisions {
 		decided[decision.ConsumerID] = decision

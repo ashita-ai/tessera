@@ -14,18 +14,19 @@ import (
 // ReleaseStatus is a point-in-time check of the registry. It makes no claim
 // about deployment state and never changes a historical decision.
 type ReleaseStatus struct {
-	Receipt            ReceiptRef    `json:"receipt"`
-	CheckedAt          time.Time     `json:"checked_at"`
-	ContractID         string        `json:"contract_id"`
-	ServiceID          string        `json:"service_id"`
-	Environment        string        `json:"environment"`
-	Decision           string        `json:"decision"`
-	Interfaces         int           `json:"interfaces"`
-	Current            bool          `json:"current"`
-	Reassessed         bool          `json:"reassessed"`
-	Required           int           `json:"required"`
-	HasObservedTraffic bool          `json:"has_observed_traffic"`
-	Holds              []ReleaseHold `json:"holds"`
+	CallerChanges      *CallerChanges `json:"caller_changes,omitempty"`
+	Receipt            ReceiptRef     `json:"receipt"`
+	CheckedAt          time.Time      `json:"checked_at"`
+	ContractID         string         `json:"contract_id"`
+	ServiceID          string         `json:"service_id"`
+	Environment        string         `json:"environment"`
+	Decision           string         `json:"decision"`
+	Interfaces         int            `json:"interfaces"`
+	Current            bool           `json:"current"`
+	Reassessed         bool           `json:"reassessed"`
+	Required           int            `json:"required"`
+	HasObservedTraffic bool           `json:"has_observed_traffic"`
+	Holds              []ReleaseHold  `json:"holds"`
 }
 
 type ReleaseHold struct {
@@ -241,6 +242,7 @@ func (c *Coordinator) reassessRelease(ctx context.Context, d ReleaseDocument, s 
 		return err
 	}
 	s.Reassessed = true
+	s.CallerChanges = compareCallers(d.Evidence, evidence.release)
 	s.HasObservedTraffic = evidence.hasTraffic
 	s.Required = len(current)
 	for _, op := range evidence.gaps {

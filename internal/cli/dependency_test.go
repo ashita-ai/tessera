@@ -157,6 +157,28 @@ func testCLIReleaseCondition(t *testing.T, signed bool) {
 			t.Fatal(extra, out)
 		}
 	}
+	if text := cli(append(gate, "--freeze-callers", "-f", "json")...); !strings.Contains(text, `"new_links": 0`) {
+		t.Fatal(text)
+	}
+	// Same consumer and operation, stronger evidence. A new link on this
+	// compatible change still clears the regular gate.
+	if err := st.CreateService(ctx, &domain.Service{ID: "mobile", Name: "mobile"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"checkout", "mobile"} {
+		if err := st.UpsertDependency(ctx, &domain.ServiceDependency{ProducerServiceID: "shop", ConsumerServiceID: id, OperationKey: "Query.order", Source: domain.SourceStatic}); err != nil {
+			t.Fatal(err)
+		}
+		if id == "checkout" {
+			cli(append(gate, "--freeze-callers")...)
+		}
+	}
+	if text := cli(append(gate, "-f", "json")...); !strings.Contains(text, `"new_links": 1`) || !strings.Contains(text, `"consumer_id": "mobile"`) {
+		t.Fatal(text)
+	}
+	if out, err := runCLI(t, append(gate, "--freeze-callers")...); err == nil || !strings.Contains(err.Error(), "mobile") || !strings.Contains(err.Error(), "Query.order") {
+		t.Fatal(out, err)
+	}
 	// A later publication on the same interface must stop deployment.
 	spec("type Query { order(currency: String): String stock: ID }")
 	cli(append([]string{"publish"}, input...)...)
@@ -242,9 +264,12 @@ func TestReleaseConditionAgainstOlderServer(t *testing.T) {
 	}
 	cmd := NewRootCmd()
 	cmd.SetContext(t.Context())
-	err = checkLiveRelease(cmd, srv.URL, "", coordinator.ReleasePolicy{ContractID: "id"}, &coordinator.ReleaseReceipt{}, "json", nil)
+	err = checkLiveRelease(cmd, srv.URL, "", coordinator.ReleasePolicy{ContractID: "id"}, &coordinator.ReleaseReceipt{}, "json", nil, false)
 	if !errors.As(err, &problem) || problem.Code != "RELEASE_STATUS_UNAVAILABLE" {
 		t.Fatalf("missing release-status endpoint: %v", err)
+	}
+	if err := checkCallerFreeze(nil); !errors.As(err, &problem) || problem.Code != "CALLER_COMPARISON_MISSING" {
+		t.Fatal("caller freeze accepted an old server", err)
 	}
 }
 
