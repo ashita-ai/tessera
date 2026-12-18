@@ -175,6 +175,20 @@ async function replay(project) {
   const current = deploy(head, 0);
   assert(current.current);
   assert.deepEqual(current.checked_consumer_commits, [readerPin(head)]);
+  const coverage = (target, commits, pins = {}) => mcp(producer, "release", {
+    section: "readers", contract_id: target, from_contract_ids: [contract.id],
+    consumer_id: services[reader], consumer_commits: commits, ...pins,
+  });
+  const mixed = await coverage(published, [head, base], {
+    expected_sha256: release.receipt.sha256, expected_status: "none",
+  });
+  assert.equal(mixed.status, "missing_commits");
+  assert.deepEqual(mixed.builds.map(b => [b.commit, b.signed_checks]), [[head, 1], [base, 0]]);
+  assert.equal(mixed.builds[1].example_missing_key, release.items[0].attestations[0].statement.verification_key);
+  assert.equal((await coverage(published, [head])).status, "all_recorded");
+  assert.equal((await coverage(published, [head], { consumer_id: services.monitor })).status, "no_obligation");
+  sizes.readers = bytes(mixed);
+  assert(sizes.readers < 1024);
   // Simulate a subsequent publication with one unrelated addition. A
   // deployer still on the original parent skips the signed middle step.
   const later = next.raw.replace("\npaths:\n", "\npaths:\n  /additional:\n    get:\n      responses:\n        '200': {description: ok}\n");
@@ -207,6 +221,8 @@ async function replay(project) {
   const inspect = () => mcp(reader, "release", { section: "rollout", contract_id: final, from_contract_ids: [contract.id] });
   const pending = await inspect();
   assert.equal(pending.outstanding, 1);
+  assert.equal((await coverage(final, [head])).status, "pending");
+  assert.equal((await coverage(published, [head])).status, "publication_held");
   assert.equal(pending.items[0].signed_conditions, 1);
   const rolloutProposal = cli(reader, [...rollout, "show", "--proposal"], 0, "rollout.json");
   assert.equal(rolloutProposal.sha256, pending.proposal.sha256);
@@ -228,6 +244,12 @@ async function replay(project) {
   assert.equal(ready.outstanding, 0);
   assert.equal(ready.review_sha256, closed.review_sha256);
   sizes.rollout = bytes(ready);
+  const directBuilds = await coverage(final, [base, head], { expected_status: closed.review_sha256 });
+  assert.equal(directBuilds.status, "missing_commits");
+  assert.deepEqual(directBuilds.builds, mixed.builds.toReversed());
+  assert.equal(directBuilds.rollout_event_id, ready.items[0].previous_response_id);
+  sizes.rollout_readers = bytes(directBuilds);
+  assert(sizes.rollout_readers < 1200);
   const ship = ["release", "gate", "--service", service, "--environment", "production", "--contract", final,
     "--sha256", direct.receipt.sha256, ...from, ...trusted, "--report", "later.xml", ...tests, "--spec", "later.yaml"];
   assert.equal(cli(producer, ship, 1).code, "RELEASE_REJECTED");
@@ -238,6 +260,9 @@ async function replay(project) {
   cli(reader, [...rollout, "respond", "blocked", "--consumer", services[reader], "--proposal-sha256", rolloutProposal.sha256,
     "--if-response", ready.items[0].previous_response_id]);
   assert.equal(cli(producer, gateDirect, 1).code, "ROLLOUT_REJECTED");
+  const withdrawn = await coverage(final, [head]);
+  assert.equal(withdrawn.status, "blocked");
+  assert.equal(withdrawn.builds[0].signed_checks, 0);
   assert.equal((await compareFrom(published)).receipt.sha256, direct.receipt.sha256);
   console.log(JSON.stringify({ base, head, operation, reader_requests: 10, historical_gate: "pass",
     compatible_reviews: after.blocking_consumers, old_reader: "rejected", updated_reader: "approved",

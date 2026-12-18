@@ -164,6 +164,14 @@ func TestRolloutDirectReview(t *testing.T) {
 			if stale.ScopeCurrent || stale.SHA256 != live.SHA256 || events() != 3 {
 				t.Fatal("failed response changed the review")
 			}
+			sha := strings.Repeat("a", 40)
+			other := strings.Repeat("9", 64)
+			builds := []string{sha, other}
+			coverage, err := c.ReaderCoverage(ctx, id, late, pins, builds)
+			requireOK(t, err)
+			if coverage.Status != "stale_rollout" || coverage.ReviewSHA256 != stale.SHA256 {
+				t.Fatalf("stale scope credited: %+v", coverage)
+			}
 			request.ExpectedReview = live.SHA256
 			if _, err := c.ProposeRollout(p, id, request); !errors.Is(err, domain.ErrConflict) {
 				t.Fatalf("stale preview %v", err)
@@ -188,7 +196,11 @@ func TestRolloutDirectReview(t *testing.T) {
 			if _, err := c.RespondRollout(l, id, approve); err == nil {
 				t.Fatal("missing signed proof accepted")
 			}
-			sha := strings.Repeat("a", 40)
+			coverage, err = c.ReaderCoverage(ctx, id, late, pins, builds)
+			requireOK(t, err)
+			if coverage.Status != "pending" || coverage.RequiredChecks != 1 || coverage.Builds[0].SignedChecks != 0 {
+				t.Fatal(coverage)
+			}
 			report := strings.Repeat("9", 64)
 			proof, err := proposal.Attest(proposal.SHA256, late, "none", report, private, sha)
 			requireOK(t, err)
@@ -200,6 +212,14 @@ func TestRolloutDirectReview(t *testing.T) {
 			requireOK(t, err)
 			policy.TrustedChecks = []coordinator.TrustedCheck{{ConsumerID: late, VerificationKey: key, ReportSHA256: report, ConsumerCommits: []string{sha}}}
 			requireOK(t, final.Verify(publication, policy, final.SHA256))
+			coverage, err = c.ReaderCoverage(ctx, next.Contracts[1].ID, late, pins, builds)
+			requireOK(t, err)
+			if coverage.Status != "missing_commits" || coverage.ReviewSHA256 != final.SHA256 ||
+				coverage.RolloutEventID != final.Review.EventID() || coverage.RequiredChecks != 1 ||
+				coverage.Builds[0] != (coordinator.ReaderBuild{Commit: sha, SignedChecks: 1}) ||
+				coverage.Builds[1] != (coordinator.ReaderBuild{Commit: other, MissingKey: key}) || builds[0] != sha {
+				t.Fatal(coverage)
+			}
 			// The stream contains two proposals, an approval, a block and
 			// a new round of responses. Resolve by exact event position.
 			archive, err := c.RolloutAt(ctx, id, early)

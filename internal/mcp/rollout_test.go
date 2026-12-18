@@ -2,6 +2,7 @@ package mcp
 
 import (
 	"context"
+	"maps"
 	"strings"
 	"testing"
 
@@ -71,5 +72,30 @@ func TestRolloutPinsAndPages(t *testing.T) {
 	call(t, s, "tessera_release", args, &fresh)
 	if fresh.Outstanding != 1 || fresh.Items[0].Response != domain.AckApproved || fresh.Items[0].Previous == "none" {
 		t.Fatal(fresh)
+	}
+	commit := strings.Repeat("a", 40)
+	reader := map[string]any{"section": "readers", "consumer_id": id, "contract_id": b.ID, "from_contract_ids": from.ContractIDs, "consumer_commits": []string{commit}, "expected_status": fresh.ReviewSHA256, "expected_sha256": fresh.Publication.SHA256}
+	var coverage readerPage
+	text = call(t, s, "tessera_release", reader, &coverage)
+	if len(text) > 1024 || coverage.Status != "unsigned" || coverage.OtherOutstanding != 1 || coverage.RequiredChecks != 0 || coverage.Builds[0].SignedChecks != 0 || coverage.Guidance == "" {
+		t.Fatal(text)
+	}
+	for param, values := range map[string][]any{
+		"section": {"rollout", "obligations", "current"},
+		"limit":   {1}, "offset": {1},
+		"expected_sha256": {"wrong"}, "expected_status": {"none", first.ReviewSHA256},
+		"operation": {"Query.sku"}, "from_contract_ids": {[]string{b.ID}},
+		"consumer_commits": {[]string{}, []string{commit, commit}, []string{strings.Repeat("0", 40)}, []string{"HEAD"}, []string{strings.ToUpper(commit)}},
+	} {
+		for _, v := range values {
+			bad := maps.Clone(reader)
+			bad[param] = v
+			call(t, s, "tessera_release", bad, nil)
+		}
+	}
+	for _, param := range []string{"consumer_id", "consumer_commits", "contract_id", "from_contract_ids"} {
+		bad := maps.Clone(reader)
+		delete(bad, param)
+		call(t, s, "tessera_release", bad, nil)
 	}
 }

@@ -955,7 +955,42 @@ deployment pins. MCP cannot grant approval.
 
 If `next_action.signed_check` is present, retain the exact consumer ID, `proposal` reference, `previous_response_id` and `verification_keys`. Check scope and identify the consumer tests. For `verify_signed_check`, collect the signed outputs from the consumer's test job. The owner can [verify them offline](ci-cd.md#require-signed-consumer-checks) before deciding. Never put private keys in tool arguments or messages. A signed assertion says what the signer reported. It cannot establish the adequacy of the tests or grant approval.
 
-For a published contract, ask `tessera_release` for `section: "obligations"` with the exact `consumer_id`. Inspect `attestations[].statement.consumer_commits` to see which consumer revisions the signer says were tested. Missing revisions mean coverage is unknown. Obtain active commits independently and [check those versions at rollout](ci-cd.md#check-the-consumer-versions-in-production). A current registry entry alone cannot establish which clients are deployed.
+### Which deployed builds lack a signed check?
+
+Take the producer baselines and **all** active commits for one consumer
+from the deployment system. Include both revisions during a rolling update.
+Ask `tessera_release` for up to 32 distinct full Git hashes per call.
+
+```json
+{
+  "section": "readers",
+  "contract_id": "C_ID",
+  "from_contract_ids": ["A_ID"],
+  "consumer_id": "CHECKOUT_ID",
+  "consumer_commits": [
+    "1111111111111111111111111111111111111111",
+    "2222222222222222222222222222222222222222"
+  ]
+}
+```
+
+Check `status` first. For `missing_commits`, compare each build's
+`signed_checks` with `required_checks`. Each distinct required public key
+must cover each commit. `example_missing_key` identifies one job to check.
+An absent commit means the result is unknown. A block, pending response,
+stale review or held publication gets no credit. An unsigned approval or
+absence of an obligation gives no build evidence.
+
+Once a rollout review opens, this lookup uses its latest decisions. The
+`obligations` section always describes the original receipt. To detect
+a change between calls, pin `expected_sha256` to the publication digest
+and `expected_status` to the rollout's `review_sha256` or `"none"` if
+there should be no rollout review.
+
+`all_recorded` applies only to the supplied builds and the keys in the
+registry. Other consumers can still block deployment. Independently
+[check keys, reports and deployed versions](ci-cd.md#check-the-consumer-versions-in-production)
+in the deployment gate.
 
 ### Keep proposal bodies out of routine checks
 

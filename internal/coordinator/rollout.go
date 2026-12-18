@@ -290,6 +290,10 @@ func (c *Coordinator) rolloutStatus(ctx context.Context, pub *ReleaseReceipt, co
 	if r == nil {
 		return nil, domain.NotFound("rollout review", contract)
 	}
+	return c.reviewStatus(ctx, pub, contract, r)
+}
+
+func (c *Coordinator) reviewStatus(ctx context.Context, pub *ReleaseReceipt, contract string, r *RolloutReview) (*RolloutStatus, error) {
 	hash, err := r.digest()
 	if err != nil {
 		return nil, err
@@ -381,16 +385,10 @@ func (r *RolloutReview) Verify(pub *ReleaseReceipt, p ReleasePolicy, expected st
 		if !o.Blocking {
 			continue
 		}
-		a := r.decision(o.ConsumerID)
-		if a == nil || a.Response != domain.AckApproved || a.ID == "" || a.Previous == "" ||
-			a.ProposalSHA256 != proposal.SHA256 || a.AuthenticatedBy.KeyID == "" ||
-			a.AuthenticatedBy.TeamID != o.OwnerTeamID || o.OwnerTeamID == "" || a.RespondedAt.IsZero() {
-			return fmt.Errorf("missing rollout approval for %q", o.ConsumerID)
-		}
-		if err := verifyChecks(d, o, a.Previous, proposal.SHA256, a.Attestations); err != nil {
+		o, err := r.approvedObligation(o)
+		if err != nil {
 			return err
 		}
-		o.Satisfied, o.ResponseID, o.Response, o.Attestations = true, a.ID, a.Response, a.Attestations
 		approved = append(approved, o)
 	}
 	if len(approved) != len(r.Decisions) {
@@ -407,4 +405,18 @@ func (r *RolloutReview) Verify(pub *ReleaseReceipt, p ReleasePolicy, expected st
 		}
 	}
 	return nil
+}
+
+func (r *RolloutReview) approvedObligation(o Obligation) (Obligation, error) {
+	a := r.decision(o.ConsumerID)
+	if a == nil || a.Response != domain.AckApproved || a.ID == "" || a.Previous == "" ||
+		a.ProposalSHA256 != r.Proposal.SHA256 || a.AuthenticatedBy.KeyID == "" ||
+		a.AuthenticatedBy.TeamID != o.OwnerTeamID || o.OwnerTeamID == "" || a.RespondedAt.IsZero() {
+		return Obligation{}, fmt.Errorf("missing rollout approval for %q", o.ConsumerID)
+	}
+	if err := verifyChecks(r.Proposal.Document, o, a.Previous, r.Proposal.SHA256, a.Attestations); err != nil {
+		return Obligation{}, err
+	}
+	o.Satisfied, o.ResponseID, o.Response, o.Attestations = true, a.ID, a.Response, a.Attestations
+	return o, nil
 }

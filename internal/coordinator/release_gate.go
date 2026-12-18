@@ -51,7 +51,6 @@ func (c *Coordinator) ReleaseStatus(ctx context.Context, contract string) (*Rele
 
 func (c *Coordinator) ReleaseStatusFrom(ctx context.Context, contract string, from DeploymentBaselines) (*ReleaseStatus, error) {
 	return readSnapshot(ctx, c, func(tx *Coordinator) (*ReleaseStatus, error) {
-		at := time.Now().UTC()
 		r, err := tx.GetReceipt(ctx, store.ReleaseLookup{ContractID: contract})
 		if err != nil {
 			return nil, err
@@ -62,21 +61,11 @@ func (c *Coordinator) ReleaseStatusFrom(ctx context.Context, contract string, fr
 				return nil, domain.Conflict("RELEASE_BASELINE_MISMATCH", err.Error())
 			}
 		}
-		result := &ReleaseStatus{CheckedAt: at, Receipt: r.ReceiptRef, ContractID: contract, ServiceID: d.ServiceID, Environment: d.Environment, Decision: d.Decision, Interfaces: len(d.Interfaces), Holds: []ReleaseHold{}}
-		if err := r.Verify(ReleasePolicy{SHA256: r.SHA256, ContractID: contract}); err != nil {
-			code := "unverified_publication"
-			if d.Decision == "overridden" {
-				code = "override"
-			}
-			result.hold(ReleaseHold{Code: code})
-		}
-		if err := tx.checkActive(ctx, d, result); err != nil {
+		result, err := tx.publicationStatus(ctx, contract, r)
+		if err != nil {
 			return nil, err
 		}
-		if len(result.Holds) == 0 {
-			if err := tx.reassessRelease(ctx, d, result); err != nil {
-				return nil, err
-			}
+		if result.Reassessed {
 			// Once the producer reopens deployment review, the original
 			// receipt alone can never clear a later block. This also covers
 			// clients predating the rollout flag and every sibling contract.
@@ -86,11 +75,35 @@ func (c *Coordinator) ReleaseStatusFrom(ctx context.Context, contract string, fr
 			}
 			if review != nil {
 				result.hold(ReleaseHold{Code: "rollout_required"})
+				result.Current = false
 			}
 		}
-		result.Current = result.Reassessed && len(result.Holds) == 0
 		return result, nil
 	})
+}
+
+// Check the publication in the caller's snapshot. The caller must also
+// account for a separate rollout review, which replaces its approvals.
+func (tx *Coordinator) publicationStatus(ctx context.Context, contract string, r *ReleaseReceipt) (*ReleaseStatus, error) {
+	d := r.Document
+	result := &ReleaseStatus{CheckedAt: time.Now().UTC(), Receipt: r.ReceiptRef, ContractID: contract, ServiceID: d.ServiceID, Environment: d.Environment, Decision: d.Decision, Interfaces: len(d.Interfaces), Holds: []ReleaseHold{}}
+	if err := r.Verify(ReleasePolicy{SHA256: r.SHA256, ContractID: contract}); err != nil {
+		code := "unverified_publication"
+		if d.Decision == "overridden" {
+			code = "override"
+		}
+		result.hold(ReleaseHold{Code: code})
+	}
+	if err := tx.checkActive(ctx, d, result); err != nil {
+		return nil, err
+	}
+	if len(result.Holds) == 0 {
+		if err := tx.reassessRelease(ctx, d, result); err != nil {
+			return nil, err
+		}
+	}
+	result.Current = result.Reassessed && len(result.Holds) == 0
+	return result, nil
 }
 
 func (c *Coordinator) checkActive(ctx context.Context, d ReleaseDocument, s *ReleaseStatus) error {
