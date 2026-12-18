@@ -2,7 +2,7 @@ import { useMemo, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { api, type GraphNode } from "@/lib/api";
-import { ExploreReviewAction } from "./ExploreReview";
+import { ExploreReviewAction } from "./ExploreReviewAction";
 import { TraceCode } from "./TraceCode";
 import { parseLocation, traceExample, traceSearch } from "@/lib/impact";
 import { cachedHealthQuery, initialScanQuery } from "@/lib/explore";
@@ -50,6 +50,8 @@ function ApiPath({ row, providers, canTrace }: { row: ApiRow; canTrace: boolean;
       <div className="space-y-1">
         <Link className="font-semibold text-t1 hover:underline" to={"/contracts?service=" + encodeURIComponent(provider)}>{provider}</Link>
         {row.location && <p>{coordinate(row.location)}</p>}
+        {canTrace && row.location && parseLocation(row.location) && operation.includes("{") && row.location.includes(".rs:") &&
+          <Link className="inline-block py-1 text-accent hover:underline" to={{ search: traceSearch(params, row.location) }}>Trace handler →</Link>}
       </div>
       <div><WatchButton target={target} /></div>
     </div>

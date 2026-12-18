@@ -97,8 +97,12 @@ func (idx *reviewCallerIndex) watchArgumentsForReview(r *Report) {
 			f.watches[op.key] = target(op, path, "")
 		}
 	}
-	if s := r.RouteScan; s != nil && len(s.Removed) != 0 {
+	if s := r.RouteScan; s != nil && len(s.Removed)+len(s.Responses) != 0 {
 		s.watches = map[reviewOperation]*WatchArguments{}
+		for _, route := range s.Responses {
+			op := reviewOperation{route.ServiceName, cmp.Or(route.Operation, route.Route)}
+			s.watches[reviewOperation{route.ServiceName, route.Route}] = target(op, route.SpecPath, route.Location)
+		}
 		for _, route := range s.Removed {
 			op := reviewOperation{route.ServiceName, cmp.Or(route.Operation, route.Route)}
 			s.watches[reviewOperation{route.ServiceName, route.Route}] = target(op, route.SpecPath, route.Location)

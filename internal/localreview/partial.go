@@ -9,11 +9,52 @@ import (
 
 	"github.com/ashita-ai/tessera/internal/domain"
 	"github.com/ashita-ai/tessera/internal/engine/openapi"
+	"gopkg.in/yaml.v3"
 )
+
+// DocumentIssue points to one validation blocker anywhere in the file.
+// The queried operation may be unrelated. Keep raw diagnostics, keys and
+// reference strings out of the projected source indexes.
+type DocumentIssue struct {
+	Kind    string `json:"kind"`
+	Lines   []int  `json:"lines"`
+	Omitted int    `json:"omitted,omitempty"`
+}
+
+const checkDocumentIssue = "Check document_issue.lines in the contract. The blocker can be elsewhere in the file. Validate the whole document again before checking compatibility."
+
+func openAPIIssue(raw string, err error) *DocumentIssue {
+	if err == nil {
+		return nil
+	}
+	var mapping *yaml.TypeError
+	if errors.As(err, &mapping) {
+		if lines := duplicateLines.FindStringSubmatch(mapping.Error()); lines != nil {
+			first, _ := strconv.Atoi(lines[2])
+			second, _ := strconv.Atoi(lines[1])
+			return &DocumentIssue{Kind: "duplicate_key", Lines: []int{first, second}}
+		}
+		return nil
+	}
+	// Without a baseline the reference diagnostic only locates sites.
+	var file File
+	file.diagnoseOpenAPI(err, "", raw)
+	if ref := file.Reference; ref != nil {
+		kind := ref.Kind
+		if kind == "" {
+			kind = "unresolved_schema"
+		}
+		return &DocumentIssue{Kind: kind, Lines: ref.Lines, Omitted: ref.Omitted}
+	}
+	return nil
+}
 
 // Keep diagnostics separate from Diff. A reduced document can never supply
 // a verdict, count as a verified break, or authorize a watch notification.
 type ReferenceSites struct {
+	sibling string
+	Kind    string `json:"kind,omitempty"`
+
 	Side    string `json:"side"`
 	Lines   []int  `json:"lines"`
 	Omitted int    `json:"omitted,omitempty"`
@@ -29,15 +70,24 @@ func (f *File) diagnoseOpenAPI(err error, before, after string) {
 	}
 	baseline := strings.HasPrefix(err.Error(), "parse old ")
 	lines, changes, n := openapi.DiagnoseMissingSchema(before, after, err, baseline)
-	if len(lines) == 0 {
-		return
-	}
-	side := "candidate"
+	side, raw := "candidate", after
 	if baseline {
-		side = "baseline"
+		side, raw = "baseline", before
+	}
+	var sibling string
+	if len(lines) == 0 {
+		sibling, lines = openapi.SiblingReferenceSites(raw, err)
+		if len(lines) == 0 {
+			return
+		}
 	}
 	const limit = 5
 	f.Reference = &ReferenceSites{Side: side, Lines: lines[:min(len(lines), limit)], Omitted: max(0, len(lines)-limit)}
+	if sibling != "" {
+		f.Reference.sibling = sibling
+		f.Reference.Kind = "sibling_component"
+		return
+	}
 	f.Partial = partialChanges(changes, n)
 	if f.Partial != nil {
 		f.Partial.Reason = "unresolved_schema"

@@ -23,7 +23,7 @@ export function ReviewWire({ wire, lead, head, graph }: Props) {
   ), [snapshot.data, snapshot.error, snapshot.isFetchedAfterMount, graph]);
   const coverage = `${scan.packages} Go ${scan.packages === 1 ? "package" : "packages"} scanned`;
   if (!advisory) {
-    return <p role="status">{scan.packages ? `${coverage} · No JSON field changes flagged.` : "No Go packages compared."}</p>;
+    return <p role="status">{scan.packages ? `${coverage} · No separate Go JSON advisories.` : "No Go packages compared."}</p>;
   }
   return (
     <section aria-label="Go JSON changes" className="space-y-2 rounded-lg border border-line-strong bg-amber-dim p-3">
@@ -64,7 +64,9 @@ function ScanIssues({ scan }: { scan: GoJSONScan }) {
       <p role="alert" className="text-amber">
         {scan.error && <>{scan.error} </>}
         {count > 0 && <>{count} scan {count === 1 ? "issue" : "issues"}. </>}
-        Some Go JSON changes may be missing. Check the source and Git base, then choose Check again.
+        {scan.error || scan.issues.some(issue => !issue.codecs?.length && !issue.removed_tags?.length)
+          ? "Some Go JSON changes may be missing. Check the source and Git base, then choose Check again."
+          : "Check the actual payloads. The Go declarations alone cannot establish compatibility."}
       </p>
       {count > 1 && (
         <button type="button" className="py-1 font-medium text-accent hover:underline" aria-expanded={open}
@@ -76,7 +78,32 @@ function ScanIssues({ scan }: { scan: GoJSONScan }) {
         {(open || count === 1) && (
           <ReviewList rows={scan.issues} label="scan issues" placeholder="Search scan issues" filter={filterWireIssues}>
             {(visible) => visible.map((issue, index) => (
-              <p key={index}><code className="select-all text-t1">{issue.location}</code> · {issue.message}</p>
+              <div key={index} className="space-y-1 [overflow-wrap:anywhere]">
+                <p><code className="select-all text-t1">{issue.location}</code> · {issue.message}</p>
+                {issue.codecs?.map(codec => (
+                  <div key={codec.method} className="border-l border-line-strong pl-2">
+                    <p className="font-medium text-t1">{codec.method}{codec.changed && " changed"}</p>
+                    {codec.base && <p>Base · <code className="select-all">{codec.base}</code></p>}
+                    {codec.target && <p>Target · <code className="select-all">{codec.target}</code></p>}
+                    {codec.ambiguous && <p>Multiple declarations. Check build variants.</p>}
+                  </div>
+                ))}
+                {!!issue.removed_tags?.length && (
+                  <div className="space-y-1">
+                    <p className="font-medium text-t1">Removed JSON tags</p>
+                    <ReviewPage rows={issue.removed_tags} label="removed tags">
+                      {tags => tags.map(tag => (
+                        <div key={tag.key}>
+                          <p><code className="select-all text-t1">{tag.key}</code> on {tag.symbol} · Base <code className="select-all">{tag.base}</code></p>
+                          {tag.embedded && <p>Matching tag on {tag.embedded.symbol} at <code>{tag.embedded.declaration}</code> · Embedded at <code>{tag.embedded.embedding}</code>. Verify promotion.</p>}
+                        </div>
+                      ))}
+                    </ReviewPage>
+                    <p>Embedded fields or custom methods may still supply these keys.</p>
+                  </div>
+                )}
+                {(!!issue.codecs?.length || !!issue.removed_tags?.length) && <p>Test both rollout orders and verify the decoded values.</p>}
+              </div>
             ))}
           </ReviewList>
         )}

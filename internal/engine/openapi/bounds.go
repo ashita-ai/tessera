@@ -100,7 +100,7 @@ func (r *resolver) parseBounds(raw map[string]any) map[string]bound {
 			// Swagger 2.0 and OpenAPI 3.0 modify the ordinary limit with
 			// a flag. In 3.1 the two limits apply independently.
 			if x, ok := raw[name]; ok {
-				if r.openAPI31 {
+				if r.jsonSchema2020 {
 					strict := bound{Value: r.boundValue(name, x), Exclusive: true}
 					if !present || strict.tighterThan(b, key == "minimum") {
 						b, present = strict, true

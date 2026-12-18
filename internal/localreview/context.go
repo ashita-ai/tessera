@@ -4,9 +4,9 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
-
 	"regexp"
 	"slices"
 	"strings"
@@ -14,6 +14,7 @@ import (
 
 	"github.com/ashita-ai/tessera/internal/discovery"
 	"github.com/ashita-ai/tessera/internal/domain"
+	"github.com/ashita-ai/tessera/internal/engine/openapi"
 	"github.com/ashita-ai/tessera/internal/sourcefs"
 )
 
@@ -34,30 +35,45 @@ type CheckoutContext struct {
 }
 
 type ContextCoverage struct {
-	ServiceLinks      int `json:"service_links"`
-	Services          int `json:"services"`
-	Specs             int `json:"specs"`
-	InvalidSpecs      int `json:"invalid_specs"`
-	Registrations     int `json:"registrations"`
-	MatchedOperations int `json:"matched_operations"`
-	CallerLinks       int `json:"caller_links"`
-	FilteredEntries   int `json:"filtered_entries"`
+	SDKMethods          int `json:"generated_sdk_methods,omitempty"`
+	MessageDeclarations int `json:"message_declarations,omitempty"`
+	ServiceLinks        int `json:"service_links"`
+	Services            int `json:"services"`
+	Specs               int `json:"specs"`
+	InvalidSpecs        int `json:"invalid_specs"`
+	Registrations       int `json:"registrations"`
+	MatchedOperations   int `json:"matched_operations"`
+	CallerLinks         int `json:"caller_links"`
+	FilteredEntries     int `json:"filtered_entries"`
 }
+
+const sdkNote = "Generated SDK methods describe possible requests only. Check imports and actual invocations before claiming usage."
+
+const pathCheckNote = "Path checks are literal URI comparisons in source. A guard may reject the request. Only the parent operation is registered. Possible requests match a method and path with an unknown destination."
 
 // Project only source coordinates and API identities. Discovery also holds
 // raw manifests, parser diagnostics, environment hints and owner identities.
 type ContextHit struct {
-	Declaration  string `json:"declaration,omitempty"`
-	Source       string `json:"source"`
-	Producer     string `json:"producer"`
-	Operation    string `json:"operation,omitempty"`
-	Route        string `json:"route,omitempty"`
-	Consumer     string `json:"consumer,omitempty"`
-	Call         string `json:"call,omitempty"`
-	Registration string `json:"registration,omitempty"`
-	Handler      string `json:"handler,omitempty"`
-	SpecPath     string `json:"spec_path,omitempty"`
-	ServiceRoot  string `json:"service_root,omitempty"`
+	Issue          *DocumentIssue         `json:"document_issue,omitempty"`
+	SDK            *SDKSurface            `json:"generated_sdk,omitempty"`
+	Message        discovery.MessageCodec `json:"message,omitzero"`
+	RequestHint    string                 `json:"possible_request,omitempty"`
+	InvocationHint string                 `json:"possible_invocation,omitempty"`
+	PathChecks     int                    `json:"path_checks,omitempty"`
+	CheckedPath    string                 `json:"checked_path,omitempty"`
+	CheckLocation  string                 `json:"check_location,omitempty"`
+	CheckFunction  string                 `json:"check_function,omitempty"`
+	Declaration    string                 `json:"declaration,omitempty"`
+	Source         string                 `json:"source"`
+	Producer       string                 `json:"producer"`
+	Operation      string                 `json:"operation,omitempty"`
+	Route          string                 `json:"route,omitempty"`
+	Consumer       string                 `json:"consumer,omitempty"`
+	Call           string                 `json:"call,omitempty"`
+	Registration   string                 `json:"registration,omitempty"`
+	Handler        string                 `json:"handler,omitempty"`
+	SpecPath       string                 `json:"spec_path,omitempty"`
+	ServiceRoot    string                 `json:"service_root,omitempty"`
 }
 
 // OpenRoot confines accesses, including manifest references. Reject links
@@ -99,26 +115,13 @@ func (p *Project) Context(ctx context.Context, query string, limit, offset int) 
 		return nil, errors.New("offset must be nonnegative")
 	}
 	limit = min(limit, 20)
-	result := CheckoutContext{Scope: "working_tree", Commit: p.head, Results: []ContextHit{},
-		Unknowns: []string{"Static evidence only. Dynamic routes, external callers and live traffic may be missing."}}
-	if p.workspace != nil {
-		result.Scope = "workspace"
-		result.Unknowns = append(result.Unknowns, workspaceScopeNote)
-	} else if p.SourceOnly() {
-		result.Unknowns = append(result.Unknowns, directoryScopeNote)
-	} else if p.head != "" {
-		result.Scope = "commit"
-	} else {
-		result.Unknowns = append(result.Unknowns, "Includes untracked source. Review compares tracked files only.")
-	}
-	q := strings.ToLower(strings.TrimSpace(query))
-	var localProducers []string
-	err := p.scanProject(ctx, func(tree fs.FS, found *discovery.AutoDetectResult) {
-		localProducers = result.collect(tree, found, q)
-	})
+	idx, err := p.localContext(ctx)
 	if err != nil {
 		return nil, err
 	}
+	q := strings.ToLower(strings.TrimSpace(query))
+	result := idx.search(q)
+	localProducers := idx.producers
 	if p.server != nil && len(localProducers) > 0 {
 		if len(localProducers) > maxServerContextProducers {
 			localProducers = localProducers[:maxServerContextProducers]
@@ -145,7 +148,9 @@ func (p *Project) Context(ctx context.Context, query string, limit, offset int) 
 				if op != "" && op != "*" {
 					hit.Operation = op
 				}
-				result.add(hit, q)
+				if hit.matches(q) {
+					result.add(hit)
+				}
 			}
 		}
 	}
@@ -186,7 +191,7 @@ func (p *Project) scanAt(ctx context.Context, commit string, visit func(fs.FS, *
 	}
 	var err error
 	if commit != "" {
-		err = WithSnapshot(ctx, p.dir, commit, func(tree fs.FS) error { return scan(&contextTree{ctx: ctx, snapshot: tree}) })
+		err = DiscoverySnapshot(ctx, p.dir, commit, func(tree fs.FS) error { return scan(&contextTree{ctx: ctx, snapshot: tree}) })
 	} else {
 		info, statErr := os.Lstat(p.dir)
 		if statErr != nil || !info.IsDir() {
@@ -210,9 +215,96 @@ func (p *Project) scanAt(ctx context.Context, commit string, visit func(fs.FS, *
 	return nil
 }
 
-func (r *CheckoutContext) collect(tree fs.FS, found *discovery.AutoDetectResult, query string) []string {
+// Keep only the projected local entries for a fixed commit. A search owns its
+// display slices. Live server data and working files must be read again.
+type contextIndex struct {
+	base      CheckoutContext
+	producers []string
+	paths     []pathEntry
+}
+type pathEntry struct {
+	hit      ContextHit
+	requests []discovery.RequestHint
+}
+
+func (p *Project) localContext(ctx context.Context) (*contextIndex, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if p.pinnedContext != nil && p.head != "" && p.pinnedContext.base.Commit == p.head {
+		return p.pinnedContext, nil
+	}
+	if p.pinnedTarget(p.head) {
+		idx, err := p.scanIndexes(ctx, nil)
+		return idx.pinnedContext, err
+	}
+	var index *contextIndex
+	err := p.scanProject(ctx, func(tree fs.FS, found *discovery.AutoDetectResult) {
+		index = p.buildContext(tree, found)
+	})
+	return index, err
+}
+
+func (p *Project) buildContext(tree fs.FS, found *discovery.AutoDetectResult) *contextIndex {
+	result := CheckoutContext{Scope: "working_tree", Commit: p.head, Results: []ContextHit{},
+		Unknowns: []string{"Static evidence only. Dynamic routes, external callers and live traffic may be missing."}}
+	if p.workspace != nil {
+		result.Scope = "workspace"
+		result.Unknowns = append(result.Unknowns, workspaceScopeNote)
+	} else if p.SourceOnly() {
+		result.Unknowns = append(result.Unknowns, directoryScopeNote)
+	} else if p.head != "" {
+		result.Scope = "commit"
+	} else {
+		result.Unknowns = append(result.Unknowns, "Includes untracked source. Review compares tracked files only.")
+	}
+
+	index := &contextIndex{base: result}
+	index.producers = index.collect(tree, found)
+	return index
+}
+
+func (index *contextIndex) search(query string) CheckoutContext {
+	r := index.base
+	r.Unknowns = slices.Clone(r.Unknowns)
+	r.Results = []ContextHit{}
+	for _, hit := range index.base.Results {
+		if query == "" || hit.matches(query) {
+			if query == "" {
+				hit.SDK = nil
+			}
+			r.Results = append(r.Results, hit)
+		}
+	}
+	if query == "" {
+		return r
+	}
+	for _, entry := range index.paths {
+		branch := entry.hit
+		method, _, _ := strings.Cut(branch.Operation, " ")
+		for _, req := range entry.requests {
+			if branch.RequestHint == "" || strings.Contains(strings.ToLower(req.Invocation), query) || strings.Contains(strings.ToLower(req.Request), query) {
+				branch.RequestHint, branch.InvocationHint = req.Request, req.Invocation
+			}
+		}
+		for _, field := range []string{method + " " + branch.CheckedPath, branch.CheckLocation, branch.CheckFunction, branch.RequestHint, branch.InvocationHint} {
+			if strings.Contains(strings.ToLower(field), query) {
+				r.add(branch)
+				break
+			}
+		}
+	}
+	return r
+}
+
+func (index *contextIndex) collect(tree fs.FS, found *discovery.AutoDetectResult) []string {
+	r := &index.base
 	idx := indexReviewCallers(found)
 	r.Coverage = ContextCoverage{Specs: len(found.Specs), InvalidSpecs: len(idx.unreadable), MatchedOperations: len(found.RouteMatches)}
+	r.Coverage.MessageDeclarations = len(found.MessageSites)
+	for _, site := range found.MessageSites {
+		r.add(ContextHit{Source: "message_codec", Producer: site.Service, Declaration: site.Location, Message: site.Message})
+	}
 	matches := map[reviewOperation]domain.RouteMatch{}
 	for _, m := range found.RouteMatches {
 		matches[reviewOperation{m.ServiceName, m.Route}] = m
@@ -225,6 +317,13 @@ func (r *CheckoutContext) collect(tree fs.FS, found *discovery.AutoDetectResult,
 	}
 	r.Coverage.Registrations = len(locations)
 	handlers := discovery.GoRouteHandlers(tree, locations)
+	for loc, span := range discovery.JavaRouteSpans(tree, locations) {
+		handlers[loc] = span.Name
+	}
+	for loc, span := range found.InheritedHandlers {
+		handlers[loc] = span.Name
+	}
+	rust, checks := discovery.RustRouteEvidence(tree, found.RouteLocations)
 	ops := map[reviewOperation][]ContextHit{}
 	for service, routes := range found.RouteLocations {
 		for route, loc := range routes {
@@ -236,6 +335,18 @@ func (r *CheckoutContext) collect(tree fs.FS, found *discovery.AutoDetectResult,
 					row.Route = route
 				}
 			}
+			if span, ok := rust[loc]; ok {
+				row.Handler = span.Name
+				row.PathChecks = len(checks[loc])
+				for _, check := range checks[loc] {
+					branch := row
+					branch.Source = "path_check"
+					branch.CheckedPath = check.Path
+					branch.CheckLocation = fmt.Sprintf("%s:%d", span.File, check.Line)
+					branch.CheckFunction = check.Function
+					index.paths = append(index.paths, pathEntry{branch, check.PossibleRequests})
+				}
+			}
 			k := reviewOperation{service, row.Operation}
 			ops[k] = append(ops[k], row)
 		}
@@ -244,6 +355,16 @@ func (r *CheckoutContext) collect(tree fs.FS, found *discovery.AutoDetectResult,
 		for _, k := range keys {
 			if !slices.ContainsFunc(ops[k], func(hit ContextHit) bool { return hit.SpecPath == file }) {
 				ops[k] = append(ops[k], ContextHit{Source: "contract", Producer: k.service, Operation: k.key, SpecPath: file})
+			}
+		}
+	}
+	// Attach SDK coordinates only to an unambiguous, verified operation
+	// from the same service. Do not manufacture a call or an extra row.
+	for k, rows := range ops {
+		if len(rows) == 1 && rows[0].SpecPath != "" {
+			rows[0].SDK = matchingSDK(found, k)
+			if sdk := rows[0].SDK; sdk != nil {
+				r.Coverage.SDKMethods += len(sdk.Methods)
 			}
 		}
 	}
@@ -259,7 +380,7 @@ func (r *CheckoutContext) collect(tree fs.FS, found *discovery.AutoDetectResult,
 			hit := base
 			hit.Source, hit.Consumer, hit.Call = d.Source, d.Consumer, d.Evidence
 			r.Coverage.CallerLinks++
-			r.add(hit, query)
+			r.add(hit)
 		}
 	}
 	// Service-level dependencies explain architecture without claiming
@@ -276,23 +397,36 @@ func (r *CheckoutContext) collect(tree fs.FS, found *discovery.AutoDetectResult,
 			}
 		}
 		r.Coverage.ServiceLinks++
-		r.add(hit, query)
+		r.add(hit)
 	}
 	if r.Coverage.ServiceLinks > 0 {
 		r.Unknowns = append(r.Unknowns, "Service links without a call site are declarations or inferences. They do not prove an operation was called.")
 	}
 	for _, rows := range ops {
 		for _, hit := range rows {
-			r.add(hit, query)
+			r.add(hit)
 		}
 	}
 	for _, spec := range found.Specs {
 		if len(idx.operations[spec.RelPath]) == 0 {
 			source := "contract"
+			var issue *DocumentIssue
 			if idx.unreadable[spec.RelPath] != nil {
 				source = "unreadable_spec"
+				// Preserve literal coordinates even when full validation failed.
+				// Never add provisional declarations to caller attribution or watches.
+				if spec.Protocol == domain.ProtocolOpenAPI {
+					issue = openAPIIssue(spec.Content, idx.unreadable[spec.RelPath])
+					for operation, sites := range openapi.OperationSites(spec.Content) {
+						for _, site := range sites {
+							if site.MethodLine > 0 {
+								r.add(ContextHit{Source: "unverified_declaration", Producer: spec.ServiceName, Operation: operation, SpecPath: spec.RelPath, Issue: issue, Declaration: fmt.Sprintf("%s:%d", spec.RelPath, site.MethodLine)})
+							}
+						}
+					}
+				}
 			}
-			r.add(ContextHit{Source: source, Producer: spec.ServiceName, SpecPath: spec.RelPath}, query)
+			r.add(ContextHit{Source: source, Producer: spec.ServiceName, SpecPath: spec.RelPath, Issue: issue})
 		}
 	}
 	producerSet := map[string]bool{}
@@ -306,7 +440,7 @@ func (r *CheckoutContext) collect(tree fs.FS, found *discovery.AutoDetectResult,
 	for _, s := range found.Services {
 		if s.Kind == domain.NodeService {
 			r.Coverage.Services++
-			r.add(ContextHit{Source: "service", Producer: s.Name, ServiceRoot: s.RootPath}, query)
+			r.add(ContextHit{Source: "service", Producer: s.Name, ServiceRoot: s.RootPath})
 			addProducer(s.Name)
 		}
 	}
@@ -323,7 +457,7 @@ func (r *CheckoutContext) collect(tree fs.FS, found *discovery.AutoDetectResult,
 func (r *CheckoutContext) finalize(query string, limit, offset int, sourceOnly bool) {
 	slices.SortFunc(r.Results, func(a, b ContextHit) int {
 		return cmp.Or(cmp.Compare(b.rank(query), a.rank(query)), cmp.Compare(a.Producer, b.Producer), cmp.Compare(a.Operation, b.Operation),
-			cmp.Compare(a.Consumer, b.Consumer), cmp.Compare(a.Call, b.Call), cmp.Compare(a.Registration, b.Registration), cmp.Compare(a.SpecPath, b.SpecPath), cmp.Compare(a.Route, b.Route), cmp.Compare(a.Source, b.Source), cmp.Compare(a.Declaration, b.Declaration), cmp.Compare(a.ServiceRoot, b.ServiceRoot), cmp.Compare(a.Handler, b.Handler))
+			cmp.Compare(a.Consumer, b.Consumer), cmp.Compare(a.Call, b.Call), cmp.Compare(a.Registration, b.Registration), cmp.Compare(a.SpecPath, b.SpecPath), cmp.Compare(a.Route, b.Route), cmp.Compare(a.Source, b.Source), cmp.Compare(a.Message.Opcode, b.Message.Opcode), cmp.Compare(a.Message.Name, b.Message.Name), cmp.Compare(a.Declaration, b.Declaration), cmp.Compare(a.ServiceRoot, b.ServiceRoot), cmp.Compare(a.Handler, b.Handler), cmp.Compare(a.CheckedPath, b.CheckedPath), cmp.Compare(a.CheckLocation, b.CheckLocation), cmp.Compare(a.CheckFunction, b.CheckFunction), cmp.Compare(a.PathChecks, b.PathChecks), cmp.Compare(a.RequestHint, b.RequestHint), cmp.Compare(a.InvocationHint, b.InvocationHint))
 	})
 	r.Results = slices.Compact(r.Results)
 	r.TotalMatches = len(r.Results)
@@ -333,8 +467,22 @@ func (r *CheckoutContext) finalize(query string, limit, offset int, sourceOnly b
 	if !sourceOnly {
 		r.NextAction += " Use tessera_watch for an operation."
 	}
+	if slices.ContainsFunc(r.Results, func(h ContextHit) bool { return h.PathChecks > 0 }) {
+		r.Unknowns = append(r.Unknowns, pathCheckNote)
+	}
+	if slices.ContainsFunc(r.Results, func(h ContextHit) bool { return h.Source == "message_codec" }) {
+		r.Unknowns = append(r.Unknowns, "Message codecs are Java enum declarations only. Support, versions and actual messages are unverified. No compatibility watch is available for a codec.")
+		if !slices.ContainsFunc(r.Results, func(h ContextHit) bool { return h.Source != "message_codec" }) {
+			r.NextAction = "Inspect the enum and codec source. Check both encode and decode at the deployed protocol version."
+		}
+	}
+	if slices.ContainsFunc(r.Results, func(h ContextHit) bool { return h.SDK != nil }) {
+		r.Unknowns = append(r.Unknowns, sdkNote)
+	} else if query == "" && r.Coverage.SDKMethods > 0 {
+		r.Unknowns = append(r.Unknowns, "Search by operation or generated SDK method for serializer locations. Generated methods do not establish usage.")
+	}
 	if r.Coverage.InvalidSpecs > 0 {
-		r.Unknowns = append(r.Unknowns, "Some API files could not be parsed. Their operations may be missing.")
+		r.Unknowns = append(r.Unknowns, "Some API files failed validation. Unverified declarations are literal method locations only. Inspect the document before relying on them.")
 	}
 	if r.Coverage.FilteredEntries > 0 {
 		r.Unknowns = append(r.Unknowns, "Some entries were filtered before search because their identifiers or paths were too long or unsafe to display.")
@@ -346,6 +494,10 @@ func (r *CheckoutContext) finalize(query string, limit, offset int, sourceOnly b
 		r.NextAction = "Select a directory with application source or API definitions using --local."
 	case len(r.Results) == 0:
 		r.NextAction = "Retry with a smaller offset or omit offset to start at the first match."
+	case r.Results[0].Issue != nil:
+		r.NextAction = checkDocumentIssue
+	case r.Results[0].Source == "unverified_declaration" || r.Results[0].Source == "unreadable_spec":
+		r.NextAction = "Inspect the contract and resolve its validation error before checking compatibility."
 	case r.NextOffset > 0:
 		r.NextAction = "Continue with next_offset or narrow the query by operation, service, handler or relative file path."
 	}
@@ -353,14 +505,28 @@ func (r *CheckoutContext) finalize(query string, limit, offset int, sourceOnly b
 
 func (h ContextHit) rank(query string) int {
 	score := 0
+	if h.SDK != nil && query != "" && slices.ContainsFunc(h.SDK.Methods, func(m discovery.SDKMethod) bool { return strings.EqualFold(m.Name, query) }) {
+		score = 32
+	}
+	if h.Source == "message_codec" && query != "" {
+		if strings.EqualFold(h.Message.Name, query) || strings.EqualFold(h.Message.Codec, query) || query == fmt.Sprintf("opcode %d", h.Message.Opcode) {
+			return 32
+		}
+	}
 	if query != "" {
-		_, path, _ := strings.Cut(h.Operation, " ")
+		method, path, _ := strings.Cut(h.Operation, " ")
+		if h.CheckedPath != "" && (strings.EqualFold(h.CheckedPath, query) || strings.EqualFold(method+" "+h.CheckedPath, query)) {
+			return 64
+		}
 		switch {
 		case strings.EqualFold(h.Operation, query), strings.EqualFold(h.Route, query), strings.EqualFold(path, query), strings.EqualFold(h.Handler, query):
 			score = 32
 		case strings.Contains(strings.ToLower(h.Operation), query+"/"):
 			score = 16
 		}
+	}
+	if h.Source == "unverified_declaration" {
+		return score - 1
 	}
 	if h.SpecPath != "" {
 		score++
@@ -383,12 +549,12 @@ func safeContextHit(hit ContextHit) bool {
 	if !contextName.MatchString(hit.Producer) || hit.Consumer != "" && !contextName.MatchString(hit.Consumer) {
 		return false
 	}
-	for _, name := range []string{hit.Call, hit.Registration, hit.SpecPath, hit.ServiceRoot, hit.Declaration} {
+	for _, name := range []string{hit.Message.Definition, hit.RequestHint, hit.InvocationHint, hit.CheckLocation, hit.Call, hit.Registration, hit.SpecPath, hit.ServiceRoot, hit.Declaration} {
 		if name != "" && (!fs.ValidPath(name) || strings.Contains(name, "\\")) {
 			return false
 		}
 	}
-	for _, v := range []string{hit.Producer, hit.Consumer, hit.Operation, hit.Route, hit.Call, hit.Registration, hit.Handler, hit.SpecPath, hit.ServiceRoot, hit.Declaration} {
+	for _, v := range []string{hit.Message.Definition, hit.Message.Codec, hit.Message.Name, hit.Message.Direction, hit.RequestHint, hit.InvocationHint, hit.CheckedPath, hit.CheckFunction, hit.CheckLocation, hit.Producer, hit.Consumer, hit.Operation, hit.Route, hit.Call, hit.Registration, hit.Handler, hit.SpecPath, hit.ServiceRoot, hit.Declaration} {
 		// /@me is a common route segment. Reject URL authorities,
 		// credentials, query strings and addresses elsewhere.
 		if len(v) > 256 || strings.ContainsAny(v, "?#=") || strings.Contains(v, "://") ||
@@ -399,18 +565,57 @@ func safeContextHit(hit ContextHit) bool {
 	return true
 }
 
-func (r *CheckoutContext) add(hit ContextHit, query string) {
+func (r *CheckoutContext) add(hit ContextHit) {
 	if !safeContextHit(hit) {
 		r.Coverage.FilteredEntries++
 		return
 	}
-	match := query == ""
-	for _, v := range []string{hit.Producer, hit.Consumer, hit.Operation, hit.Route, hit.Call, hit.Registration, hit.Handler, hit.SpecPath, hit.ServiceRoot, hit.Declaration} {
-		if !match && strings.Contains(strings.ToLower(v), query) {
-			match = true
+	r.Results = append(r.Results, hit)
+}
+func (hit ContextHit) matches(query string) bool {
+	if hit.SDK != nil {
+		for _, m := range hit.SDK.Methods {
+			if strings.Contains(strings.ToLower(m.Name), query) || strings.Contains(strings.ToLower(m.Definition), query) || strings.Contains(strings.ToLower(m.Serializer), query) {
+				return true
+			}
 		}
 	}
-	if match {
-		r.Results = append(r.Results, hit)
+	if hit.Source == "message_codec" && strings.HasPrefix(query, "opcode ") {
+		return query == fmt.Sprintf("opcode %d", hit.Message.Opcode)
 	}
+	if query == "" {
+		return true
+	}
+	for _, v := range []string{hit.Message.Definition, hit.Message.Codec, hit.Message.Name, hit.Message.Direction, hit.RequestHint, hit.InvocationHint, hit.CheckedPath, hit.CheckFunction, hit.CheckLocation, hit.Producer, hit.Consumer, hit.Operation, hit.Route, hit.Call, hit.Registration, hit.Handler, hit.SpecPath, hit.ServiceRoot, hit.Declaration} {
+		if strings.Contains(strings.ToLower(v), query) {
+			return true
+		}
+	}
+	return false
+}
+
+type SDKSurface struct {
+	Methods []discovery.SDKMethod `json:"methods"`
+	Omitted int                   `json:"omitted,omitempty"`
+}
+
+// Filter locations independently. An unsafe path should not suppress the
+// underlying contract or an unrelated caller.
+func matchingSDK(found *discovery.AutoDetectResult, k reviewOperation) *SDKSurface {
+	items := found.SDKMethods[k.service][k.key]
+	if len(items) == 0 {
+		return nil
+	}
+	var result SDKSurface
+	for _, m := range items {
+		if len(result.Methods) >= 4 || !safeContextHit(ContextHit{Producer: k.service, Handler: m.Name, Declaration: m.Definition, Call: m.Serializer}) {
+			result.Omitted++
+			continue
+		}
+		result.Methods = append(result.Methods, m)
+	}
+	if len(result.Methods) == 0 {
+		return nil
+	}
+	return &result
 }

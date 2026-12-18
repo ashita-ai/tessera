@@ -3,7 +3,7 @@ import { Link, useSearchParams } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { api } from "@/lib/api";
 import { cn, extractErrorMessage } from "@/lib/utils";
-import { impactHandoff, lineLabel, parseLocation, responseDifferences, traceOptions, tracePage, traceSearch, type ImpactHit, type ImpactQuery, type ImpactReport } from "@/lib/impact";
+import { impactHandoff, lineLabel, parseLocation, referenceTrail, responseDifferences, traceOptions, tracePage, traceSearch, type ImpactHit, type ImpactQuery, type ImpactReport, type PathCheck, type ResponseRead } from "@/lib/impact";
 import { CopyIcon } from "@/components/shared/Icons";
 import { useToast } from "@/components/shared/Toast";
 import { WatchButton } from "./OperationWatches";
@@ -22,10 +22,56 @@ function Coordinate({ file, children }: { file: string; children: string }) {
     className="font-mono text-accent hover:underline">{children}</Link>;
 }
 
-function Evidence({ hit }: { hit: ImpactHit }) {
+function ReadEvidence({ read, site }: { read: ResponseRead; site: string }) {
+  const origin = read.client_call ?? site;
+  return (
+    <div className="mt-2 space-y-1 border-l-2 border-accent/40 pl-3">
+      {read.client_call && <p>Client call · <Coordinate file={read.client_call}>{lineLabel(site, read.client_call)}</Coordinate></p>}
+      {read.body !== read.client_call && <p>{read.client_call ? "Result" : "Response body"} · <Coordinate file={read.body}>{lineLabel(origin, read.body)}</Coordinate></p>}
+      <p>Possible read of <code className="font-semibold text-t1">{read.field}</code> ·{" "}
+        <Coordinate file={read.location}>{lineLabel(origin, read.location)}</Coordinate>
+      </p>
+      {read.method && <p>Calls <code>{read.method}()</code>{read.optional_method ? " with optional chaining" : ""}.</p>}
+      {read.destructured && <p>Destructures this key.</p>}
+      {read.fallback && <p>Fallback for {read.fallback === "nullish" ? "null or undefined" : "undefined"}.</p>}
+    </div>
+  );
+}
+
+function PathChecks({ checks, file, omitted, input }: {
+  checks: PathCheck[]; file: string; omitted?: number; input: ImpactQuery;
+}) {
+  return (
+    <section className="mt-3 rounded-lg border border-line bg-bg p-3" aria-label="Path checks">
+      <h3 className="font-semibold text-t1">Path checks · {checks.length + (omitted ?? 0)}</h3>
+      <p className="mt-1 text-t2">A guard can reject a request. Follow the line numbers from the handler to each comparison.</p>
+      <ul className="mt-2 divide-y divide-line">
+        {checks.map(check => {
+          const selected = input.file === file && input.line === check.line;
+          return <li key={check.path + ":" + check.line}
+            aria-current={selected ? "location" : undefined}
+            className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 py-2 aria-[current=location]:bg-accent-dim">
+            <Coordinate file={file + ":" + check.line}>{check.path}</Coordinate>
+            <span className="flex flex-wrap items-center gap-1">
+              <code>{check.function}</code>
+              {check.via?.map((line, i) => <span key={i}>
+                <Coordinate file={file + ":" + line}>{String(line)}</Coordinate> →{" "}
+              </span>)}
+              <Coordinate file={file + ":" + check.line}>{"L" + check.line}</Coordinate>
+            </span>
+          </li>;
+        })}
+      </ul>
+      {!!omitted && <p>{omitted} more checks omitted. Search by path in tessera_context.</p>}
+    </section>
+  );
+}
+
+function Evidence({ hit, input }: { hit: ImpactHit; input: ImpactQuery }) {
   const problem = ["conflict", "invalid", "ambiguous"].includes(hit.contract_state);
   const registration = hit.registrations?.[0]?.location;
   const write = hit.handler_write;
+  const hints = hit.registrations?.flatMap(reg => reg.path_checks?.filter(c => c.possible_requests?.length) ?? []) ?? [];
   return (
     <article className={cn("rounded-xl border bg-bg-raised", problem ? "border-amber/50" : "border-line-strong")}>
       <header className="flex flex-wrap items-center justify-between gap-3 border-b border-line p-4">
@@ -57,19 +103,47 @@ function Evidence({ hit }: { hit: ImpactHit }) {
         <div className="min-w-0 space-y-4">
           {!!hit.registrations?.length && <div>
             <h3 className={eyebrow}>Implementation</h3>
-            {hit.registrations.map(({ location, handler }) => <div key={location} className="space-y-1">
+            {hit.registrations.map(({ location, handler, path_checks, omitted_checks }) => <div key={location} className="space-y-1">
               {handler && <><code className="font-semibold text-t1">{handler.name}</code>
                 <p><code>{handler.file}:{handler.start}–{handler.end}</code></p></>}
               <p>Registered at <Coordinate file={location}>{location}</Coordinate></p>
+              {handler && !!path_checks?.length &&
+                <PathChecks file={handler.file} checks={path_checks} omitted={omitted_checks} input={input} />}
             </div>)}
           </div>}
-          {hit.contracts?.map(({ path, declarations, definition, valid }) => {
+          {!!hit.response_keys?.length && <div>
+            <h3 className={eyebrow}>Go response keys</h3>
+            {hit.response_keys.map(key => <div key={key.location + key.field} className="mb-2 space-y-1">
+              <p>{key.optional ? "Optional " : key.declared ? "Declared " : ""}<code className="font-semibold text-t1">{key.field}</code>{key.json_type && ` (${key.json_type})`} · <Coordinate file={key.location}>{key.location}</Coordinate></p>
+              {key.writer && <p>Writer call · <Coordinate file={key.writer}>{key.writer}</Coordinate></p>}
+              <p>Encoded at <code>{key.encode}</code></p>
+            </div>)}
+            {!!hit.omitted_response_keys && <p>{hit.omitted_response_keys} more keys omitted.</p>}
+          </div>}
+          {hit.contracts?.map(spec => {
+            const { path, declarations, definition, valid, document_issue: issue } = spec;
+            const trail = referenceTrail(spec, input);
             const differences = responseDifferences(declarations ?? []);
             return <div key={path}>
               <h3 className={eyebrow}>Contract{!valid && <span className="text-amber"> · failed validation</span>}</h3>
               {definition ? <Coordinate file={path + ":" + definition.start}>
                 {path + ":" + definition.start + (definition.end !== definition.start ? "–" + definition.end : "")}
               </Coordinate> : <code className="text-t1">{path}</code>}
+              {trail.length > 0 && <div className="mt-2 flex flex-wrap items-center gap-1" role="group" aria-label="Component references">
+                <span>Follow $ref</span>
+                {trail.map((location, i) => (
+                  <span key={i}>→ <Coordinate file={location}>{lineLabel(i ? trail[i-1] : path, location)}</Coordinate></span>
+                ))}
+              </div>}
+              {issue && <div className="mt-2 rounded-lg bg-amber-dim p-2">
+                <p className="font-medium text-amber">Document issue · {issue.kind === "duplicate_key" ? "Duplicate key" :
+                  issue.kind === "sibling_component" ? "Unresolved file reference" : "Unresolved schema"}</p>
+                <div className="flex flex-wrap gap-x-2">
+                  {issue.lines.map((line, i) => <Coordinate key={i} file={path + ":" + line}>{"Line " + line}</Coordinate>)}
+                  {!!issue.omitted && <span>and {issue.omitted} more</span>}
+                </div>
+                <p>This can affect validation even when the issue is in another operation.</p>
+              </div>}
               {declarations?.map((site, i) => (
                 <div key={i} className="mt-2 flex flex-wrap items-center gap-1">
                   <span className="mr-2">
@@ -88,18 +162,35 @@ function Evidence({ hit }: { hit: ImpactHit }) {
         </div>
         <div className="min-w-0">
           <h3 className={eyebrow}>Possible callers</h3>
-          {!hit.call_sites.length && <p>No direct caller found. Check other repositories and live traffic.</p>}
+          {hints.length > 0 && <section className="mb-4" aria-label="Possible requests">
+            <p>These requests match the method and path. Check the configured base URL to confirm the destination.</p>
+            <ul className="mt-2 divide-y divide-line">
+              {hints.map((c, i) => <li className="space-y-1 py-2" key={i}>
+                <code className="font-semibold text-t1">{c.path}</code>
+                {c.possible_requests?.map(({ request, invocation }, j) => <p key={j}>
+                  {invocation && <><Coordinate file={invocation}>{invocation}</Coordinate> →{" "}</>}
+                  <Coordinate file={request}>{request}</Coordinate>
+                </p>)}
+                {!!c.omitted_requests && <p>{c.omitted_requests} more possible requests omitted.</p>}
+              </li>)}
+            </ul>
+          </section>}
+          {!hit.call_sites.length && !hints.length && <p>No direct caller found. Check other repositories and live traffic.</p>}
           <ul className="divide-y divide-line">
             {hit.call_sites.map(site => <li className="py-2 first:pt-0" key={JSON.stringify(site)}>
               <p className="font-semibold text-t1">{site.consumer}</p><Coordinate file={site.location}>{site.location}</Coordinate>
-              {site.possible_read && (
-                <div className="mt-2 space-y-1 border-l-2 border-accent/40 pl-3">
-                  <p>Response body · <Coordinate file={site.possible_read.body}>{lineLabel(site.location, site.possible_read.body)}</Coordinate></p>
-                  <p>Possible read of <code className="font-semibold text-t1">{site.possible_read.field}</code> ·{" "}
-                    <Coordinate file={site.possible_read.location}>{lineLabel(site.location, site.possible_read.location)}</Coordinate>
-                  </p>
-                </div>
-              )}
+              {!!site.client_calls?.length && <div className="mt-2 space-y-1 border-l-2 border-accent/40 pl-3">
+                <p>Imported client calls</p>
+                {site.client_calls.map(file => <p key={file}><Coordinate file={file}>{lineLabel(site.location, file)}</Coordinate></p>)}
+                {!!site.omitted_client_calls && <p>{site.omitted_client_calls} more calls omitted.</p>}
+                <p className="text-t3">Field usage at these calls is unknown.</p>
+              </div>}
+              {site.possible_read && <ReadEvidence site={site.location} read={site.possible_read} />}
+              {!!site.additional_reads?.length && <details className="mt-2">
+                <summary className="cursor-pointer text-accent">More possible reads ({site.additional_reads.length})</summary>
+                {site.additional_reads.map((read, i) => <ReadEvidence key={i} site={site.location} read={read} />)}
+                {!!site.omitted_reads && <p className="mt-2">{site.omitted_reads} more reads omitted.</p>}
+              </details>}
             </li>)}
           </ul>
           {!!hit.omitted_sites && <p className="mt-2 text-t3">{hit.omitted_sites} additional {hit.omitted_sites === 1 ? "location" : "locations"} omitted.</p>}
@@ -161,7 +252,22 @@ function TraceResults({ input, session }: { input: ImpactQuery; session: string 
         <span role="status">{range.start}–{range.end} of {report.total_matches}</span>
         <button className={action} disabled={!range.next} onClick={() => setOffset(range.next ?? 0)}>Next</button>
       </div>}
-      {report.results.map(hit => <Evidence key={JSON.stringify([hit.service, hit.operation])} hit={hit} />)}
+      {report.status === "unresolved" && report.dynamic_path && (
+        <section aria-label="Candidate routes" className="space-y-2 rounded-lg border border-amber/30 bg-amber-dim p-4 [overflow-wrap:anywhere]">
+          <h3 className="font-semibold text-amber">Check path segment {report.dynamic_path.segment}</h3>
+          <p>{report.dynamic_path.consumer} builds the URL at <Coordinate file={report.dynamic_path.call}>{report.dynamic_path.call}</Coordinate>.
+            {" "}These {report.dynamic_path.service} routes fit the pattern. Check which one receives the request.</p>
+          <ul className="divide-y divide-line">
+            {report.dynamic_path.candidates.map(candidate => (
+              <li className="flex flex-wrap justify-between gap-2 py-1" key={candidate.route}>
+                <code>{candidate.route}</code>
+                <Coordinate file={candidate.registration}>{candidate.registration}</Coordinate>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+      {report.results.map(hit => <Evidence key={JSON.stringify([hit.service, hit.operation])} hit={hit} input={input} />)}
       <p className="font-medium text-t1">{report.status === "located" && !report.results.some(hit => hit.handler_write && !hit.handler_write.named_in_success_response)
         ? "Check the listed callers against the proposed change. A call alone cannot prove which fields the client needs."
         : report.next_action}</p>
@@ -196,7 +302,7 @@ export function TraceCode({ session, location, example, onTrace, workspace }: {
       {text && !input && <p role="alert" className="text-amber">Enter a project-relative path and an optional positive line number.</p>}
       {input && text.trim() === location ? <TraceResults key={revision} input={input} session={session} /> :
         <div className="space-y-2">
-          <p>Find operations from a caller, registration, Go or Python handler, or an OpenAPI, Protobuf or GraphQL operation. Omit the line to scan the file.</p>
+          <p>Find operations from a caller, registration, handler, Rust path check, or an OpenAPI, Protobuf or GraphQL operation. Omit the line to scan the file.</p>
           {example && <button className="text-left text-accent hover:underline" onClick={() => { setText(example); onTrace(example); }}>Try <code>{example}</code> →</button>}
         </div>}
     </section>

@@ -4,6 +4,65 @@ Start with the question “If I change this field, who could break?” An agent 
 
 [Try a complete example](../getting-started/first-review.md) with one broken caller and an unchanged operation for comparison.
 
+## Start from a shell
+
+An agent with shell access can get the same preflight JSON as a local MCP session. In the [bookshop checkout](../getting-started/first-review.md), try these checks.
+
+```sh
+tessera preflight
+tessera preflight -f text services/storefront/client.ts:4
+tessera preflight services/storefront/client.ts:4 --expected-base "$(git rev-parse HEAD)"
+tessera preflight --head HEAD --freeze
+```
+
+The last command needs a commit with a parent. Use `--local DIR` to select another project. Paths are relative to its root. Use `--limit` to show 1–10 results. Stage new files before review. A failed gate prints the report to stdout and exits nonzero. A passing gate can still accompany a source warning or an unresolved location.
+
+JSON is the default. The text view uses the same comparison, result limits and exit status. For a located working-tree query, `impact.query_tracked` indicates whether Git tracks the queried file in the index. If false, the current contents can supply a local trace while being absent from review. Other files in the trace can have different tracking status.
+
+For a line query, inspect `impact`, `matched_review.matched_total` and `matched_review.other_findings`. A location can have zero matches while another change fails the repository gate. Rerun without a location to find it. To page through evidence in a shell, use `tessera review -f brief --finding ID` with the same comparison options.
+
+### Check a caller, handler and control together
+
+In the [bookshop](../getting-started/first-review.md), check the storefront’s `title` read, the catalog handler and a second operation you expect to stay unchanged.
+
+```sh
+tessera preflight -f text services/storefront/client.ts:4 services/catalog/main.py:4 services/catalog/main.py:8
+```
+
+For MCP, pass the following arguments to `tessera_preflight`. Use `locations` on its own, without a top-level `file` or `line`.
+
+```json
+{
+  "locations": [
+    {"file": "services/storefront/client.ts", "line": 4},
+    {"file": "services/catalog/main.py", "line": 4},
+    {"file": "services/catalog/main.py", "line": 8}
+  ]
+}
+```
+
+In `mode: batch`, read `locations` in request order. The first two rows have status `breaking` and share a finding ID. Look it up once in `matched_review.findings`. The authors row is `located` with zero matches. Pass the matching `watch_targets` entry directly to `tessera_watch`. Look for `control_operation` and verify that `control.status` is `unchanged`. If a row is `unresolved`, investigate the missing evidence before using it as a control. The repository gate still fails.
+
+A request can trace up to eight distinct locations in one source scan. Omit a row’s line to trace the file. The comparison and source trace read working files separately, so rerun after concurrent edits. A commit selection pins both. In a source-only workspace there is no review or gate. With server enrichment enabled, `server_status` summarizes the shared lookup. Each operation lists its own matching consumers.
+
+Each watch target carries the reviewed `expected_base` and either a selected history `commit` or an `expected_head` assertion. A batch can suggest a control from another location you supplied. It uses the first tracked location that resolves to a different operation on the same service, has a unique base match, and passes a check of the whole operation. A read of a different field on the affected endpoint is insufficient. Verify the suggestion against the actual watch. Uncommitted files can change between calls even with the same baseline. The control stays out of the exported watch rule.
+
+The limit applies per location to operations and finding IDs. Counts include matches beyond the display limit. Each row has its own `impact` and `matched_total`. The shared review counts each matching finding once, with `other_findings` for the rest of the comparison. To see more operations, call `tessera_impact` with the location and its `impact.next_offset` on the same tree.
+
+## Follow the checkout where the agent starts
+
+For a user-wide entry, first check that your client starts a separate stdio process inside each project's directory. Generate the entry with the installed binary.
+
+```sh
+tessera mcp --git-root --print-config
+```
+
+The generated command keeps `["mcp", "--git-root"]` as its arguments. Tessera resolves the enclosing Git worktree once when the client launches it. Starting in a subdirectory still covers the whole checkout. Starting outside Git fails without scanning the launch directory. Restart the connection when switching projects. Changing directories in a tool's shell leaves the existing connection on its original checkout.
+
+To verify a connection, run `git rev-parse HEAD` in the intended checkout and pass the result as `expected_base` to `tessera_preflight`. A mismatch means the agent should stop and reconnect. Two worktrees can share a commit, so also check a known local edit when available.
+
+For clients with a fixed launch directory, Docker mounts, pinned comparisons or multiple inputs, configure explicit paths per project instead. A fixed path in user-wide settings sends every project to the same checkout.
+
 ## Connect a checkout
 
 In the checkout the agent should read, run the following command with the installed binary.
@@ -28,6 +87,8 @@ The command prints JSON with absolute paths and exits. Review the paths before s
 If the client accepts `mcpServers`, merge just the `tessera` entry into its settings. Keep existing servers. Otherwise enter `command` and each `args` item separately in its stdio settings. Restart the client connection and look for `tessera_preflight`. The client runs the process and sends JSON-RPC over standard input. Running the command without `--print-config` in a terminal waits for those messages.
 
 This configuration reads one directory selected at startup. It works offline without importing a map, opening a database or starting the application. Git is required for comparisons. A directory without a local commit offers preflight, context and impact. Restart the client after creating the first commit to enable Git tools. For a fixed comparison, add `"--base", "origin/main", "--head", "HEAD"` to the arguments. Tessera resolves explicit revisions at startup. Without `--head`, context and review reread local files on each call. Without either flag, the baseline follows local `HEAD`.
+
+To catch a stale connection, pass the full SHA you expect as `expected_base` to `tessera_preflight`, `tessera_review` or `tessera_watch`. A mismatch stops the check before a freeze can pin the wrong base. The assertion leaves revision selection to the configured comparison or `commit`. For a history row use its `base_commit`. The base assertion alone cannot verify the target. For a watch, pass `expected_head` to check a full commit SHA or `working_tree` to require a working comparison. Recheck after working files change.
 
 Try this prompt on a clean repository.
 
@@ -111,23 +172,32 @@ Start with **`tessera_preflight`** as the one-call entry point, then drill down 
 | When | Tool | Arguments |
 |---|---|---|
 | Starting any check (1-call entry point) | `tessera_preflight` | Pass `{"file":"services/catalog/routes.go","line":42}` for impact plus correlated diff findings and ready `watch_targets`, or `{}` to review tracked changes (and recent breaking history on a clean tree). Accepts optional `commit`, `freeze` and `limit` (1–10, default 5). |
+| [Checking several locations](#check-a-caller-handler-and-control-together) | `tessera_preflight` | Pass `locations` with up to eight file and optional line pairs. Match each row’s `finding_ids` to the shared review. |
 | At a specific line (drill-down) | `tessera_impact` | Pass `{"file":"services/catalog/routes.go","line":42}`. Omit the line to see all direct matches for the file. |
-| Searching the repo | `tessera_context` | Start with `{}` or narrow by `{"query":"GET /books"}`. Search service names, operations, files and supported Go handler symbols. |
+| Searching the repo | `tessera_context` | Start with `{}` or narrow by `{"query":"GET /books"}`. Search service names, operations, files and supported Go or Rust handler symbols. |
 | For one operation | `tessera_watch` | Pass `service` and `operation` from the producer side (or copy an entry from `watch_targets`). Add a `control_operation` to test an expected unaffected neighbor in the same comparison. |
 | With a clean tree (full list) | `tessera_history` | `{"limit":3}` ranks recent contract edits, Go JSON changes and missing HTTP registrations. Look in `history.entries`. |
 | After editing (full brief) | `tessera_review` | `{}` checks the configured comparison. Use `{"commit":"<full head_commit>"}` for a pair returned by `tessera_preflight` or `tessera_history` in this process. |
 | To test a [compatibility freeze](ci-cd.md#test-a-contract-freeze) | `tessera_preflight` or `tessera_review` | Pass `{"freeze":true}` on each check. The first working-tree freeze pins the base commit for this process. A listed historical comparison keeps its own pair. Check `freeze`, `gate`, `status` and `coverage` together. |
 | To verify more callers | `tessera_review` | Repeat the comparison with `finding_id` set to the finding's `id`. `limit` and `offset` now apply to evidence. |
 
-`tessera_context`, `tessera_impact`, `tessera_history` and `tessera_review` accept `limit` (1–20, default 5) and `offset` (default 0). Use `next_offset` for the next page. Counts cover the full comparison. Refresh from page one if working files change. A history request considers up to 100 local first-parent pairs within 30 seconds. Check `compared_count`, `incomplete_count` and `truncated`. A shallow clone can have no available pairs. Paging keeps the same ranked history window even if `HEAD` moves. Start again with `offset: 0` to refresh it.
+`tessera_context`, `tessera_impact`, `tessera_history` and `tessera_review` accept `limit` (1–20, default 5) and `offset` (default 0). Use `next_offset` for the next page. Counts cover the full comparison. Refresh from page one if working files change.
+
+For a review, pass `next_arguments` directly to `tessera_review`. In a repository preflight, start with `review.next_arguments`. The arguments preserve the selected commit, baseline, freeze mode and any finding ID. A finding ID stays stable when callers change. The separate `review_id` covers the ranked findings, evidence beyond the preview, provisional hints, revisions, coverage and gate. An edit that leaves the report unchanged can keep the same ID.
+
+To inspect a single finding, pass its ID as `finding_id` and the original `review_id` as `expected_review`. For a location preflight use `matched_review.review_id`. Keep the same comparison and freeze mode. On a mismatch discard earlier pages and request the first page again without `expected_review`. The CLI equivalent is `tessera review -f brief --offset 5 --expected-review "$review_id"` for a default five-item page. Repeat any revision and gate flags on each call.
+
+A history request considers up to 100 local first-parent pairs within 30 seconds. Check `compared_count`, `incomplete_count` and `truncated`. A shallow clone can have no available pairs. Paging keeps the same ranked history window even if `HEAD` moves. Start again with `offset: 0` and no route cursor to refresh it.
 
 ### Find a removed HTTP registration
 
-1. Inspect `history.route_search`. Tessera looks for disappearing routes in changed Go, Java, JavaScript, TypeScript and Python files. It compares both service snapshots for up to three of the newest candidate pairs. A move within one service can leave the same route available.
+1. Inspect `history.route_search`. Tessera looks for disappearing routes in changed Go, Java, JavaScript, TypeScript and Python files. Changes to literal Go response keys or their JSON types can also trigger a check, as can removed or newly optional fields in a tagged struct. A declaration alone cannot establish that a route uses the type. Tessera compares both service snapshots for up to three of the newest candidate pairs. A move within one service can leave the same route available.
 2. Compare `checked_pairs` with `candidate_pairs`. If `limited` is true, some checks were skipped. Zero candidates with `limited: true` means the search was unavailable. The search has an 18-second budget inside the history deadline, with limits of 4,096 file versions, 2 MiB per file and 64 MiB total.
-3. For a row with `missing_registrations`, pass `head_commit` as `commit` to `tessera_review`. If `example.rule` is `REGISTRATION_MISSING`, include `example.finding_id` as `finding_id` to jump to the evidence. Check the previous provider and callers before deciding how to respond.
+3. Look for `recent_history.unchecked_routes` in preflight or `history.unchecked_routes` on the first history page. It holds unverified commit pairs separately from findings. Pass the first `preflight_arguments` item directly to `tessera_preflight`. It selects a commit and verifies its parent. Check both SHAs in the result. The CLI equivalent is `tessera preflight --head <commit> --expected-base <expected_base>`.
+4. For additional pairs, pass `unchecked_routes.next_arguments` to `tessera_history` in the same session. Read the returned `unchecked_routes.preflight_arguments` and follow `next_arguments` until absent. The cursor keeps the original candidate list even if the branch advances. Refreshing history can invalidate it. Replaying a pair leaves the original search counts intact.
+5. For a row with `missing_registrations`, pass `head_commit` as `commit` to `tessera_review`. If `example.rule` is `REGISTRATION_MISSING`, include `example.finding_id` as `finding_id` to jump to the evidence. Check the previous provider and callers before deciding how to respond.
 
-History can miss changes to mounts, ownership or dynamic routes. An empty list cannot establish compatibility. For a specific revision, start a local session with `--head <commit>` and use `tessera_review` directly. Add `freeze: true` to fail the gate on missing registrations.
+Rows with `removed_response_keys`, `response_keys_made_optional`, `changed_response_types`, `new_response_reads`, `new_route_calls` or `response_maps_unresolved` also support replay with `commit` and `example.finding_id`. A helper edit alone may escape candidate selection. History can miss changes to mounts, ownership or dynamic routes. An empty list cannot establish compatibility. For a specific revision, start a local session with `--head <commit>` and use `tessera_review` directly. Add `freeze: true` to fail the gate on missing registrations.
 
 For a contract edit, read `breaking_count` and `warning_count` separately. A warning can warrant a test even if the gate passes. A missing warning count means zero. If the entry includes `example`, you can open one concrete finding in the same MCP session.
 
@@ -157,7 +227,95 @@ Substitute the file and one-based line from your checkout. In a local source pre
 | `located` | Check `matched_by`, handler range and caller locations. Shared handlers can serve several operations. Pass `watch_arguments` to `tessera_watch` when available. |
 | `conflict` | Compare the repeated OpenAPI path or method lines. For example, if only one copy lists a 503 response, inspect the handler's timeout branch and test both clients before combining the entries. |
 | `incomplete` | Verify which contract owns the operation and repair parse errors before trusting a watch. |
-| `unresolved` | Retry without `line` or search with `tessera_context`. A missing match says nothing about safety. |
+| `unresolved` | Check `dynamic_path` for candidate registrations. Retry without `line` or search with `tessera_context`. A missing match says nothing about safety. |
+
+For an unresolved line with `dynamic_path`, inspect the client request at `call`. Count path segments from one after the leading slash. For example, in `/orders/{id}/assign/{kind}`, segment 4 might be `team` or `user`. Compare the runtime value with the listed registrations. These candidates never establish a caller or generate a watch. The diagnostic covers a single varying literal on one service, with two to five possible registrations and no explicit host or environment binding.
+
+### Compare request logs with source
+
+Use `tessera_context` when a log or trace tool has supplied **aggregate counts** for a single service, environment and time window. Group only request completion events by registered route template, method and status. A request can produce many other log lines. Keep missing route labels in a separate group per status. Avoid raw URLs, identifiers, headers and log messages. Tessera makes no telemetry queries and stores no counts.
+
+```json
+{
+  "traffic": [
+    {"service":"catalog","route":"GET /books/{id}","status":200,"count":240},
+    {"service":"catalog","route":"GET /books/{id}","status":404,"count":3},
+    {"service":"catalog","route":"GET /books/{id}","status":503,"count":2},
+    {"service":"catalog","route":"POST /books","status":202,"count":12},
+    {"status":401,"count":8}
+  ]
+}
+```
+
+Send 1–100 groups. Include the method once in `route`. Use `service` to narrow to a known local producer. Omit search and pagination arguments. Results group identical service and route pairs, preserve counts by status, and reference zero-based input indices in `rows`. Unmatched values are omitted from the response.
+
+- `matched` counts records with one candidate registration. `parameter_shape` allows different names in brace parameters. A literal ID does not match a parameter.
+- `ambiguous` counts records with several candidates. Check service ownership before attributing a call.
+- `unmatched` counts labeled records with no local registration. Check the deployed SHA, proxy rewrites and gaps in discovery.
+- `without_route` counts records lacking a route label. Investigate why instrumentation lacks a label separately.
+
+When the sample contains HTTP 5xx responses, check `server_errors.records` and `unlocated_records`. Unlocated records lack a unique, usable registration in the selected source. Pass `server_errors.preflight_arguments` directly to `tessera_preflight` in the same session when present. This checks up to eight distinct registration lines, ordered by descending 5xx count with ties in input order. `omitted_locations` counts additional sites. When routes share a line, preflight asks for enough results to include the other registrations there, up to ten per location. Match each error group by producer and operation. A neighboring result can have zero errors. If a location has `impact.next_offset`, call `tessera_impact` with the same file and line and that offset to continue. A suggested watch control can be unchanged in Git and still be failing in the logs.
+
+For a pinned comparison, start the local MCP server with `--base <old-sha> --head <new-sha>` and add `"compare_base":true`. An unmatched route with a single registration in the base returns `base_registration` and `watch_arguments`. Pass these arguments to `tessera_watch` and add an unaffected `control_operation` on the same service. Verify both SHAs. The `baseline_only` count is a subset of `unmatched`.
+
+The counts describe the submitted records. Duplicate events, sampling and suppression of routine successes can distort rates. Confirm deployment and logging coverage before claiming a regression. This lookup neither establishes a caller dependency nor changes a review decision.
+
+
+### Follow a request through an Axum dispatcher
+
+One registration can serve several paths. For example, a handler for `POST /parcel/{op}` can pass `uri.path()` to a function that checks `"/parcel/ship"`. Try these requests in a project with that structure.
+
+1. Search `tessera_context` for `{"query":"POST /parcel/ship"}`. A `path_check` result lists the parent operation, registration, handler, checked path and comparison location. Keep the parent key for watches. The overview reports the number of checks on its registration.
+2. Pass the comparison's file and line to `tessera_impact`. Follow `registrations[].path_checks[].via` in order from the handler to the comparison. All these lines belong to the handler file. A comparison may be a guard that rejects the request. Check the return and an unrelated branch.
+3. Inspect `possible_requests` for a matching method and path. A typed reqwest client can build a URL with `join` using a literal or a formatted segment supplied by a method invocation. Check that the configured base URL points to this service before attributing the call. A match on this evidence alone has status `incomplete`. These hints never add caller links or change a contract verdict.
+
+Tracing covers simple, named Axum handlers with a `Uri` parameter and up to two same-file forwarding calls. It looks for literal equality checks and match arms. Client hints cover sibling Rust files with explicit client and URL fields and at most one forwarding method. Arbitrary data flow, macros, runtime branches and traffic remain unverified. Impact shows up to 12 checks and three possible requests per check. Search by concrete path or trace a specific line to prioritize it.
+
+### Find operations that reference a shared OpenAPI component
+
+Pass a line inside a reusable schema, response, parameter, header, media type or request body to `tessera_impact`. For example, in Apache Iceberg at `e9d67625c`, try the definition of `CommitTableRequest`.
+
+```json
+{"file":"open-api/rest-catalog-open-api.yaml","line":4499}
+```
+
+Two operations reference this schema. The table update points to it at line 1202. The transaction operation goes through `CommitTransactionRequest`. Follow `contracts[].reference_lines` in order, first line 1630 and then 4543. Both results have `matched_by: ["contract_component"]`. This revision fails contract validation, so treat the locations as leads. No operation watch is available until the document validates.
+
+If several files in one directory refer to a shared file, query the shared file by itself to see the referring operations. Add a line to narrow the result to a component definition the scanner found. For `sibling_reference`, follow `reference_lines` in the referring document, then `sibling_lines` in the queried file when present. A file-only lookup can match a literal spelling even if the file is missing. The status remains `incomplete`. **A passing gate cannot verify edits confined to a shared fragment.** Bundle each revision with its own dependencies before comparing the contracts.
+
+When a tracked fragment changes, review checks unchanged YAML and JSON contracts in the same directory for references to that file. `SHARED_COMPONENT_CHANGED` reports one coverage gap per shared file, including an example in the referring document. This check works at file level, so even a documentation edit can trigger it. Inspect the edited line to narrow the search. The default gate leaves this advisory and reports `incomplete`. Strict freeze blocks until the gap is addressed. Contracts that also changed already receive the normal comparison.
+
+The trace shows one path of up to 16 literal references per operation and document. It can cross one sibling boundary. The scanner considers standalone `components` maps in ordinary YAML and JSON inputs, up to 2 MiB per file and 8 MiB of fragment candidates per scan. It does not read files named by pointers or fetch remote documents. Path-level parameters, alias targets, nested resource IDs, arbitrary JSON pointers and links through examples are outside this trace. A reference to a schema alone cannot tell you which properties a client reads.
+
+### Find an operation in a rejected document
+
+Search `tessera_context` by method and path. A result with `source: "unverified_declaration"` points to a literal OpenAPI method even if the document failed validation. Trace its `declaration` with `tessera_impact` and check for duplicate paths or methods. A document may need bundling if its references live in other files. Keep the document blocked until it validates. These coordinates do not establish contract ownership or a caller.
+
+Look for `document_issue` on the context result or an impact result’s `contracts` entry. Its `lines` locate a duplicate key, a missing local schema reference or an unresolved sibling component. A blocker can be anywhere in the document, including an unrelated endpoint. Fix the file and repeat the lookup. Some validation errors have no line hint.
+
+### Trace a Java REST handler
+
+In addition to Spring mappings, Tessera recognizes concrete classes directly extending `BaseRestHandler` or implementing `RestHandler` that return a literal `List.of(new Route(...))` from `routes()`. The full project scan can also follow up to eight abstract parents in the same service, using explicit imports or local package names. A registration can lead to a unique `prepareRequest` implementation or to a method implementing an abstract hook returned by the parent. The parent may handle some requests itself.
+
+One handler may implement several methods, including GET and HEAD. Check each separately. The full scan can join short path expressions made from literals and uppercase `static final String` fields in the same class or an explicitly imported class. Check a registration’s `route_constants` in `tessera_impact`. Trace a listed field line to find the operations that use it. Look for `matched_by` containing `route_constant`.
+
+Tessera only looks for imported constants in uniquely named Java files already seen in the service. It reads up to 8 MiB of those files per service. Method calls, object conversions, ambiguous declarations and wildcard imports can leave gaps. Single-file history checks can miss inherited registrations or path constants. Replay a specific commit for a full scan.
+
+When a pinned discovery snapshot exceeds 512 MiB, Tessera retries without common media, font and archive extensions. The same size and entry limits apply. Use the relevant source subtree if the remaining inputs are still too large.
+
+### Trace a generated Python SDK method
+
+When coverage includes `generated_sdk_methods`, search `tessera_context` for an operation or a Python method such as `Books.get_book`. The overview omits per-method details. A match can include up to four entries in `generated_sdk.methods`. Pass either the definition or the serializer location to `tessera_impact` to trace the corresponding operation. Check `omitted` for additional methods.
+
+This lookup recognizes OpenAPI Generator classes with literal `param_serialize` calls and direct forwarding from the primary method. It requires a unique validated contract for the same service and operation. Generated bindings show what the client can request. Check imports, method calls and real assertions separately. A generated test with only a docstring and `pass` exercises nothing.
+
+### Follow a Java message to its codec
+
+For a native protocol, try `tessera_context` with `{"query":"opcode 7"}`, the enum constant or a codec symbol. An exact decimal opcode lookup keeps 1 separate from 10. The scanner recognizes Java enum tables with literal opcode, request or response direction and a static codec member, in files assigned to a service. It retains up to 4,096 declarations. A build file alone does not establish a service.
+
+Check the returned `declaration` and, when available, `message.codec_declaration`. The latter requires a unique static field in the same package or an explicitly imported class within that service. A placeholder codec may reject every message. Verify encoding, decoding and support for both deployed versions separately. These declarations do not create HTTP registrations, callers, compatibility verdicts or watches.
+
+### Interpret source coordinates
 
 The tool uses physical source coordinates. It recognizes direct call and registration lines, supported same-package Go handlers, decorated Python endpoints, explicit OpenAPI path and method declarations, Protobuf RPCs and GraphQL root fields. A shared Protobuf file can declare methods on different services. Each result uses the original file’s physical lines and the fully qualified method name. A matching method and path establish a route link only. Shared schemas, helpers, aliases, generated code and dynamic calls can be missed. A spec-only file lookup also works for other supported protocols. Each operation shows up to five locations of each kind, prioritizing the requested caller and distinct consumers. Search the operation in `tessera_context` for more call sites.
 
@@ -183,6 +341,74 @@ The three locations identify the request, response body and property access. Tra
 
 In `tessera_review`, look for `possible_read` on the caller evidence for an affected top-level property of a documented JSON success response. These locations refer to the **base revision**. Check the caller with a complete response where the property is absent or null. The hint cannot establish runtime usage, change `field_usage` or narrow the gate.
 
+For JavaScript and TypeScript calls, Tessera also follows one same-file helper that passes the URL straight to global `fetch`. A literal method, a simple options factory and certain forwarded option spreads can identify the verb. A rewritten URL or an unknown method can leave the call unresolved. Verify the client actually reads a field before claiming that a change breaks it.
+
+### Follow an imported HTTP client
+
+In the Tessera checkout, trace the line containing `usePendingReviews(detail?.service.id)` in `frontend/src/pages/ServiceDetailPage.tsx`. The service page imports `api`, passes a callback to TanStack Query and reads a property on the result. Follow the coordinates in the trace.
+
+| Evidence | What to check |
+|---|---|
+| `call_sites[].location` | The HTTP request in the client module |
+| `possible_read.client_call` | The component's call or query function reference |
+| `possible_read.body` | The result variable or destructured query data |
+| `possible_read.location` | The top-level property access, here `service` |
+| `response_keys` | A matching Go response key, its declaration or literal, and its encoder, when available |
+
+Try the adjacent `detail?.interfaces?.length` line. It uses the same HTTP operation and a different field. Removing only `service` produces an advisory for the first read. On the second read it counts under `other_findings` when the field is unambiguous. A freeze still fails for the repository. A property read is a lead for a test. It does not prove how the client behaves when the property disappears.
+
+A shared request may have multiple readers. The requested line takes priority. Inspect `additional_reads` and `omitted_reads` on a call site for the rest of the sample. Impact uses the selected source tree. Review uses the base revision for caller evidence. A watch labels the revision with `evidence_from`. These hints do not change the watch rule or its signal.
+
+After a direct `const book = await response.json()`, Tessera can follow consecutive bindings such as `const id = book.id` and a final `return book.title`. It stops at a transformation, mutation or branch.
+
+When a page calls an imported client, trace `client_calls` to the HTTP request at `call_sites[].location`. A `client_call` match can lead from a Vue component or JavaScript or TypeScript function through one imported method to a handler. A call alone cannot establish which response fields the page uses. Follow `possible_read` separately for field evidence. An impact result shows up to four client calls per HTTP site, with the queried one first. Use `omitted_client_calls` to check for more.
+
+This works with named imports and default exports of simple objects, including shorthand methods that call Axios. For Vue, Tessera checks one inline script block. Template expressions, external scripts and multiple script blocks are outside this check. Imports must resolve within one service using a relative path or a literal wildcard mapping in `jsconfig.json` or `tsconfig.json`. Dynamic bundler aliases and conflicting mappings can leave gaps.
+
+The scanner follows one named import within a service. It supports relative paths and simple wildcard paths from a literal JSON `tsconfig.json`. It recognizes an exported async function returning a fetch response's JSON, or an exported arrow function or object method forwarding a JSON helper. Consumers can await the call or destructure `data` from a simple TanStack `useQuery`. Transformations, dynamic keys, re-exports, conflicting bindings, nested callbacks, generated clients and ambiguous paths can leave gaps. The search inspects up to 512 tokens from a binding, collects up to 16 reads per binding and retains up to 64 per HTTP call. The displayed sample shows up to four per site.
+
+### Check a Go response map
+
+Trace the literal keys or declared fields of a Go JSON response in `response_keys`. Start with `location` and `encode`. For a struct, `declared: true` identifies a field declaration. A separate `writer` points to the call to a helper when available. An `optional` field may be absent. A declaration cannot establish what a particular request returned.
+
+Tessera follows a top-level `json.NewEncoder(w).Encode` in a `net/http` handler or one same-package writer helper, including a forwarded HTTP 200 status. It recognizes literal string-keyed maps, struct literals, and simple results from methods on the handler or a concrete field of its receiver. A single-use local variable can connect the result to the writer. The check covers up to 128 top-level keys. Custom encoders, ambiguous embedding, interface dispatch, dynamic keys and complex control flow can leave gaps.
+
+For Gin, start from a direct method such as `r.GET` on an engine created by `gin.New` or `gin.Default`, or on a `*gin.Engine` parameter. Tessera joins literal group prefixes, including nested groups, before matching clients. An unknown group prefix leaves a coverage gap. For example, `api := r.Group("/api")` followed by `api.GET("/books", list)` registers `GET /api/books`. Trace one named or inline handler that writes a direct HTTP 200 with `c.JSON`. Literal `gin.H`, string-keyed maps and supported structs can supply keys. Multiple handlers, competing writers or an escaped context can prevent a match. A `HEAD` operation never inherits JSON body fields from a shared `GET` handler.
+
+* `GO_RESPONSE_KEY_REMOVED` means the old response had a key the new one lacks. Read the base and target locations. A matching `possible_read` can help select a test. Run the old client against a complete response from the new handler and check an unchanged operation.
+* `GO_RESPONSE_TYPE_CHANGED` means a key survived but its JSON value changed type. For example, an old integer reader can reject `"42"` even when the request succeeds. Check `evidence[].base_type` and `target_type`, then exercise both rollout orders with complete responses. Verify the decoded value even if the decoder accepts `null`. Try [Return a list](../bookshop.html?case=array) in the offline demo. The key survives, but the storefront calls a string method on an array.
+* `GO_RESPONSE_KEY_MADE_OPTIONAL` means a previously unconditional key gained `omitempty` or `omitzero`. Test both an empty value and a populated one. Try **Omit empty title** in the [offline demo](../bookshop.html). Both requests return HTTP 200, yet the old storefront fails when the server leaves out the key.
+* `GO_RESPONSE_MAP_UNRESOLVED` and `GO_RESPONSE_TYPE_UNRESOLVED` mean the route remains but its previous response can no longer be compared. Inspect both versions before judging compatibility.
+
+For literal values in `map[string]any`, `map[string]interface{}` and `gin.H`, `json_type` describes the outer JSON value. Byte slices encode as strings. Integers and floats both count as numbers. Nested edits, variables, conversions, shadowed built-ins and custom encoders can leave gaps. An unknown type on either side skips the type check for that key.
+
+The coverage counters `response_maps_compared` and `response_maps_unresolved` include structs. Check `removed_response_keys`, `response_keys_made_optional` and `changed_response_types` for field counts. Only previously recognized responses on surviving routes qualify. Each of these findings blocks a freeze. An `any` watch returns `source_hint` for a key change and `incomplete` for a lost comparison. A breaking-only watch checks contracts.
+
+### Check a call to a new route
+
+A client can switch to a new route while its old route still works. For example, a search page can switch from `GET /search` to `GET /search/page`. The old client may work with both servers, yet deploying the new client first can return a 404.
+
+`NEW_ROUTE_CALL` links an edited client line to a newly registered route on a known provider without a matching contract. Both `evidence[].candidate_call.call` and `registration` point to the updated revision. Tessera checks the changed lines on the target side of the Git diff and samples one call per consumer and operation. A parameter rename, a line number shift or a new registration alone is insufficient. Dynamic routes can still serve the request.
+
+Run the new client against the old server and assert the response body. Keep one unrelated operation as a control. Try `watch_arguments` in an `any` watch. Look for `new_registration`, candidate call sites and the new registration location. The rollout advisory alone passes a freeze. Check `new_route_calls` in coverage and history. History checks selected pairs and can miss new files and client languages. Replay a specific commit for a full comparison.
+
+### Test a new client against the previous server
+
+`GO_RESPONSE_READER_FIRST` links a newly detected JavaScript or TypeScript read to a top-level key added to a Go response in the same comparison. Trace `evidence[].candidate_read` from `call` through `possible_read` to `key`. These locations all refer to the updated code. The outer `base` points to the previous response. `new_response_reads` counts distinct client services and fields per route. Tessera samples one read for each pair. Check fallback behavior explicitly.
+
+A compatible addition can pass both gates while this advisory still warrants a rollout test. An `any` watch includes up to five `candidate_reads`, separate from its original call sites. A simultaneous contract change takes priority over the source hint in `signal`. History looks for new Go keys alongside client edits in selected commits. Replay a specific commit to check it directly.
+
+Choose **book.name** in the [rollout test](../bookshop.html#rollout) or run the same check with Go, Git and Node 22 from a built checkout.
+
+```sh
+shop=$(node scripts/bookshop-demo.mjs --example reader)
+./bin/tessera preflight --local "$shop" -f text --freeze services/storefront/client.ts:4
+node --experimental-strip-types "$shop/try.mjs"
+node --experimental-strip-types "$shop/try.mjs" --base
+```
+
+The updated client renders the book when both keys are present. With the previous server, it receives HTTP 200 and throws `TypeError`. Try a fallback to the old field before shipping the client first.
+
 ### Check a response key before deleting it
 
 A route match establishes the HTTP method and path. A caller may also use a field the contract never names. Trace the exact line of a Python dictionary assignment such as `result["progress"] = progress`. On a matched route with a supported OpenAPI success schema, `handler_write` compares the literal key with explicitly named top-level response properties.
@@ -193,13 +419,15 @@ This optional check uses simple JSON success objects. It skips ambiguous ownersh
 
 ### Read a large review
 
-When paging through a committed comparison, keep the same local MCP session, revision pair and `freeze` value. Tessera can reuse the most recent comparison to open evidence without scanning both revisions again. A change of revision or freeze mode starts a fresh comparison. Working-tree reviews always read current tracked files, even when the baseline is frozen.
+When paging through a committed comparison, keep the same local MCP session, revision pair and `freeze` value. Tessera can reuse the most recent comparison to open evidence without scanning both revisions again. An unsupported Go encoding still leaves the result incomplete even when Tessera reuses its evidence. Failed package reads and failed route scans are retried. A change of revision or freeze mode starts a fresh comparison. Working-tree reviews always read current tracked files, even when the baseline is frozen.
 
 When more than five breaking changes are detected, `breaking_rules` summarizes the most frequent rules across all pages. Each entry gives the `rule`, its full `count` and a `finding_id` for one ranked example. Use that ID in `tessera_review` with the same comparison and freeze settings. A change to the same field across several operations can produce multiple findings. Use the caller evidence separately to assess impact.
 
 The summary lists up to five rules. `other_breaking_rules` counts additional rule types. Follow `next_offset` on the original list for the full set. Single-finding requests omit the summary. In **Review changes**, choose a rule to narrow the files and search within a file by operation, field or rule. The gate and the copied brief still describe the whole comparison.
 
 ### Verify a missing route
+
+A `REGISTRATION_MISSING` finding may include `possible_move` when one named handler has a single registration in each version and its method or path changed. The handler name and source file must match in the same service. Compare `base_handler` and `target_handler` and follow the updated `registration`. Run a request from the original client and one from a migrated client. Check the method, request body, permissions and returned values. A matching name cannot prove equivalent behavior. The finding ID, caller evidence and watch still describe the original registration. Its removal still blocks a freeze.
 
 On a `REGISTRATION_MISSING` finding, look for `test_reference` in `evidence`. Its `target` names a line in a changed test file on the candidate side. Read the assertion before deciding whether the removal was intentional. For example, a test might explicitly expect 404. A test mention is separate from a caller, and it cannot make a freeze pass. [See how test references are sampled](ci-cd.md#review-changes-in-http-handlers).
 
@@ -220,11 +448,42 @@ For example, a broken reference in billing could hide a new 128-character name l
 
 Hints never count as confirmed breaks. Their absence gives no assurance of compatibility. Repair the contract and rerun the complete comparison before shipping.
 
+### Check the next fix
+
+Run `tessera repair -f text` in a Git checkout or call `tessera_repair` in a local MCP session. Both read the same tracked comparison as review. Neither edits the project or runs tests. The first three tasks include a source lead and a test to try. If the answer is long, request `limit: 1`. The gate and delta always cover all findings.
+
+1. Check the baseline and gate. Follow the first `finding_id` into `tessera_review` with the same commit and freeze policy, and supply `review_id` as `expected_review`. Use a finding’s `watch_arguments` to test the operation with a control.
+2. Exercise both orders. For `consumer_first`, keep the existing provider behavior while readers learn both shapes. For `provider_first`, first add support to the provider while preserving older clients. Test rollback too. These are proposed sequences. Confirm the deployed versions separately.
+3. Change the code. Submit the returned `recheck_arguments` directly to `tessera_repair`. The session retains the two most recent distinct repair comparisons. It stores identifiers in memory. A new session requires a fresh comparison. Use the same baseline and policy.
+
+Look for the operation in `watch_arguments.operation` or the task’s own `operation`. A shared warning can show several `example_operations`. Page through its review evidence to check the rest. Test search skips groups with no single operation.
+
+If many blocked contracts reference the same sibling file, the short plan shows one example per revision and delta state. `other_blocked_contracts` counts the other files in that group. Check `unresolved_reference.side` and `lines` in the example. The full review and delta retain every finding, and a focused `finding_id` still works for each file. Resolving one reference can reveal further blockers.
+
+To find existing tests, pass `{"tests":true}` to `tessera_repair` or run `tessera repair --tests -f text`. The optional search reads tracked Go, Python, JavaScript and TypeScript test files from the candidate revision. It looks for the exact method and path in each displayed task. A literal may belong to a fixture or a different service. Dynamic URLs and concrete IDs in place of path parameters can be missed.
+
+Check each candidate’s `basis`. A JavaScript `suite_title` or `test_title` and a standalone `route_literal` can help locate tests. Within each file Tessera prefers a `method_call` such as `client.get("/books")` or an adjacent `method_and_path` pair. A call may configure a mock. Read the assertion and run the test before claiming coverage.
+
+Check `test_search` for skipped files. The search reads up to 128 eligible files, 256 KiB each and 4 MiB total, and returns at most three sites per route. In a trusted checkout at the same revision, use a Go candidate’s `cwd` and `argv` as separate arguments without shell interpolation. Verify that the named test actually ran and asserted the affected behavior. Test matches never change the gate.
+
+For a shell workflow, save a JSON snapshot outside the checkout. The first command can return a failing exit status and still write the complete comparison.
+
+```sh
+before=$(mktemp)
+tessera repair --freeze --snapshot > "$before"
+# After editing the tracked files
+tessera repair --freeze --since "$before" -f text
+```
+
+Use the same `--base` for both calls. To compare two proposed commits, specify that base explicitly and change `--head`. When present, `tracking_key` keeps a new reader or call identifiable across line shifts. Other tasks use `finding_id`. A resolved finding means the scanner no longer reports it. A new coverage gap can hide a problem, so missing findings are counted as unverified when the current scan is incomplete. After an incomplete scan, newly visible findings are also unverified.
+
+A `possible_read` can include a recognized method, a nullish fallback (`??`) or a destructuring default. A default applies to undefined values only. Optional chaining on a method receiver cannot protect a caller from a value of the wrong type. Synthetic fields illustrate the JSON shapes with invented values. Repeat the test with complete responses and assert what each reader actually receives.
+
 ### Check one operation
 
-If `tessera_review` returns `findings[i].watch_arguments`, pass that object to `tessera_watch`. The service and operation come from the baseline, so you can check a deleted handler. Keep `spec_path` when present. It can distinguish two versions of the same API.
+If `tessera_review` returns `findings[i].watch_arguments`, pass that object to `tessera_watch`. For deleted handlers the service and operation come from the baseline. A newly registered operation uses the candidate. Keep `spec_path` when present. It can distinguish two versions of the same API.
 
-- If the review selected a `commit` from history, add the same `commit` to the arguments. For a configured range, use the same session and omit `commit`.
+- Keep the entire object. For history it includes the selected `commit`. For a configured range it includes `expected_head` so a different target with the same base is rejected. Use the same session. A standalone `tessera_impact` trace has no review comparison to carry over.
 - Compare `base_commit` and `head_commit` in both replies. Working files are read again on each request. A working-tree freeze can pin an older baseline after a new commit. To reproduce that range, start a session with the original `--base`.
 - Several findings can concern one operation. Check each distinct set of arguments once per comparison. A missing `watch_arguments` means Tessera could not offer a single target for that finding. Inspect the evidence for shared types, other operations and coverage gaps.
 
@@ -277,6 +536,16 @@ EOF
 **Read `gate` independently.** It mirrors the CLI exit policy across the whole comparison. A Go JSON rename or a missing registration can warrant review even when the gate passes. `--fail-on-wire` is an opt-in CLI policy for Go JSON findings and gaps. A missing caller is inconclusive. Static evidence cannot establish which versions run in production.
 
 A finding includes a rule, finding ID, summary, suggested action and up to three initial evidence items. A `response` links a decoder to a request. A `handler` places a decoder inside a registered function. Verify it reads the request body. Locations for `call`, `registration` and `decode` refer to the base. `target` refers to the candidate. Use `other_evidence` to decide whether to retrieve more. Use the full `tessera review --routes -f json` for raw diagnostics and all findings.
+
+For a `GO_JSON_GAP` with `custom_codec` evidence, inspect the method at `base` and `target`. A changed Go JSON or text method can alter the wire format even when all tags stay the same. Tessera lists edited methods first and flags ambiguous declarations. It compares the methods directly on tagged models, including local alias receivers. Changes confined to helpers or dependencies can escape this check. Exercise the full request in both rollout orders and assert decoded values. A successful HTTP status can hide a zero value.
+
+A `removed_json_tag` on a coverage gap points to a previously declared JSON key and its Go field in the base revision. Inspect the embedded types and custom methods before treating it as a removal. They can still supply the same key. This evidence leaves the comparison incomplete and does not generate a synthetic field test.
+
+With route scanning enabled, look for `embedded` on the removed tag. Start at `embedding` on the updated struct and follow `declaration` to the matching tag. Both locations refer to the tracked target. For example, an old `Book.Title` tag can reappear on `details.Info.Title` after `Book` embeds `*details.Info`. Test a populated pointer and a nil pointer with the previous reader. Confirm whether the field is promoted and what value the client receives.
+
+This lookup follows one anonymous imported field into the same Go module. It checks up to eight imports and 32 MiB of package source. It skips competing embeddings, named nesting, ambiguous matches and custom codecs. Missing evidence cannot prove that a field disappeared.
+
+A `wire_codec` match connects a method on an exported Go struct to operations that reference its type. Check the exact handler and call sites. A `type_reference` on the gap points to a candidate registration. A watch can report `incomplete` when this link crosses Go packages. The link cannot establish that the method runs for a particular payload or build variant.
 
 A source call establishes the operation only. For response field changes, read `evidence[].field_usage`. The value `declared` requires an exact `used_fields` entry for that consumer, producer and operation in the base revision’s `tessera.yaml`. Otherwise the read remains `unverified`. Check the reader and test it against a response without the field. Neither label changes the contract verdict.
 

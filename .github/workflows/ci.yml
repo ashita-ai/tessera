@@ -35,6 +35,8 @@ jobs:
           cache-dependency-path: frontend/package-lock.json
       - working-directory: frontend
         run: npm ci && npm run lint && npm run typecheck && npm test && npm run build
+      - name: Walk through the offline bookshop demo in Chrome
+        run: node frontend/browser/bookshop.mjs
       - name: Check that frontend build leaves internal/ui/dist untracked
         run: |
           changes=$(git status --porcelain --untracked-files=all -- internal/ui/dist)
@@ -100,8 +102,15 @@ jobs:
         run: go test -race -count=1 ./...
       - name: Build static binary
         run: make build && bin/tessera --version
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22'
+      - name: Compare the static map with requests from the frontend client
+        run: node --experimental-strip-types scripts/check-client.mjs
       - name: Test user installation and the documented first review
         run: bash scripts/check-bookshop.sh
+      - name: Verify the demo against live Go responses and local Tessera reports
+        run: node scripts/bookshop-demo.mjs --check
       - name: Prepare disposable repo for GitHub Action smoke test
         run: |
           repo="${RUNNER_TEMP}/action-smoke"

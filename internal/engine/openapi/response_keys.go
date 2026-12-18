@@ -38,7 +38,7 @@ func responseKeys(root map[string]any, ep *parsedEndpoint) ResponseKeySet {
 	version, _ := root["openapi"].(string)
 	_, swagger := root["swagger"]
 	if ep.method == "HEAD" || root["jsonSchemaDialect"] != nil ||
-		(!swagger && !strings.HasPrefix(version, "3.0.") && !strings.HasPrefix(version, "3.1.")) {
+		(!swagger && !supportedOpenAPI.MatchString(version)) {
 		return unknown
 	}
 	item := asMap(asMap(root["paths"])[ep.path])

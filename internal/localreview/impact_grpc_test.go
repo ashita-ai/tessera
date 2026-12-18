@@ -328,3 +328,89 @@ app.get("/orders", async (req, res) => {
 		t.Fatalf("expected handler match + web caller: %+v", jsRep.Results[0])
 	}
 }
+
+func TestInheritedJavaRegistrationImpact(t *testing.T) {
+	p := newRangeFixture(t)
+	p.write("tessera.yaml", "service: receipts\n")
+	p.write("src/main/java/api/Root.java", `package api;
+public abstract class Root extends BaseRestHandler {
+ public RestChannelConsumer prepareRequest(RestRequest req, Client c) {
+   return perform(req,c);
+ }
+ protected abstract RestChannelConsumer perform(RestRequest req,Client c);
+}`)
+	const file = "src/main/java/api/Receipts.java"
+	p.write(file, `package api;
+class Receipts extends Root {
+ public List<Route> routes() {
+  return List.of(new Route(POST, "/receipts"));
+ }
+ public RestChannelConsumer perform(RestRequest req,Client c) {
+  return accept(req);
+ }
+}`)
+	p.save()
+	project, err := NewProject(t.Context(), p.dir, "HEAD", "", false, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := readContext(t, project, "POST /receipts", 5)
+	if r.TotalMatches != 1 || r.Results[0].Handler != "perform" || r.Results[0].Registration != file+":4" {
+		t.Fatal(r)
+	}
+	impact, err := project.impactAt(t.Context(), "", file, 7, 5, 0)
+	if err != nil || impact.Total != 1 || !slices.Contains(impact.Results[0].MatchedBy, "handler") || impact.Results[0].Operation != "POST /receipts" {
+		t.Fatal(impact, err)
+	}
+}
+
+func TestJavaConstantImpactAndWatch(t *testing.T) {
+	p := newRangeFixture(t)
+	p.write("tessera.yaml", "service: books\n")
+	const fields = "src/main/java/api/Paths.java"
+	const file = "src/main/java/web/Books.java"
+	p.write(fields, `package api;
+public class Paths {
+ public static final String ROOT = "/v2/";
+}`)
+	p.write(file, `package web;
+import static api.Paths.ROOT;
+public class Books extends BaseRestHandler {
+ public List<Route> routes() {
+  return List.of(new Route(GET, ROOT + "books"), new Route(GET, "/authors"));
+ }
+ public RestChannelConsumer prepareRequest(RestRequest req,Client c) {
+  return accept(req);
+ }
+}`)
+	base := p.save()
+	p.write(fields, `package api;
+public class Paths {
+ public static final String ROOT = "/v3/";
+}`)
+	head := p.save()
+	project, err := NewProject(t.Context(), p.dir, base, head, true, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hit, err := project.impactAt(t.Context(), head, fields, 3, 5, 0)
+	if err != nil || hit.Total != 1 || hit.Results[0].Operation != "GET /v3/books" || !slices.Equal(hit.Results[0].MatchedBy, []string{"route_constant"}) {
+		t.Fatal(hit, err)
+	}
+	reg := hit.Results[0].Registrations[0]
+	if reg.Location != file+":5" || reg.Handler == nil || reg.Handler.Name != "prepareRequest" || !slices.Equal(reg.Constants, []string{fields + ":3"}) {
+		t.Fatal(reg)
+	}
+	plan, err := project.Plan(t.Context(), mcp.RepairRequest{Freeze: true}, nil)
+	if err != nil || plan.Gate != "fail" || plan.Total != 1 || plan.Tasks[0].OperationKey() != "GET /v2/books" || plan.Tasks[0].Rule != "REGISTRATION_MISSING" {
+		t.Fatal(plan, err)
+	}
+	raw, err := project.Watch(t.Context(), mcp.WatchRequest{Service: "books", Operation: "GET /v2/books", ControlOperation: "GET /authors", ExpectedBase: base, ExpectedHead: head})
+	if err != nil {
+		t.Fatal(err)
+	}
+	watch := raw.(AgentWatchReport)
+	if watch.Target.Signal != "missing_registration" || watch.Control == nil || watch.Control.Status != "unchanged" {
+		t.Fatalf("watch %+v", watch)
+	}
+}

@@ -38,6 +38,12 @@ func printReport(w io.Writer, r *localreview.Report) {
 			fmt.Fprintf(w, "  [server gap] %s\n", gap)
 		}
 	}
+	for _, gap := range r.SharedComponents {
+		fmt.Fprintf(w, "%s  [incomplete] %d unchanged OpenAPI contract(s) reference this file, including %s. Bundle each revision before comparing.\n", gap.Path, gap.Contracts, gap.Example)
+	}
+	if len(r.Files) == 0 && len(r.SharedComponents) > 0 {
+		return
+	}
 	if len(r.Files) == 0 {
 		if r.WireScan != nil || r.HeadCommit != "" {
 			fmt.Fprintln(w, "No tracked API specification changes.")
@@ -85,6 +91,23 @@ func printPartialReview(w io.Writer, p *localreview.PartialReview) {
 	if p.Omitted > 0 {
 		fmt.Fprintf(w, "    %d additional hints omitted.\n", p.Omitted)
 	}
+}
+
+func codecLabel(method, base, target string, changed, ambiguous bool) string {
+	parts := []string{method}
+	if changed {
+		parts[0] += " changed"
+	}
+	if base != "" {
+		parts = append(parts, "base "+base)
+	}
+	if target != "" {
+		parts = append(parts, "target "+target)
+	}
+	if ambiguous {
+		parts = append(parts, "multiple declarations")
+	}
+	return strings.Join(parts, "  ·  ")
 }
 
 func printWireScan(w io.Writer, scan *localreview.WireScan) {
@@ -163,6 +186,19 @@ func printWireScan(w io.Writer, scan *localreview.WireScan) {
 			break
 		}
 		fmt.Fprintf(w, "  [incomplete] %s  %s\n", issue.Location, issue.Message)
+		for j, tag := range issue.RemovedTags {
+			if j >= 3 {
+				fmt.Fprintf(w, "    %d more removed tags. Use --format json.\n", len(issue.RemovedTags)-j)
+				break
+			}
+			fmt.Fprintf(w, "    Removed tag %q on %s  ·  base %s  ·  wire effect unknown\n", tag.Key, tag.Symbol, tag.Base)
+			if t := tag.Embedded; t != nil {
+				fmt.Fprintf(w, "      Matching tag on %s at %s  ·  embedded at %s  ·  verify promotion\n", t.Symbol, t.Declaration, t.Embedding)
+			}
+		}
+		for _, m := range issue.Codecs {
+			fmt.Fprintln(w, "   ", codecLabel(m.Method, m.Base, m.Target, m.Changed, m.Ambiguous))
+		}
 	}
 	if len(scan.Groups) == 0 && len(scan.Issues) == 0 {
 		fmt.Fprintf(w, "Go JSON review compared %d package(s). No matching field losses detected.\n", scan.Packages)
@@ -241,6 +277,34 @@ func printRouteScan(w io.Writer, scan *localreview.RouteScan) {
 		fmt.Fprintf(w, "HTTP route check failed. %s\n", scan.Error)
 		return
 	}
+	for i, c := range scan.NewCalls {
+		if i == 20 {
+			fmt.Fprintln(w, "  Use --format json for every new route call.")
+			break
+		}
+		fmt.Fprintf(w, "Updated %s at %s calls %s on %s, newly registered at %s. Test against the previous server.\n", c.Consumer, c.Call, c.Operation, c.Producer, c.Registration)
+	}
+	for i, change := range scan.Responses {
+		if i == 20 {
+			fmt.Fprintln(w, "  Use --format json for every response change.")
+			break
+		}
+		if change.Unresolved {
+			fmt.Fprintf(w, "Could not trace the Go response for %s  %s  %s. Compare the response bodies.\n", change.ServiceName, change.Route, change.Base)
+		}
+		for _, read := range change.NewReads {
+			fmt.Fprintf(w, "Updated %s client may read %q at %s before %s serves it on %s. Test against the base response at %s.\n", read.Consumer, read.Key.Field, read.Read.Location, change.ServiceName, change.Route, change.Base)
+		}
+		for _, k := range change.ChangedTypes {
+			fmt.Fprintf(w, "Go response key %q changed from %s to %s in %s  %s  %s → %s. Test both rollout orders.\n", k.Field, k.JSONType, k.TargetType, change.ServiceName, change.Route, k.Location, k.Target)
+		}
+		for _, k := range change.MadeOptional {
+			fmt.Fprintf(w, "Go response key %q newly optional in %s  %s  %s → %s. Test empty and populated values.\n", k.Field, change.ServiceName, change.Route, k.Location, k.Target)
+		}
+		for _, k := range change.Removed {
+			fmt.Fprintf(w, "Go response key %q missing from %s  %s  %s → %s. Test the old client.\n", k.Field, change.ServiceName, change.Route, k.Location, change.Target)
+		}
+	}
 	if len(scan.Removed) == 0 {
 		fmt.Fprintln(w, "No missing HTTP registrations detected.")
 		return
@@ -253,6 +317,9 @@ func printRouteScan(w io.Writer, scan *localreview.RouteScan) {
 			break
 		}
 		fmt.Fprintf(w, "  %s  %s  %s\n", r.ServiceName, r.Route, r.Location)
+		if m := r.PossibleMove; m != nil {
+			fmt.Fprintf(w, "    Possible move to %s at %s. Check %s in %s:%d.\n", m.Route, m.Registration, m.TargetHandler.Name, m.TargetHandler.File, m.TargetHandler.Start)
+		}
 		if r.SpecPath != "" {
 			fmt.Fprintf(w, "    Documented in %s as %s\n", r.SpecPath, r.Operation)
 		}

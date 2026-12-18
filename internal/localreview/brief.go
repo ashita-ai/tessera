@@ -3,6 +3,7 @@ package localreview
 import (
 	"cmp"
 	"crypto/sha256"
+	"encoding/json"
 	"fmt"
 	"regexp"
 	"slices"
@@ -11,35 +12,41 @@ import (
 
 	"github.com/ashita-ai/tessera/internal/discovery"
 	"github.com/ashita-ai/tessera/internal/domain"
+	"github.com/ashita-ai/tessera/internal/mcp"
 	"github.com/ashita-ai/tessera/internal/wire"
 )
 
 // Gate failures and review priorities answer different questions. Always
 // compute both over the full report before limiting the agent's context.
 type BriefPage struct {
-	Limit, Offset int
-	ID            string
+	historyCommit  string
+	Limit, Offset  int
+	ID             string
+	ExpectedReview string
 }
 
 type Brief struct {
 	page          BriefPage
-	Version       int            `json:"version"`
-	Status        string         `json:"status"`
-	Gate          string         `json:"gate"`
-	Freeze        bool           `json:"freeze,omitempty"`
-	GateReason    string         `json:"gate_reason,omitempty"`
-	Base          string         `json:"base_commit"`
-	Head          string         `json:"head_commit,omitempty"`
-	Scope         string         `json:"scope"`
-	Coverage      BriefCoverage  `json:"coverage"`
-	Unknowns      []string       `json:"unknowns"`
-	Findings      []BriefFinding `json:"findings"`
-	BreakingRules []BriefRule    `json:"breaking_rules,omitempty"`
-	OtherRules    int            `json:"other_breaking_rules,omitempty"`
-	Total         int            `json:"total_findings"`
-	Omitted       int            `json:"omitted"`
-	Next          int            `json:"next_offset,omitempty"`
-	NextAction    string         `json:"next_action"`
+	evidenceHash  *json.Encoder
+	ReviewID      string             `json:"review_id,omitempty"`
+	NextArguments *mcp.ReviewRequest `json:"next_arguments,omitempty"`
+	Version       int                `json:"version"`
+	Status        string             `json:"status"`
+	Gate          string             `json:"gate"`
+	Freeze        bool               `json:"freeze,omitempty"`
+	GateReason    string             `json:"gate_reason,omitempty"`
+	Base          string             `json:"base_commit"`
+	Head          string             `json:"head_commit,omitempty"`
+	Scope         string             `json:"scope"`
+	Coverage      BriefCoverage      `json:"coverage"`
+	Unknowns      []string           `json:"unknowns"`
+	Findings      []BriefFinding     `json:"findings"`
+	BreakingRules []BriefRule        `json:"breaking_rules,omitempty"`
+	OtherRules    int                `json:"other_breaking_rules,omitempty"`
+	Total         int                `json:"total_findings"`
+	Omitted       int                `json:"omitted"`
+	Next          int                `json:"next_offset,omitempty"`
+	NextAction    string             `json:"next_action"`
 }
 
 // Counts describe the full comparison. The example points to the first
@@ -79,17 +86,25 @@ func (b *Brief) summarizeRules() {
 }
 
 type BriefCoverage struct {
-	TrackedEdits    bool   `json:"tracked_edits"`
-	Contracts       int    `json:"contracts"`
-	Breaking        int    `json:"breaking_changes"`
-	Invalid         int    `json:"invalid_contracts"`
-	GoPackages      int    `json:"go_packages"`
-	Groups          int    `json:"go_json_groups"`
-	WireGaps        int    `json:"go_json_gaps"`
-	Routes          string `json:"route_check"`
-	Missing         int    `json:"missing_registrations"`
-	Callers         string `json:"caller_check"`
-	ServerConsumers string `json:"server_consumers,omitempty"`
+	SharedComponents    int    `json:"shared_component_gaps,omitempty"`
+	NewCalls            int    `json:"new_route_calls,omitempty"`
+	NewReads            int    `json:"new_response_reads,omitempty"`
+	ChangedTypes        int    `json:"changed_response_types,omitempty"`
+	OptionalKeys        int    `json:"response_keys_made_optional,omitempty"`
+	ResponsesCompared   int    `json:"response_maps_compared,omitempty"`
+	ResponsesUnresolved int    `json:"response_maps_unresolved,omitempty"`
+	RemovedKeys         int    `json:"removed_response_keys,omitempty"`
+	TrackedEdits        bool   `json:"tracked_edits"`
+	Contracts           int    `json:"contracts"`
+	Breaking            int    `json:"breaking_changes"`
+	Invalid             int    `json:"invalid_contracts"`
+	GoPackages          int    `json:"go_packages"`
+	Groups              int    `json:"go_json_groups"`
+	WireGaps            int    `json:"go_json_gaps"`
+	Routes              string `json:"route_check"`
+	Missing             int    `json:"missing_registrations"`
+	Callers             string `json:"caller_check"`
+	ServerConsumers     string `json:"server_consumers,omitempty"`
 }
 
 // Coverage is always reported separately, even if the agent reads only
@@ -110,44 +125,55 @@ const (
 )
 
 type BriefFinding struct {
-	Watch     *WatchArguments `json:"watch_arguments,omitempty"`
-	Reference *ReferenceSites `json:"unresolved_reference,omitempty"`
-	Partial   *PartialReview  `json:"partial_review,omitempty"`
-	FieldTest *wire.Witness   `json:"field_test,omitempty"`
-	priority  int
-	ID        string          `json:"id"`
-	Kind      string          `json:"kind"`
-	Rule      string          `json:"rule"`
-	Summary   string          `json:"summary"`
-	Action    string          `json:"action"`
-	Path      string          `json:"path,omitempty"`
-	Operation string          `json:"operation,omitempty"`
-	Direction string          `json:"direction,omitempty"`
-	Field     string          `json:"field_path,omitempty"`
-	Evidence  []BriefEvidence `json:"evidence,omitempty"`
-	More      int             `json:"other_evidence,omitempty"`
+	codecLinks   []codecLink
+	goIssue      *wire.Issue
+	PossibleMove *discovery.RouteMove `json:"possible_move,omitempty"`
+	Watch        *WatchArguments      `json:"watch_arguments,omitempty"`
+	Reference    *ReferenceSites      `json:"unresolved_reference,omitempty"`
+	Partial      *PartialReview       `json:"partial_review,omitempty"`
+	FieldTest    *wire.Witness        `json:"field_test,omitempty"`
+	priority     int
+	ID           string          `json:"id"`
+	Kind         string          `json:"kind"`
+	Rule         string          `json:"rule"`
+	Summary      string          `json:"summary"`
+	Action       string          `json:"action"`
+	Path         string          `json:"path,omitempty"`
+	Operation    string          `json:"operation,omitempty"`
+	Direction    string          `json:"direction,omitempty"`
+	Field        string          `json:"field_path,omitempty"`
+	Evidence     []BriefEvidence `json:"evidence,omitempty"`
+	More         int             `json:"other_evidence,omitempty"`
 }
 
-// Target refers to the candidate (including its deployment probes).
+// Target and CandidateRead refer to the candidate (including its deployment probes).
 // Registration, call and decode locations refer to the base revision.
 type BriefEvidence struct {
-	PossibleRead  discovery.ResponseRead `json:"possible_read,omitzero"`
-	FieldUsage    string                 `json:"field_usage,omitempty"`
-	Declaration   string                 `json:"declaration,omitempty"`
-	Provenance    string                 `json:"provenance,omitempty"`
-	UsedFields    []string               `json:"used_fields,omitempty"`
-	ObservedCalls int64                  `json:"observed_calls,omitempty"`
-	Kind          string                 `json:"kind"`
-	Base          string                 `json:"base,omitempty"`
-	Target        string                 `json:"target,omitempty"`
-	Symbol        string                 `json:"symbol,omitempty"`
-	Operation     string                 `json:"operation,omitempty"`
-	Producer      string                 `json:"producer,omitempty"`
-	Consumer      string                 `json:"consumer,omitempty"`
-	Call          string                 `json:"call,omitempty"`
-	Registration  string                 `json:"registration,omitempty"`
-	Decode        string                 `json:"decode,omitempty"`
-	Encode        string                 `json:"encode,omitempty"`
+	Embedded      *wire.EmbeddedTag          `json:"embedded,omitempty"`
+	BaseType      string                     `json:"base_type,omitempty"`
+	TargetType    string                     `json:"target_type,omitempty"`
+	JSONKey       string                     `json:"json_key,omitempty"`
+	Changed       bool                       `json:"changed,omitempty"`
+	Ambiguous     bool                       `json:"ambiguous,omitempty"`
+	CandidateCall *NewRouteCall              `json:"candidate_call,omitempty"`
+	CandidateRead *discovery.NewResponseRead `json:"candidate_read,omitempty"`
+	PossibleRead  discovery.ResponseRead     `json:"possible_read,omitzero"`
+	FieldUsage    string                     `json:"field_usage,omitempty"`
+	Declaration   string                     `json:"declaration,omitempty"`
+	Provenance    string                     `json:"provenance,omitempty"`
+	UsedFields    []string                   `json:"used_fields,omitempty"`
+	ObservedCalls int64                      `json:"observed_calls,omitempty"`
+	Kind          string                     `json:"kind"`
+	Base          string                     `json:"base,omitempty"`
+	Target        string                     `json:"target,omitempty"`
+	Symbol        string                     `json:"symbol,omitempty"`
+	Operation     string                     `json:"operation,omitempty"`
+	Producer      string                     `json:"producer,omitempty"`
+	Consumer      string                     `json:"consumer,omitempty"`
+	Call          string                     `json:"call,omitempty"`
+	Registration  string                     `json:"registration,omitempty"`
+	Decode        string                     `json:"decode,omitempty"`
+	Encode        string                     `json:"encode,omitempty"`
 }
 
 func briefText(s string) string {
@@ -163,6 +189,10 @@ func briefText(s string) string {
 }
 
 func (b *Brief) evidence(f *BriefFinding, e BriefEvidence) {
+	// Include rows beyond the preview without retaining them in memory.
+	if b.evidenceHash != nil {
+		_ = b.evidenceHash.Encode(e)
+	}
 	limit, offset := 3, 0
 	if b.page.ID != "" {
 		limit, offset = b.page.Limit, b.page.Offset
@@ -198,9 +228,37 @@ func consumerFirst[T any](rows []T, name func(T) string, emit func(T)) {
 	}
 }
 
-func (b *Brief) routeCallers(f *BriefFinding, calls []domain.InferredDepInfo, registration string) {
-	consumerFirst(calls, func(d domain.InferredDepInfo) string { return d.Consumer }, func(d domain.InferredDepInfo) {
-		b.evidence(f, BriefEvidence{Kind: "caller", Provenance: ProvenanceLocalStatic, Operation: d.OperationKey, Consumer: d.Consumer, Producer: d.Producer, Call: d.Evidence, Registration: registration})
+func (b *Brief) routeCallers(f *BriefFinding, calls []domain.InferredDepInfo, registration string, reads map[string][]discovery.ResponseRead) {
+	// Put a field-specific lead before other sites for that operation.
+	// Keep the first lead stable when a caller requests another page.
+	type site struct {
+		call domain.InferredDepInfo
+		read discovery.ResponseRead
+	}
+	var matched, other []site
+	for _, d := range calls {
+		before := len(matched)
+		if f.Field != "" {
+			for _, read := range reads[d.Evidence] {
+				if read.Field == f.Field && safeResponseRead(read) {
+					matched = append(matched, site{d, read})
+				}
+			}
+		}
+		if len(matched) == before {
+			other = append(other, site{call: d})
+		}
+	}
+	if len(matched) > 0 && f.Rule == "GO_RESPONSE_KEY_REMOVED" {
+		f.Action = fmt.Sprintf("Test the base client at %s against the updated handler. Omit %q from a complete response and assert the result.", matched[0].read.Location, f.Field)
+	}
+	consumerFirst(append(matched, other...), func(s site) string { return s.call.Consumer }, func(s site) {
+		d := s.call
+		row := BriefEvidence{Kind: "caller", Provenance: ProvenanceLocalStatic, Operation: d.OperationKey, Consumer: d.Consumer, Producer: d.Producer, Call: d.Evidence, Registration: registration, PossibleRead: s.read}
+		if f.Field != "" {
+			row.FieldUsage = "unverified"
+		}
+		b.evidence(f, row)
 	})
 }
 
@@ -272,6 +330,10 @@ func invalidContract(file File) BriefFinding {
 		phase = ref.Side
 		problem = fmt.Sprintf("unresolved schema reference at line %d", ref.Lines[0])
 		f.Action = fmt.Sprintf("Check the $ref at line %d of the %s against components.schemas. Restore the missing definition or repair the pointer, then repeat the comparison.", ref.Lines[0], ref.Side)
+		if ref.sibling != "" {
+			problem = fmt.Sprintf("sibling OpenAPI component at line %d", ref.Lines[0])
+			f.Action = "Inspect the sibling $ref. Bundle each revision separately with its own dependencies and repeat the full comparison. Tessera did not follow the reference."
+		}
 	}
 	f.Summary = fmt.Sprintf("Cannot compare %s · %s · %s", phase, problem, f.Path)
 	if file.Partial != nil {
@@ -304,7 +366,6 @@ func (b *Brief) contractEvidence(file File, ch domain.DiffChange, f *BriefFindin
 	if ch.Direction == "response" && ch.FieldPath != "" && ch.Path != ch.Operation {
 		usage = "unverified"
 	}
-	repeated := false
 	add := func(d domain.InferredDepInfo, declared bool) {
 		if ch.Code != "CONTRACT_REMOVED" && ch.Operation != d.OperationKey && !slices.Contains(ch.AffectedOperations, d.OperationKey) {
 			return
@@ -312,7 +373,6 @@ func (b *Brief) contractEvidence(file File, ch domain.DiffChange, f *BriefFindin
 		k := key{d.Consumer, d.Producer, d.OperationKey}
 		row := rows[k]
 		if !declared && row.Kind == "caller" {
-			repeated = true
 			if row.PossibleRead.Location != "" || file.possibleRead(d, ch).Location == "" {
 				return
 			}
@@ -452,15 +512,26 @@ func (b *Brief) contractEvidence(file File, ch domain.DiffChange, f *BriefFindin
 		}
 		b.evidence(f, row)
 	})
-	// Join the declaration once. Additional locations are evidence of a
-	// call, without proving field access at that specific line.
-	if repeated {
-		for _, d := range file.Callers {
-			row, ok := rows[key{d.Consumer, d.Producer, d.OperationKey}]
-			if ok && row.Call != d.Evidence {
-				row.Call, row.Declaration, row.FieldUsage = d.Evidence, "", usage
-				row.PossibleRead = file.possibleRead(d, ch)
-				b.evidence(f, row)
+	// Show one lead per consumer first, then page through additional
+	// request sites and readers. Only the lead carries any declaration.
+	for _, d := range file.Callers {
+		row, ok := rows[key{d.Consumer, d.Producer, d.OperationKey}]
+		if !ok {
+			continue
+		}
+		primary := row.Call == d.Evidence
+		row.Call, row.Declaration, row.FieldUsage = d.Evidence, "", usage
+		if !primary {
+			row.PossibleRead = file.possibleRead(d, ch)
+			b.evidence(f, row)
+		}
+		// possibleRead validates the operation, status and JSON path.
+		if first := row.PossibleRead; first.Location != "" {
+			for _, read := range file.reads[d.Evidence] {
+				if read.Field == first.Field && read != first {
+					row.PossibleRead = read
+					b.evidence(f, row)
+				}
 			}
 		}
 	}
@@ -611,6 +682,10 @@ func (b *Brief) wire(g WireGroup) {
 	b.add(f, g.Before, g.After, first.BeforeShape, first.AfterShape)
 }
 
+func wireGapID(issue wire.Issue) string {
+	return findingID("incomplete", "GO_JSON_GAP", issue.Location, "", issue.Message)
+}
+
 func (b *Brief) wireScan(r *Report) {
 	c := &b.Coverage
 	if w := r.WireScan; w != nil {
@@ -619,7 +694,32 @@ func (b *Brief) wireScan(r *Report) {
 			c.WireGaps++
 		}
 		for _, issue := range w.Issues {
-			b.add(BriefFinding{priority: skippedPackage, Kind: "incomplete", Rule: "GO_JSON_GAP", Path: issue.Location, Summary: issue.Message, Action: "Inspect this Go package manually before relying on its JSON compatibility."}, issue.Message)
+			f := BriefFinding{priority: skippedPackage, Kind: "incomplete", Rule: "GO_JSON_GAP", Path: issue.Location, Summary: issue.Message, Action: "Inspect this Go package manually before relying on its JSON compatibility."}
+			if len(issue.Codecs) > 0 {
+				f.goIssue = &issue
+				f.Action = "Inspect the custom encoding methods. Send full requests in both rollout orders and assert decoded values, including missing and null fields."
+				for _, method := range issue.Codecs {
+					b.evidence(&f, BriefEvidence{Kind: "custom_codec", Symbol: method.Method, Base: method.Base, Target: method.Target, Changed: method.Changed, Ambiguous: method.Ambiguous})
+				}
+				f.codecLinks = w.codecLinks[wireGapID(issue)]
+				if len(f.codecLinks) == 1 {
+					f.Watch = &f.codecLinks[0].watch
+				}
+				for _, link := range f.codecLinks {
+					b.evidence(&f, BriefEvidence{Kind: "type_reference", Provenance: ProvenanceLocalStatic, Producer: link.watch.Service, Operation: link.watch.Operation, Target: link.registration})
+				}
+			}
+			if len(issue.RemovedTags) > 0 {
+				f.goIssue = &issue
+				f.Action = "Check whether embedded fields or encoding methods still supply these keys. Test both rollout orders and assert decoded values."
+				for _, tag := range issue.RemovedTags {
+					if tag.Embedded != nil {
+						f.Action = "A matching tag exists on an embedded type. Check promotion, collisions and nil pointers. Verify the decoded value with both reader and writer versions."
+					}
+					b.evidence(&f, BriefEvidence{Kind: "removed_json_tag", Provenance: ProvenanceLocalStatic, Base: tag.Base, Symbol: tag.Symbol, JSONKey: briefText(tag.Key), FieldUsage: "unverified", Embedded: tag.Embedded})
+				}
+			}
+			b.appendFinding(f, wireGapID(issue))
 		}
 		for _, g := range w.Groups {
 			b.wire(g)
@@ -656,6 +756,76 @@ func registrationFindingID(route discovery.RouteRemoval) string {
 	return findingID("http_route", "REGISTRATION_MISSING", route.Location, route.Route, route.ServiceName)
 }
 
+func (b *Brief) responseMap(change discovery.ResponseMapChange, watch *WatchArguments) {
+	evidence := BriefEvidence{Kind: "encode", Provenance: ProvenanceLocalStatic, Producer: change.ServiceName,
+		Operation: change.Route, Registration: change.Location, Base: change.Base, Target: change.Target}
+	if change.Unresolved {
+		b.Coverage.ResponsesUnresolved++
+		f := BriefFinding{priority: skippedPackage, Kind: "incomplete", Rule: "GO_RESPONSE_MAP_UNRESOLVED",
+			Path: change.Base, Operation: change.Route, Direction: "response", Watch: watch,
+			Summary: "The previous Go response map could not be traced in the updated handler.",
+			Action:  "Compare complete responses from both handler versions. A missing source match cannot establish key loss."}
+		if change.BaseDeclared {
+			f.Rule = "GO_RESPONSE_TYPE_UNRESOLVED"
+			f.Summary = "The previous Go response type could not be traced in the updated handler."
+		}
+		b.evidence(&f, evidence)
+		b.routeCallers(&f, change.Callers, change.Location, change.PossibleReads)
+		b.add(f, change.ServiceName)
+		return
+	}
+	b.Coverage.ChangedTypes += len(change.ChangedTypes)
+	for _, key := range change.ChangedTypes {
+		f := BriefFinding{priority: advisory, Kind: "http_route", Rule: "GO_RESPONSE_TYPE_CHANGED",
+			Path: key.Location, Operation: change.Route, Field: key.Field, Direction: "response", Watch: watch,
+			Summary: fmt.Sprintf("Go response for %s changed %q from %s to %s", change.Route, key.Field, key.JSONType, key.TargetType),
+			Action:  fmt.Sprintf("Test both rollout orders. Assert the decoded value of %q and check for a decoder error even on HTTP 200.", key.Field)}
+		e := evidence
+		e.Base, e.Target, e.Encode = key.Location, key.Target, key.Encode
+		e.BaseType, e.TargetType = key.JSONType, key.TargetType
+		b.evidence(&f, e)
+		b.routeCallers(&f, change.Callers, change.Location, change.PossibleReads)
+		b.add(f, change.ServiceName, key.Field, key.JSONType, key.TargetType)
+	}
+	b.Coverage.OptionalKeys += len(change.MadeOptional)
+	for _, key := range change.MadeOptional {
+		f := BriefFinding{priority: advisory, Kind: "http_route", Rule: "GO_RESPONSE_KEY_MADE_OPTIONAL",
+			Path: key.Location, Operation: change.Route, Field: key.Field, Direction: "response", Watch: watch,
+			Summary: fmt.Sprintf("Go response for %s can now omit %q", change.Route, key.Field),
+			Action:  fmt.Sprintf("Send responses with zero and nonzero values of %q. Assert what the base client receives when the key is absent.", key.Field)}
+		e := evidence
+		e.Base, e.Target, e.Encode = key.Location, key.Target, key.Encode
+		b.evidence(&f, e)
+		b.routeCallers(&f, change.Callers, change.Location, change.PossibleReads)
+		b.add(f, change.ServiceName, key.Field)
+	}
+	b.Coverage.RemovedKeys += len(change.Removed)
+	for _, key := range change.Removed {
+		f := BriefFinding{priority: advisory, Kind: "http_route", Rule: "GO_RESPONSE_KEY_REMOVED",
+			Path: key.Location, Operation: change.Route, Field: key.Field, Direction: "response", Watch: watch,
+			Summary: fmt.Sprintf("Go response map for %s no longer includes %q", change.Route, key.Field),
+			Action:  fmt.Sprintf("Run the old client against the updated handler. Check whether it reads %q and assert the value it receives.", key.Field)}
+		if key.Declared {
+			f.Summary = fmt.Sprintf("Go response for %s no longer declares %q", change.Route, key.Field)
+		}
+		evidence.Base, evidence.Encode = key.Location, key.Encode
+		b.evidence(&f, evidence)
+		b.routeCallers(&f, change.Callers, change.Location, change.PossibleReads)
+		b.add(f, change.ServiceName, key.Field)
+	}
+	b.Coverage.NewReads += len(change.NewReads)
+	for _, read := range change.NewReads {
+		f := BriefFinding{priority: advisory, Kind: "http_route", Rule: "GO_RESPONSE_READER_FIRST",
+			Path: read.Read.Location, Operation: change.Route, Field: read.Key.Field, Direction: "response", Watch: watch,
+			Summary: fmt.Sprintf("The updated %s client may read %q before %s serves it", read.Consumer, read.Key.Field, change.ServiceName),
+			Action:  fmt.Sprintf("Run the updated client against the base response without %q. Verify its fallback or deploy the provider first. Test rollback too.", read.Key.Field)}
+		b.evidence(&f, BriefEvidence{Kind: "candidate_read", Provenance: ProvenanceLocalStatic, FieldUsage: "unverified",
+			Producer: change.ServiceName, Consumer: read.Consumer, Operation: change.Route, Registration: change.Location,
+			Base: change.Base, Target: read.Key.Location, CandidateRead: &read})
+		b.add(f, change.ServiceName, read.Consumer, read.Key.Field)
+	}
+}
+
 func (b *Brief) routes(r *Report) {
 	c := &b.Coverage
 	c.Routes = "not_requested"
@@ -679,9 +849,20 @@ func (b *Brief) routes(r *Report) {
 			}
 		}
 		c.Missing = len(s.Removed)
+		c.ResponsesCompared = s.ResponsesCompared
+		if (c.Missing > 0 || len(s.Responses) > 0) && c.Callers == "not_applicable" {
+			c.Callers = "base_revision"
+		}
+		for _, change := range s.Responses {
+			b.responseMap(change, s.watches[reviewOperation{change.ServiceName, change.Route}])
+		}
 		for _, route := range s.Removed {
 			f := BriefFinding{priority: advisory, Kind: "http_route", Rule: "REGISTRATION_MISSING", Path: route.Location, Operation: route.Route, Summary: "Registration missing from tracked source for " + route.ServiceName + " · " + route.Route,
-				Action: "Verify the route moved or is registered dynamically. Restore an alias before removing a route still in use."}
+				Action: "Check for a moved or dynamic registration. Verify that existing callers can still reach the service."}
+			if route.PossibleMove != nil {
+				f.PossibleMove = route.PossibleMove
+				f.Action = routeMoveAction(route.PossibleMove)
+			}
 			f.Watch = s.watches[reviewOperation{route.ServiceName, route.Route}]
 			var serverRows []BriefEvidence
 			for _, sc := range s.serverConsumers[reviewOperation{route.ServiceName, route.Route}] {
@@ -736,12 +917,15 @@ func (b *Brief) routes(r *Report) {
 			for _, p := range route.Probes {
 				b.evidence(&f, BriefEvidence{Kind: p.Kind, Target: p.Location, Symbol: cmp.Or(p.Workload, p.Chart)})
 			}
-			b.routeCallers(&f, route.Callers, "")
+			b.routeCallers(&f, route.Callers, "", nil)
 			consumerFirst(serverRows, func(row BriefEvidence) string { return row.Consumer }, func(row BriefEvidence) {
 				b.evidence(&f, row)
 			})
 			if route.Guidance != "" {
 				f.Action = route.Guidance
+				if route.PossibleMove != nil {
+					f.Action += " " + routeMoveAction(route.PossibleMove)
+				}
 			}
 			if len(route.TestReferences) > 0 {
 				for _, site := range route.TestReferences {
@@ -750,6 +934,13 @@ func (b *Brief) routes(r *Report) {
 				f.Action += " Inspect changed tests for the same method and path to verify service and intent."
 			}
 			b.appendFinding(f, registrationFindingID(route))
+		}
+		if s.skippedNewCalls {
+			b.Unknowns = appendUnique(b.Unknowns, "Could not verify caller and registration lines for new routes. Check client-first deployments manually.")
+		}
+		c.NewCalls = len(s.NewCalls)
+		for _, call := range s.NewCalls {
+			b.newRouteCall(call)
 		}
 		if s.skippedCallers {
 			b.Unknowns = append(b.Unknowns, "Could not check which base caller lines changed alongside route files. This optional check does not affect the freeze gate.")
@@ -761,7 +952,7 @@ func (b *Brief) routes(r *Report) {
 			f := BriefFinding{priority: routeEditHint, Kind: "http_route", Rule: "CALLER_AND_ROUTE_FILE_EDITED", Path: route.Location, Operation: route.Route,
 				Summary: "A caller line changed or was deleted and the file containing the base route registration changed. No base spec matched this route.",
 				Action:  "Test the old caller against the updated service. A registration still appears in source. File edits alone do not establish a change in handler behavior."}
-			b.routeCallers(&f, route.Callers, route.Location)
+			b.routeCallers(&f, route.Callers, route.Location, nil)
 			b.add(f, route.ServiceName)
 		}
 	}
@@ -773,6 +964,8 @@ func (r *Report) fullBrief(page BriefPage, failWire bool) (Brief, bool) {
 	if r.HeadCommit != "" {
 		b.Scope = "committed files only"
 	}
+	h := sha256.New()
+	b.evidenceHash = json.NewEncoder(h)
 	if err := r.GateError(failWire); err != nil {
 		b.Gate = "fail"
 		b.GateReason = err.Error()
@@ -780,6 +973,11 @@ func (r *Report) fullBrief(page BriefPage, failWire bool) (Brief, bool) {
 	c := &b.Coverage
 	c.TrackedEdits, c.Contracts, c.Breaking, c.Invalid = len(r.edits) > 0, len(r.Files), r.Breaking, r.Invalid
 	b.contracts(r.Files)
+	c.SharedComponents = len(r.SharedComponents)
+	for _, gap := range r.SharedComponents {
+		b.add(BriefFinding{priority: invalidCandidate, Kind: "incomplete", Rule: "SHARED_COMPONENT_CHANGED", Path: gap.Path,
+			Summary: gap.summary(), Action: "Trace the edited definition with tessera_impact. Bundle both revisions with their own dependencies and compare the referring contracts."})
+	}
 	if c.Invalid > 0 {
 		for _, f := range b.Findings {
 			if f.Rule == "INVALID_CONTRACT" {
@@ -800,7 +998,7 @@ func (r *Report) fullBrief(page BriefPage, failWire bool) (Brief, bool) {
 			b.Unknowns = appendUnique(b.Unknowns, g)
 		}
 	}
-	incomplete := c.Invalid+c.WireGaps > 0 || c.Callers == "failed" || c.Callers == "partial" || c.Routes == "failed"
+	incomplete := c.SharedComponents+c.Invalid+c.WireGaps+c.ResponsesUnresolved > 0 || c.Callers == "failed" || c.Callers == "partial" || c.Routes == "failed"
 	slices.SortStableFunc(b.Findings, func(a, d BriefFinding) int { return cmp.Compare(a.priority, d.priority) })
 	b.Total = len(b.Findings)
 	b.summarizeRules()
@@ -814,11 +1012,41 @@ func (r *Report) fullBrief(page BriefPage, failWire bool) (Brief, bool) {
 	default:
 		b.Status = "no_findings"
 	}
+	// A finding ID intentionally survives caller edits. Pagination needs
+	// a separate identity for the entire ranked comparison, including
+	// evidence, partial hints and the gate, independent of page selection.
+	b.hashReview()
+	b.ReviewID = fmt.Sprintf("%x", h.Sum(nil)[:16])
 	return b, incomplete
+}
+
+func (b *Brief) hashReview() {
+	enc := b.evidenceHash
+	b.evidenceHash = nil
+	header := *b
+	header.Findings, header.BreakingRules, header.OtherRules = nil, nil, 0
+	_ = enc.Encode(header)
+	for _, f := range b.Findings {
+		// Evidence has already been streamed in full. Keep its count
+		// to distinguish different groupings of the same ordered rows.
+		f.More += len(f.Evidence)
+		f.Evidence = nil
+		_ = enc.Encode(f)
+		if f.Reference != nil && f.Reference.sibling != "" {
+			// A pointer edit can split a repair group without moving a line.
+			_ = enc.Encode(f.Reference.sibling)
+		}
+		if f.Partial != nil {
+			_ = enc.Encode(f.Partial.all)
+		}
+	}
 }
 
 func (r *Report) Brief(page BriefPage, failWire bool) (Brief, error) {
 	b, incomplete := r.fullBrief(page, failWire)
+	if page.ExpectedReview != "" && b.ReviewID != page.ExpectedReview {
+		return Brief{}, fmt.Errorf("expected_review mismatch. The comparison, gate or evidence changed. Restart at offset zero without expected_review and discard earlier pages")
+	}
 	if page.ID != "" {
 		i := slices.IndexFunc(b.Findings, func(f BriefFinding) bool { return f.ID == page.ID })
 		if i < 0 {
@@ -847,6 +1075,7 @@ func (r *Report) Brief(page BriefPage, failWire bool) (Brief, error) {
 	default:
 		b.NextAction = "Run the affected integration tests. Dynamic behavior and unobserved consumers can still break."
 	}
+	scopeFindingWatches(b.Findings, b.Base, b.Head, page.historyCommit)
 	b.Omitted = b.Total - len(b.Findings)
 	return b, nil
 }

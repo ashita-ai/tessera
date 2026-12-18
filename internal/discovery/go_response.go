@@ -16,7 +16,11 @@ import (
 // Record compact facts while walking the same Go syntax trees as the route
 // scanner. No packages are built, loaded from the network or executed.
 type goResponses struct {
-	modules       map[string]string
+	aliases       map[string]string
+	incomplete    map[string]bool
+	modules       gosource.Modules
+	models        map[string]*responseStruct
+	returns       map[responseMethod]responseRef
 	registrations map[string]responseHandler
 	functions     map[string]*responseFunc
 	structs       map[string]map[string]responseField
@@ -25,11 +29,14 @@ type goResponses struct {
 }
 
 type responseHandler struct {
+	inline                  *responseFunc
+	gin                     bool
 	name, receiver, factory string
 	method                  bool
 }
 
 type writerCall struct {
+	direct         bool
 	name, location string
 	args           []responseValue
 }
@@ -40,30 +47,53 @@ type responseField struct {
 }
 
 type responseFunc struct {
-	location string
-	receiver string
-	helpers  []writerCall
-	// Only a direct literal encoded to the handler's ResponseWriter qualifies.
+	gin                       bool
+	typed                     *structPayload
+	literal                   *responseMap
+	statusParam, payloadParam int
+	location                  string
+	receiver                  string
+	helpers                   []writerCall
+	// Preserve the separate literal-field check against declared schemas.
 	typ, importPath string
 	fields          map[string]responseValue
 }
 
 type responseEnvelope struct {
+	literal               *responseMap
 	location, caller, typ string
 	fields                map[string]responseField
 }
 
 func (g *goResponses) module(file, content string) {
 	dir := path.Dir(file)
-	if mod := gosource.ModuleAt(dir, content); mod.Name != "" {
-		if g.modules == nil {
-			g.modules = map[string]string{}
-		}
-		g.modules[mod.Name] = dir
+	if g.modules == nil {
+		g.modules = gosource.Modules{}
 	}
+	g.modules[dir] = gosource.ModuleAt(dir, content)
 }
 
 func (g *goResponses) register(file string, line int, handler ast.Expr, imports map[string]string) {
+	g.bind(file, line, responseHandlerRef(file, handler, imports))
+}
+
+func (g *goResponses) registerGin(fs *token.FileSet, file string, line int, handler ast.Expr, imports map[string]string) {
+	ref := responseHandler{gin: true}
+	switch h := handler.(type) {
+	case *ast.FuncLit:
+		ref.inline = inspectGinResponse(fs, &ast.FuncDecl{Type: h.Type, Body: h.Body}, imports)
+	case *ast.Ident, *ast.SelectorExpr:
+		ref = responseHandlerRef(file, handler, imports)
+		// A method name alone cannot identify the receiver.
+		if ref.method && ref.receiver == "" && ref.factory == "" {
+			ref.name = ""
+		}
+		ref.gin = true
+	}
+	g.bind(file, line, ref)
+}
+
+func responseHandlerRef(file string, handler ast.Expr, imports map[string]string) responseHandler {
 	// A handler is often wrapped by middleware or http.HandlerFunc.
 	for {
 		call, ok := handler.(*ast.CallExpr)
@@ -90,6 +120,10 @@ func (g *goResponses) register(file string, line int, handler ast.Expr, imports 
 			}
 		}
 	}
+	return ref
+}
+
+func (g *goResponses) bind(file string, line int, ref responseHandler) {
 	if g.registrations == nil {
 		g.registrations = map[string]responseHandler{}
 	}
@@ -118,6 +152,8 @@ func (g *goResponses) inspect(fset *token.FileSet, file *ast.File, filename stri
 		g.custom = map[string]bool{}
 		g.functions = map[string]*responseFunc{}
 		g.results = map[string]responseType{}
+		g.models = map[string]*responseStruct{}
+		g.returns = map[responseMethod]responseRef{}
 	}
 	dir := path.Dir(filename)
 	for _, d := range file.Decls {
@@ -131,11 +167,24 @@ func (g *goResponses) inspect(fset *token.FileSet, file *ast.File, filename stri
 				if !ok {
 					continue
 				}
+				key := path.Join(dir, t.Name.Name)
+				if t.Assign.IsValid() {
+					if id, ok := ast.Unparen(t.Type).(*ast.Ident); ok {
+						if g.aliases == nil {
+							g.aliases = map[string]string{}
+						}
+						g.aliases[key] = path.Join(dir, id.Name)
+					}
+				}
 				st, ok := t.Type.(*ast.StructType)
+				if _, dup := g.models[key]; dup || !ok || t.TypeParams.NumFields() != 0 || t.Assign.IsValid() {
+					g.models[key] = nil
+				} else {
+					g.models[key] = describeResponseStruct(fset, filename, imports, st)
+				}
 				if !ok {
 					continue
 				}
-				key := path.Join(dir, t.Name.Name)
 				if _, exists := g.structs[key]; exists {
 					g.structs[key] = nil
 					continue
@@ -143,6 +192,7 @@ func (g *goResponses) inspect(fset *token.FileSet, file *ast.File, filename stri
 				g.structs[key] = responseFields(st)
 			}
 		case *ast.FuncDecl:
+			g.indexResult(filename, imports, decl)
 			key := path.Join(dir, decl.Name.Name)
 			if decl.Recv == nil {
 				var result responseType
@@ -152,7 +202,7 @@ func (g *goResponses) inspect(fset *token.FileSet, file *ast.File, filename stri
 				}
 				g.results[key] = result
 			}
-			if (decl.Name.Name == "MarshalJSON" || decl.Name.Name == "MarshalText") && decl.Recv != nil && len(decl.Recv.List) == 1 {
+			if (decl.Name.Name == "MarshalJSON" || decl.Name.Name == "MarshalText" || decl.Name.Name == "MarshalJSONTo") && decl.Recv != nil && len(decl.Recv.List) == 1 {
 				if name := localTypeName(decl.Recv.List[0].Type); name != "" {
 					g.custom[path.Join(dir, name)] = true
 				}
@@ -161,14 +211,19 @@ func (g *goResponses) inspect(fset *token.FileSet, file *ast.File, filename stri
 				continue
 			}
 			first := decl.Type.Params.List[0]
-			if len(first.Names) != 1 || !fromPackage(first.Type, imports, "net/http", "ResponseWriter") {
+			gin := ginContext(decl, imports) != nil
+			if !gin && (len(first.Names) != 1 || !fromPackage(first.Type, imports, "net/http", "ResponseWriter")) {
 				continue
 			}
 			if _, dup := g.functions[key]; dup {
 				g.functions[key] = nil
 				continue
 			}
-			g.functions[key] = inspectResponse(fset, decl, first.Names[0].Obj, imports)
+			if gin {
+				g.functions[key] = inspectGinResponse(fset, decl, imports)
+			} else {
+				g.functions[key] = inspectResponse(fset, decl, first.Names[0].Obj, imports)
+			}
 		}
 	}
 	return imports
@@ -230,10 +285,34 @@ func inspectResponse(fset *token.FileSet, fn *ast.FuncDecl, writer *ast.Object, 
 	}
 	values := responseParams(fn)
 	direct := map[ast.Stmt]bool{}
+	topLevel := map[ast.Expr]bool{}
 	for _, stmt := range fn.Body.List {
 		direct[stmt] = true
+		switch s := stmt.(type) {
+		case *ast.ExprStmt:
+			topLevel[s.X] = true
+		case *ast.AssignStmt:
+			if len(s.Rhs) == 1 {
+				topLevel[s.Rhs[0]] = true
+			}
+		}
+	}
+	uses := map[*ast.Object]int{}
+	ast.Inspect(fn.Body, func(n ast.Node) bool {
+		if id, ok := n.(*ast.Ident); ok && id.Obj != nil {
+			uses[id.Obj]++
+		}
+		return true
+	})
+	payload := func(x ast.Expr) (*responseMap, *structPayload) {
+		x = responseInitializer(x, direct, uses)
+		if literal := literalResponseMap(fset, x); literal != nil {
+			return literal, nil
+		}
+		return nil, typedPayload(fset, fn, imports, x)
 	}
 	valid := true
+	wroteHeader := false
 	isWriter := func(x ast.Expr) bool { id, ok := x.(*ast.Ident); return ok && id.Obj == writer }
 	ast.Inspect(fn.Body, func(node ast.Node) bool {
 		if _, nested := node.(*ast.FuncLit); nested {
@@ -253,9 +332,14 @@ func inspectResponse(fset *token.FileSet, fn *ast.FuncDecl, writer *ast.Object, 
 		}
 		if helper, ok := c.Fun.(*ast.Ident); ok && isWriter(c.Args[0]) && localFunction(helper) {
 			pos := fset.PositionFor(c.Pos(), false)
-			call := writerCall{name: helper.Name, location: fmt.Sprintf("%s:%d", pos.Filename, pos.Line)}
+			call := writerCall{direct: topLevel[c], name: helper.Name, location: fmt.Sprintf("%s:%d", pos.Filename, pos.Line)}
 			for _, arg := range c.Args {
-				call.args = append(call.args, values.source(arg))
+				value := values.source(arg)
+				if topLevel[c] {
+					value.literal, value.typed = payload(arg)
+				}
+				value.okStatus = responseOK(arg, imports)
+				call.args = append(call.args, value)
 			}
 			result.helpers = append(result.helpers, call)
 		}
@@ -268,8 +352,13 @@ func inspectResponse(fset *token.FileSet, fn *ast.FuncDecl, writer *ast.Object, 
 			valid = false
 		}
 		if sel.Sel.Name == "WriteHeader" && isWriter(sel.X) {
-			status, lit := c.Args[0].(*ast.BasicLit)
-			if !(lit && status.Value == "200") && !fromPackage(c.Args[0], imports, "net/http", "StatusOK") {
+			if wroteHeader || result.location != "" {
+				valid = false
+			}
+			wroteHeader = true
+			if status := values.source(c.Args[0]).statusParam; status > 0 {
+				result.statusParam = status
+			} else if !responseOK(c.Args[0], imports) {
 				valid = false
 			}
 		}
@@ -286,6 +375,10 @@ func inspectResponse(fset *token.FileSet, fn *ast.FuncDecl, writer *ast.Object, 
 		obj := c.Args[0]
 		if addr, ok := obj.(*ast.UnaryExpr); ok && addr.Op == token.AND {
 			obj = addr.X
+		}
+		if topLevel[c] {
+			result.payloadParam = values.source(obj).parameter
+			result.literal, result.typed = payload(obj)
 		}
 		lit, ok := obj.(*ast.CompositeLit)
 		if !ok {
@@ -324,7 +417,10 @@ func inspectResponse(fset *token.FileSet, fn *ast.FuncDecl, writer *ast.Object, 
 func (g *goResponses) envelope(location string) responseEnvelope {
 	ref := g.registrations[location]
 	handler := g.functions[ref.name]
-	if handler == nil || (handler.receiver != "") != ref.method {
+	if ref.inline != nil {
+		handler = ref.inline
+	}
+	if handler == nil || handler.gin != ref.gin || (handler.receiver != "") != ref.method {
 		return responseEnvelope{}
 	}
 	dir := path.Dir(ref.name)
@@ -338,34 +434,26 @@ func (g *goResponses) envelope(location string) responseEnvelope {
 	var call writerCall
 	for _, helper := range handler.helpers {
 		fn := g.functions[path.Join(dir, helper.name)]
-		if fn == nil || fn.receiver != "" || fn.location == "" {
+		if fn == nil || fn.gin || fn.receiver != "" || fn.location == "" {
 			continue
 		}
-		if literal.location != "" || fn.typ == "" {
+		if literal.location != "" {
 			return responseEnvelope{}
 		}
 		literal = fn
 		call = helper
 	}
-	if literal.typ == "" {
-		return responseEnvelope{}
+	var keys *responseMap
+	if literal == handler || call.direct {
+		keys = g.mapAt(literal, call)
 	}
-	modelDir := dir
-	if literal.importPath != "" {
-		longest := 0
-		for module, root := range g.modules {
-			if strings.HasPrefix(literal.importPath, module+"/") && len(module) > longest {
-				modelDir = path.Join(root, strings.TrimPrefix(literal.importPath, module+"/"))
-				longest = len(module)
-			}
-		}
-		if longest == 0 {
-			return responseEnvelope{}
-		}
+	env := responseEnvelope{literal: keys, location: literal.location, caller: call.location}
+	if literal.typ == "" || literal.statusParam != 0 {
+		return env
 	}
-	key := path.Join(modelDir, literal.typ)
-	if g.custom[key] {
-		return responseEnvelope{}
+	key := g.named(responseRef{file: ref.name, imported: literal.importPath, name: literal.typ})
+	if key == "" || g.custom[key] {
+		return env
 	}
 	fields := map[string]responseField{}
 	for field, value := range literal.fields {
@@ -381,7 +469,8 @@ func (g *goResponses) envelope(location string) responseEnvelope {
 		}
 		fields[tag.name] = tag
 	}
-	return responseEnvelope{location: literal.location, caller: call.location, typ: literal.typ, fields: fields}
+	env.typ, env.fields = literal.typ, fields
+	return env
 }
 
 // Look for fields documented under one parent yet serialized at the root.

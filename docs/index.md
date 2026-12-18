@@ -2,8 +2,10 @@
 
 Tessera connects the code you’re editing to its API contract and the services that call it. A coding agent can follow those connections before editing, then review the diff and propose a test. Start with local files. Add traffic and team approvals when you need to coordinate a rollout.
 
-[Install Tessera](getting-started/installation.md){ .md-button .md-button--primary }
-[Try a broken client](getting-started/first-review.md){ .md-button }
+[Try the interactive bookshop](bookshop.html){ .md-button .md-button--primary }
+[Install Tessera](getting-started/installation.md){ .md-button }
+
+Rename a field and watch an old storefront fail. The interactive example runs in your browser. For a terminal walkthrough, [trace a broken client in a temporary checkout](getting-started/first-review.md).
 
 ## Start in a checkout
 

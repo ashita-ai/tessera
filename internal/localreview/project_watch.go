@@ -24,35 +24,55 @@ type AgentWatchReport struct {
 }
 
 type AgentWatchCheck struct {
-	Signal       string      `json:"signal"`
-	Operation    string      `json:"operation"`
-	Status       string      `json:"status"`
-	Reasons      []string    `json:"reasons"`
-	EvidenceFrom string      `json:"evidence_from"`
-	Registration string      `json:"registration,omitempty"`
-	SpecPath     string      `json:"spec_path,omitempty"`
-	Calls        []AgentCall `json:"call_sites"`
-	Omitted      int         `json:"omitted_sites,omitempty"`
-	Unknown      string      `json:"unknown,omitempty"`
+	PossibleMove          *discovery.RouteMove        `json:"possible_move,omitempty"`
+	OmittedCandidateReads int                         `json:"omitted_candidate_reads,omitempty"`
+	CandidateReads        []discovery.NewResponseRead `json:"candidate_reads,omitempty"`
+	Signal                string                      `json:"signal"`
+	Operation             string                      `json:"operation"`
+	Status                string                      `json:"status"`
+	Reasons               []string                    `json:"reasons"`
+	EvidenceFrom          string                      `json:"evidence_from"`
+	Registration          string                      `json:"registration,omitempty"`
+	SpecPath              string                      `json:"spec_path,omitempty"`
+	Calls                 []AgentCall                 `json:"call_sites"`
+	Omitted               int                         `json:"omitted_sites,omitempty"`
+	Unknown               string                      `json:"unknown,omitempty"`
 }
 
 func (c AgentCall) readMatches(q impactQuery) bool {
-	return c.Read.Location != "" && (q.matches(c.Read.Body) || q.matches(c.Read.Location))
+	matches := func(read discovery.ResponseRead) bool {
+		return read.Location != "" && (q.matches(read.Location) || q.matches(read.Body) || read.ClientCall != "" && q.matches(read.ClientCall))
+	}
+	return matches(c.Read) || slices.ContainsFunc(c.AdditionalReads, matches)
 }
 
-func (c AgentCall) matches(q impactQuery) bool { return q.matches(c.Location) || c.readMatches(q) }
+func (c AgentCall) matches(q impactQuery) bool {
+	return q.matches(c.Location) || c.readMatches(q) || slices.ContainsFunc(c.ClientCalls, q.matches)
+}
 
 type AgentCall struct {
-	Read       discovery.ResponseRead `json:"possible_read,omitzero"`
-	Provenance string                 `json:"provenance,omitempty"`
-	Consumer   string                 `json:"consumer"`
-	Location   string                 `json:"location"`
+	ClientCalls        []string                 `json:"client_calls,omitempty"`
+	OmittedClientCalls int                      `json:"omitted_client_calls,omitempty"`
+	AdditionalReads    []discovery.ResponseRead `json:"additional_reads,omitempty"`
+	OmittedReads       int                      `json:"omitted_reads,omitempty"`
+	Read               discovery.ResponseRead   `json:"possible_read,omitzero"`
+	Provenance         string                   `json:"provenance,omitempty"`
+	Consumer           string                   `json:"consumer"`
+	Location           string                   `json:"location"`
 }
 
 func (p *Project) Watch(ctx context.Context, request mcp.WatchRequest) (any, error) {
-	base, head, err := p.comparison(request.Commit)
+	base, head, err := p.checkedComparison(ctx, request.Commit, request.ExpectedBase, false)
 	if err != nil {
 		return nil, err
+	}
+	if expected := request.ExpectedHead; expected != "" {
+		if expected != "working_tree" && !reviewObjectID.MatchString(expected) {
+			return nil, errors.New("expected_head requires a full Git commit SHA or working_tree")
+		}
+		if !strings.EqualFold(expected, cmp.Or(head, "working_tree")) {
+			return nil, errors.New("expected_head mismatch. Check the selected commit or configured range and repeat the review")
+		}
 	}
 	if request.Operation == request.ControlOperation {
 		return nil, errors.New("control_operation must differ from operation")
@@ -68,12 +88,13 @@ func (p *Project) Watch(ctx context.Context, request mcp.WatchRequest) (any, err
 	// Reuse both source indexes when checking multiple operations in the
 	// same committed range. A review has no candidate index. The policy,
 	// control, destination and preview are evaluated for every request.
-	report := p.pinnedReview
-	if report == nil || report.candidate == nil || report.HeadCommit != head || report.BaseCommit != base {
-		p.pinnedReview = nil
+	p.retainPair(base, head)
+	report := p.pinnedWatch
+	if report == nil || p.callers.commit != base {
+		p.pinnedWatch = nil
 		report, err = p.callers.watchComparison(ctx, p.dir, base, head)
 		if err == nil && report.reusableForPages() && p.callers.commit == report.BaseCommit {
-			p.pinnedReview = report
+			p.pinnedWatch = report
 		}
 	}
 	if err != nil || report.RouteScan == nil || report.RouteScan.Error != "" || p.callers.commit != report.BaseCommit {
@@ -97,14 +118,29 @@ func (p *Project) Watch(ctx context.Context, request mcp.WatchRequest) (any, err
 		// still publishes the same operation or has moved it to another file.
 		idx := &p.callers
 		check.Operation, check.EvidenceFrom = op, "base"
-		found, err := idx.resolveWatch(&rule, check)
+		var changedKeys []discovery.GoResponseKey
+		if report.RouteScan != nil {
+			for _, change := range report.RouteScan.Responses {
+				if change.ServiceName == rule.Service && (change.Route == op || change.Operation == op) &&
+					(rule.SpecPath == "" || rule.SpecPath == change.SpecPath) {
+					changedKeys = append(changedKeys, change.Removed...)
+					for _, key := range change.ChangedTypes {
+						changedKeys = append(changedKeys, key.GoResponseKey)
+					}
+					for _, key := range change.MadeOptional {
+						changedKeys = append(changedKeys, key.GoResponseKey)
+					}
+				}
+			}
+		}
+		found, err := idx.resolveWatch(&rule, check, changedKeys)
 		if err != nil {
 			return nil, err
 		}
 		if !found {
 			idx = report.candidate
 			check.EvidenceFrom = "candidate"
-			found, err = idx.resolveWatch(&rule, check)
+			found, err = idx.resolveWatch(&rule, check, nil)
 			if err != nil {
 				return nil, err
 			}
@@ -128,6 +164,9 @@ func (p *Project) Watch(ctx context.Context, request mcp.WatchRequest) (any, err
 		check.Status = preview.Results[i].Status
 		check.Signal = preview.Results[i].Signal
 		check.Reasons = preview.Results[i].Reasons
+		check.PossibleMove = preview.Results[i].possibleMove
+		check.CandidateReads = preview.Results[i].candidateReads
+		check.OmittedCandidateReads = preview.Results[i].omittedReads
 	}
 	out.WatchFile = WatchFile{Version: 1, Watches: rules[:1]}
 	preview.Results = preview.Results[:1]
@@ -142,15 +181,27 @@ func watchNextAction(report AgentWatchReport) string {
 		return "Resolve incomplete evidence with tessera_review before relying on this comparison."
 	case report.Control != nil && report.Control.Status == "changed":
 		return "The control also changed. Inspect shared schemas and registrations before narrowing the impact."
+	case report.Target.Signal == "missing_registration" && report.Target.PossibleMove != nil:
+		return routeMoveAction(report.Target.PossibleMove)
 	case report.Target.Signal == "missing_registration":
 		return "Confirm the route still resolves in the running service. Test a request from each known caller before removing it."
 	case report.Target.Signal == "breaking_contract":
 		return "Run the baseline callers against the candidate API. Inspect the exact incompatibility with tessera_review."
+	case report.Target.Signal == "new_registration" && len(report.Target.Calls) > 0:
+		return "Test the updated caller against the previous server. Verify a fallback or deploy the server first and check a rollback."
+	case len(report.Target.CandidateReads) > 0:
+		return "Run the updated client against the previous server. Verify its fallback for the added field and test a server rollback."
 	case report.Target.Status == "unchanged":
 		return "No matching signal under this policy. Check unmodeled behavior with a caller test before concluding compatibility."
 	}
 	reason := report.Target.Reasons[0]
 	switch {
+	case strings.HasPrefix(reason, "GO_RESPONSE_TYPE_CHANGED"):
+		return "Test both rollout orders. Check for decoder errors and assert the decoded value even on HTTP 200."
+	case strings.HasPrefix(reason, "GO_RESPONSE_KEY_MADE_OPTIONAL"):
+		return "Test the previous client with a zero value and a nonzero value. Check whether the key disappears from the updated response."
+	case strings.HasPrefix(reason, "GO_RESPONSE_KEY_REMOVED"):
+		return "Test the previous client against the updated response. Check whether the missing key changes the decoded value."
 	case strings.HasPrefix(reason, "CALLER_AND_ROUTE_FILE_EDITED"):
 		return "Replay the caller against both handler versions. Check the returned data, including completeness across pages."
 	case strings.Contains(reason, "JSON_"):
@@ -162,7 +213,7 @@ func watchNextAction(report AgentWatchReport) string {
 	}
 }
 
-func (idx *reviewCallerIndex) resolveWatch(rule *OperationWatch, check *AgentWatchCheck) (bool, error) {
+func (idx *reviewCallerIndex) resolveWatch(rule *OperationWatch, check *AgentWatchCheck, changedKeys []discovery.GoResponseKey) (bool, error) {
 	key := reviewOperation{rule.Service, rule.Operation}
 	if rule.SpecPath != "" && !slices.Contains(idx.operations[rule.SpecPath], key) {
 		return false, nil
@@ -213,7 +264,13 @@ func (idx *reviewCallerIndex) resolveWatch(rule *OperationWatch, check *AgentWat
 		if dep.Consumer == "" || dep.Evidence == "" || !safeContextHit(ContextHit{Producer: key.service, Consumer: dep.Consumer, Call: dep.Evidence}) {
 			continue
 		}
-		check.Calls = append(check.Calls, AgentCall{Consumer: dep.Consumer, Location: dep.Evidence})
+		call := AgentCall{Consumer: dep.Consumer, Location: dep.Evidence}
+		if dep.Source == "code:http" {
+			call.addClientCalls(idx.clientCalls[dep.Evidence])
+			call.addReads(idx.sourceReads[dep.Evidence])
+			call.focusReads(impactQuery{}, changedKeys)
+		}
+		check.Calls = append(check.Calls, call)
 	}
 	check.Calls = sampleCalls(check.Calls, impactQuery{})
 	const limit = 5
@@ -239,7 +296,7 @@ func sampleCalls(calls []AgentCall, q impactQuery) []AgentCall {
 		}
 		return cmp.Or(strings.Compare(a.Consumer, b.Consumer), strings.Compare(a.Location, b.Location))
 	})
-	calls = slices.Compact(calls)
+	calls = slices.CompactFunc(calls, func(a, b AgentCall) bool { return a.Location == b.Location && a.Consumer == b.Consumer })
 	result := make([]AgentCall, 0, len(calls))
 	consumerFirst(calls, func(c AgentCall) string { return c.Consumer }, func(c AgentCall) { result = append(result, c) })
 	return result

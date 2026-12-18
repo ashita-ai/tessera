@@ -43,7 +43,7 @@ func (r *Report) compareRouteCallers(ctx context.Context, dir string, base *disc
 	if len(lines) == 0 {
 		return
 	}
-	changed, err := changedCallerLines(ctx, dir, r.BaseCommit, r.HeadCommit, lines)
+	changed, err := changedCallerLines(ctx, dir, r.BaseCommit, r.HeadCommit, lines, false)
 	if err != nil {
 		r.RouteScan.skippedCallers = true
 		return
@@ -79,9 +79,9 @@ func routeLocation(loc string) (string, int) {
 }
 
 // Compare only literal paths seen both in the tracked diff and in base
-// source evidence. Keep no patch text. The old side of a zero-context hunk
-// excludes pure additions, including an insertion just above the call.
-func changedCallerLines(ctx context.Context, dir, base, head string, lines map[string][]int) (map[string]bool, error) {
+// source evidence. Select a side of zero-context hunks so insertions above
+// an existing call do not mark that call as edited. Keep no patch text.
+func changedCallerLines(ctx context.Context, dir, base, head string, lines map[string][]int, target bool) (map[string]bool, error) {
 	if !reviewObjectID.MatchString(base) || head != "" && !reviewObjectID.MatchString(head) {
 		return nil, errors.New("caller diff requires resolved commits")
 	}
@@ -103,6 +103,10 @@ func changedCallerLines(ctx context.Context, dir, base, head string, lines map[s
 		args = append(args, name)
 		slices.Sort(lines[name])
 	}
+	header, prefix := "--- ", "a/"
+	if target {
+		header, prefix = "+++ ", "b/"
+	}
 	changed := map[string]bool{}
 	err := snapshotGit(ctx, dir, args, nil, func(r *bufio.Reader) error {
 		in := &io.LimitedReader{R: r, N: 8 << 20}
@@ -114,18 +118,22 @@ func changedCallerLines(ctx context.Context, dir, base, head string, lines map[s
 			switch {
 			case strings.HasPrefix(line, "diff --git "):
 				file = ""
-			case file == "" && strings.HasPrefix(line, "--- "):
+			case file == "" && strings.HasPrefix(line, header):
 				name := strings.TrimSuffix(line[4:], "\t")
 				if strings.HasPrefix(name, `"`) {
 					name, _ = strconv.Unquote(name)
 				}
-				file = strings.TrimPrefix(name, "a/")
+				file = strings.TrimPrefix(name, prefix)
 				if lines[file] == nil {
 					return errors.New("unexpected caller patch path")
 				}
 			case strings.HasPrefix(line, "@@ -"):
-				old, _, _ := strings.Cut(line[4:], " ")
-				start, size, explicit := strings.Cut(old, ",")
+				span, rest, _ := strings.Cut(line[4:], " ")
+				if target {
+					next, _, _ := strings.Cut(rest, " ")
+					span = strings.TrimPrefix(next, "+")
+				}
+				start, size, explicit := strings.Cut(span, ",")
 				first, err := strconv.Atoi(start)
 				count := 1
 				if explicit && err == nil {

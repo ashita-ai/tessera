@@ -108,3 +108,38 @@ func FuzzMissingSchemaHints(f *testing.F) {
 		}
 	})
 }
+
+func TestSiblingComponentDiagnostics(t *testing.T) {
+	for _, tc := range []struct {
+		ref string
+		ok  bool
+	}{
+		{"private.yaml#/components/schemas/Item", true},
+		{"./private.yaml#/components/schemas/Other", true},
+		{"../private.yaml#/components/schemas/Item", false},
+		{"/private.yaml#/components/schemas/Item", false},
+		{"file:///private.yaml#/components/schemas/Item", false},
+		{"https://example.invalid/private.yaml#/components/schemas/Item", false},
+		{"private.yaml?secret=value#/components/schemas/Item", false},
+		{"path/private.yaml#/components/schemas/Item", false},
+		{"private.yaml#/components/schemas/with~1slash", false},
+		{"private.yaml#/other/Item", false},
+	} {
+		raw := strings.ReplaceAll(brokenSpec, "#/components/schemas/Lost", tc.ref)
+		_, err := New().Parse(raw)
+		if err == nil {
+			t.Fatal("resolved sibling", tc.ref)
+		}
+		name, lines := SiblingReferenceSites(raw, err)
+		if tc.ok {
+			if name != "private.yaml" || !slices.Equal(lines, []int{11}) {
+				t.Fatal(name, lines)
+			}
+		} else if name != "" || len(lines) > 0 {
+			t.Fatal("unsafe reference", tc.ref)
+		}
+		if _, lines = SiblingReferenceSites(raw, errors.New(err.Error())); len(lines) > 0 {
+			t.Fatal("used diagnostic string")
+		}
+	}
+}

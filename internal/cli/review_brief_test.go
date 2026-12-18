@@ -3,6 +3,7 @@ package cli
 import (
 	"encoding/json"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/ashita-ai/tessera/internal/localreview"
@@ -55,5 +56,44 @@ func TestBreakingRuleSummaryUsesWholeReviewAndRetrievableIDs(t *testing.T) {
 		if json.Unmarshal(detail[0].Result.Structured, &r) != nil || len(r.Findings) != 1 || r.Findings[0].ID != rule.FindingID || r.Findings[0].Rule != rule.Rule || len(r.BreakingRules) > 0 || r.Total != a.Total || r.Gate != a.Gate {
 			t.Fatalf("bad detail %s", detail[0].Result.Structured)
 		}
+	}
+}
+
+func TestReviewPagingAcrossCLIAndMCP(t *testing.T) {
+	p := newRangeFixture(t)
+	const path = "services/catalog/routes.ts"
+	p.write(path, "router.get('/a',a)\nrouter.get('/b',b)\nrouter.get('/c',c)\n")
+	base := p.save()
+	p.write(path, "router.get('/c',c)\n")
+	replies := localSession(t, p.dir, []string{`{"name":"tessera_preflight","arguments":{"limit":1}}`})
+	var pre localreview.PreflightReport
+	if err := json.Unmarshal(replies[0].Result.Structured, &pre); err != nil || pre.Review == nil || pre.Review.NextArguments == nil {
+		t.Fatalf("preflight %s %v", replies[0].Result.Structured, err)
+	}
+	next, err := json.Marshal(pre.Review.NextArguments)
+	if err != nil {
+		t.Fatal(err)
+	}
+	query := `{"name":"tessera_review","arguments":` + string(next) + `}`
+	cli := []string{"review", p.dir, "-f", "brief", "--offset", "1", "--expected-review", pre.Review.ReviewID}
+	text, err := runCLI(t, cli...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var b localreview.Brief
+	if err = json.Unmarshal([]byte(text), &b); err != nil || b.Base != base || len(b.Findings) != 1 || b.ReviewID != pre.Review.ReviewID {
+		t.Fatalf("CLI %s %v", text, err)
+	}
+	call := localSession(t, p.dir, []string{query})[0].Result
+	var m localreview.Brief
+	if err = json.Unmarshal(call.Structured, &m); err != nil || m.Findings[0].ID != b.Findings[0].ID || m.NextArguments != nil {
+		t.Fatalf("MCP %s %v", call.Structured, err)
+	}
+	p.write(path, "router.get('/b',b)\n")
+	if _, err = runCLI(t, cli...); err == nil || !strings.Contains(err.Error(), "expected_review mismatch") {
+		t.Fatalf("stale CLI %v", err)
+	}
+	if call = localSession(t, p.dir, []string{query})[0].Result; !call.Failed || !strings.Contains(call.Content[0].Text, "expected_review mismatch") {
+		t.Fatalf("stale MCP %+v", call)
 	}
 }

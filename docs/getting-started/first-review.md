@@ -2,6 +2,8 @@
 
 A catalog API stops returning book titles. A storefront still calls `book.title.toUpperCase()`. Use the same change to try the browser, a terminal review and a coding agent. The client and server are source files only. You can follow the request without running either app.
 
+Prefer a browser? [Try the interactive bookshop](../bookshop.html). It uses the same storefront with a Go handler so you can compare the contract check with a source warning. No installation is required.
+
 ## Create a disposable checkout
 
 You need [Tessera on your PATH](installation.md), Git and a POSIX shell. From a Tessera source checkout, run the following commands. If you installed a binary, [download the example script](bookshop.sh), inspect it and substitute its path in the first line.

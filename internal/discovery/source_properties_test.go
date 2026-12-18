@@ -22,18 +22,20 @@ func FuzzClientEvidence(f *testing.F) {
 		if len(src) > 8192 {
 			t.Skip()
 		}
-		scan := func() []httpCall {
+		scan := func() *codeSignals {
 			sig := newCodeSignals()
 			analyzeJSHTTP(sig, "app.ts", src)
-			return sig.calls
+			return sig
 		}
-		calls := scan()
-		if !reflect.DeepEqual(calls, scan()) {
+		a, b := scan(), scan()
+		if !reflect.DeepEqual(a.calls, b.calls) || !reflect.DeepEqual(a.clients.reads, b.clients.reads) {
 			t.Fatal("inconsistent call evidence")
 		}
-		for _, call := range calls {
-			if read := call.read; read != nil && (!jsName.MatchString(read.Field) || !strings.HasPrefix(read.Location, "app.ts:") || !strings.HasPrefix(read.Body, "app.ts:")) {
-				t.Fatalf("invalid read: %+v", read)
+		for _, call := range a.calls {
+			for _, read := range a.clients.reads[call.location] {
+				if !jsName.MatchString(read.Field) || !strings.HasPrefix(read.Location, "app.ts:") || !strings.HasPrefix(read.Body, "app.ts:") {
+					t.Fatalf("invalid read: %+v", read)
+				}
 			}
 			if !strings.HasPrefix(call.location, "app.ts:") || strings.ContainsAny(call.key, "?#\r\n") {
 				t.Fatalf("invalid evidence: %+v", call)

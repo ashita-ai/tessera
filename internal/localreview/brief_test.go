@@ -182,3 +182,37 @@ func TestFreezeRequiresCompletedScans(t *testing.T) {
 		}
 	}
 }
+
+func TestReviewIdentityIncludesHiddenRows(t *testing.T) {
+	site := WireSite{Change: wire.Change{Type: "Message", Field: "ID", PreviousLocation: "base.go:5", Location: "new.go:6"}}
+	for _, line := range []string{"1", "2", "3", "4"} {
+		site.Uses = append(site.Uses, wireuse.Use{Kind: "JSON decode", Location: "read.go:" + line})
+	}
+	r := Report{WireScan: &WireScan{Packages: 1, Groups: []WireGroup{{Kind: "removed", Before: "id", Changes: []WireSite{site}}}}}
+	first, err := r.Brief(BriefPage{Limit: 1}, false)
+	if err != nil || first.Findings[0].More != 1 {
+		t.Fatalf("first %+v %v", first, err)
+	}
+	page := BriefPage{Limit: 1, Offset: 3, ExpectedReview: first.ReviewID, ID: first.Findings[0].ID}
+	if _, err := r.Brief(page, false); err != nil {
+		t.Fatal(err)
+	}
+	site.Uses[3].Location = "read.go:7"
+	if _, err := r.Brief(page, false); err == nil {
+		t.Fatal("accepted changed evidence beyond preview")
+	}
+	partial := &PartialReview{all: []PartialHint{{Rule: "one"}, {Rule: "two"}}}
+	r = Report{Invalid: 1, Files: []File{{Error: "bad", Path: "spec.yaml", Partial: partial.page(1, 0)}}}
+	b, err := r.Brief(BriefPage{Limit: 1}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	page = BriefPage{Limit: 1, Offset: 1, ID: b.Findings[0].ID, ExpectedReview: b.ReviewID}
+	if _, err := r.Brief(page, false); err != nil {
+		t.Fatal(err)
+	}
+	partial.all[1].Rule = "other"
+	if _, err := r.Brief(page, false); err == nil {
+		t.Fatal("accepted changed partial hints beyond preview")
+	}
+}

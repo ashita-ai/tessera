@@ -35,14 +35,7 @@ func AnnotateRouteTests(ctx context.Context, tree fs.FS, removed []RouteRemoval,
 		if ctx.Err() != nil || remaining <= 0 || attempts == 0 {
 			return
 		}
-		base := strings.ToLower(path.Base(file))
-		if !fs.ValidPath(file) || !isTestFile(base) {
-			continue
-		}
-		ext := path.Ext(base)
-		switch ext {
-		case ".py", ".go", ".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs":
-		default:
+		if !RouteTestFile(file) {
 			continue
 		}
 		attempts--
@@ -57,30 +50,75 @@ func AnnotateRouteTests(ctx context.Context, tree fs.FS, removed []RouteRemoval,
 		// Retain one location per changed test file and at most three files per
 		// route. No strings or surrounding source from tests leave this scan.
 		seen := map[string]bool{}
-		visit := func(ts []jsToken) {
-			for i, t := range ts {
-				if !t.literal || t.value == "" {
-					continue
-				}
-				key := testRouteLiteral(ts, i)
-				r := lookup[key]
-				if r == nil || seen[key] || len(r.TestReferences) >= 3 {
-					continue
-				}
-				seen[key] = true
-				r.TestReferences = append(r.TestReferences, fmt.Sprintf("%s:%d", file, t.line))
+		visitTestRouteLiterals(file, data, func(key string, line int, _ string) {
+			r := lookup[key]
+			if r == nil || seen[key] || len(r.TestReferences) >= 3 {
+				return
 			}
-		}
-		switch ext {
-		case ".py":
-			pythonStatements(string(data), func(ts []jsToken, _ int) { visit(ts) })
-		case ".go":
-			visit(goTokens(string(data)))
-		default:
-			tokens, _ := jsTokens(string(data))
-			visit(tokens)
+			seen[key] = true
+			r.TestReferences = append(r.TestReferences, fmt.Sprintf("%s:%d", file, line))
+		})
+	}
+}
+
+// RouteTestFile identifies test files supported by the literal route matcher.
+func RouteTestFile(file string) bool {
+	base := strings.ToLower(path.Base(file))
+	if fs.ValidPath(file) && isTestFile(base) {
+		switch path.Ext(base) {
+		case ".py", ".go", ".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs":
+			return true
 		}
 	}
+	return false
+}
+
+func visitTestRouteLiterals(file string, data []byte, match func(string, int, string)) {
+	ext := strings.ToLower(path.Ext(file))
+	visit := func(ts []jsToken) {
+		for i, t := range ts {
+			if t.literal && t.value != "" {
+				if key := testRouteLiteral(ts, i); isHTTPKey(key) {
+					match(key, t.line, testLiteralBasis(ts, i, ext))
+				}
+			}
+		}
+	}
+	switch ext {
+	case ".py":
+		pythonStatements(string(data), func(ts []jsToken, _ int) { visit(ts) })
+	case ".go":
+		visit(goTokens(string(data)))
+	default:
+		tokens, _ := jsTokens(string(data))
+		visit(tokens)
+	}
+}
+
+// Classify only the syntax. A method call in a test can install a mock,
+// make a request, or be unrelated to HTTP.
+func testLiteralBasis(ts []jsToken, i int, ext string) string {
+	if strings.HasPrefix(ts[i].value, "/") {
+		if ts[i-1].value == "(" {
+			return "method_call"
+		}
+		return "method_and_path"
+	}
+	if ext != ".py" && ext != ".go" && i >= 2 && ts[i-1].value == "(" {
+		n := i - 2
+		if n >= 2 && ts[n-1].value == "." && (ts[n].value == "only" || ts[n].value == "skip") {
+			n -= 2
+		}
+		if !ts[n].literal {
+			switch ts[n].value {
+			case "describe":
+				return "suite_title"
+			case "it", "test":
+				return "test_title"
+			}
+		}
+	}
+	return "route_literal"
 }
 
 // Explicit reads must not bypass parent checks on tracked working files.
@@ -97,7 +135,10 @@ func testParentsAvailable(tree fs.FS, file string) bool {
 // Require the complete literal route or an adjacent method and path. Do not
 // substitute path parameters or infer a method from a bare URL.
 func testRouteLiteral(ts []jsToken, i int) string {
-	// A string prefix used in a concatenation is not the route.
+	// Neither side of a concatenation identifies a complete route.
+	if i > 0 && (ts[i-1].literal || ts[i-1].value == "+") {
+		return ""
+	}
 	if i+1 < len(ts) && (ts[i+1].literal || ts[i+1].value == "+" || ts[i+1].value == "." || ts[i+1].value == "%") {
 		return ""
 	}

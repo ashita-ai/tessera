@@ -67,19 +67,23 @@ func localReceiver(obj *ast.Object) (receiver, factory string) {
 // first result through one writer parameter to a JSON field. No AST nodes
 // escape the file walk.
 type responseValue struct {
-	slice     bool
-	result    string
-	parameter int // one-based, zero when not forwarded
+	typed       *structPayload
+	statusParam int
+	literal     *responseMap
+	okStatus    bool
+	slice       bool
+	result      string
+	parameter   int // one-based, zero when not forwarded
 }
 
 type responseValues map[*ast.Object]responseValue
 
-// Some files contain only data loaders, with neither HTTP nor JSON imports.
-// Limit the extra parsing to possible slice-returning declarations.
+// Struct declarations and receiver methods may live apart from the
+// registered handler, without HTTP imports or explicit JSON tags.
 var reGoSliceResult = regexp.MustCompile(`\)\s*\(?\s*(?:\w+\s+)?\[\]`)
 
 func hasGoResponseSignals(content string) bool {
-	return strings.Contains(content, "json:") || strings.Contains(content, "MarshalJSON") ||
+	return strings.Contains(content, "type ") || strings.Contains(content, "func (") || strings.Contains(content, "json:") || strings.Contains(content, "MarshalJSON") ||
 		strings.Contains(content, "MarshalText") || strings.Contains(content, "[]") && reGoSliceResult.MatchString(content)
 }
 
@@ -113,6 +117,8 @@ func responseParams(fn *ast.FuncDecl) responseValues {
 			index++
 			if untypedPayload(field.Type) {
 				values[name.Obj] = responseValue{parameter: index}
+			} else if t, ok := field.Type.(*ast.Ident); ok && t.Name == "int" && name.Obj != nil {
+				values[name.Obj] = responseValue{statusParam: index}
 			} else if responseSlice(field.Type) {
 				values[name.Obj] = responseValue{slice: true}
 			}

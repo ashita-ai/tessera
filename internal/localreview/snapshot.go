@@ -22,6 +22,8 @@ const (
 	reviewSnapshotBytes = 512 << 20
 )
 
+var errSnapshotBytes = fmt.Errorf("review snapshot exceeds %d MiB", reviewSnapshotBytes>>20)
+
 var reviewObjectID = regexp.MustCompile(`^(?:[a-fA-F0-9]{40}|[a-fA-F0-9]{64})$`)
 
 type reviewBlob struct {
@@ -37,25 +39,57 @@ func WithSnapshot(ctx context.Context, dir, commit string, visit func(fs.FS) err
 	return withSelectedSnapshot(ctx, dir, commit, nil, visit)
 }
 
+// DiscoverySnapshot is for repository discovery only. If media and archives
+// push the full revision over the byte budget, retry selection before opening
+// a single blob. Keep the same size, entry, path and collision limits.
+func DiscoverySnapshot(ctx context.Context, dir, commit string, visit func(fs.FS) error) error {
+	visited := false
+	err := WithSnapshot(ctx, dir, commit, func(tree fs.FS) error { visited = true; return visit(tree) })
+	if visited || !errors.Is(err, errSnapshotBytes) {
+		return err
+	}
+	return withSelectedSnapshot(ctx, dir, commit, discoveryInput, visit)
+}
+
+func discoveryInput(name string) bool {
+	switch strings.ToLower(path.Ext(name)) {
+	case ".png", ".jpg", ".jpeg", ".webp", ".gif", ".mp4", ".mov", ".gz", ".zip", ".jar", ".tar", ".xz", ".zst", ".pdf", ".woff", ".woff2":
+		return false
+	}
+	return true
+}
+
 // Select paths before requesting any blob. A source-only review should work
 // when unrelated binary assets exceed the archive budget.
-func withSelectedSnapshot(ctx context.Context, dir, commit string, include func(string) bool, visit func(fs.FS) error) (err error) {
-	if err := ctx.Err(); err != nil {
+func withSelectedSnapshot(ctx context.Context, dir, commit string, include func(string) bool, visit func(fs.FS) error) error {
+	blobs, err := snapshotBlobs(ctx, dir, commit, include)
+	if err != nil {
 		return err
+	}
+	return visitSnapshot(ctx, dir, blobs, visit)
+}
+
+func snapshotBlobs(ctx context.Context, dir, commit string, include func(string) bool) ([]reviewBlob, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 	commit = strings.TrimSpace(commit)
 	if !reviewObjectID.MatchString(commit) {
-		return errors.New("offline review requires a full Git commit hash")
+		return nil, errors.New("offline review requires a full Git commit hash")
 	}
 	var blobs []reviewBlob
-	err = snapshotGit(ctx, dir, []string{"ls-tree", "-rlz", commit, "--", "."}, nil, func(r *bufio.Reader) error {
+	err := snapshotGit(ctx, dir, []string{"ls-tree", "-rlz", commit, "--", "."}, nil, func(r *bufio.Reader) error {
 		var err error
 		blobs, err = readSelectedTree(r, include)
 		return err
 	})
 	if err != nil {
-		return err
+		return nil, err
 	}
+	return blobs, nil
+}
+
+func visitSnapshot(ctx context.Context, dir string, blobs []reviewBlob, visit func(fs.FS) error) (err error) {
 	snapshot, err := os.CreateTemp("", "tessera-review-*.zip")
 	if err != nil {
 		return err
@@ -71,11 +105,12 @@ func withSelectedSnapshot(ctx context.Context, dir, commit string, include func(
 			ids.WriteByte('\n')
 		}
 		err = snapshotGit(ctx, dir, []string{"cat-file", "--batch"}, strings.NewReader(ids.String()), func(r *bufio.Reader) error {
+			buf := make([]byte, 32<<10)
 			for _, b := range blobs {
 				if err := ctx.Err(); err != nil {
 					return err
 				}
-				if err := b.write(archive, r); err != nil {
+				if err := b.write(archive, r, buf); err != nil {
 					return fmt.Errorf("read %q: %w", b.name, err)
 				}
 			}
@@ -147,7 +182,7 @@ func readSelectedTree(r *bufio.Reader, include func(string) bool) ([]reviewBlob,
 			return nil, fmt.Errorf("invalid or unavailable Git blob %q. Check that the repository is complete locally", name)
 		}
 		if size > remaining {
-			return nil, fmt.Errorf("review snapshot exceeds %d MiB", reviewSnapshotBytes>>20)
+			return nil, errSnapshotBytes
 		}
 		remaining -= size
 		_, err = filepath.Localize(name)
@@ -177,7 +212,7 @@ func readSelectedTree(r *bufio.Reader, include func(string) bool) ([]reviewBlob,
 	}
 }
 
-func (b reviewBlob) write(archive *zip.Writer, r *bufio.Reader) error {
+func (b reviewBlob) write(archive *zip.Writer, r *bufio.Reader, buf []byte) error {
 	header, err := r.ReadSlice('\n')
 	if err != nil || string(header) != fmt.Sprintf("%s blob %d\n", b.oid, b.size) {
 		return errors.New("Git blob is missing or inconsistent. Check that the repository is complete locally")
@@ -188,8 +223,10 @@ func (b reviewBlob) write(archive *zip.Writer, r *bufio.Reader) error {
 	if err != nil {
 		return err
 	}
-	if _, err := io.CopyN(file, r, b.size); err != nil {
+	if n, err := io.CopyBuffer(file, io.LimitReader(r, b.size), buf); err != nil {
 		return err
+	} else if n != b.size {
+		return io.ErrUnexpectedEOF
 	}
 	if delim, err := r.ReadByte(); err != nil || delim != '\n' {
 		return errors.New("invalid Git blob terminator")

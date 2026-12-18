@@ -10,7 +10,7 @@ import { LoadError } from "@/components/shared/EmptyState";
 import { Modal } from "@/components/shared/Modal";
 import { hasScanResults } from "@/lib/scanReport";
 import { ExploreTraces } from "./ExploreTraces";
-import { ExploreReviewAction } from "./ExploreReview";
+import { ExploreReviewAction } from "./ExploreReviewAction";
 
 function WorkspaceInputs({ inputs = [] }: Pick<ExploreSession, "inputs">) {
   if (!inputs.length) return null;

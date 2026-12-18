@@ -1,6 +1,6 @@
 import { useState } from "react";
 import type { ExploreHistory, HistoryEntry } from "@/lib/api";
-import { filterHistory, historyCounts, historyExample, historyFindings } from "@/lib/exploreHistory";
+import { filterHistory, historyCounts, historyExample, historyFindings, hasResponseOrRouteRisk } from "@/lib/exploreHistory";
 import { cn } from "@/lib/utils";
 import { ReviewList } from "./ExploreReviewList";
 
@@ -38,12 +38,15 @@ export function ReviewHistory({ history, error, retry, select }: Props) {
           <p className={routes.limited ? "text-amber" : undefined}>
             {routes.candidate_pairs
               ? `HTTP routes checked in ${routes.checked_pairs} of ${routes.candidate_pairs} candidate commit${routes.candidate_pairs === 1 ? "" : "s"}.`
-              : routes.limited ? "HTTP registration search unavailable." : "No likely HTTP removals found in edited files."}
-            {routes.limited ? " Coverage is limited." : " Only likely removals are checked."}
+              : routes.limited ? "HTTP source search unavailable." : "No likely HTTP changes found in edited files."}
+            {routes.limited ? " Coverage is limited." : " Only selected source changes are checked."}
           </p>
         )}
-        {history.entries.some(entry => entry.missing_registrations) && (
-          <p>Missing registrations are advisory by default and block a freeze.</p>
+        {history.entries.some(hasResponseOrRouteRisk) && (
+          <p>Missing registrations, removed or newly optional response keys, JSON type changes and lost response evidence block a freeze.</p>
+        )}
+        {history.entries.some(entry => entry.new_response_reads || entry.new_route_calls) && (
+          <p>New client reads and calls to new routes suggest a rollout test. They do not block a freeze on their own.</p>
         )}
         {history.truncated && <p className="text-amber">Scan limit reached. Older commits may be missing.</p>}
         {history.incomplete_count > 0 && <p className="text-amber">Incomplete checks may miss changes.</p>}
@@ -69,7 +72,7 @@ export function ReviewHistory({ history, error, retry, select }: Props) {
                       <p className="text-t2" title={entry.example.rule}>Example · {historyExample(entry)}</p>
                     )}
                     <p className={cn("text-[11px]", entry.breaking_count || entry.invalid_count ? "text-red"
-                      : entry.warning_count || entry.missing_registrations || entry.wire_count || entry.wire_issue_count || entry.error ? "text-amber" : "text-t2")}>
+                      : entry.warning_count || hasResponseOrRouteRisk(entry) || entry.new_response_reads || entry.new_route_calls || entry.wire_count || entry.wire_issue_count || entry.error ? "text-amber" : "text-t2")}>
                       {historyFindings(entry)}
                     </p>
                     {entry.error && <p className="text-amber">{entry.error}</p>}

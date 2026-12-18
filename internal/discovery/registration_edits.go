@@ -20,7 +20,7 @@ func RegistrationFile(file string) bool {
 		return false
 	}
 	switch path.Ext(name) {
-	case ".go", ".java", ".py", ".ts", ".tsx", ".js", ".mjs", ".cjs", ".jsx":
+	case ".go", ".java", ".py", ".ts", ".tsx", ".js", ".mjs", ".cjs", ".jsx", ".vue":
 		return true
 	}
 	return false
@@ -28,16 +28,18 @@ func RegistrationFile(file string) bool {
 
 var maybeRegistration = regexp.MustCompile("(?i)[.](?:handle(?:func)?|get|post|put|delete|patch|head|options|trace)\\s*[(]")
 
-// RegistrationShapes returns sorted, file-local HTTP method and path shapes.
+// HistoryHTTPKeys collects file-local registration shapes and potential Go response keys.
 // Confirm ownership and mounted paths against the full service before reporting.
-func RegistrationShapes(file, src string) []string {
+func HistoryHTTPKeys(file, src string) []string {
 	sig := newCodeSignals()
 	switch path.Ext(strings.ToLower(file)) {
 	case ".go":
-		if !maybeRegistration.MatchString(src) {
+		if !maybeRegistration.MatchString(src) && !strings.Contains(src, "json:") && !strings.Contains(src, "ResponseWriter") && !strings.Contains(src, ginPackage) {
 			return nil
 		}
 		analyzeGoHTTP(sig, file, src)
+	case ".vue":
+		return nil // The script can call a client but cannot register a route here.
 	case ".java":
 		analyzeJavaRoutes(sig, file, src)
 	case ".py":
@@ -60,6 +62,54 @@ func RegistrationShapes(file, src string) []string {
 	for route := range sig.locations {
 		if key := reviewRouteShape(route); key != "" {
 			out[key] = true
+		}
+	}
+	// A tagged declaration may live far from the handler. Only a full
+	// comparison can establish whether the type participates in a response.
+	add := func(name string, m *responseMap) {
+		if m == nil {
+			return
+		}
+		for key := range m.keys {
+			out["key:"+name+":"+key] = true
+			if typ := m.jsonTypes[key]; typ != "" {
+				out["json:"+name+":"+key+":"+typ] = true
+			}
+			if m.declared && !m.optional[key] {
+				out["required:"+name+":"+key] = true
+			}
+		}
+	}
+	if strings.Contains(src, "json:") {
+		for name, st := range sig.responses.models {
+			if st != nil {
+				add("type:"+name, st.keys)
+			}
+		}
+	}
+	addFunc := func(name string, fn *responseFunc) {
+		if fn == nil {
+			return
+		}
+		payload := func(m *responseMap, typ *structPayload) {
+			add(name, m)
+			if typ != nil && typ.anonymous != nil {
+				add(name, typ.anonymous.keys)
+			}
+		}
+		payload(fn.literal, fn.typed)
+		for _, helper := range fn.helpers {
+			for _, arg := range helper.args {
+				payload(arg.literal, arg.typed)
+			}
+		}
+	}
+	for name, fn := range sig.responses.functions {
+		addFunc(name, fn)
+	}
+	for route, location := range sig.locations {
+		if inline := sig.responses.registrations[location].inline; inline != nil {
+			addFunc("route:"+route, inline)
 		}
 	}
 	return slices.Sorted(maps.Keys(out))

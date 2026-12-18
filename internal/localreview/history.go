@@ -17,6 +17,8 @@ import (
 const recentLimit = 100
 
 type History struct {
+	pending    []RouteReplay
+	Unchecked  *UncheckedRoutes   `json:"unchecked_routes,omitempty"`
 	Routes     HistoryRouteSearch `json:"route_search"`
 	Head       string             `json:"head_commit"`
 	Compared   int                `json:"compared_count"`
@@ -35,20 +37,27 @@ type HistoryExample struct {
 }
 
 type HistoryEntry struct {
-	Missing      int            `json:"missing_registrations,omitempty"`
-	Warnings     int            `json:"warning_count,omitempty"`
-	Example      HistoryExample `json:"example,omitzero"`
-	Head         string         `json:"head_commit"`
-	Base         string         `json:"base_commit"`
-	At           time.Time      `json:"committed_at"`
-	Breaking     int            `json:"breaking_count"`
-	Invalid      int            `json:"invalid_count"`
-	PartialHints int            `json:"partial_hint_count,omitempty"`
-	Contracts    int            `json:"contract_count"`
-	Groups       int            `json:"wire_count"`
-	Issues       int            `json:"wire_issue_count"`
-	Summary      string         `json:"summary"`
-	Error        string         `json:"error,omitempty"`
+	SharedComponents    int            `json:"shared_component_gaps,omitempty"`
+	ChangedTypes        int            `json:"changed_response_types,omitempty"`
+	OptionalKeys        int            `json:"response_keys_made_optional,omitempty"`
+	RemovedKeys         int            `json:"removed_response_keys,omitempty"`
+	NewCalls            int            `json:"new_route_calls,omitempty"`
+	NewReads            int            `json:"new_response_reads,omitempty"`
+	ResponsesUnresolved int            `json:"response_maps_unresolved,omitempty"`
+	Missing             int            `json:"missing_registrations,omitempty"`
+	Warnings            int            `json:"warning_count,omitempty"`
+	Example             HistoryExample `json:"example,omitzero"`
+	Head                string         `json:"head_commit"`
+	Base                string         `json:"base_commit"`
+	At                  time.Time      `json:"committed_at"`
+	Breaking            int            `json:"breaking_count"`
+	Invalid             int            `json:"invalid_count"`
+	PartialHints        int            `json:"partial_hint_count,omitempty"`
+	Contracts           int            `json:"contract_count"`
+	Groups              int            `json:"wire_count"`
+	Issues              int            `json:"wire_issue_count"`
+	Summary             string         `json:"summary"`
+	Error               string         `json:"error,omitempty"`
 }
 
 // Enumerate once before reviewing. A moving branch must not mix revisions.
@@ -113,15 +122,15 @@ func RecentHistory(ctx context.Context, dir, head string) (*History, error) {
 		} else {
 			e.summarize(report)
 		}
-		if e.Error != "" || e.Invalid > 0 || e.Issues > 0 {
-			h.Incomplete++
-		}
 		compared = append(compared, e)
 	}
 	if len(compared) > 0 {
-		h.Routes = reviewHistoryRoutes(ctx, dir, batch, compared)
+		h.Routes, h.pending = reviewHistoryRoutes(ctx, dir, batch, compared)
 	}
 	for _, e := range compared {
+		if e.Error != "" || e.Invalid > 0 || e.SharedComponents > 0 || e.Issues > 0 || e.ResponsesUnresolved > 0 {
+			h.Incomplete++
+		}
 		if e.Summary != "" {
 			h.Entries = append(h.Entries, e)
 		}
@@ -158,6 +167,7 @@ func (e *HistoryEntry) addContractExample(file File) {
 }
 
 func (e *HistoryEntry) summarize(r *Report) {
+	e.SharedComponents = len(r.SharedComponents)
 	e.Breaking, e.Invalid, e.Contracts = r.Breaking, r.Invalid, len(r.Files)
 	// Hints come only from unambiguous paths in an invalid file. Keep
 	// them separate from verified breaks, including in mixed commits.
@@ -204,8 +214,17 @@ func (e *HistoryEntry) summarize(r *Report) {
 			e.Summary += " · " + first.Summary
 		case e.Invalid > 0:
 			e.Summary = "Contract validation failed"
+		case e.SharedComponents > 0:
+			e.Summary = "Shared OpenAPI component comparison incomplete"
 		case e.Issues > 0:
 			e.Summary = "Go JSON comparison incomplete"
+			for _, issue := range r.WireScan.Issues {
+				if len(issue.Codecs) > 0 && issue.Codecs[0].Changed && e.Example.FindingID == "" {
+					e.Example = HistoryExample{FindingID: wireGapID(issue), Rule: "GO_JSON_GAP"}
+					e.Summary = "Custom Go encoding method changed · " + issue.Codecs[0].Method
+					break
+				}
+			}
 		case e.Contracts > 0:
 			e.Summary = "Contract edit in " + r.Files[0].Path
 		}

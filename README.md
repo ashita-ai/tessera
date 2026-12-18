@@ -18,6 +18,8 @@ Suppose Orders drops `currency` from `GET /orders/{id}`. Two services call it. C
 
 ![Tessera asks Payments to verify Billing against a response without currency and shows the surrounding services](docs/assets/review.png)
 
+[Try the interactive bookshop](docs/bookshop.html) to rename a field, see why an empty title can break the old storefront even with HTTP 200, and test a safe rollout. The [repair replay](docs/bookshop.html#repair) shows which findings survive each edit in one MCP session. Open the HTML file in a browser from this checkout. It works offline without installing Tessera.
+
 ## 60-Second Quickstart
 
 [Install Tessera](docs/getting-started/installation.md) or run `make install` from this checkout with Go, Node.js 22 and Make. The CLI, agent server and browser UI ship together.
@@ -29,16 +31,18 @@ export PATH="$HOME/.local/bin:$PATH"
 
 # From the project you want to understand
 cd /path/to/project
-tessera explore .
+tessera preflight
 ```
 
-Open the URL printed in that terminal. Use **API map → Trace code** to follow a call from a file and line, or **Recent changes** to investigate a clean Git checkout. Stop the temporary server with Ctrl+C. No live traffic, database setup or running application is required.
+Read the JSON report. It checks tracked edits against `HEAD` or looks for recent changes on a clean checkout. To follow a call, run `tessera preflight path/to/client.ts:42` with a real file and line. Look at `impact` for source locations and `matched_review` for related findings. The gate covers the entire comparison. Add `-f text` for a terminal view. [Check several locations together](docs/guides/mcp-agents.md#check-a-caller-handler-and-control-together) by passing up to eight paths with optional line numbers. In this checkout, try `./bin/tessera preflight -f text frontend/src/pages/ServiceDetailPage.tsx:158` to follow a React property read through the HTTP client to its Go response key.
+
+For a browser view, run `tessera explore .` and open the printed URL. Use **API map → Trace code** to follow a call from a file and line, or **Recent changes** to investigate a clean Git checkout. Stop the temporary server with Ctrl+C. No live traffic, database setup or running application is required.
 
 **Want a known result first?** [Trace a broken bookshop client](docs/getting-started/first-review.md) in a disposable checkout. To try a team approval flow without any files, run `tessera demo`.
 
 | Question | Where to start |
 |---|---|
-| Who could break if I edit this line? | [Connect a coding agent](#mcp-for-ai-agents) and ask for a trace. |
+| Who could break if I edit this line? | Run `tessera preflight file:line` or [connect a coding agent](#mcp-for-ai-agents). |
 | What changed in my working tree? | `tessera review -f brief` compares tracked files with `HEAD`. Stage new files first. |
 | What changed in the latest commit? | `tessera review --head HEAD -f brief` compares with the first parent. |
 | How do I gate pull requests in CI? | Add `ashita-ai/tessera@v2` for [sticky PR comments without a server](docs/guides/ci-cd.md#github-action-no-server-required), or run `tessera review -f markdown`. |
@@ -47,7 +51,7 @@ Open the URL printed in that terminal. Use **API map → Trace code** to follow 
 
 ## MCP for AI Agents
 
-From the project you want the agent to understand, print its local configuration.
+For a user-wide entry, use `tessera mcp --git-root --print-config` if your client [starts a new connection inside each checkout](docs/guides/mcp-agents.md#follow-the-checkout-where-the-agent-starts). For a fixed project, run the following from its root. The resulting path stays fixed even when you open another project.
 
 ```sh
 tessera mcp --local . --print-config
@@ -59,10 +63,10 @@ Try asking your agent this question.
 
 > Find a recent change that could break a consumer. Show the call site, what the reader expects, and the smallest test that would settle it. Tell me which part still needs a decision.
 
-1. **Start in one call** with [`tessera_preflight`](docs/guides/mcp-agents.md#tool-sequence). Pass a project-relative `file` (and optional `line`) to combine impact tracing with any matching tracked diff findings and ready-to-use `watch_targets`. Omit `file` to review tracked changes, or on a clean checkout to surface recent breaking commits whose `head_commit` works immediately on the next call.
-2. **Drill down on a line or symbol** with [`tessera_impact`](docs/guides/mcp-agents.md#trace-a-line-of-code) for a project-relative `file` and optional `line`. See the handler, contract, possible callers and conflicting declarations. In JavaScript and TypeScript, [follow a possible field read back to the request](docs/guides/mcp-agents.md#follow-a-client-read-back-to-the-request). On a Python dictionary assignment, [check whether the response schema names the key](docs/guides/mcp-agents.md#check-a-response-key-before-deleting-it). If you only know a service or operation, search with `tessera_context`.
-3. **On a clean checkout**, `tessera_history` looks for contract edits, Go JSON changes and missing HTTP registrations. Route checks cover selected commits. Inspect `history.route_search` for coverage. If the same invalid spec recurs, look for `partial_hint_count` to find possible changes elsewhere in the file. Pass a returned `head_commit` to `tessera_preflight` or `tessera_review` as `commit`.
-4. **For a single operation**, [`tessera_watch`](docs/guides/mcp-agents.md#check-one-operation) takes the producer and operation key. Pass `watch_targets[i]` from `tessera_preflight` or `watch_arguments` from an impact or review result when available. Repeat the same `commit` selection for historical reviews. Add an expected unaffected neighbor as `control_operation`. Get the source locations for both, a proposed rule and a message preview. The tool cannot send it.
+1. **Start in one call** with [`tessera_preflight`](docs/guides/mcp-agents.md#tool-sequence). Pass a project-relative `file` (and optional `line`) to combine impact tracing with any matching tracked diff findings and ready-to-use `watch_targets`. Pass `locations` for a caller, handler and control in one scan. Omit both to review tracked changes, or on a clean checkout to surface recent breaking commits whose `head_commit` works immediately on the next call.
+2. **Drill down on a line or symbol** with [`tessera_impact`](docs/guides/mcp-agents.md#trace-a-line-of-code) for a project-relative `file` and optional `line`. See the handler, contract, possible callers and conflicting declarations. In JavaScript and TypeScript, [follow a possible field read back to the request](docs/guides/mcp-agents.md#follow-a-client-read-back-to-the-request). On a Python dictionary assignment, [check whether the response schema names the key](docs/guides/mcp-agents.md#check-a-response-key-before-deleting-it). If you only know a service or operation, search with `tessera_context`. Its [traffic comparison](docs/guides/mcp-agents.md#compare-request-logs-with-source) checks grouped HTTP log counts against local registrations and can trace a missing route to the Git baseline.
+3. **On a clean checkout**, `tessera_history` looks for contract edits, Go JSON changes and missing HTTP registrations. Route checks cover selected commits. Inspect `history.route_search` for coverage. To check a skipped pair, pass an item from `history.unchecked_routes.preflight_arguments` to `tessera_preflight`. If the same invalid spec recurs, look for `partial_hint_count` to find possible changes elsewhere in the file. Pass a returned `head_commit` to `tessera_preflight` or `tessera_review` as `commit`.
+4. **For a single operation**, [`tessera_watch`](docs/guides/mcp-agents.md#check-one-operation) takes the producer and operation key. Pass `watch_targets[i]` from `tessera_preflight` or `watch_arguments` from an impact or review result when available. Review and preflight arguments carry the comparison, including any history `commit`. Add an expected unaffected neighbor as `control_operation`. Get the source locations for both, a proposed rule and a message preview. The tool cannot send it.
 5. **After editing**, `tessera_review` returns a full paged JSON brief. Read `status`, `coverage` and `unknowns` alongside `gate`. For large changes, use [`breaking_rules`](docs/guides/mcp-agents.md#read-a-large-review) to see counts and inspect an example of each common rule. Page through findings or pass a finding’s `id` as `finding_id` to inspect its evidence. A duplicate OpenAPI path blocks the gate. Check [partial review hints](docs/guides/mcp-agents.md#review-a-file-with-duplicate-paths) for changes elsewhere in the same file.
 
 **Separate checkouts or API files?** Repeat `--local` for each input. [Trace across projects](docs/guides/mcp-agents.md#trace-across-projects) with `tessera_preflight`, `tessera_context` and `tessera_impact`. These three tools also work on a folder before the first commit. Start a new session with one Git checkout for comparisons.

@@ -34,8 +34,13 @@ type Change struct {
 
 // Issue explains why a package or message could not be compared reliably.
 type Issue struct {
-	Location string `json:"location"`
-	Message  string `json:"message"`
+	Embedding   *EmbeddedSource `json:"-"`
+	RemovedTags []RemovedTag    `json:"removed_tags,omitempty"`
+	Type        string          `json:"-"`
+	TypeEnd     int             `json:"-"`
+	Location    string          `json:"location"`
+	Message     string          `json:"message"`
+	Codecs      []CodecMethod   `json:"codecs,omitempty"`
 }
 
 // Compare takes two versions of one Go package, keyed by source path. Files
@@ -55,13 +60,25 @@ func Compare(before, after map[string][]byte) Result {
 		}
 		a, b := old.message(name), next.message(name)
 		if a.problem != "" || b.problem != "" {
-			if a.problem == b.problem && a.problem != duplicateType && old.declaration(name) == next.declaration(name) {
+			methods := compareCodecs(old, next, name)
+			codecChanged := len(methods) > 0 && methods[0].Changed
+			if !codecChanged && a.problem == b.problem && a.problem != duplicateType && declaration(old.types[name]) == declaration(next.types[name]) {
 				continue // An unrelated edit in a package with a custom codec.
 			}
-			result.Issues = append(result.Issues, Issue{
+			issue := Issue{
 				Location: cmp.Or(b.location, a.location),
+				Type:     name,
+				TypeEnd:  next.files.PositionFor(next.types[name].End(), false).Line,
+				Codecs:   methods,
 				Message:  "Skipped " + name + ": " + cmp.Or(b.problem, a.problem),
-			})
+			}
+			if a.problem == embedProblem || b.problem == embedProblem || len(methods) > 0 {
+				issue.RemovedTags = removedTags(old, next, name)
+				if len(issue.RemovedTags) > 0 && len(methods) == 0 {
+					issue.Embedding = next.importedEmbedding(name)
+				}
+			}
+			result.Issues = append(result.Issues, issue)
 			continue
 		}
 		compareFields(&result, old.name, name, a, b)

@@ -104,7 +104,10 @@ func validateArguments(specs []toolSpec, name string, args map[string]any) error
 	if i < 0 {
 		return &rpcError{Code: -32602, Message: fmt.Sprintf("Unknown tool %q. Use tools/list to find available tools.", name)}
 	}
-	schema := specs[i].InputSchema
+	return validateObject(specs[i].InputSchema, name, args)
+}
+
+func validateObject(schema map[string]any, name string, args map[string]any) error {
 	properties, _ := schema["properties"].(map[string]any)
 	required, _ := schema["required"].([]string)
 	for _, k := range required {
@@ -118,6 +121,21 @@ func validateArguments(specs []toolSpec, name string, args map[string]any) error
 			return domain.InvalidInput(fmt.Sprintf("Unknown argument %q for %s. Check tools/list for accepted arguments.", k, name))
 		}
 		switch prop["type"] {
+		case "array":
+			values, ok := args[k].([]any)
+			minItems, maxItems := prop["minItems"].(int), prop["maxItems"].(int)
+			if !ok || len(values) < minItems || len(values) > maxItems {
+				return domain.InvalidInput(fmt.Sprintf("%s must be an array of %d to %d objects", k, minItems, maxItems))
+			}
+			for i, value := range values {
+				obj, ok := value.(map[string]any)
+				if !ok {
+					return domain.InvalidInput(fmt.Sprintf("%s[%d] must be an object", k, i))
+				}
+				if err := validateObject(prop["items"].(map[string]any), name, obj); err != nil {
+					return domain.InvalidInput(fmt.Sprintf("%s[%d]: %v", k, i, err))
+				}
+			}
 		case "string":
 			v, ok := args[k].(string)
 			if !ok {

@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/ashita-ai/tessera/internal/localreview"
+	"github.com/ashita-ai/tessera/internal/mcp"
 )
 
 type localReply struct {
@@ -31,7 +32,7 @@ type localReply struct {
 
 func localSession(t *testing.T, dir string, calls []string, flags ...string) []localReply {
 	t.Helper()
-	return sessionWithTools(t, []string{"tessera_preflight", "tessera_context", "tessera_review", "tessera_history", "tessera_watch", "tessera_impact"}, dir, calls, flags...)
+	return sessionWithTools(t, []string{"tessera_preflight", "tessera_context", "tessera_review", "tessera_history", "tessera_watch", "tessera_impact", "tessera_repair"}, dir, calls, flags...)
 }
 
 func sessionWithTools(t *testing.T, expected []string, dir string, calls []string, flags ...string) []localReply {
@@ -127,8 +128,22 @@ func TestLocalAgentFlow(t *testing.T) {
 	}
 	pinned := localSession(t, p.dir, calls[1:2], "--head", head)
 	out, err := runCLI(t, "review", p.dir, "--head", head, "-f", "brief")
-	if !errors.Is(err, ErrBreaking) || string(pinned[0].Result.Structured) != strings.TrimSpace(out) || !bytes.Equal(got[4].Result.Structured, pinned[0].Result.Structured) {
+	if !errors.Is(err, ErrBreaking) || string(pinned[0].Result.Structured) != strings.TrimSpace(out) {
 		t.Fatalf("CLI and MCP disagree: %s %s %v", out, pinned[0].Result.Structured, err)
+	}
+	// Only the watch selector differs. History can select its listed
+	// commit, while --head must assert the configured target.
+	var configured localreview.Brief
+	if err := json.Unmarshal(pinned[0].Result.Structured, &configured); err != nil || len(configured.Findings) != 1 {
+		t.Fatalf("configured review %+v %v", configured, err)
+	}
+	selected, fixed := review.Findings[0].Watch, configured.Findings[0].Watch
+	if selected == nil || fixed == nil || selected.Commit != head || selected.ExpectedHead != "" || fixed.ExpectedHead != head || fixed.Commit != "" {
+		t.Fatalf("history and configured selectors: %+v %+v", selected, fixed)
+	}
+	selected.Commit, fixed.ExpectedHead = "", ""
+	if !reflect.DeepEqual(review, configured) {
+		t.Fatal("history and configured comparisons disagree")
 	}
 	if p.git("status", "--porcelain") != before {
 		t.Fatal("checkout changed")
@@ -230,7 +245,7 @@ func TestLocalFreeze(t *testing.T) {
 	}
 	check := func(commit string, freeze bool, wantBase, gate string) {
 		t.Helper()
-		result, err := project.Review(t.Context(), commit, "", 5, 0, freeze)
+		result, err := project.Review(t.Context(), mcp.ReviewRequest{Commit: commit, Limit: 5, Freeze: freeze})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -250,4 +265,75 @@ func TestLocalFreeze(t *testing.T) {
 	}
 	check(head, true, next, "pass")
 	check("", true, base, "fail")
+}
+
+func TestMCPChecksPreviouslyUnverifiedRoutes(t *testing.T) {
+	p := newRangeFixture(t)
+	p.write("compose.yaml", "services:\n  catalog: {build: ./services/catalog}\n")
+	var heads []string
+	for i := 0; i < 6; i++ {
+		p.write("services/catalog/routes.ts", fmt.Sprintf("router.get('/v%d',read)\nrouter.get('/health',health)\n", i))
+		heads = append(heads, p.save())
+	}
+	const start = `{"name":"tessera_preflight"}`
+	first := localSession(t, p.dir, []string{start})[0]
+	var out localreview.PreflightReport
+	if err := json.Unmarshal(first.Result.Structured, &out); err != nil || out.RecentHistory == nil || out.RecentHistory.Unchecked == nil || out.RecentHistory.Unchecked.Next == nil {
+		t.Fatalf("history %+v %v", out, err)
+	}
+	args, err := json.Marshal(out.RecentHistory.Unchecked.Next)
+	if err != nil {
+		t.Fatal(err)
+	}
+	page := fmt.Sprintf(`{"name":"tessera_history","arguments":%s}`, args)
+	check := fmt.Sprintf(`{"name":"tessera_preflight","arguments":{"commit":%q,"expected_base":%q,"freeze":true}}`, heads[1], heads[0])
+	watch := fmt.Sprintf(`{"name":"tessera_watch","arguments":{"commit":%q,"expected_base":%q,"operation":"GET /v0","service":%q,"control_operation":"GET /health"}}`, heads[1], heads[0], "catalog")
+	got := localSession(t, p.dir, []string{page, start, check, page, check, watch})
+	for i, r := range got {
+		if r.Result.Failed != (i == 0 || i == 2) {
+			t.Fatalf("call %d %+v", i, r.Result.Content)
+		}
+	}
+	var reply struct {
+		Page localreview.UncheckedRoutes `json:"unchecked_routes"`
+	}
+	if err := json.Unmarshal(got[3].Result.Structured, &reply); err != nil || len(reply.Page.Checks) != 1 || reply.Page.Checks[0].Commit != heads[1] || reply.Page.Next != nil {
+		t.Fatalf("page %+v %v", reply, err)
+	}
+	var replay localreview.PreflightReport
+	if err := json.Unmarshal(got[4].Result.Structured, &replay); err != nil || replay.Gate != "fail" || replay.Review.Coverage.Missing != 1 || replay.Base != heads[0] || replay.Head != heads[1] {
+		t.Fatalf("check %+v %v", replay, err)
+	}
+	var observed localreview.AgentWatchReport
+	if err := json.Unmarshal(got[5].Result.Structured, &observed); err != nil || observed.Target.Signal != "missing_registration" || observed.Control.Status != "unchanged" {
+		t.Fatalf("watch %+v %v", observed, err)
+	}
+}
+
+func TestTextPreflightOffersUnverifiedPairWhenRankedHistoryIsEmpty(t *testing.T) {
+	p := newRangeFixture(t)
+	const route = "router.get('/books',list)\n"
+	p.write("services/catalog/a.ts", route+"router.get('/legacy',list)\n")
+	p.write("services/catalog/b.ts", "// empty")
+	base := p.save()
+	p.write("services/catalog/a.ts", route)
+	head := p.save()
+	// Three moves within the same service consume the automatic checks.
+	for i := 0; i < 3; i++ {
+		a, b := route, "// empty"
+		if i%2 == 0 {
+			a, b = b, a
+		}
+		p.write("services/catalog/a.ts", a)
+		p.write("services/catalog/b.ts", b)
+		p.save()
+	}
+	out, err := runCLI(t, "preflight", "--local", p.dir, "-f", "text")
+	if err != nil || !strings.Contains(out, "1 unverified route candidate ") || !strings.Contains(out, "--head "+head+" --expected-base "+base) || strings.Contains(out, "REGISTRATION_MISSING") {
+		t.Fatalf("unverified pair should be offered for replay %v %s", err, out)
+	}
+	out, err = runCLI(t, "preflight", "--local", p.dir, "-f", "text", "--head", head, "--expected-base", base)
+	if err != nil || !strings.Contains(out, "REGISTRATION_MISSING") || !strings.Contains(out, "GET /legacy") {
+		t.Fatalf("replay %v %s", err, out)
+	}
 }

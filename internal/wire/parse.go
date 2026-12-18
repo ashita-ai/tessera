@@ -16,11 +16,13 @@ import (
 )
 
 type sourcePackage struct {
+	imports  map[string][]*ast.ImportSpec
 	name     string
 	files    *token.FileSet
 	types    map[string]*ast.TypeSpec
 	problems map[string]string
 	tagged   map[string]bool
+	codecs   map[string][]*ast.FuncDecl
 }
 
 const (
@@ -33,9 +35,10 @@ const (
 
 func parsePackage(files map[string][]byte, version string, result *Result) *sourcePackage {
 	p := &sourcePackage{
-		files: token.NewFileSet(), types: map[string]*ast.TypeSpec{},
+		imports: map[string][]*ast.ImportSpec{}, files: token.NewFileSet(), types: map[string]*ast.TypeSpec{},
 		problems: map[string]string{}, tagged: map[string]bool{},
 	}
+	var methods []*ast.FuncDecl
 	valid := true
 	for _, path := range slices.Sorted(maps.Keys(files)) {
 		if !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") || strings.HasSuffix(path, ".pb.go") {
@@ -49,16 +52,17 @@ func parsePackage(files map[string][]byte, version string, result *Result) *sour
 			if errs, ok := err.(scanner.ErrorList); ok && len(errs) > 0 {
 				line = p.files.PositionFor(token.Pos(base+errs[0].Pos.Offset), false).Line
 			}
-			result.Issues = append(result.Issues, Issue{fmt.Sprintf("%s:%d", path, line), "Could not parse " + version + " Go source. Skipped package."})
+			result.Issues = append(result.Issues, Issue{Location: fmt.Sprintf("%s:%d", path, line), Message: "Could not parse " + version + " Go source. Skipped package."})
 			valid = false
 			continue
 		}
 		if p.name != "" && p.name != file.Name.Name {
-			result.Issues = append(result.Issues, Issue{p.location(file.Name), "Multiple packages in " + version + " Go source. Skipped package."})
+			result.Issues = append(result.Issues, Issue{Location: p.location(file.Name), Message: "Multiple packages in " + version + " Go source. Skipped package."})
 			valid = false
 			continue
 		}
 		p.name = file.Name.Name
+		p.imports[path] = file.Imports
 		for _, decl := range file.Decls {
 			switch d := decl.(type) {
 			case *ast.GenDecl:
@@ -69,14 +73,8 @@ func parsePackage(files map[string][]byte, version string, result *Result) *sour
 					p.addType(spec.(*ast.TypeSpec))
 				}
 			case *ast.FuncDecl:
-				if d.Recv == nil || len(d.Recv.List) != 1 {
-					continue
-				}
-				switch d.Name.Name {
-				case "MarshalJSON", "UnmarshalJSON", "MarshalText", "UnmarshalText", "MarshalJSONTo", "UnmarshalJSONFrom":
-					if name := localName(d.Recv.List[0].Type); p.problems[name] == "" {
-						p.problems[name] = customCodec
-					}
+				if CodecReceiver(d) != "" {
+					methods = append(methods, d)
 				}
 			}
 		}
@@ -84,20 +82,7 @@ func parsePackage(files map[string][]byte, version string, result *Result) *sour
 	if !valid {
 		return nil // A broken sibling could hide a custom codec or a duplicate declaration.
 	}
-	// Methods can be declared using a local alias as the receiver.
-	for name, reason := range p.problems {
-		if reason != customCodec {
-			continue
-		}
-		for t := p.types[name]; t != nil && t.Assign.IsValid(); {
-			target := localName(t.Type)
-			if target == "" || p.problems[target] != "" {
-				break
-			}
-			p.problems[target] = reason
-			t = p.types[target]
-		}
-	}
+	p.recordCodecs(methods)
 	p.resolveEmbeds()
 	return p
 }
@@ -263,9 +248,9 @@ func (p *sourcePackage) resolveEmbeds() {
 
 // Print without source positions so a file move or reformat of an opaque
 // type does not generate an unrelated coverage warning.
-func (p *sourcePackage) declaration(name string) string {
+func declaration(node ast.Node) string {
 	var out strings.Builder
-	_ = printer.Fprint(&out, token.NewFileSet(), p.types[name])
+	_ = printer.Fprint(&out, token.NewFileSet(), node)
 	return out.String()
 }
 

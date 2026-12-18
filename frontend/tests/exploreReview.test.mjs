@@ -3,7 +3,7 @@ import test from "node:test";
 import { api, ApiError } from "../src/lib/api.ts";
 import {
   filesWithBreakingRule, filterReviewChanges, filterReviewFiles, filterReviewRoutes, filterWireGroups, filterWireIssues, reviewBase, projectRoots, relatedProjects, mappedCall,
-  reviewChanges, reviewMatchesSession, reviewSubtitle, reviewSummary, routeResult, wireGuidance,
+  reviewChanges, reviewMatchesSession, reviewSubtitle, reviewSummary, routeAdvisory, routeResult, wireGuidance,
 } from "../src/lib/exploreReview.ts";
 
 const empty = { base: "HEAD", base_commit: "abc", files: [], invalid_count: 0, breaking_count: 0 };
@@ -104,6 +104,19 @@ test("partial Go reviews explain missing coverage without suppressing the availa
   assert.equal(filterWireIssues(issues, " "), issues);
   assert.deepEqual(filterWireIssues(issues, "order.go:4"), [issue]);
   assert.deepEqual(filterWireIssues(issues, " CUSTOM "), [issue]);
+});
+
+test("Go JSON gaps can be found by custom method and either revision", () => {
+  const issue = { location: "item.go:12", message: "Skipped Item", codecs: [
+    { method: "UnmarshalJSON", base: "old.go:9", target: "new.go:4", changed: true },
+    { method: "MarshalText", ambiguous: true, changed: false },
+  ], removed_tags: [{ key: "order_id", symbol: "Item.OrderID", base: "fields.go:8",
+    embedded: { embedding: "item.go:14", symbol: "common.Fields.ID", declaration: "common/id.go:9" } }] };
+  const issues = [{ location: "other.go:2", message: "Cannot parse" }, issue];
+  for (const query of [" UNMARSHALJSON ", "old.go", "new.go:4", "marshaltext", "order_id", "item.orderid", "fields.go:8", "common.fields.id", "item.go:14", "common/id.go:9"]) {
+    assert.deepEqual(filterWireIssues(issues, query), [issue]);
+  }
+  assert.deepEqual(filterWireIssues(issues, "unrelated"), []);
 });
 
 test("Go JSON guidance preserves uncertain renames and explains distinct migration risks", () => {
@@ -365,4 +378,122 @@ test("a freeze carries the active preview session outside the URL", async (t) =>
     return Response.json(empty);
   });
   assert.deepEqual(await api.exploreFreeze(signal, "active"), empty);
+});
+
+test("route checks distinguish response keys, missing registrations and coverage gaps", () => {
+  const scan = { ...routeScan, removed: [], response_maps: [{ route: route.route, removed: [{ field: "item" }] }] };
+  assert.equal(routeAdvisory(routeResult({ ...empty, route_scan: scan }).scan), "Advisory · 1 removed response key");
+  assert.equal(routeAdvisory({ ...scan, removed: [route], response_maps: [...scan.response_maps, { unresolved: true }] }),
+    "Advisory · 1 possible route removal · 1 removed response key · 1 unresolved response");
+  assert.equal(routeAdvisory({ ...routeScan, removed: [] }), undefined);
+  assert.ok(routeResult({ ...empty, route_scan: { ...scan, response_maps: {} } }).error);
+  assert.equal(routeAdvisory(routeResult({ ...empty, route_scan: { ...scan, commit: "wrong" } }).scan), undefined);
+});
+
+test("a review waits for its trace while another session stays independent", async t => {
+  const trace = Promise.withResolvers();
+  const requests = [];
+  t.mock.method(globalThis, "fetch", async (url, { headers }) => {
+    requests.push([url, headers["X-Tessera-Session"]]);
+    if (url.endsWith("impact")) return trace.promise;
+    return Response.json(empty);
+  });
+  const signal = new AbortController().signal;
+  const pending = api.exploreImpact({ file: "client.ts" }, signal, "local");
+  const review = api.exploreReview(signal, "local");
+  await api.exploreReview(signal, "second");
+  assert.deepEqual(requests, [
+    ["/api/v1/explore/impact", "local"],
+    ["/api/v1/explore/review", "second"],
+  ]);
+  trace.resolve(Response.json({ code: "IMPACT_UNAVAILABLE" }, { status: 422 }));
+  await assert.rejects(pending, error => error.status === 422);
+  assert.deepEqual(await review, empty);
+  assert.deepEqual(requests.slice(2), [["/api/v1/explore/review", "local"]]);
+});
+
+test("cancelling a queued check skips its request and keeps later checks in order", async t => {
+  const trace = Promise.withResolvers();
+  const requests = [];
+  t.mock.method(globalThis, "fetch", async url => {
+    requests.push(url);
+    return url.endsWith("impact") ? trace.promise : Response.json(empty);
+  });
+  const signal = new AbortController().signal;
+  const pending = api.exploreImpact({ file: "client.ts" }, signal, "local");
+  const controller = new AbortController();
+  const history = api.exploreHistory(controller.signal, "local");
+  const review = api.exploreReview(signal, "local");
+  controller.abort();
+  assert.deepEqual(requests, ["/api/v1/explore/impact"]);
+  trace.resolve(Response.json({}));
+  await pending;
+  await assert.rejects(history, { name: "AbortError" });
+  await review;
+  assert.deepEqual(requests, ["/api/v1/explore/impact", "/api/v1/explore/review"]);
+});
+
+test("route review separates newly optional keys from removals and rejects missing coordinates", () => {
+  const key = { field: "title", location: "main.go:8", target: "types.go:2" };
+  const scan = { ...routeScan, removed: [], response_maps: [{ route: route.route, made_optional: [key] }] };
+  assert.equal(routeAdvisory(routeResult({ ...empty, route_scan: scan }).scan), "Advisory · 1 newly optional key");
+  const both = { ...scan, response_maps: [{ ...scan.response_maps[0], removed: [{ field: "author" }] }] };
+  assert.equal(routeAdvisory(both), "Advisory · 1 removed response key · 1 newly optional key");
+  for (const made_optional of [{}, [], [null], [{ ...key, target: "" }]]) {
+    const bad = { ...scan, response_maps: [{ route: route.route, made_optional }] };
+    assert.ok(routeResult({ ...empty, route_scan: bad }).error);
+  }
+});
+
+test("a client reading an added field gets a rollout advisory with candidate coordinates", () => {
+  const key = { field: "name", location: "types.go:2", encode: "main.go:9" };
+  const read = { consumer: "web", call: "read.ts:1", key, possible_read: { field: "name", body: "read.ts:2", location: "read.ts:3" } };
+  const result = new_reads => routeResult({ ...empty,
+    route_scan: { ...routeScan, removed: [], response_maps: [{ route: route.route, new_reads }] } });
+  assert.equal(routeAdvisory(result([read]).scan), "Advisory · 1 new client read");
+  for (const reads of [{}, [], [null], [{ ...read, call: "" }], [{ ...read, key: null }],
+    [{ ...read, possible_read: null }], [{ ...read, key: { ...key, field: "other" } }]]) {
+    assert.ok(result(reads).error);
+  }
+});
+
+test("route move keeps the old path searchable and requires both named handlers", () => {
+  const from = { file: "app.go", name: "loadCatalog", start: 4, end: 8 };
+  const move = { route: "POST /search", registration: "main.go:42", base_handler: from, target_handler: { ...from, start: 5 } };
+  const moved = { ...route, possible_move: move };
+  for (const query of [route.route, "search", "app.go", "main.go:42", "loadCatalog"]) {
+    assert.deepEqual(filterReviewRoutes([moved], query), [moved]);
+  }
+  const check = possible_move => routeResult({ ...empty, route_scan: { ...routeScan, removed: [{ ...route, possible_move }] } });
+  assert.ok(check(move).scan);
+  for (const invalid of [null, {}, { ...move, registration: "" }, { ...move, target_handler: null },
+    { ...move, base_handler: { ...from, name: "other" } }]) {
+    assert.ok(check(invalid).error);
+  }
+});
+
+test("response type changes need distinct types and both key locations", () => {
+  const key = { field: "price", location: "main.go:4", target: "main.go:9", json_type: "number", target_type: "string" };
+  const result = changed_types => routeResult({ ...empty, route_scan: {
+    ...routeScan, removed: [], response_maps: [{ route: route.route, changed_types }],
+  } });
+  assert.equal(routeAdvisory(result([key]).scan), "Advisory · 1 response type change");
+  for (const invalid of [{}, [], [null], [{ ...key, target: "" }], [{ ...key, json_type: "string" }], [{ ...key, target_type: {} }]]) {
+    assert.ok(result(invalid).error);
+  }
+});
+
+test("new route rollout checks require both updated source locations", () => {
+  const call = { producer: "catalog", consumer: "storefront", operation: "GET /page", call: "client.ts:3", registration: "main.go:6" };
+  const result = new_route_calls => routeResult({ ...empty, route_scan: { ...routeScan, removed: [], new_route_calls } });
+  assert.equal(routeAdvisory(result([call]).scan), "Advisory · 1 call to a new route");
+  for (const invalid of [{}, [null], [{ ...call, registration: "" }], [{ ...call, operation: 42 }]]) {
+    assert.ok(result(invalid).error);
+  }
+});
+
+test("a changed component shared by unchanged documents keeps the comparison incomplete", () => {
+  const gaps = [{ path: "common.yaml", referring_contracts: 1, example_reference: "api.yaml:7" }];
+  assert.equal(reviewSummary({ ...empty, shared_component_gaps: gaps }).headline, "Shared OpenAPI comparison incomplete");
+  assert.match(reviewSummary({ ...mixed, shared_component_gaps: gaps }).headline, /3 breaking changes.*1 invalid file.*incomplete/);
 });

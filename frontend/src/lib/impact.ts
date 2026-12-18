@@ -12,27 +12,85 @@ interface Declaration {
   method_line?: number;
   responses?: string[];
 }
-export interface ResponseRead { field: string; body: string; location: string }
+export interface ResponseRead {
+  client_call?: string; field: string; body: string; location: string;
+  method?: string; optional_method?: boolean; fallback?: string; destructured?: boolean;
+}
+
+export interface PathCheck {
+  path: string;
+  line: number;
+  function: string;
+  via?: number[];
+  possible_requests?: { request: string; invocation?: string }[];
+  omitted_requests?: number;
+}
+
+export interface GoResponseKey {
+  json_type?: string;
+  field: string;
+  location: string;
+  encode: string;
+  writer?: string;
+  declared?: boolean;
+  optional?: boolean;
+}
+
+interface ContractSite {
+  path: string;
+  valid: boolean;
+  definition?: { start: number; end: number };
+  declarations?: Declaration[];
+  reference_lines?: number[];
+  sibling_lines?: number[];
+  document_issue?: { kind: "duplicate_key" | "sibling_component" | "unresolved_schema"; lines: number[]; omitted?: number };
+}
+
+export function referenceTrail(spec: ContractSite, input: ImpactQuery) {
+  return [
+    ...(spec.reference_lines ?? []).map(line => spec.path + ":" + line),
+    ...(spec.sibling_lines ?? []).map(line => input.file + ":" + line),
+  ];
+}
 
 export interface ImpactHit {
   service: string;
   operation: string;
   matched_by: string[];
   contract_state: "matched" | "conflict" | "invalid" | "ambiguous" | "source_only" | "spec_only" | "unknown";
-  registrations?: { location: string; handler?: { name: string; file: string; start: number; end: number } }[];
-  contracts?: { path: string; valid: boolean; definition?: { start: number; end: number }; declarations?: Declaration[] }[];
+  registrations?: {
+    location: string;
+    handler?: { name: string; file: string; start: number; end: number };
+    path_checks?: PathCheck[];
+    omitted_checks?: number;
+  }[];
+  contracts?: ContractSite[];
   call_sites: {
     consumer: string;
     location: string;
+    client_calls?: string[];
+    omitted_client_calls?: number;
     possible_read?: ResponseRead;
+    additional_reads?: ResponseRead[];
+    omitted_reads?: number;
   }[];
+  response_keys?: GoResponseKey[];
+  omitted_response_keys?: number;
   omitted_sites?: number;
   watch_arguments?: WatchTarget;
   handler_write?: { line: number; key: string; named_in_success_response: boolean; allows_additional_properties: boolean };
 }
 export interface ImpactReport {
+  dynamic_path?: {
+    consumer: string;
+    call: string;
+    service: string;
+    segment: number;
+    candidates: { route: string; registration: string }[];
+  };
   scope: "commit" | "working_tree" | "workspace";
   commit?: string;
+  query_tracked?: boolean;
   status: "located" | "conflict" | "incomplete" | "unresolved";
   total_matches: number;
   next_offset?: number;

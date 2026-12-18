@@ -11,6 +11,8 @@ import (
 
 // PreflightReport is the bounded, single-call response for tessera_preflight.
 type PreflightReport struct {
+	ServerStatus  *ServerLookupStatus     `json:"server_status,omitempty"`
+	Locations     []PreflightLocation     `json:"locations,omitempty"`
 	Version       int                     `json:"version"`
 	Mode          string                  `json:"mode"`
 	Scope         string                  `json:"scope"`
@@ -25,7 +27,7 @@ type PreflightReport struct {
 	Review        *Brief                  `json:"review,omitempty"`
 	RecentHistory *PreflightHistory       `json:"recent_history,omitempty"`
 	Overview      *CheckoutContext        `json:"overview,omitempty"`
-	WatchTargets  []PreflightWatchTarget  `json:"watch_targets,omitempty"`
+	WatchTargets  []WatchArguments        `json:"watch_targets,omitempty"`
 	Unknowns      []string                `json:"unknowns"`
 	NextAction    string                  `json:"next_action"`
 }
@@ -33,6 +35,7 @@ type PreflightReport struct {
 // PreflightMatchedReview holds tracked diff findings correlated with the
 // queried file/line while preserving the repository-wide comparison gate.
 type PreflightMatchedReview struct {
+	ReviewID      string         `json:"review_id"`
 	Status        string         `json:"status"`
 	Gate          string         `json:"gate"`
 	Freeze        bool           `json:"freeze,omitempty"`
@@ -47,6 +50,7 @@ type PreflightMatchedReview struct {
 
 // PreflightHistory summarizes recent Git comparisons when the working tree is clean.
 type PreflightHistory struct {
+	Unchecked    *UncheckedRoutes   `json:"unchecked_routes,omitempty"`
 	Compared     int                `json:"compared_count"`
 	Incomplete   int                `json:"incomplete_count"`
 	Truncated    bool               `json:"truncated"`
@@ -57,66 +61,40 @@ type PreflightHistory struct {
 	Note         string             `json:"note,omitempty"`
 }
 
-// PreflightWatchTarget carries arguments ready to pass directly to tessera_watch.
-type PreflightWatchTarget struct {
-	Service   string `json:"service"`
-	Operation string `json:"operation"`
-	SpecPath  string `json:"spec_path,omitempty"`
-	Commit    string `json:"commit,omitempty"`
+func (p *Project) Preflight(ctx context.Context, req mcp.PreflightRequest) (any, error) {
+	return p.Check(ctx, req)
 }
 
-func (p *Project) Preflight(ctx context.Context, req mcp.PreflightRequest) (any, error) {
+// Check runs the same bounded preflight for CLI and MCP clients.
+func (p *Project) Check(ctx context.Context, req mcp.PreflightRequest) (PreflightReport, error) {
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return PreflightReport{}, err
 	}
 	if req.Line < 0 || (req.Line > 0 && req.File == "") {
-		return nil, errors.New("line requires a project-relative file path and a positive line number")
+		return PreflightReport{}, errors.New("line requires a project-relative file path and a positive line number")
 	}
-	if p.SourceOnly() && (req.Commit != "" || req.Freeze) {
-		return nil, errors.New("commit and freeze require a local Git repository")
+	if p.SourceOnly() && (req.Commit != "" || req.ExpectedBase != "" || req.Freeze) {
+		return PreflightReport{}, errors.New("commit, expected_base and freeze require a local Git repository")
 	}
 	limit := req.Limit
 	if limit <= 0 {
 		limit = 5
 	}
-	limit = min(limit, 10)
-	if req.File != "" && !validImpactFile(req.File) {
-		return nil, errors.New("use a project-relative file path and an optional one-based line")
+	limit = min(limit, mcp.MaxPreflightResults)
+	if req.File != "" || req.Locations != nil {
+		return p.preflightLocations(ctx, req, limit)
 	}
-	var head string
-	if !p.SourceOnly() {
-		var err error
-		_, head, err = p.comparison(req.Commit)
-		if err != nil {
-			return nil, err
-		}
-	}
-
 	if p.SourceOnly() {
-		return p.preflightSourceOnly(ctx, req, limit)
+		return p.preflightSourceOnly(ctx, limit)
 	}
-	if req.File != "" {
-		return p.preflightImpact(ctx, req, head, limit)
+	report, err := p.loadReview(ctx, req.Commit, req.ExpectedBase, req.Freeze)
+	if err != nil {
+		return PreflightReport{}, err
 	}
-	return p.preflightReview(ctx, req, limit)
+	return p.preflightReview(ctx, req, report, limit)
 }
 
-func (p *Project) preflightSourceOnly(ctx context.Context, req mcp.PreflightRequest, limit int) (PreflightReport, error) {
-	if req.File != "" {
-		impact, err := p.impactAt(ctx, "", req.File, req.Line, limit, 0)
-		if err != nil {
-			return PreflightReport{}, err
-		}
-		return PreflightReport{
-			Version:    1,
-			Mode:       "impact",
-			Scope:      impact.Scope,
-			Status:     impact.Status,
-			Impact:     &impact,
-			Unknowns:   slices.Clone(impact.Unknowns),
-			NextAction: impact.NextAction,
-		}, nil
-	}
+func (p *Project) preflightSourceOnly(ctx context.Context, limit int) (PreflightReport, error) {
 	raw, err := p.Context(ctx, "", limit, 0)
 	if err != nil {
 		return PreflightReport{}, err
@@ -137,96 +115,12 @@ func (p *Project) preflightSourceOnly(ctx context.Context, req mcp.PreflightRequ
 	}, nil
 }
 
-func (p *Project) preflightImpact(ctx context.Context, req mcp.PreflightRequest, head string, limit int) (PreflightReport, error) {
-	impact, err := p.impactAt(ctx, head, req.File, req.Line, limit, 0)
+func (p *Project) preflightReview(ctx context.Context, req mcp.PreflightRequest, report *Report, limit int) (PreflightReport, error) {
+	brief, err := report.Brief(BriefPage{historyCommit: req.Commit, Limit: limit}, false)
 	if err != nil {
 		return PreflightReport{}, err
 	}
-	report, err := p.loadReview(ctx, req.Commit, req.Freeze)
-	if err != nil {
-		return PreflightReport{}, err
-	}
-	out := PreflightReport{
-		Version:    1,
-		Mode:       "impact",
-		Scope:      impact.Scope,
-		Base:       report.BaseCommit,
-		Head:       report.HeadCommit,
-		Status:     impact.Status,
-		Gate:       "pass",
-		Freeze:     report.freeze,
-		Impact:     &impact,
-		Unknowns:   slices.Clone(impact.Unknowns),
-		NextAction: impact.NextAction,
-	}
-	if len(report.edits) == 0 && head == "" && !req.Freeze && report.GateError(false) == nil {
-		out.WatchTargets = collectWatchTargets(req.Commit, limit, nil, impact.Results)
-		return out, nil
-	}
-
-	full, incomplete := report.fullBrief(BriefPage{}, false)
-	matched := make([]BriefFinding, 0)
-	for _, f := range full.Findings {
-		if preflightMatchesFinding(f, req.File, req.Line, impact) {
-			matched = append(matched, f)
-		}
-	}
-	matchedTotal := len(matched)
-	otherFindings := len(full.Findings) - matchedTotal
-	shown := matched[:min(matchedTotal, limit)]
-
-	matchedStatus := "no_findings"
-	switch {
-	case slices.ContainsFunc(matched, func(f BriefFinding) bool { return f.Kind == "breaking" }):
-		matchedStatus = "breaking"
-	case slices.ContainsFunc(matched, func(f BriefFinding) bool { return f.Kind == "incomplete" }):
-		matchedStatus = "incomplete"
-	case matchedTotal > 0:
-		matchedStatus = "needs_review"
-	case incomplete && full.Total == 0:
-		matchedStatus = "incomplete"
-	}
-
-	out.Base = full.Base
-	out.Head = full.Head
-	out.Gate = full.Gate
-	out.Freeze = full.Freeze
-	out.GateReason = full.GateReason
-	out.MatchedReview = &PreflightMatchedReview{
-		Status:        matchedStatus,
-		Gate:          full.Gate,
-		Freeze:        full.Freeze,
-		GateReason:    full.GateReason,
-		Base:          full.Base,
-		Head:          full.Head,
-		Coverage:      full.Coverage,
-		MatchedTotal:  matchedTotal,
-		OtherFindings: otherFindings,
-		Findings:      shown,
-	}
-	if matchedStatus != "no_findings" {
-		out.Status = matchedStatus
-	}
-	out.WatchTargets = collectWatchTargets(req.Commit, limit, shown, impact.Results)
-	out.Unknowns = unionStrings(impact.Unknowns, full.Unknowns)
-	if otherFindings > 0 {
-		out.Unknowns = appendUnique(out.Unknowns, fmt.Sprintf("%d other finding(s) in this comparison did not match %s. Run tessera_preflight without file or tessera_review to inspect the full comparison.", otherFindings, req.File))
-	}
-	if len(shown) > 0 {
-		out.NextAction = shown[0].Action
-	}
-	return out, nil
-}
-
-func (p *Project) preflightReview(ctx context.Context, req mcp.PreflightRequest, limit int) (PreflightReport, error) {
-	report, err := p.loadReview(ctx, req.Commit, req.Freeze)
-	if err != nil {
-		return PreflightReport{}, err
-	}
-	brief, err := report.Brief(BriefPage{Limit: limit, Offset: 0}, false)
-	if err != nil {
-		return PreflightReport{}, err
-	}
+	brief.continueReview(req.Commit, "", limit)
 	cleanWorkingTree := req.Commit == "" && p.head == "" && !brief.Coverage.TrackedEdits && brief.Status == "no_findings" && brief.Gate == "pass"
 	if !cleanWorkingTree {
 		return PreflightReport{
@@ -240,7 +134,7 @@ func (p *Project) preflightReview(ctx context.Context, req mcp.PreflightRequest,
 			Freeze:       brief.Freeze,
 			GateReason:   brief.GateReason,
 			Review:       &brief,
-			WatchTargets: collectWatchTargets(req.Commit, limit, brief.Findings, nil),
+			WatchTargets: collectWatchTargets(limit, brief.Findings, nil),
 			Unknowns:     slices.Clone(brief.Unknowns),
 			NextAction:   brief.NextAction,
 		}, nil
@@ -281,6 +175,7 @@ func (p *Project) preflightReview(ctx context.Context, req mcp.PreflightRequest,
 	omitted, _ := histMap["omitted"].(int)
 	note, _ := histMap["note"].(string)
 	recent := PreflightHistory{
+		Unchecked:    h.Unchecked,
 		Compared:     h.Compared,
 		Incomplete:   h.Incomplete,
 		Truncated:    h.Truncated,
@@ -297,14 +192,18 @@ func (p *Project) preflightReview(ctx context.Context, req mcp.PreflightRequest,
 	if recent.Truncated {
 		out.Unknowns = appendUnique(out.Unknowns, "Recent history was truncated at the scan limit. Check tessera_history or compare explicit commits with --head.")
 	}
-	if recent.Routes.Limited {
-		out.Unknowns = appendUnique(out.Unknowns, "History route checks covered only selected candidate pairs. Use tessera_review with --head for a specific commit.")
+	if recent.Unchecked != nil {
+		out.Unknowns = appendUnique(out.Unknowns, "History route checks covered only selected candidate pairs. Pass unchecked_routes.preflight_arguments items to tessera_preflight for full comparisons and next_arguments to tessera_history for more candidates.")
+	} else if recent.Routes.Limited {
+		out.Unknowns = appendUnique(out.Unknowns, "History route checks were incomplete. Use tessera preflight --head with a specific local commit.")
 	}
 	switch {
 	case len(recent.Entries) > 0 && recent.Entries[0].PartialHints > 0:
 		out.NextAction = fmt.Sprintf("Working tree is clean. Pass commit %q to tessera_preflight or tessera_review to inspect provisional hints in the top recent change. Hints are provisional; repair invalid contracts before judging compatibility.", recent.Entries[0].Head)
 	case len(recent.Entries) > 0:
 		out.NextAction = fmt.Sprintf("Working tree is clean. Pass commit %q to tessera_preflight or tessera_review to inspect the top recent change, or pass a file to trace impact.", recent.Entries[0].Head)
+	case recent.Unchecked != nil:
+		out.NextAction = "Working tree is clean. Check the first unverified route candidate with tessera_preflight using recent_history.unchecked_routes.preflight_arguments[0]."
 	case recent.Compared == 0:
 		out.NextAction = "Working tree is clean and no prior commit pairs were available. Pass a file to tessera_preflight or search with tessera_context."
 	default:
@@ -314,25 +213,77 @@ func (p *Project) preflightReview(ctx context.Context, req mcp.PreflightRequest,
 }
 
 func preflightMatchesFinding(f BriefFinding, file string, line int, impact ImpactReport) bool {
-	if impact.Total > 0 && findingMatchesImpactOps(f, impact.Results) {
+	// A line that reads a different top-level key is still a caller of
+	// this operation. Keep the unrelated finding in the repository gate
+	// and other_findings. For a contract, require evidence that the field
+	// is an exact JSON success property before narrowing the line match.
+	if impact.Status == "located" && impact.Total == 1 && len(impact.Results) == 1 && f.Field != "" && f.Direction == "response" {
+		h := impact.Results[0]
+		if len(h.MatchedBy) == 1 && h.MatchedBy[0] == "response_read" && len(h.readFields) > 0 && !h.readFields[f.Field] {
+			if f.Rule == "GO_RESPONSE_KEY_REMOVED" || f.Rule == "GO_RESPONSE_TYPE_CHANGED" || f.Rule == "GO_RESPONSE_KEY_MADE_OPTIONAL" || f.Rule == "GO_RESPONSE_READER_FIRST" || slices.ContainsFunc(f.Evidence, func(e BriefEvidence) bool {
+				return e.PossibleRead.Field == f.Field && e.Operation == h.Operation && e.Producer == h.Service
+			}) {
+				return false
+			}
+		}
+	}
+	hits := impact.Results
+	if impact.allMatches != nil {
+		hits = impact.allMatches
+	}
+	if impact.Total > 0 && findingMatchesImpactOps(f, hits) {
 		return true
+	}
+	if issue := f.goIssue; issue != nil {
+		// Match the target method body even if its evidence is on another
+		// page. An old line number could now point to unrelated code.
+		inSpan := func(loc string, end int) bool {
+			path, start := splitFileLine(loc)
+			return path == file && (line == 0 || line >= start && line <= end)
+		}
+		if inSpan(issue.Location, issue.TypeEnd) {
+			return true
+		}
+		for _, tag := range issue.RemovedTags {
+			if e := tag.Embedded; e != nil {
+				if path, n := splitFileLine(e.Declaration); path == file && (line == 0 || line == n) {
+					return true
+				}
+			}
+		}
+		for _, m := range issue.Codecs {
+			if inSpan(m.Target, m.TargetEnd) || (line == 0 && m.Target == "" && inSpan(m.Base, 0)) {
+				return true
+			}
+		}
+		return false
+	}
+	if m := f.PossibleMove; m != nil {
+		// Only the new registration and handler are leads. A caller of
+		// the new route is not evidence that it used the removed route.
+		path, n := splitFileLine(m.Registration)
+		h := m.TargetHandler
+		if path == file && (line == 0 || n == line) || h.File == file && (line == 0 || line >= h.Start && line <= h.End) {
+			return true
+		}
+		if impact.Total > 0 {
+			return false
+		}
 	}
 	fFile, fLine := splitFileLine(f.Path)
 	if fFile == file {
 		switch {
-		case f.Rule == "INVALID_CONTRACT", f.Rule == "CONTRACT_REMOVED", f.Rule == "GO_JSON_GAP":
+		case f.Rule == "SHARED_COMPONENT_CHANGED", f.Rule == "INVALID_CONTRACT", f.Rule == "CONTRACT_REMOVED", f.Rule == "GO_JSON_GAP":
 			return true
-		case f.Rule == "REGISTRATION_MISSING":
-			if line == 0 || impact.Total == 0 || fLine == 0 || fLine == line {
+		case f.Rule == "REGISTRATION_MISSING", impact.Total == 0:
+			if line == 0 || fLine == 0 || fLine == line {
 				return true
 			}
-		case impact.Total == 0:
-			return true
 		}
 	}
 	if f.Kind == "go_json" || impact.Total == 0 {
 		for _, e := range f.Evidence {
-			if evidenceMatchesFile(e, file, line, impact.Total == 0) {
+			if evidenceMatchesFile(e, file, line) {
 				return true
 			}
 		}
@@ -351,6 +302,11 @@ func findingMatchesImpactOps(f BriefFinding, hits []*ImpactHit) bool {
 			}
 		}
 		return false
+	}
+	for _, link := range f.codecLinks {
+		if matchOp(link.watch.Service, link.watch.Operation) {
+			return true
+		}
 	}
 	if f.Watch != nil && matchOp(f.Watch.Service, f.Watch.Operation) {
 		return true
@@ -377,10 +333,17 @@ func findingMatchesImpactOps(f BriefFinding, hits []*ImpactHit) bool {
 	return false
 }
 
-func evidenceMatchesFile(e BriefEvidence, file string, line int, unresolvedImpact bool) bool {
+func evidenceMatchesFile(e BriefEvidence, file string, line int) bool {
+	if c := e.CandidateCall; c != nil {
+		for _, loc := range []string{c.Call, c.Registration} {
+			if name, n := splitFileLine(loc); name == file && (line == 0 || line == n) {
+				return true
+			}
+		}
+	}
 	for _, loc := range []string{
 		e.Base, e.Target, e.Call, e.Registration, e.Decode, e.Encode,
-		e.Declaration, e.PossibleRead.Body, e.PossibleRead.Location,
+		e.Declaration, e.PossibleRead.Body, e.PossibleRead.Location, e.PossibleRead.ClientCall,
 	} {
 		if loc == "" {
 			continue
@@ -389,7 +352,7 @@ func evidenceMatchesFile(e BriefEvidence, file string, line int, unresolvedImpac
 		if locFile != file {
 			continue
 		}
-		if unresolvedImpact || line == 0 || locLine == 0 || locLine == line {
+		if line == 0 || locLine == 0 || locLine == line {
 			return true
 		}
 	}
@@ -403,25 +366,12 @@ func splitFileLine(loc string) (string, int) {
 	return loc, 0
 }
 
-func collectWatchTargets(commit string, limit int, findings []BriefFinding, hits []*ImpactHit) []PreflightWatchTarget {
-	type key struct{ service, op, spec, commit string }
-	seen := map[key]bool{}
-	var out []PreflightWatchTarget
+func collectWatchTargets(limit int, findings []BriefFinding, hits []*ImpactHit) []WatchArguments {
+	var out []WatchArguments
 	add := func(w *WatchArguments) {
-		if w == nil || len(out) >= limit {
-			return
+		if w != nil && len(out) < limit && !slices.Contains(out, *w) {
+			out = append(out, *w)
 		}
-		k := key{w.Service, w.Operation, w.SpecPath, commit}
-		if seen[k] {
-			return
-		}
-		seen[k] = true
-		out = append(out, PreflightWatchTarget{
-			Service:   w.Service,
-			Operation: w.Operation,
-			SpecPath:  w.SpecPath,
-			Commit:    commit,
-		})
 	}
 	for _, f := range findings {
 		add(f.Watch)

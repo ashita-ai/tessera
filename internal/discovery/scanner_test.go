@@ -2,6 +2,7 @@ package discovery_test
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -170,6 +171,48 @@ func TestIncompleteDocumentsRetainRootVersionEvidence(t *testing.T) {
 	} {
 		if _, ok := discovery.DetectSpec("config.yaml", raw); ok {
 			t.Errorf("misclassified %q", raw)
+		}
+	}
+}
+
+func TestJSONHeaderEvidence(t *testing.T) {
+	for _, raw := range []string{
+		`{"swagger":45321,".openapi":2345,"info":12,"paths":52,"components":14,"definitions":50}`,
+		`{"items":[{"openapi":"3.1.0"}]}`,
+		`{"openapi":{"generator":true},"scripts":{}}`,
+		`{"OpenAPI":"3.1.0"}`,
+	} {
+		if _, ok := discovery.DetectSpec("dictionary.json", raw); ok {
+			t.Errorf("classified %s as a contract", raw)
+		}
+	}
+	for _, raw := range []string{
+		`{"opena\u0070i":"3.1.0","paths":{}}`,
+		`{"swagger":2.0,"paths":{}}`,
+		`{"openapi":"3.1.0","openapi":null}`,
+		`{"swagger":0,"openapi":"3.0.3"}`,
+		`{"paths":{},"openapi":99999}`,
+		`{"openapi":"unsupported"}`,
+		`{"openapi":"3.1.0","info":{},"paths":{}} {}`,
+	} {
+		if _, ok := discovery.DetectSpec("api.json", raw); !ok {
+			t.Errorf("lost contract %s", raw)
+		}
+	}
+}
+
+func BenchmarkDetectJSONDictionary(b *testing.B) {
+	var data strings.Builder
+	data.WriteString(`{"swagger":45678,"info":22,"components":53`)
+	for i := 0; i < 128000; i++ {
+		fmt.Fprintf(&data, `,"tok%d":%d`, i, i)
+	}
+	data.WriteByte('}')
+	raw := data.String()
+	b.SetBytes(int64(len(raw)))
+	for b.Loop() {
+		if _, ok := discovery.DetectSpec("dictionary.json", raw); ok {
+			b.Fatal("token dictionary classified as contract")
 		}
 	}
 }

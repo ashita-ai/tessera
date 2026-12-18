@@ -23,10 +23,14 @@ const (
 )
 
 type WireScan struct {
-	Packages int          `json:"packages"`
-	Groups   []WireGroup  `json:"groups"`
-	Issues   []wire.Issue `json:"issues"`
-	Error    string       `json:"error,omitempty"`
+	// Issues from wire.Compare depend only on the two package snapshots.
+	// Failed reads may recover on a later request for the same commits.
+	retryRead  bool
+	codecLinks map[string][]codecLink
+	Packages   int          `json:"packages"`
+	Groups     []WireGroup  `json:"groups"`
+	Issues     []wire.Issue `json:"issues"`
+	Error      string       `json:"error,omitempty"`
 }
 
 func newWireScan() *WireScan {
@@ -65,6 +69,7 @@ func attachWireUses(ctx context.Context, dir, commit string, sites []WireSite, s
 		return nil
 	})
 	if err != nil {
+		scan.retryRead = true
 		scan.Issues = append(scan.Issues, wire.Issue{Location: ".", Message: "Could not scan the base revision for Go field references."})
 	}
 }
@@ -84,6 +89,10 @@ func wireFile(name string) bool {
 // Read siblings as a unit. A method on a different file can change the
 // encoding of an otherwise ordinary struct. Never substitute an untracked file.
 func readWirePackage(tree fs.FS, dir string) (map[string][]byte, error) {
+	return readWirePackageLimit(tree, dir, wirePackageLimit)
+}
+
+func readWirePackageLimit(tree fs.FS, dir string, remaining int) (map[string][]byte, error) {
 	entries, err := fs.ReadDir(tree, dir)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
@@ -92,7 +101,6 @@ func readWirePackage(tree fs.FS, dir string) (map[string][]byte, error) {
 		return nil, err
 	}
 	files := make(map[string][]byte)
-	remaining := wirePackageLimit
 	for _, entry := range entries {
 		name := path.Join(dir, entry.Name())
 		if !entry.Type().IsRegular() || !wireFile(name) {
@@ -201,6 +209,7 @@ func codecSites(g WireGroup) int {
 
 func (scan *WireScan) comparePackage(sites []WireSite, dir string, a, b map[string][]byte, unavailable bool) []WireSite {
 	if unavailable {
+		scan.retryRead = true
 		scan.Issues = append(scan.Issues, wire.Issue{Location: dir, Message: "Skipped package. Check tracked files and size limits (2 MiB per file, 32 MiB and 2048 files per package)."})
 		return sites
 	}

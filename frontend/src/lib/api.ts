@@ -1,4 +1,4 @@
-import type { ImpactQuery, ImpactReport, ResponseRead } from "./impact";
+import type { GoResponseKey, ImpactQuery, ImpactReport, ResponseRead } from "./impact";
 import type { WatchFile, WatchPreview } from "./operationWatches";
 
 export type Protocol = "openapi" | "grpc" | "graphql" | "asyncapi" | "json_schema";
@@ -56,7 +56,15 @@ export interface ExploreReviewFile {
   caller_note?: string;
 }
 
+interface RouteMove {
+  route: string;
+  registration: string;
+  base_handler: { name: string; file: string; start: number; end: number };
+  target_handler: { name: string; file: string; start: number; end: number };
+}
+
 export interface ExploreReviewRoute {
+  possible_move?: RouteMove;
   test_references?: string[];
   probes?: { kind: string; location: string; workload?: string; namespace?: string; chart?: string }[];
   guidance?: string;
@@ -65,6 +73,27 @@ export interface ExploreReviewRoute {
   location: string;
   operation?: string;
   spec_path?: string;
+  callers?: ExploreReviewCaller[];
+}
+
+export interface NewResponseRead {
+  consumer: string;
+  call: string;
+  possible_read: ResponseRead;
+  key: GoResponseKey;
+}
+
+export interface ResponseMapChange {
+  new_reads?: NewResponseRead[];
+  service_name: string;
+  route: string;
+  registration: string;
+  base: string;
+  target?: string;
+  unresolved?: boolean;
+  removed?: GoResponseKey[];
+  changed_types?: (GoResponseKey & { json_type: string; target_type: string; target: string })[];
+  made_optional?: (GoResponseKey & { target: string })[];
   callers?: ExploreReviewCaller[];
 }
 
@@ -102,7 +131,15 @@ export interface GoJSONGroup {
 export interface GoJSONScan {
   packages: number;
   groups: GoJSONGroup[];
-  issues: { location: string; message: string }[];
+  issues: {
+    location: string;
+    message: string;
+    removed_tags?: {
+      key: string; symbol: string; base: string;
+      embedded?: { embedding: string; symbol: string; declaration: string };
+    }[];
+    codecs?: { method: string; base?: string; target?: string; changed: boolean; ambiguous?: boolean }[];
+  }[];
   error?: string;
 }
 
@@ -120,16 +157,18 @@ export interface ReviewBrief {
   findings: Array<{
     id: string;
     kind: string;
+    possible_move?: RouteMove;
     unresolved_reference?: ExploreReviewFile["unresolved_reference"];
     partial_review?: ExploreReviewFile["partial_review"];
     summary: string;
     operation?: string;
     path?: string;
-    evidence?: Array<{ operation?: string; consumer?: string; producer?: string; decode?: string; call?: string; possible_read?: ResponseRead; registration?: string }>;
+    evidence?: Array<{ operation?: string; consumer?: string; producer?: string; decode?: string; call?: string; possible_read?: ResponseRead; candidate_read?: NewResponseRead; registration?: string }>;
   }>;
 }
 
 export interface ExploreReview {
+  shared_component_gaps?: { path: string; referring_contracts: number; example_reference: string }[];
   brief?: ReviewBrief;
   base: string;
   base_commit: string;
@@ -139,11 +178,25 @@ export interface ExploreReview {
   invalid_count: number;
   caller_scan?: { commit: string; summary: string; error?: string };
   wire_scan?: GoJSONScan;
-  route_scan?: { commit: string; summary: string; removed: ExploreReviewRoute[]; error?: string };
+  route_scan?: {
+    commit: string;
+    summary: string;
+    removed: ExploreReviewRoute[];
+    new_route_calls?: { producer: string; operation: string; consumer: string; call: string; registration: string }[];
+    response_maps?: ResponseMapChange[];
+    error?: string;
+  };
 }
 
 export interface HistoryEntry {
+  shared_component_gaps?: number;
   missing_registrations?: number;
+  removed_response_keys?: number;
+  changed_response_types?: number;
+  response_keys_made_optional?: number;
+  new_route_calls?: number;
+  new_response_reads?: number;
+  response_maps_unresolved?: number;
   head_commit: string;
   base_commit: string;
   committed_at: string;
@@ -942,24 +995,41 @@ function localPost(signal: AbortSignal, sessionId: string): RequestInit {
   return { method: "POST", signal, cache: "no-store", headers: { "X-Tessera-Session": sessionId } };
 }
 
+// Explore permits one local comparison at a time. A review opened while
+// a trace is pending should wait for it. Never replay a failed request.
+const localChecks = new Map<string, Promise<void>>();
+function localCheck<T>(session: string, signal: AbortSignal, run: () => Promise<T>): Promise<T> {
+  const pending = localChecks.get(session);
+  const result = pending ? pending.then(() => {
+    signal.throwIfAborted();
+    return run();
+  }) : run();
+  const clear = () => {
+    if (localChecks.get(session) === done) localChecks.delete(session);
+  };
+  const done = result.then(clear, clear);
+  localChecks.set(session, done);
+  return result;
+}
+
 export const api = {
   // Health & Stats
   health: () => req<HealthResponse>("/healthz"),
   exploreScan: (signal?: AbortSignal) => req<DiscoverScanResult>("/api/v1/explore/scan", { signal, cache: "no-store" }),
   exploreImpact: (input: ImpactQuery, signal: AbortSignal, sessionId: string) =>
-    req<ImpactReport>("/api/v1/explore/impact", {
+    localCheck(sessionId, signal, () => req<ImpactReport>("/api/v1/explore/impact", {
       ...localPost(signal, sessionId), body: JSON.stringify(input),
-    }),
+    })),
   exploreWatches: (input: WatchFile, signal: AbortSignal, sessionId: string) =>
-    req<WatchPreview>("/api/v1/explore/watches", {
+    localCheck(sessionId, signal, () => req<WatchPreview>("/api/v1/explore/watches", {
       ...localPost(signal, sessionId), body: JSON.stringify(input),
-    }),
+    })),
   exploreFreeze: (signal: AbortSignal, sessionId: string) =>
-    req<ExploreReview>("/api/v1/explore/review?freeze=true", localPost(signal, sessionId)),
+    localCheck(sessionId, signal, () => req<ExploreReview>("/api/v1/explore/review?freeze=true", localPost(signal, sessionId))),
   exploreHistory: (signal: AbortSignal, sessionId: string) =>
-    req<ExploreHistory>("/api/v1/explore/history", localPost(signal, sessionId)),
+    localCheck(sessionId, signal, () => req<ExploreHistory>("/api/v1/explore/history", localPost(signal, sessionId))),
   exploreReview: (signal: AbortSignal, sessionId: string, routes = false, history?: string) =>
-    req<ExploreReview>(`/api/v1/explore/review${buildQuery({ history, routes: routes || undefined })}`, localPost(signal, sessionId)),
+    localCheck(sessionId, signal, () => req<ExploreReview>(`/api/v1/explore/review${buildQuery({ history, routes: routes || undefined })}`, localPost(signal, sessionId))),
   stats: () => req<StatsResponse>("/api/v1/stats"),
 
   // Teams

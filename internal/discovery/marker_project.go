@@ -274,3 +274,31 @@ func markerEntry(root fs.FS, rel, base string) bool {
 	data, ok := readCandidate(root, rel, 1<<20)
 	return ok && test.Match(data) && (base != "main.go" || reGoPackageMain.Match(data))
 }
+
+func sharedComposePackages(svcs map[string]*serviceRecord, markers map[string]*projectMarker, specNames map[string]bool) map[string]string {
+	composeOwners := map[string][]string{}
+	for _, rec := range svcs {
+		if rec.source == "docker-compose" && rec.kind == domain.NodeService && rec.rootPath != "" && rec.hasExplicitR {
+			composeOwners[rec.rootPath] = append(composeOwners[rec.rootPath], rec.name)
+		}
+	}
+	// A shared container build does not identify a particular worker as
+	// the API provider. Retain the independently named runnable package
+	// when its name also identifies an OpenAPI document.
+	candidates := map[string]string{}
+	for dir, owners := range composeOwners {
+		m := markers[dir]
+		if len(owners) < 2 || m == nil || !m.launch || m.inferredSvc == "" || svcs[m.inferredSvc] != nil || projectOwner(owners, svcs, path.Base(dir)) != "" {
+			continue
+		}
+		name := strings.ToLower(m.inferredSvc)
+		if genericSpecStems[name] || !specNames[name] {
+			continue
+		}
+		if _, duplicate := candidates[m.inferredSvc]; duplicate {
+			dir = ""
+		}
+		candidates[m.inferredSvc] = dir
+	}
+	return candidates
+}

@@ -78,11 +78,32 @@ mkdocs build --strict
 
 ## Measuring discovery changes
 
+The [interactive bookshop](bookshop.html) is a self-contained HTML file. After `make build`, run `node scripts/bookshop-demo.mjs --check` with Node 22 to verify seven examples, nine client and server combinations and a server rollback. The repair replay uses one MCP session to check which findings remain after each of four edits. To inspect the conditional failure, create a disposable checkout with `shop=$(node scripts/bookshop-demo.mjs --example optional)`. Compare `node --experimental-strip-types "$shop/try.mjs"` with `node --experimental-strip-types "$shop/try.mjs" --empty`. For a rollback use `--example reader` and compare the updated storefront with and without `--base`. The TypeScript client calls the Go handler over loopback. The script also verifies the CLI and MCP results. To refresh captured excerpts after an intentional change, run `node scripts/bookshop-demo.mjs --write` and review the diff. With Chrome installed and frontend dependencies available, `node frontend/browser/bookshop.mjs` exercises the walkthrough offline at desktop and phone widths.
+
+With Node 22, `make test-client` calls every method of Tessera’s frontend API against a local fetch stub. It compares the resulting HTTP methods and normalized paths with the static scan. It also calls local MCP to check five property reads in React, including two reads of different fields from the same Go handler. It makes no requests to a running server. Add argument fixtures in `scripts/check-client.mjs` for methods that require structured inputs.
+
 `make test-projects` scans each pinned public repository twice and checks expected calls, handlers and contract changes. It requires Git, jq and Helm. Set `TESSERA_SAMPLES_DIR` to a directory of checkouts named after the repositories to reuse local copies. The [CI workflow](https://github.com/ashita-ai/tessera/actions/workflows/ci.yml) also offers the `public_projects` input for manual runs.
+
+With Node 22, run `make test-agent-projects` to exercise a real MCP session on eight revisions from seven public repositories. This downloads large Git objects into a temporary directory. The script reads blobs without running project code. To work offline, set `TESSERA_AGENT_SAMPLES_DIR` to a directory with repositories named `ollama`, `airflow-client-python`, `airflow`, `snowflake-rest-api-specs`, `iceberg`, `cassandra` and `elasticsearch`. Include each commit in `scripts/check-agent-projects.mjs` and its first parent. The Snowflake repository needs two pairs. The checkout can be at a different revision.
+
+The optional experiment below compares the original MCP text with YAML and TOON after checking that both alternatives decode to the same value. It counts each answer once, without the protocol envelope, schemas or duplicate structured content. These counts depend on the workload, tokenizer and client.
+
+```bash
+make build
+(
+  set -e
+  tmp=$(mktemp -d)
+  trap 'rm -rf "$tmp"' EXIT
+  node scripts/check-agent-projects.mjs --jsonl > "$tmp/replies.jsonl"
+  npm install --prefix "$tmp" --ignore-scripts @toon-format/toon@4.4.0 yaml@2.9.1 js-tiktoken@1.0.21
+  cp scripts/count-agent-tokens.mjs "$tmp/"
+  node "$tmp/count-agent-tokens.mjs" < "$tmp/replies.jsonl"
+)
+```
 
 Run `go test -run '^$' -bench '^BenchmarkAutoDetect$' -benchmem ./internal/discovery` to scan a synthetic catalog and a client with 120 distinct calls. To use an existing checkout, prefix the command with `TESSERA_BENCH_REPO=/path/to/project`. The benchmark reports the number of nodes, contracts and operation-level caller links alongside runtime and allocations. Check the counts before drawing conclusions about performance.
 
-For agent and workspace performance, run `go test -run '^$' -bench '^BenchmarkWorkspaceImpact$' -benchmem -count=5 ./internal/localreview`. Each request scans a client tree with 256 calls across nested directories alongside a standalone contract. The benchmark checks that the requested location survives sampling. Keep file and directory handles scoped to a single scan so later requests see edits.
+For agent and workspace performance, run `go test -run '^$' -bench '^BenchmarkWorkspaceImpact$' -benchmem -count=5 ./internal/localreview`. Each request scans a client tree with 256 calls across nested directories alongside a standalone contract. The benchmark checks that the requested location survives sampling. Keep file and directory handles scoped to a single scan so later requests see edits. Use `-bench '^BenchmarkWorkspacePreflight$'` to compare three separate caller checks with one batch. Both variants verify the highlighted location for each caller.
 
 Run the property tests as part of `go test ./...`. For longer sessions, run one target at a time.
 

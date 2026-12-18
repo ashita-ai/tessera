@@ -13,11 +13,13 @@ import (
 	"strings"
 
 	"github.com/ashita-ai/tessera/internal/gosource"
+	"github.com/ashita-ai/tessera/internal/wire"
 )
 
 type wireDefHit struct {
+	Type       string
 	Start, End int
-	Kind       string // "wire_type" or "wire_const"
+	Kind       string // "wire_type", "wire_codec" or "wire_const"
 	Ops        []reviewOperation
 }
 
@@ -52,6 +54,7 @@ const (
 )
 
 const (
+	wireCodecUnknownNote = "An operation references the Go receiver type. Confirm this method runs for the actual payload and build variant."
 	wireTypeUnknownNote  = "Matched by static Go struct reference in discovered handler or caller files. Runtime encoding, reflection and unindexed packages are unknown."
 	wireConstUnknownNote = "Matched by static Go constant reference in discovered handler or caller files. Dynamic path assembly and unindexed packages are unknown."
 )
@@ -445,7 +448,7 @@ type wireStructDef struct {
 	fieldTypes []string
 }
 
-type wireConstDef struct {
+type wireNamedSpan struct {
 	file  string
 	name  string
 	start int
@@ -511,7 +514,9 @@ func scanWireDefDir(
 	fileBytes := map[string][]byte{}
 	parsed := map[string]bool{}
 	typeDefsByName := map[string][]wireStructDef{}
-	var constDefs []wireConstDef
+	var constDefs []wireNamedSpan
+	type methodKey struct{ receiver, method string }
+	methods := map[methodKey]wireNamedSpan{}
 	parsedCount := 0
 
 	readOnce := func(defFile string) ([]byte, bool) {
@@ -539,6 +544,17 @@ func scanWireDefDir(
 			return
 		}
 		for _, decl := range file.Decls {
+			if fn, ok := decl.(*ast.FuncDecl); ok {
+				if receiver := wire.CodecReceiver(fn); ast.IsExported(receiver) {
+					key := methodKey{receiver, fn.Name.Name}
+					if _, dup := methods[key]; dup {
+						methods[key] = wireNamedSpan{}
+					} else {
+						methods[key] = wireNamedSpan{file: defFile, start: set.PositionFor(fn.Pos(), false).Line, end: set.PositionFor(fn.End(), false).Line}
+					}
+				}
+				continue
+			}
 			gen, ok := decl.(*ast.GenDecl)
 			if !ok {
 				continue
@@ -596,7 +612,7 @@ func scanWireDefDir(
 							start = min(start, set.PositionFor(gen.TokPos, false).Line)
 						}
 						end := set.PositionFor(vs.End(), false).Line
-						constDefs = append(constDefs, wireConstDef{
+						constDefs = append(constDefs, wireNamedSpan{
 							file:  defFile,
 							name:  id.Name,
 							start: start,
@@ -627,7 +643,7 @@ func scanWireDefDir(
 				continue
 			}
 			matched := false
-			if len(wantedNames) > 0 && bytes.Contains(data, []byte("type")) {
+			if len(wantedNames) > 0 && (bytes.Contains(data, []byte("type")) || bytes.Contains(data, []byte("Marshal")) || bytes.Contains(data, []byte("Unmarshal"))) {
 				for name := range wantedNames {
 					if bytes.Contains(data, []byte(name)) {
 						matched = true
@@ -695,9 +711,18 @@ func scanWireDefDir(
 			wireDefs[def.file] = append(wireDefs[def.file], wireDefHit{
 				Start: def.start,
 				End:   def.end,
-				Kind:  "wire_type",
-				Ops:   sorted,
+				Kind:  "wire_type", Type: typeName,
+				Ops: sorted,
 			})
+		}
+	}
+
+	// A method alone cannot establish the receiver type or choose a build
+	// variant. Require one known struct and an unambiguous direct method.
+	for key, method := range methods {
+		defs, ops := typeDefsByName[key.receiver], dirTypeOps[key.receiver]
+		if method.file != "" && len(defs) == 1 && defs[0].structDef && len(ops) > 0 {
+			wireDefs[method.file] = append(wireDefs[method.file], wireDefHit{Start: method.start, End: method.end, Kind: "wire_codec", Ops: sortReviewOps(ops)})
 		}
 	}
 

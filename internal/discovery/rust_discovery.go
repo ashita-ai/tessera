@@ -217,6 +217,12 @@ func analyzeCargoManifest(sig *codeSignals, content string) {
 // ---------------------------------------------------------------------------
 
 func maskRustComments(src string) string {
+	return maskRust(src, false)
+}
+
+// For source tracing keep simple path literals only. Preserve byte offsets
+// and newlines so code examples in strings cannot masquerade as Rust code.
+func maskRust(src string, pathsOnly bool) string {
 	var b strings.Builder
 	b.Grow(len(src))
 	n := len(src)
@@ -252,27 +258,35 @@ func maskRustComments(src string) string {
 					}
 					j++
 				}
-				b.WriteString(src[start:j])
+				if pathsOnly {
+					maskRustLiteral(&b, src[start:j])
+				} else {
+					b.WriteString(src[start:j])
+				}
 				i = j
 				continue
 			}
 		}
-		// Normal string literal "..."
+		// Normal string literal
 		if c == '"' {
-			b.WriteByte(c)
+			start := i
 			i++
 			for i < n {
 				ch := src[i]
-				b.WriteByte(ch)
 				i++
 				if ch == '\\' && i < n {
-					b.WriteByte(src[i])
 					i++
 					continue
 				}
 				if ch == '"' {
 					break
 				}
+			}
+			lit := src[start:i]
+			if pathsOnly && !rustPathLiteral.MatchString(lit) {
+				maskRustLiteral(&b, lit)
+			} else {
+				b.WriteString(lit)
 			}
 			continue
 		}
@@ -348,8 +362,21 @@ func isRustIdentChar(c byte) bool {
 }
 
 func hasRustCrate(masked, crate string) bool {
-	re := regexp.MustCompile(`\b` + regexp.QuoteMeta(crate) + `\b`)
-	return re.MatchString(masked)
+	// The crate names are fixed ASCII identifiers. Match the same word
+	// boundaries as the route regexes without recompiling per source file.
+	for start := 0; crate != "" && start < len(masked); {
+		i := strings.Index(masked[start:], crate)
+		if i < 0 {
+			break
+		}
+		i += start
+		end := i + len(crate)
+		if (i == 0 || !isRustIdentChar(masked[i-1])) && (end == len(masked) || !isRustIdentChar(masked[end])) {
+			return true
+		}
+		start = end
+	}
+	return false
 }
 
 // ---------------------------------------------------------------------------
@@ -369,28 +396,28 @@ type rustRoute struct {
 }
 
 type rustStringVal struct {
-	literal  string
-	envVar   string
-	urlPath  string // path portion when derived from format!("http://{env_var}/path")
-	urlHost  string // host when known (e.g. from default value of env var)
-	dynamic  bool
+	literal string
+	envVar  string
+	urlPath string // path portion when derived from format!("http://{env_var}/path")
+	urlHost string // host when known (e.g. from default value of env var)
+	dynamic bool
 }
 
 var (
-	reRustEnvVar       = regexp.MustCompile(`(?:(?:std::)?env::var(?:_os)?|option_env!)\(\s*"([A-Z][A-Z0-9_]{1,})"\s*\)`)
-	reRustLetBind      = regexp.MustCompile(`(?m)^[ \t]*(?:let\s+(?:mut\s+)?|const\s+|static\s+)([A-Za-z_][A-Za-z0-9_]*)\s*(?::\s*[^=\n]+)?=\s*([^;]+);`)
-	reRustUnwrapOrLit  = regexp.MustCompile(`\.unwrap_or(?:_else)?\(\s*(?:\|[^|]*\|\s*)?(?:String::from\(\s*)?"([^"]+)"`)
-	reRustFormatCall   = regexp.MustCompile(`^format!\s*\(`)
-	reRustTonicAddSvc  = regexp.MustCompile(`\.add_service\s*\(`)
-	reRustServerNew    = regexp.MustCompile(`\b([A-Z][A-Za-z0-9_]*)Server::new\b`)
-	reRustTonicImpl    = regexp.MustCompile(`impl\s+(?:[a-zA-Z0-9_]+::)*([A-Z][A-Za-z0-9_]*)\s+for\s+[A-Za-z0-9_<>,\s]+?\{`)
-	reRustAsyncFn      = regexp.MustCompile(`(?m)^[ \t]*(?:pub\s+)?async\s+fn\s+([a-z][a-z0-9_]*)\s*\(`)
+	reRustEnvVar      = regexp.MustCompile(`(?:(?:std::)?env::var(?:_os)?|option_env!)\(\s*"([A-Z][A-Z0-9_]{1,})"\s*\)`)
+	reRustLetBind     = regexp.MustCompile(`(?m)^[ \t]*(?:let\s+(?:mut\s+)?|const\s+|static\s+)([A-Za-z_][A-Za-z0-9_]*)\s*(?::\s*[^=\n]+)?=\s*([^;]+);`)
+	reRustUnwrapOrLit = regexp.MustCompile(`\.unwrap_or(?:_else)?\(\s*(?:\|[^|]*\|\s*)?(?:String::from\(\s*)?"([^"]+)"`)
+	reRustFormatCall  = regexp.MustCompile(`^format!\s*\(`)
+	reRustTonicAddSvc = regexp.MustCompile(`\.add_service\s*\(`)
+	reRustServerNew   = regexp.MustCompile(`\b([A-Z][A-Za-z0-9_]*)Server::new\b`)
+	reRustTonicImpl   = regexp.MustCompile(`impl\s+(?:[a-zA-Z0-9_]+::)*([A-Z][A-Za-z0-9_]*)\s+for\s+[A-Za-z0-9_<>,\s]+?\{`)
+	reRustAsyncFn     = regexp.MustCompile(`(?m)^[ \t]*(?:pub\s+)?async\s+fn\s+([a-z][a-z0-9_]*)\s*\(`)
 )
 
 func analyzeRustSource(sig *codeSignals, relPath, content string) {
 	masked := maskRustComments(content)
 
-	// 1. Extract env::var("KEY") / std::env::var("KEY") / option_env!("KEY")
+	// Extract env::var("KEY") / std::env::var("KEY") / option_env!("KEY")
 	for _, m := range reRustEnvVar.FindAllStringSubmatch(masked, -1) {
 		k := m[1]
 		if k != "" && !ignoredEnvVars[k] {
@@ -399,34 +426,32 @@ func analyzeRustSource(sig *codeSignals, relPath, content string) {
 		}
 	}
 
-	// 2. Collect local string / env / format! bindings for HTTP client & URL resolution
-	bindings := collectRustStringBindings(masked)
-
-	// 3. actix-web routes (strictly gated on actix_web)
+	// actix-web routes (strictly gated on actix_web)
 	if hasRustCrate(masked, "actix_web") {
 		extractActixRoutes(sig, relPath, masked)
 	}
 
-	// 4. axum routes (strictly gated on axum)
+	// axum routes (strictly gated on axum)
 	if hasRustCrate(masked, "axum") {
 		extractAxumRoutes(sig, relPath, masked)
 	}
 
-	// 5. tonic gRPC server registrations & trait impls (gated on tonic)
+	// tonic gRPC server registrations & trait impls (gated on tonic)
 	if hasRustCrate(masked, "tonic") {
 		extractTonicServer(sig, relPath, masked)
 	}
 
-	// 6. reqwest / awc / hyper / ureq HTTP clients (strictly gated on crate + client call site)
+	// reqwest / awc / hyper / ureq HTTP clients (strictly gated on crate + client call site)
 	hasReqwest := hasRustCrate(masked, "reqwest")
 	hasAWC := hasRustCrate(masked, "awc")
 	hasUreq := hasRustCrate(masked, "ureq")
 	hasHyper := hasRustCrate(masked, "hyper")
 	if hasReqwest || hasAWC || hasUreq || hasHyper {
+		bindings := collectRustStringBindings(masked)
 		extractRustHTTPClients(sig, relPath, masked, hasReqwest, hasAWC, hasUreq, hasHyper, bindings)
 	}
 
-	// 7. Non-HTTP database & queue connection URIs only (never scrape doc/error http(s):// strings as url:// edges)
+	// Non-HTTP database & queue connection URIs only (never scrape doc/error http(s):// strings as url:// edges)
 	scanRustConnectionURIs(sig, masked)
 }
 
@@ -1635,11 +1660,12 @@ func extractRustHTTPClients(sig *codeSignals, relPath, masked string, hasReqwest
 // ---------------------------------------------------------------------------
 
 type rustFnSpan struct {
-	file      string
-	name      string
-	attrStart int // first stacked attribute line (or fn line if none)
-	fnLine    int // line of `fn name`
-	endLine   int // line of closing `}`
+	file              string
+	name              string
+	attrStart         int // first stacked attribute line (or fn line if none)
+	fnLine            int // line of `fn name`
+	endLine           int // line of closing `}`
+	params, body, end int // offsets of the opening parenthesis and body braces
 }
 
 var (
@@ -1647,11 +1673,25 @@ var (
 	reActixToTarget = regexp.MustCompile(`\.to\s*\(`)
 )
 
-// RustRouteSpans maps discovered Rust HTTP registration locations (file:line)
-// to the full handler body span (`#[get(...)]` / `#[post(...)]` / `#[route(...)]`
-// and `.route(..., web::post().to(fn_name))`) so preflight/impact on any line
-// inside an Actix handler locates the route.
-func RustRouteSpans(tree fs.FS, locations []string) map[string]HandlerSpan {
+// RustRouteEvidence resolves handler locations and optional static path checks.
+// A registration line shared by several operations cannot identify an Axum handler.
+func RustRouteEvidence(tree fs.FS, routes map[string]map[string]string) (map[string]HandlerSpan, map[string][]PathCheck) {
+	var locations []string
+	operations := map[string]string{}
+	for _, entries := range routes {
+		for op, loc := range entries {
+			if !strings.Contains(loc, ".rs:") {
+				continue
+			}
+			if _, exists := operations[loc]; exists {
+				operations[loc] = ""
+			} else {
+				operations[loc] = op
+			}
+			locations = append(locations, loc)
+		}
+	}
+	checks := make(map[string][]PathCheck)
 	files := map[string]map[int]string{}
 	for _, loc := range locations {
 		i := strings.LastIndexByte(loc, ':')
@@ -1673,7 +1713,7 @@ func RustRouteSpans(tree fs.FS, locations []string) map[string]HandlerSpan {
 		files[name][line] = loc
 	}
 	if len(files) == 0 {
-		return nil
+		return nil, nil
 	}
 
 	out := map[string]HandlerSpan{}
@@ -1691,7 +1731,7 @@ func RustRouteSpans(tree fs.FS, locations []string) map[string]HandlerSpan {
 			return "", nil, false
 		}
 		remaining -= len(data)
-		masked := maskRustComments(string(data))
+		masked := maskRust(string(data), true)
 		fns := indexRustFnSpans(relPath, masked)
 		fnCache[relPath] = fns
 		return masked, fns, true
@@ -1709,7 +1749,7 @@ func RustRouteSpans(tree fs.FS, locations []string) map[string]HandlerSpan {
 			continue
 		}
 		remaining -= len(data)
-		masked := maskRustComments(string(data))
+		masked := maskRust(string(data), true)
 		fns := indexRustFnSpans(name, masked)
 		fnCache[name] = fns
 
@@ -1719,7 +1759,13 @@ func RustRouteSpans(tree fs.FS, locations []string) map[string]HandlerSpan {
 			allFns = append(allFns, list...)
 		}
 
+		if hasRustCrate(masked, "axum") {
+			resolveAxumHandlers(masked, files[name], operations, fns, out, checks)
+		}
 		for line, loc := range files[name] {
+			if _, ok := out[loc]; ok {
+				continue
+			}
 			// Case 1: attribute macro #[get(...)] / #[post(...)] / #[route(...)] on or above a fn.
 			matchedAttr := false
 			for _, fn := range allFns {
@@ -1744,7 +1790,8 @@ func RustRouteSpans(tree fs.FS, locations []string) map[string]HandlerSpan {
 			}
 		}
 	}
-	return out
+	attachRustRequests(tree, operations, out, checks, remaining)
+	return out, checks
 }
 
 func indexRustFnSpans(file, masked string) map[string][]rustFnSpan {
@@ -1816,6 +1863,7 @@ func indexRustFnSpans(file, masked string) map[string][]rustFnSpan {
 			attrStart: attrStart,
 			fnLine:    fnLine,
 			endLine:   endLine,
+			params:    pos, body: openBrace, end: closeBrace,
 		})
 	}
 	return out

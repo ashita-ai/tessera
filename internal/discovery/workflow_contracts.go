@@ -160,8 +160,6 @@ func (idx *workflowContractIndex) observe(svcName, relPath, content string) {
 		idx.observeGo(svcName, relPath, content, svcEnvs)
 	case ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs":
 		idx.observeJS(svcName, relPath, content, svcEnvs)
-	case ".py":
-		idx.observePython(svcName, relPath, content, svcEnvs)
 	case ".java":
 		if !javaApplicationSource(relPath) {
 			return
@@ -1653,10 +1651,11 @@ var (
 	rePyDictStrKeyVal    = regexp.MustCompile(`['"]([A-Za-z_][A-Za-z0-9_]*)['"]\s*:\s*`)
 )
 
-func (idx *workflowContractIndex) observePython(svcName, relPath, content string, svcEnvs map[string]string) {
-	masked := maskPythonCommentsAndDocstrings(content)
-	hasTemporal := hasPyImport(masked, "temporalio")
-	hasDBOS := hasPyImport(masked, "dbos")
+func (idx *workflowContractIndex) observePython(svcName, relPath string, py pythonSource) {
+	svcEnvs := idx.serviceEnvs[svcName]
+	masked := py.masked
+	hasTemporal := py.imports["temporalio"]
+	hasDBOS := py.imports["dbos"]
 	if !hasTemporal && !hasDBOS {
 		return
 	}
@@ -1925,6 +1924,10 @@ var (
 )
 
 func (idx *workflowContractIndex) observeJava(svcName, relPath, content string, svcEnvs map[string]string) {
+	// The import matcher below requires a contiguous package prefix.
+	if !strings.Contains(content, "io.temporal.") && !strings.Contains(content, "dev.dbos.") {
+		return
+	}
 	masked := maskCStyleComments(content)
 	var hasTemporal, hasDBOS bool
 	for _, m := range reJVMImport.FindAllStringSubmatch(masked, -1) {

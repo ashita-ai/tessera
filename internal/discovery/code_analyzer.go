@@ -23,16 +23,20 @@ type AutoDetectOptions struct {
 
 // codeSignals accumulates everything detected from source code and config files for one service.
 type codeSignals struct {
+	rest             javaRestIndex
 	goRoutes         *goRouteIndex
 	responses        goResponses
 	python           pythonRoutes
 	pyModels         pythonModels
 	pyResponseModels map[string]*pyType
 	js               jsRoutes
+	clients          jsClientIndex
 	language         string
 	routes           map[string]bool
 	locations        map[string]string
+	duplicateRoutes  map[string]bool
 	calls            []httpCall
+	sdkMethods       map[string][]SDKMethod
 	sdkOperations    map[string]bool // generated SDK surface, never evidence of a call
 	envVars          map[string]bool
 	databases        map[string]bool
@@ -103,7 +107,6 @@ var (
 	rePyEnvIdx = regexp.MustCompile(`os\.environ\[\s*['"]([A-Z][A-Z0-9_]{1,})['"]\s*\]`)
 
 	reJSImportLine = regexp.MustCompile(`(?m)(?:from\s+|require\(\s*)['"]([^'"]+)['"]`)
-	rePyImportLine = regexp.MustCompile(`(?m)^\s*(?:from\s+([a-zA-Z0-9_.]+)\s+import|import\s+([a-zA-Z0-9_.,\s]+))`)
 	reFrontendAPI  = regexp.MustCompile(`(?:fetch\(\s*['"\x60]/(api|v1)/|proxy\s*:\s*\{)`)
 )
 
@@ -263,6 +266,7 @@ func analyzeCodebase(
 		return nil
 	}
 
+	var messages javaMessages
 	grpcCalls := newGRPCCalls(res.Specs, svcs)
 	queueContracts := newQueueContractIndex(svcs)
 	workflowContracts := newWorkflowContractIndex(svcs)
@@ -295,11 +299,11 @@ func analyzeCodebase(
 			return nil
 		}
 
-		isManifest := lowerBase == "go.mod" || lowerBase == "package.json" || lowerBase == "pyproject.toml" || lowerBase == "requirements.txt" || lowerBase == "cargo.toml"
+		isManifest := lowerBase == "tsconfig.json" || lowerBase == "jsconfig.json" || lowerBase == "go.mod" || lowerBase == "package.json" || lowerBase == "pyproject.toml" || lowerBase == "requirements.txt" || lowerBase == "cargo.toml"
 		isDotEnv := lowerBase == ".env.example" || lowerBase == ".env.sample" || lowerBase == ".env.template" || lowerBase == ".env.local.example"
 		isCode := ext == ".go" || ext == ".ts" || ext == ".tsx" || ext == ".js" || ext == ".jsx" || ext == ".mjs" || ext == ".cjs" || ext == ".py" || ext == ".java" || ext == ".cs" || ext == ".kt" || ext == ".rs"
 
-		if !isManifest && !isDotEnv && !isCode {
+		if !isManifest && !isDotEnv && !isCode && ext != ".vue" {
 			return nil
 		}
 
@@ -317,8 +321,10 @@ func analyzeCodebase(
 			sig := signalsBySvc[rec.name]
 			if isCode {
 				grpcCalls.observe(rec.name, rel, content)
-				queueContracts.observe(rec.name, rel, content)
-				workflowContracts.observe(rec.name, rel, content)
+				if ext != ".py" {
+					queueContracts.observe(rec.name, rel, content)
+					workflowContracts.observe(rec.name, rel, content)
+				}
 			}
 
 			switch {
@@ -328,6 +334,10 @@ func analyzeCodebase(
 				}
 				analyzeGoMod(sig, content)
 				sig.responses.module(rel, content)
+			case lowerBase == "tsconfig.json" || lowerBase == "jsconfig.json":
+				sig.clients.config(rel, rawBytes)
+			case ext == ".vue":
+				sig.clients.vue(rel, content)
 			case lowerBase == "package.json":
 				analyzePackageJSON(sig, rec, rawBytes)
 			case lowerBase == "pyproject.toml" || lowerBase == "requirements.txt":
@@ -361,11 +371,14 @@ func analyzeCodebase(
 					rec.language = "python"
 				}
 				observePythonSDK(sig, rel, content)
-				analyzePythonSource(sig, rel, content)
+				py := analyzePythonSource(sig, rel, content)
+				queueContracts.observePython(rec.name, rel, py)
+				workflowContracts.observePython(rec.name, rel, py)
 			case ext == ".java":
 				if rec.language == "" {
 					rec.language = "java"
 				}
+				messages.observe(rec.name, rel, content)
 				analyzeJavaRoutes(sig, rel, content)
 				analyzeJavaHTTP(sig, rel, content)
 			case ext == ".cs":
@@ -389,11 +402,15 @@ func analyzeCodebase(
 		return nil
 	})
 
+	res.MessageSites = messages.resolve()
+
 	sort.Slice(appServices, func(i, j int) bool { return appServices[i].name < appServices[j].name })
 	for _, rec := range appServices {
 		sig := signalsBySvc[rec.name]
+		sig.rest.resolve(root, sig, res)
 		sig.python.resolve(sig, rec.name, res.Specs)
 		sig.js.resolve(sig)
+		sig.clients.resolve()
 	}
 	reconcileKubeCodeMarkerServices(svcs, &appServices, signalsBySvc, res)
 
@@ -733,10 +750,24 @@ func analyzeCodebase(
 			addOwner(contrib)
 		}
 
+		sig.responses.resolveAliases()
 		res.RouteLocations[rec.name] = sig.locations
+		if len(sig.sdkMethods) > 0 {
+			if res.SDKMethods == nil {
+				res.SDKMethods = map[string]map[string][]SDKMethod{}
+			}
+			res.SDKMethods[rec.name] = sig.sdkMethods
+		}
 		for key, location := range sig.locations {
+			// HEAD shares a handler with GET in many routers but never returns a body.
+			if strings.HasPrefix(key, "HEAD ") {
+				continue
+			}
 			env := sig.responses.envelope(location)
-			if len(env.fields) > 0 {
+			if sig.duplicateRoutes[key] {
+				env.literal = nil
+			}
+			if len(env.fields) > 0 || env.literal != nil {
 				if res.envelopes[rec.name] == nil {
 					res.envelopes[rec.name] = map[string]responseEnvelope{}
 				}
@@ -821,7 +852,12 @@ func analyzeJSSource(sig *codeSignals, relPath, content string) {
 	scanURIsAndURLs(sig, content)
 }
 
-func analyzePythonSource(sig *codeSignals, relPath, content string) {
+type pythonSource struct {
+	masked  string
+	imports map[string]bool
+}
+
+func analyzePythonSource(sig *codeSignals, relPath, content string) pythonSource {
 	analyzePythonHTTP(sig, relPath, content)
 	sig.python.read(sig, relPath, content)
 	sig.pyModels.readFile(relPath, content)
@@ -831,22 +867,45 @@ func analyzePythonSource(sig *codeSignals, relPath, content string) {
 		scanEnvKeys(sig, masked, rePyEnv, rePyEnvIdx)
 	}
 
-	// Imports
-	for _, m := range rePyImportLine.FindAllStringSubmatch(masked, -1) {
-		if m[1] != "" {
-			matchPackageToInfra(sig, strings.TrimSpace(m[1]))
+	scanURIsAndURLs(sig, masked)
+	return pythonSource{masked: masked, imports: pythonImports(sig, masked)}
+}
+
+// Queue and workflow detection use module roots. Infrastructure matching
+// needs the full package. Keep the import scan on one physical line so a
+// plain import cannot consume the next statement as whitespace.
+var rePyImportLine = regexp.MustCompile(`^(?:from[ \t]+([a-zA-Z0-9_.]+)[ \t]+import\b|import[ \t]+([a-zA-Z0-9_., \t]+))`)
+
+func pythonImports(sig *codeSignals, masked string) map[string]bool {
+	roots := map[string]bool{}
+	add := func(pkg string) {
+		root, _, _ := strings.Cut(pkg, ".")
+		if root == "" {
+			return
 		}
-		if m[2] != "" {
-			for _, part := range strings.Split(m[2], ",") {
-				pkg := strings.Fields(strings.TrimSpace(part))
-				if len(pkg) > 0 {
-					matchPackageToInfra(sig, pkg[0])
-				}
+		roots[root] = true
+		matchPackageToInfra(sig, pkg)
+	}
+	for line := range strings.Lines(masked) {
+		line = strings.TrimLeft(line, " \t")
+		if !strings.HasPrefix(line, "import") && !strings.HasPrefix(line, "from") {
+			continue
+		}
+		m := rePyImportLine.FindStringSubmatch(line)
+		if m == nil {
+			continue
+		}
+		if m[1] != "" {
+			add(m[1])
+			continue
+		}
+		for part := range strings.SplitSeq(m[2], ",") {
+			if fields := strings.Fields(part); len(fields) > 0 {
+				add(fields[0])
 			}
 		}
 	}
-
-	scanURIsAndURLs(sig, masked)
+	return roots
 }
 
 func isTestFile(pathOrBase string) bool {

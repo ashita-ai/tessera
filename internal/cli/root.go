@@ -35,9 +35,12 @@ func NewRootCmd() *cobra.Command {
 		SilenceErrors: true,
 		SilenceUsage:  true,
 		Short:         "Service topology mapping & native service contract coordination",
-		Long:          "Trace calls from code to API contracts and check what a change could break.\nStart in a checkout with tessera explore . or connect an agent with tessera mcp --local .",
+		Long:          "Trace calls from code to API contracts and check what a change could break.\nRun tessera preflight for a JSON report or connect an agent with tessera mcp --local .",
 	}
-	root.Example = `  tessera init .                  # Inspect a project and print MCP, agent & CI setup
+	root.Example = `  tessera preflight               # Review tracked edits or inspect recent history
+  tessera preflight src/api.ts:42 # Trace a call and check matching changes
+  tessera repair -f text          # Prioritize fixes and rollout checks
+  tessera init .                  # Inspect a project and print MCP, agent & CI setup
   tessera explore .               # Inspect a local map in your browser
   tessera mcp --local . --print-config  # Get JSON for your agent’s MCP client
   tessera review -f brief         # Review tracked edits against HEAD
@@ -50,6 +53,8 @@ func NewRootCmd() *cobra.Command {
 		newExploreCmd(),
 		newServeCmd(),
 		newScanCmd(),
+		newPreflightCmd(),
+		newRepairCmd(),
 		newReviewCmd(),
 		newWatchCmd(),
 		newDiscoverCmd(),
@@ -371,14 +376,15 @@ func newMapCmd() *cobra.Command {
 func newMCPCmd() *cobra.Command {
 	var dbURL, base, head, workspaceFile, dockerImage string
 	var serverURL, apiKey, environment string
-	var printConfig bool
+	var printConfig, gitRoot bool
 	var local []string
 	cmd := &cobra.Command{
 		Use:   "mcp",
 		Args:  cobra.NoArgs,
 		Short: "Run Tessera MCP server over stdio for AI coding agents",
-		Long:  "Generate a local client configuration with --local . --print-config or --workspace ./tessera-workspace.yaml --print-config. Without --print-config, the server waits for JSON-RPC messages on stdin. Omit --local and --workspace only for a database-backed session.",
-		Example: `  tessera mcp --local . --print-config
+		Long:  "Use --git-root for clients that launch in each checkout, --local for fixed paths or --workspace for a workspace file. With none of these flags the server uses the database. Add --print-config to generate a local client entry instead of waiting for JSON-RPC on stdin.",
+		Example: `  tessera mcp --git-root --print-config
+  tessera mcp --local . --print-config
   tessera mcp --local . --print-config --docker tessera:local
   tessera mcp --local ./storefront --local ./catalog.yaml --print-config
   tessera mcp --workspace ./tessera-workspace.yaml --print-config
@@ -395,9 +401,9 @@ func newMCPCmd() *cobra.Command {
 			}
 			hasLocal := cmd.Flags().Changed("local")
 			hasWorkspace := cmd.Flags().Changed("workspace")
-			if !hasLocal && !hasWorkspace {
+			if !hasLocal && !hasWorkspace && !gitRoot {
 				if printConfig {
-					return fmt.Errorf("--print-config requires --local or --workspace. Try tessera mcp --local . --print-config")
+					return fmt.Errorf("--print-config requires --local, --workspace or --git-root. Try tessera mcp --git-root --print-config")
 				}
 				if cmd.Flags().Changed("base") || cmd.Flags().Changed("head") {
 					return fmt.Errorf("--base and --head require --local")
@@ -439,6 +445,21 @@ func newMCPCmd() *cobra.Command {
 						fmt.Fprintln(cmd.ErrOrStderr(), loopbackDockerHint(serverCfg.URL))
 					}
 				}
+			}
+
+			if gitRoot {
+				if printConfig {
+					if err := writeMCPConfig(cmd.OutOrStdout(), mcpConfigOptions{GitRoot: true, Server: printedServer, Environment: printedEnv}); err != nil {
+						return err
+					}
+					emitServerConfigNote()
+					return nil
+				}
+				root, err := currentGitRoot(cmd.Context())
+				if err != nil {
+					return err
+				}
+				local = []string{root}
 			}
 
 			if hasWorkspace {
@@ -529,7 +550,8 @@ func newMCPCmd() *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVar(&dbURL, "db", "", "Database URL (sqlite://./tessera.db or postgres://...)")
-	cmd.Flags().BoolVar(&printConfig, "print-config", false, "Print local mcpServers JSON with absolute paths and exit without starting the server")
+	cmd.Flags().BoolVar(&printConfig, "print-config", false, "Print local mcpServers JSON and exit without starting the server")
+	cmd.Flags().BoolVar(&gitRoot, "git-root", false, "Use the enclosing Git worktree at MCP startup, including in printed configurations")
 	cmd.Flags().StringVar(&dockerImage, "docker", "", "Generate Docker-based MCP stdio config using this image (requires --print-config), e.g. tessera:local")
 	cmd.Flags().StringArrayVar(&local, "local", nil, "Local project directory or API file. Repeat for cross-project context and impact without Git comparisons")
 	cmd.Flags().StringVar(&workspaceFile, "workspace", "", "Path to a tessera-workspace.yaml file listing local directories and API files")
@@ -543,6 +565,9 @@ func newMCPCmd() *cobra.Command {
 	cmd.MarkFlagsMutuallyExclusive("environment", "db")
 	cmd.MarkFlagsMutuallyExclusive("api-key", "db")
 	cmd.MarkFlagsMutuallyExclusive("docker", "db")
+	for _, flag := range []string{"local", "workspace", "db", "docker", "base", "head"} {
+		cmd.MarkFlagsMutuallyExclusive("git-root", flag)
+	}
 	return cmd
 }
 

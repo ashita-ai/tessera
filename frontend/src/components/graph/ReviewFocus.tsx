@@ -9,7 +9,7 @@ export function ReviewFocus({ brief }: { brief: ReviewBrief }) {
   const toast = useToast();
   const [manual, setManual] = useState(false);
   const lead = brief.findings[0];
-  const evidence = lead?.evidence?.[0];
+  const evidence = lead?.evidence?.find(row => row.possible_read) ?? lead?.evidence?.[0];
   const operation = evidence?.operation || lead?.operation;
   const site = evidence?.decode || evidence?.call || (lead?.path && !lead.summary.includes(lead.path) ? lead.path : undefined);
   const routesPending = brief.coverage.route_check === "not_requested";
@@ -37,7 +37,9 @@ export function ReviewFocus({ brief }: { brief: ReviewBrief }) {
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
           {evidence?.consumer && <span>{evidence.consumer} → {evidence.producer}</span>}
           {operation && <code className="select-all text-t1">{operation}</code>}
-          {site && <code className="select-all">{evidence?.decode ? "Base decoder · " : evidence?.call ? "Base caller · " : ""}{site}</code>}
+          {site && <code className="select-all">{evidence?.decode ? "Base decoder · " : evidence?.call ? "Base caller · " : evidence?.candidate_read ? "Possible read in updated client · " : ""}{site}</code>}
+          {evidence?.candidate_read?.key && <span>Added field · <code className="select-all">{evidence.candidate_read.key.location}</code></span>}
+          {evidence?.possible_read?.client_call && <span>Client call in base · <code className="select-all">{evidence.possible_read.client_call}</code></span>}
           {evidence?.possible_read && <span>Possible read in base · <code title={evidence.possible_read.location} className="select-all">
             {lineLabel(evidence.call ?? "", evidence.possible_read.location)}
           </code></span>}

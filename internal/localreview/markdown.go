@@ -523,6 +523,10 @@ func renderEvidence(e BriefEvidence) string {
 				sb.WriteString(" at ")
 				sb.WriteString(mdCode(s, false))
 			}
+			if s := sanitizeSingleLine(e.PossibleRead.ClientCall); s != "" && s != e.PossibleRead.Body {
+				sb.WriteString(" via ")
+				sb.WriteString(mdCode(s, false))
+			}
 			if s := sanitizeSingleLine(e.PossibleRead.Body); s != "" {
 				sb.WriteString(" (body ")
 				sb.WriteString(mdCode(s, false))
@@ -536,14 +540,45 @@ func renderEvidence(e BriefEvidence) string {
 			sb.WriteString(mdCode(s, false))
 		}
 
+	case "candidate_call":
+		if c := e.CandidateCall; c != nil {
+			sb.WriteString("Updated client at ")
+			sb.WriteString(mdCode(sanitizeSingleLine(c.Call), false))
+			sb.WriteString(" · new registration at ")
+			sb.WriteString(mdCode(sanitizeSingleLine(c.Registration), false))
+		}
+
+	case "candidate_read":
+		if c := e.CandidateRead; c != nil {
+			sb.WriteString("Possible updated read at ")
+			sb.WriteString(mdCode(sanitizeSingleLine(c.Read.Location), false))
+			sb.WriteString(" · added key at ")
+			sb.WriteString(mdCode(sanitizeSingleLine(c.Key.Location), false))
+		}
+
 	case "test_reference":
 		if s := sanitizeSingleLine(e.Target); s != "" {
 			sb.WriteString("Changed test reference: ")
 			sb.WriteString(mdCode(s, false))
 		}
 
-	case "field", "decode", "encode", "response", "handler":
+	case "field", "decode", "encode", "response", "handler", "custom_codec", "type_reference", "removed_json_tag":
 		switch e.Kind {
+		case "removed_json_tag":
+			sb.WriteString("Removed tag ")
+			sb.WriteString(mdCode(sanitizeSingleLine(e.JSONKey), false))
+			sb.WriteString(" (wire effect unknown) on")
+		case "type_reference":
+			sb.WriteString("Type reference · target registration")
+		case "custom_codec":
+			if e.Changed {
+				sb.WriteString("Changed custom method")
+			} else {
+				sb.WriteString("Custom method")
+			}
+			if e.Ambiguous {
+				sb.WriteString(" (multiple declarations)")
+			}
 		case "response":
 			sb.WriteString("Response decode")
 		case "handler":
@@ -558,6 +593,14 @@ func renderEvidence(e BriefEvidence) string {
 		if s := sanitizeSingleLine(e.Symbol); s != "" {
 			sb.WriteByte(' ')
 			sb.WriteString(mdCode(s, false))
+		}
+		if t := e.Embedded; t != nil {
+			sb.WriteString(" · matching tag on ")
+			sb.WriteString(mdCode(sanitizeSingleLine(t.Symbol), false))
+			sb.WriteString(" at ")
+			sb.WriteString(mdCode(sanitizeSingleLine(t.Declaration), false))
+			sb.WriteString(" · embedded at ")
+			sb.WriteString(mdCode(sanitizeSingleLine(t.Embedding), false))
 		}
 		base := sanitizeSingleLine(e.Base)
 		target := sanitizeSingleLine(e.Target)

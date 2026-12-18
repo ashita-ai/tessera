@@ -402,6 +402,7 @@ func printInitSummary(out io.Writer, res initResult, useDocker bool) {
 
 	fmt.Fprintln(out)
 	fmt.Fprintln(out, "Next steps:")
+	fmt.Fprintln(out, "  tessera preflight        # Inspect changes and caller evidence as JSON")
 	fmt.Fprintln(out, "  tessera explore .        # Inspect the local service & API map in your browser")
 	if res.CIExists {
 		fmt.Fprintf(out, "  tessera init --ci        # %s already exists (use --force to overwrite)\n", ciWorkflowRelPath)

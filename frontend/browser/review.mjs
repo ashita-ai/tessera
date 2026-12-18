@@ -16,11 +16,32 @@ function fixtureGit(cwd) {
 export function prepareReview(cwd) {
   const git = fixtureGit(cwd);
   const handler = join(cwd, "services/catalog/routes.ts");
+  const codec = join(cwd, "services/catalog/codec.go");
+  const writeCodec = key => writeFileSync(codec, `package catalog
+type Label struct { Value string \`json:"${key}"\` }
+func (v Label) MarshalJSON() ([]byte, error) { return encode(v.Value, "${key}") }
+`);
   const restore = () => {
     mkdirSync(join(cwd, "services/app"), { recursive: true });
     mkdirSync(join(cwd, "services/catalog"), { recursive: true });
-    writeFileSync(join(cwd, "services/app/client.ts"), "fetch('/books/42')\n");
-    writeFileSync(handler, "router.get('/books/:id', read)\nrouter.get('/ready', ready)\n");
+    writeFileSync(join(cwd, "services/app/client.ts"), `export async function book() { const r = await fetch('/books/42');
+  return r.json();
+}
+`);
+    writeFileSync(join(cwd, "services/app/Refresh.vue"), `<script setup>
+import { book } from "./client";
+await book();
+</script>
+`);
+    writeFileSync(join(cwd, "services/app/page.ts"), `import { book } from "./client";
+async function render() {
+  const data = await book();
+  const title = data.title;
+  return show(title, data.author);
+}
+`);
+    writeCodec("value");
+    writeFileSync(handler, "router.get('/books/:id', read)\nrouter.get('/ready', ready)\nfunction read(req, res) { return res.json({}) }\n");
     writeFileSync(join(cwd, "services/catalog/deploy.yaml"), `apiVersion: apps/v1
 kind: Deployment
 metadata: {name: catalog, namespace: shop}
@@ -90,17 +111,29 @@ def progress():
     assert.equal(brief.findings[0].evidence[0].consumer, "app");
     assert.equal(brief.findings[0].evidence[0].call, "services/app/client.ts:1");
     restore();
+    writeCodec("label");
+    await dialog.getByRole("button", { name: "Check again" }).click();
+    await dialog.getByText("MarshalJSON changed").waitFor();
+    const gap = dialog.getByRole("region", { name: "Go JSON changes" });
+    assert.match(await gap.innerText(), /Target · services\/catalog\/codec.go:3/);
+    assert.match(await gap.innerText(), /value on Label.Value · Base services\/catalog\/codec.go:2/);
+    assert.match(await gap.innerText(), /may still supply these keys/);
+    assert.equal(await gap.evaluate(el => el.scrollWidth - el.clientWidth), 0);
+    restore();
     await dialog.getByRole("button", { name: "Check again" }).click();
     await dialog.getByText(/No tracked contract changes/).first().waitFor();
     assert.doesNotMatch(await dialog.innerText(), /client\.ts:1/);
     // The contract can stay the same while the source registration goes away.
-    writeFileSync(handler, "");
+    writeFileSync(handler, "router.post('/search', read)\nfunction read(req, res) { return res.json({}) }\n");
     await dialog.getByRole("button", { name: "Check HTTP routes" }).click();
     await dialog.getByRole("heading", { name: /2 possible route removals/ }).waitFor();
     assert.doesNotMatch(await dialog.innerText(), /HTTP routes are unchecked/);
     assert.equal(await dialog.getByText(/2 possible route removals/).count(), 1);
     assert.match(await dialog.innerText(), /No tracked contract changes/);
     assert.match(await dialog.innerText(), /routes\.ts:1/);
+    await dialog.getByText(/Possible move to/).first().waitFor();
+    assert.match(await dialog.innerText(), /POST \/search/);
+    assert.equal(await dialog.evaluate(el => el.scrollWidth - el.clientWidth), 0);
     assert.match(await dialog.innerText(), /client\.ts:1/);
     assert.match(await dialog.innerText(), /readinessProbe · shop\/Deployment\/catalog · services\/catalog\/deploy\.yaml:10/);
     restore();

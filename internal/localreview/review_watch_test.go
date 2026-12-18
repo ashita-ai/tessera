@@ -75,9 +75,17 @@ func TestWatchReusesOnlyCommittedIndexes(t *testing.T) {
 		return got
 	}
 	run("changed")
-	old := project.pinnedReview
+	old := project.pinnedWatch
 	if old == nil || old.candidate == nil {
 		t.Fatal("missing snapshot")
+	}
+	first, err := project.Review(t.Context(), mcp.ReviewRequest{Limit: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stored := project.pinnedReview
+	if stored == nil || stored.candidate != nil || stored == old || project.pinnedWatch != old {
+		t.Fatal("mixed or evicted same-pair reports")
 	}
 	request.Operation = "GET /books/{id}"
 	run("unchanged")
@@ -85,8 +93,11 @@ func TestWatchReusesOnlyCommittedIndexes(t *testing.T) {
 	request.Mode = "source"
 	request.ControlOperation = "POST /books"
 	view := run("changed")
-	if old != project.pinnedReview || view.Preview[0].Destination != "team" || view.Control == nil || view.Control.Signal != "missing_registration" {
+	if old != project.pinnedWatch || view.Preview[0].Destination != "team" || view.Control == nil || view.Control.Signal != "missing_registration" {
 		t.Fatalf("stale preview: %+v", view)
+	}
+	if _, err := project.Review(t.Context(), mcp.ReviewRequest{Limit: 1, ExpectedReview: first.(Brief).ReviewID}); err != nil || project.pinnedReview != stored || project.pinnedWatch != old {
+		t.Fatalf("lost comparison on drilldown %v", err)
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
@@ -100,10 +111,10 @@ func TestWatchReusesOnlyCommittedIndexes(t *testing.T) {
 	project.listed[head] = head
 	request.ControlOperation = ""
 	run("unchanged")
-	if old == project.pinnedReview {
+	if old == project.pinnedWatch || project.pinnedReview != nil {
 		t.Fatal("reused a different baseline")
 	}
-	if _, err := project.Review(t.Context(), "", "", 1, 0, true); err != nil || project.pinnedReview == nil || project.pinnedReview.candidate != nil {
+	if _, err := project.Review(t.Context(), mcp.ReviewRequest{Limit: 1, Freeze: true}); err != nil || project.pinnedReview == nil || project.pinnedReview.candidate != nil || project.pinnedWatch != nil {
 		t.Fatal("confused a freeze with a watch")
 	}
 	project, err = NewProject(t.Context(), p.dir, base, "", true, false)
@@ -113,7 +124,7 @@ func TestWatchReusesOnlyCommittedIndexes(t *testing.T) {
 	request = mcp.WatchRequest{Service: "catalog", Operation: "POST /books"}
 	for _, status := range []string{"changed", "unchanged"} {
 		run(status)
-		if project.pinnedReview != nil {
+		if project.pinnedReview != nil || project.pinnedWatch != nil {
 			t.Fatal("cached working files")
 		}
 		p.write(freezeRoutes, freezeGet+freezePost)

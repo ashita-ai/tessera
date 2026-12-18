@@ -121,6 +121,11 @@ func (w *watchEvaluation) contract(r *Report) {
 	if rule.SpecPath == "" {
 		return
 	}
+	for _, g := range r.SharedComponents {
+		if _, ok := g.uses[rule.SpecPath][rule.Operation]; ok {
+			w.gap("A shared OpenAPI file referenced by this operation changed. Bundle both revisions before comparing.")
+		}
+	}
 	found := false
 	for _, f := range r.Files {
 		if f.beforeName != rule.SpecPath && f.Path != rule.SpecPath {
@@ -207,6 +212,14 @@ func (w *watchEvaluation) registration(r *Report) {
 		w.gap("Cannot compare HTTP registrations")
 		return
 	}
+	if rule.registrationAdded && rule.Mode != "breaking" {
+		for _, call := range scan.NewCalls {
+			if call.Producer == rule.Service && call.Operation == rule.Operation && w.registrationMatches(r, call.Registration) {
+				w.hints = append(w.hints, watchReason("NEW_ROUTE_CALL", "", call.Call))
+				w.caller(call.Consumer)
+			}
+		}
+	}
 	if !w.baseEvidence {
 		return
 	}
@@ -231,6 +244,7 @@ func (w *watchEvaluation) registration(r *Report) {
 			continue
 		}
 		w.missing = true
+		w.possibleMove = route.PossibleMove
 		w.breaks = append(w.breaks, watchReason("REGISTRATION_MISSING", "", route.Location))
 		for _, d := range route.Callers {
 			if d.Producer == rule.Service {
@@ -240,6 +254,39 @@ func (w *watchEvaluation) registration(r *Report) {
 	}
 	if rule.Mode == "breaking" {
 		return
+	}
+	for _, change := range scan.Responses {
+		if change.ServiceName != rule.Service || change.Route != key || !w.registrationMatches(r, change.Location) {
+			continue
+		}
+		if change.SpecPath != "" && rule.SpecPath != "" && !watchPathMatches(r, change.SpecPath, rule.SpecPath) {
+			continue
+		}
+		if change.Unresolved {
+			w.gap("Cannot trace the previously identified Go response keys")
+			continue
+		}
+		for _, key := range change.ChangedTypes {
+			w.hints = append(w.hints, watchReason("GO_RESPONSE_TYPE_CHANGED", key.Field, key.Target))
+		}
+		for _, key := range change.MadeOptional {
+			w.hints = append(w.hints, watchReason("GO_RESPONSE_KEY_MADE_OPTIONAL", key.Field, key.Target))
+		}
+		for _, key := range change.Removed {
+			w.hints = append(w.hints, watchReason("GO_RESPONSE_KEY_REMOVED", key.Field, key.Location))
+		}
+		for _, read := range change.NewReads {
+			w.hints = append(w.hints, watchReason("GO_RESPONSE_READER_FIRST", read.Key.Field, read.Read.Location))
+			w.caller(read.Consumer)
+			if len(w.candidateReads) < 5 {
+				w.candidateReads = append(w.candidateReads, read)
+			} else {
+				w.omittedReads++
+			}
+		}
+		for _, d := range change.Callers {
+			w.caller(d.Consumer)
+		}
 	}
 	if scan.skippedCallers && edited && rule.SpecPath == "" {
 		w.gap("Cannot check changes to caller lines alongside the registration file")
@@ -266,6 +313,10 @@ func (w *watchEvaluation) wire(r *Report) {
 		w.gap("Cannot verify Go JSON links to HTTP operations")
 	}
 	for _, issue := range scan.Issues {
+		if slices.ContainsFunc(scan.codecLinks[wireGapID(issue)], func(link codecLink) bool { return link.matches(r, rule) }) {
+			w.gap("A referenced Go type has custom encoding methods. Test the decoded values in both rollout orders")
+			continue
+		}
 		dir := issue.Location
 		if file, _ := routeLocation(dir); file != "" {
 			dir = path.Dir(file)

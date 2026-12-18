@@ -33,14 +33,26 @@ export function historyCounts(history: ExploreHistory) {
 
 // Go JSON counts describe groups of changes, separate from the counted
 // fields in the full review and from the compatibility verdict.
+export function hasResponseOrRouteRisk(entry: HistoryEntry) {
+  return !!(entry.missing_registrations || entry.removed_response_keys || entry.changed_response_types ||
+    entry.response_keys_made_optional || entry.response_maps_unresolved);
+}
+
 export function historyFindings(row: HistoryEntry) {
   return [
     row.breaking_count && count(row.breaking_count, "breaking change"),
     row.warning_count && count(row.warning_count, "warning"),
     row.partial_hint_count && count(row.partial_hint_count, "provisional hint"),
     row.invalid_count && count(row.invalid_count, "invalid file"),
+    row.shared_component_gaps && count(row.shared_component_gaps, "shared component gap"),
     row.contract_count && count(row.contract_count, "contract file"),
     row.missing_registrations && count(row.missing_registrations, "missing registration"),
+    row.removed_response_keys && count(row.removed_response_keys, "removed response key"),
+    row.changed_response_types && count(row.changed_response_types, "response type change"),
+    row.response_keys_made_optional && count(row.response_keys_made_optional, "newly optional key"),
+    row.new_route_calls && `${count(row.new_route_calls, "call")} to new routes`,
+    row.new_response_reads && count(row.new_response_reads, "new client read"),
+    row.response_maps_unresolved && count(row.response_maps_unresolved, "unresolved response"),
     row.wire_count && count(row.wire_count, "Go JSON group"),
     row.wire_issue_count && count(row.wire_issue_count, "Go scan issue"),
     row.error && "Review incomplete",

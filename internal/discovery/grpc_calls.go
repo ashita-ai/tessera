@@ -267,6 +267,11 @@ func grpcStubCalls(ext, src string, record grpcCall) {
 	var tokens []jsToken
 	switch ext {
 	case ".java":
+		// The typed bindings below all end in Stub. A Client alone
+		// cannot produce a Java gRPC call.
+		if !strings.Contains(src, "Stub") {
+			return
+		}
 		tokens = javaTokens(src)
 	case ".py":
 		tokens = pythonTokens(src)

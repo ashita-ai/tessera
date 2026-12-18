@@ -2,6 +2,7 @@ package openapi
 
 import (
 	"fmt"
+	"regexp"
 	"sort"
 	"strings"
 
@@ -20,6 +21,7 @@ func New() *Engine { return &Engine{} }
 func (e *Engine) Protocol() domain.Protocol { return domain.ProtocolOpenAPI }
 
 var httpMethods = []string{"get", "post", "put", "patch", "delete", "head", "options", "trace"}
+var methods32 = append(httpMethods, "query")
 
 type parsedDoc struct {
 	title     string
@@ -609,6 +611,8 @@ func parseOpenAPI(rawSpec string) (*parsedDoc, error) {
 	return parseOpenAPIRoot(root)
 }
 
+var supportedOpenAPI = regexp.MustCompile(`^3\.[012]\.(0|[1-9][0-9]*)$`)
+
 func parseOpenAPIRoot(root map[string]any) (*parsedDoc, error) {
 	if root == nil {
 		return nil, fmt.Errorf("empty OpenAPI specification")
@@ -630,7 +634,10 @@ func parseOpenAPIRoot(root map[string]any) (*parsedDoc, error) {
 		doc.version, _ = info["version"].(string)
 	}
 	version, _ := root["openapi"].(string)
-	r := &resolver{root: root, swagger: hasSwag, active: map[string]int{}, openAPI31: strings.HasPrefix(version, "3.1.")}
+	if hasOAI && !supportedOpenAPI.MatchString(version) {
+		return nil, fmt.Errorf("expected an OpenAPI 3.0.x, 3.1.x or 3.2.x version string")
+	}
+	r := &resolver{root: root, swagger: hasSwag, active: map[string]int{}, jsonSchema2020: hasOAI && !strings.HasPrefix(version, "3.0."), openAPI32: strings.HasPrefix(version, "3.2.")}
 	globalAuth, err := r.parseSecurity(root["security"])
 	if err != nil {
 		return nil, err
@@ -649,7 +656,14 @@ func parseOpenAPIRoot(root map[string]any) (*parsedDoc, error) {
 			continue
 		}
 		pathParams := r.extractParams(pathItem["parameters"])
-		for _, m := range httpMethods {
+		methods := httpMethods
+		if r.openAPI32 {
+			if _, ok := pathItem["additionalOperations"]; ok {
+				return nil, fmt.Errorf("path %s: unsupported OpenAPI additionalOperations", path)
+			}
+			methods = methods32
+		}
+		for _, m := range methods {
 			opObj := asMap(pathItem[m])
 			if opObj == nil {
 				continue
@@ -740,6 +754,10 @@ func (r *resolver) extractParams(raw any) map[string]*parsedParam {
 		}
 		name, _ := p["name"].(string)
 		in, _ := p["in"].(string)
+		if r.openAPI32 && in == "querystring" {
+			r.err = fmt.Errorf("unsupported OpenAPI querystring parameter")
+			return nil
+		}
 		if name == "" || in == "" {
 			continue
 		}
@@ -779,14 +797,15 @@ func (r *resolver) extractParams(raw any) map[string]*parsedParam {
 // resolver is scoped to one document. Track only references on the current
 // path so a shared schema still expands independently under sibling fields.
 type resolver struct {
-	swagger   bool
-	root      map[string]any
-	active    map[string]int
-	schemes   map[string]securityScheme
-	openAPI31 bool
-	work      int
-	expanded  int
-	err       error
+	swagger        bool
+	root           map[string]any
+	active         map[string]int
+	schemes        map[string]securityScheme
+	jsonSchema2020 bool
+	openAPI32      bool
+	work           int
+	expanded       int
+	err            error
 }
 
 // Resolve chains of reference objects. A cycle of bare aliases has no
@@ -803,7 +822,7 @@ func (r *resolver) resolve(m map[string]any) map[string]any {
 		}
 		m = asMap(lookupRef(r.root, ref))
 		if m == nil {
-			r.err = fmt.Errorf("cannot resolve %q. Bundle references into a single OpenAPI document", ref)
+			r.err = &missingReference{ref: ref}
 		}
 	}
 	return nil
