@@ -1184,6 +1184,9 @@ with `operations`. Each operation needs a linked OTLP client and server
 span. Inspect `trace_example` for the first gap. For a published version,
 use the same release arguments with
 `section: "missing_traces"`. Look at `trace_gap` to choose a next step.
+The [trace exercise](otel-setup.md#see-the-difference-in-one-command)
+shows the same removal with a declaration, a server span, a mismatched
+client and a delayed parent.
 
 | Gap | What to check |
 | --- | --- |

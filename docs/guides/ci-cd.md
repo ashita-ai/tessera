@@ -780,6 +780,8 @@ Use `release gate --require-caller-conditions` when each named caller must have 
 
 Use `--require-breaking-callers` on both `tessera check` and `tessera release gate` to require an active, specific link for **each breaking operation**. For example, removing two routes can leave one with no known callers. Even if every known caller has approved the other removal, this policy holds the release. An interface-wide break without a specific operation also stops this check. A compatible change needs no link under this policy.
 
+Try [a delayed client span](otel-setup.md#see-the-difference-in-one-command)
+to see which observation changes the decision.
 For runtime evidence, use `--require-breaking-traces` on both commands or
 include `breaking_traces` in a deployment policy. Each breaking operation
 needs at least one active OTLP caller with a client span linked to a server
