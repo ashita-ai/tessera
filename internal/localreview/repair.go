@@ -210,7 +210,7 @@ func (p *Project) Plan(ctx context.Context, req mcp.RepairRequest, previous *Rep
 		}
 		req.ExpectedBase = cmp.Or(req.ExpectedBase, previous.Base)
 	}
-	r, err := p.loadReview(ctx, req.Commit, req.ExpectedBase, req.Freeze)
+	r, err := p.loadReview(ctx, req.Commit, req.ExpectedBase, req.Freeze, p.server)
 	if err != nil {
 		return RepairReport{}, err
 	}

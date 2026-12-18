@@ -31,6 +31,7 @@ const (
 	serverRequestTimeout         = 5 * time.Second
 	serverTotalTimeout           = 10 * time.Second
 	maxServerResponseBytes       = 2 << 20
+	maxPreflightServerBytes      = 16 << 20
 	maxServerServicePages        = 5
 	serverServicePageSize        = 200
 	maxServerConsumersPerService = 200
@@ -44,6 +45,7 @@ const (
 // ServerConfig configures opt-in, read-only cross-repo consumer lookups
 // against a running Tessera server.
 type ServerConfig struct {
+	reads       *serverReads
 	URL         string       `json:"url"`
 	APIKey      string       `json:"-"`
 	Environment string       `json:"environment,omitempty"`
@@ -149,6 +151,8 @@ type serverLookupError struct {
 func (e *serverLookupError) Error() string { return e.gap }
 
 type serverBridgeClient struct {
+	readFailed  bool
+	reads       *serverReads
 	baseURL     string
 	apiKey      string
 	environment string
@@ -186,6 +190,7 @@ func newServerBridgeClient(cfg *ServerConfig) (*serverBridgeClient, error) {
 		Jar: nil,
 	}
 	return &serverBridgeClient{
+		reads:       cfg.reads,
 		baseURL:     baseURL,
 		apiKey:      cfg.APIKey,
 		environment: env,
@@ -193,9 +198,59 @@ func newServerBridgeClient(cfg *ServerConfig) (*serverBridgeClient, error) {
 	}, nil
 }
 
+// A location preflight may ask about the same service twice, once for
+// the Git comparison and once for the requested location. Share each GET
+// (including errors) only within that single sequential request.
+type serverRead struct {
+	raw []byte
+	err *serverLookupError
+}
+type serverReads struct {
+	byPath map[string]serverRead
+	bytes  int
+}
+
+func (cfg *ServerConfig) forPreflight() *ServerConfig {
+	if cfg == nil {
+		return nil
+	}
+	scoped := *cfg
+	scoped.reads = &serverReads{byPath: make(map[string]serverRead)}
+	return &scoped
+}
+
 func (c *serverBridgeClient) getJSON(ctx context.Context, pathWithQuery string, out any) *serverLookupError {
-	if err := ctx.Err(); err != nil {
+	var read serverRead
+	if c.reads == nil {
+		read.raw, read.err = c.fetch(ctx, pathWithQuery)
+	} else {
+		var ok bool
+		read, ok = c.reads.byPath[pathWithQuery]
+		if !ok {
+			read.raw, read.err = c.fetch(ctx, pathWithQuery)
+			// Bound the aggregate cost of retaining pages across both lookups.
+			if c.reads.bytes+len(read.raw) > maxPreflightServerBytes {
+				read = serverRead{err: &serverLookupError{gap: "Cross-repo lookups exceeded 16 MiB for this preflight. Check one operation at a time.", fatal: true}}
+			}
+			c.reads.bytes += len(read.raw)
+			c.reads.byPath[pathWithQuery] = read
+		}
+	}
+	if read.err != nil {
+		return read.err
+	}
+	if err := json.Unmarshal(read.raw, out); err != nil {
 		return &serverLookupError{
+			gap:   "Tessera server returned an unreadable JSON response.",
+			fatal: false,
+		}
+	}
+	return nil
+}
+
+func (c *serverBridgeClient) fetch(ctx context.Context, pathWithQuery string) ([]byte, *serverLookupError) {
+	if err := ctx.Err(); err != nil {
+		return nil, &serverLookupError{
 			gap:     "Tessera server lookup timed out before all producers were checked.",
 			fatal:   true,
 			timeout: true,
@@ -206,7 +261,7 @@ func (c *serverBridgeClient) getJSON(ctx context.Context, pathWithQuery string, 
 
 	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, c.baseURL+pathWithQuery, nil)
 	if err != nil {
-		return &serverLookupError{gap: "Could not build read-only Tessera server request.", fatal: true}
+		return nil, &serverLookupError{gap: "Could not build read-only Tessera server request.", fatal: true}
 	}
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("User-Agent", "tessera-cli")
@@ -217,19 +272,19 @@ func (c *serverBridgeClient) getJSON(ctx context.Context, pathWithQuery string, 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
 		if errors.Is(err, context.DeadlineExceeded) || errors.Is(reqCtx.Err(), context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded) {
-			return &serverLookupError{
+			return nil, &serverLookupError{
 				gap:     "Tessera server lookup timed out before all producers were checked.",
 				fatal:   true,
 				timeout: true,
 			}
 		}
 		if errors.Is(err, context.Canceled) || errors.Is(ctx.Err(), context.Canceled) {
-			return &serverLookupError{
+			return nil, &serverLookupError{
 				gap:   "Tessera server lookup was canceled.",
 				fatal: true,
 			}
 		}
-		return &serverLookupError{
+		return nil, &serverLookupError{
 			gap:   "Could not reach the Tessera server to check cross-repo consumers.",
 			fatal: true,
 		}
@@ -238,22 +293,22 @@ func (c *serverBridgeClient) getJSON(ctx context.Context, pathWithQuery string, 
 
 	switch {
 	case resp.StatusCode >= 300 && resp.StatusCode < 400:
-		return &serverLookupError{
+		return nil, &serverLookupError{
 			gap:   "Tessera server returned a redirect, which is not followed for read-only lookups.",
 			fatal: true,
 		}
 	case resp.StatusCode == http.StatusUnauthorized:
-		return &serverLookupError{
+		return nil, &serverLookupError{
 			gap:   "Tessera server authentication failed (HTTP 401). Set TESSERA_API_KEY or pass --api-key.",
 			fatal: true,
 		}
 	case resp.StatusCode == http.StatusForbidden:
-		return &serverLookupError{
+		return nil, &serverLookupError{
 			gap:   "Tessera server rejected access (HTTP 403). Check API key permissions.",
 			fatal: true,
 		}
 	case resp.StatusCode != http.StatusOK:
-		return &serverLookupError{
+		return nil, &serverLookupError{
 			gap:   fmt.Sprintf("Tessera server returned HTTP %d while looking up cross-repo consumers.", resp.StatusCode),
 			fatal: resp.StatusCode >= 500,
 		}
@@ -262,30 +317,24 @@ func (c *serverBridgeClient) getJSON(ctx context.Context, pathWithQuery string, 
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxServerResponseBytes+1))
 	if err != nil {
 		if errors.Is(err, context.DeadlineExceeded) || errors.Is(reqCtx.Err(), context.DeadlineExceeded) {
-			return &serverLookupError{
+			return nil, &serverLookupError{
 				gap:     "Tessera server lookup timed out while reading response.",
 				fatal:   true,
 				timeout: true,
 			}
 		}
-		return &serverLookupError{
+		return nil, &serverLookupError{
 			gap:   "Could not read Tessera server response.",
 			fatal: true,
 		}
 	}
 	if len(raw) > maxServerResponseBytes {
-		return &serverLookupError{
+		return nil, &serverLookupError{
 			gap:   "Tessera server response exceeded the 2 MiB size limit.",
 			fatal: false,
 		}
 	}
-	if err := json.Unmarshal(raw, out); err != nil {
-		return &serverLookupError{
-			gap:   "Tessera server returned an unreadable JSON response.",
-			fatal: false,
-		}
-	}
-	return nil
+	return raw, nil
 }
 
 // Filter locally before the per-producer cap. A query or proposed operation
@@ -334,7 +383,12 @@ func (c *serverBridgeClient) lookupProducer(ctx context.Context, producer string
 			Services []domain.Service `json:"services"`
 		}
 		if lookupErr := c.getJSON(ctx, q, &resp); lookupErr != nil {
+			c.readFailed = true
 			return nil, false, []string{lookupErr.gap}, lookupErr.fatal
+		}
+		if resp.Services == nil {
+			c.readFailed = true
+			return nil, false, []string{"Tessera server response is missing the service list."}, false
 		}
 		for _, svc := range resp.Services {
 			if svc.ID == "" || seenIDs[svc.ID] || c.environment != "" && svc.Environment != "" && svc.Environment != c.environment {
@@ -357,6 +411,7 @@ func (c *serverBridgeClient) lookupProducer(ctx context.Context, producer string
 	}
 
 	if truncatedPages {
+		c.readFailed = true
 		return nil, false, []string{"Tessera server service listing exceeded the pagination limit. Could not verify a unique producer."}, false
 	}
 	if len(matched) == 0 {
@@ -375,7 +430,12 @@ func (c *serverBridgeClient) lookupProducer(ctx context.Context, producer string
 		Dependencies []domain.ServiceDependency `json:"dependencies"`
 	}
 	if lookupErr := c.getJSON(ctx, depQuery, &depResp); lookupErr != nil {
+		c.readFailed = true
 		return nil, false, []string{lookupErr.gap}, lookupErr.fatal
+	}
+	if depResp.Dependencies == nil {
+		c.readFailed = true
+		return nil, false, []string{"Tessera server response is missing the dependency list."}, false
 	}
 
 	consumers := make([]ServerConsumer, 0, min(len(depResp.Dependencies), maxServerConsumersPerService))
@@ -612,7 +672,6 @@ func lookupServerConsumers(ctx context.Context, cfg *ServerConfig, producers []s
 	defer cancel()
 
 	byProducer := make(map[string][]ServerConsumer, len(unique))
-	hadFatal := false
 	for _, producer := range unique {
 		consumers, matched, gaps, fatal := client.lookupProducer(budgetCtx, producer, sel)
 		for _, g := range gaps {
@@ -624,15 +683,14 @@ func lookupServerConsumers(ctx context.Context, cfg *ServerConfig, producers []s
 			byProducer[producer] = consumers
 		}
 		if fatal {
-			hadFatal = true
 			break
 		}
 	}
 
 	switch {
-	case hadFatal && status.ProducersMatched == 0:
+	case client.readFailed && status.ProducersMatched == 0:
 		status.Status = "failed"
-	case hadFatal || (status.ProducersMatched > 0 && status.ProducersMatched < status.ProducersQueried):
+	case status.ProducersMatched > 0 && status.ProducersMatched < status.ProducersQueried:
 		status.Status = "partial"
 	case status.ProducersMatched == 0:
 		status.Status = "not_found"

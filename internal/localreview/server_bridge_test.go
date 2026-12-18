@@ -942,3 +942,119 @@ func TestServerBridgeSeparateInterfacesAndWithholdTraceLabels(t *testing.T) {
 		t.Fatal(string(data))
 	}
 }
+
+func TestPinnedReviewRefreshesConsumerEvidence(t *testing.T) {
+	p := newRangeFixture(t)
+	const file = "services/orders/openapi.yaml"
+	p.write(file, serverBridgeOrdersSpec)
+	base := p.save()
+	p.write(file, strings.Replace(serverBridgeOrdersSpec, "                  currency: {type: string}\n", "", 1))
+	head := p.save()
+	proj, err := NewProject(t.Context(), p.dir, base, head, true, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var reads int
+	deps := []domain.ServiceDependency{}
+	var unavailable bool
+	cfg := stubServerDependencies(t, &deps)
+	original := cfg.HTTPClient.Transport
+	cfg.HTTPClient.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		if req.URL.Path == "/api/v1/dependencies" {
+			reads++
+			if unavailable {
+				return rawResponse(503, "private marker", nil), nil
+			}
+		}
+		return original.RoundTrip(req)
+	})
+	proj.WithServer(cfg)
+	review := func() Brief {
+		t.Helper()
+		r, err := proj.Review(t.Context(), mcp.ReviewRequest{Limit: 5})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r.(Brief)
+	}
+	initial := review()
+	cached := proj.pinnedReview
+	if cached == nil || len(initial.Findings) != 1 || reads != 1 {
+		t.Fatal(initial, reads)
+	}
+	deps = []domain.ServiceDependency{{ConsumerServiceName: "billing", OperationKey: "GET /orders/{id}", Source: domain.SourceDeclared, Status: domain.DepActive, UsedFields: []string{"currency"}}}
+	active := review()
+	if active.ReviewID == initial.ReviewID || reads != 2 || len(active.Findings[0].Evidence) != 1 || active.Findings[0].Evidence[0].Consumer != "billing" {
+		t.Fatal(active, reads)
+	}
+	if proj.pinnedReview != cached || cached.ServerScan != nil || len(cached.Files[0].ServerConsumers) != 0 {
+		t.Fatal("server data entered the Git comparison cache")
+	}
+	if _, err := proj.Review(t.Context(), mcp.ReviewRequest{ExpectedReview: initial.ReviewID}); err == nil || !strings.Contains(err.Error(), "expected_review mismatch") {
+		t.Fatal(err)
+	}
+	if _, err := proj.Repair(t.Context(), mcp.RepairRequest{ExpectedReview: initial.ReviewID}); err == nil || !strings.Contains(err.Error(), "expected_review mismatch") {
+		t.Fatal(err)
+	}
+
+	// A single preflight compares the pinned diff and traces the head file.
+	// Both uses must share the same GET, even on a refresh failure.
+	before := reads
+	pf := runPreflight(t, proj, mcp.PreflightRequest{File: file, Line: 4})
+	if reads-before != 1 || pf.MatchedReview == nil || pf.MatchedReview.ReviewID != active.ReviewID || pf.Impact == nil || len(pf.Impact.Results[0].ServerConsumers) != 1 {
+		t.Fatal(reads-before, pf)
+	}
+	unavailable = true
+	before = reads
+	failed := runPreflight(t, proj, mcp.PreflightRequest{File: file, Line: 4})
+	raw, _ := json.Marshal(failed)
+	if reads-before != 1 || failed.MatchedReview.Coverage.ServerConsumers != "failed" || failed.Impact.ServerStatus.Status != "failed" || bytes.Contains(raw, []byte("billing")) || bytes.Contains(raw, []byte("private marker")) {
+		t.Fatalf("%d %s", reads-before, raw)
+	}
+	unavailable = false
+	deps = nil
+	if empty := review(); empty.Coverage.ServerConsumers != "failed" || empty.ReviewID == initial.ReviewID || len(empty.Findings[0].Evidence) != 0 {
+		t.Fatal("missing list treated as no consumers", empty)
+	}
+	deps = []domain.ServiceDependency{}
+	after := review()
+	if after.ReviewID != initial.ReviewID || len(after.Findings[0].Evidence) != 0 || len(active.Findings[0].Evidence) != 1 {
+		t.Fatal(after)
+	}
+}
+
+func TestLocationReadsHaveABoundedLifetime(t *testing.T) {
+	count := 0
+	cfg := &ServerConfig{URL: "https://tessera.internal", HTTPClient: &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		count++
+		return jsonResponse(200, map[string]int{"n": count}), nil
+	})}}
+	newClient := func(config *ServerConfig) *serverBridgeClient {
+		t.Helper()
+		c, err := newServerBridgeClient(config)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+	scope := cfg.forPreflight()
+	c1, c2 := newClient(scope), newClient(scope)
+	var data struct{ N int }
+	for _, c := range []*serverBridgeClient{c1, c2} {
+		if err := c.getJSON(t.Context(), "/first", &data); err != nil || data.N != 1 {
+			t.Fatal(data, err)
+		}
+	}
+	scope.reads.bytes = maxPreflightServerBytes
+	for _, c := range []*serverBridgeClient{c1, c2} {
+		if err := c.getJSON(t.Context(), "/next", &data); err == nil || !err.fatal || count != 2 {
+			t.Fatal(err, count)
+		}
+		if err := c.getJSON(t.Context(), "/first", &data); err != nil || data.N != 1 {
+			t.Fatal(data, err)
+		}
+	}
+	if err := newClient(cfg.forPreflight()).getJSON(t.Context(), "/first", &data); err != nil || data.N != 3 {
+		t.Fatal(data, err)
+	}
+}

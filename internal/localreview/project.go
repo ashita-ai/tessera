@@ -151,7 +151,26 @@ func (p *Project) retainPair(base, head string) {
 	}
 }
 
-func (p *Project) loadReview(ctx context.Context, commit, expectedBase string, freeze bool) (*Report, error) {
+// Only the Git portion of a review is immutable. Prepare a fresh projection
+// for the two surfaces that can acquire server evidence, even for pinned SHAs.
+func (p *Project) liveReview(ctx context.Context, local *Report, server *ServerConfig) (*Report, error) {
+	if server == nil {
+		return local, nil
+	}
+	report := *local
+	report.Files = slices.Clone(local.Files)
+	if local.RouteScan != nil {
+		scan := *local.RouteScan
+		report.RouteScan = &scan
+	}
+	report.enrichFromServer(ctx, p.dir, &p.callers, server)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return &report, nil
+}
+
+func (p *Project) loadReview(ctx context.Context, commit, expectedBase string, freeze bool, server *ServerConfig) (*Report, error) {
 	base, head, selectionErr := p.checkedComparison(ctx, commit, expectedBase, freeze)
 	if selectionErr != nil {
 		return nil, selectionErr
@@ -164,7 +183,7 @@ func (p *Project) loadReview(ctx context.Context, commit, expectedBase string, f
 	// never reuse a working tree, even with a frozen baseline.
 	p.retainPair(base, head)
 	if last := p.pinnedReview; last != nil && last.freeze == freeze {
-		return last, nil
+		return p.liveReview(ctx, last, server)
 	}
 	p.pinnedReview = nil
 	var report *Report
@@ -185,23 +204,24 @@ func (p *Project) loadReview(ctx context.Context, commit, expectedBase string, f
 		visit = indexes.collect(p, nil)
 	}
 	p.callers.annotateTarget(ctx, p.dir, report, true, visit)
-	if p.server != nil {
-		report.enrichFromServer(ctx, p.dir, &p.callers, p.server)
-	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if report.reusableForPages() {
+	live, err := p.liveReview(ctx, report, server)
+	if err != nil {
+		return nil, err
+	}
+	if live.reusableForPages() {
 		p.pinnedReview = report
 		if visit != nil {
 			p.retainIndexes(indexes)
 		}
 	}
-	return report, nil
+	return live, nil
 }
 
 func (p *Project) Review(ctx context.Context, req mcp.ReviewRequest) (any, error) {
-	report, err := p.loadReview(ctx, req.Commit, req.ExpectedBase, req.Freeze)
+	report, err := p.loadReview(ctx, req.Commit, req.ExpectedBase, req.Freeze, p.server)
 	if err != nil {
 		return nil, err
 	}

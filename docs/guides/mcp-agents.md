@@ -138,6 +138,8 @@ Tessera requests service and dependency lists by producer and filters locally. I
 
 Search and operation filters apply before the 200-row per-producer limit. Check `unknowns` and `server_status.gaps` for missing evidence, including responses over 2 MiB. A static or observed wildcard means the operation is unknown. A declared wildcard covers the declared scope.
 
+Pinning Git revisions with `--head` keeps the source comparison fixed. The client refreshes shared dependencies on each request. One location preflight reuses each response across impact and review, with a 16 MiB aggregate limit. Independent responses can reflect different server times. If a review ID changes, restart from the first page. A failed refresh marks server coverage as failed or partial and leaves the local compatibility gate unchanged.
+
 ## Run MCP in Docker
 
 To run the local MCP server inside a container instead of installing a host binary, pass `--docker <image>` with `--print-config`:

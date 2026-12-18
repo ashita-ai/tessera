@@ -165,7 +165,7 @@ func (p *Project) impactAt(ctx context.Context, targetCommit, file string, line,
 	if !validImpactFile(file) || line < 0 || offset < 0 {
 		return ImpactReport{}, errors.New("use a project-relative file path and an optional one-based line")
 	}
-	reports, err := p.impactMany(ctx, targetCommit, []impactQuery{{file, line}}, limit, offset)
+	reports, err := p.impactMany(ctx, targetCommit, []impactQuery{{file, line}}, limit, offset, p.server)
 	if err != nil {
 		return ImpactReport{}, err
 	}
@@ -192,7 +192,7 @@ func (p *Project) operationIndex(ctx context.Context, targetCommit string, queri
 
 // impactMany shares discovery and the optional server lookup only within
 // this request. Files in a working directory can change between calls.
-func (p *Project) impactMany(ctx context.Context, targetCommit string, queries []impactQuery, limit, offset int) ([]ImpactReport, error) {
+func (p *Project) impactMany(ctx context.Context, targetCommit string, queries []impactQuery, limit, offset int, server *ServerConfig) ([]ImpactReport, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -264,14 +264,14 @@ func (p *Project) impactMany(ctx context.Context, targetCommit string, queries [
 			}
 		}
 	}
-	if p.server != nil && len(producers) > 0 {
+	if server != nil && len(producers) > 0 {
 		ops := map[reviewOperation]bool{}
 		for _, report := range reports {
 			for _, hit := range report.Results {
 				ops[reviewOperation{hit.Service, hit.Operation}] = true
 			}
 		}
-		byProducer, status := lookupServerConsumers(ctx, p.server, producers, serverSelection{operations: ops})
+		byProducer, status := lookupServerConsumers(ctx, server, producers, serverSelection{operations: ops})
 		for i := range reports {
 			if len(reports[i].Results) > 0 {
 				reports[i].enrichServerConsumers(byProducer, status, 5)
