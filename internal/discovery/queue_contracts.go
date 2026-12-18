@@ -27,7 +27,7 @@ type queueEvent struct {
 	kind     string // "topic" or "queue"
 	role     string // "producer" or "consumer"
 	name     string // Tier 1 literal or Tier 2 "$ENV_VAR"
-	envVar   string // specific uppercase env var when env-backed
+	envVar   string // specific env var when env-backed
 	tier     int    // 1 (0.90) or 2 (0.75)
 	location string // repository-relative file:line
 }
@@ -99,12 +99,16 @@ func newQueueContractIndex(svcs map[string]*serviceRecord) *queueContractIndex {
 		}
 		m := map[string]string{}
 		for _, ev := range rec.envVars {
-			k := strings.ToUpper(strings.TrimSpace(ev.key))
+			k := strings.TrimSpace(ev.key)
 			v := strings.TrimSpace(ev.value)
-			if k == "" || v == "" || strings.Contains(v, "$") || strings.Contains(v, "{{") {
+			if k == "" {
 				continue
 			}
-			if _, exists := m[k]; !exists {
+			// A conflicting deployment or unresolved config must not quietly
+			// fall back to a literal from application source.
+			if previous, exists := m[k]; (exists && previous != v) || strings.Contains(v, "$") || strings.Contains(v, "{{") {
+				m[k] = ""
+			} else {
 				m[k] = v
 			}
 		}
@@ -213,14 +217,7 @@ func (idx *queueContractIndex) resolve(signalsBySvc map[string]*codeSignals, res
 		)
 	})
 
-	type hostKey struct{ kind, broker, name string }
-	type nameKey struct{ kind, name string }
-	type envKey struct{ kind, broker, env string }
-	producersByHost := map[hostKey][]queueEvent{}
-	producersByName := map[nameKey][]queueEvent{}
-	declaredProducersByName := map[nameKey][]queueEvent{}
-	producersByEnv := map[envKey][]queueEvent{}
-
+	producers := newQueueProducers()
 	for _, ev := range idx.events {
 		if ev.role != "producer" {
 			continue
@@ -238,18 +235,7 @@ func (idx *queueContractIndex) resolve(signalsBySvc map[string]*codeSignals, res
 			BasePath:    ev.basePath(),
 			Source:      ev.kind,
 		})
-		lowerName := strings.ToLower(ev.name)
-		hk := hostKey{ev.kind, ev.broker, lowerName}
-		producersByHost[hk] = append(producersByHost[hk], ev)
-		nk := nameKey{ev.kind, lowerName}
-		producersByName[nk] = append(producersByName[nk], ev)
-		if ev.broker == "declared" {
-			declaredProducersByName[nk] = append(declaredProducersByName[nk], ev)
-		}
-		if bp := ev.basePath(); bp != "" {
-			ek := envKey{ev.kind, ev.broker, strings.ToUpper(bp)}
-			producersByEnv[ek] = append(producersByEnv[ek], ev)
-		}
+		producers.add(ev)
 	}
 
 	for _, ev := range idx.events {
@@ -265,48 +251,11 @@ func (idx *queueContractIndex) resolve(signalsBySvc map[string]*codeSignals, res
 			CallSite:     ev.location,
 		})
 
-		lowerName := strings.ToLower(ev.name)
-		hk := hostKey{ev.kind, ev.broker, lowerName}
-		nk := nameKey{ev.kind, lowerName}
-		var candidates []queueEvent
-		if ev.broker == "declared" {
-			candidates = producersByName[nk]
-		} else {
-			candidates = append(candidates, producersByHost[hk]...)
-			candidates = append(candidates, declaredProducersByName[nk]...)
-		}
-		if len(candidates) == 0 && ev.basePath() != "" {
-			ek := envKey{ev.kind, ev.broker, strings.ToUpper(ev.basePath())}
-			candidates = producersByEnv[ek]
-		}
-		if len(candidates) == 0 {
-			continue
-		}
-
-		// Deduplicate distinct producer services and cap fan-out.
-		bySvc := map[string]queueEvent{}
-		for _, prod := range candidates {
-			if prod.service == ev.service {
-				continue
-			}
-			prev, exists := bySvc[prod.service]
-			if !exists || prod.tier < prev.tier {
-				bySvc[prod.service] = prod
-			}
-		}
-		if len(bySvc) == 0 || len(bySvc) > maxQueueFanOut {
-			continue
-		}
-		for _, prodSvc := range sortedKeys(bySvc) {
-			prod := bySvc[prodSvc]
-			opKey := ev.opKey()
-			if prod.tier == 1 && ev.tier > 1 {
-				opKey = prod.opKey()
-			}
+		for _, prod := range producers.match(ev) {
 			addDep(domain.InferredDepInfo{
 				Consumer:     ev.service,
-				Producer:     prodSvc,
-				OperationKey: opKey,
+				Producer:     prod.service,
+				OperationKey: ev.matchedOperation(prod),
 				Source:       "code:queue",
 				Evidence:     ev.location,
 			})
@@ -396,7 +345,11 @@ func resolveQueueBinding(broker string, b queueBinding, svcEnvs map[string]strin
 	if b.dynamic {
 		return "", "", 0, false
 	}
-	envVar = strings.ToUpper(strings.TrimSpace(b.envVar))
+	envVar = strings.TrimSpace(b.envVar)
+	if cfg, present := svcEnvs[envVar]; envVar != "" && present {
+		name = normalizeQueueLiteral(broker, cfg)
+		return name, envVar, 1, name != ""
+	}
 	if b.literal != "" {
 		if norm := normalizeQueueLiteral(broker, b.literal); norm != "" {
 			return norm, envVar, 1, true
@@ -404,11 +357,6 @@ func resolveQueueBinding(broker string, b queueBinding, svcEnvs map[string]strin
 		return "", "", 0, false
 	}
 	if envVar != "" {
-		if cfgVal := svcEnvs[envVar]; cfgVal != "" {
-			if norm := normalizeQueueLiteral(broker, cfgVal); norm != "" {
-				return norm, envVar, 1, true
-			}
-		}
 		if !isGenericQueueEnvVar(envVar) {
 			return "$" + envVar, envVar, 2, true
 		}

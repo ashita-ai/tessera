@@ -692,3 +692,93 @@ func main() {
 		})
 	}
 }
+
+func TestQueueIdentityAcrossScanAndReimport(t *testing.T) {
+	root := t.TempDir()
+	pub := filepath.Join(root, "payments")
+	sub := filepath.Join(root, "subscriber")
+	mustWriteFile(t, filepath.Join(pub, "go.mod"), "module example.org/payments\n\ngo 1.24\n")
+	mustWriteFile(t, filepath.Join(pub, "main.go"), `package main
+
+import (
+	"os"
+	"github.com/twmb/franz-go/pkg/kgo"
+)
+func main() {
+	topic := os.Getenv("PAYMENT_DESTINATION")
+	if topic == "" { topic = "payment.sent" }
+	_ = &kgo.Record{Topic: topic}
+}
+`)
+	mustWriteFile(t, filepath.Join(pub, "tessera.yaml"), `service: payments
+produces_topics: ["audit.Created"]
+produces_queues: ["rabbitmq:Inbox"]
+`)
+	mustWriteFile(t, filepath.Join(sub, "go.mod"), "module example.org/subscriber\n\ngo 1.24\n")
+	mustWriteFile(t, filepath.Join(sub, "tessera.yaml"), `service: subscriber
+consumes_topics: ["kafka:Audit.Created", "audit.Created", "rabbitmq:Inbox"]
+consumes_queues: ["inbox", "Inbox"]
+`)
+	ctx := t.Context()
+	st, _, syncer, _ := setupDiscoveryTest(t)
+	if _, err := syncer.ScanAndImportDir(ctx, pub, "", true); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"payment.sent", "Payment.Sent", "payment.failed", "payment.sent"} {
+		mustWriteFile(t, filepath.Join(sub, "main.go"), fmt.Sprintf(`package main
+
+import (
+	"os"
+	"github.com/twmb/franz-go/pkg/kgo"
+)
+func main() {
+	topic := os.Getenv("PAYMENT_DESTINATION")
+	if topic == "" { topic = %q }
+	_ = kgo.ConsumeTopics(topic)
+}
+`, name))
+		want := []string{"QUEUE Inbox", "TOPIC audit.Created"}
+		if name == "payment.sent" {
+			want = append(want, "TOPIC payment.sent")
+		}
+		check := func(scope string, ops []string) {
+			slices.Sort(ops)
+			if !slices.Equal(ops, want) {
+				t.Errorf("%s for %q: got %v, want %v", scope, name, ops, want)
+			}
+		}
+		result, err := discovery.AutoDetect(root, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var local []string
+		for _, dep := range result.Dependencies {
+			if dep.Source == "code:queue" && dep.Consumer == "subscriber" && dep.Producer == "payments" {
+				local = append(local, dep.OperationKey)
+			}
+		}
+		check("local", local)
+		if _, err := syncer.ScanAndImportDir(ctx, sub, "", true); err != nil {
+			t.Fatal(err)
+		}
+		consumer, err := st.GetServiceByName(ctx, "subscriber", "production")
+		if err != nil {
+			t.Fatal(err)
+		}
+		producer, err := st.GetServiceByName(ctx, "payments", "production")
+		if err != nil {
+			t.Fatal(err)
+		}
+		deps, err := st.ListDependencies(ctx, consumer.ID, producer.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var stored []string
+		for _, dep := range deps {
+			if dep.Source == domain.SourceStatic {
+				stored = append(stored, dep.OperationKey)
+			}
+		}
+		check("relinked", stored)
+	}
+}
