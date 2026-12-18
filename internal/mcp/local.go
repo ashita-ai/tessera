@@ -38,6 +38,7 @@ type TrafficRow struct {
 
 type TrafficComparisonRequest struct {
 	Previous, Current []TrafficRow
+	ResponseCheck     string
 	CompareBase       bool
 	ID, Query         string
 	Limit, Offset     int
@@ -188,9 +189,10 @@ var localTools = []toolSpec{
 		"traffic": trafficRows,
 		"previous_traffic": map[string]any{"type": "array", "minItems": 1, "maxItems": 100, "items": trafficRows["items"],
 			"description": "Earlier counts paired with traffic. Use equal windows, environment, logging filters and service labels. Compares logged counts only."},
-		"traffic_id":   textArg("Page the last comparison in this session without resending counts. Optionally filter by query."),
-		"compare_base": flagArg("With traffic and a pinned --head, check unmatched templates against the Git base and return watch arguments for unique baseline matches."),
-		"query":        map[string]any{"type": "string", "description": "Case-insensitive substring, e.g. GET /books, services/catalog or opcode 7. Omit for a project overview."},
+		"response_check": map[string]any{"type": "string", "enum": []string{"unlisted", "unverified", "listed"}, "description": "Two windows only. Filter matched routes by local OpenAPI response status coverage. Use unlisted for exceptions."},
+		"traffic_id":     textArg("Page the last comparison in this session without resending counts. Optionally filter by query."),
+		"compare_base":   flagArg("With traffic and a pinned --head, check unmatched templates against the Git base and return watch arguments for unique baseline matches."),
+		"query":          map[string]any{"type": "string", "description": "Case-insensitive substring, e.g. GET /books, services/catalog or opcode 7. Omit for a project overview."},
 	})},
 	{Name: "tessera_review", Description: "After editing, review tracked contract, Go JSON and HTTP route changes. Read the decision, evidence and coverage. Pass watch_arguments directly to tessera_watch when available. Keep the same session. No untracked files or live traffic. Omit commit for the configured comparison.", InputSchema: localSchema(map[string]any{
 		"expected_base":   expectedBaseArg,
@@ -287,6 +289,7 @@ func (s *Server) callLocal(ctx context.Context, name string, args map[string]any
 		compare, hasCompare := args["compare_base"].(bool)
 		query, _ := args["query"].(string)
 		id, _ := args["traffic_id"].(string)
+		responseCheck, _ := args["response_check"].(string)
 		if id != "" || args["previous_traffic"] != nil {
 			if id != "" && (hasCompare || args["traffic"] != nil || args["previous_traffic"] != nil) {
 				return nil, fmt.Errorf("use traffic_id without traffic, previous_traffic or compare_base")
@@ -294,8 +297,11 @@ func (s *Server) callLocal(ctx context.Context, name string, args map[string]any
 			if id == "" && (args["traffic"] == nil || offset != 0) {
 				return nil, fmt.Errorf("supply traffic with previous_traffic and use the returned traffic_id to continue")
 			}
-			return s.local.CompareTraffic(ctx, TrafficComparisonRequest{ID: id, Query: query, Limit: limit, Offset: int(offset),
+			return s.local.CompareTraffic(ctx, TrafficComparisonRequest{ID: id, ResponseCheck: responseCheck, Query: query, Limit: limit, Offset: int(offset),
 				CompareBase: compare, Previous: aggregateRows(args["previous_traffic"]), Current: aggregateRows(args["traffic"])})
+		}
+		if responseCheck != "" {
+			return nil, fmt.Errorf("response_check requires both traffic windows or traffic_id")
 		}
 		if raw, ok := args["traffic"].([]any); ok {
 			if len(args) > 2 || len(args) == 2 && !hasCompare {

@@ -30,16 +30,17 @@ type parsedDoc struct {
 }
 
 type parsedEndpoint struct {
-	key         string
-	method      string
-	path        string
-	summary     string
-	deprecated  bool
-	security    securityPolicy
-	params      map[string]*parsedParam // key: "in:name"
-	reqRequired bool
-	request     contentSchemas
-	responses   map[string]contentSchemas
+	key                 string
+	method              string
+	path                string
+	summary             string
+	deprecated          bool
+	security            securityPolicy
+	params              map[string]*parsedParam // key: "in:name"
+	reqRequired         bool
+	request             contentSchemas
+	responses           map[string]contentSchemas
+	incompleteResponses bool
 }
 
 type parsedParam struct {
@@ -51,6 +52,22 @@ type parsedParam struct {
 }
 
 func (e *Engine) Parse(rawSpec string) (*engine.ParsedSpec, error) {
+	return parseSpec(rawSpec, nil)
+}
+
+// ParseWithResponseCodes captures the usable status selectors during the
+// same parse as discovery. Never turn an omitted or malformed response
+// map into negative evidence about a particular HTTP status.
+func ParseWithResponseCodes(raw string) (*engine.ParsedSpec, map[string][]string, error) {
+	statuses := map[string][]string{}
+	spec, err := parseSpec(raw, statuses)
+	if err != nil {
+		return nil, nil, err
+	}
+	return spec, statuses, nil
+}
+
+func parseSpec(rawSpec string, statuses map[string][]string) (*engine.ParsedSpec, error) {
 	doc, err := parseOpenAPI(rawSpec)
 	if err != nil {
 		return nil, err
@@ -72,6 +89,9 @@ func (e *Engine) Parse(rawSpec string) (*engine.ParsedSpec, error) {
 		respFieldsSet := map[string]struct{}{}
 		statusCodes := sortedKeys(ep.responses)
 		for _, code := range statusCodes {
+			if statuses != nil && !ep.incompleteResponses && literalStatus.MatchString(code) {
+				statuses[k] = append(statuses[k], code)
+			}
 			if strings.HasPrefix(code, "2") || code == "default" {
 				ep.responses[code].collectFields(respFieldsSet)
 			}
@@ -706,6 +726,9 @@ func parseOpenAPIRoot(root map[string]any) (*parsedDoc, error) {
 			if resps := responseMap(opObj["responses"]); resps != nil {
 				for _, code := range sortedKeys(resps) {
 					resp := r.resolve(asMap(resps[code]))
+					if !strings.HasPrefix(code, "x-") && (resp == nil || !literalStatus.MatchString(code) || r.swagger && strings.HasSuffix(code, "XX")) {
+						ep.incompleteResponses = true
+					}
 					if resp == nil {
 						continue
 					}

@@ -161,6 +161,24 @@ try {
       }
       assert(!proposed.unknowns.some(s => s.includes("All returned test sites register mocks")));
     }
+    if (process.argv.includes("--traffic")) {
+      // Synthetic counts. The detail and logs declarations cover 404. The
+      // collection declaration does not. Keep the two listed controls first.
+      const rows = status => ["", "/{trigger_id}", "/{trigger_id}/logs"].map((suffix, i) =>
+        ({ route: task.operation + suffix, status, count: i + 1 }));
+      const summary = await call("context", { previous_traffic: rows(200), traffic: rows(404), limit: 2 });
+      assert.equal(summary.previous.responses_checked, 6);
+      assert.equal(summary.previous.responses_unlisted, 0);
+      assert.equal(summary.current.responses_checked, 6);
+      assert.equal(summary.current.responses_unlisted, 1);
+      assert.deepEqual(summary.results.map(r => r.response_check), ["listed", "listed"]);
+      const exceptions = await call("context", summary.unlisted_arguments);
+      assert.deepEqual(exceptions.current, summary.current);
+      assert.equal(exceptions.filtered_groups, 1);
+      assert.equal(exceptions.results[0].operation, task.operation);
+      assert.deepEqual(exceptions.results[0].status_matches, { "200": "200", "404": "unlisted" });
+      assert.match(line(exceptions.results[0].registration), /@triggers_router.get\(/);
+    }
     const detail = await call("review", { finding_id: task.finding_id, expected_review: plan.review_id });
     assert.equal(detail.findings[0].operation, "GET /api/v2/triggers");
   });

@@ -23,15 +23,16 @@ const directoryScopeNote = "Current files only. Reviews and watches require a Gi
 const workspaceScopeNote = "Current files across the selected inputs, including untracked source. Use the exact returned paths. Git comparisons require a single checkout."
 
 type CheckoutContext struct {
-	Scope        string          `json:"scope"`
-	Commit       string          `json:"commit,omitempty"`
-	Coverage     ContextCoverage `json:"coverage"`
-	TotalMatches int             `json:"total_matches"`
-	Omitted      int             `json:"omitted"`
-	NextOffset   int             `json:"next_offset,omitempty"`
-	Results      []ContextHit    `json:"results"`
-	Unknowns     []string        `json:"unknowns"`
-	NextAction   string          `json:"next_action"`
+	responseCodes map[routeIdentity][]string
+	Scope         string          `json:"scope"`
+	Commit        string          `json:"commit,omitempty"`
+	Coverage      ContextCoverage `json:"coverage"`
+	TotalMatches  int             `json:"total_matches"`
+	Omitted       int             `json:"omitted"`
+	NextOffset    int             `json:"next_offset,omitempty"`
+	Results       []ContextHit    `json:"results"`
+	Unknowns      []string        `json:"unknowns"`
+	NextAction    string          `json:"next_action"`
 }
 
 type ContextCoverage struct {
@@ -330,6 +331,12 @@ func (index *contextIndex) collect(tree fs.FS, found *discovery.AutoDetectResult
 			m := matches[reviewOperation{service, route}]
 			row := ContextHit{Source: "registration", Producer: service, Operation: route, Registration: loc, Handler: handlers[loc]}
 			if m.Operation != "" && m.Location == loc {
+				if codes := found.ResponseCodes(m); len(codes) > 0 {
+					if r.responseCodes == nil {
+						r.responseCodes = map[routeIdentity][]string{}
+					}
+					r.responseCodes[routeIdentity{service, route, loc}] = codes
+				}
 				row.Operation, row.SpecPath = m.Operation, m.SpecPath
 				if route != m.Operation {
 					row.Route = route

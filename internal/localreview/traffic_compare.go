@@ -17,25 +17,28 @@ import (
 // Only row numbers, counts and matched source coordinates survive the call.
 // Neither the supplied templates nor the comparison are written to storage.
 type TrafficComparison struct {
-	expectedBase string
-	ID           string            `json:"traffic_id"`
-	Scope        string            `json:"scope"`
-	Commit       string            `json:"commit,omitempty"`
-	Base         string            `json:"base_commit,omitempty"`
-	Previous     TrafficTotals     `json:"previous"`
-	Current      TrafficTotals     `json:"current"`
-	Paired       int               `json:"paired_groups"`
-	Total        int               `json:"total_groups"`
-	Matched      int               `json:"filtered_groups"`
-	Offset       int               `json:"offset"`
-	Results      []TrafficChange   `json:"results"`
-	Next         map[string]any    `json:"next_arguments,omitempty"`
-	Preflight    *TrafficPreflight `json:"preflight_arguments,omitempty"`
-	OmittedSites int               `json:"omitted_locations,omitempty"`
-	Unknowns     []string          `json:"unknowns"`
+	expectedBase      string
+	ID                string            `json:"traffic_id"`
+	Scope             string            `json:"scope"`
+	Commit            string            `json:"commit,omitempty"`
+	Base              string            `json:"base_commit,omitempty"`
+	Previous          TrafficTotals     `json:"previous"`
+	Current           TrafficTotals     `json:"current"`
+	Paired            int               `json:"paired_groups"`
+	Total             int               `json:"total_groups"`
+	Matched           int               `json:"filtered_groups"`
+	Offset            int               `json:"offset"`
+	Results           []TrafficChange   `json:"results"`
+	UnlistedArguments map[string]any    `json:"unlisted_arguments,omitempty"`
+	Next              map[string]any    `json:"next_arguments,omitempty"`
+	Preflight         *TrafficPreflight `json:"preflight_arguments,omitempty"`
+	OmittedSites      int               `json:"omitted_locations,omitempty"`
+	Unknowns          []string          `json:"unknowns"`
 }
 
 type TrafficTotals struct {
+	Checked      int64 `json:"responses_checked"`
+	Unlisted     int64 `json:"responses_unlisted"`
 	Records      int64 `json:"records"`
 	Matched      int64 `json:"matched"`
 	Ambiguous    int64 `json:"ambiguous"`
@@ -48,6 +51,10 @@ type TrafficTotals struct {
 }
 
 type TrafficChange struct {
+	statusMatches    map[int]string
+	ResponseCheck    string         `json:"response_check,omitempty"`
+	SpecPath         string         `json:"spec_path,omitempty"`
+	StatusMatches    map[int]string `json:"status_matches,omitempty"`
 	writes           []discovery.GoStatusWrite
 	PossibleWrites   []discovery.GoStatusWrite `json:"possible_writes,omitempty"`
 	WriteCount       int                       `json:"possible_write_count,omitempty"`
@@ -102,12 +109,21 @@ func (r TrafficComparison) page(req mcp.TrafficComparisonRequest) TrafficCompari
 	r.Results = []TrafficChange{}
 	r.Offset = req.Offset
 	for _, hit := range all {
+		if req.ResponseCheck != "" && hit.ResponseCheck != req.ResponseCheck {
+			continue
+		}
 		h := ContextHit{Producer: hit.Producer, Operation: hit.Operation, Registration: hit.Registration}
 		if hit.Watch != nil {
 			h.Producer, h.Operation, h.Registration = hit.Watch.Service, hit.Watch.Operation, hit.BaseRegistration
 		}
 		if query != "" && !h.matches(query) {
 			continue
+		}
+		if req.ResponseCheck == "" && r.UnlistedArguments == nil && hit.ResponseCheck == "unlisted" {
+			r.UnlistedArguments = map[string]any{"traffic_id": r.ID, "response_check": "unlisted", "limit": req.Limit}
+			if query != "" {
+				r.UnlistedArguments["query"] = req.Query
+			}
 		}
 		r.Matched++
 		if r.Matched <= req.Offset || len(r.Results) >= req.Limit {
@@ -116,6 +132,9 @@ func (r TrafficComparison) page(req mcp.TrafficComparisonRequest) TrafficCompari
 		if query != "" {
 			hit.PossibleWrites = hit.writes
 		}
+		if query != "" || req.ResponseCheck != "" {
+			hit.StatusMatches = hit.statusMatches
+		}
 		r.Results = append(r.Results, hit)
 	}
 	if end := min(req.Offset, r.Matched) + len(r.Results); end < r.Matched {
@@ -123,8 +142,11 @@ func (r TrafficComparison) page(req mcp.TrafficComparisonRequest) TrafficCompari
 		if query != "" {
 			r.Next["query"] = req.Query
 		}
+		if req.ResponseCheck != "" {
+			r.Next["response_check"] = req.ResponseCheck
+		}
 	}
-	r.selectPreflight(query != "")
+	r.selectPreflight(query != "" || req.ResponseCheck != "")
 	if slices.ContainsFunc(r.Results, func(hit TrafficChange) bool { return hit.WriteCount > 0 }) {
 		if query == "" {
 			r.Unknowns = append(slices.Clone(r.Unknowns), "For possible Go status writes, pass traffic_id and query with the exact operation.")
@@ -170,6 +192,12 @@ func (r *TrafficComparison) selectPreflight(focused bool) {
 
 func (t *TrafficTotals) count(r mcp.TrafficRow, hit TrafficMatch) {
 	t.Records += r.Count
+	if selector := hit.StatusMatches[r.Status]; selector != "" {
+		t.Checked += r.Count
+		if selector == "unlisted" {
+			t.Unlisted += r.Count
+		}
+	}
 	switch hit.Match {
 	case "ambiguous":
 		t.Ambiguous += r.Count
@@ -224,6 +252,7 @@ func compareTraffic(report TrafficReport, rows []mcp.TrafficRow, split int) *Tra
 	for _, hit := range report.Results {
 		c := TrafficChange{width: hit.width, Match: hit.Match, Producer: hit.Producer, Operation: hit.Operation, Registration: hit.Registration, Candidates: hit.Candidates,
 			BaseMatch: hit.BaseMatch, BaseRegistration: hit.BaseRegistration, Watch: hit.Watch, Previous: map[int]int64{}, Current: map[int]int64{}}
+		c.ResponseCheck, c.SpecPath, c.statusMatches = hit.ResponseCheck, hit.SpecPath, hit.StatusMatches
 		regFile, _ := routeLocation(hit.Registration)
 		for _, w := range hit.statusWrites {
 			if hit.StatusCounts[w.Status] > 0 && validImpactFile(w.File) && (w.ForwardedFile == "" || validImpactFile(w.ForwardedFile)) {
@@ -272,6 +301,9 @@ func compareTraffic(report TrafficReport, rows []mcp.TrafficRow, split int) *Tra
 			}
 		}
 		r.Results = append(r.Results, c)
+	}
+	if r.Previous.Unlisted+r.Current.Unlisted > 0 {
+		r.Unknowns = append(r.Unknowns, "Unlisted means no status selector matched in the local OpenAPI document. Check proxies and deployed versions.")
 	}
 	r.Total = len(r.Results)
 	// Keep a disappearing 5xx group visible without treating it as a
