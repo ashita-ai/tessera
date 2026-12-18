@@ -57,7 +57,9 @@ type HandlerWrite struct {
 }
 
 type ImpactHit struct {
-	SDK             *SDKSurface `json:"generated_sdk,omitempty"`
+	Payload         *discovery.QueuePayload `json:"queue_payload,omitempty"`
+	PayloadField    *discovery.QueueField   `json:"payload_field,omitempty"`
+	SDK             *SDKSurface             `json:"generated_sdk,omitempty"`
 	readFields      map[string]bool
 	goKeys          []discovery.GoResponseKey
 	ResponseKeys    []discovery.GoResponseKey `json:"response_keys,omitempty"`
@@ -316,6 +318,7 @@ func buildImpactIndex(tree fs.FS, found *discovery.AutoDetectResult, queries []i
 				get(k).linked = true
 			}
 			hit := get(k)
+			hit.attachPayload(found.QueuePayload(service, route))
 			hit.goKeys = append(hit.goKeys, found.GoResponseKeys(service, route)...)
 			reg := ImpactRegistration{Location: loc, PathChecks: checks[loc], Constants: found.RouteConstants[loc][route]}
 			if span, ok := spans[loc]; ok {
@@ -570,6 +573,7 @@ func (r *ImpactReport) trace(index *impactIndex, q impactQuery, limit, offset in
 	uses := index.components.Uses(q.file, q.line)
 	for _, entry := range index.hits {
 		h := *entry
+		h.matchPayload(q)
 		if h.SDK != nil && slices.ContainsFunc(h.SDK.Methods, func(m discovery.SDKMethod) bool { return q.matches(m.Definition) || q.matches(m.Serializer) }) {
 			h.mark("generated_sdk")
 		}
@@ -681,6 +685,9 @@ func (r *ImpactReport) trace(index *impactIndex, q impactQuery, limit, offset in
 			r.Unknowns = appendUnique(r.Unknowns, pathCheckNote)
 		}
 		h.prepare(q)
+		if h.Payload != nil {
+			r.Unknowns = appendUnique(r.Unknowns, queuePayloadNote)
+		}
 		if slices.Contains(h.MatchedBy, "request_literal") {
 			r.Unknowns = appendUnique(r.Unknowns, requestLiteralNote)
 		}

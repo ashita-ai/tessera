@@ -49,6 +49,7 @@ type PlanChoice struct {
 }
 
 type PlanTarget struct {
+	Payload *discovery.QueuePayload `json:"queue_payload,omitempty"`
 	PlanChoice
 	*PlanCallers
 	History         *PlanHistory              `json:"history,omitempty"`
@@ -446,6 +447,14 @@ func (out *ChangePlan) populate(ctx context.Context, p *Project, req mcp.PlanReq
 	}
 	t.guidance(req.Change)
 	out.Next = "Verify the cited callers and one independent operation. Run full requests in both rollout orders."
+	if strings.HasPrefix(h.Operation, "TOPIC ") || strings.HasPrefix(h.Operation, "QUEUE ") {
+		t.Payload = h.Payload
+		if t.Payload != nil {
+			out.Unknowns = append(out.Unknowns, queuePayloadNote)
+		}
+		t.Check = "Replay retained and new messages through old and new consumers. Assert decoded values and side effects."
+		out.Next = "Verify the destination, producer encoding and each subscriber's decoder. Check a separate destination as a control."
+	}
 	if t.Field != nil && t.Field.Request != nil {
 		body := t.Field.Request
 		switch {

@@ -495,6 +495,10 @@ func (b *Brief) contractEvidence(file File, ch domain.DiffChange, f *BriefFindin
 	for _, row := range serverRows {
 		ordered = append(ordered, row)
 	}
+	if subscribers := file.subscribers[changedQueueMessage(ch)]; len(subscribers) > 0 {
+		ordered = append(ordered, subscribers...)
+		b.Unknowns = appendUnique(b.Unknowns, queuePayloadNote)
+	}
 	slices.SortFunc(ordered, func(a, d BriefEvidence) int {
 		return cmp.Or(
 			cmp.Compare(evidenceRank(a), evidenceRank(d)),
@@ -503,7 +507,7 @@ func (b *Brief) contractEvidence(file File, ch domain.DiffChange, f *BriefFindin
 			cmp.Compare(a.Operation, d.Operation),
 			cmp.Compare(a.Consumer, d.Consumer),
 			cmp.Compare(a.Producer, d.Producer),
-			cmp.Compare(a.Provenance, d.Provenance),
+			cmp.Compare(a.Provenance, d.Provenance), cmp.Compare(a.Call, d.Call),
 		)
 	})
 	f.priority = unlinkedBreak

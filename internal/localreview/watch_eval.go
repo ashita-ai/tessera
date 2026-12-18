@@ -24,6 +24,9 @@ func evaluateWatch(report *Report, rule OperationWatch, baseEvidence bool, calle
 	}
 	w.contract(report)
 	w.registration(report)
+	if baseEvidence && rule.Mode != "breaking" {
+		w.queuePayload(report)
+	}
 	if baseEvidence && rule.Mode != "breaking" && strings.Contains(rule.Operation, " /") {
 		w.wire(report)
 	}

@@ -27,6 +27,7 @@ func newEngineRegistry() *engine.Registry {
 var ErrBreaking = errors.New("breaking changes detected")
 
 type Report struct {
+	basePayloads     map[reviewOperation]*discovery.QueuePayload
 	SharedComponents []SharedComponentGap `json:"shared_component_gaps,omitempty"`
 	candidate        *reviewCallerIndex
 	edits            gitEdits
@@ -44,6 +45,7 @@ type Report struct {
 }
 
 type File struct {
+	subscribers      map[string][]BriefEvidence
 	watches          map[string]*WatchArguments
 	emptyRange       *openapi.EmptyRangeError
 	Reference        *ReferenceSites `json:"unresolved_reference,omitempty"`

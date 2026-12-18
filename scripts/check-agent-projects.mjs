@@ -80,6 +80,26 @@ async function replay(repo, head, check) {
 }
 
 try {
+  if (process.argv.includes("--queues")) {
+    await replay("open-telemetry/opentelemetry-demo", "bc82e79f8e7224c4604e9f6bf1df2d81cd471d73", async ({ call, line, impact }) => {
+      const field = await impact("pb/demo.proto:210");
+      const topic = field.results.find(hit => hit.operation === "TOPIC orders");
+      assert.equal(topic.service, "checkout");
+      assert.equal(topic.contract_state, "source_only");
+      assert.deepEqual(topic.payload_field, { name: "shipping_tracking_id", number: 2, line: 210 });
+      assert.equal(field.results.filter(hit => hit.matched_by.includes("contract_type")).length, 2);
+      const payload = topic.queue_payload;
+      assert.equal(payload.possible_schema.name, "oteldemo.OrderResult");
+      assert.match(line(payload.parameter), /result \*pb\.OrderResult/);
+      assert.match(line(payload.encode), /message, err := proto\.Marshal\(result\)/);
+      assert.match(line(payload.value), /Value:\s+sarama\.ByteEncoder\(message\)/);
+      assert.deepEqual((await impact(payload.encode)).results.map(hit => hit.operation), ["TOPIC orders"]);
+      assert(!(await impact("pb/demo.proto:217")).results.some(hit => hit.queue_payload));
+      const plan = await call("plan", { operation: topic.operation, service: topic.service, change: "change_operation" });
+      assert.deepEqual(plan.target.queue_payload, payload);
+      assert.deepEqual(plan.target.call_sites.map(c => c.consumer), ["accounting", "fraud-detection", "fraud-detection"]);
+    });
+  }
   await replay("ollama/ollama", "2e036e7cdf7baccca93045a2e313b5d8d7730ae9", async ({ first }) => {
     assert.equal(first.review.coverage.contracts, 0);
     assert.equal(first.review.coverage.invalid_contracts, 0);
