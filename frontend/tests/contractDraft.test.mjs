@@ -204,6 +204,9 @@ test("stale rechecks reject missing, incomplete or replaced interfaces without d
 test("the publish action distinguishes immediate breaking releases from consumer reviews", () => {
   const result = { changes: [{ diff: { is_breaking: true } }] };
   assert.equal(publishDecision({ ...result, requires_proposal: true }, "backward").action, "Open Breaking ChangeSet");
+  const compatible = { changes: [{ diff: { is_breaking: false } }], requires_proposal: true };
+  assert.equal(publishDecision(compatible, "backward").action, "Open Consumer Review");
+  assert.equal(publishDecision(compatible, "none").badge, "Consumer approval required");
   assert.equal(publishDecision(result, "backward").action, "Publish Breaking Change");
   assert.equal(publishDecision({ changes: [], missing_baselines: ["orders"] }, "backward").action, "Publish First Contract");
   assert.equal(publishDecision({ changes: [{ diff: { is_breaking: false } }] }, "backward").action, "Publish Contract");

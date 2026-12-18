@@ -121,6 +121,7 @@ type Store interface {
 
 	// Service Dependencies (Topology Edges)
 	UpsertDependency(ctx context.Context, dep *domain.ServiceDependency) error
+	SetReleaseCondition(ctx context.Context, id string, expected time.Time, condition *domain.ReleaseCondition) (*domain.ServiceDependency, error)
 	SaveDeclaration(ctx context.Context, dep *domain.ServiceDependency, expected time.Time) error
 	GetDependency(ctx context.Context, id string) (*domain.ServiceDependency, error)
 	ListDependencies(ctx context.Context, consumerID, producerID string) ([]domain.ServiceDependency, error)

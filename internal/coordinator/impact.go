@@ -50,12 +50,16 @@ func (c *Coordinator) computeAffectedServices(ctx context.Context, producerServi
 			}
 		}
 	}
-	if len(all) == 0 {
+	if len(all) == 0 && len(changedInterfaces(changes)) == 0 {
 		return []domain.AffectedService{}, evidence, nil
 	}
 	deps, err := c.store.ListDependencies(ctx, "", producerServiceID)
 	if err != nil {
 		return nil, evidence, err
+	}
+	requirements := reviewRequirements(deps, changes)
+	if len(all) == 0 && len(requirements) == 0 {
+		return []domain.AffectedService{}, evidence, nil
 	}
 
 	// Traces can precede publication. A concrete path may match a literal
@@ -91,6 +95,24 @@ func (c *Coordinator) computeAffectedServices(ctx context.Context, producerServi
 		steps   map[domain.MigrationStep]stepEvidence
 	}
 	aggs := map[string]*consumerAgg{}
+	aggregate := func(id string) *consumerAgg {
+		agg := aggs[id]
+		if agg == nil {
+			agg = &consumerAgg{ops: map[string]bool{}, sources: map[string]bool{}, reasons: map[string]bool{}, steps: make(map[domain.MigrationStep]stepEvidence)}
+			aggs[id] = agg
+		}
+		return agg
+	}
+	for id, rules := range requirements {
+		agg := aggregate(id)
+		agg.sources[string(domain.SourceDeclared)] = true
+		for _, req := range rules {
+			agg.ops[req.Operation] = true
+			step := requirementStep(req)
+			agg.steps[step] = stepEvidence{specific: true}
+			agg.reasons[req.InterfaceName+" · "+step.Message] = true
+		}
+	}
 	// A dependency can match several routes, each with its own migration
 	// steps. It still represents just one set of calls.
 	counted := make(map[string]bool)
@@ -103,6 +125,20 @@ func (c *Coordinator) computeAffectedServices(ctx context.Context, producerServi
 			candidates = slices.Concat(brokenOps[dep.OperationKey], brokenOps[""])
 		}
 		var agg *consumerAgg
+		// Count evidence for a protected operation even when the schema
+		// diff is compatible. Avoid guessing across shared operation keys.
+		for _, req := range requirements[dep.ConsumerServiceID] {
+			if dep.InterfaceID == req.InterfaceID && dep.OperationKey == req.Operation {
+				agg = aggregate(dep.ConsumerServiceID)
+				step := requirementStep(req)
+				info := agg.steps[step]
+				if dep.Source == domain.SourceStatic && dep.CallSite != "" && (info.site == "" || dep.CallSite < info.site) {
+					info.site = dep.CallSite
+					agg.steps[step] = info
+				}
+				break
+			}
+		}
 		for _, candidate := range candidates {
 			if dep.InterfaceID != "" && dep.InterfaceID != candidate.interfaceID {
 				continue
@@ -122,19 +158,7 @@ func (c *Coordinator) computeAffectedServices(ctx context.Context, producerServi
 				continue
 			}
 			if agg == nil {
-				agg = aggs[dep.ConsumerServiceID]
-				if agg == nil {
-					agg = &consumerAgg{
-						ops: map[string]bool{}, sources: map[string]bool{}, reasons: map[string]bool{},
-						steps: make(map[domain.MigrationStep]stepEvidence),
-					}
-					aggs[dep.ConsumerServiceID] = agg
-				}
-				agg.sources[string(dep.Source)] = true
-				if dep.CallCount > 0 && !counted[dep.ID] {
-					agg.calls += dep.CallCount
-					counted[dep.ID] = true
-				}
+				agg = aggregate(dep.ConsumerServiceID)
 			}
 			agg.ops[op] = true
 			step := domain.MigrationStep{
@@ -148,6 +172,13 @@ func (c *Coordinator) computeAffectedServices(ctx context.Context, producerServi
 			}
 			agg.steps[step] = evidence
 			agg.reasons[candidate.name+" · "+ch.Message] = true
+		}
+		if agg != nil {
+			agg.sources[string(dep.Source)] = true
+			if dep.CallCount > 0 && !counted[dep.ID] {
+				agg.calls += dep.CallCount
+				counted[dep.ID] = true
+			}
 		}
 	}
 
@@ -163,6 +194,7 @@ func (c *Coordinator) computeAffectedServices(ctx context.Context, producerServi
 		ops := mapKeys(agg.ops)
 		sources := mapKeys(agg.sources)
 		out = append(out, domain.AffectedService{
+			Requirements:       requirements[consumerID],
 			ServiceID:          cSvc.ID,
 			ServiceName:        cSvc.Name,
 			OwnerTeamID:        cSvc.OwnerTeamID,

@@ -1,14 +1,35 @@
 # Atomic ChangeSets & Acknowledgments
 
-When a pull request modifies both `orders-http` (OpenAPI) and `orders-grpc` (Protobuf) on `orders-api`, coordinating two separate proposals creates partial-approval chaos. Tessera v2 solves this with **Consumer-Aware Atomic ChangeSets**.
+A producer can propose several contracts together. A ChangeSet holds the entire proposal until every required consumer approves and coverage checks pass. A consumer can require a review even when the schema remains compatible.
+
+## Consumer release conditions
+
+Suppose billing depends on `GET /orders`. An optional discount field passes a backward compatibility check. Billing may still need to test its invoice calculation before accepting the release. Its team can require approval on a specific published interface and operation.
+
+1. As the consumer, open **Services → Dependencies** on the calling service. Under **Upstream Dependencies**, select **Add**. Choose the producer, one interface and an exact operation. Save the declaration. An existing exact declaration works too.
+2. Select **Set release condition**. Choose **Changes to this operation** or **Any change to this interface**. Both include compatible edits.
+3. As the producer, submit a dry run. Check `requires_proposal`, `affected_services[].requirements` and `safe_to_ship`. A compatible diff can still require a ChangeSet. Test an unrelated operation as a control.
+4. As the consumer, check the proposed revision and test the interaction before responding. An approval covers the whole ChangeSet for that service, including all of its listed conditions. An administrative override requires a reason and leaves approvals outstanding in the historical record.
+
+The [CLI walkthrough](../guides/ci-cd.md#require-consumer-review) covers the same flow. On an authenticated server the current consumer team controls the condition. The local demo trusts its users. For a protected review pass `--if-response none` on the first response or `--if-response RESPONSE_ID` when replacing one. The matching API field is `expected_acknowledgment_id`.
+
+| Trigger | When a review is required |
+|---|---|
+| `operation_change` | The protocol comparison names the protected operation, lists it as a user of a shared type or reports an edit without operation scope. |
+| `interface_change` | Any edit that would publish a new revision of this interface, including changes scoped to sibling operations. |
+| `off` | Only the ordinary compatibility and coverage rules apply. |
+
+An unchanged contract creates no review. Field projections can narrow ordinary breaking-change impact but cannot cancel an explicit condition. If operation attribution is incomplete, prefer `interface_change`. Neither trigger covers an implementation-only change that leaves the published contract unchanged.
+
+Releases are enforced by the Tessera server. Use the server check in CI and require publication before deployment if the deployment depends on consumer consent. A purely local Git review has no authority over the shared release state. Deploy the upgraded server on all writers before enabling conditions. Older writers cannot enforce them.
 
 ## Lifecycle Overview
 
 ```mermaid
 stateDiagram-v2
   [*] --> Check: tessera check / publish
-  Check --> AutoPublished: Compatible or known consumers unaffected
-  Check --> Pending: Blocking consumers or unknown coverage
+  Check --> AutoPublished: No approval required and coverage checks pass
+  Check --> Pending: Required consumer review or unknown coverage
   Pending --> Pending: Consumer acks (migrating / blocked / partial approved)
   Pending --> Published: All blocking consumers approved and no coverage gaps
   Pending --> ForcePublished: Admin force-publish (reason required, audit-logged)
@@ -18,8 +39,8 @@ stateDiagram-v2
 1. **Dry-run in CI (`POST /api/v1/services/{id}/check` or `tessera check`)** — Diffs every submitted interface in the PR against its active contract (schema + SLO guarantees) and computes the exact set of impacted downstream services without mutating state.
 2. **Publish (`POST /api/v1/services/{id}/publish` or `tessera publish`)**:
    - **No changes**: returns `action: "no_change"`.
-   - **Compatible update or known consumers unaffected**: immediately deprecates prior active contracts, publishes new immutable versions with computed semver (`patch`/`minor`/`major`), records an audit event, and returns HTTP `201` (`action: "published"`).
-   - **Breaking change with blocking consumers**: opens **one atomic `ChangeSet`** containing all modified interfaces and all impacted consumers, notifies owning teams via signed webhooks and Slack Block Kit, and returns HTTP `202` (`action: "proposal_created"`).
+   - **No review required**: immediately deprecates prior active contracts, publishes new immutable versions with computed semver (`patch`/`minor`/`major`), records an audit event, and returns HTTP `201` (`action: "published"`).
+   - **Consumer review required**: opens **one atomic `ChangeSet`** containing all modified interfaces and all impacted consumers, notifies owning teams via signed webhooks and Slack Block Kit, and returns HTTP `202` (`action: "proposal_created"`).
 3. **Consumer Acknowledgments (`POST /api/v1/changesets/{id}/acknowledge`)** — Each impacted downstream service responds with:
    - `approved` — Ready for the producer to ship.
    - `migrating` — Actively updating client code (can attach a `migration_deadline` timestamp and `notes`).

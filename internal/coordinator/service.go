@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -308,6 +309,8 @@ func (c *Coordinator) check(ctx context.Context, svc *domain.Service, in Publish
 	switch {
 	case len(unreadable) > 0:
 		summary = fmt.Sprintf("Stored contract unreadable for %s. Review the complete replacement before publication.", summarize(unreadable))
+	case !hasBreaking && blockingCount > 0:
+		summary = fmt.Sprintf("Compatible update to %s. Release conditions require approval from %d consumer(s).", svc.Name, blockingCount)
 	case !hasBreaking && len(missingBaselines) > 0:
 		summary = fmt.Sprintf("No active baseline for %s on %s. Verify the environment and interface before the first publication.", summarize(missingBaselines), svc.Name)
 	case !hasBreaking:
@@ -443,6 +446,9 @@ func (c *Coordinator) publish(ctx context.Context, svc *domain.Service, in Publi
 		title := in.Title
 		if title == "" {
 			title = fmt.Sprintf("Breaking contract update for %s", svc.Name)
+			if !slices.ContainsFunc(changes, func(ch domain.InterfaceChange) bool { return ch.Diff.IsBreaking }) {
+				title = fmt.Sprintf("Consumer review for %s", svc.Name)
+			}
 		}
 		cs := &domain.ChangeSet{
 			ServiceID:        svc.ID,

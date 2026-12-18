@@ -225,8 +225,27 @@ On established services, run `tessera check --require-baseline`. If any interfac
 
 The two commands have different roles in CI.
 
-- **`tessera check`** — Dry-run diff against active contracts and live consumer topology. Outputs `table`, `markdown` (ready for PR comments!), or `json`. Exits `0` if `safe_to_ship: true`, or `1` if a breaking change impacts active consumers.
-- **`tessera publish`** — Runs on merge to `main`: auto-publishes compatible changes immediately, or opens **one atomic ChangeSet** and alerts affected teams if breaking changes require sign-off.
+- **`tessera check`** — Dry-run diff against active contracts and live consumer topology. Outputs `table`, `markdown` (ready for PR comments!), or `json`. Exits `0` if `safe_to_ship: true`, or `1` if publication requires review or a required baseline is missing.
+- **`tessera publish`** — Runs on merge to `main`: publishes when all checks permit it, or opens one ChangeSet for review. Inspect `action` in the JSON response before deploying. A successful proposal request can still be pending.
+
+### Require consumer review
+
+With `TESSERA_URL` set to the shared server and `TESSERA_API_KEY` set to the consumer team's write key, use the IDs from `tessera_inspect_service`. In this example `$CONSUMER` is billing and `$PRODUCER` is the orders service.
+
+```sh
+tessera dependency list --consumer "$CONSUMER" --producer "$PRODUCER" -f json
+tessera dependency declare --consumer "$CONSUMER" --producer "$PRODUCER" \
+  --interface "$INTERFACE" --operation 'GET /orders' -f json
+```
+
+Skip `declare` when the exact declaration exists. It only creates new declarations. Review the declaration's `id`, `interface_id`, `operation_key`, `used_fields` and `updated_at`. Use those exact values to select the rule.
+
+```sh
+tessera dependency condition "$DECLARATION_ID" --trigger operation_change \
+  --if-updated-at "$UPDATED_AT"
+```
+
+A stale timestamp returns `DECLARATION_STALE`. Read the declaration again before making another decision. Use `--trigger interface_change` to include every edit to this interface. Use `--trigger off` before deleting the declaration. Changing a condition can invalidate a pending review even if the reviewer stays the same. See [consumer release conditions](../concepts/changesets.md#consumer-release-conditions).
 
 ### Publish the exact reviewed change
 

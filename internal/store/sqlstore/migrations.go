@@ -14,6 +14,7 @@ const (
 		producer_service_id TEXT NOT NULL REFERENCES services(id),
 		interface_id TEXT NOT NULL DEFAULT '',
 		operation_key TEXT NOT NULL DEFAULT '*',
+		release_condition {{JSON}},
 		used_fields {{JSON}} NOT NULL DEFAULT '[]',
 		source TEXT NOT NULL DEFAULT 'declared',
 		status TEXT NOT NULL DEFAULT 'active',
@@ -283,6 +284,7 @@ var schemaStatements = []string{
 }
 
 var incrementalAlterStatements = []string{
+	`ALTER TABLE service_dependencies ADD COLUMN release_condition {{JSON}}`,
 	`ALTER TABLE changesets ADD COLUMN commit_sha TEXT NOT NULL DEFAULT ''`,
 	`ALTER TABLE service_dependencies ADD COLUMN call_site TEXT NOT NULL DEFAULT ''`,
 	`ALTER TABLE services ADD COLUMN kind TEXT NOT NULL DEFAULT 'service'`,

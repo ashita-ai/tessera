@@ -860,6 +860,26 @@ paths:
       responses:
         "201": { description: Dependency saved }
         "409": { description: Declaration changed or was removed }
+  /api/v1/dependencies/{id}/release-condition:
+    post:
+      summary: Set a consumer review requirement on a declared operation
+      description: Use the current consumer team's key and the exact declaration timestamp. Only a scoped operation on a published interface can be protected. Clear a rule explicitly before deleting its declaration.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [trigger, expected_updated_at]
+              properties:
+                trigger: { type: string, enum: [operation_change, interface_change, "off"] }
+                expected_updated_at: { type: string, format: date-time }
+      responses:
+        "200": { description: Current declaration and condition }
+        "403": { description: Current consumer team required }
+        "409": { description: Declaration changed }
   /api/v1/dependencies/{id}:
     delete:
       summary: Delete a dependency
@@ -893,7 +913,7 @@ paths:
   /api/v1/changesets/{id}/acknowledge:
     post:
       summary: Submit consumer acknowledgment for a ChangeSet
-      description: Requires the current consumer team even for admin keys. Use force-publish to override a review explicitly.
+      description: Requires the current consumer team even for admin keys. When the consumer has release conditions, pass expected_acknowledgment_id with the previous response ID or none for a first response. Use force-publish to override a review explicitly.
       parameters:
         - { name: id, in: path, required: true, schema: { type: string } }
         - { name: environment, in: query, schema: { type: string } }

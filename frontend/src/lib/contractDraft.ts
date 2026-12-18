@@ -158,6 +158,9 @@ export function publishDecision(result: CheckResult, mode: CompatibilityMode) {
   }
   const { summary } = result;
   if (result.requires_proposal) {
+    if (!result.changes.some((item) => item.diff.is_breaking)) {
+      return { badge: "Consumer approval required", summary, action: "Open Consumer Review", tone: "warning" };
+    }
     return { badge: "Requires review", summary, action: "Open Breaking ChangeSet", tone: "danger" };
   }
   if (result.missing_baselines?.length) {

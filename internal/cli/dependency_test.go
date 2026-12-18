@@ -1,0 +1,110 @@
+package cli
+
+import (
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/ashita-ai/tessera/internal/api"
+	"github.com/ashita-ai/tessera/internal/config"
+	"github.com/ashita-ai/tessera/internal/coordinator"
+	"github.com/ashita-ai/tessera/internal/domain"
+	"github.com/ashita-ai/tessera/internal/store/sqlstore"
+)
+
+func TestCLIReleaseCondition(t *testing.T) {
+	t.Chdir(t.TempDir())
+	ctx := t.Context()
+	st, err := sqlstore.Open(ctx, "sqlite://:memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	reg := newEngineRegistry()
+	c := coordinator.New(st, reg, nil, false)
+	srv := httptest.NewServer(api.NewServer(config.Config{AuthDisabled: true}, st, reg, c, nil, nil, nil, nil))
+	defer srv.Close()
+	t.Setenv("TESSERA_URL", srv.URL)
+	for _, id := range []string{"shop", "checkout"} {
+		if err := st.CreateService(ctx, &domain.Service{ID: id, Name: id}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cli := func(args ...string) string {
+		t.Helper()
+		out, err := runCLI(t, args...)
+		if err != nil {
+			t.Fatalf("%v: %s %v", args, out, err)
+		}
+		return out
+	}
+	spec := func(schema string) {
+		t.Helper()
+		if err := os.WriteFile("shop.graphql", []byte(schema), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	input := []string{"--spec", "shop.graphql", "--protocol", "graphql", "--interface", "public", "--service", "shop", "-f", "json"}
+	spec("type Query { order: String }")
+	var pub coordinator.PublishResult
+	if err := json.Unmarshal([]byte(cli(append([]string{"publish"}, input...)...)), &pub); err != nil || len(pub.Contracts) != 1 {
+		t.Fatal(pub, err)
+	}
+	create := []string{"dependency", "declare", "--producer", "shop", "--consumer", "checkout", "--interface", pub.Contracts[0].InterfaceID, "--operation", "Query.order", "-f", "json"}
+	var dep domain.ServiceDependency
+	if err := json.Unmarshal([]byte(cli(create...)), &dep); err != nil || dep.ID == "" {
+		t.Fatal(dep, err)
+	}
+	if _, err := runCLI(t, create...); err == nil || !strings.Contains(err.Error(), "DECLARATION_STALE") {
+		t.Fatalf("duplicate declaration: %v", err)
+	}
+	set := []string{"dependency", "condition", dep.ID, "--trigger", "operation_change", "--if-updated-at", dep.UpdatedAt.Format(time.RFC3339Nano)}
+	if text := cli(set...); !strings.Contains(text, "operation_change") {
+		t.Fatal(text)
+	}
+	if _, err := runCLI(t, set...); err == nil {
+		t.Fatal("stale condition accepted")
+	}
+	if text := cli("dependency", "list", "--consumer", "checkout", "--operation", "Query.order"); !strings.Contains(text, "operation_change") || !strings.Contains(text, dep.ID) {
+		t.Fatal(text)
+	}
+	spec("type Query { order(currency: String): String }")
+	out, err := runCLI(t, append([]string{"check"}, input...)...)
+	if !errors.Is(err, ErrReviewRequired) || !strings.Contains(out, "CONSUMER_REVIEW") {
+		t.Fatalf("compatible edit %v %s", err, out)
+	}
+	if err := json.Unmarshal([]byte(cli(append([]string{"publish"}, input...)...)), &pub); err != nil || pub.ChangeSet == nil {
+		t.Fatal(pub, err)
+	}
+	if text := cli("changeset", "show", pub.ChangeSet.ID); !strings.Contains(text, "operation_change") || strings.Contains(text, "Breaking") {
+		t.Fatal(text)
+	}
+	if text := cli("changeset", "ack", pub.ChangeSet.ID, "--consumer", "checkout", "--response", "approved", "--if-response", "none", "-f", "json"); !strings.Contains(text, `"published"`) {
+		t.Fatal(text)
+	}
+}
+
+func TestReleaseConditionAgainstOlderServer(t *testing.T) {
+	srv := httptest.NewServer(http.NotFoundHandler())
+	defer srv.Close()
+	t.Setenv("TESSERA_API_KEY", "")
+	_, err := runCLI(t, "dependency", "condition", "dep", "--trigger", "operation_change", "--if-updated-at", "2026-01-01T00:00:00Z", "--server", srv.URL)
+	var problem *commandError
+	if !errors.As(err, &problem) || problem.Code != "RELEASE_CONDITION_UNAVAILABLE" {
+		t.Fatalf("upgrade guidance: %v", err)
+	}
+}
+
+func TestDependencyUsageErrors(t *testing.T) {
+	t.Setenv("TESSERA_URL", "http://127.0.0.1:1")
+	for _, args := range [][]string{{"list"}, {"declare", "--operation", "*"}, {"condition", "id", "--trigger", "off"}, {"condition", "..", "--if-updated-at", "2026-01-01T00:00:00Z", "--trigger", "operation_change"}, {"condition", "id", "--trigger", "other"}} {
+		if _, err := runCLI(t, append([]string{"dependency"}, args...)...); err == nil || strings.Contains(err.Error(), "http://") {
+			t.Fatalf("missing local validation %v %v", args, err)
+		}
+	}
+}
