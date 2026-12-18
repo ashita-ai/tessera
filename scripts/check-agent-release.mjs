@@ -291,6 +291,22 @@ async function replay(project) {
     "--report", join(temp, "reader.xml"), ...requireOutput];
   const checked = (args, status = 0) => cli(producer, args, status, undefined, "json", project.dir);
   const protectedGate = [...approve(policy), ...deploymentInputs];
+  const plan = ["release", "plan", "policy.json", "--policy-sha256", protectedGate[5],
+    "--commit", head, "--serving-commit", base, "--require-consumer-commit", readerPin(head), ...requireOutput];
+  const work = cli(null, [...plan, "--limit", "1"]);
+  assert.equal(work.status, "planned");
+  assert.equal(work.next_offset, 1);
+  assert.equal(work.cases[0].consumer_id, services[reader]);
+  const reportMatch = cli(null, [...plan, "--report", "reader.xml"]);
+  assert.equal(reportMatch.status, "reports_match");
+  assert.equal(reportMatch.matched_cases, work.required_cases);
+  const gaps = cli(null, [...plan, "--report", "reader.xml", "--require-consumer-commit", readerPin(base), "--limit", "1"], 1);
+  assert.equal(gaps.matched_cases, work.required_cases);
+  assert.equal(gaps.missing_cases, work.required_cases);
+  assert.equal(gaps.cases[0].status, "missing");
+  assert(gaps.cases[0].name.includes(base));
+  assert.equal(gaps.next_offset, 1);
+  assert(bytes(gaps) < 1500);
   const gateResult = checked(protectedGate);
   assert.equal(gateResult.policy_sha256, protectedGate[5]);
   assert.equal(gateResult.agreement_sha256[monitor.id], standing.sha256);
@@ -504,7 +520,7 @@ async function replay(project) {
   assert.equal(withdrawn.status, "blocked");
   assert.equal(withdrawn.builds[0].signed_checks, 0);
   assert.equal((await compareFrom(published)).receipt.sha256, direct.receipt.sha256);
-  console.log(JSON.stringify({ base, head, operation, reader_requests: readerRequests, policy_changed: "rejected", stale_producer: "rejected", different_output: "rejected", relabeled_report: "rejected", missing_serving_build: "rejected", missing_status: "rejected", historical_gate: "pass",
+  console.log(JSON.stringify({ base, head, operation, reader_requests: readerRequests, planned_cases: work.required_cases, missing_reader_cases: gaps.missing_cases, policy_changed: "rejected", stale_producer: "rejected", different_output: "rejected", relabeled_report: "rejected", missing_serving_build: "rejected", missing_status: "rejected", historical_gate: "pass",
     compatible_reviews: after.blocking_consumers, old_reader: "rejected", updated_reader: "ready", producer_confirmed: true,
     mixed_deployment: "rejected", missing_build_cases: "rejected", verified_before_next_publication: true, late_caller_freeze: "rejected",
     skipped_step_reviews: direct.blocking_consumers, direct_rollout: "verified", removed_agreement: "rejected",

@@ -719,6 +719,26 @@ tessera release gate --policy orders.json --policy-sha256 "$APPROVED_POLICY" \
   --require-producer-artifact "api=sha256:$IMAGE_DIGEST" -f json
 ```
 
+To see exactly which tests to run, expand the reviewed policy offline.
+Pass the same producer, serving versions, reader versions and artifacts
+that the protected job will check.
+
+```sh
+tessera release plan orders.json --policy-sha256 "$APPROVED_POLICY" \
+  --commit "$GIT_SHA" --require-consumer-commit "$BILLING_ID=$BILLING_SHA" \
+  --require-producer-artifact "api=sha256:$IMAGE_DIGEST" -f json
+```
+
+Without reports the command lists required JUnit classes and names.
+Add `--report billing.xml` to see only missing or duplicate cases. For
+multiple checks pass one report per check in policy order. The command
+checks every case even when the page is short. Pass `next_offset` to
+`--offset` for the next page and use `--limit` to choose 1 to 50 rows.
+A missing or repeated case exits nonzero. A failed, skipped or invalid
+report stops the comparison. Two selectors resolving to the same case
+also stop the check. `reports_match` covers only local XML. Run
+`release gate` to verify the signatures and current release conditions.
+
 - `require` accepts `authenticated`, `baseline`, `producer_confirmation`,
   `build_review`, `spec`, `git_source`, `breaking_callers`, `caller_conditions`
   and `freeze_callers`. `spec` requires local source verification.

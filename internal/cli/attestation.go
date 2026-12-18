@@ -268,22 +268,38 @@ func (p buildPins) checked(producer string) checkedBuilds {
 }
 
 func (p buildPins) trustedChecks(keys, reports, required, perBuild []string, producer string) ([]coordinator.TrustedCheck, error) {
-	if len(p.artifacts) != 0 && len(keys)+len(p.checks) == 0 {
-		return nil, fmt.Errorf("--require-producer-artifact needs a --trusted-key")
-	}
-	artifacts, err := coordinator.ProducerArtifacts(p.artifacts)
+	checks, tests, err := p.expandChecks(keys, reports, required, perBuild, producer)
 	if err != nil {
 		return nil, err
 	}
+	for i, report := range reports {
+		checks[i].ReportSHA256, err = reportDigest(report, tests[i])
+		if err != nil {
+			return nil, err
+		}
+	}
+	return checks, nil
+}
+
+// The offline plan and verification use the same expanded selectors.
+// Reports are opened only after all consumer inputs have been checked.
+func (p buildPins) expandChecks(keys, reports, required, perBuild []string, producer string) ([]coordinator.TrustedCheck, [][]junitCase, error) {
+	if len(p.artifacts) != 0 && len(keys)+len(p.checks) == 0 {
+		return nil, nil, fmt.Errorf("--require-producer-artifact needs a --trusted-key")
+	}
+	artifacts, err := coordinator.ProducerArtifacts(p.artifacts)
+	if err != nil {
+		return nil, nil, err
+	}
 	if len(p.checks) > 0 {
 		if len(keys)+len(required)+len(perBuild) > 0 {
-			return nil, fmt.Errorf("policy checks already specify trusted keys and JUnit selectors")
+			return nil, nil, fmt.Errorf("policy checks already specify trusted keys and JUnit selectors")
 		}
 		if len(reports) != len(p.checks) {
-			return nil, fmt.Errorf("provide %d --report files in policy order", len(p.checks))
+			return nil, nil, fmt.Errorf("provide %d --report files in policy order", len(p.checks))
 		}
 	} else if len(reports) > 0 && len(reports) != len(keys) {
-		return nil, fmt.Errorf("provide one --report per --trusted-key, in the same order")
+		return nil, nil, fmt.Errorf("provide one --report per --trusted-key, in the same order")
 	}
 	var checks []coordinator.TrustedCheck
 	for _, c := range p.checks {
@@ -292,11 +308,11 @@ func (p buildPins) trustedChecks(keys, reports, required, perBuild []string, pro
 	for _, entry := range keys {
 		consumer, path, ok := strings.Cut(entry, "=")
 		if !ok || consumer == "" || path == "" {
-			return nil, fmt.Errorf("use --trusted-key CONSUMER_ID=PUBLIC_KEY_FILE")
+			return nil, nil, fmt.Errorf("use --trusted-key CONSUMER_ID=PUBLIC_KEY_FILE")
 		}
 		public, err := readVerificationKey(path)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		check := coordinator.TrustedCheck{ConsumerID: consumer, VerificationKey: public, ProducerArtifacts: artifacts}
 		checks = append(checks, check)
@@ -304,7 +320,7 @@ func (p buildPins) trustedChecks(keys, reports, required, perBuild []string, pro
 	for _, entry := range p.commits {
 		id, sha, ok := strings.Cut(entry, "=")
 		if !ok || id == "" || sha == "" {
-			return nil, fmt.Errorf("use --require-consumer-commit CONSUMER_ID=GIT_SHA")
+			return nil, nil, fmt.Errorf("use --require-consumer-commit CONSUMER_ID=GIT_SHA")
 		}
 		matched := false
 		for i := range checks {
@@ -314,7 +330,7 @@ func (p buildPins) trustedChecks(keys, reports, required, perBuild []string, pro
 			}
 		}
 		if !matched {
-			return nil, fmt.Errorf("--require-consumer-commit needs a --trusted-key for %q", id)
+			return nil, nil, fmt.Errorf("--require-consumer-commit needs a --trusted-key for %q", id)
 		}
 	}
 	builds := make([][]string, len(checks))
@@ -326,26 +342,31 @@ func (p buildPins) trustedChecks(keys, reports, required, perBuild []string, pro
 		for i, c := range p.checks {
 			page, err := junitRequirements(reports[i:i+1], c.Tests, c.PerCommit, builds[i:i+1], producer, p.serving...)
 			if err != nil {
-				return nil, fmt.Errorf("policy check %d: %w", i+1, err)
+				return nil, nil, fmt.Errorf("policy check %d: %w", i+1, err)
 			}
 			tests = append(tests, page[0])
 		}
 	} else {
 		tests, err = junitRequirements(reports, required, perBuild, builds, producer, p.serving...)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	}
 	if len(required)+len(perBuild)+len(p.checks) > 0 {
 		if err := bindJUnitArtifacts(tests, artifacts); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	}
-	for i, report := range reports {
-		checks[i].ReportSHA256, err = reportDigest(report, tests[i])
-		if err != nil {
-			return nil, err
+
+	// Legacy flags can intentionally select a fixed case again when also
+	// checking the full set of reader builds. A policy specifies distinct
+	// obligations. Do not count a single case twice after expansion.
+	if len(p.checks) > 0 {
+		for i, cases := range tests {
+			if len(wantedJUnit(cases)) != len(cases) {
+				return nil, nil, fmt.Errorf("policy check %d has multiple selectors that expand to the same JUnit case", i+1)
+			}
 		}
 	}
-	return checks, nil
+	return checks, tests, nil
 }

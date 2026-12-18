@@ -100,7 +100,7 @@ func newReleaseCmd() *cobra.Command {
 	show.Flags().StringVar(&review, "changeset", "", "ChangeSet ID (defaults to the publication)")
 	show.Flags().BoolVar(&proposed, "proposed", false, "Show original proposal evidence")
 	show.MarkFlagsMutuallyExclusive("receipt", "contract", "changeset")
-	root.AddCommand(show, releasePolicyCmd(&format), newReleaseVerificationCmd(&format, false), newReleaseVerificationCmd(&format, true), newAttestCmd(), newVerifyCheckCmd(&format), newRolloutCmd(&format))
+	root.AddCommand(show, releasePolicyCmd(&format), releasePlanCmd(&format), newReleaseVerificationCmd(&format, false), newReleaseVerificationCmd(&format, true), newAttestCmd(), newVerifyCheckCmd(&format), newRolloutCmd(&format))
 	return root
 }
 
