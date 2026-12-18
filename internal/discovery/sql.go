@@ -23,6 +23,26 @@ type SQLCoverage struct {
 
 const maxSQLSource = 2 << 20
 
+func skipSQLDir(name string) bool {
+	return skipDirs[name] || strings.HasPrefix(name, ".") || name == "tests" || name == "testdata" || name == "test"
+}
+
+// SQLSourcePath also filters tracked snapshots before any blobs are read.
+func SQLSourcePath(file string) bool {
+	switch path.Ext(file) {
+	case ".sql", ".go", ".rs", ".java":
+	default:
+		return false
+	}
+	dir, base := path.Split(file)
+	for part := range strings.SplitSeq(dir, "/") {
+		if skipSQLDir(part) {
+			return false
+		}
+	}
+	return !isTestFile(file) && !strings.HasSuffix(file, ".pb.go") && !strings.HasPrefix(base, ".") && (path.Ext(file) != ".java" || javaApplicationSource(file))
+}
+
 // SQLFiles is on demand only. Database credentials and query text must
 // never be part of an AutoDetectResult or travel to a remote service.
 func SQLFiles(ctx context.Context, tree fs.FS, visit func(string, []byte) bool) SQLCoverage {
@@ -38,17 +58,12 @@ func SQLFiles(ctx context.Context, tree fs.FS, visit func(string, []byte) bool) 
 			return nil
 		}
 		if d.IsDir() {
-			if file != "." && (skipDirs[d.Name()] || strings.HasPrefix(d.Name(), ".") || d.Name() == "tests" || d.Name() == "testdata" || d.Name() == "test") {
+			if file != "." && skipSQLDir(d.Name()) {
 				return fs.SkipDir
 			}
 			return nil
 		}
-		switch path.Ext(file) {
-		case ".sql", ".go", ".rs", ".java":
-		default:
-			return nil
-		}
-		if isTestFile(file) || strings.HasSuffix(file, ".pb.go") || strings.HasPrefix(d.Name(), ".") || (path.Ext(file) == ".java" && !javaApplicationSource(file)) {
+		if !SQLSourcePath(file) {
 			return nil
 		}
 		if !d.Type().IsRegular() {
@@ -110,8 +125,23 @@ func SQLReferences(file string, data []byte, q sqluse.Target, emit func(sqluse.S
 	}
 	complete := true
 	scan := func(s string, line int) {
-		if !strings.Contains(strings.ToLower(s), strings.ToLower(name)) {
+		lower := strings.ToLower(s)
+		if !strings.Contains(lower, strings.ToLower(name)) {
 			return
+		}
+		// A log message mentioning a table may include an apostrophe
+		// or an open parenthesis. Do not report it as malformed SQL.
+		leading := strings.TrimSpace(lower)
+		if !strings.HasPrefix(leading, "--") && !strings.HasPrefix(leading, "/*") && !strings.Contains(leading, ";") {
+			word, _, _ := strings.Cut(leading, " ")
+			if i := strings.IndexAny(word, "\t\r\n("); i >= 0 {
+				word = word[:i]
+			}
+			switch word {
+			case "select", "insert", "replace", "delete", "update", "create", "alter", "drop", "with":
+			default:
+				return
+			}
 		}
 		if !q.Scan(s, line, emit) {
 			complete = false

@@ -34,6 +34,10 @@ func plain(s string) bool {
 // Preserve quoted case. Keep delimiters inside a quoted name, value, comment
 // or dollar-quoted function body out of the token stream entirely.
 func lex(src string, line int, statement func([]token)) bool {
+	return statements(src, line, false, statement)
+}
+
+func statements(src string, line int, forwardOnly bool, statement func([]token)) bool {
 	if !utf8.ValidString(src) || strings.ContainsRune(src, 0) {
 		return false
 	}
@@ -58,7 +62,14 @@ func lex(src string, line int, statement func([]token)) bool {
 			if n < 0 {
 				n = len(src)
 			}
-			if depth == 0 && strings.HasPrefix(strings.TrimSpace(src[2:n]), "name:") {
+			comment := strings.TrimSpace(src[2:n])
+			if forwardOnly && depth == 0 && len(ts) == 0 {
+				switch strings.ToLower(comment) {
+				case "+goose down", "+migrate down", "migrate:down", "down":
+					return true
+				}
+			}
+			if depth == 0 && strings.HasPrefix(comment, "name:") {
 				flush()
 			}
 		case strings.HasPrefix(src, "/*"):

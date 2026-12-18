@@ -101,6 +101,10 @@ func repairTask(f BriefFinding) RepairTask {
 		t.Key = key
 	}
 	for _, e := range f.Evidence {
+		if f.Kind == "sql" && e.Base != "" {
+			t.Caller = e.Base
+			break
+		}
 		if e.Kind == "operation" && t.OperationKey() == "" && e.Operation != "" {
 			t.Examples = append(t.Examples, e.Operation)
 		}
@@ -136,7 +140,7 @@ func repairTask(f BriefFinding) RepairTask {
 		t.Test = "Send complete responses with the new value and a known value to the old client. Assert decoding and the selected branch in each case."
 	case "GO_RESPONSE_READER_FIRST", "NEW_ROUTE_CALL":
 		t.Order = "provider_first"
-	case "GO_RESPONSE_TYPE_CHANGED", "GO_RESPONSE_KEY_REMOVED", "GO_RESPONSE_KEY_MADE_OPTIONAL", "REGISTRATION_MISSING", "RESPONSE_FIELD_REMOVED", "RESPONSE_FIELD_MADE_OPTIONAL":
+	case "GO_RESPONSE_TYPE_CHANGED", "GO_RESPONSE_KEY_REMOVED", "GO_RESPONSE_KEY_MADE_OPTIONAL", "REGISTRATION_MISSING", "RESPONSE_FIELD_REMOVED", "RESPONSE_FIELD_MADE_OPTIONAL", "SQL_POSITIONAL_INSERT", "SQL_COLUMN_REMOVED":
 		t.Order = "consumer_first"
 	default:
 		if f.Kind == "breaking" && f.Direction == "response" {

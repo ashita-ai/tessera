@@ -213,6 +213,12 @@ func (p *Project) preflightReview(ctx context.Context, req mcp.PreflightRequest,
 }
 
 func preflightMatchesFinding(f BriefFinding, file string, line int, impact ImpactReport) bool {
+	if f.sql != nil {
+		// A baseline query may have moved or changed in the candidate.
+		// Only the migration coordinate is in the proposed revision.
+		path, number := splitFileLine(f.sql.Path)
+		return path == file && (line == 0 || number == line)
+	}
 	// A line that reads a different top-level key is still a caller of
 	// this operation. Keep the unrelated finding in the repository gate
 	// and other_findings. For a contract, require evidence that the field

@@ -92,9 +92,16 @@ func (p *Project) SQLContext(ctx context.Context, relation, column string, limit
 	if out.Coverage.Truncated || out.Coverage.Skipped+out.Coverage.Partial > 0 {
 		out.Unknowns = append(out.Unknowns, "Some source was skipped or only partially read. Counts cover retained sites.")
 	}
-	slices.SortFunc(out.Results, func(a, b SQLSite) int {
-		return cmp.Or(cmp.Compare(sqlRank(a), sqlRank(b)), strings.Compare(a.File, b.File), cmp.Compare(a.Line, b.Line), strings.Compare(a.Kind, b.Kind), strings.Compare(a.Relation, b.Relation), strings.Compare(a.Evidence, b.Evidence))
-	})
+	slices.SortFunc(out.Results, compareSQLSites)
+	var declarations int
+	for _, u := range out.Results {
+		if u.Kind == "declare" || u.Kind == "create_table" {
+			declarations++
+		}
+	}
+	if declarations > 1 {
+		out.Unknowns = append(out.Unknowns, sqlAmbiguity)
+	}
 	out.Total = len(out.Results)
 	start := min(offset, out.Total)
 	end := min(start+min(limit, 20), out.Total)
@@ -107,6 +114,12 @@ func (p *Project) SQLContext(ctx context.Context, relation, column string, limit
 		out.NextAction = "Check schema qualifiers, generated clients and query construction. No matches cannot establish safety."
 	}
 	return out, ctx.Err()
+}
+
+const sqlAmbiguity = "Multiple declarations match. Assign each client to its database before relying on the listed sites."
+
+func compareSQLSites(a, b SQLSite) int {
+	return cmp.Or(cmp.Compare(sqlRank(a), sqlRank(b)), strings.Compare(a.File, b.File), cmp.Compare(a.Line, b.Line), strings.Compare(a.Kind, b.Kind), strings.Compare(a.Relation, b.Relation), strings.Compare(a.Evidence, b.Evidence))
 }
 
 func sqlRank(row SQLSite) int {

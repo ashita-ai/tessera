@@ -86,6 +86,10 @@ func (b *Brief) summarizeRules() {
 }
 
 type BriefCoverage struct {
+	SQLFiles            int    `json:"sql_files,omitempty"`
+	SQLChanges          int    `json:"sql_column_changes,omitempty"`
+	SQLFindings         int    `json:"sql_advisories,omitempty"`
+	SQLPartial          bool   `json:"sql_partial,omitempty"`
 	ErrorBranches       int    `json:"go_error_branch_changes,omitempty"`
 	HandlersCompared    int    `json:"go_handlers_compared,omitempty"`
 	SharedComponents    int    `json:"shared_component_gaps,omitempty"`
@@ -127,27 +131,29 @@ const (
 )
 
 type BriefFinding struct {
-	queueUses    map[reviewOperation]bool
-	testLiteral  string
-	codecLinks   []codecLink
-	goIssue      *wire.Issue
-	PossibleMove *discovery.RouteMove `json:"possible_move,omitempty"`
-	Watch        *WatchArguments      `json:"watch_arguments,omitempty"`
-	Reference    *ReferenceSites      `json:"unresolved_reference,omitempty"`
-	Partial      *PartialReview       `json:"partial_review,omitempty"`
-	FieldTest    *wire.Witness        `json:"field_test,omitempty"`
-	priority     int
-	ID           string          `json:"id"`
-	Kind         string          `json:"kind"`
-	Rule         string          `json:"rule"`
-	Summary      string          `json:"summary"`
-	Action       string          `json:"action"`
-	Path         string          `json:"path,omitempty"`
-	Operation    string          `json:"operation,omitempty"`
-	Direction    string          `json:"direction,omitempty"`
-	Field        string          `json:"field_path,omitempty"`
-	Evidence     []BriefEvidence `json:"evidence,omitempty"`
-	More         int             `json:"other_evidence,omitempty"`
+	SQLDefinitions []string `json:"possible_sql_declarations,omitempty"`
+	sql            *SQLFinding
+	queueUses      map[reviewOperation]bool
+	testLiteral    string
+	codecLinks     []codecLink
+	goIssue        *wire.Issue
+	PossibleMove   *discovery.RouteMove `json:"possible_move,omitempty"`
+	Watch          *WatchArguments      `json:"watch_arguments,omitempty"`
+	Reference      *ReferenceSites      `json:"unresolved_reference,omitempty"`
+	Partial        *PartialReview       `json:"partial_review,omitempty"`
+	FieldTest      *wire.Witness        `json:"field_test,omitempty"`
+	priority       int
+	ID             string          `json:"id"`
+	Kind           string          `json:"kind"`
+	Rule           string          `json:"rule"`
+	Summary        string          `json:"summary"`
+	Action         string          `json:"action"`
+	Path           string          `json:"path,omitempty"`
+	Operation      string          `json:"operation,omitempty"`
+	Direction      string          `json:"direction,omitempty"`
+	Field          string          `json:"field_path,omitempty"`
+	Evidence       []BriefEvidence `json:"evidence,omitempty"`
+	More           int             `json:"other_evidence,omitempty"`
 }
 
 // Target and CandidateRead refer to the candidate (including its deployment probes).
@@ -1011,6 +1017,7 @@ func (r *Report) fullBrief(page BriefPage, failWire bool) (Brief, bool) {
 		}
 	}
 	b.wireScan(r)
+	b.sqlReview(r.SQL)
 	b.callerCoverage(r)
 	b.routes(r)
 	if s := r.ServerScan; s != nil {

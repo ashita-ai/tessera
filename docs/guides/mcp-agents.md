@@ -256,6 +256,14 @@ The scanner recognizes simple SQL statements in `.sql` files, Go and Rust litera
 
 These are static candidates. A matching name in two projects can refer to entirely separate databases. Confirm the target, test the old client against the proposed migration and the new client against the previous schema, and assert returned values. A passing repository gate gives no assurance about SQL.
 
+#### Review a proposed migration
+
+After editing, run `tessera_review` or `tessera review -f brief`. Stage new migrations first. The full review compares tracked `.sql` edits with the base commit. It looks for new column drops and renames in simple `ALTER TABLE` statements and changes to explicit column lists in matching `CREATE TABLE` statements. A new column can produce `SQL_POSITIONAL_INSERT` if old code inserts values by position. Removing an entire migration file does not imply a deployed drop.
+
+The finding path points to the proposed migration. Each `evidence[].base` points into the **previous commit or selected baseline**, even when the same edit also updated the client. Follow `finding_id` for more evidence. A mapping, wildcard or ambiguous join needs confirmation. If `possible_sql_declarations` lists competing definitions, verify which database each client uses. `tessera_repair` offers a rollout check.
+
+Review considers up to 128 edited scripts, 32 column changes and 256 sites per lookup. Check `coverage.sql_partial` for skipped inputs or limits. It ignores `.down.sql` and conventional Goose, sql-migrate and dbmate rollback sections. It does not replay migration history, prove that the DDL is valid, or check type changes and constraints. A drop followed by an addition of the same column in one file can still affect values and indexes. SQL advisories leave both the default and freeze gates unchanged.
+
 ### Check a queue or topic
 
 Use `tessera_context` to find the exact operation, then ask `tessera_plan` for the publisher and its possible subscribers.
