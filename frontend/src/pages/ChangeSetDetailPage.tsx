@@ -8,6 +8,7 @@ import { StatusBadge } from "@/components/shared/Badges";
 import { ConsumerResponse } from "@/components/diff/ConsumerResponse";
 import { ConsumerMigrationPlan } from "@/components/diff/ConsumerMigrationPlan";
 import { InterfaceChangeCard } from "@/components/diff/DiffViewer";
+import { ReleaseRecord } from "@/components/diff/ReleaseRecord";
 import { ReviewPrompt } from "@/components/diff/ReviewPrompt";
 import { ReviewRebase } from "@/components/diff/ReviewRebase";
 import { EmptyState, Skeleton } from "@/components/shared/EmptyState";
@@ -349,6 +350,12 @@ function ChangeSetReview({ id }: { id: string }) {
       )}
 
       {/* Main Layout: Diff Viewer + Downstream Acknowledgments */}
+      <ReleaseRecord
+        key={data.publication_receipt?.id ?? data.proposal_receipt?.id}
+        review={cs.id}
+        proposal={data.proposal_receipt}
+        publication={data.publication_receipt}
+      />
       <div className="grid gap-5 xl:grid-cols-[minmax(0,1fr)_390px]">
         {/* Protocol-Native Diff Viewer */}
         <div className="space-y-4">

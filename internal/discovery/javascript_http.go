@@ -1842,7 +1842,8 @@ func analyzeJSHTTP(sig *codeSignals, path, content string) string {
 					}
 				}
 			}
-			jsonHelper := readJSON && fetchArgs != 0 && callScope.lookup(t.value).returnsJSON
+			// A third argument opts into a potentially different decoder.
+			jsonHelper := readJSON && fetchArgs != 0 && len(parts) <= 2 && callScope.lookup(t.value).returnsJSON
 			if readable && !generatedSDK && (jsonHelper || axiosClient || directFetch && t.value == "fetch") {
 				if clientCalls == nil {
 					clientCalls = map[int]jsClientTarget{}

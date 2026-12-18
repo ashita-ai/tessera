@@ -362,17 +362,7 @@ func (b jsClientBinding) fields(file string) []ResponseRead {
 		if len(end) == 0 || end[0].literal || end[0].skipped {
 			return reads
 		}
-		switch end[0].value {
-		case ")", "]", ";", ",", "}", "(":
-		case "?":
-			if !startsTokens(end, "?", "?") {
-				return reads
-			}
-		case "&":
-			if !startsTokens(end, "&", "&") {
-				return reads
-			}
-		default:
+		if !jsClientReadEnd(end) || i >= 2 && (startsTokens(tokens[i-2:], "+", "+") || startsTokens(tokens[i-2:], "-", "-")) {
 			return reads
 		}
 		if i > 0 && (startsTokens(tokens[i-1:], "delete") || startsTokens(tokens[i-1:], "new")) {
@@ -383,4 +373,21 @@ func (b jsClientBinding) fields(file string) []ResponseRead {
 		reads = append(reads, read)
 	}
 	return reads
+}
+
+// A consumed value can be an operand. Do not count assignments or updates
+// as field reads, or trace through them to subsequent uses of a local value.
+func jsClientReadEnd(end []jsToken) bool {
+	op := end[0].value
+	switch op {
+	case ")", "]", ";", ",", "}", "(":
+		return true
+	case "?", "&", "|":
+		return startsTokens(end, op, op) && !startsTokens(end, op, op, "=")
+	case "+", "-", "*", "/", "%":
+		return !startsTokens(end, op, "=") && !startsTokens(end, op, op)
+	case "=", "!":
+		return startsTokens(end, op, "=")
+	}
+	return false
 }

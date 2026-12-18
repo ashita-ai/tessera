@@ -127,6 +127,9 @@ func (s *Server) buildRouter() http.Handler {
 	mux.HandleFunc("POST /api/v1/services/{id}/publish", s.handlePublishService)
 	mux.HandleFunc("GET /api/v1/interfaces/{id}/contracts", s.handleListContracts)
 	mux.HandleFunc("GET /api/v1/contracts/{id}", s.handleGetContract)
+	mux.HandleFunc("GET /api/v1/contracts/{contract}/release", s.handleGetReceipt)
+	mux.HandleFunc("GET /api/v1/changesets/{review}/release", s.handleGetReceipt)
+	mux.HandleFunc("GET /api/v1/releases/{receipt}", s.handleGetReceipt)
 	mux.HandleFunc("POST /api/v1/diff", s.handleStatelessDiff)
 
 	// Service Topology, Blast Radius, Drift & Dependencies

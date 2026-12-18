@@ -31,21 +31,24 @@ type InterfaceSubmission struct {
 
 // PublishInput submits one or more interface updates atomically for a service (e.g. a PR).
 type PublishInput struct {
-	CheckToken  string                `json:"check_token,omitempty"`
-	ServiceID   string                `json:"service_id"`
-	Title       string                `json:"title,omitempty"`
-	Description string                `json:"description,omitempty"`
-	SourceRef   string                `json:"source_ref,omitempty"` // PR URL, branch, or commit SHA
-	CommitSHA   string                `json:"commit_sha,omitempty"`
-	Actor       string                `json:"actor,omitempty"`
-	ActorType   string                `json:"actor_type,omitempty"` // human | agent | system
-	Force       bool                  `json:"force,omitempty"`
-	ForceReason string                `json:"force_reason,omitempty"`
-	Interfaces  []InterfaceSubmission `json:"interfaces"`
+	IncludeEvidence bool                  `json:"include_evidence,omitempty"`
+	CheckToken      string                `json:"check_token,omitempty"`
+	ServiceID       string                `json:"service_id"`
+	Title           string                `json:"title,omitempty"`
+	Description     string                `json:"description,omitempty"`
+	SourceRef       string                `json:"source_ref,omitempty"` // PR URL, branch, or commit SHA
+	CommitSHA       string                `json:"commit_sha,omitempty"`
+	Actor           string                `json:"actor,omitempty"`
+	ActorType       string                `json:"actor_type,omitempty"` // human | agent | system
+	Force           bool                  `json:"force,omitempty"`
+	ForceReason     string                `json:"force_reason,omitempty"`
+	Interfaces      []InterfaceSubmission `json:"interfaces"`
 }
 
 // CheckResult is the dry-run compatibility + live-traffic blast-radius verdict (used by PR gates & MCP).
 type CheckResult struct {
+	baselineIDs      map[string]string        // interface name to active contract at the decision, before publication
+	Evidence         *ReleaseEvidence         `json:"evidence,omitempty"`
 	CheckToken       string                   `json:"check_token"`
 	MissingBaselines []string                 `json:"missing_baselines,omitempty"`
 	CoverageGaps     []string                 `json:"coverage_gaps,omitempty"`
@@ -61,6 +64,7 @@ type CheckResult struct {
 
 // PublishResult reports whether the submission auto-published contracts or opened a blocking ChangeSet.
 type PublishResult struct {
+	Receipt          *ReceiptRef              `json:"receipt,omitempty"`
 	Action           string                   `json:"action"` // "published", "proposal_created", "proposal_existing", "no_change", "force_published"
 	Contracts        []domain.Contract        `json:"contracts,omitempty"`
 	ChangeSet        *domain.ChangeSet        `json:"changeset,omitempty"`
@@ -106,7 +110,11 @@ func (c *Coordinator) Check(ctx context.Context, in PublishInput) (*CheckResult,
 		if err != nil {
 			return nil, err
 		}
-		return snapshot.check(ctx, svc, in, true)
+		result, err := snapshot.check(ctx, svc, in, true)
+		if result != nil && !in.IncludeEvidence {
+			result.Evidence = nil
+		}
+		return result, err
 	})
 }
 
@@ -121,6 +129,7 @@ func (c *Coordinator) check(ctx context.Context, svc *domain.Service, in Publish
 	var missingBaselines []string
 	var unreadable []string
 	var inputs []checkedInput
+	baselineIDs := map[string]string{}
 
 	for _, sub := range in.Interfaces {
 		sub.InterfaceName = strings.TrimSpace(sub.InterfaceName)
@@ -147,6 +156,7 @@ func (c *Coordinator) check(ctx context.Context, svc *domain.Service, in Publish
 		if err != nil {
 			return nil, err
 		}
+		baselineIDs[sub.InterfaceName] = activeID(activeContract)
 		if sub.ExpectedContractID != nil && *sub.ExpectedContractID != activeID(activeContract) {
 			return nil, domain.Conflict("CHECK_STALE", fmt.Sprintf("The active contract for %q changed since you opened it. Review the latest version and check your edits again.", sub.InterfaceName))
 		}
@@ -330,6 +340,7 @@ func (c *Coordinator) check(ctx context.Context, svc *domain.Service, in Publish
 	}
 
 	result := &CheckResult{
+		baselineIDs:      baselineIDs,
 		MissingBaselines: missingBaselines,
 		CoverageGaps:     evidence.gaps,
 		ServiceID:        svc.ID,
@@ -348,6 +359,13 @@ func (c *Coordinator) check(ctx context.Context, svc *domain.Service, in Publish
 		}
 		result.CheckToken = token
 	}
+	// Keep live samples out of the optimistic token. The approval list,
+	// conditions, migration steps and gaps above still bind it.
+	evidence.release.HasActiveDependencies = evidence.hasDependencies
+	evidence.release.HasObservedTraffic = evidence.hasTraffic
+	evidence.release.UnknownCallers = unknownCallers
+	evidence.release.UnreadableBaselines = unreadable
+	result.Evidence = &evidence.release
 	return result, nil
 }
 
@@ -472,7 +490,8 @@ func (c *Coordinator) publish(ctx context.Context, svc *domain.Service, in Publi
 			return &PublishResult{Action: "proposal_existing", ChangeSet: existing, AffectedServices: existing.AffectedServices,
 				Summary: fmt.Sprintf("Identical ChangeSet %s is already pending", existing.ID)}, nil
 		}
-		if err := c.createReview(ctx, cs, actor, actorType, ""); err != nil {
+		ref, err := c.createReview(ctx, svc, cs, check, actor, actorType, "")
+		if err != nil {
 			return nil, err
 		}
 		summary := fmt.Sprintf("Created ChangeSet %s awaiting %d consumer approval(s)", cs.ID, len(cs.AffectedServices))
@@ -480,7 +499,7 @@ func (c *Coordinator) publish(ctx context.Context, svc *domain.Service, in Publi
 			summary = check.Summary
 		}
 		return &PublishResult{
-			Action:           "proposal_created",
+			Action: "proposal_created", Receipt: ref,
 			ChangeSet:        cs,
 			AffectedServices: cs.AffectedServices,
 			Summary:          summary,
@@ -500,7 +519,7 @@ func (c *Coordinator) publish(ctx context.Context, svc *domain.Service, in Publi
 		auditAction = "contract.force_published"
 	}
 
-	if err := c.store.AppendAuditEvent(ctx, &domain.AuditEvent{
+	ref, err := c.recordRelease(ctx, svc, "", in.CommitSHA, check, changes, contracts, &domain.AuditEvent{
 		EntityType: "service",
 		EntityID:   svc.ID,
 		Action:     auditAction,
@@ -515,12 +534,13 @@ func (c *Coordinator) publish(ctx context.Context, svc *domain.Service, in Publi
 			"compatibility_modes": publishedModes(changes),
 			"replaced_baselines":  replacedBaselines(changes),
 		},
-	}); err != nil {
+	})
+	if err != nil {
 		return nil, err
 	}
 
 	return &PublishResult{
-		Action:           action,
+		Action: action, Receipt: ref,
 		Contracts:        contracts,
 		AffectedServices: check.AffectedServices,
 		Summary:          fmt.Sprintf("Published %d contract(s) for %s", len(contracts), svc.Name),

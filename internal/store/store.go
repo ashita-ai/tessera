@@ -35,6 +35,23 @@ type AuditFilter struct {
 	Offset     int
 }
 
+// ReleaseRecord stores the exact serialized bytes alongside their digest.
+// Receipt and audit event share an ID and are committed together.
+type ReleaseRecord struct {
+	ID          string
+	ChangeSetID string
+	Phase       string
+	SHA256      string
+	Document    string
+}
+
+type ReleaseLookup struct {
+	ID          string
+	ContractID  string
+	ChangeSetID string
+	Phase       string
+}
+
 // DiscoverySnapshot contains only inferred evidence. Declarations and measured
 // traffic have independent lifetimes and are never retired on a rescan.
 type DiscoverySnapshot struct {
@@ -152,6 +169,8 @@ type Store interface {
 	// Audit Log (append-only)
 	AppendAuditEvent(ctx context.Context, ev *domain.AuditEvent) error
 	ListAuditEvents(ctx context.Context, f AuditFilter) ([]domain.AuditEvent, error)
+	AppendRelease(ctx context.Context, record ReleaseRecord, contractIDs []string) error
+	GetRelease(ctx context.Context, lookup ReleaseLookup) (*ReleaseRecord, error)
 
 	// API Keys
 	CreateAPIKey(ctx context.Context, k *domain.APIKey) error

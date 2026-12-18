@@ -32,7 +32,7 @@ var ErrReviewRequired = errors.New("consumer review required")
 
 func newCheckCmd() *cobra.Command {
 	var opts submissionOptions
-	var requireBaseline bool
+	var requireBaseline, includeEvidence bool
 
 	cmd := &cobra.Command{
 		Use:     "check",
@@ -44,10 +44,13 @@ func newCheckCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			payload := coordinator.PublishInput{Interfaces: subs}
+			payload := coordinator.PublishInput{Interfaces: subs, IncludeEvidence: includeEvidence}
 			var res coordinator.CheckResult
 			if err := serverJSON(cmd.Context(), http.MethodPost, opts.serverURL, opts.apiKey, opts.servicePath(svc, "check"), payload, &res); err != nil {
 				return err
+			}
+			if includeEvidence && res.Evidence == nil {
+				return fmt.Errorf("no release evidence returned. Check the server version")
 			}
 			missing := requireBaseline && enforceBaselines(&res, subs)
 			switch opts.format {
@@ -59,6 +62,9 @@ func newCheckCmd() *cobra.Command {
 				printCheckMarkdown(cmd.OutOrStdout(), res)
 			default:
 				printCheckTable(cmd.OutOrStdout(), res)
+			}
+			if includeEvidence && opts.format != "json" {
+				printReleaseEvidence(cmd.OutOrStdout(), res.Evidence)
 			}
 			if missing {
 				return ErrMissingBaseline
@@ -73,6 +79,7 @@ func newCheckCmd() *cobra.Command {
 		},
 	}
 	opts.bind(cmd)
+	cmd.Flags().BoolVar(&includeEvidence, "evidence", false, "Show declared, static and observed evidence behind this check")
 	cmd.Flags().BoolVar(&requireBaseline, "require-baseline", false, "Fail if any submitted interface lacks an active contract for comparison")
 	return cmd
 }
@@ -171,6 +178,9 @@ func newPublishCmd() *cobra.Command {
 				return writeJSON(cmd.OutOrStdout(), res)
 			}
 			fmt.Fprintf(cmd.OutOrStdout(), "Action:  %s\nSummary: %s\n", res.Action, res.Summary)
+			if res.Receipt != nil {
+				fmt.Fprintf(cmd.OutOrStdout(), "Receipt %s  SHA256 %s\n", res.Receipt.ID, res.Receipt.SHA256)
+			}
 			if res.ChangeSet != nil {
 				if base := strings.TrimRight(opts.serverURL, "/"); displayableServer.MatchString(base) {
 					fmt.Fprintf(cmd.OutOrStdout(), "Review and respond at %s/changesets/%s\n", base, res.ChangeSet.ID)

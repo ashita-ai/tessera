@@ -615,7 +615,7 @@ curl -sS http://127.0.0.1:9440/mcp -H 'Content-Type: application/json' \
   -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"tessera_inspect_service","arguments":{"service":"orders-api"}}}'
 ```
 
-The same seven tools are available over stdio with `tessera mcp --db sqlite:///absolute/path/to/tessera.db`. Without `--local` or `--db`, the process uses `DATABASE_URL` or `sqlite://./tessera.db`. Opening the store can create a database and run migrations. Prefer the server endpoint for a shared deployment. An empty database has no imported topology.
+The same server tools are available over stdio with `tessera mcp --db sqlite:///absolute/path/to/tessera.db`. Without `--local` or `--db`, the process uses `DATABASE_URL` or `sqlite://./tessera.db`. Opening the store can create a database and run migrations. Prefer the server endpoint for a shared deployment. An empty database has no imported topology.
 
 ### Available MCP tools
 
@@ -627,7 +627,12 @@ The same seven tools are available over stdio with `tessera mcp --db sqlite:///a
 | `tessera_check_contract` | Dry-run one `service`, `interface_name`, `protocol` and complete `raw_spec`. Use `openapi`, `grpc` or `graphql`. For edits, pass `require_baseline: true` and the inspection's `active_contract_id` as `expected_contract_id`. Reinspect on `CHECK_STALE`. |
 | `tessera_drift_report` | Compare observations with expectations across the fleet or one `service`. Check instrumentation coverage before acting on inactivity. |
 | `tessera_pending_changesets` | Page with `limit` and `offset`. For one `service`, set `include_consumer: true` to include proposals where it is downstream. |
+| `tessera_release` | Explain a publication by `contract_id` or `changeset_id`. Pass `phase: "proposed"` with a ChangeSet ID for its original snapshot. Use `receipt_id` to replay a specific record. |
 | `tessera_get_changeset` | Pass `changeset_id` and `action_only: true` for the current question and verification step. Omit the flag to inspect responses, migration steps and conflicts. |
+
+For a dry run, add `include_evidence: true` to `tessera_check_contract` for up to ten decision rows. Check `omitted_rows`. For recorded decisions, start with `tessera_release`. It pages through five rows at a time. Filter evidence with exact `operation`, `interface_id` or `consumer_id`. Switch `section` to `obligations` for approvals, `interfaces` for versions and source hashes, or `coverage_gaps` for unmatched traffic on broken operations. Only `obligations` also accepts a consumer filter. Replay `next_arguments` unchanged to keep the receipt ID and digest pinned. The `required` and `unmet` counts always cover the entire decision, even on an empty filtered page.
+
+A proposal records the initial state. Use `tessera_get_changeset` for current work. A historical approval cannot authorize a later change. Preserve `overridden` as an override and distinguish recorded approvals without credentials. Multiple evidence rows can refer to the same call. Never sum them or identify callers from anonymous server traffic. [How to read release evidence](../concepts/changesets.md#release-evidence)
 
 Use an exact service ID, or add `environment` when a name is ambiguous. Set `compact: true` on contract checks and both ChangeSet tools to leave out raw spec bodies. Check `missing_baselines`, `coverage_gaps`, affected services and policy together before reporting `safe_to_ship`. An explicit consumer release condition can require approval even for a compatible edit. Read `requires_proposal` and `affected_services[].requirements` before advising a release. These tools inspect and simulate. Publication and approvals use the [review workflow](../concepts/changesets.md).
 

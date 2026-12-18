@@ -529,6 +529,23 @@ func (s *Server) handleGetContract(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, c)
 }
 
+func (s *Server) handleGetReceipt(w http.ResponseWriter, r *http.Request) {
+	q := store.ReleaseLookup{ID: r.PathValue("receipt"), ContractID: r.PathValue("contract"), ChangeSetID: r.PathValue("review")}
+	if phases, ok := r.URL.Query()["phase"]; ok {
+		if len(phases) != 1 || phases[0] == "" {
+			writeErr(w, domain.InvalidInput("provide exactly one release phase"))
+			return
+		}
+		q.Phase = phases[0]
+	}
+	result, err := s.coordinator.GetReceipt(r.Context(), q)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, result)
+}
+
 func (s *Server) handleStatelessDiff(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		Protocol          domain.Protocol           `json:"protocol"`

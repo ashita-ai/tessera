@@ -7,27 +7,49 @@ import (
 	"github.com/ashita-ai/tessera/internal/domain"
 )
 
-// A finding scoped to another operation does not trigger operation review.
-// An interface-wide or unscoped edit (including SPEC_UPDATED) cannot establish
-// independence. Preserve the consumer's veto in that case.
-func conditionMatches(trigger domain.ReleaseTrigger, operation string, changes []domain.DiffChange) bool {
+// Index each diff once. A finding on another operation cannot trigger
+// operation review. An unscoped edit (including SPEC_UPDATED) cannot
+// establish independence, so it must preserve the consumer's veto.
+type changeScope struct {
+	iface, name string
+	all         bool
+	operations  map[string]bool
+}
+
+func indexChanges(changes []domain.InterfaceChange) []changeScope {
+	var scopes []changeScope
 	for _, ch := range changes {
-		if trigger == domain.ReviewInterface || ch.Operation == operation || slices.Contains(ch.AffectedOperations, operation) ||
-			(ch.Operation == "" && len(ch.AffectedOperations) == 0) {
-			return true
+		if ch.InterfaceID == "" || len(ch.Diff.Changes) == 0 {
+			continue
 		}
+		s := changeScope{iface: ch.InterfaceID, name: ch.InterfaceName, operations: map[string]bool{}}
+		for _, d := range ch.Diff.Changes {
+			if d.Operation == "" && len(d.AffectedOperations) == 0 {
+				s.all = true
+				break
+			}
+			if d.Operation != "" {
+				s.operations[d.Operation] = true
+			}
+			for _, op := range d.AffectedOperations {
+				s.operations[op] = true
+			}
+		}
+		scopes = append(scopes, s)
 	}
-	return false
+	return scopes
+}
+
+func (s changeScope) includes(op string) bool {
+	return s.all || s.operations[op]
 }
 
 // Match a condition against its original, explicitly scoped declaration.
 // Inferred matches and projection filtering cannot broaden or retire it.
-func reviewRequirements(deps []domain.ServiceDependency, changes []domain.InterfaceChange) map[string][]domain.ReviewRequirement {
-	scopes := make(map[string]domain.InterfaceChange, len(changes))
+func reviewRequirements(deps []domain.ServiceDependency, changes []changeScope) map[string][]domain.ReviewRequirement {
+	scopes := make(map[string]changeScope, len(changes))
 	for _, ch := range changes {
-		if ch.InterfaceID != "" && len(ch.Diff.Changes) > 0 {
-			scopes[ch.InterfaceID] = ch
-		}
+		scopes[ch.iface] = ch
 	}
 	out := map[string][]domain.ReviewRequirement{}
 	for _, dep := range deps {
@@ -36,13 +58,13 @@ func reviewRequirements(deps []domain.ServiceDependency, changes []domain.Interf
 			continue
 		}
 		ch, ok := scopes[dep.InterfaceID]
-		if !ok || !conditionMatches(rule.Trigger, dep.OperationKey, ch.Diff.Changes) {
+		if !ok || (rule.Trigger != domain.ReviewInterface && !ch.includes(dep.OperationKey)) {
 			continue
 		}
 		fields := slices.Clone(dep.UsedFields)
 		slices.Sort(fields)
 		out[dep.ConsumerServiceID] = append(out[dep.ConsumerServiceID], domain.ReviewRequirement{
-			ReleaseCondition: *rule, DependencyID: dep.ID, InterfaceID: dep.InterfaceID, InterfaceName: ch.InterfaceName,
+			ReleaseCondition: *rule, DependencyID: dep.ID, InterfaceID: dep.InterfaceID, InterfaceName: ch.name,
 			Operation: dep.OperationKey, UsedFields: slices.Compact(fields),
 		})
 	}

@@ -131,6 +131,14 @@ func TestInspectThenCheck(t *testing.T) {
 	if result.SafeToShip || !result.RequiresProposal || len(result.AffectedServices) != 1 || result.AffectedServices[0].ServiceID != client.ID || len(result.AffectedServices[0].MigrationSteps) == 0 || strings.Contains(text, "type Query") {
 		t.Fatalf("check did not identify consumer: %s", text)
 	}
+	if result.Evidence != nil {
+		t.Fatal("unexpected evidence in compact check")
+	}
+	args["include_evidence"] = true
+	call(t, s, "tessera_check_contract", args, &result)
+	if result.Evidence == nil || len(result.Evidence.Rows) != 2 || result.Evidence.Retired != 1 {
+		t.Fatal(result.Evidence)
+	}
 	args["expected_contract_id"] = "superseded"
 	if text := call(t, s, "tessera_check_contract", args, nil); !strings.Contains(text, "CHECK_STALE") {
 		t.Errorf("stale baseline: %s", text)
@@ -175,6 +183,34 @@ func TestInspectThenCheck(t *testing.T) {
 	call(t, s, "tessera_get_changeset", map[string]any{"changeset_id": pending[0].ID}, &review)
 	if review.ChangeSet.Changes[0].RawSpec != candidate {
 		t.Fatal("compact read mutated original")
+	}
+	id := proposal.ChangeSet.ID
+	call(t, s, "tessera_release", map[string]any{"changeset_id": id}, nil)
+	var p releasePage
+	first := call(t, s, "tessera_release", map[string]any{"changeset_id": id, "phase": "proposed", "consumer_id": client.ID, "operation": "Query.sku", "limit": 1}, &p)
+	if p.Decision != "pending" || p.Unmet != 1 || p.Matched != 2 || len(p.Items) != 1 || p.Next["expected_sha256"] != proposal.Receipt.SHA256 || p.Next["receipt_id"] != proposal.Receipt.ID || strings.Contains(first, "type Query") {
+		t.Fatal(first)
+	}
+	_, contracts, err := s.coordinator.Acknowledge(ctx, id, client.ID, domain.AckApproved, "consumer", "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var second releasePage
+	call(t, s, "tessera_release", p.Next, &second)
+	if second.Receipt != p.Receipt || second.Offset != 1 || second.Next != nil || second.Unmet != 1 {
+		t.Fatal(second)
+	}
+	var release releasePage
+	call(t, s, "tessera_release", map[string]any{"contract_id": contracts[0].ID, "section": "obligations"}, &release)
+	if release.Unmet != 0 || release.Required != 1 || release.Decision != "approved" || release.UnauthenticatedApprovals != 1 || release.Proposal == nil || *release.Proposal != p.Receipt {
+		t.Fatal(release)
+	}
+	for _, invalid := range []map[string]any{
+		{}, {"receipt_id": p.Receipt.ID, "changeset_id": id}, {"receipt_id": p.Receipt.ID, "phase": "proposed"},
+		{"changeset_id": id, "expected_sha256": p.Receipt.SHA256}, {"changeset_id": id, "section": "obligations", "operation": "Query.sku"},
+		{"receipt_id": p.Receipt.ID, "section": "interfaces", "consumer_id": client.ID},
+	} {
+		call(t, s, "tessera_release", invalid, nil)
 	}
 }
 
