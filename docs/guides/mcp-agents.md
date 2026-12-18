@@ -755,6 +755,20 @@ key when available and omits the original span path. A `declaration_id` links
 an observation to the declaration that covers it. None of these links alone
 proves a client read a field or approved a proposal.
 
+Shared MCP map, inspection, blast radius and drift results use active
+contract keys for observed calls. When a span cannot be resolved to one
+key, look for `*` on an observed link or a missing operation in a detail
+row. Check the original observation in a trusted environment. Tessera
+keeps the traffic and caller evidence, including shadow operation counts.
+These responses cannot identify which customer made a request.
+
+For a new interface-wide review, an unmatched observation produces a
+usage check tied to its `unresolved_dependency_id`. Replacing that link
+requires review even if the number of calls stays the same. These display
+rules leave persisted telemetry and earlier review records intact. Older
+proposals may still contain observed paths. Check those records before
+sharing them.
+
 ### Preview a change before editing
 
 Suppose you plan to remove `currency` from an order response. Start with

@@ -186,13 +186,22 @@ func (c *Coordinator) computeAffectedServices(ctx context.Context, producerServi
 			if agg == nil {
 				agg = aggregate(dep.ConsumerServiceID)
 			}
+			// A service-wide change can require review for an observed
+			// path absent from the catalog. Bind the step to the evidence
+			// identity without ever persisting the path as an operation.
+			unresolved := ""
+			if key == "" && dep.Source == domain.SourceOTLP {
+				unresolved = dep.ID
+				op = "*"
+			}
 			agg.ops[op] = true
 			step := domain.MigrationStep{
-				InterfaceName: candidate.name, Operation: op, Code: ch.Code, Path: ch.Path,
+				UnresolvedDependencyID: unresolved,
+				InterfaceName:          candidate.name, Operation: op, Code: ch.Code, Path: ch.Path,
 				FieldPath: ch.FieldPath, Message: ch.Message, Action: consumerAction(ch),
 			}
 			evidence := agg.steps[step]
-			evidence.specific = evidence.specific || identifiesOperation(dep)
+			evidence.specific = evidence.specific || (unresolved == "" && identifiesOperation(dep))
 			if dep.Source == domain.SourceStatic && dep.OperationKey != "*" && dep.CallSite != "" && (evidence.site == "" || dep.CallSite < evidence.site) {
 				evidence.site = dep.CallSite
 			}
