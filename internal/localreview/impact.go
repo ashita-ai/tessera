@@ -21,7 +21,7 @@ import (
 // Only immutable, pinned projects reuse an impact index. Hold coordinates
 // and identifiers, never the source tree, documents or parser diagnostics.
 type impactIndex struct {
-	statusWrites  map[string][]discovery.GoStatusWrite
+	statusWrites  map[string][]discovery.HTTPStatusWrite
 	components    openapi.ComponentIndex
 	dynamic       map[string]*DynamicPath
 	hits          map[reviewOperation]*ImpactHit
@@ -289,9 +289,9 @@ func buildImpactIndex(tree fs.FS, found *discovery.AutoDetectResult, queries []i
 			locations = append(locations, loc)
 		}
 	}
-	spans, statuses := discovery.GoRouteStatusWrites(tree, locations)
+	spans, pySpans, statuses := discovery.RouteStatusWrites(tree, locations)
 	python := map[string][]discovery.HandlerSpan{}
-	for loc, span := range discovery.PythonRouteSpans(tree, locations) {
+	for loc, span := range pySpans {
 		spans[loc] = span
 		python[span.File] = append(python[span.File], span)
 	}

@@ -159,6 +159,32 @@ func setup(){
 		if h.WriteCount != 11 || (q != "" && (len(h.PossibleWrites) != 8 || h.PossibleWrites[0].Status != 500)) || (q == "" && len(h.PossibleWrites) != 0) {
 			t.Fatal(h)
 		}
+		if q == "" {
+			if h.NextWrites != nil {
+				t.Fatal(h)
+			}
+			continue
+		}
+		if h.NextWrites["traffic_id"] != a.ID || h.NextWrites["write_group"] != 1 || h.NextWrites["offset"] != 8 {
+			t.Fatal(h.NextWrites)
+		}
+		page, err := p.CompareTraffic(t.Context(), mcp.TrafficComparisonRequest{ID: a.ID, WriteGroup: 1, Offset: 8, Limit: 1})
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := page.(TrafficWritePage)
+		if got.ID != a.ID || got.Operation != h.Operation || got.Registration != h.Registration || got.WriteCount != 11 || got.Offset != 8 || got.Next != nil || len(got.Writes) != 3 || got.Writes[0].Line != 12 || got.Writes[2].Line != 14 {
+			t.Fatal(got)
+		}
+	}
+	for _, req := range []mcp.TrafficComparisonRequest{
+		{ID: a.ID, WriteGroup: 2, Limit: 1},
+		{ID: a.ID, WriteGroup: 1, Offset: 11, Limit: 1},
+		{ID: "stale", WriteGroup: 1, Offset: 8, Limit: 1},
+	} {
+		if _, err := p.CompareTraffic(t.Context(), req); err == nil {
+			t.Fatal(req)
+		}
 	}
 }
 

@@ -44,7 +44,7 @@ func ok(w h.ResponseWriter, r *h.Request) { w.WriteHeader(200) }
 	tree := fstest.MapFS{"main.go": {Data: []byte(src)}}
 	loc := []string{"main.go:4", "main.go:5", "main.go:6"}
 	symbols, all := GoRouteStatusWrites(tree, loc)
-	want := []GoStatusWrite{
+	want := []HTTPStatusWrite{
 		{File: "main.go", Status: 503, Line: 13, Writer: "fail", ForwardedAt: 30},
 		{File: "main.go", Status: 502, Line: 18, Writer: "WriteHeader", ErrorFrom: "queue", CallLine: 17},
 		{File: "main.go", Status: 504, Line: 24, Writer: "fail", ForwardedAt: 30, ErrorFrom: "store", CallLine: 21},
@@ -52,7 +52,7 @@ func ok(w h.ResponseWriter, r *h.Request) { w.WriteHeader(200) }
 		{File: "main.go", Status: 400, Line: 10, Writer: "http.Error"},
 	}
 	if symbols[loc[0]].Name != "upload" || len(all) != 2 || !slices.Equal(all[loc[0]], want) ||
-		!slices.Equal(all[loc[1]], []GoStatusWrite{{File: "main.go", Status: 404, Line: 5, Writer: "WriteHeader"}}) {
+		!slices.Equal(all[loc[1]], []HTTPStatusWrite{{File: "main.go", Status: 404, Line: 5, Writer: "WriteHeader"}}) {
 		t.Fatalf("symbols=%v writes=%+v", symbols, all)
 	}
 }
@@ -151,11 +151,11 @@ func respond(w h.ResponseWriter, status int, message string) {
 		"helper.go":  {Data: []byte(helper)},
 	}
 	const loc = "routes.go:4"
-	scan := func() []GoStatusWrite {
+	scan := func() []HTTPStatusWrite {
 		_, writes := GoRouteStatusWrites(tree, []string{loc})
 		return writes[loc]
 	}
-	want := []GoStatusWrite{
+	want := []HTTPStatusWrite{
 		{File: "handler.go", Status: 504, Line: 10, Writer: "WriteHeader"},
 		{File: "handler.go", Status: 410, Line: 8, Writer: "respond", ForwardedFile: "helper.go", ForwardedAt: 4, ErrorSymbol: "catalog.ErrGone"},
 	}

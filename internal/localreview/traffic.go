@@ -105,7 +105,7 @@ type TrafficMatch struct {
 	responseCodes    []string
 	ResponseCheck    string         `json:"response_check,omitempty"`
 	StatusMatches    map[int]string `json:"status_matches,omitempty"`
-	statusWrites     []discovery.GoStatusWrite
+	statusWrites     []discovery.HTTPStatusWrite
 	width            int
 	BaseMatch        string          `json:"base_match,omitempty"`
 	BaseRegistration string          `json:"base_registration,omitempty"`
@@ -222,7 +222,7 @@ func (p *Project) matchTrafficSnapshot(ctx context.Context, rows []mcp.TrafficRo
 		return matchTraffic(idx.base, rows), nil
 	}
 	var report TrafficReport
-	var sites map[string][]discovery.GoStatusWrite
+	var sites map[string][]discovery.HTTPStatusWrite
 	if p.pinnedTarget(p.head) {
 		idx := p.sourceIndexes
 		if idx.pinnedContext == nil || idx.impact == nil {
@@ -243,7 +243,7 @@ func (p *Project) matchTrafficSnapshot(ctx context.Context, rows []mcp.TrafficRo
 					locations = append(locations, hit.Registration)
 				}
 			}
-			_, sites = discovery.GoRouteStatusWrites(tree, locations)
+			_, _, sites = discovery.RouteStatusWrites(tree, locations)
 		})
 		if err != nil {
 			return TrafficReport{}, err

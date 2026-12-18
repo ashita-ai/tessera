@@ -178,6 +178,29 @@ try {
       assert.equal(exceptions.results[0].operation, task.operation);
       assert.deepEqual(exceptions.results[0].status_matches, { "200": "200", "404": "unlisted" });
       assert.match(line(exceptions.results[0].registration), /@triggers_router.get\(/);
+      const logs = task.operation + "/{trigger_id}/logs";
+      const edit = "PATCH /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/{map_index}/hitlDetails";
+      const samples = (route, ...codes) => codes.map(status => ({ route, status, count: 1 }));
+      const sites = await call("context", {
+        previous_traffic: [...samples(logs, 400), ...samples(edit, 400, 403)],
+        traffic: [...samples(logs, 429), ...samples(edit, 404, 409)],
+        query: "/api/v2/",
+      });
+      const triggerLogs = sites.results.find(r => r.operation === logs);
+      const busy = triggerLogs.possible_writes.find(site => site.status === 429);
+      const file = triggerLogs.registration.split(":")[0];
+      assert.match(line(file + ":" + busy.line), /raise _busy\(\)/);
+      assert.match(line(file + ":" + busy.constructed_at), /return HTTPException\(/);
+      const action = sites.results.find(r => r.operation === edit);
+      assert.equal(action.possible_write_count, 9);
+      assert.equal(action.possible_writes.length, 8);
+      const last = await call("context", action.next_writes_arguments);
+      assert.equal(last.operation, edit);
+      assert.equal(last.offset, 8);
+      assert.equal(last.next_writes_arguments, undefined);
+      assert.equal(last.possible_writes.length, 1);
+      assert.equal(last.possible_writes[0].status, 409);
+      assert.match(line(action.registration.split(":")[0] + ":" + (last.possible_writes[0].line + 1)), /HTTP_409_CONFLICT/);
     }
     const detail = await call("review", { finding_id: task.finding_id, expected_review: plan.review_id });
     assert.equal(detail.findings[0].operation, "GET /api/v2/triggers");

@@ -39,6 +39,7 @@ type TrafficRow struct {
 type TrafficComparisonRequest struct {
 	Previous, Current []TrafficRow
 	ResponseCheck     string
+	WriteGroup        int
 	CompareBase       bool
 	ID, Query         string
 	Limit, Offset     int
@@ -189,6 +190,7 @@ var localTools = []toolSpec{
 		"traffic": trafficRows,
 		"previous_traffic": map[string]any{"type": "array", "minItems": 1, "maxItems": 100, "items": trafficRows["items"],
 			"description": "Earlier counts paired with traffic. Use equal windows, environment, logging filters and service labels. Compares logged counts only."},
+		"write_group":    map[string]any{"type": "integer", "minimum": 1, "maximum": 200, "description": "Replay next_writes_arguments for the next status sites of one traffic group."},
 		"response_check": map[string]any{"type": "string", "enum": []string{"unlisted", "unverified", "listed"}, "description": "Two windows only. Filter matched routes by local OpenAPI response status coverage. Use unlisted for exceptions."},
 		"traffic_id":     textArg("Page the last comparison in this session without resending counts. Optionally filter by query."),
 		"compare_base":   flagArg("With traffic and a pinned --head, check unmatched templates against the Git base and return watch arguments for unique baseline matches."),
@@ -290,6 +292,12 @@ func (s *Server) callLocal(ctx context.Context, name string, args map[string]any
 		query, _ := args["query"].(string)
 		id, _ := args["traffic_id"].(string)
 		responseCheck, _ := args["response_check"].(string)
+		if group, ok := args["write_group"].(float64); ok {
+			if id == "" || len(args) != 3 || args["offset"] == nil {
+				return nil, fmt.Errorf("replay next_writes_arguments with only traffic_id, write_group and offset")
+			}
+			return s.local.CompareTraffic(ctx, TrafficComparisonRequest{ID: id, WriteGroup: int(group), Limit: limit, Offset: int(offset)})
+		}
 		if id != "" || args["previous_traffic"] != nil {
 			if id != "" && (hasCompare || args["traffic"] != nil || args["previous_traffic"] != nil) {
 				return nil, fmt.Errorf("use traffic_id without traffic, previous_traffic or compare_base")
