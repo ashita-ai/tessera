@@ -7,12 +7,22 @@ import (
 	"github.com/ashita-ai/tessera/internal/coordinator"
 )
 
+const breakingTraceHelp = "Require a linked OTLP client and server span for every breaking operation and hold on unknown scope"
+
 type callerPolicy struct {
-	freeze, conditions, breaking bool
-	pins                         agreementPins
+	freeze, conditions, breaking, traces bool
+	pins                                 agreementPins
 }
 
 func (p callerPolicy) check(c *coordinator.CallerChanges) error {
+	if p.traces {
+		if c == nil || c.BreakingCoverage == nil || c.BreakingCoverage.TraceLinked == nil {
+			return &commandError{Code: "CALLER_COMPARISON_MISSING", Message: "The registry must support trace coverage for breaking operations. Upgrade the server."}
+		}
+		if gap := c.BreakingCoverage.TraceGap(); gap != "" {
+			return &commandError{Code: "MISSING_BREAKING_TRACES", Message: gap + ". Inspect tessera_release section=missing_traces."}
+		}
+	}
 	if p.breaking {
 		if c == nil || c.BreakingCoverage == nil {
 			return &commandError{Code: "CALLER_COMPARISON_MISSING", Message: "No breaking operation coverage available. Upgrade the registry and repeat the live review."}
@@ -70,6 +80,9 @@ func printCallerChanges(out io.Writer, c *coordinator.CallerChanges) {
 	fmt.Fprintf(out, "  Changed operations · %d active caller links at review, %d now · %d operations with server traffic\n", c.ReviewedLinks, c.CurrentLinks, c.ObservedOperations)
 	if gap := c.BreakingCoverage.Gap(); gap != "" {
 		fmt.Fprintln(out, "  Coverage gap · "+gap)
+	}
+	if b := c.BreakingCoverage; b != nil && b.Operations > 0 && b.TraceLinked != nil {
+		fmt.Fprintf(out, "  Linked traces · %d of %d breaking operations · %d with unconfirmed spans\n", *b.TraceLinked, b.Operations, b.WithUnconfirmed)
 	}
 	if !c.Stable() {
 		fmt.Fprintln(out, "  "+callerSummary(c))

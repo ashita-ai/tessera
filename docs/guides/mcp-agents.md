@@ -1171,6 +1171,24 @@ without a resolved operation. A declared wildcard can trigger review across
 the interface while leaving this list unchanged. Use
 `release gate --require-breaking-callers` to enforce the same coverage at
 deployment time. A single known caller cannot establish complete coverage.
+To require traffic as well, set `require_breaking_traces: true` on
+`tessera_check_contract`. Compare `breaking_coverage.trace_linked_operations`
+with `operations`. Each operation needs a linked OTLP client and server
+span. Inspect `trace_example` for the first gap. For a published version,
+use the same release arguments with
+`section: "missing_traces"`. Look at `trace_gap` to choose a next step.
+
+| Gap | What to check |
+| --- | --- |
+| `no_server_span` | Verify instrumentation, routing and the service name in the producer export. |
+| `ambiguous_route` | Compare matching templates and interfaces before attributing the request. |
+| `no_linked_caller` | Check client export and parent propagation across the call. |
+| `unknown_scope` | Inspect the finding and determine which operations it changes. |
+
+Use `release gate --require-breaking-traces` to repeat this check at
+deployment. One pair is enough. Confirm the affected consumer, builds and
+payload in a separate test. Telemetry alone cannot establish those facts.
+
 Read `interfaces` for every baseline ID and candidate SHA-256. The first
 five findings prioritize breaks. The first five consumers prioritize
 blockers and signed conditions. With `include_evidence: true` the evidence

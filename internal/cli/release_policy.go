@@ -98,7 +98,7 @@ func readDeploymentPolicy(file string) (deploymentPolicy, string, error) {
 	seen := map[string]bool{}
 	for _, r := range p.Require {
 		switch r {
-		case "authenticated", "baseline", "build_review", "producer_confirmation", "spec", "git_source", "breaking_callers", "caller_conditions", "freeze_callers":
+		case "authenticated", "baseline", "build_review", "producer_confirmation", "spec", "git_source", "breaking_callers", "breaking_traces", "caller_conditions", "freeze_callers":
 		default:
 			return p, "", fmt.Errorf("unrecognized deployment requirement")
 		}
@@ -158,6 +158,7 @@ func (p deploymentPolicy) enforce(policy *coordinator.ReleasePolicy, callers *ca
 	callers.freeze = callers.freeze || has("freeze_callers")
 	callers.conditions = callers.conditions || has("caller_conditions")
 	callers.breaking = callers.breaking || has("breaking_callers")
+	callers.traces = callers.traces || has("breaking_traces")
 	if has("git_source") && (len(specs) == 0 || strings.TrimSpace(head) == "") {
 		return fmt.Errorf("deployment policy requires --head and --spec from Git")
 	}

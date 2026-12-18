@@ -340,3 +340,41 @@ func TestRequireBreakingCallers(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestRequireBreakingTraces(t *testing.T) {
+	p := callerPolicy{traces: true}
+	c := &coordinator.BreakingCoverage{Operations: 1}
+	changes := &coordinator.CallerChanges{BreakingCoverage: c}
+	if p.check(nil) == nil || p.check(changes) == nil {
+		t.Fatal("old or missing comparison accepted")
+	}
+	for _, count := range []int{-1, 0, 2} {
+		c.TraceLinked = &count
+		if p.check(changes) == nil {
+			t.Fatal("incomplete coverage accepted", count)
+		}
+	}
+	one := 1
+	c.TraceLinked = &one
+	c.WithUnconfirmed = 1
+	if err := p.check(changes); err != nil {
+		t.Fatal(err)
+	}
+	c.Unscoped = 1
+	if p.check(changes) == nil {
+		t.Fatal("unknown scope accepted")
+	}
+	c.Unscoped = 0
+	c.WithoutCaller = 1
+	if p.check(changes) == nil {
+		t.Fatal("inconsistent caller count accepted")
+	}
+	if err := (callerPolicy{}).check(changes); err != nil {
+		t.Fatal(err)
+	}
+	zero := 0
+	changes.BreakingCoverage = &coordinator.BreakingCoverage{TraceLinked: &zero}
+	if err := p.check(changes); err != nil {
+		t.Fatal(err)
+	}
+}

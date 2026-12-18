@@ -52,8 +52,15 @@ function runCase(reader, producer) {
     trace: JSON.parse(readFileSync(join(cwd, "trace.json"), "utf8")) };
 }
 
-// One unrelated dependency can make the default registry policy permit
-// removal of a different operation. Test both checks on a separate service.
+// Exercise policy enforcement even with the local flag explicitly disabled.
+function traceGate(service, contract, baseline, digest) {
+  save("trace-policy.json", JSON.stringify({ version: 1, service_id: service, environment: "production", require: ["breaking_traces"] }));
+  const policy = cli(null, ["release", "policy", "trace-policy.json"]);
+  return ["release", "gate", "--policy", "trace-policy.json", "--policy-sha256", policy.policy_sha256,
+    "--contract", contract, "--from-contract", baseline, "--sha256", digest, "--require-breaking-traces=false"];
+}
+
+// An unrelated dependency can leave the removal of another route unreviewed.
 async function checkUncoveredRemoval(input) {
   await team("library");
   const service = services.library;
@@ -66,6 +73,8 @@ async function checkUncoveredRemoval(input) {
   const candidate = { ...input, raw_spec: JSON.stringify(spec) };
   save("removal.json", candidate.raw_spec);
   const args = { service, ...candidate, expected_contract_id: baseline.id, summary_only: true };
+  const control = await mcp("library", "check_contract", { ...args, ...input, require_breaking_traces: true });
+  assert(control.safe_to_ship, control.summary);
   const ordinary = await mcp("library", "check_contract", args);
   assert(ordinary.safe_to_ship && ordinary.breaking_coverage.without_specific_caller === 1);
   const held = await mcp("library", "check_contract", { ...args, require_breaking_callers: true });
@@ -82,6 +91,61 @@ async function checkUncoveredRemoval(input) {
     "--from-contract", baseline.id, "--sha256", live.publication.sha256];
   assert(cli("library", gate).current);
   assert.equal(cli("library", [...gate, policy], 1).code, "MISSING_BREAKING_CALLERS");
+  const tracePolicy = "--require-breaking-traces";
+  assert.equal(cli("library", [...gate, tracePolicy], 1).code, "MISSING_BREAKING_TRACES");
+  const forced = traceGate(service, target.id, baseline.id, live.publication.sha256);
+  assert.equal(cli("library", forced, 1).code, "MISSING_BREAKING_TRACES");
+  const gaps = await mcp("library", "release", { section: "missing_traces", contract_id: target.id, from_contract_ids: [baseline.id] });
+  assert.deepEqual(gaps.items, [{ ...held.breaking_coverage.example, trace_gap: "no_server_span" }]);
+}
+
+// A declared caller and server-only traffic must both fail the trace check.
+// One matching pair suffices even when a separate request remains unattributed.
+async function checkTraceCoverage(input) {
+  await team("warehouse");
+  const service = services.warehouse;
+  const [baseline] = (await request("warehouse", "services/" + service + "/publish", { interfaces: [input] }, 201)).contracts;
+  cli("checkout", ["dependency", "declare", "--consumer", services.checkout, "--producer", service,
+    "--interface", baseline.interface_id, "--operation", "GET /books/{id}"]);
+  const spec = JSON.parse(input.raw_spec);
+  delete spec.paths["/books/{id}"];
+  const args = { service, ...input, raw_spec: JSON.stringify(spec), expected_contract_id: baseline.id, summary_only: true };
+  async function check(linked, unconfirmed) {
+    const report = await mcp("warehouse", "check_contract", { ...args, require_breaking_traces: true });
+    const coverage = report.breaking_coverage;
+    assert.equal(coverage.without_specific_caller, 0);
+    assert.equal(coverage.trace_linked_operations, linked);
+    assert.equal(coverage.trace_example?.trace_gap, linked ? undefined : unconfirmed ? "no_linked_caller" : "no_server_span");
+    assert.equal(coverage.with_unconfirmed_spans ?? 0, unconfirmed);
+    assert.equal(report.summary.startsWith("Linked traces required"), !linked);
+    assert(report.requires_proposal && !report.safe_to_ship);
+  }
+  const attr = (key, stringValue) => ({ key, value: { stringValue } });
+  function span(name, kind, traceId, spanId, parentSpanId) {
+    return {
+      resource: { attributes: [attr("service.name", name)] },
+      scopeSpans: [{ spans: [{ traceId, spanId, parentSpanId, kind, name: "GET /books/{id}",
+        attributes: [attr("http.request.method", "GET"), attr("url.path", "/books/7"), attr("server.address", "warehouse")] }] }],
+    };
+  }
+  await check(0, 0);
+  await request(null, "v1/traces", { resourceSpans: [span("warehouse", 2, "3".repeat(32), "4".repeat(16))] });
+  await check(0, 1);
+  const trace = "5".repeat(32), parent = "6".repeat(16);
+  await request(null, "v1/traces", { resourceSpans: [
+    span("checkout", 3, trace, parent), span("warehouse", 2, trace, "7".repeat(16), parent),
+  ] });
+  await check(1, 1);
+  const { changeset } = await request("warehouse", "services/" + service + "/publish", {
+    interfaces: [{ ...input, raw_spec: args.raw_spec }],
+  }, 202);
+  const approved = cli("checkout", ["changeset", "ack", changeset.id, "--consumer", services.checkout,
+    "--if-response", "none", "--response", "approved"]);
+  const target = approved.published_contracts[0].id;
+  const live = await mcp("warehouse", "release", { section: "missing_traces", contract_id: target, from_contract_ids: [baseline.id] });
+  assert.equal(live.total, 0);
+  const passed = cli("warehouse", traceGate(service, target, baseline.id, live.publication.sha256));
+  assert(passed.current && passed.require_breaking_traces);
 }
 
 async function replay() {
@@ -94,13 +158,14 @@ async function replay() {
   save("books.json", next.input.raw_spec);
   for (const role of ["catalog", "checkout", "indexer"]) await team(role);
   await checkUncoveredRemoval(old.input);
+  await checkTraceCoverage(old.input);
   const publish = "services/" + services.catalog + "/publish";
   const [baseline] = (await request("catalog", publish, { interfaces: [old.input] }, 201)).contracts;
   const deployment = ["release", "gate", "--service", services.catalog, "--environment", "production"];
   const firstReceipt = await mcp("catalog", "release", { contract_id: baseline.id, section: "current", initial_interfaces: ["books"] });
   assert(firstReceipt.current && firstReceipt.deployment_baselines_checked);
   assert(cli("catalog", [...deployment, "--contract", baseline.id, "--sha256", firstReceipt.receipt.sha256,
-    "--initial-interface", "books"]).current);
+    "--initial-interface", "books", "--require-breaking-traces"]).current);
   await request(null, "v1/traces", matrix[0].trace);
   const operation = "GET /books/{id}";
   const check = () => mcp("catalog", "check_contract", {
@@ -274,7 +339,7 @@ try {
         open + JSON.stringify(data).replaceAll("<", "\\u003c") + close));
     } else {
       assert.deepEqual(JSON.parse(page.match(marker)[2]), data);
-      console.log("Verified four decoder pairs, trace, independent approval, named test, mixed deployment, three caller policies, fresh rollout and withdrawal.");
+      console.log("Verified four decoder pairs, trace, independent approval, named test, mixed deployment, caller and trace policies, fresh rollout and withdrawal.");
     }
   }
 } finally {

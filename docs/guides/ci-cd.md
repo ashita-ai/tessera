@@ -740,7 +740,8 @@ also stop the check. `reports_match` covers only local XML. Run
 `release gate` to verify the signatures and current release conditions.
 
 - `require` accepts `authenticated`, `baseline`, `producer_confirmation`,
-  `build_review`, `spec`, `git_source`, `breaking_callers`, `caller_conditions`
+  `build_review`, `spec`, `git_source`, `breaking_callers`, `breaking_traces`,
+  `caller_conditions`
   and `freeze_callers`. `spec` requires local source verification.
   `git_source` requires both `--head` and `--spec`. Other entries enable
   the corresponding gate checks, even if a flag tries to turn them off.
@@ -779,7 +780,18 @@ Use `release gate --require-caller-conditions` when each named caller must have 
 
 Use `--require-breaking-callers` on both `tessera check` and `tessera release gate` to require an active, specific link for **each breaking operation**. For example, removing two routes can leave one with no known callers. Even if every known caller has approved the other removal, this policy holds the release. An interface-wide break without a specific operation also stops this check. A compatible change needs no link under this policy.
 
-The three checks can run together. Combine them with `--require-baseline` to require a prior contract. Only the live gate reassesses current callers against the deployment pins. Configure the checks in CI and require them before deployment. The flags apply to those invocations. They leave publication policy unchanged.
+For runtime evidence, use `--require-breaking-traces` on both commands or
+include `breaking_traces` in a deployment policy. Each breaking operation
+needs at least one active OTLP caller with a client span linked to a server
+span on that operation. An unscoped finding stops the check. For example,
+a declaration plus 100 server requests with no linked client still leaves
+a gap. A single linked request satisfies the minimum even if others have
+unconfirmed callers. Check `with_unconfirmed_spans` for the number of
+affected operations. The gate does not check when the call happened,
+which builds were serving, whether it succeeded or which fields the caller
+used. A compatible change can pass with zero traffic.
+
+These checks can run together. Combine them with `--require-baseline` to require a prior contract. Only the live gate reassesses current callers against the deployment pins. Configure the checks in CI and require them before deployment. The flags apply to those invocations. They leave publication policy unchanged.
 
 For example, Billing has a signed condition on a changed endpoint. Monitor declares the same operation without a condition. The gate stops with `CALLER_CONDITIONS_MISSING` even after Billing approves. Inspect `tessera_release` with `section: "agreements"` to find the gap. Each consumer controls its own declaration. Recheck the deployment after any necessary changes to the review.
 

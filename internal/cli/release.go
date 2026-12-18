@@ -236,6 +236,7 @@ func newReleaseVerificationCmd(format *string, live bool) *cobra.Command {
 		cmd.Flags().StringVar(&policyFile, "policy", "", "Version 1 JSON deployment policy from an independent reviewer")
 		cmd.Flags().StringVar(&policyDigest, "policy-sha256", "", "Independently pinned deployment policy SHA-256")
 		cmd.Flags().StringArrayVar(&agreements, "require-agreement", nil, "Require standing terms from dependency inspect as DECLARATION_ID=SHA256, including unchanged operations (repeatable)")
+		cmd.Flags().BoolVar(&callers.traces, "require-breaking-traces", false, breakingTraceHelp)
 		cmd.Flags().BoolVar(&callers.breaking, "require-breaking-callers", false, "Require specific active callers for every breaking operation and hold on unscoped breaks")
 		cmd.Flags().BoolVar(&callers.conditions, "require-caller-conditions", false, "Require at least one specific active caller link and an applicable release condition on each such link")
 		cmd.Flags().BoolVar(&callers.freeze, "freeze-callers", false, "Hold for new links on changed operations, more unconfirmed server spans or unavailable comparisons")
@@ -320,13 +321,14 @@ func checkLiveRelease(cmd *cobra.Command, server, key string, policy coordinator
 		result := struct {
 			coordinator.ReleaseStatus
 			RequireBuildReview bool `json:"require_build_review,omitempty"`
+			RequireTraces      bool `json:"require_breaking_traces,omitempty"`
 			RequireBreaking    bool `json:"require_breaking_callers,omitempty"`
 			RequireConditions  bool `json:"require_caller_conditions,omitempty"`
 			CallerFreeze       bool `json:"freeze_callers,omitempty"`
 			BaselinesChecked   bool `json:"deployment_baselines_checked"`
 			checkedBuilds
 			CheckedInterfaces []string `json:"checked_interfaces"`
-		}{s, policy.RequireBuildReview, callers.breaking, callers.conditions, callers.freeze, true, builds, slices.Sorted(maps.Keys(policy.Sources))}
+		}{s, policy.RequireBuildReview, callers.traces, callers.breaking, callers.conditions, callers.freeze, true, builds, slices.Sorted(maps.Keys(policy.Sources))}
 		if err := writeJSON(out, result); err != nil {
 			return err
 		}
