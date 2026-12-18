@@ -199,3 +199,52 @@ func register(){
 		t.Fatal(out)
 	}
 }
+
+func TestTrafficWindowStatusEvidence(t *testing.T) {
+	p := newRangeFixture(t)
+	p.write("services/media/main.go", `package main
+import "net/http"
+func register() {
+ http.HandleFunc("POST /upload", receive)
+ http.HandleFunc("GET /health", health)
+}
+func receive(w http.ResponseWriter, r *http.Request) {
+ if err := put(r); err != nil {
+  deny(w, http.StatusServiceUnavailable, "private-message")
+  return
+ }
+ if r.Body == nil { http.Error(w, "private-message", 400) }
+}
+func deny(w http.ResponseWriter, code int, message string) {
+ w.WriteHeader(code)
+}
+func health(w http.ResponseWriter, r *http.Request) { w.WriteHeader(502) }
+`)
+	p.save()
+	p.write("readme", "revision")
+	head := p.save()
+	const params = `{"name":"tessera_context","arguments":{"previous_traffic":[{"route":"POST /upload","status":503,"count":8}],"traffic":[{"route":"POST /upload","status":200,"count":1},{"route":"GET /health","status":200,"count":5}]`
+	replies := localSession(t, p.dir, []string{params + `}}`, params + `,"query":"POST /upload"}}`, params + `,"query":"GET /health"}}`}, "--head", head)
+	for i, reply := range replies {
+		var out localreview.TrafficComparison
+		if reply.Result.Failed || json.Unmarshal(reply.Result.Structured, &out) != nil || len(out.Results) == 0 || strings.Contains(reply.Result.Content[0].Text, "private-message") {
+			t.Fatalf("reply %d: unexpected evidence", i)
+		}
+		hit := out.Results[0]
+		if i == 2 {
+			if hit.WriteCount != 0 || len(hit.PossibleWrites) != 0 {
+				t.Fatal("control", hit)
+			}
+			continue
+		}
+		if hit.WriteCount != 1 || len(hit.PossibleWrites) != i {
+			t.Fatal(hit)
+		}
+		if i == 1 {
+			w := hit.PossibleWrites[0]
+			if w.Status != 503 || w.Line != 9 || w.ForwardedAt != 15 || w.Writer != "deny" || w.ErrorFrom != "put" || w.CallLine != 8 {
+				t.Fatal(w)
+			}
+		}
+	}
+}

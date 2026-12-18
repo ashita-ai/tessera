@@ -127,3 +127,37 @@ func FuzzTrafficAccounting(f *testing.F) {
 		}
 	})
 }
+
+func TestTrafficSnapshotStatusEvidence(t *testing.T) {
+	f := rangeFixture{t, t.TempDir()}
+	f.write("svc/routes.go", `package main
+import "net/http"
+func setup(){
+ http.HandleFunc("GET /books", func(w http.ResponseWriter, r *http.Request){
+ `+strings.Repeat("if blocked(r){w.WriteHeader(403);return}\n", 10)+`
+ w.WriteHeader(500)
+ })
+}`)
+	p := &Project{dir: f.dir, sourceOnly: true}
+	rows := []mcp.TrafficRow{{Route: "GET /books", Status: 403, Count: 100}, {Route: "GET /books", Status: 500, Count: 1}}
+	brief, err := p.CompareTraffic(t.Context(), mcp.TrafficComparisonRequest{Current: rows, Previous: rows, Limit: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := brief.(TrafficComparison)
+	if len(a.Results) != 1 || a.Results[0].WriteCount != 11 || len(a.Results[0].PossibleWrites) != 0 {
+		t.Fatal(a)
+	}
+	f.write("svc/routes.go", "package main")
+	for _, q := range []string{"GET /books", "", "books"} {
+		detail, err := p.CompareTraffic(t.Context(), mcp.TrafficComparisonRequest{ID: a.ID, Query: q, Limit: 1})
+		if err != nil {
+			t.Fatal(err)
+		}
+		b := detail.(TrafficComparison)
+		h := b.Results[0]
+		if h.WriteCount != 11 || (q != "" && (len(h.PossibleWrites) != 8 || h.PossibleWrites[0].Status != 500)) || (q == "" && len(h.PossibleWrites) != 0) {
+			t.Fatal(h)
+		}
+	}
+}

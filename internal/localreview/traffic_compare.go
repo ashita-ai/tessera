@@ -9,6 +9,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/ashita-ai/tessera/internal/discovery"
 	"github.com/ashita-ai/tessera/internal/mcp"
 )
 
@@ -47,6 +48,9 @@ type TrafficTotals struct {
 }
 
 type TrafficChange struct {
+	writes           []discovery.GoStatusWrite
+	PossibleWrites   []discovery.GoStatusWrite `json:"possible_writes,omitempty"`
+	WriteCount       int                       `json:"possible_write_count,omitempty"`
 	width            int
 	Match            string          `json:"match"`
 	Producer         string          `json:"producer,omitempty"`
@@ -109,6 +113,9 @@ func (r TrafficComparison) page(req mcp.TrafficComparisonRequest) TrafficCompari
 		if r.Matched <= req.Offset || len(r.Results) >= req.Limit {
 			continue
 		}
+		if query != "" {
+			hit.PossibleWrites = hit.writes
+		}
 		r.Results = append(r.Results, hit)
 	}
 	if end := min(req.Offset, r.Matched) + len(r.Results); end < r.Matched {
@@ -118,6 +125,13 @@ func (r TrafficComparison) page(req mcp.TrafficComparisonRequest) TrafficCompari
 		}
 	}
 	r.selectPreflight(query != "")
+	if slices.ContainsFunc(r.Results, func(hit TrafficChange) bool { return hit.WriteCount > 0 }) {
+		if query == "" {
+			r.Unknowns = append(slices.Clone(r.Unknowns), "For possible Go status writes, pass traffic_id and query with the exact operation.")
+		} else {
+			r.Unknowns = append(slices.Clone(r.Unknowns), "Up to eight possible 4xx/5xx writes per route. Lines default to the registration file. Check guards and traces. Other paths can return the same status.")
+		}
+	}
 	return r
 }
 
@@ -210,6 +224,18 @@ func compareTraffic(report TrafficReport, rows []mcp.TrafficRow, split int) *Tra
 	for _, hit := range report.Results {
 		c := TrafficChange{width: hit.width, Match: hit.Match, Producer: hit.Producer, Operation: hit.Operation, Registration: hit.Registration, Candidates: hit.Candidates,
 			BaseMatch: hit.BaseMatch, BaseRegistration: hit.BaseRegistration, Watch: hit.Watch, Previous: map[int]int64{}, Current: map[int]int64{}}
+		regFile, _ := routeLocation(hit.Registration)
+		for _, w := range hit.statusWrites {
+			if hit.StatusCounts[w.Status] > 0 && validImpactFile(w.File) && (w.ForwardedFile == "" || validImpactFile(w.ForwardedFile)) {
+				if w.File == regFile {
+					w.File = ""
+				}
+				c.WriteCount++
+				if len(c.writes) < 8 {
+					c.writes = append(c.writes, w)
+				}
+			}
+		}
 		for _, i := range hit.Rows {
 			row := rows[i]
 			if i < split {

@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"io/fs"
 	"regexp"
 	"slices"
 	"strings"
@@ -100,6 +101,7 @@ func (r *TrafficReport) collectServerErrors(widths map[string]int) {
 }
 
 type TrafficMatch struct {
+	statusWrites     []discovery.GoStatusWrite
 	width            int
 	BaseMatch        string          `json:"base_match,omitempty"`
 	BaseRegistration string          `json:"base_registration,omitempty"`
@@ -135,11 +137,10 @@ func (p *Project) trafficReport(ctx context.Context, rows []mcp.TrafficRow, comp
 			return TrafficReport{}, fmt.Errorf("%s[%d] requires a service name and a method plus registered path template when provided. Omit the route if unavailable. Exclude URLs, arguments and personal data", window, row)
 		}
 	}
-	idx, err := p.localContext(ctx)
+	report, err := p.matchTrafficSnapshot(ctx, rows, split > 0)
 	if err != nil {
 		return TrafficReport{}, err
 	}
-	report := matchTraffic(idx.base, rows)
 	if report.ServerErrors != nil && report.ServerErrors.Preflight != nil && p.pinnedTarget(p.head) && !p.SourceOnly() {
 		report.ServerErrors.Preflight.ExpectedBase = p.base
 	}
@@ -174,6 +175,52 @@ func (p *Project) trafficReport(ctx context.Context, rows []mcp.TrafficRow, comp
 	}
 	if report.BaselineOnly > 0 {
 		report.Unknowns = append(report.Unknowns, "Baseline-only records are included in unmatched. Run tessera_watch and verify the deployed revision before inferring removal.")
+	}
+	return report, nil
+}
+
+// Compare against one checkout. Pinned projects already collect the
+// handler spans. For mutable sources inspect only the matched locations
+// with errors during this scan, without caching their files.
+func (p *Project) matchTrafficSnapshot(ctx context.Context, rows []mcp.TrafficRow, evidence bool) (TrafficReport, error) {
+	if !evidence {
+		idx, err := p.localContext(ctx)
+		if err != nil {
+			return TrafficReport{}, err
+		}
+		return matchTraffic(idx.base, rows), nil
+	}
+	var report TrafficReport
+	var sites map[string][]discovery.GoStatusWrite
+	if p.pinnedTarget(p.head) {
+		idx := p.sourceIndexes
+		if idx.pinnedContext == nil || idx.impact == nil {
+			var err error
+			idx, err = p.scanIndexes(ctx, nil)
+			if err != nil {
+				return TrafficReport{}, err
+			}
+		}
+		report = matchTraffic(idx.pinnedContext.base, rows)
+		sites = idx.impact.statusWrites
+	} else {
+		err := p.scanProject(ctx, func(tree fs.FS, found *discovery.AutoDetectResult) {
+			report = matchTraffic(p.buildContext(tree, found).base, rows)
+			var locations []string
+			for _, hit := range report.Results {
+				if a, b := errorsByClass(hit.StatusCounts); a+b > 0 && hit.Registration != "" {
+					locations = append(locations, hit.Registration)
+				}
+			}
+			_, sites = discovery.GoRouteStatusWrites(tree, locations)
+		})
+		if err != nil {
+			return TrafficReport{}, err
+		}
+	}
+	for i := range report.Results {
+		h := &report.Results[i]
+		h.statusWrites = sites[h.Registration]
 	}
 	return report, nil
 }

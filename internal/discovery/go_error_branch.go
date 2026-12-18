@@ -32,7 +32,7 @@ type GoHandlerChecks struct {
 // sets so a diff can distinguish lost coverage from a changed branch.
 func GoRouteChecks(tree fs.FS, locations []string) (map[string]HandlerSpan, map[string]GoHandlerChecks) {
 	handlers := make(map[HandlerSpan][]GoErrorBranch)
-	spans := goRouteSpans(tree, locations, handlers)
+	spans := goRouteSpans(tree, locations, handlers, nil)
 	checks := make(map[string]GoHandlerChecks)
 	for loc, span := range spans {
 		if list, ok := handlers[span]; ok {
@@ -43,31 +43,12 @@ func GoRouteChecks(tree fs.FS, locations []string) (map[string]HandlerSpan, map[
 }
 
 func goErrorBranches(set *token.FileSet, fn *ast.FuncDecl, factory bool, imports map[string]string) ([]GoErrorBranch, bool) {
-	body, signature := fn.Body, fn.Type
-	if factory {
-		// Only a single, directly returned HTTP closure. Other closures may
-		// run after the handler or belong to a different operation.
-		if len(body.List) != 1 {
-			return nil, false
-		}
-		ret, ok := body.List[0].(*ast.ReturnStmt)
-		if !ok || len(ret.Results) != 1 {
-			return nil, false
-		}
-		lit, ok := ret.Results[0].(*ast.FuncLit)
-		if !ok {
-			return nil, false
-		}
-		body, signature = lit.Body, lit.Type
-	}
-	params := signature.Params.List
-	if len(params) != 2 || signature.Results.NumFields() != 0 || len(params[0].Names) != 1 ||
-		!fromPackage(params[0].Type, imports, "net/http", "ResponseWriter") {
+	body, signature := httpHandlerBody(fn, factory)
+	if body == nil {
 		return nil, false
 	}
-	req, ok := params[1].Type.(*ast.StarExpr)
-	writer := params[0].Names[0].Obj
-	if !ok || !fromPackage(req.X, imports, "net/http", "Request") || writer == nil {
+	writer := httpHandlerWriter(signature, imports)
+	if writer == nil {
 		return nil, false
 	}
 	var out []GoErrorBranch
@@ -119,6 +100,39 @@ func goErrorBranches(set *token.FileSet, fn *ast.FuncDecl, factory bool, imports
 	return out, true
 }
 
+func httpHandlerBody(fn *ast.FuncDecl, factory bool) (*ast.BlockStmt, *ast.FuncType) {
+	if !factory {
+		return fn.Body, fn.Type
+	}
+	// Only a single, directly returned HTTP closure. Other closures may
+	// run after the handler or belong to a different operation.
+	if fn.Body == nil || len(fn.Body.List) != 1 {
+		return nil, nil
+	}
+	ret, ok := fn.Body.List[0].(*ast.ReturnStmt)
+	if !ok || len(ret.Results) != 1 {
+		return nil, nil
+	}
+	lit, ok := ret.Results[0].(*ast.FuncLit)
+	if !ok {
+		return nil, nil
+	}
+	return lit.Body, lit.Type
+}
+
+func httpHandlerWriter(signature *ast.FuncType, imports map[string]string) *ast.Object {
+	params := signature.Params.List
+	if len(params) != 2 || signature.Results.NumFields() != 0 || len(params[0].Names) != 1 ||
+		!fromPackage(params[0].Type, imports, "net/http", "ResponseWriter") {
+		return nil
+	}
+	req, ok := params[1].Type.(*ast.StarExpr)
+	if !ok || !fromPackage(req.X, imports, "net/http", "Request") {
+		return nil
+	}
+	return params[0].Names[0].Obj
+}
+
 var (
 	errorSymbol  = regexp.MustCompile(`^Err[A-Z][A-Za-z0-9_]{0,93}$`)
 	errorPackage = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_]{0,47}$`)
@@ -164,12 +178,46 @@ func goBranchStatus(stmt ast.Stmt, writer *ast.Object, imports map[string]string
 }
 
 var errorStatuses = map[string]int{
-	"StatusBadRequest": http.StatusBadRequest, "StatusUnauthorized": http.StatusUnauthorized,
-	"StatusForbidden": http.StatusForbidden, "StatusNotFound": http.StatusNotFound,
-	"StatusConflict": http.StatusConflict, "StatusGone": http.StatusGone,
-	"StatusPreconditionFailed": http.StatusPreconditionFailed, "StatusUnprocessableEntity": http.StatusUnprocessableEntity,
-	"StatusLocked": http.StatusLocked, "StatusTooManyRequests": http.StatusTooManyRequests,
-	"StatusInternalServerError": http.StatusInternalServerError, "StatusServiceUnavailable": http.StatusServiceUnavailable,
+	"StatusBadRequest":                    http.StatusBadRequest,
+	"StatusUnauthorized":                  http.StatusUnauthorized,
+	"StatusPaymentRequired":               http.StatusPaymentRequired,
+	"StatusForbidden":                     http.StatusForbidden,
+	"StatusNotFound":                      http.StatusNotFound,
+	"StatusMethodNotAllowed":              http.StatusMethodNotAllowed,
+	"StatusNotAcceptable":                 http.StatusNotAcceptable,
+	"StatusProxyAuthRequired":             http.StatusProxyAuthRequired,
+	"StatusRequestTimeout":                http.StatusRequestTimeout,
+	"StatusConflict":                      http.StatusConflict,
+	"StatusGone":                          http.StatusGone,
+	"StatusLengthRequired":                http.StatusLengthRequired,
+	"StatusPreconditionFailed":            http.StatusPreconditionFailed,
+	"StatusRequestEntityTooLarge":         http.StatusRequestEntityTooLarge,
+	"StatusRequestURITooLong":             http.StatusRequestURITooLong,
+	"StatusUnsupportedMediaType":          http.StatusUnsupportedMediaType,
+	"StatusRequestedRangeNotSatisfiable":  http.StatusRequestedRangeNotSatisfiable,
+	"StatusExpectationFailed":             http.StatusExpectationFailed,
+	"StatusTeapot":                        http.StatusTeapot,
+	"StatusMisdirectedRequest":            http.StatusMisdirectedRequest,
+	"StatusUnprocessableEntity":           http.StatusUnprocessableEntity,
+	"StatusLocked":                        http.StatusLocked,
+	"StatusFailedDependency":              http.StatusFailedDependency,
+	"StatusTooEarly":                      http.StatusTooEarly,
+	"StatusUpgradeRequired":               http.StatusUpgradeRequired,
+	"StatusPreconditionRequired":          http.StatusPreconditionRequired,
+	"StatusTooManyRequests":               http.StatusTooManyRequests,
+	"StatusRequestHeaderFieldsTooLarge":   http.StatusRequestHeaderFieldsTooLarge,
+	"StatusUnavailableForLegalReasons":    http.StatusUnavailableForLegalReasons,
+	"StatusInternalServerError":           http.StatusInternalServerError,
+	"StatusNotImplemented":                http.StatusNotImplemented,
+	"StatusBadGateway":                    http.StatusBadGateway,
+	"StatusServiceUnavailable":            http.StatusServiceUnavailable,
+	"StatusGatewayTimeout":                http.StatusGatewayTimeout,
+	"StatusHTTPVersionNotSupported":       http.StatusHTTPVersionNotSupported,
+	"StatusVariantAlsoNegotiates":         http.StatusVariantAlsoNegotiates,
+	"StatusInsufficientStorage":           http.StatusInsufficientStorage,
+	"StatusLoopDetected":                  http.StatusLoopDetected,
+	"StatusNotExtended":                   http.StatusNotExtended,
+	"StatusNetworkAuthenticationRequired": http.StatusNetworkAuthenticationRequired,
 }
 
 func errorStatus(expr ast.Expr, imports map[string]string) int {
