@@ -278,7 +278,7 @@ For an unresolved line with `dynamic_path`, inspect the client request at `call`
 
 ### Compare request logs with source
 
-Use `tessera_context` when a log or trace tool has supplied **aggregate counts** for a single service, environment and time window. Group only request completion events by registered route template, method and status. A request can produce many other log lines. Keep missing route labels in a separate group per status. Avoid raw URLs, identifiers, headers and log messages. Tessera makes no telemetry queries and stores no counts.
+Use `tessera_context` when a log or trace tool has supplied **aggregate counts** for a single service, environment and time window. Group only request completion events by registered route template, method and status. A request can produce many other log lines. Keep missing route labels in a separate group per status. Avoid raw URLs, identifiers, headers and log messages. Tessera makes no telemetry queries and writes no counts to disk.
 
 ```json
 {
@@ -304,6 +304,31 @@ When the sample contains HTTP 5xx responses, check `server_errors.records` and `
 For a pinned comparison, start the local MCP server with `--base <old-sha> --head <new-sha>` and add `"compare_base":true`. An unmatched route with a single registration in the base returns `base_registration` and `watch_arguments`. Pass these arguments to `tessera_watch` and add an unaffected `control_operation` on the same service. Verify both SHAs. The `baseline_only` count is a subset of `unmatched`.
 
 The counts describe the submitted records. Duplicate events, sampling and suppression of routine successes can distort rates. Confirm deployment and logging coverage before claiming a regression. This lookup neither establishes a caller dependency nor changes a review decision.
+
+### Compare two log windows
+
+Use equal, nonoverlapping windows from the same environment and source, with identical filters. Check each aggregate sum against a separate event count before sending it. A truncated top list can make a route appear to vanish. Send 1–100 groups per window. Keep the two time ranges with your investigation.
+
+```json
+{
+  "previous_traffic": [
+    {"route":"POST /orders","status":503,"count":12},
+    {"route":"GET /orders","status":200,"count":30},
+    {"route":"POST /imports","status":500,"count":5}
+  ],
+  "traffic": [
+    {"route":"POST /orders","status":503,"count":3},
+    {"route":"GET /orders","status":200,"count":30}
+  ],
+  "limit": 3
+}
+```
+
+The comparison pairs identical service and route labels against one source snapshot. With a unique registration, `POST /orders` has a `5xx_delta` of −9. `POST /imports` is `previous_only`. No current sample means there is no evidence of recovery. Counts for ambiguous, unmatched and unlabeled rows remain visible. Only groups present on both sides with a unique source match get error deltas. Row indices start at zero in each input separately.
+
+Groups with the largest 5xx counts in either window come first, followed by 4xx. Use `next_arguments` to page without resending the counts. For an unchanged control, call `tessera_context` with `{"traffic_id":"RETURNED_ID","query":"GET /orders"}`. This filters source matches by substring. Check the exact operation and producer. Window totals always cover the entire input. Pass `preflight_arguments` to `tessera_preflight` for this page's error sites or the selected control. Check the deployed revision independently.
+
+Only the latest successful comparison stays in session memory. Paging returns that snapshot even after a working file changes. Resend both windows to rescan. Optional `compare_base` checks unmatched templates against a pinned Git baseline. The two log windows have no implied association with either Git revision.
 
 
 ### Follow a request through an Axum dispatcher

@@ -32,6 +32,7 @@ type Project struct {
 	pinnedWatch   *Report
 	historyWindow *History
 	repairs       [2]*RepairSnapshot
+	lastTraffic   *TrafficComparison
 }
 
 func (p *Project) SourceOnly() bool { return p.workspace != nil || p.sourceOnly }

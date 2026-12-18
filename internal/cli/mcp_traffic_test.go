@@ -121,3 +121,81 @@ func install(){
 		}
 	}
 }
+
+func TestTrafficWindowComparison(t *testing.T) {
+	p := newRangeFixture(t)
+	const file = "services/media/main.go"
+	p.write(file, `package main
+func register(){
+ mux.HandleFunc("POST /old", legacy)
+}
+`)
+	base := p.save()
+	p.write(file, `package main
+func register(){
+ for _,item:=range []string{"one","two"}{
+  mux.HandleFunc("POST /upload/"+item, receive)
+ }
+ mux.HandleFunc("GET /health", check)
+}
+`)
+	head := p.save()
+	const before = `[{"route":"POST /upload/two","status":503,"count":9},{"route":"GET /health","status":200,"count":20},{"route":"POST /old","status":200,"count":2}]`
+	const after = `[{"route":"POST /upload/one","status":502,"count":2},{"route":"GET /health","status":200,"count":21},{"route":"POST /old","status":404,"count":3}]`
+	request := func(s string) string { return `{"name":"tessera_context","arguments":{` + s + `}}` }
+	compare := `"previous_traffic":` + before + `,"traffic":` + after + `,"compare_base":true`
+	replies := localSession(t, p.dir, []string{
+		request(compare),
+		request(compare + `,"query":"GET /health"`),
+		request(compare + `,"query":"POST /old"`),
+		request(compare + `,"limit":1`),
+		request(compare + `,"offset":1`),
+		request(`"previous_traffic":` + before),
+		request(`"traffic_id":"unknown"`),
+		request(compare + `,"traffic_id":"unknown"`),
+		request(strings.Replace(compare, "POST /upload/two", "POST /upload/two?token=private-value", 1)),
+		request(strings.Replace(compare, "GET /health", "GET /health#private-value", 1)),
+		request(strings.Replace(compare, "POST /upload/one", "POST /upload/one?token=private-value", 1)),
+		request(strings.Replace(compare, `"count":9`, `"count":0`, 1)),
+		request(strings.Replace(compare, `"count":9`, `"count":9,"payload":"private-value"`, 1)),
+	}, "--head", head)
+	for i, r := range replies {
+		if r.Result.Failed != (i >= 4) || strings.Contains(r.Result.Content[0].Text, "private-value") {
+			t.Fatalf("call %d failed=%t", i, r.Result.Failed)
+		}
+	}
+	read := func(i int) localreview.TrafficComparison {
+		t.Helper()
+		var out localreview.TrafficComparison
+		if err := json.Unmarshal(replies[i].Result.Structured, &out); err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	r := read(0)
+	if r.Commit != head || r.Base != base || r.Total != 4 || r.Paired != 2 || r.Previous.BaselineOnly != 2 || r.Current.BaselineOnly != 3 || r.Current.Unmatched != 3 || r.Preflight == nil || r.Preflight.ExpectedBase != base || r.Preflight.Limit != 2 || len(r.Preflight.Locations) != 1 || r.Preflight.Locations[0].Line != 4 {
+		t.Fatal(r)
+	}
+	control := read(1)
+	if control.Matched != 1 || control.Current != r.Current || control.Preflight == nil || control.Preflight.Limit != 1 || control.Preflight.Locations[0].Line != 6 {
+		t.Fatal(control)
+	}
+	removed := read(2)
+	if removed.Matched != 1 || removed.Preflight != nil || removed.Results[0].Watch == nil || removed.Results[0].Watch.ExpectedHead != head || removed.Results[0].ClientDelta == nil || *removed.Results[0].ClientDelta != 3 {
+		t.Fatal(removed)
+	}
+	page := read(3)
+	if page.Total != 4 || page.Matched != 4 || len(page.Results) != 1 || page.Next["traffic_id"] != page.ID || page.Next["previous_traffic"] != nil || page.ID == "" {
+		t.Fatal(page)
+	}
+	args, err := json.Marshal(r.Preflight)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := `{"name":"tessera_preflight","arguments":` + string(args) + "}"
+	out := localSession(t, p.dir, []string{request(compare), check}, "--head", head)[1].Result
+	var pf localreview.PreflightReport
+	if out.Failed || json.Unmarshal(out.Structured, &pf) != nil || pf.Base != base || pf.Head != head || len(pf.Locations) != 1 || len(pf.Locations[0].Impact.Results) != 2 {
+		t.Fatal(out)
+	}
+}

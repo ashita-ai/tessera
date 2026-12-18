@@ -1,0 +1,129 @@
+package localreview
+
+import (
+	"encoding/json"
+	"fmt"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/ashita-ai/tessera/internal/mcp"
+)
+
+func TestCompareTrafficPairing(t *testing.T) {
+	const book = "GET /books/{id}"
+	source := CheckoutContext{Scope: "commit", Commit: "head", Results: []ContextHit{
+		{Producer: "shop", Operation: book, Registration: "book.go:2"},
+		{Producer: "library", Operation: book, Registration: "book.go:3"},
+		{Producer: "shop", Operation: "GET /books", Registration: "book.go:4"},
+	}}
+	before := []mcp.TrafficRow{
+		{Service: "shop", Route: book, Status: 503, Count: 2},
+		{Service: "shop", Route: book, Status: 503, Count: 5},
+		{Service: "shop", Route: "GET /books", Status: 200, Count: 21},
+		{Service: "library", Route: book, Status: 500, Count: 11},
+		{Status: 500, Count: 1},
+		{Route: book, Status: 504, Count: 1},
+		{Route: "GET /unlisted/private-value", Status: 502, Count: 1},
+	}
+	after := []mcp.TrafficRow{
+		{Service: "shop", Route: book, Status: 400, Count: 10},
+		{Service: "shop", Route: book, Status: 500, Count: 1},
+		{Service: "shop", Route: "GET /books", Status: 200, Count: 21},
+		// A differently labeled template may resolve to the same location.
+		{Service: "library", Route: "GET /books/{key}", Status: 503, Count: 9},
+		{Status: 500, Count: 2},
+		{Route: book, Status: 502, Count: 2},
+		{Route: "GET /unlisted/private-value", Status: 502, Count: 2},
+	}
+	rows := slices.Concat(before, after)
+	report := compareTraffic(matchTraffic(source, rows), rows, len(before))
+	if report.Total != 7 || report.Paired != 5 || report.Previous != (TrafficTotals{Records: 42, Matched: 39, ServerErrors: 21, Ambiguous: 1, Unmatched: 1, WithoutRoute: 1, Unlocated: 3}) ||
+		report.Current != (TrafficTotals{Records: 47, Matched: 41, ServerErrors: 16, ClientErrors: 10, Ambiguous: 2, Unmatched: 2, WithoutRoute: 2, Unlocated: 6}) {
+		t.Fatalf("%+v", report)
+	}
+	if report.Results[0].Presence != "previous_only" || report.Results[1].Presence != "current_only" || report.Results[1].Match != "parameter_shape" {
+		t.Fatal(report.Results)
+	}
+	for _, v := range report.Results {
+		if v.Producer == "shop" && v.Operation == book {
+			if !slices.Equal(v.PreviousRows, []int{0, 1}) || !slices.Equal(v.CurrentRows, []int{0, 1}) || v.Previous[503] != 7 || v.Current[500] != 1 || v.ServerDelta == nil || *v.ServerDelta != -6 || v.ClientDelta == nil || *v.ClientDelta != 10 {
+				t.Fatal(v)
+			}
+		} else if v.ServerDelta != nil || v.ClientDelta != nil {
+			t.Fatal("unexpected error comparison", v)
+		}
+	}
+	raw, err := json.Marshal(report)
+	if err != nil || strings.Contains(string(raw), "private-value") {
+		t.Fatal("unmatched input reflected", err)
+	}
+}
+
+func TestCompareTrafficSnapshotPages(t *testing.T) {
+	f := rangeFixture{t, t.TempDir()}
+	f.write("svc/routes.ts", `router.get('/books', list)
+router.post('/books', create)
+router.get('/authors', authors)`)
+	p := &Project{dir: f.dir, sourceOnly: true}
+	rows := []mcp.TrafficRow{{Route: "GET /books", Status: 500, Count: 3}, {Route: "POST /books", Status: 502, Count: 3}, {Route: "GET /authors", Status: 200, Count: 12}}
+	run := func(req mcp.TrafficComparisonRequest) TrafficComparison {
+		t.Helper()
+		got, err := p.CompareTraffic(t.Context(), req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got.(TrafficComparison)
+	}
+	req := mcp.TrafficComparisonRequest{Previous: rows, Current: rows, Limit: 1, Query: "books"}
+	a := run(req)
+	if a.Total != 3 || a.Matched != 2 || len(a.Results) != 1 || a.Results[0].Operation != "GET /books" || a.Next["traffic_id"] != a.ID || a.Next["offset"] != 1 || a.Next["query"] != "books" || a.Next["traffic"] != nil {
+		t.Fatal(a)
+	}
+	f.write("svc/routes.ts", `router.get('/authors', authors)`)
+	page := mcp.TrafficComparisonRequest{ID: a.ID, Offset: 1, Query: "books", Limit: 1}
+	b := run(page)
+	if b.ID != a.ID || b.Matched != 2 || len(b.Results) != 1 || b.Results[0].Operation != "POST /books" || b.Next != nil {
+		t.Fatal(b)
+	}
+	fresh := run(req)
+	if fresh.ID == a.ID || fresh.Matched != 0 || fresh.Previous.Unmatched != 6 || fresh.Next != nil {
+		t.Fatal(fresh)
+	}
+	if _, err := p.CompareTraffic(t.Context(), page); err == nil {
+		t.Fatal("reused expired comparison")
+	}
+}
+
+func FuzzTrafficAccounting(f *testing.F) {
+	f.Add([]byte{0, 1, 2, 3, 4, 5, 6, 7}, uint8(3))
+	f.Fuzz(func(t *testing.T, raw []byte, s uint8) {
+		if len(raw) < 2 || len(raw) > 100 {
+			return
+		}
+		var rows []mcp.TrafficRow
+		var total int64
+		for _, v := range raw {
+			row := mcp.TrafficRow{Route: fmt.Sprintf("GET /%d", v%6), Status: 400 + int(v)%200, Count: int64(v) + 1}
+			rows = append(rows, row)
+			total += row.Count
+		}
+		split := 1 + int(s)%(len(rows)-1)
+		r := compareTraffic(matchTraffic(CheckoutContext{}, rows), rows, split)
+		if r.Previous.Records+r.Current.Records != total {
+			t.Fatal("lost records")
+		}
+		for _, tot := range []TrafficTotals{r.Previous, r.Current} {
+			if tot.ClientErrors+tot.ServerErrors != tot.Records || tot.Unmatched != tot.Records || tot.Unlocated != tot.ServerErrors {
+				t.Fatal(tot)
+			}
+		}
+		var seen int
+		for _, hit := range r.Results {
+			seen += len(hit.PreviousRows) + len(hit.CurrentRows)
+		}
+		if seen != len(rows) {
+			t.Fatal("lost rows")
+		}
+	})
+}
