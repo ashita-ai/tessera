@@ -77,6 +77,7 @@ type ImpactHit struct {
 	Specs           []ImpactSpec         `json:"contracts,omitempty"`
 	Calls           []AgentCall          `json:"call_sites"`
 	ServerConsumers []ServerConsumer     `json:"server_consumers,omitempty"`
+	ServerOmitted   int                  `json:"omitted_server_dependencies,omitempty"`
 	Omitted         int                  `json:"omitted_sites,omitempty"`
 	Watch           *WatchArguments      `json:"watch_arguments,omitempty"`
 }
@@ -164,7 +165,7 @@ func (p *Project) impactAt(ctx context.Context, targetCommit, file string, line,
 	if !validImpactFile(file) || line < 0 || offset < 0 {
 		return ImpactReport{}, errors.New("use a project-relative file path and an optional one-based line")
 	}
-	reports, err := p.impactMany(ctx, targetCommit, []impactQuery{{file, line}}, limit, offset)
+	reports, err := p.impactMany(ctx, targetCommit, []impactQuery{{file, line}}, limit, offset, p.server)
 	if err != nil {
 		return ImpactReport{}, err
 	}
@@ -191,7 +192,7 @@ func (p *Project) operationIndex(ctx context.Context, targetCommit string, queri
 
 // impactMany shares discovery and the optional server lookup only within
 // this request. Files in a working directory can change between calls.
-func (p *Project) impactMany(ctx context.Context, targetCommit string, queries []impactQuery, limit, offset int) ([]ImpactReport, error) {
+func (p *Project) impactMany(ctx context.Context, targetCommit string, queries []impactQuery, limit, offset int, server *ServerConfig) ([]ImpactReport, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -263,11 +264,17 @@ func (p *Project) impactMany(ctx context.Context, targetCommit string, queries [
 			}
 		}
 	}
-	if p.server != nil && len(producers) > 0 {
-		byProducer, status := lookupServerConsumers(ctx, p.server, producers)
+	if server != nil && len(producers) > 0 {
+		ops := map[reviewOperation]bool{}
+		for _, report := range reports {
+			for _, hit := range report.Results {
+				ops[reviewOperation{hit.Service, hit.Operation}] = true
+			}
+		}
+		byProducer, status := lookupServerConsumers(ctx, server, producers, serverSelection{operations: ops})
 		for i := range reports {
 			if len(reports[i].Results) > 0 {
-				reports[i].enrichServerConsumers(byProducer, status)
+				reports[i].enrichServerConsumers(byProducer, status, 5)
 			}
 		}
 	}
@@ -1040,7 +1047,7 @@ func (r *ImpactReport) finish(limit, offset int) {
 	}
 }
 
-func (r *ImpactReport) enrichServerConsumers(byProducer map[string][]ServerConsumer, status *ServerLookupStatus) {
+func (r *ImpactReport) enrichServerConsumers(byProducer map[string][]ServerConsumer, status *ServerLookupStatus, limit int) {
 	r.ServerStatus = status
 	if status.Status == "ok" && status.ProducersMatched > 0 && len(r.Unknowns) > 0 {
 		r.Unknowns[0] = "Direct local static evidence enriched with read-only Tessera server dependencies. Unregistered services, uninstrumented traffic and undeclared field reads may still be missing."
@@ -1048,7 +1055,6 @@ func (r *ImpactReport) enrichServerConsumers(byProducer map[string][]ServerConsu
 	for _, g := range status.Gaps {
 		r.Unknowns = appendUnique(r.Unknowns, g)
 	}
-	const capSites = 5
 	for _, hit := range r.Results {
 		list := byProducer[hit.Service]
 		if len(list) == 0 {
@@ -1068,9 +1074,9 @@ func (r *ImpactReport) enrichServerConsumers(byProducer map[string][]ServerConsu
 		}
 		slices.SortFunc(matched, compareServerConsumers)
 		matched = compactServerConsumers(matched)
-		if len(matched) > capSites {
-			hit.Omitted += len(matched) - capSites
-			matched = matched[:capSites]
+		if len(matched) > limit {
+			hit.ServerOmitted = len(matched) - limit
+			matched = matched[:limit]
 		}
 		hit.ServerConsumers = matched
 	}

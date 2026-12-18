@@ -159,6 +159,8 @@ type BriefFinding struct {
 // Target and CandidateRead refer to the candidate (including its deployment probes).
 // Registration, call and decode locations refer to the base revision.
 type BriefEvidence struct {
+	InterfaceID   string                     `json:"interface_id,omitempty"`
+	InterfaceName string                     `json:"interface_name,omitempty"`
 	Embedded      *wire.EmbeddedTag          `json:"embedded,omitempty"`
 	BaseType      string                     `json:"base_type,omitempty"`
 	TargetType    string                     `json:"target_type,omitempty"`
@@ -413,7 +415,7 @@ func (b *Brief) contractEvidence(file File, ch domain.DiffChange, f *BriefFindin
 
 	// Server consumers stay separate from local static evidence and from each
 	// other by provenance so agents can distinguish declared, observed and static signals.
-	type serverKey struct{ consumer, producer, operation, provenance string }
+	type serverKey struct{ consumer, producer, operation, provenance, interfaceID, interfaceName string }
 	serverRows := map[serverKey]BriefEvidence{}
 	targetOps := make([]string, 0, 1+len(ch.AffectedOperations))
 	if ch.Operation != "" {
@@ -464,8 +466,9 @@ func (b *Brief) contractEvidence(file File, ch domain.DiffChange, f *BriefFindin
 		if matchedOp == "" {
 			continue
 		}
-		sk := serverKey{sc.Consumer, sc.Producer, matchedOp, sc.Provenance}
+		sk := serverKey{sc.Consumer, sc.Producer, matchedOp, sc.Provenance, sc.InterfaceID, sc.InterfaceName}
 		row := serverRows[sk]
+		row.InterfaceID, row.InterfaceName = sc.InterfaceID, sc.InterfaceName
 		if sc.Provenance == ProvenanceServerDeclared {
 			row.Kind = "declaration"
 		} else {
@@ -519,6 +522,7 @@ func (b *Brief) contractEvidence(file File, ch domain.DiffChange, f *BriefFindin
 			cmp.Compare(a.Operation, d.Operation),
 			cmp.Compare(a.Consumer, d.Consumer),
 			cmp.Compare(a.Producer, d.Producer),
+			cmp.Compare(a.InterfaceID, d.InterfaceID), cmp.Compare(a.InterfaceName, d.InterfaceName),
 			cmp.Compare(a.Provenance, d.Provenance), cmp.Compare(a.Call, d.Call),
 		)
 	})

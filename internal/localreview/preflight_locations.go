@@ -50,11 +50,12 @@ func (p *Project) preflightLocations(ctx context.Context, req mcp.PreflightReque
 		return PreflightReport{}, err
 	}
 	out := PreflightReport{Version: 1, Mode: "batch", Unknowns: []string{}}
+	server := p.server.forPreflight()
 	var full *Brief
 	var report *Report
 	var incomplete bool
 	if !p.SourceOnly() {
-		report, err = p.loadReview(ctx, req.Commit, req.ExpectedBase, req.Freeze)
+		report, err = p.loadReview(ctx, req.Commit, req.ExpectedBase, req.Freeze, server)
 		if err != nil {
 			return PreflightReport{}, err
 		}
@@ -65,7 +66,7 @@ func (p *Project) preflightLocations(ctx context.Context, req mcp.PreflightReque
 			out.Gate, out.GateReason = b.Gate, b.GateReason
 		}
 	}
-	impacts, err := p.impactMany(ctx, out.Head, queries, limit, 0)
+	impacts, err := p.impactMany(ctx, out.Head, queries, limit, 0, server)
 	if err != nil {
 		return PreflightReport{}, err
 	}

@@ -495,6 +495,10 @@ func renderEvidence(e BriefEvidence) string {
 			sb.WriteString(" · provenance: ")
 			sb.WriteString(mdCode(s, false))
 		}
+		if s := sanitizeSingleLine(e.InterfaceID); s != "" {
+			sb.WriteString(" · interface ")
+			sb.WriteString(mdCode(s, false))
+		}
 		if e.ObservedCalls > 0 {
 			fmt.Fprintf(&sb, " · observed calls: %d", e.ObservedCalls)
 		}

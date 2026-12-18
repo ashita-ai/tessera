@@ -87,7 +87,7 @@ func (p *Project) Check(ctx context.Context, req mcp.PreflightRequest) (Prefligh
 	if p.SourceOnly() {
 		return p.preflightSourceOnly(ctx, limit)
 	}
-	report, err := p.loadReview(ctx, req.Commit, req.ExpectedBase, req.Freeze)
+	report, err := p.loadReview(ctx, req.Commit, req.ExpectedBase, req.Freeze, p.server)
 	if err != nil {
 		return PreflightReport{}, err
 	}
