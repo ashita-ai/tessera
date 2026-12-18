@@ -13,7 +13,10 @@ import (
 // Source discovery can miss dynamic registrations. Keep these findings
 // separate from verified compatibility changes and the breaking exit code.
 type RouteScan struct {
-	NewCalls          []NewRouteCall `json:"new_route_calls,omitempty"`
+	Branches          []discovery.ErrorBranchChange `json:"go_error_branches,omitempty"`
+	HandlersCompared  int                           `json:"go_handlers_compared,omitempty"`
+	BranchesSkipped   bool                          `json:"go_error_branches_skipped,omitempty"`
+	NewCalls          []NewRouteCall                `json:"new_route_calls,omitempty"`
 	skippedNewCalls   bool
 	ResponsesCompared int                           `json:"response_maps_compared,omitempty"`
 	Responses         []discovery.ResponseMapChange `json:"response_maps,omitempty"`
@@ -68,6 +71,7 @@ func (r *Report) compareRoutes(ctx context.Context, dir string, base *reviewCall
 			discovery.AnnotateRouteTests(ctx, tree, removed, files)
 		}
 		scan.Removed = append(scan.Removed, removed...)
+		r.compareErrorBranches(ctx, dir, tree, base, current, target)
 		r.newRouteCalls(ctx, dir, base, target)
 		scan.Responses, scan.ResponsesCompared = base.routes.ResponseChanges(current)
 		for i := range scan.Responses {

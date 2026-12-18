@@ -277,6 +277,24 @@ func printRouteScan(w io.Writer, scan *localreview.RouteScan) {
 		fmt.Fprintf(w, "HTTP route check failed. %s\n", scan.Error)
 		return
 	}
+	if scan.BranchesSkipped {
+		fmt.Fprintln(w, "Some Go error branches could not be checked. Review the changed handlers directly.")
+	}
+	for i, c := range scan.Branches {
+		if i == 20 {
+			fmt.Fprintln(w, "  Use --format json for every error branch.")
+			break
+		}
+		fmt.Fprintf(w, "Go error branch · %s · %s · ", c.ServiceName, c.Route)
+		if c.Before != nil {
+			fmt.Fprintf(w, "base %s passes %d at %s:%d · ", c.Before.Error, c.Before.Status, c.File, c.Before.StatusLine)
+		}
+		if c.After != nil {
+			fmt.Fprintf(w, "candidate %s passes %d at %s:%d. Verify the refusal and side effects.\n", c.After.Error, c.After.Status, c.File, c.After.StatusLine)
+		} else {
+			fmt.Fprintln(w, "no longer recognized. Check for a refactor.")
+		}
+	}
 	for i, c := range scan.NewCalls {
 		if i == 20 {
 			fmt.Fprintln(w, "  Use --format json for every new route call.")

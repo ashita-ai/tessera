@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"path"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -14,42 +15,71 @@ import (
 // service can use the same route. Never add these sites to the caller index.
 type TestCandidate struct {
 	Basis string   `json:"basis"`
+	Role  string   `json:"role,omitempty"`
 	File  string   `json:"file"`
 	Line  int      `json:"line"`
 	Dir   string   `json:"cwd,omitempty"`
 	Args  []string `json:"argv,omitempty"`
 }
 
+func (c TestCandidate) rank() int {
+	switch {
+	case c.Role == "request_constructor":
+		return 3
+	case c.Role == "mock_handler":
+		return 1
+	case c.Basis == "method_call" || c.Basis == "method_and_path":
+		return 2
+	default:
+		return 0
+	}
+}
+
+// CompareTestCandidates prefers direct request syntax to weaker leads.
+// Keep file proximity and discovery order for sites with the same basis.
+func CompareTestCandidates(a, b TestCandidate) int { return b.rank() - a.rank() }
+
 const RouteTestBytes = 256 << 10
+
+// ReadRouteTest reads an eligible test under the same constraints for
+// lightweight candidate selection and full tokenization.
+func ReadRouteTest(tree fs.FS, file string, budget int) ([]byte, bool) {
+	if !RouteTestFile(file) || !testParentsAvailable(tree, file) {
+		return nil, false
+	}
+	return readCandidate(tree, file, int64(min(budget, RouteTestBytes)))
+}
 
 // MatchRouteTests retains one site per file per route. Only files already
 // selected by the caller are eligible. No test bodies leave the scanner.
 func MatchRouteTests(tree fs.FS, file string, budget int, hits map[string][]TestCandidate) (int, bool) {
-	if !RouteTestFile(file) || !testParentsAvailable(tree, file) {
-		return 0, false
-	}
-	data, ok := readCandidate(tree, file, int64(min(budget, RouteTestBytes)))
+	data, ok := ReadRouteTest(tree, file, budget)
 	if !ok {
 		return 0, false
 	}
 	var tests []goTestSpan
-	visitTestRouteLiterals(file, data, func(key string, line int, basis string) {
+	visitTestRouteLiterals(file, data, func(key string, line int, basis, role string) {
 		list, wanted := hits[key]
 		if !wanted {
 			return
 		}
-		// A suite name is often followed by the request itself. Prefer
-		// the first method/path pair in this file, even in the last slot.
-		if n := len(list); n > 0 && list[n-1].File == file {
-			prev := list[n-1].Basis
-			if prev == "method_call" || prev == "method_and_path" || (basis != "method_call" && basis != "method_and_path") {
+		// Keep one site per file. Prefer request construction over a
+		// capability check, mock or title even if the list is already full.
+		c := TestCandidate{File: file, Line: line, Basis: basis, Role: role}
+		replace := slices.IndexFunc(list, func(prev TestCandidate) bool { return prev.File == file })
+		if replace < 0 && len(list) >= 3 {
+			for i := range list {
+				if replace < 0 || list[i].rank() <= list[replace].rank() {
+					replace = i
+				}
+			}
+		}
+		if replace >= 0 {
+			if list[replace].rank() >= c.rank() {
 				return
 			}
-			list = list[:n-1]
-		} else if n >= 3 {
-			return
+			list = slices.Delete(list, replace, replace+1)
 		}
-		c := TestCandidate{File: file, Line: line, Basis: basis}
 		if strings.HasSuffix(file, "_test.go") {
 			if tests == nil {
 				tests = goTestFunctions(data)

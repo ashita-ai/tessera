@@ -369,6 +369,12 @@ func addHTTPDependencies(apps []*serviceRecord, svcs map[string]*serviceRecord, 
 					}
 					res.ClientCalls[call.location] = sites
 				}
+				if body := clients.bodies[call.location]; producer != "" && producer != rec.name && body != nil {
+					if res.RequestBodies == nil {
+						res.RequestBodies = map[string]*RequestLiteral{}
+					}
+					res.RequestBodies[call.location] = body
+				}
 				if reads := clients.reads[call.location]; producer != "" && producer != rec.name && len(reads) > 0 {
 					if res.ResponseReads == nil {
 						res.ResponseReads = map[string][]ResponseRead{}

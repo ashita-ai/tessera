@@ -46,6 +46,7 @@ export function historyFindings(row: HistoryEntry) {
     row.invalid_count && count(row.invalid_count, "invalid file"),
     row.shared_component_gaps && count(row.shared_component_gaps, "shared component gap"),
     row.contract_count && count(row.contract_count, "contract file"),
+    row.go_error_branch_changes && count(row.go_error_branch_changes, "error branch change"),
     row.missing_registrations && count(row.missing_registrations, "missing registration"),
     row.removed_response_keys && count(row.removed_response_keys, "removed response key"),
     row.changed_response_types && count(row.changed_response_types, "response type change"),

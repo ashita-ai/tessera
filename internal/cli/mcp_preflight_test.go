@@ -280,7 +280,7 @@ func TestMCPPreflightWorkspaceMode(t *testing.T) {
 	if err := dec.Decode(&listResp); err != nil {
 		t.Fatal(err)
 	}
-	if len(listResp.Result.Tools) != 3 || listResp.Result.Tools[0].Name != "tessera_preflight" {
+	if len(listResp.Result.Tools) != 4 || listResp.Result.Tools[3].Name != "tessera_plan" || listResp.Result.Tools[0].Name != "tessera_preflight" {
 		t.Fatalf("unexpected tools: %+v", listResp.Result.Tools)
 	}
 	props, _ := listResp.Result.Tools[0].InputSchema["properties"].(map[string]any)

@@ -172,6 +172,14 @@ func TestFetchConsecutiveReads(t *testing.T) {
 		fields []string
 	}{
 		{"const id:number=book.id\nconst price=book?.price;\nreturn book.title.trim()", []string{"id", "price", "title"}},
+		{"return book.id + book.title", []string{"id", "title"}},
+		{"return book.price * book?.copies - book.discount;", []string{"price", "copies", "discount"}},
+		{"return book.price + other.discount", nil},
+		{"return book.price + book.discount++", nil},
+		{"return book.price + book.discount + transform(book)", nil},
+		{"return book.price + book.discount.local", nil},
+		{"return book.price += book.discount", nil},
+		{"return book.price + book.discount = 1", nil},
 		{"const id=book.id; book.title='local'; return book.title", []string{"id"}},
 		{"const id=book.id; if (ok) return book.title", []string{"id"}},
 		{"const id=book.id\nreturn\nbook.title", []string{"id"}},

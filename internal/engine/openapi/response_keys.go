@@ -14,10 +14,23 @@ type ResponseKeySet struct {
 	Open   bool
 }
 
-// ResponseKeys returns the same operation keys as Parse. It checks the
+// RequestKeySet describes one simple JSON object. A key may be required
+// only when the caller supplies a body. Keep those requirements separate.
+type RequestKeySet struct {
+	Fields       map[string]bool
+	Required     map[string]bool
+	BodyRequired bool
+}
+
+type OperationKeySets struct {
+	Request  *RequestKeySet
+	Response ResponseKeySet
+}
+
+// OperationKeys returns the same operation keys as Parse. It checks the
 // original object shape before using normalized response visibility because
 // normalization can flatten a composite schema into a single object.
-func ResponseKeys(raw string) (map[string]ResponseKeySet, error) {
+func OperationKeys(raw string) (map[string]OperationKeySets, error) {
 	var root map[string]any
 	if err := UnmarshalDocument(raw, &root); err != nil {
 		return nil, fmt.Errorf("invalid OpenAPI YAML/JSON: %w", err)
@@ -26,11 +39,62 @@ func ResponseKeys(raw string) (map[string]ResponseKeySet, error) {
 	if err != nil {
 		return nil, err
 	}
-	result := make(map[string]ResponseKeySet, len(doc.endpoints))
+	result := make(map[string]OperationKeySets, len(doc.endpoints))
 	for key, ep := range doc.endpoints {
-		result[key] = responseKeys(root, ep)
+		result[key] = OperationKeySets{Response: responseKeys(root, ep), Request: requestKeys(root, ep)}
 	}
 	return result, nil
+}
+
+func requestKeys(root map[string]any, ep *parsedEndpoint) *RequestKeySet {
+	version, _ := root["openapi"].(string)
+	if len(ep.request) != 1 || !supportedOpenAPI.MatchString(version) || root["swagger"] != nil || root["jsonSchemaDialect"] != nil {
+		return nil
+	}
+	item := asMap(asMap(root["paths"])[ep.path])
+	op := asMap(item[strings.ToLower(ep.method)])
+	body := keyObject(root, op["requestBody"], "#/components/requestBodies/")
+	if item["$ref"] != nil || op["$ref"] != nil || body == nil {
+		return nil
+	}
+	if v, present := body["required"]; present {
+		if _, ok := v.(bool); !ok {
+			return nil
+		}
+	}
+	for name, raw := range asMap(body["content"]) {
+		if strings.HasPrefix(name, "x-") && !strings.Contains(name, "/") {
+			continue
+		}
+		media := asMap(raw)
+		obj := keyObject(root, media["schema"], "#/components/schemas/")
+		if media["$ref"] != nil || !simpleKeyObject(obj) {
+			return nil
+		}
+		for _, property := range asMap(obj["properties"]) {
+			if v, present := asMap(property)["readOnly"]; present {
+				if _, ok := v.(bool); !ok {
+					return nil
+				}
+			}
+		}
+	}
+	for name, s := range ep.request {
+		if !jsonResponseMedia(name) || s == nil || s.hidden || s.types != objectType {
+			return nil
+		}
+		keys := &RequestKeySet{Fields: map[string]bool{}, Required: map[string]bool{}, BodyRequired: ep.reqRequired}
+		for k, prop := range s.properties {
+			if !prop.hidden {
+				keys.Fields[k] = true
+				if s.required[k] {
+					keys.Required[k] = true
+				}
+			}
+		}
+		return keys
+	}
+	return nil
 }
 
 func responseKeys(root map[string]any, ep *parsedEndpoint) ResponseKeySet {

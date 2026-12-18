@@ -1343,6 +1343,10 @@ func (v goHTTPValues) composeRouteTemplate(fn *ast.FuncDecl, c *ast.CallExpr, in
 }
 
 func analyzeGoHTTP(sig *codeSignals, path, content string) string {
+	return analyzeGoHTTPKeys(sig, path, content, nil)
+}
+
+func analyzeGoHTTPKeys(sig *codeSignals, path, content string, history map[string]bool) string {
 	httpSource := strings.Contains(content, "http") || strings.Contains(content, ginPackage) || strings.Contains(content, "Handle") || strings.Contains(content, "Getenv") ||
 		strings.Contains(content, "Env(") || strings.Contains(content, "mux") || strings.Contains(content, "url.Parse") ||
 		strings.Contains(content, `"/`) || reGoFramework.MatchString(content)
@@ -1385,6 +1389,16 @@ func analyzeGoHTTP(sig *codeSignals, path, content string) string {
 		return content
 	}
 	imports := sig.responses.inspect(fset, file, path)
+	if history != nil && strings.Contains(content, "ResponseWriter") {
+		for _, decl := range file.Decls {
+			if fn, ok := decl.(*ast.FuncDecl); ok && fn.Body != nil {
+				branches, _ := goErrorBranches(fset, fn, goHandlerFactory(fn, imports), imports)
+				for _, branch := range branches {
+					history[fmt.Sprintf("branch:%s:%s:%d", fn.Name.Name, branch.Error, branch.Status)] = true
+				}
+			}
+		}
+	}
 	if !httpSource {
 		return content
 	}

@@ -167,6 +167,14 @@ export interface ReviewBrief {
   }>;
 }
 
+export interface ErrorBranch {
+  error_symbol: string;
+  writer: string;
+  line: number;
+  status_line: number;
+  status_argument: number;
+}
+
 export interface ExploreReview {
   shared_component_gaps?: { path: string; referring_contracts: number; example_reference: string }[];
   brief?: ReviewBrief;
@@ -184,6 +192,9 @@ export interface ExploreReview {
     removed: ExploreReviewRoute[];
     new_route_calls?: { producer: string; operation: string; consumer: string; call: string; registration: string }[];
     response_maps?: ResponseMapChange[];
+    go_error_branches?: { service_name: string; route: string; file: string; before?: ErrorBranch; after?: ErrorBranch }[];
+    go_handlers_compared?: number;
+    go_error_branches_skipped?: boolean;
     error?: string;
   };
 }
@@ -195,6 +206,7 @@ export interface HistoryEntry {
   changed_response_types?: number;
   response_keys_made_optional?: number;
   new_route_calls?: number;
+  go_error_branch_changes?: number;
   new_response_reads?: number;
   response_maps_unresolved?: number;
   head_commit: string;

@@ -75,3 +75,58 @@ func TestCandidateBasis(t *testing.T) {
 		}
 	}
 }
+
+func TestJavaRouteTestEvidence(t *testing.T) {
+	for _, tc := range []struct {
+		name, body string
+		want       bool
+	}{
+		{"src/test/java/store/ShopTests.java", `new Request("GET", "/books");`, true},
+		{"src/javaRestTest/java/store/ShopIT.java", `new Request("GET", "/books");`, true},
+		{"src/internalClusterTest/java/ShopIT.java", `http.get("/books");`, true},
+		{"src/main/java/ShopIT.java", `http.get("/books");`, false},
+		{"src/main/java/ShareTest.java", `new Request("GET", "/books");`, false},
+		{"src/test/java/store/ShopTest.java", `/* new Request("GET", "/books"); */`, false},
+		{"src/test/java/store/ShopTest.java", `new Request("GET", "/books"+id);`, false},
+		{"src/test/java/store/ShopTest.java", `new Request("DELETE", "/books");`, false},
+		{"src/test/java/store/ShopTest.java", "String sample = \"\"\"\nnew Request(\"GET\", \"/books\");\n\"\"\";", false},
+	} {
+		tree := fstest.MapFS{tc.name: {Data: []byte("class Shop {\n" + tc.body + "\n}")}}
+		hits := map[string][]TestCandidate{"GET /books": nil}
+		MatchRouteTests(tree, tc.name, RouteTestBytes, hits)
+		got := hits["GET /books"]
+		if (len(got) > 0) != tc.want || len(got) > 0 && (got[0].Line != 2 || len(got[0].Args) != 0) {
+			t.Errorf("%s %s: %+v", tc.name, tc.body, got)
+		}
+	}
+}
+
+func TestRouteCandidateRoles(t *testing.T) {
+	for _, tc := range []struct{ src, role string }{
+		{`import { http } from "msw"; http.get("/books", handler)`, "mock_handler"},
+		{`import { rest as stub } from "msw"; stub.get("/books", handler)`, "mock_handler"},
+		{`import { http } from "./http"; http.get("/books", handler)`, ""},
+		{`import { http } from "msw"; other.http.get("/books", handler)`, ""},
+		{`import { http } from "msw"; function check(http) { http.get("/books", handler) }`, ""},
+		{`import { http } from "msw"; http.get("/books", handler); client.get("/books")`, ""},
+	} {
+		const f = "client.test.ts"
+		hits := map[string][]TestCandidate{"GET /books": nil}
+		MatchRouteTests(fstest.MapFS{f: {Data: []byte(tc.src)}}, f, RouteTestBytes, hits)
+		got := hits["GET /books"]
+		if len(got) != 1 || got[0].Role != tc.role || got[0].Basis != "method_call" {
+			t.Errorf("%s: %+v", tc.src, got)
+		}
+	}
+	const java = "src/test/java/CatalogIT.java"
+	hits := map[string][]TestCandidate{"GET /books": {
+		{Basis: "method_and_path", Role: "request_constructor", File: "first"},
+		{Basis: "method_and_path", File: "capabilities"},
+		{Basis: "method_and_path", Role: "request_constructor", File: "third"},
+	}}
+	MatchRouteTests(fstest.MapFS{java: {Data: []byte("check(\"GET\", \"/books\");\nnew Request(\"GET\", \"/books\");")}}, java, RouteTestBytes, hits)
+	list := hits["GET /books"]
+	if len(list) != 3 || list[2].File != java || list[2].Role != "request_constructor" || list[2].Line != 2 {
+		t.Fatal(list)
+	}
+}

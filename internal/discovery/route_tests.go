@@ -50,7 +50,7 @@ func AnnotateRouteTests(ctx context.Context, tree fs.FS, removed []RouteRemoval,
 		// Retain one location per changed test file and at most three files per
 		// route. No strings or surrounding source from tests leave this scan.
 		seen := map[string]bool{}
-		visitTestRouteLiterals(file, data, func(key string, line int, _ string) {
+		visitTestRouteLiterals(file, data, func(key string, line int, _, _ string) {
 			r := lookup[key]
 			if r == nil || seen[key] || len(r.TestReferences) >= 3 {
 				return
@@ -63,8 +63,21 @@ func AnnotateRouteTests(ctx context.Context, tree fs.FS, removed []RouteRemoval,
 
 // RouteTestFile identifies test files supported by the literal route matcher.
 func RouteTestFile(file string) bool {
+	if !fs.ValidPath(file) {
+		return false
+	}
+	if strings.HasSuffix(file, ".java") {
+		// Include conventional unit and integration suites, not production
+		// classes whose names happen to contain "Test" or end in "IT".
+		for _, dir := range strings.Split(path.Dir(file), "/") {
+			if dir == "test" || strings.HasSuffix(dir, "Test") || strings.HasSuffix(dir, "Tests") {
+				return strings.HasSuffix(file, "Test.java") || strings.HasSuffix(file, "Tests.java") || strings.HasSuffix(file, "IT.java")
+			}
+		}
+		return false
+	}
 	base := strings.ToLower(path.Base(file))
-	if fs.ValidPath(file) && isTestFile(base) {
+	if isTestFile(base) {
 		switch path.Ext(base) {
 		case ".py", ".go", ".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs":
 			return true
@@ -73,13 +86,26 @@ func RouteTestFile(file string) bool {
 	return false
 }
 
-func visitTestRouteLiterals(file string, data []byte, match func(string, int, string)) {
+func visitTestRouteLiterals(file string, data []byte, match func(string, int, string, string)) {
 	ext := strings.ToLower(path.Ext(file))
+	var imports map[string]jsClientMethod
 	visit := func(ts []jsToken) {
 		for i, t := range ts {
 			if t.literal && t.value != "" {
 				if key := testRouteLiteral(ts, i); isHTTPKey(key) {
-					match(key, t.line, testLiteralBasis(ts, i, ext))
+					basis := testLiteralBasis(ts, i, ext)
+					role := ""
+					if ext == ".java" && basis == "method_and_path" && i >= 5 &&
+						startsTokens(ts[i-5:], "new", "Request", "(") {
+						role = "request_constructor"
+					}
+					if basis == "method_call" && i >= 4 && (i == 4 || !startsTokens(ts[i-5:], ".")) {
+						obj := ts[i-4]
+						if imp := imports[obj.value]; jsPlainProperty(obj) && imp.file == "msw" && (imp.name == "http" || imp.name == "rest") {
+							role = "mock_handler"
+						}
+					}
+					match(key, t.line, basis, role)
 				}
 			}
 		}
@@ -89,8 +115,14 @@ func visitTestRouteLiterals(file string, data []byte, match func(string, int, st
 		pythonStatements(string(data), func(ts []jsToken, _ int) { visit(ts) })
 	case ".go":
 		visit(goTokens(string(data)))
+		goPathValueTests(data, match)
+	case ".java":
+		visit(javaTokens(string(data)))
 	default:
 		tokens, _ := jsTokens(string(data))
+		if strings.Contains(string(data), "msw") {
+			imports = jsClientImports(tokens)
+		}
 		visit(tokens)
 	}
 }

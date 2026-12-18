@@ -46,11 +46,20 @@ func (c AgentCall) readMatches(q impactQuery) bool {
 	return matches(c.Read) || slices.ContainsFunc(c.AdditionalReads, matches)
 }
 
+func (c AgentCall) requestMatches(q impactQuery) bool {
+	if c.requestBody == nil || q.line == 0 {
+		return false
+	}
+	file, _ := routeLocation(c.Location)
+	return file == q.file && c.requestBody.MatchesLine(q.line)
+}
+
 func (c AgentCall) matches(q impactQuery) bool {
-	return q.matches(c.Location) || c.readMatches(q) || slices.ContainsFunc(c.ClientCalls, q.matches)
+	return q.matches(c.Location) || c.requestMatches(q) || c.readMatches(q) || slices.ContainsFunc(c.ClientCalls, q.matches)
 }
 
 type AgentCall struct {
+	requestBody        *discovery.RequestLiteral
 	ClientCalls        []string                 `json:"client_calls,omitempty"`
 	OmittedClientCalls int                      `json:"omitted_client_calls,omitempty"`
 	AdditionalReads    []discovery.ResponseRead `json:"additional_reads,omitempty"`

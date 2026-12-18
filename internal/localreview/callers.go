@@ -116,7 +116,7 @@ func (idx *reviewCallerIndex) annotateTarget(ctx context.Context, dir string, r 
 			r.compareRouteCallers(ctx, dir, idx.routes)
 		}
 	}
-	if r.Breaking != 0 || r.RouteScan != nil && len(r.RouteScan.Removed)+len(r.RouteScan.Responses) > 0 {
+	if r.Breaking != 0 || r.RouteScan != nil && len(r.RouteScan.Removed)+len(r.RouteScan.Responses)+len(r.RouteScan.Branches) > 0 {
 		idx.watchArgumentsForReview(r)
 	}
 }
@@ -127,11 +127,11 @@ type reviewOperation struct {
 
 // A physical file may be split into several service-specific contracts.
 // Resolve keys from each projection before grouping them by source path.
-func reviewOperations(reg *engine.Registry, spec discovery.AutoDetectSpec, includeFields bool) ([]reviewOperation, map[string]openapi.ResponseKeySet, error) {
-	// ResponseKeys uses the same parser and operation keys. Avoid a second
+func reviewOperations(reg *engine.Registry, spec discovery.AutoDetectSpec, includeFields bool) ([]reviewOperation, map[string]openapi.OperationKeySets, error) {
+	// OperationKeys uses the same parser and operation keys. Avoid a second
 	// parse of large documents when a caller or handler needs field evidence.
 	if includeFields && spec.Protocol == domain.ProtocolOpenAPI {
-		shapes, err := openapi.ResponseKeys(spec.Content)
+		shapes, err := openapi.OperationKeys(spec.Content)
 		keys := make([]reviewOperation, 0, len(shapes))
 		for key := range shapes {
 			keys = append(keys, reviewOperation{spec.ServiceName, key})
@@ -171,7 +171,7 @@ func indexReviewCallers(found *discovery.AutoDetectResult) reviewCallerIndex {
 		for _, key := range keys {
 			owners[key]++
 			if shape, ok := responses[key.key]; ok {
-				shapes[key] = shape
+				shapes[key] = shape.Response
 			}
 			operations[spec.RelPath] = append(operations[spec.RelPath], key)
 		}

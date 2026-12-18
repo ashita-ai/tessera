@@ -1,6 +1,9 @@
 package discovery
 
-import "fmt"
+import (
+	"fmt"
+	"strings"
+)
 
 // ResponseRead records a syntactic property access on a response body. It is
 // separate from declared projections. Execution, response status and how a
@@ -123,6 +126,10 @@ func (c *jsClientIndex) fetchReads(call, path string, tokens []jsToken, i int, a
 		if returning {
 			if read := jsReadField(path, decode, expr); read != nil {
 				c.record(call, *read)
+			} else {
+				for _, field := range jsCombinedFields(object, expr) {
+					c.record(call, jsResponseRead(path, decode, field))
+				}
 			}
 			return
 		}
@@ -137,12 +144,42 @@ func (c *jsClientIndex) fetchReads(call, path string, tokens []jsToken, i int, a
 	}
 }
 
+// The first object and dot are consumed by fetchReads. Accept a whole
+// expression made up only of direct reads from this same object. A call,
+// update, nested path or assignment anywhere discards the entire chain.
+func jsCombinedFields(object string, expr []jsToken) []jsToken {
+	var fields []jsToken
+	for len(fields) < 16 && len(expr) > 0 && jsPlainProperty(expr[0]) {
+		fields = append(fields, expr[0])
+		if len(fields) > 1 && jsClientStatementEnd(expr, 1) {
+			return fields
+		}
+		if len(expr) < 5 || expr[1].literal || expr[1].skipped {
+			break
+		}
+		switch expr[1].value {
+		case "+", "-", "*", "/", "%":
+		default:
+			return nil
+		}
+		switch {
+		case startsTokens(expr[2:], object, "."):
+			expr = expr[4:]
+		case startsTokens(expr[2:], object, "?", "."):
+			expr = expr[5:]
+		default:
+			return nil
+		}
+	}
+	return nil
+}
+
 func jsPlainProperty(t jsToken) bool {
 	return !t.literal && !t.skipped && len(t.value) <= 128 && jsName.MatchString(t.value)
 }
 
 func jsResponseRead(path string, body int, field jsToken) ResponseRead {
-	return ResponseRead{Field: field.value, Body: fmt.Sprintf("%s:%d", path, body), Location: fmt.Sprintf("%s:%d", path, field.line)}
+	return ResponseRead{Field: strings.Clone(field.value), Body: fmt.Sprintf("%s:%d", path, body), Location: fmt.Sprintf("%s:%d", path, field.line)}
 }
 
 // Never treat assignment or update targets as reads. Accept only a complete

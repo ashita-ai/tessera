@@ -497,3 +497,15 @@ test("a changed component shared by unchanged documents keeps the comparison inc
   assert.equal(reviewSummary({ ...empty, shared_component_gaps: gaps }).headline, "Shared OpenAPI comparison incomplete");
   assert.match(reviewSummary({ ...mixed, shared_component_gaps: gaps }).headline, /3 breaking changes.*1 invalid file.*incomplete/);
 });
+
+test("Go error branch advisories require complete source coordinates and status arguments", () => {
+  const after = { error_symbol: "ErrLow", line: 3, status_line: 4, writer: "writeError", status_argument: 409 };
+  const change = { service_name: "catalog", route: "POST /orders", file: "main.go", after };
+  const result = go_error_branches => routeResult({ ...empty, route_scan: { ...routeScan, removed: [], go_error_branches } });
+  assert.equal(routeAdvisory(result([change]).scan), "Advisory · 1 error branch change");
+  assert.ok(result([{ ...change, before: { ...after, status_argument: 500 } }]).scan);
+  for (const invalid of [{}, [null], [{ ...change, before: after }], [{ ...change, after: undefined }],
+    [{ ...change, after: { ...after, status_argument: 200 } }], [{ ...change, after: { ...after, line: 5 } }]]) {
+    assert.ok(result(invalid).error);
+  }
+});

@@ -14,6 +14,7 @@ type jsToken struct {
 	value      string
 	line       int
 	literal    bool
+	escaped    bool // the literal contained a backslash, not decoded for JS object keys
 	skipped    bool // consumed non-string literal (JS regex, Python multiline string, Go rune)
 }
 
@@ -326,6 +327,7 @@ func jsTokens(src string) ([]jsToken, string) {
 		case src[i] == '"' || src[i] == '\'' || src[i] == '`':
 			t.literal = true
 			t.value, i = jsTemplate(src, i, 0, &t.suffixCall)
+			t.escaped = strings.Contains(src[start:i], "\\")
 			if strings.Contains(t.value, "://") && jsxPlaceholder(tokens, src[i:]) && !strings.Contains(src[start:i], "${") {
 				masked = maskComment(src, masked, start, i)
 			}
@@ -1582,6 +1584,7 @@ func analyzeJSHTTP(sig *codeSignals, path, content string) string {
 	var clientCalls map[int]jsClientTarget
 	var fetches map[int]string
 	directFetch := readable && !generatedSDK && strings.Contains(content, "fetch") && directFetchOnly(tokens)
+	writeJSON := readable && !generatedSDK && strings.Contains(content, "stringify") && jsGlobalJSON(tokens)
 	readJSON := directFetch && strings.Contains(content, "json")
 	readAxios := readable && !generatedSDK && !strings.Contains(content, "interceptors") && !strings.Contains(content, ".defaults")
 	var overrides map[string]bool
@@ -1822,6 +1825,23 @@ func analyzeJSHTTP(sig *codeSignals, path, content string) string {
 			sig.addCall(method, raw, env, fmt.Sprintf("%s:%d", path, t.line))
 		}
 		if len(urls) == 1 && len(sig.calls) == start+1 {
+			if method == "POST" || method == "PUT" || method == "PATCH" {
+				call := sig.calls[start].location
+				switch {
+				case axiosRead && len(parts) == 2:
+					sig.clients.jsRequest(call, "axios_data", parts[1])
+				case writeJSON && (i == 0 || !startsTokens(tokens[i-1:], ".")):
+					if t.value == "fetch" {
+						if directFetch && len(parts) == 2 {
+							sig.clients.jsRequest(call, "fetch_stringify", parts[1])
+						}
+					} else if fetchArgs > 0 || jsRequestName(t.value) {
+						if opts := callScope.requestOptions(parts, method, urls[0]); opts != nil {
+							sig.clients.jsRequest(call, "wrapper_options", opts)
+						}
+					}
+				}
+			}
 			jsonHelper := readJSON && fetchArgs != 0 && callScope.lookup(t.value).returnsJSON
 			if readable && !generatedSDK && (jsonHelper || axiosClient || directFetch && t.value == "fetch") {
 				if clientCalls == nil {
