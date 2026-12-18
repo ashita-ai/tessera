@@ -5,12 +5,18 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { demoBinary, usage } from "./lib/demo.mjs";
 import { localProject } from "./lib/public-project.mjs";
 
 const flags = new Set(process.argv.slice(2));
-for (const flag of flags) {
-  assert(["--postgres", "--keep", "--json"].includes(flag), "Use --postgres, --keep or --json");
-}
+usage(`node --experimental-sqlite scripts/migration-demo.mjs [--postgres] [--keep] [--json]
+  --postgres  Use a disposable PostgreSQL cluster instead of in-memory SQLite.
+              Put initdb, pg_ctl and psql on PATH and run as a non-root user.
+  --keep      Keep the Git checkout for inspection after the run.
+  --json      Print the review and observed rows as JSON.
+Run make build first. See docs/guides/migrations.md.`,
+  [...flags].every(flag => ["--postgres", "--keep", "--json"].includes(flag)));
+const binary = demoBinary(true);
 const seed = `CREATE TABLE parcels (id INTEGER PRIMARY KEY, state TEXT NOT NULL, express INTEGER NOT NULL);
 INSERT INTO parcels (id, state, express) VALUES
   (41, 'waiting', 1), (42, 'shipped', 1), (43, 'held', 0), (44, 'waiting', 0);`;
@@ -47,7 +53,7 @@ async function review() {
   git("add", ".");
   git("commit", "-qm", "Assign delivery lanes");
 
-  const project = localProject(resolve("bin/tessera"), work, git("rev-parse", "HEAD"));
+  const project = localProject(binary, work, git("rev-parse", "HEAD"));
   let summary;
   await project.local(async ({ first, call }) => {
     assert.equal(first.gate, "pass");

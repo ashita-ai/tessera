@@ -6,13 +6,20 @@ import { generateKeyPairSync } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { demoBinary, usage } from "./lib/demo.mjs";
 import { releaseFixture } from "./lib/release-fixture.mjs";
 
 const mode = process.argv[2] ?? "--check";
-if (!["--check", "--write", "--json", "--browser", "--traces", "--otlp"].includes(mode)) {
-  throw Error("Use --check, --write, --json, --browser, --traces or --otlp");
-}
-const binary = resolve("bin/tessera");
+usage(`node scripts/release-demo.mjs [option]
+  --otlp      Print a trace from a local request without starting Tessera.
+  --traces    Check linked calls and compare two freshness windows.
+  --json      Print the recorded release walkthrough.
+  --check     Compare a replay with docs/release.html (default).
+  --browser   Also check reader evidence in Chrome with frontend dependencies.
+  --write     Replace the recorded results in docs/release.html.
+Run make build first for all options except --otlp. See docs/guides/otel-setup.md.`,
+  process.argv.length <= 3 && ["--check", "--write", "--json", "--browser", "--traces", "--otlp"].includes(mode));
+const binary = demoBinary(mode !== "--otlp");
 const html = resolve("docs/release.html");
 const temp = mkdtempSync(join(tmpdir(), "tessera-publisher-"));
 const { env, save, services, request, cli, mcp, team, run, connection } = releaseFixture(binary, temp);

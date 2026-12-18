@@ -4,6 +4,11 @@ set -euo pipefail
 case "$*" in
   "") ;;
   --keep) exec 3>&1 1>&2 ;; # Reserve stdout for the directory path.
+  --help|-h)
+    echo 'bash scripts/shipping-demo.sh [--keep]'
+    echo 'Run make build first. Requires Go, Git and jq. See docs/getting-started/express.md.'
+    echo 'Use --keep to print the temporary project directory and preserve the reports.'
+    exit 0 ;;
   *) echo "Usage: bash scripts/shipping-demo.sh [--keep]" >&2; exit 2 ;;
 esac
 

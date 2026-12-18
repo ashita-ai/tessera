@@ -4,15 +4,23 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { createHash, generateKeyPairSync } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
+import { demoBinary, usage } from "./lib/demo.mjs";
 import { localProject } from "./lib/public-project.mjs";
 import { releaseFixture } from "./lib/release-fixture.mjs";
 
 const mode = process.argv[2] ?? "--check";
-assert(["--http", "--brief", "--json", "--check", "--write", "--evidence"].includes(mode),
-  "Use --http, --brief, --json, --check, --write or --evidence");
+usage(`node scripts/last-page.mjs [option]
+  --http      Run eight exports without Tessera. Requires Node 22 and Git.
+  --brief     Show the export counts and release decisions.
+  --json      Print the recorded exchanges and deployment trials.
+  --evidence  Keep the offline verification files and print their directory.
+  --check     Compare a replay with docs/last-page.html (default).
+  --write     Replace the recorded results in docs/last-page.html.
+Run make build first for all options except --http. See docs/getting-started/missing-orders.md.`,
+  process.argv.length <= 3 && ["--http", "--brief", "--json", "--check", "--write", "--evidence"].includes(mode));
+const binary = demoBinary(mode !== "--http", process.env.TESSERA_BIN || undefined);
 const temp = mkdtempSync(join(tmpdir(), "tessera-orders-"));
-const binary = resolve(process.env.TESSERA_BIN || "bin/tessera");
 const { run, env, save, team, services, request, cli, mcp, connection } = releaseFixture(binary, temp);
 const fixture = file => readFileSync(join("testdata/last-page", file), "utf8").replaceAll("\r\n", "\n");
 const sha256 = data => createHash("sha256").update(data).digest("hex");

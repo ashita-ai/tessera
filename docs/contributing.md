@@ -76,7 +76,17 @@ mkdocs build --strict
 2. Run the checks above. Explain the behavior change, test coverage and any upgrade steps in the PR.
 3. End the PR description with a `## Footnote` section containing 2–4 sentences of non-obvious trivia, fictional debate, a vegan recipe or a song parody. Do not reference tesserae.
 
-## Measuring discovery changes
+## Reproduce the examples
+
+Start in a source checkout with Node 22 and Git. These commands work before building Tessera. Each driver also accepts `--help`.
+
+```sh
+node scripts/last-page.mjs --http
+node scripts/release-demo.mjs --otlp
+node scripts/bookshop-demo.mjs --example rename
+```
+
+The first two commands print JSON. The last creates a temporary Git project and prints its path. Run `make build` from the Tessera checkout before comparing those examples with CLI or MCP results. Use the [delivery](getting-started/express.md) and [migration](guides/migrations.md) exercises to check actual response values and database rows alongside the review.
 
 The [interactive bookshop](bookshop.html) is a self-contained HTML file. After `make build`, run `node scripts/bookshop-demo.mjs --check` with Node 22 to verify seven examples, nine client and server combinations and a server rollback. The repair replay uses one MCP session to check which findings remain after each of four edits. To inspect the conditional failure, create a disposable checkout with `shop=$(node scripts/bookshop-demo.mjs --example optional)`. Compare `node --experimental-strip-types "$shop/try.mjs"` with `node --experimental-strip-types "$shop/try.mjs" --empty`. For a rollback use `--example reader` and compare the updated storefront with and without `--base`. The TypeScript client calls the Go handler over loopback. The script also verifies the CLI and MCP results. To refresh captured excerpts after an intentional change, run `node scripts/bookshop-demo.mjs --write` and review the diff. With Chrome installed and frontend dependencies available, `node frontend/browser/bookshop.mjs` exercises the walkthrough offline at desktop and phone widths.
 
@@ -116,6 +126,8 @@ The check also verifies a saved receipt after shutdown and rejects a
 modified JUnit file with the same passing cases. Run
 `node scripts/last-page.mjs --evidence` to retain just the
 [offline verification files](guides/verify-receipt.md).
+
+## Measuring discovery changes
 
 Run `make test-route-behavior` with Node 22 for an independent check on Go registration alerts. It builds two disposable `net/http` servers from a fixed driver, sends each old request to both over loopback, and then asks the local MCP server to review the change. It scores every exercised operation, including those with no Tessera finding. A failed request is a former 204 that now returns 404 or 405. Read `tp` and `fn` for the alerts and misses on these failures, `fp` and `tn` for the alerts and quiet cases on unchanged behavior. The generated cases fail the check on any mismatch.
 
