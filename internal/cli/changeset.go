@@ -323,6 +323,9 @@ func printChangeSet(out io.Writer, result coordinator.Review, server string) {
 		if ack.Notes != "" {
 			fmt.Fprintf(out, "  Notes     %s\n", ack.Notes)
 		}
+		for _, rule := range svc.Requirements {
+			fmt.Fprintf(out, "  Release condition  %s · %s · %s (%s)\n", rule.Trigger, rule.InterfaceName, rule.Operation, rule.ID)
+		}
 		if len(svc.MigrationSteps) == 0 {
 			fmt.Fprintf(out, "  %s  %s\n", strings.Join(svc.AffectedOperations, ", "), svc.Reason)
 		}

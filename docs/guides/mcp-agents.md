@@ -629,7 +629,7 @@ The same seven tools are available over stdio with `tessera mcp --db sqlite:///a
 | `tessera_pending_changesets` | Page with `limit` and `offset`. For one `service`, set `include_consumer: true` to include proposals where it is downstream. |
 | `tessera_get_changeset` | Pass `changeset_id` and `action_only: true` for the current question and verification step. Omit the flag to inspect responses, migration steps and conflicts. |
 
-Use an exact service ID, or add `environment` when a name is ambiguous. Set `compact: true` on contract checks and both ChangeSet tools to leave out raw spec bodies. Check `missing_baselines`, `coverage_gaps`, affected services and policy together before reporting `safe_to_ship`. These tools inspect and simulate. Publication and approvals use the [review workflow](../concepts/changesets.md).
+Use an exact service ID, or add `environment` when a name is ambiguous. Set `compact: true` on contract checks and both ChangeSet tools to leave out raw spec bodies. Check `missing_baselines`, `coverage_gaps`, affected services and policy together before reporting `safe_to_ship`. An explicit consumer release condition can require approval even for a compatible edit. Read `requires_proposal` and `affected_services[].requirements` before advising a release. These tools inspect and simulate. Publication and approvals use the [review workflow](../concepts/changesets.md).
 
 
 ### Decide whether a person needs to act

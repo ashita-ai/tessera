@@ -30,7 +30,7 @@ func (e *commandError) Error() string {
 // ReportError keeps diagnostic output separate from the command's stdout.
 // Policy verdicts already have a report, even when they fail the build.
 func ReportError(cmd *cobra.Command, err error) {
-	if err == nil || errors.Is(err, ErrBreaking) || errors.Is(err, ErrMissingBaseline) {
+	if err == nil || errors.Is(err, ErrBreaking) || errors.Is(err, ErrMissingBaseline) || errors.Is(err, ErrReviewRequired) {
 		return
 	}
 	w := cmd.ErrOrStderr()

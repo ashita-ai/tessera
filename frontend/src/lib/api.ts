@@ -351,7 +351,15 @@ export interface ServiceInterface {
   updated_at?: string;
 }
 
+export type ReleaseTrigger = "operation_change" | "interface_change";
+
+export interface ReleaseCondition {
+  id: string;
+  trigger: ReleaseTrigger;
+}
+
 export interface ServiceDependency {
+  release_condition?: ReleaseCondition;
   id: string;
   consumer_service_id: string;
   producer_service_id: string;
@@ -541,6 +549,13 @@ export interface MigrationStep {
 }
 
 export interface AffectedService {
+  requirements?: Array<ReleaseCondition & {
+    dependency_id: string;
+    interface_id: string;
+    interface_name: string;
+    operation: string;
+    used_fields?: string[];
+  }>;
   service_id: string;
   service_name: string;
   owner_team_id?: string;
@@ -1147,6 +1162,10 @@ export const api = {
     source?: DependencySource;
     pinned_version?: string;
   }) => req<ServiceDependency>("/api/v1/dependencies", { method: "POST", body: JSON.stringify(body) }),
+  setReleaseCondition: ({ id, ...body }: { id: string; expected_updated_at: string; trigger: ReleaseTrigger | "off" }) =>
+    req<ServiceDependency>(`/api/v1/dependencies/${encodeURIComponent(id)}/release-condition`, {
+      method: "POST", body: JSON.stringify(body),
+    }),
   deleteDependency: ({ id, updated_at }: Pick<ServiceDependency, "id" | "updated_at">) =>
     req<void>(`/api/v1/dependencies/${encodeURIComponent(id)}${buildQuery({ expected_updated_at: updated_at })}`, { method: "DELETE" }),
 

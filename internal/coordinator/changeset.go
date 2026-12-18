@@ -89,7 +89,8 @@ type ResponseResult struct {
 }
 
 // Respond can condition the update on the exact response the reviewer saw.
-// "none" requires a first response. Omitting the condition preserves legacy clients.
+// "none" requires a first response. Legacy reviews without explicit release
+// conditions still allow an unconditional update.
 func (c *Coordinator) Respond(ctx context.Context, changeSetID string, in ConsumerResponse) (ResponseResult, error) {
 	if in.ConsumerServiceID == "" {
 		return ResponseResult{}, domain.InvalidInput("consumer_service_id is required")
@@ -135,6 +136,9 @@ func (c *Coordinator) recordResponse(ctx context.Context, cs *domain.ChangeSet, 
 	affected := false
 	for _, a := range cs.AffectedServices {
 		if a.ServiceID == ack.ConsumerServiceID {
+			if len(a.Requirements) > 0 && expected == nil {
+				return false, domain.InvalidInput("a release condition requires expected_acknowledgment_id. Review the current response and send its ID, or none for a first response")
+			}
 			affected = true
 		}
 		if a.Blocking {
@@ -411,7 +415,7 @@ func sameImpact(before, after []domain.AffectedService) bool {
 }
 
 func sameConsumerImpact(prev, svc domain.AffectedService) bool {
-	return prev.Blocking == svc.Blocking && prev.OwnerTeamID == svc.OwnerTeamID && slices.Equal(prev.AffectedOperations, svc.AffectedOperations) &&
+	return sameRequirements(prev.Requirements, svc.Requirements) && prev.Blocking == svc.Blocking && prev.OwnerTeamID == svc.OwnerTeamID && slices.Equal(prev.AffectedOperations, svc.AffectedOperations) &&
 		(len(prev.MigrationSteps) == 0 || slices.EqualFunc(prev.MigrationSteps, svc.MigrationSteps, sameStep))
 }
 

@@ -17,10 +17,14 @@ globalThis.fetch = async (path, init) => {
 };
 
 const { api } = await import("../frontend/src/lib/api.ts");
+const fixtures = {
+  deleteDependency: { id: token, updated_at: "2026-01-01T00:00:00Z" },
+  setReleaseCondition: { id: token, expected_updated_at: "2026-01-01T00:00:00Z", trigger: "operation_change" },
+};
 for (const [name, method] of Object.entries(api)) {
   // Most route arguments are scalar IDs. Give destructured inputs a real shape.
-  const args = name === "deleteDependency"
-    ? [{ id: token, updated_at: "2026-01-01T00:00:00Z" }]
+  const args = Object.hasOwn(fixtures, name)
+    ? [fixtures[name]]
     : Array(method.length).fill(token);
   const before = requests;
   await method(...args);

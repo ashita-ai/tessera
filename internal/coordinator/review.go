@@ -347,6 +347,9 @@ func impactDetails(before, after []domain.AffectedService) []ConflictDetail {
 			continue
 		}
 		var reasons []string
+		if !sameRequirements(old.Requirements, s.Requirements) {
+			reasons = append(reasons, "Consumer release conditions changed")
+		}
 		if old.OwnerTeamID != s.OwnerTeamID {
 			owner := func(s domain.AffectedService) string { return cmp.Or(s.OwnerTeamName, s.OwnerTeamID, "unassigned") }
 			reasons = append(reasons, "Owner "+owner(old)+" → "+owner(s))

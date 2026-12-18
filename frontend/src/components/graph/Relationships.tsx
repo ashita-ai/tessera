@@ -9,6 +9,7 @@ import { SourceBadge } from "@/components/shared/Badges";
 import { SearchIcon, TrashIcon } from "@/components/shared/Icons";
 import { Modal } from "@/components/shared/Modal";
 import { useToast } from "@/components/shared/Toast";
+import { ReleaseConditionModal } from "./ReleaseConditionModal";
 
 export function Relationships({ detail, onRegister, onPromote, initialQuery = "", initialDependencyId }: {
   detail: ServiceDetailResponse;
@@ -21,6 +22,7 @@ export function Relationships({ detail, onRegister, onPromote, initialQuery = ""
   const [dependencyId, setDependencyId] = useState(initialDependencyId);
   const search = useRef<HTMLInputElement>(null);
   const [removal, setRemoval] = useState<{ dep: ServiceDependency; label: string } | null>(null);
+  const [condition, setCondition] = useState<{ dep: ServiceDependency; label: string } | null>(null);
   // Older API responses omit peer names. Fetch the catalog only for those rows.
   const { data: catalog } = useQuery({
     queryKey: ["services"], queryFn: loadServiceCatalog,
@@ -144,9 +146,10 @@ export function Relationships({ detail, onRegister, onPromote, initialQuery = ""
                               Promote
                             </button>
                           )}
-                          <button type="button" aria-label={`Delete dependency ${label}`} title="Delete dependency"
-                            onClick={() => setRemoval({ dep, label })} disabled={remove.isPending}
-                            className="rounded p-1.5 text-t3 hover:bg-red-dim hover:text-red">
+                          <button type="button" aria-label={`Delete dependency ${label}`}
+                            title={dep.release_condition ? "Remove the release condition first" : "Delete dependency"}
+                            onClick={() => setRemoval({ dep, label })} disabled={remove.isPending || !!dep.release_condition}
+                            className="rounded p-1.5 text-t3 hover:bg-red-dim hover:text-red disabled:opacity-40">
                             <TrashIcon className="h-3.5 w-3.5" />
                           </button>
                         </div>
@@ -165,6 +168,21 @@ export function Relationships({ detail, onRegister, onPromote, initialQuery = ""
                         <p className="text-amber">Cannot promote · {promotion.message}</p>
                       )}
                       {site && <p>{dep.operation_key === "*" ? "Source" : "Call site"} · <code>{site}</code></p>}
+                      {dep.source === "declared" && dep.interface_id && dep.operation_key !== "*" && (
+                        <div className="flex flex-wrap items-center gap-2">
+                          {dep.release_condition && (
+                            <span className="text-amber">
+                              Requires approval on {dep.release_condition.trigger === "interface_change" ? "interface" : "operation"} changes
+                            </span>
+                          )}
+                          {upstream && dep.updated_at && (
+                            <button type="button" className="py-1 font-medium text-accent underline underline-offset-2"
+                              onClick={() => setCondition({ dep, label })}>
+                              {dep.release_condition ? "Edit release condition" : "Set release condition"}
+                            </button>
+                          )}
+                        </div>
+                      )}
                       {!!dep.used_fields?.length && (
                         <div className="flex flex-wrap items-center gap-1">
                           Used fields
@@ -187,6 +205,7 @@ export function Relationships({ detail, onRegister, onPromote, initialQuery = ""
           );
         })}
       </div>
+      {condition && <ReleaseConditionModal {...condition} onClose={() => setCondition(null)} />}
       {removal && (
         <Modal open onClose={() => setRemoval(null)} size="sm" title="Delete dependency?" subtitle={removal.label}>
           {!!removal.dep.used_fields?.length && (

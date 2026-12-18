@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"text/tabwriter"
 
@@ -25,6 +26,9 @@ import (
 // ErrMissingBaseline signals a failed comparison policy, distinct from an
 // incompatible change. The structured report is already on stdout.
 var ErrMissingBaseline = errors.New("active baseline required")
+
+// ErrReviewRequired holds a compatible submission for explicit consent.
+var ErrReviewRequired = errors.New("consumer review required")
 
 func newCheckCmd() *cobra.Command {
 	var opts submissionOptions
@@ -60,6 +64,9 @@ func newCheckCmd() *cobra.Command {
 				return ErrMissingBaseline
 			}
 			if !res.SafeToShip {
+				if res.RequiresProposal && !slices.ContainsFunc(res.Changes, func(ch domain.InterfaceChange) bool { return ch.Diff.IsBreaking }) {
+					return ErrReviewRequired
+				}
 				return ErrBreaking
 			}
 			return nil
@@ -175,7 +182,7 @@ func newPublishCmd() *cobra.Command {
 	}
 	opts.bind(cmd)
 	cmd.Flags().StringVar(&checkToken, "check-token", "", "Require the exact submission and verdict from tessera check --format json")
-	cmd.Flags().StringVar(&title, "title", "", "ChangeSet title if breaking")
+	cmd.Flags().StringVar(&title, "title", "", "ChangeSet title if review is required")
 	cmd.Flags().StringVar(&sourceRef, "ref", "", "PR URL or commit SHA")
 	cmd.Flags().StringVar(&commitSHA, "commit-sha", "", "Git commit containing the submitted contracts")
 	cmd.Flags().StringVar(&actor, "actor", os.Getenv("USER"), "Actor name")

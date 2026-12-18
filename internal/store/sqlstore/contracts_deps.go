@@ -3,6 +3,7 @@ package sqlstore
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -127,9 +128,41 @@ func (s *SQLStore) DeprecateActiveContracts(ctx context.Context, interfaceID str
 	return err
 }
 
-const dependencyColumns = `id, consumer_service_id, producer_service_id, interface_id, operation_key, used_fields,
+const dependencyInsertColumns = `id, consumer_service_id, producer_service_id, interface_id, operation_key, used_fields,
 		 source, status, pinned_version, call_site, call_count, error_count, latency_p50_ms, latency_p95_ms,
 		 latency_p99_ms, confidence, first_seen_at, last_seen_at, created_at, updated_at`
+
+// Routine imports and declaration edits can never install or clear policy.
+const dependencyColumns = dependencyInsertColumns + ", release_condition"
+
+func (s *SQLStore) SetReleaseCondition(ctx context.Context, id string, expected time.Time, condition *domain.ReleaseCondition) (*domain.ServiceDependency, error) {
+	if expected.IsZero() {
+		return nil, domain.InvalidInput("expected_updated_at is required")
+	}
+	var value any
+	if condition != nil {
+		if !condition.Trigger.Valid() || condition.ID == "" {
+			return nil, domain.InvalidInput("invalid release condition")
+		}
+		value = marshalJSON(condition)
+	}
+	now := time.Now().UTC()
+	if !now.After(expected) {
+		now = expected.Add(time.Nanosecond)
+	}
+	q := s.rebind(`UPDATE service_dependencies SET release_condition = ?, updated_at = ?
+		WHERE id = ? AND source = 'declared' AND updated_at IN (?, ?)
+		RETURNING ` + dependencyColumns)
+	var dep domain.ServiceDependency
+	err := scanDependency(s.db.QueryRowContext(ctx, q, value, formatTime(now), id, formatTime(expected), expected.UTC().Format(time.RFC3339Nano)), &dep, false)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, domain.Conflict("DECLARATION_STALE", "The declaration changed. Review it before setting a release condition.")
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &dep, nil
+}
 
 func (s *SQLStore) UpsertDependency(ctx context.Context, dep *domain.ServiceDependency) error {
 	return s.upsertDependency(ctx, dep, true)
@@ -201,7 +234,7 @@ func (s *SQLStore) upsertDependency(ctx context.Context, dep *domain.ServiceDepe
 	}
 
 	q := s.rebind(`INSERT INTO service_dependencies
-		(` + dependencyColumns + `)
+		(` + dependencyInsertColumns + `)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(consumer_service_id, producer_service_id, operation_key, source, interface_id)
 		DO UPDATE SET
@@ -284,18 +317,26 @@ func (s *SQLStore) queryDependencies(ctx context.Context, q string, args ...any)
 
 func scanDependency(row interface{ Scan(...any) error }, dep *domain.ServiceDependency, includeLabels bool) error {
 	var d domain.ServiceDependency
+	var condition sql.NullString
 	var usedFields, source, status, firstSeen, lastSeen, createdAt, updatedAt string
 	columns := []any{
 		&d.ID, &d.ConsumerServiceID, &d.ProducerServiceID, &d.InterfaceID, &d.OperationKey,
 		&usedFields, &source, &status, &d.PinnedVersion, &d.CallSite, &d.CallCount, &d.ErrorCount,
 		&d.LatencyP50Ms, &d.LatencyP95Ms, &d.LatencyP99Ms, &d.Confidence,
-		&firstSeen, &lastSeen, &createdAt, &updatedAt,
+		&firstSeen, &lastSeen, &createdAt, &updatedAt, &condition,
 	}
 	if includeLabels {
 		columns = append(columns, &d.ConsumerServiceName, &d.ProducerServiceName, &d.InterfaceName)
 	}
 	if err := row.Scan(columns...); err != nil {
 		return err
+	}
+	if condition.Valid {
+		var rule domain.ReleaseCondition
+		if err := json.Unmarshal([]byte(condition.String), &rule); err != nil || !rule.Trigger.Valid() || rule.ID == "" || source != string(domain.SourceDeclared) || d.InterfaceID == "" || d.OperationKey == "*" {
+			return fmt.Errorf("invalid release condition on dependency %s", d.ID)
+		}
+		d.ReleaseCondition = &rule
 	}
 	d.UsedFields = unmarshalJSON(usedFields, []string{})
 	d.Source = domain.DependencySource(source)
@@ -327,12 +368,17 @@ func (s *SQLStore) GetDependency(ctx context.Context, id string) (*domain.Servic
 }
 
 func (s *SQLStore) DeleteDependency(ctx context.Context, id string) error {
-	q := s.rebind(`DELETE FROM service_dependencies WHERE id = ?`)
+	q := s.rebind(`DELETE FROM service_dependencies WHERE id = ? AND release_condition IS NULL`)
 	res, err := s.db.ExecContext(ctx, q, id)
 	if err != nil {
 		return err
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
+		if dep, err := s.GetDependency(ctx, id); err == nil && dep.ReleaseCondition != nil {
+			return domain.Conflict("RELEASE_CONDITION_ACTIVE", "Remove the consumer release condition before deleting the declaration.")
+		} else if err != nil {
+			return err
+		}
 		return domain.NotFound("dependency", id)
 	}
 	return nil
