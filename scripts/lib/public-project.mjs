@@ -54,10 +54,11 @@ export function publicProject(binary, work, repo, head, observe = () => {}) {
       const first = await call("preflight", { expected_base: base });
       assert.equal(first.base_commit, base);
       assert.equal(first.head_commit, head);
-      const line = location => {
+      const line = (location, rev = head) => {
         const [file, number] = location.split(":");
+        assert(rev === head || rev === base);
         assert.match(file, /^[A-Za-z0-9._/-]+$/);
-        return git("show", head + ":" + file).split("\n")[Number(number) - 1];
+        return git("show", rev + ":" + file).split("\n")[Number(number) - 1];
       };
       const impact = location => {
         const [file, number] = location.split(":");

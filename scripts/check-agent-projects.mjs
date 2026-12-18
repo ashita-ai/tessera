@@ -131,11 +131,31 @@ try {
       assert.deepEqual(trace.results[0].call_sites, []);
     }
   });
-  await replay("apache/airflow", "6e860845b61409a5bf622b648bb5995284732e70", async ({ call, first, line }) => {
+  await replay("apache/airflow", "6e860845b61409a5bf622b648bb5995284732e70", async ({ call, first, line, base }) => {
     const plan = await call("repair", { tests: true, limit: 10, expected_review: first.review.review_id });
     const task = plan.tasks.find(t => t.operation === "GET /api/v2/triggers");
     assert.equal(task.rule, "RESPONSE_ENUM_VALUE_ADDED");
     assert.equal(task.operation, "GET /api/v2/triggers");
+    assert.equal(plan.gate, "pass");
+    assert(plan.base_decoder_search.screened_files > 0);
+    for (const [op, model, field] of [
+      ["triggers", "TriggerCollectionResponse", "triggers[].status"],
+      ["assets", "AssetCollectionResponse", "assets[].watchers[].status"],
+      ["assets/{asset_id}", "AssetResponse", "watchers[].status"],
+      ["triggers/{trigger_id}", "TriggerDetailResponse", "status"],
+    ]) {
+      const row = plan.tasks.find(t => t.operation === "GET /api/v2/" + op);
+      assert.equal(row.caller, undefined);
+      const [d] = row.base_decoder_candidates;
+      assert.equal(d.model, model);
+      assert.equal(d.field, field);
+      assert.equal(d.enum, "TriggerStatus");
+      assert(line(d.file + ":" + d.model_line, base).startsWith("class " + model + "("));
+      assert.match(line(d.file + ":" + d.field_line, base), /status: Annotated/);
+      assert.match(line(d.file + ":" + d.enum_line, base), /^class TriggerStatus\(str, Enum\)/);
+    }
+    // A matching type in the public SDK cannot establish private UI use.
+    assert.equal(plan.tasks.find(t => t.operation === "GET /ui/assets").caller, undefined);
     const test = task.test_candidates[0];
     assert.equal(test.basis, "pytest_base_url");
     assert.match(line(test.file + ":" + test.line), /test_client\.get\("\/triggers"\)/);

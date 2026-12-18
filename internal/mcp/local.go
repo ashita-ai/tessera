@@ -235,7 +235,7 @@ var localTools = []toolSpec{
 		"commit":          textArg("Full head_commit already listed by history. Otherwise use the configured comparison."),
 		"expected_review": textArg("Require this review_id before drilling into a specific finding."),
 		"finding_id":      textArg("Focus on one current finding. Gate and counts remain repository-wide."),
-		"tests":           map[string]any{"type": "boolean", "description": "Find tracked HTTP test candidates. Multi-task results show the best site per task. Pass finding_id for selectors and alternatives."},
+		"tests":           map[string]any{"type": "boolean", "description": "Find tracked HTTP tests and possible base enum decoders. Multi-task results show the first of each per task. Pass finding_id for selectors and alternatives."},
 		"since":           textArg("One of the two most recent repair review_id values in this session. Keep the same baseline and freeze policy."),
 		"freeze":          map[string]any{"type": "boolean", "description": "Use the same strict gate as tessera_review with freeze."},
 		"limit":           map[string]any{"type": "integer", "minimum": 1, "maximum": 10, "description": "Maximum tasks to return. Defaults to 3."},

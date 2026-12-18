@@ -14,6 +14,7 @@ import (
 )
 
 type RepairReport struct {
+	Decoders   *DecoderSearch     `json:"base_decoder_search,omitempty"`
 	Search     *TestSearch        `json:"test_search,omitempty"`
 	Base       string             `json:"base_commit"`
 	Head       string             `json:"head_commit,omitempty"`
@@ -34,8 +35,11 @@ type RepairReport struct {
 }
 
 type RepairTask struct {
-	testLiteral string
-	MoreTests   int `json:"other_test_candidates,omitempty"`
+	enumStatus, enumField string
+	Decoders              []discovery.EnumDecoder `json:"base_decoder_candidates,omitempty"`
+	MoreDecoders          int                     `json:"other_base_decoders,omitempty"`
+	testLiteral           string
+	MoreTests             int `json:"other_test_candidates,omitempty"`
 
 	Operation  string                    `json:"operation,omitempty"`
 	Examples   []string                  `json:"example_operations,omitempty"`
@@ -94,6 +98,7 @@ func fixtureValue(kind string) (any, bool) {
 func repairTask(f BriefFinding) RepairTask {
 	t := RepairTask{Reference: f.Reference, ID: f.ID, Kind: f.Kind, Rule: f.Rule, Summary: f.Summary, Path: f.Path, Test: f.Action, Watch: f.Watch, Witness: f.FieldTest}
 	t.testLiteral = f.testLiteral
+	t.enumStatus, t.enumField = f.enumStatus, f.Field
 	if t.Watch == nil || t.Watch.Operation != f.Operation {
 		t.Operation = f.Operation
 	}
@@ -283,6 +288,9 @@ func (p *Project) Plan(ctx context.Context, req mcp.RepairRequest, previous *Rep
 		return RepairReport{}, errors.New("finding missing from this comparison. Refresh the repair report")
 	}
 	if req.Tests {
+		if err := p.findEnumDecoders(ctx, &out, r.Files); err != nil {
+			out.Decoders = &DecoderSearch{Unavailable: true, Scope: "Could not search base models. Verify the old client independently."}
+		}
 		if err := p.findTests(ctx, &out); err != nil {
 			out.Search = &TestSearch{Unavailable: true, Scope: "Test search unavailable for this revision. Inspect candidate tests manually."}
 		}

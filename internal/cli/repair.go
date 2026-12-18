@@ -84,7 +84,7 @@ func newRepairCmd() *cobra.Command {
 	f.StringVar(&req.ExpectedBase, "expected-base", "", "Require this full baseline SHA")
 	f.StringVar(&req.ExpectedReview, "expected-review", "", "Require this review ID")
 	f.StringVar(&req.FindingID, "finding", "", "Show one current finding by ID")
-	f.BoolVar(&req.Tests, "tests", false, "Find exact HTTP method and path literals in tracked tests without running them")
+	f.BoolVar(&req.Tests, "tests", false, "Find tracked HTTP tests and possible base enum decoders without running them")
 	f.BoolVar(&req.Freeze, "freeze", false, "Apply the compatibility freeze gate")
 	f.IntVar(&req.Limit, "limit", 3, "Maximum tasks to show (1..10)")
 	f.StringVarP(&format, "format", "f", "json", "Output format (json or text)")
@@ -145,6 +145,12 @@ func writeRepairText(w io.Writer, p localreview.RepairReport) error {
 			fmt.Fprintln(w, "  Rollout ", task.Order)
 		}
 		fmt.Fprintln(w, "  Check ", task.Test)
+		for _, d := range task.Decoders {
+			fmt.Fprintf(w, "  Possible base decoder  %s:%d  %s.%s at line %d uses %s at line %d\n", d.File, d.ModelLine, d.Model, d.Field, d.FieldLine, d.Enum, d.EnumLine)
+		}
+		if task.MoreDecoders > 0 {
+			fmt.Fprintf(w, "  %d other base decoder candidates.\n", task.MoreDecoders)
+		}
 		for _, c := range task.Candidates {
 			fmt.Fprintf(w, "  Possible test  %s:%d  (%s)", c.File, c.Line, c.Basis)
 			if c.Role != "" {
@@ -164,6 +170,9 @@ func writeRepairText(w io.Writer, p localreview.RepairReport) error {
 				fmt.Fprintf(w, "    Fixture  %s:%d  base path at line %d\n", f.File, f.ClientLine, f.PrefixLine)
 			}
 		}
+	}
+	if d := p.Decoders; d != nil {
+		fmt.Fprintf(w, "Base files screened %d, skipped %d. %s\n", d.Screened, d.Skipped, d.Scope)
 	}
 	if s := p.Search; s != nil {
 		fmt.Fprintf(w, "Test files scanned %d, skipped %d. %s\n", s.Scanned, s.Skipped, s.Scope)

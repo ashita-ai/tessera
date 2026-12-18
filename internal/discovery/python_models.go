@@ -26,14 +26,18 @@ type pyType struct {
 }
 
 type pyModelField struct {
-	attr     string // Python attribute name (for subclass overrides)
-	wireName string // JSON property name (alias if specified, otherwise attr)
-	typ      *pyType
-	required bool
-	excluded bool
+	line           int
+	decoderUnknown bool
+	attr           string // Python attribute name (for subclass overrides)
+	wireName       string // JSON property name (alias if specified, otherwise attr)
+	typ            *pyType
+	required       bool
+	excluded       bool
 }
 
 type pyModelDef struct {
+	line            int
+	ambiguous       bool
 	name            string
 	module          string
 	directBaseModel bool
@@ -594,7 +598,7 @@ func (m *pythonModels) readFile(file, src string) {
 					}
 					bases = append(bases, b)
 				}
-				def := &pyModelDef{name: name, module: localMod}
+				def := &pyModelDef{name: name, module: localMod, line: ts[1].line, ambiguous: defs[name] != nil}
 				if len(bases) != 1 || len(bases[0]) == 0 {
 					def.tainted = true
 				} else if isPydanticBaseModelRef(scope, bases[0]) {
@@ -643,6 +647,7 @@ func (m *pythonModels) readFile(file, src string) {
 
 		// Decorators inside class body: @model_serializer, @field_serializer
 		if ts[0].value == "@" {
+			cur.ambiguous = true
 			if pyIsSerializerDecorator(ts) {
 				cur.tainted = true
 			}
@@ -733,7 +738,20 @@ func (m *pythonModels) readFile(file, src string) {
 		if parsedType == nil {
 			parsedType = &pyType{kind: "any"}
 		}
+		// Serialization aliases do not establish which key a decoder
+		// consumes. Only the simple Field(alias=...) case is resolved.
+		unknown := false
+		for i, token := range ts {
+			if token.literal || token.skipped {
+				continue
+			}
+			if token.value == "validation_alias" || token.value == "serialization_alias" ||
+				token.value == "alias" && (eqIdx < 0 || i < eqIdx) {
+				unknown = true
+			}
+		}
 		cur.fields = append(cur.fields, pyModelField{
+			line: ts[0].line, decoderUnknown: unknown,
 			attr:     attr,
 			wireName: wireName,
 			typ:      parsedType,

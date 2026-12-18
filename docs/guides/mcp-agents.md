@@ -661,6 +661,24 @@ To find existing tests, pass `{"tests":true}` to `tessera_repair` or run `tesser
 
 Check each candidate’s `basis`. A JavaScript `suite_title` or `test_title` and a standalone `route_literal` can help locate tests. Within each file Tessera prefers a `method_call` such as `client.get("/books")` or an adjacent `method_and_path` pair. A Java `new Request` carries `role: request_constructor`. A recognized Mock Service Worker handler carries `role: mock_handler`. Neither establishes that a request ran. Read the assertion and run the test before claiming coverage.
 
+For an OpenAPI response enum expansion, `tests: true` can also return
+`base_decoder_candidates`. Open these locations at **`base_commit`**,
+even if the same PR already regenerated the SDK. Follow `model_line` to
+the old response class, `field_line` to the nested field and `enum_line`
+to the permitted strings. Run the old reader on complete responses with
+an old value and the new one. A passing producer test can coexist with
+an old client that rejects the response.
+
+This search requires a named JSON success response, the same model name,
+the exact field path including arrays, and the same set of old strings.
+It covers simple Pydantic classes and literal string enums in one Python
+file. Generated types can be unused or shared across endpoints. Check
+the actual client and its installed version independently. No caller or
+release condition is inferred. The base search screens up to 8,192 Python
+files outside recognized tests, 1 MiB each and 64 MiB total, and parses
+up to 4 MiB of candidate files. Check `base_decoder_search.skipped_files`
+and `other_base_decoders`. A focused request returns up to three matches.
+
 For Python, `pytest_base_url` combines a request path with a FastAPI or Starlette test client's base URL. Inspect `fixture.file` at `client_line` and `prefix_line`. Supported prefixes include literal URLs and simple directory maps in local or inherited fixtures. A `pytest_template` matches a simple formatted segment such as `{book.id}` to one path parameter among the selected routes. Verify its actual value.
 
 `asserted_status` gives an expected status from an equality check on the request result. `assertion_line` points to the new response enum literal in an assertion that names that result or a direct JSON binding. Check what the assertion means and whether the server can actually send the value on that operation. A generated model can reject a payload the server never emits.

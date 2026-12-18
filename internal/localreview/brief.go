@@ -135,6 +135,7 @@ type BriefFinding struct {
 	sql            *SQLFinding
 	queueUses      map[reviewOperation]bool
 	testLiteral    string
+	enumStatus     string
 	codecLinks     []codecLink
 	goIssue        *wire.Issue
 	PossibleMove   *discovery.RouteMove `json:"possible_move,omitempty"`
@@ -589,6 +590,11 @@ func (b *Brief) contracts(files []File) {
 			f := BriefFinding{Rule: ch.Code, Direction: ch.Direction, Field: briefText(ch.FieldPath), Path: file.Path, Operation: ch.Operation, Summary: ch.Message, Action: ch.Suggestion}
 			if ch.Code == "RESPONSE_ENUM_VALUE_ADDED" && len(ch.NewValue) <= 128 {
 				f.testLiteral = ch.NewValue
+				if suffix, ok := strings.CutPrefix(ch.Path, ch.Operation+".response."); ok && ch.Direction == "response" && len(ch.AffectedOperations) <= 1 {
+					if status, ok := strings.CutSuffix(suffix, ".body."+ch.FieldPath); ok && f.Field == ch.FieldPath {
+						f.enumStatus = status
+					}
+				}
 			}
 			switch ch.Severity {
 			case domain.SeverityBreaking:
