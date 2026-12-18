@@ -137,7 +137,19 @@ async function replay() {
   }
   // A second consumer can acquire a review requirement after publication.
   const extra = declare("indexer", operation);
-  assert(cli("catalog", gate).current);
+  const ordinary = cli("catalog", gate);
+  assert(ordinary.current);
+  const freeze = cli("catalog", [...gate, "--freeze-callers"], 1);
+  const requireConditions = cli("catalog", [...gate, "--require-caller-conditions"], 1);
+  assert.equal(freeze.code, "CALLER_EVIDENCE_CHANGED");
+  assert.equal(requireConditions.code, "CALLER_CONDITIONS_MISSING");
+  const links = await mcp("catalog", "release", { contract_id: contract, section: "agreements",
+    expected_sha256: published.receipt.sha256, from_contract_ids: [baseline.id] });
+  assert.equal(links.total, 2);
+  assert.equal(links.items[0].consumer_id, services.indexer);
+  assert(links.items[0].new && links.items[0].declaration_id && !links.items[0].condition_id);
+  assert.equal(links.items[1].consumer_id, services.checkout);
+  assert(links.items[1].condition_id);
   protect("indexer", extra);
   const later = cli("catalog", gate, 1);
   const status = await mcp("catalog", "release", { contract_id: contract, section: "current",
@@ -209,6 +221,8 @@ async function replay() {
     action: action.kind, failed: failed.error, producerApproval: denied.status,
     decision: published.decision, required: published.required, unmet: published.unmet,
     mixed: mixed.code, initial: first.current, historical: saved.verified, current: status.current,
+    policies: { ordinary: ordinary.current, freeze: freeze.code, conditions: requireConditions.code,
+      added: ordinary.caller_changes.new_links, ...links.caller_changes.agreements },
     rollout: { required: preview.blocking_consumers, waiting: waiting.outstanding.length, approved: signedStep.current,
       withdrawn: withdrawn.code, publicationUnchanged: historical.sha256 === published.receipt.sha256 },
     hold: { code: status.holds[0].code, consumer: status.holds[0].consumer, operation: status.holds[0].operation },
@@ -227,7 +241,7 @@ try {
         open + JSON.stringify(data).replaceAll("<", "\\u003c") + close));
     } else {
       assert.deepEqual(JSON.parse(page.match(marker)[2]), data);
-      console.log("Verified four decoder pairs, trace, independent approval, named test, mixed deployment, fresh rollout and withdrawal.");
+      console.log("Verified four decoder pairs, trace, independent approval, named test, mixed deployment, three caller policies, fresh rollout and withdrawal.");
     }
   }
 } finally {

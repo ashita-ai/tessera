@@ -24,7 +24,7 @@ try {
       ["Failed", /JUnit report contains a failed/, /Unknown book property format/],
       ["Approved", /unmet = 0/, /403/],
       ["Hold", /RELEASE_REJECTED/, /old Checkout commit/],
-      ["Hold", /verified = true[\s\S]*current = false/, /new_consumer.*indexer/],
+      ["Pass", /current = true/, /Compare policies/],
     ].entries()) {
       assert.equal(await steps.nth(index).getAttribute("aria-pressed"), "true");
       assert.equal(await text("verdict"), verdict);
@@ -46,6 +46,11 @@ try {
       }
       await page.locator("#next").click();
     }
+    assert.match(await text("evidence"), /verified = true[\s\S]*current = false/);
+    assert.match(await text("outcome"), /new_consumer.*indexer/);
+    assert.equal(await text("verdict"), "Hold");
+    await noOverflow();
+    await page.locator("#next").click();
     const decisions = page.locator("#decisions button");
     for (const [index, [verdict, evidence]] of [
       ["Hold", /outstanding = 1/],
@@ -60,6 +65,16 @@ try {
     }
     assert.equal(await text("verdict"), "Pass");
     await steps.last().click();
+    const policies = page.locator("#policies button");
+    for (const [i, reason] of ["current = true", "CALLER_EVIDENCE_CHANGED", "CALLER_CONDITIONS_MISSING"].entries()) {
+      await policies.nth(i).click();
+      assert.equal(await policies.nth(i).getAttribute("aria-pressed"), "true");
+      assert.equal(await text("verdict"), i ? "Hold" : "Pass");
+      assert.ok((await text("evidence")).includes(reason));
+      assert.match(await text("label"), /2 declared · 1 protected/);
+      await noOverflow();
+    }
+    await page.locator("#next").click();
     await decisions.nth(2).click();
     assert.equal(await text("verdict"), "Pass");
     await decisions.last().click();
@@ -67,7 +82,9 @@ try {
     await decisions.first().click();
     assert.match(await text("heading"), /new consumer/);
     await steps.last().click();
-    assert.match(await text("heading"), /new consumer/);
+    assert.match(await text("heading"), /second reader/);
+    await policies.nth(1).click();
+    assert.equal(await text("verdict"), "Hold");
     for (const [index, pair] of data.matrix.entries()) {
       const button = pairs.nth(index);
       await button.click();
