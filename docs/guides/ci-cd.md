@@ -317,6 +317,26 @@ tessera publish --check-token "$(jq -er '.check_token' verdict.json)"
 
 The server rechecks the submission while holding the publication lock. A different baseline, payload, outcome or affected consumer set stops publication. Run a new check and review the new result. Changing only traffic counts does not invalidate a check. The token does not grant permissions. The CLI refuses an empty token, an older server with no token support and attempts to combine this option with `--force`.
 
+For a small JSON verdict, use `-f brief`. For a single file, you can
+also pin the active contract ID from `tessera_inspect_service` or
+`tessera_preview_operation`. Use `--expect-initial` only for an intentional
+first publication.
+
+```bash
+tessera check --service "$SERVICE_ID" --interface public --spec openapi.yaml \
+  --expected-contract-id "$ACTIVE_ID" -f brief > verdict.json
+```
+
+The brief keeps every interface's baseline ID and SHA-256 of the submitted
+source, including any bundled protobuf imports. Read `omitted_findings`,
+`omitted_consumers` and, with `--evidence`, `evidence.omitted_rows`. Each
+sample stops at five. Rerun with `-f json` for the complete report and
+compare tokens before acting. Both commands send the complete files and
+receive the full check over HTTP. Brief mode limits what reaches stdout.
+Publish with the same `--service`, `--interface` and `--spec` and the reviewed
+`--check-token`. The brief and baseline flags require a server that returns
+`checked_interfaces`.
+
 ### Verify a publication before deployment
 
 Use `tessera check --evidence -f json` before submission to inspect which consumers require review and which calls were excluded. After publication, obtain the exact contract ID and receipt checksum from your trusted publication job or protected audit record. Save them independently of the downloaded file. A proposal checksum identifies only the proposal.

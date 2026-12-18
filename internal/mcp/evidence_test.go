@@ -139,6 +139,18 @@ func TestInspectThenCheck(t *testing.T) {
 	if result.Evidence == nil || len(result.Evidence.Rows) != 2 || result.Evidence.Retired != 1 {
 		t.Fatal(result.Evidence)
 	}
+	args["summary_only"] = true
+	var brief coordinator.CheckBrief
+	text = call(t, s, "tessera_check_contract", args, &brief)
+	if brief.Token != result.CheckToken || brief.Safe || brief.Blocking != 1 || len(brief.Consumers) != 1 || brief.Consumers[0].ID != client.ID || len(brief.Interfaces) != 1 || brief.Interfaces[0].BaselineContractID != i.ActiveContractID || brief.Evidence == nil || strings.Contains(text, "raw_spec") {
+		t.Fatal(text)
+	}
+	args["compact"] = false
+	if text = call(t, s, "tessera_check_contract", args, nil); !strings.Contains(text, "summary_only") {
+		t.Fatal(text)
+	}
+	delete(args, "summary_only")
+	args["compact"] = true
 	args["expected_contract_id"] = "superseded"
 	if text := call(t, s, "tessera_check_contract", args, nil); !strings.Contains(text, "CHECK_STALE") {
 		t.Errorf("stale baseline: %s", text)

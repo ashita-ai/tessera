@@ -47,19 +47,20 @@ type PublishInput struct {
 
 // CheckResult is the dry-run compatibility + live-traffic blast-radius verdict (used by PR gates & MCP).
 type CheckResult struct {
-	baselineIDs      map[string]string        // interface name to active contract at the decision, before publication
-	Evidence         *ReleaseEvidence         `json:"evidence,omitempty"`
-	CheckToken       string                   `json:"check_token"`
-	MissingBaselines []string                 `json:"missing_baselines,omitempty"`
-	CoverageGaps     []string                 `json:"coverage_gaps,omitempty"`
-	ServiceID        string                   `json:"service_id"`
-	ServiceName      string                   `json:"service_name"`
-	SafeToShip       bool                     `json:"safe_to_ship"`
-	RequiresProposal bool                     `json:"requires_proposal"`
-	ChangeType       domain.ChangeType        `json:"change_type"`
-	Changes          []domain.InterfaceChange `json:"changes"`
-	AffectedServices []domain.AffectedService `json:"affected_services"`
-	Summary          string                   `json:"summary"`
+	CheckedInterfaces []ReleaseInterface       `json:"checked_interfaces,omitempty"`
+	baselineIDs       map[string]string        // interface name to active contract at the decision, before publication
+	Evidence          *ReleaseEvidence         `json:"evidence,omitempty"`
+	CheckToken        string                   `json:"check_token"`
+	MissingBaselines  []string                 `json:"missing_baselines,omitempty"`
+	CoverageGaps      []string                 `json:"coverage_gaps,omitempty"`
+	ServiceID         string                   `json:"service_id"`
+	ServiceName       string                   `json:"service_name"`
+	SafeToShip        bool                     `json:"safe_to_ship"`
+	RequiresProposal  bool                     `json:"requires_proposal"`
+	ChangeType        domain.ChangeType        `json:"change_type"`
+	Changes           []domain.InterfaceChange `json:"changes"`
+	AffectedServices  []domain.AffectedService `json:"affected_services"`
+	Summary           string                   `json:"summary"`
 }
 
 // PublishResult reports whether the submission auto-published contracts or opened a blocking ChangeSet.
@@ -111,10 +112,19 @@ func (c *Coordinator) Check(ctx context.Context, in PublishInput) (*CheckResult,
 			return nil, err
 		}
 		result, err := snapshot.check(ctx, svc, in, true)
-		if result != nil && !in.IncludeEvidence {
+		if err != nil {
+			return nil, err
+		}
+		// Add the same input identities as the eventual receipt, after
+		// computing the token so existing clients can still submit it.
+		result.CheckedInterfaces, err = releaseInterfaces(result.Changes, nil, result.baselineIDs)
+		if err != nil {
+			return nil, err
+		}
+		if !in.IncludeEvidence {
 			result.Evidence = nil
 		}
-		return result, err
+		return result, nil
 	})
 }
 

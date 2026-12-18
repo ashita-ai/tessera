@@ -2,7 +2,9 @@ package cli
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -32,6 +34,8 @@ var ErrReviewRequired = errors.New("consumer review required")
 
 func newCheckCmd() *cobra.Command {
 	var opts submissionOptions
+	var expectedContract string
+	var expectInitial bool
 	var requireBaseline, includeEvidence bool
 
 	cmd := &cobra.Command{
@@ -40,9 +44,19 @@ func newCheckCmd() *cobra.Command {
 		Example: "  tessera check\n  tessera check --service orders-api --spec openapi.yaml --format markdown",
 		Args:    cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			pin := cmd.Flags().Changed("expected-contract-id")
+			if pin && (strings.TrimSpace(expectedContract) != expectedContract || expectedContract == "") {
+				return errors.New("provide a nonempty --expected-contract-id or use --expect-initial")
+			}
+			if (pin || expectInitial) && opts.specFile == "" {
+				return errors.New("pin one interface with --spec and --service")
+			}
 			svc, subs, err := opts.load(cmd)
 			if err != nil {
 				return err
+			}
+			if pin || expectInitial {
+				subs[0].ExpectedContractID = &expectedContract
 			}
 			payload := coordinator.PublishInput{Interfaces: subs, IncludeEvidence: includeEvidence}
 			var res coordinator.CheckResult
@@ -52,8 +66,17 @@ func newCheckCmd() *cobra.Command {
 			if includeEvidence && res.Evidence == nil {
 				return fmt.Errorf("no release evidence returned. Check the server version")
 			}
+			if pin || expectInitial || opts.format == "brief" {
+				if err := verifyCheckedInputs(res, subs); err != nil {
+					return err
+				}
+			}
 			missing := requireBaseline && enforceBaselines(&res, subs)
 			switch opts.format {
+			case "brief":
+				if err := json.NewEncoder(cmd.OutOrStdout()).Encode(res.Brief()); err != nil {
+					return err
+				}
 			case "json":
 				if err := writeJSON(cmd.OutOrStdout(), res); err != nil {
 					return err
@@ -63,7 +86,7 @@ func newCheckCmd() *cobra.Command {
 			default:
 				printCheckTable(cmd.OutOrStdout(), res)
 			}
-			if includeEvidence && opts.format != "json" {
+			if includeEvidence && opts.format != "json" && opts.format != "brief" {
 				printReleaseEvidence(cmd.OutOrStdout(), res.Evidence)
 			}
 			if missing {
@@ -79,9 +102,33 @@ func newCheckCmd() *cobra.Command {
 		},
 	}
 	opts.bind(cmd)
+	cmd.Flags().StringVar(&expectedContract, "expected-contract-id", "", "Require this active contract ID for --spec")
+	cmd.Flags().BoolVar(&expectInitial, "expect-initial", false, "Require that --spec has no active contract yet")
 	cmd.Flags().BoolVar(&includeEvidence, "evidence", false, "Show declared, static and observed evidence behind this check")
 	cmd.Flags().BoolVar(&requireBaseline, "require-baseline", false, "Fail if any submitted interface lacks an active contract for comparison")
+	cmd.MarkFlagsMutuallyExclusive("expect-initial", "expected-contract-id")
+	cmd.MarkFlagsMutuallyExclusive("expect-initial", "require-baseline")
 	return cmd
+}
+
+// Older servers can ignore new request fields. Require positive confirmation
+// of every compared input before presenting a pinned or abbreviated result.
+func verifyCheckedInputs(r coordinator.CheckResult, subs []coordinator.InterfaceSubmission) error {
+	if _, err := hex.DecodeString(r.CheckToken); err != nil || len(r.CheckToken) != 64 || len(subs) != len(r.CheckedInterfaces) || len(subs) != len(r.Changes) {
+		return errors.New("server did not confirm the complete check. Verify the server version and retry")
+	}
+	for i, sub := range subs {
+		got, ch := r.CheckedInterfaces[i], r.Changes[i]
+		if got.Name != sub.InterfaceName || got.Protocol != sub.Protocol || got.SourceSHA256 != fmt.Sprintf("%x", sha256.Sum256([]byte(sub.RawSpec))) ||
+			got.ID != ch.InterfaceID || got.Name != ch.InterfaceName || got.Protocol != ch.Protocol || got.BaselineVersion != ch.CurrentVersion ||
+			got.Version != ch.ProposedVersion || got.Breaking != ch.Diff.IsBreaking || (got.BaselineContractID == "") != (ch.CurrentVersion == "") {
+			return errors.New("server check does not match the submitted interfaces and comparison")
+		}
+		if sub.ExpectedContractID != nil && *sub.ExpectedContractID != got.BaselineContractID {
+			return &commandError{Code: "CHECK_STALE", Message: "The server compared a different baseline. Refresh the active contract and repeat the check."}
+		}
+	}
+	return nil
 }
 
 // Verify the response covers the complete request, including on servers
@@ -218,7 +265,7 @@ func (o *submissionOptions) bind(cmd *cobra.Command) {
 	cmd.Flags().StringVarP(&o.proto, "protocol", "p", "", "Protocol override for --spec (openapi|grpc|graphql)")
 	formats := "table|json"
 	if cmd.Name() == "check" {
-		formats += "|markdown"
+		formats += "|markdown|brief"
 	}
 	cmd.Flags().StringVarP(&o.format, "format", "f", "table", "Output format ("+formats+")")
 	cmd.MarkFlagsMutuallyExclusive("manifest", "spec")
@@ -230,8 +277,8 @@ func (o *submissionOptions) servicePath(service, operation string) string {
 
 func (o *submissionOptions) load(cmd *cobra.Command) (string, []coordinator.InterfaceSubmission, error) {
 	if cmd.Name() == "check" {
-		if o.format != "table" && o.format != "json" && o.format != "markdown" {
-			return "", nil, fmt.Errorf("--format must be table, json or markdown")
+		if o.format != "table" && o.format != "json" && o.format != "markdown" && o.format != "brief" {
+			return "", nil, fmt.Errorf("--format must be table, json, brief or markdown")
 		}
 	} else if err := validateFormat(o.format); err != nil {
 		return "", nil, err

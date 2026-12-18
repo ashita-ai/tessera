@@ -101,6 +101,7 @@ var tools = []toolSpec{
 			"raw_spec":             textArg("Full OpenAPI YAML/JSON, self-contained .proto or Tessera protobuf bundle, or GraphQL SDL. No file paths."),
 			"expected_contract_id": textArg("Active contract ID from tessera_inspect_service. A mismatch returns CHECK_STALE. Empty string expects no active contract."),
 			"require_baseline":     flagArg("If no active version exists, return safe_to_ship=false instead of treating this as an initial publication."),
+			"summary_only":         flagArg("Keep the token, input hashes, baseline IDs, totals and up to five findings, consumers and optional evidence rows."),
 			"compact":              compactArg,
 			"include_evidence":     flagArg("Include the first ten decision evidence rows and an omitted count. Counts can overlap."),
 		}, "service", "interface_name", "protocol", "raw_spec"),

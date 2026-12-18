@@ -889,6 +889,16 @@ and migration steps. Clients that read the original text must pass
 `compact: false` on a full response. The check still takes a complete
 candidate as input.
 
+For a smaller `tessera_check_contract` response, pass `summary_only: true`.
+Read `interfaces` for every baseline ID and candidate SHA-256. The first
+five findings prioritize breaks. The first five consumers prioritize
+blockers and signed conditions. With `include_evidence: true` the evidence
+sample also stops at five. Check `omitted_findings`, `omitted_consumers` and
+`evidence.omitted_rows`. Repeat without `summary_only` for details and
+compare `check_token` to ensure the decision still matches. To keep a
+large local file out of the conversation, use [`tessera check -f brief`](ci-cd.md#publish-the-exact-reviewed-change)
+from the checkout. Both checks upload the full candidate to the server.
+
 For pending work, request `summary_only: true` and follow `next_arguments`
 unchanged. Each page returns eight headers by default. The cursor works
 even when the previous item has since closed. Restart at the first page
