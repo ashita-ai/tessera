@@ -36,6 +36,7 @@ type codeSignals struct {
 	locations        map[string]string
 	duplicateRoutes  map[string]bool
 	calls            []httpCall
+	sdkRequests      []sdkRequest
 	sdkMethods       map[string][]SDKMethod
 	sdkOperations    map[string]bool // generated SDK surface, never evidence of a call
 	envVars          map[string]bool
@@ -321,7 +322,7 @@ func analyzeCodebase(
 			sig := signalsBySvc[rec.name]
 			if isCode {
 				grpcCalls.observe(rec.name, rel, content)
-				if ext != ".py" {
+				if ext != ".py" && ext != ".go" {
 					queueContracts.observe(rec.name, rel, content)
 					workflowContracts.observe(rec.name, rel, content)
 				}
@@ -356,7 +357,10 @@ func analyzeCodebase(
 				if rec.language == "" {
 					rec.language = "go"
 				}
-				analyzeGoSource(sig, rel, content)
+				if src := analyzeGoSource(sig, rel, content); src != nil {
+					queueContracts.observeGo(rec.name, src)
+					workflowContracts.observeGo(rec.name, src)
+				}
 			case ext == ".ts" || ext == ".tsx" || ext == ".js" || ext == ".jsx" || ext == ".mjs" || ext == ".cjs":
 				if rec.language == "" {
 					if ext == ".ts" || ext == ".tsx" {
@@ -371,6 +375,7 @@ func analyzeCodebase(
 					rec.language = "python"
 				}
 				observePythonSDK(sig, rel, content)
+				sig.pythonSDKRequests(rel, content)
 				py := analyzePythonSource(sig, rel, content)
 				queueContracts.observePython(rec.name, rel, py)
 				workflowContracts.observePython(rec.name, rel, py)
@@ -754,6 +759,12 @@ func analyzeCodebase(
 
 		sig.responses.resolveAliases()
 		res.RouteLocations[rec.name] = sig.locations
+		if rows := sig.matchSDKRequests(); len(rows) > 0 {
+			if res.SDKRequests == nil {
+				res.SDKRequests = map[string]map[string][]SDKRequest{}
+			}
+			res.SDKRequests[rec.name] = rows
+		}
 		if len(sig.sdkMethods) > 0 {
 			if res.SDKMethods == nil {
 				res.SDKMethods = map[string]map[string][]SDKMethod{}
@@ -816,9 +827,10 @@ func analyzeCodebase(
 	addHTTPDependencies(appServices, svcs, signalsBySvc, specs, res, addDep)
 }
 
-func analyzeGoSource(sig *codeSignals, relPath, content string) {
+func analyzeGoSource(sig *codeSignals, relPath, content string) *goSource {
 	generated := isGeneratedGoFile(relPath, content)
-	content = analyzeGoHTTP(sig, relPath, content)
+	src := &goSource{path: relPath, content: content}
+	content = src.http(sig, nil)
 	if !generated {
 		for _, m := range reGoGRPCReg.FindAllStringSubmatch(content, -1) {
 			if len(m) > 1 && m[1] != "" {
@@ -833,6 +845,10 @@ func analyzeGoSource(sig *codeSignals, relPath, content string) {
 
 	// Connection URIs & External/Internal URLs
 	scanURIsAndURLs(sig, content)
+	if generated {
+		return nil
+	}
+	return src
 }
 
 func analyzeJSSource(sig *codeSignals, relPath, content string) {

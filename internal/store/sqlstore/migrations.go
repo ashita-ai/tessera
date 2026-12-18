@@ -21,6 +21,7 @@ const (
 		pinned_version TEXT NOT NULL DEFAULT '',
 		call_site TEXT NOT NULL DEFAULT '',
 		call_count BIGINT NOT NULL DEFAULT 0,
+		linked_server_spans BIGINT NOT NULL DEFAULT 0,
 		error_count BIGINT NOT NULL DEFAULT 0,
 		latency_p50_ms DOUBLE PRECISION NOT NULL DEFAULT 0,
 		latency_p95_ms DOUBLE PRECISION NOT NULL DEFAULT 0,
@@ -244,6 +245,16 @@ var schemaStatements = []string{
 		contract_id TEXT PRIMARY KEY REFERENCES contracts(id),
 		receipt_id TEXT NOT NULL REFERENCES release_receipts(id)
 	)`,
+	`CREATE TABLE IF NOT EXISTS rollout_events (
+		id TEXT PRIMARY KEY REFERENCES audit_events(id),
+		publication_id TEXT NOT NULL REFERENCES release_receipts(id),
+		position INTEGER NOT NULL,
+		consumer_id TEXT NOT NULL,
+		sha256 TEXT NOT NULL,
+		document TEXT NOT NULL,
+		UNIQUE(publication_id, position)
+	)`,
+	`CREATE INDEX IF NOT EXISTS idx_rollout_consumer ON rollout_events(publication_id, consumer_id, position)`,
 
 	`CREATE TABLE IF NOT EXISTS api_keys (
 		id TEXT PRIMARY KEY,
@@ -297,6 +308,7 @@ var schemaStatements = []string{
 }
 
 var incrementalAlterStatements = []string{
+	`ALTER TABLE service_dependencies ADD COLUMN linked_server_spans BIGINT NOT NULL DEFAULT 0`,
 	`ALTER TABLE service_dependencies ADD COLUMN release_condition {{JSON}}`,
 	`ALTER TABLE changesets ADD COLUMN commit_sha TEXT NOT NULL DEFAULT ''`,
 	`ALTER TABLE service_dependencies ADD COLUMN call_site TEXT NOT NULL DEFAULT ''`,

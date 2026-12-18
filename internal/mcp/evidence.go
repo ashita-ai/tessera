@@ -311,6 +311,7 @@ type consumerEvidence struct {
 	UsedFields          []string                `json:"used_fields,omitempty"`
 	CallSite            string                  `json:"call_site,omitempty"`
 	ObservedCalls       int64                   `json:"observed_calls"`
+	LinkedServerSpans   int64                   `json:"linked_server_spans,omitempty"`
 	LastSeenAt          time.Time               `json:"last_seen_at,omitzero"`
 }
 
@@ -427,6 +428,7 @@ func inspectService(ctx context.Context, st store.Store, id string, limit, offse
 		out.Dependencies = append(out.Dependencies, consumerEvidence{
 			ConsumerServiceID: d.ConsumerServiceID, ConsumerServiceName: d.ConsumerServiceName, InterfaceID: d.InterfaceID, OperationKey: d.OperationKey,
 			Source: d.Source, Status: d.Status, UsedFields: d.UsedFields, CallSite: d.CallSite, ObservedCalls: d.CallCount, LastSeenAt: d.LastSeenAt,
+			LinkedServerSpans: d.LinkedServerSpans,
 		})
 	}
 	if len(rollups) > 0 {

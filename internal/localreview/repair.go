@@ -14,6 +14,7 @@ import (
 )
 
 type RepairReport struct {
+	Decoders   *DecoderSearch     `json:"base_decoder_search,omitempty"`
 	Search     *TestSearch        `json:"test_search,omitempty"`
 	Base       string             `json:"base_commit"`
 	Head       string             `json:"head_commit,omitempty"`
@@ -34,8 +35,13 @@ type RepairReport struct {
 }
 
 type RepairTask struct {
-	testLiteral string
-	MoreTests   int `json:"other_test_candidates,omitempty"`
+	TargetSDK             *SDKRequests `json:"possible_target_sdk_requests,omitempty"`
+	BaseSDK               *SDKRequests `json:"possible_base_sdk_requests,omitempty"`
+	enumStatus, enumField string
+	Decoders              []discovery.EnumDecoder `json:"base_decoder_candidates,omitempty"`
+	MoreDecoders          int                     `json:"other_base_decoders,omitempty"`
+	testLiteral           string
+	MoreTests             int `json:"other_test_candidates,omitempty"`
 
 	Operation  string                    `json:"operation,omitempty"`
 	Examples   []string                  `json:"example_operations,omitempty"`
@@ -94,6 +100,7 @@ func fixtureValue(kind string) (any, bool) {
 func repairTask(f BriefFinding) RepairTask {
 	t := RepairTask{Reference: f.Reference, ID: f.ID, Kind: f.Kind, Rule: f.Rule, Summary: f.Summary, Path: f.Path, Test: f.Action, Watch: f.Watch, Witness: f.FieldTest}
 	t.testLiteral = f.testLiteral
+	t.enumStatus, t.enumField = f.enumStatus, f.Field
 	if t.Watch == nil || t.Watch.Operation != f.Operation {
 		t.Operation = f.Operation
 	}
@@ -138,7 +145,7 @@ func repairTask(f BriefFinding) RepairTask {
 	switch f.Rule {
 	case "RESPONSE_ENUM_VALUE_ADDED":
 		t.Test = "Send complete responses with the new value and a known value to the old client. Assert decoding and the selected branch in each case."
-	case "GO_RESPONSE_READER_FIRST", "NEW_ROUTE_CALL":
+	case "GO_RESPONSE_READER_FIRST", "NEW_ROUTE_CALL", "NEW_SDK_ROUTE":
 		t.Order = "provider_first"
 	case "GO_RESPONSE_TYPE_CHANGED", "GO_RESPONSE_KEY_REMOVED", "GO_RESPONSE_KEY_MADE_OPTIONAL", "REGISTRATION_MISSING", "RESPONSE_FIELD_REMOVED", "RESPONSE_FIELD_MADE_OPTIONAL", "SQL_POSITIONAL_INSERT", "SQL_COLUMN_REMOVED":
 		t.Order = "consumer_first"
@@ -273,6 +280,10 @@ func (p *Project) Plan(ctx context.Context, req mcp.RepairRequest, previous *Rep
 		}
 		f.Watch = f.Watch.forComparison(out.Base, out.Head, req.Commit)
 		t := repairTask(f)
+		if req.Tests {
+			t.BaseSDK = f.baseSDK.sample(nil)
+			t.TargetSDK = f.targetSDK.sample(nil)
+		}
 		t.State = state
 		out.Tasks = append(out.Tasks, t)
 		if req.FindingID != "" {
@@ -283,6 +294,9 @@ func (p *Project) Plan(ctx context.Context, req mcp.RepairRequest, previous *Rep
 		return RepairReport{}, errors.New("finding missing from this comparison. Refresh the repair report")
 	}
 	if req.Tests {
+		if err := p.findEnumDecoders(ctx, &out, r.Files); err != nil {
+			out.Decoders = &DecoderSearch{Unavailable: true, Scope: "Could not search base models. Verify the old client independently."}
+		}
 		if err := p.findTests(ctx, &out); err != nil {
 			out.Search = &TestSearch{Unavailable: true, Scope: "Test search unavailable for this revision. Inspect candidate tests manually."}
 		}

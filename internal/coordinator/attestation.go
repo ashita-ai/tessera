@@ -7,7 +7,9 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"reflect"
 	"slices"
+	"strings"
 
 	"github.com/ashita-ai/tessera/internal/domain"
 	"github.com/ashita-ai/tessera/internal/store"
@@ -17,14 +19,16 @@ import (
 // The CI job retains the report. Only its digest travels to Tessera.
 // Keep the version, JSON tags and field order stable.
 type ConsumerCheck struct {
-	Type               string `json:"type"`
-	ChangeSetID        string `json:"changeset_id"`
-	ConsumerID         string `json:"consumer_id"`
-	PreviousResponseID string `json:"previous_response_id"`
-	ProposalSHA256     string `json:"proposal_sha256"`
-	SubmissionSHA256   string `json:"submission_sha256"`
-	ReportSHA256       string `json:"report_sha256"`
-	VerificationKey    string `json:"verification_key"`
+	Type               string   `json:"type"`
+	ChangeSetID        string   `json:"changeset_id,omitempty"`
+	RolloutID          string   `json:"rollout_id,omitempty"`
+	ConsumerID         string   `json:"consumer_id"`
+	PreviousResponseID string   `json:"previous_response_id"`
+	ProposalSHA256     string   `json:"proposal_sha256"`
+	SubmissionSHA256   string   `json:"submission_sha256"`
+	ReportSHA256       string   `json:"report_sha256"`
+	VerificationKey    string   `json:"verification_key"`
+	ConsumerCommits    []string `json:"consumer_commits,omitempty"`
 }
 
 type Attestation struct {
@@ -72,21 +76,53 @@ func validDigest(s string) bool {
 	return err == nil && hex.EncodeToString(b) == s
 }
 
-func consumerCheck(d ReleaseDocument, o Obligation, previous, proposal, report, key string) (ConsumerCheck, error) {
-	if d.ChangeSetID == "" || o.ConsumerID == "" || previous == "" || !validDigest(proposal) || !validDigest(report) || domain.VerificationKey(key) == nil {
+// A consumer can have multiple versions deployed during a rollout. Keep
+// the signed set bounded and canonical, and reject Git's null object ID.
+func validateConsumerCommits(commits []string) error {
+	if len(commits) > 32 {
+		return domain.InvalidInput("at most 32 consumer commits may be attested together")
+	}
+	for i, sha := range commits {
+		if len(sha) != 40 && len(sha) != 64 || strings.Trim(sha, "0") == "" {
+			return domain.InvalidInput("provide a full nonzero Git hash for each consumer commit")
+		}
+		if _, err := hex.DecodeString(sha); err != nil || strings.ToLower(sha) != sha {
+			return domain.InvalidInput("consumer commits must be lowercase hexadecimal")
+		}
+		if i > 0 && sha <= commits[i-1] {
+			return domain.InvalidInput("signed consumer commits must be distinct and sorted")
+		}
+	}
+	return nil
+}
+
+func consumerCheck(d ReleaseDocument, o Obligation, previous, proposal, report, key string, commits []string) (ConsumerCheck, error) {
+	if (d.ChangeSetID == "") != (d.Rollout != nil) || o.ConsumerID == "" || previous == "" || !validDigest(proposal) || !validDigest(report) || domain.VerificationKey(key) == nil {
 		return ConsumerCheck{}, domain.InvalidInput("incomplete signed consumer check")
+	}
+	kind := "tessera.consumer-check.passed/v1"
+	if len(commits) != 0 {
+		if err := validateConsumerCommits(commits); err != nil {
+			return ConsumerCheck{}, err
+		}
+		kind = "tessera.consumer-check.passed/v2"
+	}
+	var rollout string
+	if d.Rollout != nil {
+		kind, rollout = "tessera.rollout-check.passed/v1", d.ID
 	}
 	digest, err := submissionDigest(d, o)
 	if err != nil {
 		return ConsumerCheck{}, err
 	}
-	return ConsumerCheck{Type: "tessera.consumer-check.passed/v1", ChangeSetID: d.ChangeSetID, ConsumerID: o.ConsumerID,
+	return ConsumerCheck{Type: kind, ConsumerCommits: commits, ChangeSetID: d.ChangeSetID, RolloutID: rollout, ConsumerID: o.ConsumerID,
 		PreviousResponseID: previous, ProposalSHA256: proposal, SubmissionSHA256: digest, ReportSHA256: report, VerificationKey: key}, nil
 }
 
 func (r ReleaseReceipt) proposalObligation(expected, consumer string) (Obligation, error) {
 	raw, err := json.Marshal(r.Document)
-	if err != nil || r.Document.Version != 1 || r.ID == "" || r.Document.ID != r.ID || r.SHA256 != expected || checksum(raw) != expected || r.Document.Phase != "proposed" || r.Document.Decision != "pending" {
+	proposed := r.Document.Phase == "proposed" && r.Document.Rollout == nil || r.Document.Phase == "rollout" && r.Document.Rollout != nil
+	if err != nil || r.Document.Version != 1 || r.ID == "" || r.Document.ID != r.ID || r.SHA256 != expected || checksum(raw) != expected || !proposed || r.Document.Decision != "pending" {
 		return Obligation{}, fmt.Errorf("expected the original proposal and its independently retained digest")
 	}
 	for _, o := range r.Document.Obligations {
@@ -99,7 +135,7 @@ func (r ReleaseReceipt) proposalObligation(expected, consumer string) (Obligatio
 
 // Attest is offline. It signs a consumer's assertion of success, never
 // submits an acknowledgment and never accepts a private key via HTTP.
-func (r ReleaseReceipt) Attest(expected, consumer, previous, report string, key ed25519.PrivateKey) (*Attestation, error) {
+func (r ReleaseReceipt) Attest(expected, consumer, previous, report string, key ed25519.PrivateKey, tested ...string) (*Attestation, error) {
 	o, err := r.proposalObligation(expected, consumer)
 	if err != nil {
 		return nil, err
@@ -111,7 +147,9 @@ func (r ReleaseReceipt) Attest(expected, consumer, previous, report string, key 
 	if !requiredKeys(o)[public] {
 		return nil, fmt.Errorf("the selected consumer has no condition for this signing key")
 	}
-	msg, err := consumerCheck(r.Document, o, previous, r.SHA256, report, public)
+	commits := slices.Clone(tested)
+	slices.Sort(commits)
+	msg, err := consumerCheck(r.Document, o, previous, r.SHA256, report, public, commits)
 	if err != nil {
 		return nil, err
 	}
@@ -140,6 +178,9 @@ func (r ReleaseReceipt) VerifyChecks(expected, previous string, trusted []Truste
 		if pinned.ConsumerID != o.ConsumerID || pinned.VerificationKey != msg.VerificationKey || pinned.ReportSHA256 != msg.ReportSHA256 {
 			return fmt.Errorf("check %d does not match the trusted consumer, key and report", i+1)
 		}
+		if err := pinned.checkCommits(msg); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -157,11 +198,11 @@ func verifyChecks(d ReleaseDocument, o Obligation, previous, proposal string, pr
 			return domain.InvalidInput("duplicate or unrecognized consumer verification key")
 		}
 		delete(keys, msg.VerificationKey)
-		expected, err := consumerCheck(d, o, previous, proposal, msg.ReportSHA256, msg.VerificationKey)
+		expected, err := consumerCheck(d, o, previous, proposal, msg.ReportSHA256, msg.VerificationKey, msg.ConsumerCommits)
 		if err != nil {
 			return err
 		}
-		if msg != expected {
+		if !reflect.DeepEqual(msg, expected) {
 			return domain.Conflict("ATTESTATION_STALE", "The signed check does not cover this proposal, consumer or previous response. Recheck the current review.")
 		}
 		payload, err := json.Marshal(msg)

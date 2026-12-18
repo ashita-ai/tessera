@@ -40,6 +40,10 @@ Suppose the orders service removes `currency`. Billing declares that it reads `c
 | `otlp` | A caller-side observation. A route template can match multiple interfaces. |
 | `server` | Traffic at a contract operation. Even with candidate callers, the individual requests have no verified caller identity here. |
 
+For example, ten client requests and ten server requests could be entirely unrelated. Tessera counts a `linked_server_spans` match only when the server supplies an operation and its parent ID identifies a client span in the same trace. Each linked span appears in both the consumer's `otlp` row and the operation's `server` total. The server row reports the remainder as `unconfirmed_server_spans`. Missing counts in older receipts mean the split was unavailable.
+
+Counts accumulate over time. Earlier observations remain unconfirmed after upgrade. Sampling, incomplete IDs, ambiguous route or interface matches, and exports arriving separately can all leave spans unconfirmed. A client hint already recorded before the server span arrived may stay unpaired. These counts describe the telemetry received. They do not establish a deployment version, prove caller identity, or change approval requirements.
+
 Never sum traffic across rows. One observation can match more than one operation or overlap another source. A server observation without a known caller on a breaking operation can block publication. A service-only static or telemetry link cannot close that gap. Look at unmatched observations and unreadable baselines before drawing conclusions from a quiet report.
 
 The receipt lists each required consumer, the team responsible at decision time, conditions, response ID, audit event and authenticated credential when available. A key identifies a credential. It cannot prove which person was using it or whether a test passed. An override remains visible as `overridden` and leaves unmet obligations intact. The audit event holds the override reason.

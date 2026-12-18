@@ -1,18 +1,11 @@
 // Replay public revisions via local stdio. Never check out, build or run sample code.
 import assert from "node:assert/strict";
-import { execFileSync, spawn } from "node:child_process";
-import { once } from "node:events";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { createInterface } from "node:readline";
+import { publicProject } from "./lib/public-project.mjs";
 
 const binary = resolve(process.env.TESSERA_BIN || "bin/tessera");
-const samples = process.env.TESSERA_AGENT_SAMPLES_DIR;
-const env = { ...process.env, GIT_TERMINAL_PROMPT: "0", GIT_OPTIONAL_LOCKS: "0", GIT_LFS_SKIP_SMUDGE: "1" };
-for (const key of Object.keys(env)) {
-  if (/^GIT_(DIR|WORK_TREE|COMMON_DIR|INDEX_FILE|OBJECT_DIRECTORY|ALTERNATE_OBJECT_DIRECTORIES|CONFIG_COUNT)$/.test(key)) delete env[key];
-}
 const capture = process.argv.includes("--jsonl");
 const plans = process.argv.includes("--plans");
 const work = mkdtempSync(join(tmpdir(), "tessera-agent-replays-"));
@@ -20,63 +13,12 @@ let calls = 0;
 let bytes = 0;
 
 async function replay(repo, head, check) {
-  console.error("Checking", repo, head);
-  const dir = resolve(samples || work, repo.split("/")[1]);
-  const git = (...args) => execFileSync("git", ["-c", "core.hooksPath=/dev/null", "-C", dir, ...args],
-    { env, encoding: "utf8", maxBuffer: 8 << 20 });
-  if (!samples) {
-    execFileSync("git", ["init", "-q", dir], { env });
-    git("fetch", "-q", "--no-tags", "--depth=2", "https://github.com/" + repo + ".git", head);
-  }
-  const base = git("rev-parse", head + "^1").trim();
-  const child = spawn(binary, ["mcp", "--local", dir, "--base", base, "--head", head],
-    { env, stdio: ["pipe", "pipe", "inherit"] });
-  const closed = once(child, "close");
-  const reader = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
-  const timeout = setTimeout(() => child.kill(), 900_000);
-  let id = 0;
-  const send = msg => child.stdin.write(JSON.stringify({ jsonrpc: "2.0", ...msg }) + "\n");
-  async function request(method, params) {
-    send({ method, params, id: ++id });
-    const line = await reader.next();
-    assert(!line.done, "Server closed during " + method);
-    const response = JSON.parse(line.value);
-    assert.equal(response.id, id);
-    assert(!response.error, "RPC failed during " + method);
-    return response.result;
-  }
-  async function call(tool, args = {}) {
-    const answer = await request("tools/call", { name: "tessera_" + tool, arguments: args });
-    assert(!answer.isError, tool + " failed");
-    const raw = answer.content[0].text;
-    assert.deepEqual(JSON.parse(raw), answer.structuredContent);
+  const project = publicProject(binary, work, repo, head, (tool, raw) => {
     if (capture) console.log(JSON.stringify({ tool, raw }));
     calls++;
     bytes += Buffer.byteLength(raw);
-    return answer.structuredContent;
-  }
-  try {
-    await request("initialize", { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "replay", version: "1" } });
-    send({ method: "notifications/initialized" });
-    const first = await call("preflight", { expected_base: base });
-    assert.equal(first.base_commit, base);
-    assert.equal(first.head_commit, head);
-    const line = location => {
-      const [file, number] = location.split(":");
-      assert.match(file, /^[A-Za-z0-9._/-]+$/);
-      return git("show", head + ":" + file).split("\n")[Number(number) - 1];
-    };
-    const impact = location => {
-      const [file, number] = location.split(":");
-      return call("impact", { file, line: Number(number), limit: 20 });
-    };
-    await check({ first, call, line, impact, base, head });
-  } finally {
-    child.stdin.end();
-    const [code] = await closed;
-    clearTimeout(timeout);
-    assert.equal(code, 0);
-  }
+  });
+  await project.local(check);
 }
 
 try {
@@ -162,10 +104,13 @@ try {
   }
   await replay("ollama/ollama", "2e036e7cdf7baccca93045a2e313b5d8d7730ae9", async ({ first }) => {
     assert.equal(first.review.coverage.contracts, 0);
+    assert.equal(first.review.coverage.contracts_compared, 0);
+    assert.match(first.next_action, /No API contracts were compared/);
     assert.equal(first.review.coverage.invalid_contracts, 0);
     assert.equal(first.review.coverage.route_check, "compared");
   });
   await replay("apache/airflow-client-python", "2239fa90fba4f5bc484d465e045aadf309981b5d", async ({ first, call, line, impact, base, head }) => {
+    assert(first.review.coverage.contracts_compared > 0);
     const watch = first.review.findings[0].watch_arguments;
     assert.equal(watch.operation, "GET /api/v2/assets");
     for (const [control, signal] of [["GET /api/v2/version", "none"], ["GET /api/v2/dags/{dag_id}", "breaking_contract"]]) {
@@ -189,11 +134,31 @@ try {
       assert.deepEqual(trace.results[0].call_sites, []);
     }
   });
-  await replay("apache/airflow", "6e860845b61409a5bf622b648bb5995284732e70", async ({ call, first, line }) => {
+  await replay("apache/airflow", "6e860845b61409a5bf622b648bb5995284732e70", async ({ call, first, line, base }) => {
     const plan = await call("repair", { tests: true, limit: 10, expected_review: first.review.review_id });
     const task = plan.tasks.find(t => t.operation === "GET /api/v2/triggers");
     assert.equal(task.rule, "RESPONSE_ENUM_VALUE_ADDED");
     assert.equal(task.operation, "GET /api/v2/triggers");
+    assert.equal(plan.gate, "pass");
+    assert(plan.base_decoder_search.screened_files > 0);
+    for (const [op, model, field] of [
+      ["triggers", "TriggerCollectionResponse", "triggers[].status"],
+      ["assets", "AssetCollectionResponse", "assets[].watchers[].status"],
+      ["assets/{asset_id}", "AssetResponse", "watchers[].status"],
+      ["triggers/{trigger_id}", "TriggerDetailResponse", "status"],
+    ]) {
+      const row = plan.tasks.find(t => t.operation === "GET /api/v2/" + op);
+      assert.equal(row.caller, undefined);
+      const [d] = row.base_decoder_candidates;
+      assert.equal(d.model, model);
+      assert.equal(d.field, field);
+      assert.equal(d.enum, "TriggerStatus");
+      assert(line(d.file + ":" + d.model_line, base).startsWith("class " + model + "("));
+      assert.match(line(d.file + ":" + d.field_line, base), /status: Annotated/);
+      assert.match(line(d.file + ":" + d.enum_line, base), /^class TriggerStatus\(str, Enum\)/);
+    }
+    // A matching type in the public SDK cannot establish private UI use.
+    assert.equal(plan.tasks.find(t => t.operation === "GET /ui/assets").caller, undefined);
     const test = task.test_candidates[0];
     assert.equal(test.basis, "pytest_base_url");
     assert.match(line(test.file + ":" + test.line), /test_client\.get\("\/triggers"\)/);
@@ -251,6 +216,19 @@ try {
       assert.equal(summary.previous.responses_unlisted, 0);
       assert.equal(summary.current.responses_checked, 6);
       assert.equal(summary.current.responses_unlisted, 1);
+      // These synthetic records reach handlers. No local client call
+      // sites were bound to the three registrations in this checkout.
+      assert.equal(summary.current.without_static_caller, 6);
+      const noClient = await call("context", summary.missing_caller_arguments);
+      assert.equal(noClient.filtered_groups, 3);
+      assert(noClient.results.every(row => row.static_callers === 0));
+      assert.equal(noClient.next_arguments.caller_check, "missing");
+      assert.equal(noClient.unlisted_arguments.caller_check, "missing");
+      const noClientException = await call("context", noClient.unlisted_arguments);
+      assert.deepEqual(noClientException.results.map(row => row.operation), [task.operation]);
+      assert.deepEqual(summary.previous.response_coverage, { "2xx": { records: 6, checked: 6 } });
+      assert.deepEqual(summary.current.response_coverage, { "4xx": { records: 6, checked: 6, unlisted: 1 } });
+      assert.equal(summary.unchecked_arguments, undefined);
       assert.deepEqual(summary.results.map(r => r.response_check), ["listed", "listed"]);
       const exceptions = await call("context", summary.unlisted_arguments);
       assert.deepEqual(exceptions.current, summary.current);
@@ -258,6 +236,22 @@ try {
       assert.equal(exceptions.results[0].operation, task.operation);
       assert.deepEqual(exceptions.results[0].status_matches, { "200": "200", "404": "unlisted" });
       assert.match(line(exceptions.results[0].registration), /@triggers_router.get\(/);
+      const mixed = await call("context", {
+        previous_traffic: [...rows(200), { status: 503, count: 23 }],
+        traffic: [...rows(200), { route: "GET /unrecognized/private", status: 503, count: 41 }],
+        limit: 1,
+      });
+      assert.deepEqual(mixed.current.response_coverage["5xx"], { records: 41, checked: 0 });
+      assert.equal(mixed.current.responses_unlisted, 0);
+      assert.equal(mixed.unlisted_arguments, undefined);
+      const missing = await call("context", mixed.unchecked_arguments);
+      assert.equal(missing.filtered_groups, 2);
+      assert.equal(missing.next_arguments.response_check, "unchecked");
+      const other = await call("context", missing.next_arguments);
+      assert.deepEqual(other.previous, mixed.previous);
+      assert.deepEqual(other.current, mixed.current);
+      assert.deepEqual([missing, other].map(p => p.results[0].match).sort(), ["unmatched", "without_route"]);
+      assert.doesNotMatch(JSON.stringify([mixed, missing, other]), /unrecognized\/private/);
       const logs = task.operation + "/{trigger_id}/logs";
       const edit = "PATCH /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/{map_index}/hitlDetails";
       const samples = (route, ...codes) => codes.map(status => ({ route, status, count: 1 }));

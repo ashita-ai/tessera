@@ -348,6 +348,9 @@ func (s *Server) callTool(ctx context.Context, name string, args map[string]any)
 	case "tessera_blast_radius":
 		return blastRadius(ctx, s.store, serviceID, str("operation"), integer("max_depth", 5), integer("max_items", 10))
 	case "tessera_check_contract":
+		if args["summary_only"] == true && !compact {
+			return nil, domain.InvalidInput("summary_only excludes raw specs. Omit compact=false")
+		}
 		raw, _ := args["raw_spec"].(string)
 		sub := coordinator.InterfaceSubmission{
 			InterfaceName:      str("interface_name"),
@@ -371,6 +374,12 @@ func (s *Server) callTool(ctx context.Context, name string, args map[string]any)
 		if args["require_baseline"] == true && len(result.MissingBaselines) > 0 {
 			result.SafeToShip = false
 			result.Summary = "Active baseline required. Verify the service, environment and interface with tessera_inspect_service before comparing this edit."
+		}
+		if args["require_breaking_callers"] == true {
+			result.RequireBreakingCallers()
+		}
+		if args["summary_only"] == true {
+			return result.Brief(), nil
 		}
 		if compact {
 			clearSpecs(result.Changes)

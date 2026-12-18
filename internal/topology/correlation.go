@@ -26,6 +26,7 @@ const (
 type pendingCall struct {
 	key              spanKey
 	server           bool
+	linkable         bool
 	service, peer    nodeRef
 	peerKind         domain.NodeKind
 	operation        string
@@ -73,6 +74,17 @@ func incompleteHTTPPeer(sp spanInfo) bool {
 	return false
 }
 
+func (key spanKey) valid() bool {
+	return len(key.traceID) == 16 && len(key.spanID) == 8 &&
+		strings.Trim(key.traceID, "\x00") != "" && strings.Trim(key.spanID, "\x00") != ""
+}
+
+// A fallback operation taken from a client does not identify a server
+// observation. Require two distinct IDs in the same trace for this count.
+func (sp spanInfo) linkableServer() bool {
+	return sp.operationKey != "" && sp.operationKey != "*" && sp.key.valid() && sp.parent.valid() && sp.key != sp.parent
+}
+
 // match consumes an opposite span once. A precise client operation with a
 // known target can be recorded immediately. A method-only hint is deferred.
 // Hints share the cache limit but must never be discarded to make space.
@@ -81,8 +93,7 @@ func (c *callCache) match(sp spanInfo, server bool, now time.Time) (pendingCall,
 	if server {
 		key = sp.parent
 	}
-	if len(key.traceID) != 16 || len(key.spanID) != 8 ||
-		strings.Trim(key.traceID, "\x00") == "" || strings.Trim(key.spanID, "\x00") == "" {
+	if !key.valid() {
 		return pendingCall{}, unmatched
 	}
 	c.mu.Lock()
@@ -119,7 +130,7 @@ func (c *callCache) match(sp spanInfo, server bool, now time.Time) (pendingCall,
 		c.remove(c.order.Front())
 	}
 	call := pendingCall{
-		key: key, server: server, service: sp.service.clone(), operation: strings.Clone(sp.operationKey),
+		key: key, server: server, linkable: server && sp.linkableServer(), service: sp.service.clone(), operation: strings.Clone(sp.operationKey),
 		durationMs: sp.durationMs, isError: sp.isError, endTime: sp.endTime, expires: now.Add(pendingCallWindow),
 	}
 	if hold {

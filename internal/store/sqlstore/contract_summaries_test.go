@@ -102,11 +102,11 @@ func testActiveContractSummaries(t *testing.T, st *SQLStore) {
 	check(err)
 	want := map[string][]store.ActiveContractSummary{
 		svc.ID: {
-			{ServiceID: svc.ID, InterfaceID: rpc.InterfaceID, Protocol: rpc.Protocol, PublishedAt: rpc.PublishedAt, OperationKeys: []string{}},
-			{ServiceID: svc.ID, InterfaceID: web.InterfaceID, Protocol: web.Protocol, PublishedAt: web.PublishedAt, Guarantees: g, OperationKeys: []string{"POST /items", "GET /items/{id}"}},
+			{ServiceID: svc.ID, InterfaceID: rpc.InterfaceID, ContractID: rpc.ID, Protocol: rpc.Protocol, PublishedAt: rpc.PublishedAt, OperationKeys: []string{}},
+			{ServiceID: svc.ID, InterfaceID: web.InterfaceID, ContractID: web.ID, Protocol: web.Protocol, PublishedAt: web.PublishedAt, Guarantees: g, OperationKeys: []string{"POST /items", "GET /items/{id}"}},
 		},
 		other.ID: {
-			{ServiceID: other.ID, InterfaceID: gql.InterfaceID, Protocol: gql.Protocol, PublishedAt: gql.PublishedAt, OperationKeys: []string{}},
+			{ServiceID: other.ID, InterfaceID: gql.InterfaceID, ContractID: gql.ID, Protocol: gql.Protocol, PublishedAt: gql.PublishedAt, OperationKeys: []string{}},
 		},
 	}
 	if !reflect.DeepEqual(got, want) || !slices.Equal(q.batches, []int{contractSummaryBatchSize, 3}) {

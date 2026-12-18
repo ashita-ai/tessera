@@ -75,9 +75,9 @@ func TestReceiptAtomicity(t *testing.T) {
 			pending, err := c.Publish(ctx, change)
 			requireOK(t, err)
 			id := pending.ChangeSet.ID
-			_, _, err = broken.Acknowledge(ctx, id, consumer, domain.AckApproved, "reviewer", "", nil)
-			if !errors.Is(err, receiptFailure) {
-				t.Fatal(err)
+			failed, err := broken.Respond(ctx, id, coordinator.ConsumerResponse{ConsumerServiceID: consumer, Response: domain.AckApproved, Actor: "reviewer"})
+			if !errors.Is(err, receiptFailure) || failed.PublicationReceipt != nil || failed.AcknowledgmentID != "" || len(failed.PublishedContracts) > 0 || failed.ChangeSet != nil {
+				t.Fatal(err, failed)
 			}
 			r, err := c.GetReview(ctx, id)
 			requireOK(t, err)

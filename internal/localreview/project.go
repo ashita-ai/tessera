@@ -256,7 +256,7 @@ func historyPriority(e HistoryEntry) int {
 	switch {
 	case e.Breaking > 0:
 		return 0
-	case e.Groups > 0 || e.ErrorBranches > 0 || e.Missing > 0 || e.RemovedKeys > 0 || e.ChangedTypes > 0 || e.OptionalKeys > 0 || e.NewReads > 0 || e.NewCalls > 0:
+	case e.Groups > 0 || e.ErrorBranches > 0 || e.Missing > 0 || e.RemovedKeys > 0 || e.ChangedTypes > 0 || e.OptionalKeys > 0 || e.NewReads > 0 || e.NewCalls > 0 || e.NewSDKRoutes > 0:
 		return 1
 	case e.PartialHints > 0:
 		return 2
@@ -272,6 +272,10 @@ func historyPriority(e HistoryEntry) int {
 }
 
 func (p *Project) History(ctx context.Context, limit, offset int) (any, error) {
+	return p.historyPage(ctx, p.head, limit, offset, nil)
+}
+
+func (p *Project) historyPage(ctx context.Context, head string, limit, offset int, prior *History) (any, error) {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	// Keep offsets on the same ranked window, even if HEAD moves or
@@ -280,16 +284,21 @@ func (p *Project) History(ctx context.Context, limit, offset int) (any, error) {
 		return nil, err
 	}
 	if offset == 0 || p.historyWindow == nil {
-		window, err := RecentHistory(ctx, p.dir, p.head)
+		window, err := recentHistory(ctx, p.dir, head, prior)
 		if err != nil {
 			return nil, errors.New("cannot read local Git history. Use tessera_context for a directory without commits")
 		}
-		slices.SortStableFunc(window.Entries, func(a, b HistoryEntry) int { return cmp.Compare(historyPriority(a), historyPriority(b)) })
-		p.historyWindow = window
+		if window != prior {
+			slices.SortStableFunc(window.Entries, func(a, b HistoryEntry) int { return cmp.Compare(historyPriority(a), historyPriority(b)) })
+			p.historyWindow = window
+		}
 	}
 	h := *p.historyWindow
 	if offset == 0 && len(h.pending) > 0 {
-		h.Unchecked = p.pendingRoutes(1, 0)
+		h.Unchecked = p.routePage(h.pending, h.routeCursor("unchecked_routes", h.pending), 1, 0)
+	}
+	if offset == 0 && len(h.audit) > 0 {
+		h.Routes.Audit = &RouteContinuation{Cursor: h.auditCursor()}
 	}
 	total := len(h.Entries)
 	var next int

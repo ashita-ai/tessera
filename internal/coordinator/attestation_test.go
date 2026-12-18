@@ -53,6 +53,34 @@ func TestSignedAtomicSubmission(t *testing.T) {
 		proofs[i] = *proof
 	}
 	requireOK(t, proposal.VerifyChecks(proposal.SHA256, "blocked", trust, proofs))
+	t.Run("each trusted key must cover the deployed readers", func(t *testing.T) {
+		a, b := strings.Repeat("1", 40), strings.Repeat("2", 40)
+		pins := append([]coordinator.TrustedCheck(nil), trust...)
+		signed := append([]coordinator.Attestation(nil), proofs...)
+		sign := func(i int, commits ...string) {
+			proof, err := proposal.Attest(proposal.SHA256, "checkout", "blocked", pins[i].ReportSHA256, keys[i], commits...)
+			requireOK(t, err)
+			signed[i] = *proof
+		}
+		check := func() error { return proposal.VerifyChecks(proposal.SHA256, "blocked", pins, signed) }
+		pins[0].ConsumerCommits, pins[1].ConsumerCommits = []string{a, b}, []string{a}
+		sign(0, b, a)
+		sign(1, a)
+		requireOK(t, check())
+		pins[1].ConsumerCommits = []string{a, b}
+		if check() == nil {
+			t.Fatal("another key covered the untested commit")
+		}
+		sign(1, a, b)
+		requireOK(t, check())
+		signed[1].Statement.ConsumerCommits = []string{b, a}
+		if check() == nil {
+			t.Fatal("accepted noncanonical consumer commits")
+		}
+		if _, err := proposal.Attest(proposal.SHA256, "checkout", "blocked", pins[0].ReportSHA256, keys[0], make([]string, 33)...); err == nil || !strings.Contains(err.Error(), "32") {
+			t.Fatalf("expected commit limit, got %v", err)
+		}
+	})
 	for _, bad := range [][]coordinator.Attestation{nil, proofs[:1], {proofs[0], proofs[0]}, {proofs[1], proofs[0]}} {
 		if proposal.VerifyChecks(proposal.SHA256, "blocked", trust[:len(bad)], bad) == nil {
 			t.Fatal("accepted missing, duplicate or mispaired signature")

@@ -15,6 +15,41 @@ export interface EvidenceRow {
   affected_fields?: string[];
 }
 
+export interface RecordedCheck {
+  statement: {
+    type: string;
+    verification_key: string;
+    report_sha256: string;
+    consumer_commits?: string[];
+  };
+}
+
+// These are claims in the recorded statements. Verification with a
+// separately trusted key and report still happens in the deployment job.
+export function testedCommits({ statement }: RecordedCheck): string[] {
+  const commits = statement.consumer_commits;
+  if (statement.type !== "tessera.consumer-check.passed/v2" ||
+      !Array.isArray(commits) || commits.length > 32 ||
+      !commits.every((sha, i) => validCommit(sha) && (!i || sha > commits[i - 1]))) return [];
+  return commits;
+}
+
+function validCommit(sha: string) {
+  return typeof sha === "string" && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(sha) && !/^0+$/.test(sha);
+}
+
+export function compareConsumerCommits(checks: RecordedCheck[], input: string) {
+  const deployed = [...new Set(input.split(/[\s,]+/).filter(Boolean))];
+  if (!deployed.length) return null;
+  if (!deployed.every(validCommit)) return { invalid: true } as const;
+  const reports = checks.map(testedCommits);
+  return {
+    invalid: false,
+    total: deployed.length,
+    missing: deployed.filter(sha => !reports.length || reports.some(commits => !commits.includes(sha))),
+  } as const;
+}
+
 export interface RecordedDecision {
   version: number;
   id: string;
@@ -32,9 +67,7 @@ export interface RecordedDecision {
     satisfied: boolean;
     authenticated_by?: { key_id: string };
     response?: string;
-    attestations?: {
-      statement: { verification_key: string; report_sha256: string };
-    }[];
+    attestations?: RecordedCheck[];
   }[];
   coverage_gaps?: string[];
   evidence: {

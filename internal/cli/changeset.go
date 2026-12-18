@@ -38,11 +38,14 @@ func newChangeSetCmd() *cobra.Command {
   tessera changeset rebase <id>
   tessera changeset withdraw <id> --confirm`,
 		PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
+			if opt.format == "brief" && cmd.Name() == "ack" {
+				return nil
+			}
 			return validateFormat(opt.format)
 		},
 	}
 	addServerFlags(cmd, &opt.server, &opt.apiKey)
-	cmd.PersistentFlags().StringVarP(&opt.format, "format", "f", "table", "Output format (table|json)")
+	cmd.PersistentFlags().StringVarP(&opt.format, "format", "f", "table", "Output format (table|json, also brief for ack)")
 
 	var limit, offset int
 	var query string
@@ -217,6 +220,16 @@ func (opt *changeSetOptions) ackCmd() *cobra.Command {
 				action = "/approve-with-evidence"
 			}
 			path := inEnvironment("/"+url.PathEscape(args[0])+action, environment)
+			if opt.format == "brief" {
+				var brief coordinator.ResponseBrief
+				if err := serverJSON(cmd.Context(), http.MethodPost, opt.server, opt.apiKey, addView(changeSetsPath+path, "brief"), payload, &brief); err != nil {
+					return err
+				}
+				if brief.ChangeSet == nil || brief.ChangeSet.ID != args[0] || brief.ChangeSet.Status == "" || brief.AcknowledgmentID == "" || brief.Response != "" && string(brief.Response) != response {
+					return fmt.Errorf("server did not confirm the acknowledgment. Inspect the ChangeSet before retrying")
+				}
+				return json.NewEncoder(cmd.OutOrStdout()).Encode(brief)
+			}
 			if err := opt.request(cmd, path, payload, &result); err != nil || opt.format == "json" {
 				return err
 			}

@@ -153,11 +153,6 @@ func (idx *workflowContractIndex) observe(svcName, relPath, content string) {
 	ext := strings.ToLower(filepath.Ext(relPath))
 	svcEnvs := idx.serviceEnvs[svcName]
 	switch ext {
-	case ".go":
-		if isGeneratedGoFile(relPath, content) {
-			return
-		}
-		idx.observeGo(svcName, relPath, content, svcEnvs)
 	case ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs":
 		idx.observeJS(svcName, relPath, content, svcEnvs)
 	case ".java":
@@ -389,12 +384,13 @@ func resolveWorkflowString(b queueBinding, svcEnvs map[string]string) string {
 // Go Temporal & DBOS Extraction (go/ast)
 // ---------------------------------------------------------------------------
 
-func (idx *workflowContractIndex) observeGo(svcName, relPath, content string, svcEnvs map[string]string) {
+func (idx *workflowContractIndex) observeGo(svcName string, src *goSource) {
+	relPath, content := src.path, src.content
+	svcEnvs := idx.serviceEnvs[svcName]
 	// Collect package-level string const declarations across sibling Go files so
 	// workflow names declared in a separate constants file resolve cleanly.
 	if strings.Contains(content, "const") && (strings.Contains(content, `"`) || strings.Contains(content, "`")) {
-		fset := token.NewFileSet()
-		if file, err := parser.ParseFile(fset, relPath, content, parser.SkipObjectResolution); err == nil {
+		if file := src.declarations(); file != nil {
 			idx.recordGoWorkflowConsts(svcName, relPath, file)
 		}
 	}

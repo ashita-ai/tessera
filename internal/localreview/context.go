@@ -58,6 +58,7 @@ type ContextHit struct {
 	InterfaceID    string                 `json:"interface_id,omitempty"`
 	InterfaceName  string                 `json:"interface_name,omitempty"`
 	Issue          *DocumentIssue         `json:"document_issue,omitempty"`
+	SDKRequests    *SDKRequests           `json:"possible_sdk_requests,omitempty"`
 	SDK            *SDKSurface            `json:"generated_sdk,omitempty"`
 	Message        discovery.MessageCodec `json:"message,omitzero"`
 	RequestHint    string                 `json:"possible_request,omitempty"`
@@ -275,6 +276,7 @@ func (index *contextIndex) search(query string) CheckoutContext {
 		if query == "" || hit.matches(query) {
 			if query == "" {
 				hit.SDK = nil
+				hit.SDKRequests = nil
 			}
 			r.Results = append(r.Results, hit)
 		}
@@ -332,6 +334,7 @@ func (index *contextIndex) collect(tree fs.FS, found *discovery.AutoDetectResult
 		for route, loc := range routes {
 			m := matches[reviewOperation{service, route}]
 			row := ContextHit{Source: "registration", Producer: service, Operation: route, Registration: loc, Handler: handlers[loc]}
+			row.SDKRequests = appendRequests(nil, service, found.SDKRequests[service][route])
 			if m.Operation != "" && m.Location == loc {
 				if codes := found.ResponseCodes(m); len(codes) > 0 {
 					if r.responseCodes == nil {
@@ -485,6 +488,12 @@ func (r *CheckoutContext) finalize(query string, limit, offset int, sourceOnly b
 			r.NextAction = "Inspect the enum and codec source. Check both encode and decode at the deployed protocol version."
 		}
 	}
+	for i, h := range r.Results {
+		if h.SDKRequests != nil {
+			r.Results[i].SDKRequests = h.SDKRequests.sample(func(m discovery.SDKRequest) bool { return matchesSDKRequest(m, query) })
+			r.Unknowns = appendUnique(r.Unknowns, requestNote)
+		}
+	}
 	if slices.ContainsFunc(r.Results, func(h ContextHit) bool { return h.SDK != nil }) {
 		r.Unknowns = append(r.Unknowns, sdkNote)
 	} else if query == "" && r.Coverage.SDKMethods > 0 {
@@ -582,6 +591,9 @@ func (r *CheckoutContext) add(hit ContextHit) {
 	r.Results = append(r.Results, hit)
 }
 func (hit ContextHit) matches(query string) bool {
+	if hit.SDKRequests != nil && slices.ContainsFunc(hit.SDKRequests.Sites, func(m discovery.SDKRequest) bool { return matchesSDKRequest(m, query) }) {
+		return true
+	}
 	if hit.SDK != nil {
 		for _, m := range hit.SDK.Methods {
 			if strings.Contains(strings.ToLower(m.Name), query) || strings.Contains(strings.ToLower(m.Definition), query) || strings.Contains(strings.ToLower(m.Serializer), query) {

@@ -72,6 +72,12 @@ type ReleaseLookup struct {
 	Phase       string
 }
 
+// RolloutRecord belongs to an existing publication. An empty ConsumerID
+// starts a new review, superseding all earlier responses for that publication.
+type RolloutRecord struct {
+	ID, PublicationID, ConsumerID, SHA256, Document string
+}
+
 // DiscoverySnapshot contains only inferred evidence. Declarations and measured
 // traffic have independent lifetimes and are never retired on a rescan.
 type DiscoverySnapshot struct {
@@ -101,11 +107,11 @@ type GraphSummary struct {
 
 // ActiveContractSummary is the routing and drift data for one published interface.
 type ActiveContractSummary struct {
-	ServiceID, InterfaceID string
-	Protocol               domain.Protocol
-	PublishedAt            time.Time
-	Guarantees             *domain.ServiceGuarantees
-	OperationKeys          []string
+	ServiceID, InterfaceID, ContractID string
+	Protocol                           domain.Protocol
+	PublishedAt                        time.Time
+	Guarantees                         *domain.ServiceGuarantees
+	OperationKeys                      []string
 }
 
 const KubernetesOrigin = "kubernetes"
@@ -192,6 +198,8 @@ type Store interface {
 	ListAuditEvents(ctx context.Context, f AuditFilter) ([]domain.AuditEvent, error)
 	AppendRelease(ctx context.Context, record ReleaseRecord, contractIDs []string) error
 	GetRelease(ctx context.Context, lookup ReleaseLookup) (*ReleaseRecord, error)
+	AppendRollout(ctx context.Context, record RolloutRecord) error
+	RolloutRecords(ctx context.Context, publicationID, throughEvent string) ([]RolloutRecord, error)
 
 	// API Keys
 	CreateAPIKey(ctx context.Context, k *domain.APIKey) error

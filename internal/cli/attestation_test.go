@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -68,6 +69,8 @@ func testOfflineSigner(t *testing.T, proposal string) {
 	reject()
 	reject("--junit-test", "billing#other")
 	reject("--junit-test", "billing#invoice", "--assert-passed")
+	reject("--junit-per-commit", "billing#invoice[{commit}]", "--assert-passed")
+	reject("--junit-per-commit", "billing#invoice[{commit}]")
 	write("failed.xml", strings.Replace(result, "</testcase>", "<failure/></testcase>", 1))
 	reject("--report", "failed.xml", "--junit-test", "billing#invoice")
 	write("opaque", "an independently checked report")
@@ -87,6 +90,11 @@ func testOfflineSigner(t *testing.T, proposal string) {
 	reject("--consumer", "control")
 	reject("--sha256", strings.Repeat("0", 64))
 	reject("--if-response", "")
+	a, b := strings.Repeat("a", 40), strings.Repeat("b", 64)
+	for _, invalid := range []string{"", "main", "abc123", strings.Repeat("0", 40), strings.Repeat("g", 40), strings.ToUpper(b)} {
+		reject("--consumer-commit", invalid)
+	}
+	reject("--consumer-commit", a, "--consumer-commit", a)
 	var requests atomic.Int32
 	oldServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		requests.Add(1)
@@ -118,6 +126,62 @@ func testOfflineSigner(t *testing.T, proposal string) {
 	if text, err := runCLI(t, verify...); err != nil || !strings.Contains(text, "No approval submitted") {
 		t.Fatalf("verify before approval: %q %v", text, err)
 	}
+	if !strings.Contains(out, "consumer-check.passed/v1") || strings.Contains(out, "consumer_commits") {
+		t.Fatal("unexpected change to original signing format")
+	}
+	const pin = "--require-consumer-commit"
+	if _, err := runCLI(t, append(verify, pin, "checkout="+a)...); err == nil {
+		t.Fatal("legacy signature passed a revision requirement")
+	}
+	multi, err := runCLI(t, append(args, "--consumer-commit", b, "--consumer-commit", a)...)
+	if err != nil || !strings.Contains(multi, "consumer-check.passed/v2") || strings.Index(multi, a) > strings.Index(multi, b) {
+		t.Fatal("expected canonical consumer revisions", err)
+	}
+	write("multi.json", multi)
+	covered := slices.Clone(verify)
+	covered[slices.Index(covered, "proof.json")] = "multi.json"
+	if _, err := runCLI(t, append(covered, pin, "checkout="+b, pin, "checkout="+a)...); err != nil {
+		t.Fatal(err)
+	}
+	// A single generic pass can cover a signed assertion for both builds.
+	// A deployment can independently require case evidence for each one.
+	const option = "--junit-per-commit"
+	const selector = "billing#decode[{commit}]"
+	if _, err := runCLI(t, append(covered, pin, "checkout="+a, pin, "checkout="+b, option, selector)...); err == nil {
+		t.Fatal("accepted generic report under build policy")
+	}
+	caseFor := func(sha string) string { return `<testcase classname="billing" name="decode[` + sha + `]"/>` }
+	report := func(cases string) string {
+		return `<testsuite><testcase classname="billing" name="invoice"/>` + cases + `</testsuite>`
+	}
+	matrix := append(slices.Clone(args), "--report", "both.xml", option, selector, "--consumer-commit", a, "--consumer-commit", b)
+	for _, cases := range []string{caseFor(a), caseFor(b), caseFor(a) + caseFor(b) + caseFor(b)} {
+		write("both.xml", report(cases))
+		if text, err := runCLI(t, matrix...); err == nil || text != "" {
+			t.Fatal("signed incomplete or duplicate matrix", text, err)
+		}
+	}
+	write("both.xml", report(caseFor(a)+caseFor(b)))
+	proof, err := runCLI(t, matrix...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	write("both.json", proof)
+	checked := append(slices.Clone(verify), pin, "checkout="+b, pin, "checkout="+a, option, selector)
+	checked[slices.Index(checked, "proof.json")] = "both.json"
+	checked[slices.Index(checked, "result.txt")] = "both.xml"
+	if _, err := runCLI(t, checked...); err != nil {
+		t.Fatal(err)
+	}
+	write("both.xml", report(caseFor(b)+caseFor(a)))
+	if _, err := runCLI(t, checked...); err == nil {
+		t.Fatal("accepted changed report with matching cases")
+	}
+	for _, bad := range []string{"other=" + a, a, "checkout=", "checkout=" + strings.Repeat("f", 40)} {
+		if _, err := runCLI(t, append(covered, pin, "checkout="+a, pin, bad)...); err == nil {
+			t.Fatal("accepted unverified consumer commit", bad)
+		}
+	}
 	for _, changed := range [][]string{{"--sha256", strings.Repeat("0", 64)}, {"--if-response", "other"}, {"--report", "empty.txt"}} {
 		if _, err := runCLI(t, append(verify, changed...)...); err == nil {
 			t.Errorf("accepted changed argument %v", changed)
@@ -145,11 +209,18 @@ func TestProposalSourcesAreAtomic(t *testing.T) {
 		}
 		doc.Interfaces = append(doc.Interfaces, coordinator.ReleaseInterface{Name: name, SourceSHA256: fmt.Sprintf("%x", sha256.Sum256([]byte(name)))})
 	}
-	if err := checkProposalSources(doc, []string{"private=private", "public=public"}); err != nil {
+	check := func(specs []string) error {
+		sources, err := releaseSourceDigests(t.Context(), doc, specs, "", true)
+		if err != nil {
+			return err
+		}
+		return doc.CheckSources(sources)
+	}
+	if err := check([]string{"private=private", "public=public"}); err != nil {
 		t.Fatal(err)
 	}
 	for _, specs := range [][]string{{"public=public"}, {"public=public", "public=public"}, {"private=public", "public=private"}} {
-		if checkProposalSources(doc, specs) == nil {
+		if check(specs) == nil {
 			t.Errorf("accepted %v", specs)
 		}
 	}

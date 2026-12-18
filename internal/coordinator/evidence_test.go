@@ -36,6 +36,7 @@ func TestReleaseEvidenceExplainsExclusionsAndTraffic(t *testing.T) {
 				}
 				if source == domain.SourceOTLP {
 					d.CallCount = 8
+					d.LinkedServerSpans = 3
 				}
 				requireOK(t, st.UpsertDependency(ctx, d))
 				return d.ID
@@ -77,10 +78,16 @@ func TestReleaseEvidenceExplainsExclusionsAndTraffic(t *testing.T) {
 				}
 				switch r.Source {
 				case "otlp":
+					if r.LinkedServerSpans != 3 || r.UnconfirmedServerSpans != 0 {
+						t.Fatal(r)
+					}
 					if r.Disposition != "projection_excluded" || r.DeclarationID != id || r.ObservedCalls != 8 || r.Match != "route_template" || !slices.Equal(r.ExcludedFields, []string{"currency"}) || !slices.Equal(r.UsedFields, []string{"id"}) {
 						t.Fatal(r)
 					}
 				case "server":
+					if r.LinkedServerSpans != 3 || r.UnconfirmedServerSpans != 19 {
+						t.Fatal(r)
+					}
 					if r.Consumer != "" || r.ConsumerID != "" || r.ObservedCalls != 22 || r.LastObservedAt == nil || r.Disposition != "candidate_callers" {
 						t.Fatal(r)
 					}

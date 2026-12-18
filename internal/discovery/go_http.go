@@ -156,6 +156,8 @@ type goHTTPValues struct {
 	envPrefix            map[*ast.Object]string
 	mutated              map[*ast.Object]bool
 	declBlock            map[*ast.Object]*ast.BlockStmt
+	routeWrites          map[*ast.Object]bool
+	routeLocals          bool
 	ctorVars             map[*ast.Object]bool
 	pathFuncs            map[string]string
 	urlBuilders          map[string]goURLBuilder
@@ -281,12 +283,32 @@ func collectGoValues(file *ast.File, index *goRouteIndex, filename string, impor
 		return true
 	})
 
+	// Client URL analysis can tolerate some writes (for example an
+	// appended query). Server registrations need an unchanged binding.
+	// Track by object so shadowed locals remain independent.
+	routeWrite := func(x ast.Expr, stmt ast.Node) {
+		id, ok := ast.Unparen(x).(*ast.Ident)
+		if !ok || id.Obj == nil || id.Obj.Decl == stmt || v.declBlock[id.Obj] == nil {
+			return
+		}
+		if v.routeWrites == nil {
+			v.routeWrites = map[*ast.Object]bool{}
+		}
+		v.routeWrites[id.Obj] = true
+	}
 	// Pass 1: collect writes, composite literal fields, mustMapEnv calls, and slice range loops.
 	var rangeStmts []*ast.RangeStmt
 	ast.Inspect(file, func(n ast.Node) bool {
 		switch node := n.(type) {
 		case *ast.AssignStmt:
+			for _, lhs := range node.Lhs {
+				routeWrite(lhs, node)
+			}
 			v.recordWrite(node, stmtBlock[node])
+		case *ast.UnaryExpr:
+			if node.Op == token.AND {
+				routeWrite(node.X, node)
+			}
 		case *ast.CompositeLit:
 			typ := localTypeName(node.Type)
 			if typ == "" {
@@ -305,6 +327,10 @@ func collectGoValues(file *ast.File, index *goRouteIndex, filename string, impor
 		case *ast.CallExpr:
 			v.recordEnvMapCall(node)
 		case *ast.RangeStmt:
+			if node.Tok == token.ASSIGN {
+				routeWrite(node.Key, node)
+				routeWrite(node.Value, node)
+			}
 			rangeStmts = append(rangeStmts, node)
 		}
 		return true
@@ -861,7 +887,10 @@ func (v goHTTPValues) path(x ast.Expr, static bool, depth int) (string, bool) {
 		if v.mutated[expr.Obj] {
 			return "", false
 		}
-		if expr.Obj == nil || static && expr.Obj.Kind != ast.Con {
+		if expr.Obj == nil {
+			break
+		}
+		if static && expr.Obj.Kind != ast.Con && (!v.routeLocals || v.declBlock[expr.Obj] == nil || v.routeWrites[expr.Obj]) {
 			break
 		}
 		var base string
@@ -1022,6 +1051,9 @@ func (v goHTTPValues) constant(expr ast.Expr) string {
 // variable (e.g. `var baseUrl = os.Getenv("BASE_URL")`) ONLY when concatenated
 // with a static literal path containing "/".
 func (v goHTTPValues) routePath(expr ast.Expr) string {
+	// The receiver is a copy. Allow only block-local, single-definition
+	// values whose complete initializer resolves under static rules.
+	v.routeLocals = true
 	if c := v.constant(expr); c != "" {
 		return c
 	}
@@ -1342,11 +1374,31 @@ func (v goHTTPValues) composeRouteTemplate(fn *ast.FuncDecl, c *ast.CallExpr, in
 	return out, true
 }
 
-func analyzeGoHTTP(sig *codeSignals, path, content string) string {
-	return analyzeGoHTTPKeys(sig, path, content, nil)
+// goSource lives for one file in one service. HTTP may have already parsed
+// all declarations needed by queue and workflow discovery. Imports-only
+// syntax and incomplete edits cannot supply those declarations.
+type goSource struct {
+	path, content string
+	full          *ast.File
+	tried         bool
 }
 
-func analyzeGoHTTPKeys(sig *codeSignals, path, content string, history map[string]bool) string {
+func (s *goSource) declarations() *ast.File {
+	if !s.tried {
+		s.tried = true
+		if file, err := parser.ParseFile(token.NewFileSet(), s.path, s.content, parser.SkipObjectResolution); err == nil {
+			s.full = file
+		}
+	}
+	return s.full
+}
+
+func analyzeGoHTTP(sig *codeSignals, path, content string) string {
+	return (&goSource{path: path, content: content}).http(sig, nil)
+}
+
+func (s *goSource) http(sig *codeSignals, history map[string]bool) string {
+	path, content := s.path, s.content
 	httpSource := strings.Contains(content, "http") || strings.Contains(content, ginPackage) || strings.Contains(content, "Handle") || strings.Contains(content, "Getenv") ||
 		strings.Contains(content, "Env(") || strings.Contains(content, "mux") || strings.Contains(content, "url.Parse") ||
 		strings.Contains(content, `"/`) || reGoFramework.MatchString(content)
@@ -1366,6 +1418,10 @@ func analyzeGoHTTPKeys(sig *codeSignals, path, content string, history map[strin
 		mode = parser.ImportsOnly | parser.SkipObjectResolution
 	}
 	file, err := parser.ParseFile(fset, path, content, mode)
+	if err == nil && mode&parser.ImportsOnly == 0 {
+		s.full = file
+		s.tried = true
+	}
 	if err != nil && inspect {
 		sig.responses.incompleteFile(path)
 	}
@@ -1402,6 +1458,7 @@ func analyzeGoHTTPKeys(sig *codeSignals, path, content string, history map[strin
 	if !httpSource {
 		return content
 	}
+	firstCall := len(sig.calls)
 	values := collectGoValues(file, sig.goRoutes, path, imports)
 	hasGin := hasImportPrefix(imports, ginPackage)
 	var helpers map[string][]goRouteTemplate
@@ -1698,6 +1755,9 @@ func analyzeGoHTTPKeys(sig *codeSignals, path, content string, history map[strin
 		}
 		return cont
 	})
+	if len(sig.calls) > firstCall && !isGeneratedGoFile(path, s.content) {
+		sig.goSDKRequests(path, fset, file, sig.calls[firstCall:])
+	}
 	return content
 }
 

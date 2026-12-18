@@ -121,6 +121,18 @@ func (c coverage) match(dep *domain.ServiceDependency) callScope {
 	return callScope{dep.ConsumerServiceID, iface, op}
 }
 
+// ResolveObservedOperations annotates one producer's observations without
+// exposing concrete request paths. The caller supplies the same contract
+// snapshot used for active operation lookups.
+func ResolveObservedOperations(deps []domain.ServiceDependency, contracts []store.ActiveContractSummary) {
+	c := coverageFor(indexRoutes(contracts))
+	for i := range deps {
+		if deps[i].Source == domain.SourceOTLP {
+			c.match(&deps[i])
+		}
+	}
+}
+
 // AnnotateDeclarations adds read-only coverage to observed rows. Queries
 // without observed calls do not need to load any contract summaries.
 func AnnotateDeclarations(ctx context.Context, st store.Store, groups ...[]domain.ServiceDependency) error {

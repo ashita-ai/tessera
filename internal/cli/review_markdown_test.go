@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -10,6 +11,49 @@ import (
 
 	"github.com/ashita-ai/tessera/internal/localreview"
 )
+
+func TestReviewContractCoverage(t *testing.T) {
+	p := newRangeFixture(t)
+	p.write("config.yml", "deployment: one\n")
+	p.write("books.graphql", "type Query { books: String }\n")
+	p.write("orders.graphql", "type Query { orders: String }\n")
+	p.write("prices.graphql", "type Query { prices: Int }\n")
+	p.save()
+	read := func() localreview.Brief {
+		t.Helper()
+		text, _, err := execCLIWithStreams(t, "review", p.dir, "-f", "brief")
+		var b localreview.Brief
+		if e := json.Unmarshal([]byte(text), &b); e != nil || (err != nil) != (b.Gate == "fail") {
+			t.Fatalf("brief: %v, exit: %v, %s", e, err, text)
+		}
+		return b
+	}
+	p.write("config.yml", "deployment: two\n")
+	p.write("untracked.graphql", "type Query { broken")
+	b := read()
+	if b.Gate != "pass" || b.Status != "no_findings" || !b.Coverage.TrackedEdits || b.Coverage.Contracts != 0 ||
+		!strings.Contains(b.NextAction, "No API contracts were compared") || !strings.Contains(b.Markdown(), "PASS — No API contracts compared") {
+		t.Fatal(b)
+	}
+	p.write("new.graphql", "type Query { added: ID }\n")
+	p.git("add", "new.graphql")
+	b = read()
+	if b.Gate != "pass" || b.Coverage.ContractsAdded != 1 || b.Coverage.ContractsCompared != 0 ||
+		!strings.Contains(b.Markdown(), "PASS — Only new contracts validated") {
+		t.Fatal(b)
+	}
+
+	// A valid pair with no semantic change is still a comparison.
+	p.write("books.graphql", "type Query { books: String } # comment\n")
+	p.write("orders.graphql", "type Query { orders:")
+	p.git("rm", "prices.graphql")
+	b = read()
+	c := b.Coverage
+	if b.Gate != "fail" || c.Contracts != 4 || c.ContractsCompared != 1 || c.ContractsAdded != 1 || c.ContractsRemoved != 1 ||
+		c.Invalid != 1 || c.Breaking != 1 || !strings.Contains(b.Markdown(), `"contracts_compared":1`) {
+		t.Fatal(b)
+	}
+}
 
 func execCLIWithStreams(t *testing.T, args ...string) (stdout, stderr string, err error) {
 	t.Helper()
@@ -41,7 +85,7 @@ func TestReviewMarkdownCleanAndBreaking(t *testing.T) {
 		t.Fatalf("missing default marker:\n%s", out)
 	}
 	for _, want := range []string{
-		`<!-- tessera-meta {"gate":"pass","status":"no_findings","breaking_changes":0} -->`,
+		`<!-- tessera-meta {"gate":"pass","status":"no_findings","breaking_changes":0,"contracts_compared":0} -->`,
 		"## Tessera Review: PASS — No findings",
 	} {
 		if !strings.Contains(out, want) {
@@ -60,7 +104,7 @@ func TestReviewMarkdownCleanAndBreaking(t *testing.T) {
 	}
 	for _, want := range []string{
 		localreview.DefaultMarkdownMarker,
-		`<!-- tessera-meta {"gate":"fail","status":"breaking","breaking_changes":1} -->`,
+		`<!-- tessera-meta {"gate":"fail","status":"breaking","breaking_changes":1,"contracts_compared":1} -->`,
 		"## Tessera Review: FAIL — Breaking changes detected",
 		"**[BREAKING]**",
 		"`reader` → `catalog`",
@@ -86,7 +130,7 @@ func TestReviewMarkdownFreezeAndWireExitCodes(t *testing.T) {
 	if err != nil || diag != "" {
 		t.Fatalf("default Go JSON advisory failed: err=%v stderr=%q", err, diag)
 	}
-	if !strings.Contains(out, `<!-- tessera-meta {"gate":"pass","status":"needs_review","breaking_changes":0} -->`) ||
+	if !strings.Contains(out, `<!-- tessera-meta {"gate":"pass","status":"needs_review","breaking_changes":0,"contracts_compared":0} -->`) ||
 		!strings.Contains(out, "## Tessera Review: PASS — Needs review") {
 		t.Fatalf("unexpected default wire markdown:\n%s", out)
 	}
@@ -96,7 +140,7 @@ func TestReviewMarkdownFreezeAndWireExitCodes(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "Go JSON") {
 		t.Fatalf("expected Go JSON gate error, got %v", err)
 	}
-	if !strings.Contains(out, `<!-- tessera-meta {"gate":"fail","status":"needs_review","breaking_changes":0} -->`) ||
+	if !strings.Contains(out, `<!-- tessera-meta {"gate":"fail","status":"needs_review","breaking_changes":0,"contracts_compared":0} -->`) ||
 		!strings.Contains(out, "## Tessera Review: FAIL — Review required") {
 		t.Fatalf("unexpected fail-on-wire markdown:\n%s", out)
 	}

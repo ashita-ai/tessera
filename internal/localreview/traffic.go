@@ -17,19 +17,22 @@ import (
 // TrafficReport accounts for the supplied records, including missing route
 // labels. Counts are never persisted as telemetry or used by the review gate.
 type TrafficReport struct {
-	ServerErrors *TrafficErrors  `json:"server_errors,omitempty"`
-	Base         string          `json:"base_commit,omitempty"`
-	BaselineOnly int64           `json:"baseline_only,omitempty"`
-	Scope        string          `json:"scope"`
-	Commit       string          `json:"commit,omitempty"`
-	Coverage     ContextCoverage `json:"coverage"`
-	Records      int64           `json:"records"`
-	Matched      int64           `json:"matched"`
-	Ambiguous    int64           `json:"ambiguous"`
-	Unmatched    int64           `json:"unmatched"`
-	WithoutRoute int64           `json:"without_route"`
-	Results      []TrafficMatch  `json:"results"`
-	Unknowns     []string        `json:"unknowns"`
+	WithoutStaticCaller       int64            `json:"without_static_caller,omitempty"`
+	ServerErrorsWithoutCaller int64            `json:"5xx_without_static_caller,omitempty"`
+	ResponseCoverage          ResponseCoverage `json:"response_coverage"`
+	ServerErrors              *TrafficErrors   `json:"server_errors,omitempty"`
+	Base                      string           `json:"base_commit,omitempty"`
+	BaselineOnly              int64            `json:"baseline_only,omitempty"`
+	Scope                     string           `json:"scope"`
+	Commit                    string           `json:"commit,omitempty"`
+	Coverage                  ContextCoverage  `json:"coverage"`
+	Records                   int64            `json:"records"`
+	Matched                   int64            `json:"matched"`
+	Ambiguous                 int64            `json:"ambiguous"`
+	Unmatched                 int64            `json:"unmatched"`
+	WithoutRoute              int64            `json:"without_route"`
+	Results                   []TrafficMatch   `json:"results"`
+	Unknowns                  []string         `json:"unknowns"`
 }
 
 type TrafficPreflight struct {
@@ -102,6 +105,7 @@ func (r *TrafficReport) collectServerErrors(widths map[string]int) {
 }
 
 type TrafficMatch struct {
+	StaticCallers    *int `json:"static_callers,omitempty"`
 	responseCodes    []string
 	ResponseCheck    string         `json:"response_check,omitempty"`
 	StatusMatches    map[int]string `json:"status_matches,omitempty"`
@@ -273,6 +277,7 @@ func matchTraffic(source CheckoutContext, rows []mcp.TrafficRow) TrafficReport {
 	// routes or source locations. Never infer an endpoint from a concrete ID.
 	index := map[string]map[routeIdentity]ContextHit{}
 	widths := map[string]int{}
+	callers := map[routeIdentity]map[string]bool{}
 	for _, hit := range source.Results {
 		if hit.Registration == "" {
 			continue
@@ -290,6 +295,14 @@ func matchTraffic(source CheckoutContext, rows []mcp.TrafficRow) TrafficReport {
 			widths[hit.Registration]++
 		}
 		index[shape][id] = hit
+		// Only count calls bound to this registration. A service-wide
+		// declaration, generated SDK or a duplicate spec cannot identify it.
+		if hit.Source == "code:http" && hit.Consumer != "" && hit.Call != "" {
+			if callers[id] == nil {
+				callers[id] = map[string]bool{}
+			}
+			callers[id][hit.Consumer] = true
+		}
 	}
 	groups := map[reviewOperation]int{}
 	for i, row := range rows {
@@ -324,7 +337,10 @@ func matchTraffic(source CheckoutContext, rows []mcp.TrafficRow) TrafficReport {
 				if op == "" {
 					op = candidate.Operation
 				}
-				m.responseCodes = source.responseCodes[routeIdentity{m.Producer, op, m.Registration}]
+				id := routeIdentity{m.Producer, op, m.Registration}
+				m.responseCodes = source.responseCodes[id]
+				n := len(callers[id])
+				m.StaticCallers = &n
 				m.Candidates = 0
 			}
 			result.Results = append(result.Results, m)
@@ -333,6 +349,7 @@ func matchTraffic(source CheckoutContext, rows []mcp.TrafficRow) TrafficReport {
 		m.Rows = append(m.Rows, i)
 		m.StatusCounts[row.Status] += row.Count
 		m.checkResponse(row.Status)
+		result.ResponseCoverage.count(row, m.StatusMatches[row.Status])
 		switch m.Match {
 		case "without_route":
 			result.WithoutRoute += row.Count
@@ -342,7 +359,16 @@ func matchTraffic(source CheckoutContext, rows []mcp.TrafficRow) TrafficReport {
 			result.Unmatched += row.Count
 		default:
 			result.Matched += row.Count
+			if m.StaticCallers != nil && *m.StaticCallers == 0 {
+				result.WithoutStaticCaller += row.Count
+				if row.Status/100 == 5 {
+					result.ServerErrorsWithoutCaller += row.Count
+				}
+			}
 		}
+	}
+	if result.WithoutStaticCaller > 0 {
+		result.Unknowns = append(result.Unknowns, "Matched records without a local static caller can come from external or undiscovered clients. Static callers do not identify the sender.")
 	}
 	result.collectServerErrors(widths)
 	return result

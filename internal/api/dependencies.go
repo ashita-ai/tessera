@@ -14,6 +14,10 @@ import (
 
 func (s *Server) handleListDependencies(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
+	if view := q.Get("view"); view == "plan" || view == "impact" {
+		s.handleImpactView(w, r, view == "plan")
+		return
+	}
 	deps, err := s.store.ListDependencies(r.Context(), q.Get("consumer_service_id"), q.Get("producer_service_id"))
 	if err == nil {
 		err = topology.AnnotateDeclarations(r.Context(), s.store, deps)

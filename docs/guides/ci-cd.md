@@ -215,7 +215,15 @@ tessera review --base origin/main --head HEAD -f markdown
 | `gate` | Review gate result (`pass` or `fail`). |
 | `status` | Review status (`no_findings`, `needs_review`, `incomplete`, or `breaking`). |
 | `breaking-changes` | Number of breaking contract changes detected. |
+| `contracts-compared` | Number of contract files compared across two revisions. Older binaries report `unknown`. |
 | `markdown-file` | Path to the generated Markdown report file. |
+
+A passing gate with `contracts-compared` equal to `0` can still include
+source checks. For example, a handler may change while its published API
+file stays untouched. New files are validated separately. Removed files
+still break the gate. If your job expects a particular contract to change,
+check the actual file and baseline too. A positive count can come from
+some other interface.
 
 ## Check consumers on a running server
 
@@ -301,6 +309,92 @@ tessera changeset ack "$REVIEW_ID" --consumer "$BILLING_ID" \
 
 At deployment, add `--trusted-key "$BILLING_ID=billing.pub.pem" --report invoices.xml` to [release verification](#verify-a-publication-before-deployment). Pin the trusted key outside the server. This rejects an approval without that key, including after a condition has been removed. Only the signed statement and report digest travel to the server. Keep the original report with the consumer.
 
+#### Check the consumer versions in production
+
+A new client can pass its tests while a previous version still rejects the
+new response. If both versions serve traffic, keep the producer rollout on
+hold until the old version is drained or both versions have passed.
+
+In the protected consumer test job, add the following arguments to
+`release attest` **only if the report covers both revisions**.
+
+```sh
+--consumer-commit "$OLD_BILLING_SHA" --consumer-commit "$NEW_BILLING_SHA"
+```
+
+Use full lowercase Git object IDs. A report can cover up to 32 distinct
+consumer commits. The producer revision still uses `--commit`. The
+consumer CI job is responsible for identifying the tested builds. Tessera
+signs that assertion together with the report digest. It cannot determine
+the builds from a test name.
+
+Independently obtain the active consumer revisions from the deployment
+system, including older versions still serving requests. For the example
+above, add these arguments to `release verify-check` before approval and
+to `release gate` immediately before rollout. Saved receipts also support
+them with `release verify`.
+
+```sh
+--require-consumer-commit "$BILLING_ID=$OLD_BILLING_SHA" \
+--require-consumer-commit "$BILLING_ID=$NEW_BILLING_SHA"
+```
+
+Keep `--trusted-key` for each consumer being checked. Every trusted key
+for that consumer must cover every requested commit. Extra tested commits
+are allowed. Look for the requested pairs in `checked_consumer_commits`
+in the JSON result. With no pins Tessera makes no claim about deployed
+consumer versions. Check the deployment inventory for missing consumers
+before building the command.
+
+#### Require a passing case per deployed build
+
+A signer can list two revisions on a report containing a single generic
+pass. To catch that mistake, have the test job run each reader and put its
+full, lowercase Git SHA in the JUnit case name. Get that SHA from the
+artifact under test. For example, a test can be named
+`test_invoice[0123456789abcdef0123456789abcdef01234567]`.
+
+Alongside the pins above, use the following selector at signing **and**
+on the independent `release verify-check`, `release verify` or
+`release gate` command. Supply the matching `--report` each time.
+
+```sh
+--junit-per-commit 'billing.orders#test_invoice[{commit}]'
+```
+
+Tessera expands `{commit}` once per requested consumer build for this
+report. The token must occur exactly once in the class or case name.
+Each expanded case must appear exactly once and pass. With multiple
+reports use `--junit-per-commit 'invoices.xml=billing.orders#test_invoice[{commit}]'`
+and give each report that needs this check its own selector. Repeat the
+option for additional tests. You can also use `--junit-test` for a common
+control. Keep the selectors in the protected deployment job. The signed
+statement binds the report bytes and claimed builds. It does not specify
+which selectors a verifier must enforce.
+
+A matching label cannot establish which executable ran or what its
+assertions covered. In the test, decode the response using that build,
+assert the expected ID and value, and confirm the assertion fails with
+a deliberately stale value in a separate control run. Keep failing
+control reports separate from the successful report being signed.
+
+
+To investigate a hold in the browser, open the published ChangeSet and
+choose **Inspect decision** under **Release evidence**. Expand the signed
+check for the reported commits. Choose **Compare deployed commits** to
+paste the active revisions. This local lookup highlights omissions in
+the recorded statements. The browser does not verify signatures. Use the
+CLI with independent keys, reports and inventory for enforcement.
+
+Upgrade all servers, clients and verifiers before using v2 signed statements.
+An older server may report `ATTESTATION_STALE` on submission or a checksum
+mismatch when reading a publication containing a v2 statement. After a
+rollback, restore a supporting server and verify the original receipt
+before retrying. Preserve the original digest.
+Omitting `--consumer-commit` preserves v1 signatures, which can still
+authorize an approval but cannot satisfy a commit pin. Commit IDs in v2
+are visible to anyone with access to the release.
+
 ### Publish the exact reviewed change
 
 Save the JSON verdict with your build artifacts. After reviewing it, use its `check_token` with the same manifest, files, service and environment. Keep the full report private because it can include contract source and consumer details.
@@ -316,6 +410,96 @@ tessera publish --check-token "$(jq -er '.check_token' verdict.json)"
 ```
 
 The server rechecks the submission while holding the publication lock. A different baseline, payload, outcome or affected consumer set stops publication. Run a new check and review the new result. Changing only traffic counts does not invalidate a check. The token does not grant permissions. The CLI refuses an empty token, an older server with no token support and attempts to combine this option with `--force`.
+
+For a small JSON verdict, use `-f brief`. For a single file, you can
+also pin the active contract ID from `tessera_inspect_service` or
+`tessera_preview_operation`. Use `--expect-initial` only for an intentional
+first publication.
+
+```bash
+tessera check --service "$SERVICE_ID" --interface public --spec openapi.yaml \
+  --expected-contract-id "$ACTIVE_ID" -f brief > verdict.json
+```
+
+The brief keeps every interface's baseline ID and SHA-256 of the submitted
+source, including any bundled protobuf imports. Read `omitted_findings`,
+`omitted_consumers` and, with `--evidence`, `evidence.omitted_rows`. Each
+sample stops at five. Rerun with `-f json` for the complete report and
+compare tokens before acting. Both commands send the complete files.
+Brief mode requests an HTTP response without echoed specs. The CLI
+summarizes the findings and consumer evidence before printing them.
+Publish with the same `--service`, `--interface` and `--spec` and the reviewed
+`--check-token`. The brief and baseline flags require a server that returns
+`checked_interfaces`.
+
+#### Carry a Git comparison into the registry
+
+For a single tracked contract, run this from the producer checkout with
+the same two commits used by local review. Set `ACTIVE_ID` from the
+registry and `BASE` and `HEAD_SHA` from the reviewed Git range.
+
+```bash
+tessera check --service "$SERVICE_ID" --interface public --spec openapi.yaml \
+  --expected-contract-id "$ACTIVE_ID" --base "$BASE" --head "$HEAD_SHA" \
+  -f brief > verdict.json
+```
+
+`--base` requires the active source to match the file in Git byte for
+byte, including whitespace. A different source or missing contract stops
+the check with `BASELINE_SOURCE_MISMATCH`. A missing server digest also
+stops the check. `--head` reads the candidate from Git. Omitting it checks
+the working file. Use a relative path within the current directory.
+Tessera reads regular files up to 8 MiB and resolves protobuf imports at
+the same revision.
+
+To check several interfaces together, use one explicit `--manifest`.
+Repeating `--spec` or `--manifest` on `check` or `publish` is an error.
+
+```bash
+tessera check --manifest api/tessera.yaml --service "$SERVICE_ID" \
+  --environment production --base "$BASE" --head "$HEAD_SHA" \
+  -f brief > verdict.json
+```
+
+Each revision supplies its own manifest and source files. Paths in a
+manifest are relative to that file. Git inputs must remain inside the
+selected checkout directory. Check the service, environment and interface
+list before submitting. With `--base`, both manifests must select the
+same service, environment, interface names and protocols. A file can move
+if its interface name stays the same. The check compares each source
+digest with its active baseline. Use a separate initial check for an
+addition. Omitting `--head` uses the working files for the candidate.
+
+Check the exit status and the decision before proceeding. Brief and JSON
+reports include the resolved `base_commit` and `head_commit` when supplied.
+For an authorized submission, use `publish --head` with that exact
+`head_commit` and the check token. The token binds the submitted content
+and review state. Two commits can contain identical bytes, so keep the
+reviewed SHA independently. Publication records that SHA. Use the same
+`--manifest` or `--spec` selection for `check` and `publish`. An unchanged
+interface can appear in the check without receiving a new version. Use
+the interfaces in the receipt for [source verification](#match-every-published-source)
+with `release verify --head` or `release gate --head`.
+
+Git coordinates come from the local client. The registry cannot establish
+which build is running. Keep passing the deployed ID to `--from-contract`.
+
+A single-spec CLI check and `tessera_check_contract` both preserve existing
+service guarantees. When submitting the same candidate directly to the
+HTTP publish endpoint, include `preserve_guarantees: true` on that interface.
+Leaving it out changes the request and invalidates the check token.
+
+### Save the result of a write
+
+Use `tessera publish -f brief` or `tessera changeset ack ... -f brief`
+for a compact JSON result. The CLI requests `view=brief` over HTTP and
+can also project a full reply from an older server. Full JSON remains
+available with `-f json`.
+
+- For `proposal_created`, keep `changeset.id` and `receipt` as the proposal reference. An existing proposal can be fetched by ID with `release show --changeset ID --proposed`.
+- For `published`, keep `contracts[].id` and `receipt.sha256` from the trusted producer job. Check `action` for an override or a no-op.
+- After a response, keep `acknowledgment_id`. Only the response that actually publishes returns `published_contracts` and `publication_receipt`. Approval can leave a review pending. Older servers may omit the receipt. Verify the resulting publication independently before deployment.
+- A lost reply can follow a successful write. Inspect the current review before retrying. Use `--if-response` on acknowledgments.
 
 ### Verify a publication before deployment
 
@@ -334,6 +518,29 @@ The second command runs offline. It always checks the pinned digest, contract ID
 Use `--require-authenticated` to require the recorded proposal or publishing credential and each approval credential. An auth-disabled demo lacks that provenance. Use `--require-baseline` to reject first publications and unreadable previous versions. Pass `--commit-sha` at publication to record a commit for comparison. The submitter supplies this value. The `--spec` check compares exact submitted bytes, including whitespace. For a bundled Protobuf contract, use the submitted bundle. Keep the exported JSON in its original field order.
 
 A digest cannot authenticate its own source. Taking the expected digest from the file being checked defeats substitution detection. This check makes a statement about a recorded publication. Before rolling out, confirm the intended environment, current active version and identity of the artifact being deployed. Receipt verification does not run consumer tests or enforce an external deployment by itself.
+
+### Match every published source
+
+On `release verify` and `release gate`, use `--spec FILE` once for a
+single interface. For an atomic publication with multiple interfaces,
+repeat `--spec NAME=FILE` for **every** interface. The same rule applies
+to direct rollout reviews. Supply one member's contract ID to identify
+the group. Use exact interface names from the receipt.
+
+```sh
+tessera release gate --service "$ORDERS_ID" --environment production \
+  --contract "$CONTRACT_ID" --sha256 "$RECEIPT_SHA256" \
+  --from-contract "$ORDERS_DEPLOYED" --from-contract "$EVENTS_DEPLOYED" \
+  --head "$GIT_SHA" --require-authenticated \
+  --spec orders=api/orders.yaml --spec events=rpc/events.proto -f json
+```
+
+With `--head` the CLI reads every file and any Protobuf imports from
+that commit. Without it, each file must contain the exact submitted
+bytes. Omission of `--spec` leaves the local sources unchecked. Inspect
+`checked_interfaces` in the JSON output before relying on a source check.
+This checks contract inputs. The deployer must separately verify which
+artifact was built and selected.
 
 ### Recheck the registry at rollout
 
@@ -356,9 +563,39 @@ Supply exactly one `--from-contract ID` for each updated interface and one `--in
 
 The client verifies the historical publication first. The server then checks **all** contracts published together in one registry snapshot. A newer sibling version stops rollout. For an active publication the server compares each contract with its original baseline, including operations that disappeared. It evaluates today's dependencies, conditions, owners and observed traffic. A changed call count alone leaves the review intact.
 
+#### Hold for callers discovered after review
+
+Add `--freeze-callers` to `release gate` if your deployment policy requires another look when new callers appear. For example, a mobile client starts using the operation after Billing approves a compatible change. The default gate still honors Billing's decision. A deployment with the flag stops and identifies the new link.
+
+Tessera compares the current evidence with the publication, or with the proposal for the pinned direct rollout. The comparison covers the operations in that transition. The flag stops deployment when any of these checks fail.
+
+- **New links.** Compare active, specific links by consumer ID, interface ID and operation. A new declaration, static call or telemetry link can add a caller. A second source for the same link does not add another. Service hints, ambiguous matches and wildcards cannot establish specific usage.
+- **Unconfirmed spans.** Check each operation for an increase in server spans without a confirmed client link. More paired traffic from known callers passes. Old receipts with no comparable split and servers without the comparison cannot satisfy the flag.
+
+Inspect `caller_changes` in the normal gate's JSON to see the counts and an example. Check the source and trace propagation, then open a fresh direct rollout review if the new evidence changes the deployment decision. Keep the flag in the protected deploy job.
+
+For example, adding `Query.summary` can be compatible. A reader that registers for it after publication still stops a caller freeze. The server checks the previous catalog first, then resolves previously unmatched requests against added operations. When a path already matched an old template, the match stays with that template. A new operation cannot explain away traffic on a removed operation. The CLI requires `includes_additions: true` from the server for this policy. Upgrade the registry before enabling the flag.
+
+The comparison uses cumulative counts at two points in time. Later trace matches can offset new unconfirmed spans. Unmatched operations outside the comparison and missing instrumentation remain unknown. The flag can pass with zero observed operations. It cannot require that clients actually exercised a particular build.
+
+#### Require conditions for known callers
+
+Use `release gate --require-caller-conditions` when each named caller must have its own release condition. This policy checks active, specific consumer, interface and operation links in the transition. It requires at least one link. An unchanged caller that has no condition stops this gate even if `--freeze-callers` passes.
+
+Use `--require-breaking-callers` on both `tessera check` and `tessera release gate` to require an active, specific link for **each breaking operation**. For example, removing two routes can leave one with no known callers. Even if every known caller has approved the other removal, this policy holds the release. An interface-wide break without a specific operation also stops this check. A compatible change needs no link under this policy.
+
+The three checks can run together. Combine them with `--require-baseline` to require a prior contract. Only the live gate reassesses current callers against the deployment pins. Configure the checks in CI and require them before deployment. The flags apply to those invocations. They leave publication policy unchanged.
+
+For example, Billing has a signed condition on a changed endpoint. Monitor declares the same operation without a condition. The gate stops with `CALLER_CONDITIONS_MISSING` even after Billing approves. Inspect `tessera_release` with `section: "agreements"` to find the gap. Each consumer controls its own declaration. Recheck the deployment after any necessary changes to the review.
+
+This policy checks the named links Tessera found. It cannot establish complete discovery, require that a particular consumer was found or prove that a client exercised the new version. Service hints, wildcards, ambiguous links and unattributed server requests cannot satisfy it. Check traffic coverage separately. Pin trusted consumer keys and test reports when specific signed checks are required.
+
+#### Registry holds
+
 | Example hold | Next check |
 |---|---|
 | `superseded` | Compare the active contract ID to the artifact. Recover the intended publication from the trusted build record. |
+| `rollout_required` | Check the latest direct review and verify it with `--rollout-sha256`. |
 | `new_consumer` or `impact_changed` | Follow the operation, affected field or call site to the current consumer. Check whether its usage changed. |
 | `conditions_changed` or `scope_removed` | Review the declaration history with its owner. Removing a condition cannot retroactively satisfy it. |
 | `producer_transferred` or `consumer_transferred` | Confirm the current team's authority and obtain a fresh decision. |
@@ -367,6 +604,110 @@ The client verifies the historical publication first. The server then checks **a
 Holds go to stdout with a nonzero exit. A wrong pin, missing receipt, unsupported server or comparison failure also fails the command. Stop on any error. A historical response cannot be edited to clear a hold. Correct inaccurate registrations and rerun, or arrange a reviewed replacement and verify its own receipt. The server can evaluate only the evidence available to it. An uninstrumented external client may be invisible.
 
 The check reports the state at `checked_at`. It neither reserves that state nor observes your deployed binaries. Serialize competing deployments, run the check immediately before rollout and verify the artifact independently. In the browser, use **Version History & Spec → Release evidence → Check current status** to inspect the same registry snapshot for a contract. The browser does not apply the independent pins from your job.
+
+### Review a direct rollout
+
+Use a separate rollout review when a deployment skipped a version or a
+consumer added a condition after publication. The review covers the exact
+step from the deployed contracts to the active publication. It preserves
+the original receipt and versions. **Opening a review puts the entire
+publication on hold.** From then on, the gate requires the latest review
+digest even when deploying from the original baseline. The ordinary gate
+reports `rollout_required`. Keep all registry replicas upgraded so every
+server enforces this rule.
+
+Use an authenticated registry. Keep the original publication digest and
+the deployment inventory in trusted storage. The publication must have
+authenticated authors and approvals, with no overrides or unresolved
+coverage gaps. Each required consumer must have a team.
+
+**Producer.** [Diagnose the direct rollout in MCP](mcp-agents.md#diagnose-a-skipped-release)
+or run the preview below. Check every starting contract, the candidate,
+findings and required consumers. Use the preview's `scope_sha256` as
+`SCOPE_SHA256`. Supply one baseline per interface as in the gate.
+
+```sh
+tessera release rollout preview --contract "$CONTRACT_ID" \
+  --from-contract "$DEPLOYED_ORDERS_CONTRACT_ID" -f json
+
+tessera release rollout propose --contract "$CONTRACT_ID" \
+  --from-contract "$DEPLOYED_ORDERS_CONTRACT_ID" \
+  --sha256 "$RECEIPT_SHA256" --scope-sha256 "$SCOPE_SHA256" \
+  --if-review none
+```
+
+One rollout review is current per atomic publication. To replace it,
+check `release rollout show --contract "$CONTRACT_ID"` and pass its
+`review_sha256` instead of `none`. Replacement supersedes every previous
+rollout decision, including blocks. Every required consumer starts
+unanswered. Preserve the new **proposal** digest independently.
+
+**Consumer.** Read the direct review and compare its proposal digest to
+the expected value. Inspect the starting contracts and obtain the exact
+target files. Where a signed check is required, run the consumer tests
+against the target and use [the signing and verification commands](#require-signed-consumer-checks)
+with this proposal and the actual deployment pins. A signature on the
+original ChangeSet will fail. The consumer owner can then respond.
+
+```sh
+tessera release rollout show --contract "$CONTRACT_ID" --proposal > proposal.json
+
+# After the tests, signing and independent verification
+tessera release rollout respond approved --contract "$CONTRACT_ID" \
+  --consumer "$BILLING_ID" --proposal-sha256 "$PROPOSAL_SHA256" \
+  --if-response none --attestation proof.json
+```
+
+Omit `--attestation` for an unsigned condition. Use `blocked` to hold
+deployment. To change a response, supply its exact ID from `rollout show`
+instead of `none`. Signed approvals require new proof for that ID.
+
+**Deployer.** After collecting approvals, review the decisions and
+retain the final **review** digest. Run the [deployment gate](#recheck-the-registry-at-rollout)
+with all the original inputs, including the publication checksum, deployed
+IDs, trusted keys and active consumer revisions. Add
+`--rollout-sha256 "$REVIEW_SHA256"`. This checks the target against the
+publication and applies the deployment and consumer requirements to the
+direct review. A changed response invalidates the pin. A stale comparison,
+new requirement, missing approval or superseded contract stops the gate.
+Serialize deployments and check again after any delay.
+
+#### Reconstruct an earlier decision
+
+Keep the successful gate's `rollout_event_id`, `review_sha256`, original
+publication pins, deployment inventory and trusted verification inputs
+in the deployment record. Keep the report itself with the consumer. A
+subsequent block changes today's verdict. It must still be possible to
+check exactly which decisions the earlier job saw.
+
+```sh
+tessera release show --contract "$CONTRACT_ID" -f json > publication.json
+tessera release rollout show --contract "$CONTRACT_ID" \
+  --at-event "$ROLLOUT_EVENT_ID" > review.json
+```
+
+The archive contains the proposal and the latest response per consumer
+through that event, including the selected response itself. An event from
+another publication cannot select a review. You can retrieve old reviews
+even after a different version becomes active.
+
+Run the following check offline, restoring the exact deployment inputs
+from the trusted record. Repeat any reader commit and test requirements
+from that deployment.
+
+```sh
+tessera release verify --file publication.json --rollout-file review.json \
+  --contract "$CONTRACT_ID" --sha256 "$RECEIPT_SHA256" \
+  --rollout-sha256 "$REVIEW_SHA256" \
+  --from-contract "$DEPLOYED_ORDERS_CONTRACT_ID" \
+  --trusted-key "$BILLING_ID=billing.pub.pem" --report invoices.xml \
+  --junit-test 'billing.orders#test_invoice' -f json
+```
+
+Look for `historical: true` and `verified: true`. Only the live gate
+checks current state. An archive cannot establish whether deployment
+actually happened. Never use a digest read from the file itself as a
+trusted pin.
 
 ### Handle a stale review in automation
 

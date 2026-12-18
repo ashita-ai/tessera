@@ -38,7 +38,7 @@ h3 {font-size:clamp(1.56rem,3vw,1.95rem)}
 .intro p {max-width:760px; font-size:1.14rem}
 .layout {display:grid; grid-template-columns:1fr 1.12fr; gap:22px}
 .layout>* {min-width:0}
-.steps {display:grid; grid-template-columns:repeat(5,1fr); gap:7px; margin-bottom:14px}
+.steps {display:grid; grid-template-columns:repeat(6,1fr); gap:7px; margin-bottom:14px}
 .steps button {background:#edece5; padding:13px 12px; border-radius:10px; text-align:left; font-size:.95rem}
 .steps span {font: .86em var(--mono); margin-right:8px; color:var(--muted)}
 .steps [aria-pressed=true],.primary {background:var(--pine); color:white}
@@ -52,7 +52,12 @@ h3 {font-size:clamp(1.56rem,3vw,1.95rem)}
 [data-state=warn] {background:var(--gold); color:var(--amber)}
 #explanation {font-size:1.05rem}
 #next {margin-top:auto; padding:12px 17px; border-radius:9px; align-self:flex-start; text-align:left}
+#decisions:not([hidden]) {display:grid; grid-template-columns:repeat(2,minmax(0,1fr))}
+#decisions button {font-size:.9rem; line-height:1.35; padding:10px 8px}
 #action {font-size:.95rem; color:var(--muted)}
+.switches:not([hidden]) {display:flex; flex-wrap:wrap; gap:8px}
+.switches button {padding:9px 12px; background:#edece5; border-radius:8px}
+.switches [aria-pressed=true] {background:var(--night); color:white}
 dl {display:grid; gap:0}
 dl div {border-top:1px solid var(--line); padding:14px 0}
 dl div:last-child {padding-bottom:0}
@@ -81,14 +86,13 @@ details p {max-width:760px; margin-top:14px}
 summary {cursor:pointer; color:var(--pine); font-weight:660}
 footer {margin:35px auto; padding-top:17px; border-top:1px solid var(--line)}
 @media(max-width:860px) {
-  .steps span {display:block; margin:0 0 4px}
+  .steps {grid-template-columns:repeat(3,1fr)}
   .layout {grid-template-columns:1fr; gap:14px}
 }
 @media(max-width:580px) {
   .steps {grid-template-columns:repeat(2,1fr)}
   .steps span {display:inline; margin-right:6px}
   .steps button {font-size:.87rem; padding:10px 8px}
-  .steps button:last-child {grid-column:span 2}
   header {min-height:58px}
   .intro {padding:24px 0}
   .intro p,#explanation {font-size:1rem}
@@ -118,13 +122,29 @@ footer {margin:35px auto; padding-top:17px; border-top:1px solid var(--line)}
     <button aria-pressed="false"><span>02</span>Require proof</button>
     <button aria-pressed="false"><span>03</span>Run the test</button>
     <button aria-pressed="false"><span>04</span>Approve</button>
-    <button aria-pressed="false"><span>05</span>Check again</button>
+    <button aria-pressed="false"><span>05</span>Roll out</button>
+    <button aria-pressed="false"><span>06</span>Check again</button>
   </nav>
   <section class="layout" aria-label="Release decision">
     <article id="decision" class="panel" aria-live="polite" aria-atomic="true">
       <div class="bar"><span id="stage" class="eyebrow"></span><span id="verdict" class="badge"></span></div>
       <h3 id="heading"></h3>
       <p id="explanation"></p>
+      <div class="switches" id="readers" role="group" aria-label="Checkout versions still serving requests" hidden>
+        <button aria-pressed="true">Old + new</button>
+        <button aria-pressed="false">New only</button>
+      </div>
+      <div class="switches" id="policies" role="group" aria-label="Deployment policy for the same two consumers" hidden>
+        <button aria-pressed="true">Default</button>
+        <button aria-pressed="false">Freeze callers</button>
+        <button aria-pressed="false">Require conditions</button>
+      </div>
+      <div class="switches" id="decisions" role="group" aria-label="Review the same Catalog release" hidden>
+        <button aria-pressed="true">New requirement</button>
+        <button aria-pressed="false">Checkout approves</button>
+        <button aria-pressed="false">Both approve</button>
+        <button aria-pressed="false">Indexer blocks</button>
+      </div>
       <p id="action"></p>
       <button id="next" class="primary"></button>
     </article>
@@ -170,7 +190,7 @@ node scripts/release-demo.mjs --check</pre>
   </details>
 </main>
 <footer><a href="bookshop.html">Try another change in the bookshop →</a></footer>
-<script type="application/json" id="capture">{"operation":"GET /books/{id}","calls":1,"matrix":[{"reader":"old","producer":"old","passed":true,"status":200,"body":{"id":"7","title":"The Glass Sea"},"decoded":{"title":"THE GLASS SEA","format":"print"}},{"reader":"old","producer":"new","passed":false,"status":200,"body":{"id":"7","title":"The Glass Sea","format":"audio"},"error":"Unknown book property format"},{"reader":"new","producer":"old","passed":true,"status":200,"body":{"id":"7","title":"The Glass Sea"},"decoded":{"title":"THE GLASS SEA","format":"print"}},{"reader":"new","producer":"new","passed":true,"status":200,"body":{"id":"7","title":"The Glass Sea","format":"audio"},"decoded":{"title":"THE GLASS SEA","format":"audio"}}],"change":"RESPONSE_FIELD_ADDED","unprotected":true,"protected":false,"affected":["checkout"],"action":"verify_signed_check","failed":"JUnit report contains a failed, skipped or retried case","producerApproval":403,"decision":"approved","required":1,"unmet":0,"initial":true,"historical":true,"current":false,"hold":{"code":"new_consumer","consumer":"indexer","operation":"GET /books/{id}"}}</script>
+<script type="application/json" id="capture">{"operation":"GET /books/{id}","calls":1,"matrix":[{"reader":"old","producer":"old","passed":true,"status":200,"body":{"id":"7","title":"The Glass Sea"},"decoded":{"title":"THE GLASS SEA","format":"print"}},{"reader":"old","producer":"new","passed":false,"status":200,"body":{"id":"7","title":"The Glass Sea","format":"audio"},"error":"Unknown book property format"},{"reader":"new","producer":"old","passed":true,"status":200,"body":{"id":"7","title":"The Glass Sea"},"decoded":{"title":"THE GLASS SEA","format":"print"}},{"reader":"new","producer":"new","passed":true,"status":200,"body":{"id":"7","title":"The Glass Sea","format":"audio"},"decoded":{"title":"THE GLASS SEA","format":"audio"}}],"change":"RESPONSE_FIELD_ADDED","unprotected":true,"protected":false,"affected":["checkout"],"action":"verify_signed_check","failed":"JUnit report contains a failed, skipped or retried case","producerApproval":403,"decision":"approved","required":1,"unmet":0,"mixed":"RELEASE_REJECTED","initial":true,"historical":true,"current":false,"policies":{"ordinary":true,"freeze":"CALLER_EVIDENCE_CHANGED","conditions":"CALLER_CONDITIONS_MISSING","added":1,"declared":2,"conditioned":1},"rollout":{"required":2,"waiting":1,"approved":true,"withdrawn":"ROLLOUT_REJECTED","publicationUnchanged":true},"hold":{"code":"new_consumer","consumer":"indexer","operation":"GET /books/{id}"}}</script>
 <script>
 "use strict";
 const el = id => document.getElementById(id);
@@ -207,22 +227,97 @@ const stages = [
     subject:"Publication", verdict:data.initial ? "Approved" : "Hold", state:"ok",
     title:"Checkout approves the tested proposal.",
     detail:"The new reader passes both requests. Checkout signs the report for the new Catalog and approves with its own key. Tessera publishes the contract and records which obligation was satisfied.",
-    action:"The deployment check passes now. Recheck just before rollout in case another team has since added a requirement.",
-    next:"Add an Indexer requirement →",
+    action:"Publication records approval. Before deploying Catalog, check which Checkout versions still serve orders.",
+    next:"Check the rollout →",
     evidence:["tessera_release · obligations", "decision = " + data.decision, "required = " + data.required + "   unmet = " + data.unmet],
     label:"Who can approve?", outcome:"Catalog tried the same approval with Checkout’s valid proof and received HTTP " + data.producerApproval + ". Only Checkout’s request succeeded.",
   },
   {
+    subject:"Rolling deployment", verdict:data.mixed === "RELEASE_REJECTED" ? "Hold" : "Unknown", state:"bad",
+    title:"Some orders still reach old Checkout.",
+    detail:"The signer reported tests for the new Checkout commit. The deployment system still lists both versions. Even one old instance can reject the book.",
+    action:"Select New only to see the result after draining old Checkout.",
+    next:"Drain old Checkout →",
+    evidence:["tessera release gate", "deployed = old + new", "tested = new", data.mixed],
+    label:"Missing evidence", outcome:"No signed check covers the old Checkout commit. The approval remains on record.",
+  },
+  {
     subject:"Deployment", verdict:data.current ? "Pass" : "Hold", state:"bad",
     title:"A new consumer needs a review.",
-    detail:"Indexer now protects the books operation too. Simply declaring the dependency left the check green. Adding a review requirement put rollout on hold. The saved approval still describes the original decision accurately.",
+    detail:"Indexer has asked to review changes to the books operation. Even the default gate now stops Catalog. Checkout’s earlier approval remains on record.",
     action:"Keep the current deployment in place. Coordinate a fresh review that includes Indexer before rolling out.",
-    next:"Replay from the start ↺",
+    next:"Review the rollout →",
     evidence:["tessera release verify", "verified = " + data.historical, "", "tessera release gate", "current = " + data.current],
     label:"Reason from tessera_release · current", outcome:data.hold.code + " · " + data.hold.consumer + " now requires review of " + data.hold.operation + ".",
   },
 ];
+const recovery = [
+  stages[5],
+  {
+    subject:"Fresh review", verdict:data.rollout.waiting === 1 ? "Hold" : "Unknown", state:"bad",
+    title:"The same release needs two decisions.",
+    detail:"Catalog opens a review of the exact step from the deployed version. Checkout signs the passing result for this review and approves. Indexer still has a say.",
+    action:"Check Indexer’s response. The producer cannot supply it.",
+    next:"Record Indexer’s approval →",
+    evidence:["tessera_release · rollout", "required = " + data.rollout.required, "outstanding = " + data.rollout.waiting, "Checkout  approved", "Indexer   unanswered"],
+    label:"What changed", outcome:"The contract stayed the same. The new proposal includes both consumers, so Checkout’s earlier signature cannot be reused.",
+  },
+  {
+    subject:"Fresh review", verdict:data.rollout.approved ? "Pass" : "Unknown", state:"ok",
+    title:"Both teams approved this step.",
+    detail:"Indexer approves. The deployment job verifies the original publication, both decisions and the tested Checkout version. It can now roll out Catalog.",
+    action:"Try delaying the deployment while Indexer changes its decision.",
+    next:"Withdraw approval →",
+    evidence:["tessera release gate", "--rollout-sha256 …", "Checkout  approved", "Indexer   approved", "current = " + data.rollout.approved],
+    label:"Independent record", outcome:"The deployment job pins the review separately. Original publication unchanged · " + data.rollout.publicationUnchanged,
+  },
+  {
+    subject:"Final check", verdict:data.rollout.withdrawn === "ROLLOUT_REJECTED" ? "Hold" : "Unknown", state:"bad",
+    title:"The last approval went stale.",
+    detail:"Before deployment, Indexer blocks the rollout. That changes the review digest. The job presents the old digest and Tessera stops it.",
+    action:"Resolve Indexer’s concern and verify a new decision before deploying.",
+    next:"Replay from the start ↺",
+    evidence:["tessera release gate", "Checkout  approved", "Indexer   blocked", data.rollout.withdrawn],
+    label:"Why the old receipt still matters", outcome:"It shows who approved the publication. Omitting the review digest now also stops deployment.",
+  },
+];
+const policies = [...document.querySelectorAll("#policies button")];
+const agreement = data.policies;
+const policyCases = [
+  {
+    title:"A second reader joins. Can Catalog ship?",
+    verdict:agreement.ordinary ? "Pass" : "Hold", state:"warn",
+    detail:"Indexer now declares the same books operation as Checkout. Only Checkout has a release condition. The default gate honors that approval.",
+    evidence:["tessera release gate", "current = " + agreement.ordinary],
+    outcome:"Compare policies on this same release. The contract, consumers and test results stay fixed.",
+  },
+  {
+    title:"Indexer arrived after the review.",
+    verdict:agreement.freeze === "CALLER_EVIDENCE_CHANGED" ? "Hold" : "Unknown", state:"bad",
+    detail:"The deployer wants to revisit every new caller link. Indexer declared this dependency after publication. Its link alone pauses the deployment.",
+    evidence:["tessera release gate", "--freeze-callers", "new_links = " + agreement.added, agreement.freeze],
+    outcome:"Check the new dependency. A fresh review can include Indexer even if it keeps the same declaration.",
+  },
+  {
+    title:"Who can stop a future change?",
+    verdict:agreement.conditions === "CALLER_CONDITIONS_MISSING" ? "Hold" : "Unknown", state:"bad",
+    detail:"The deployer requires every known caller link to have a condition. Indexer declared the dependency without asking to review changes. This policy would still stop the release if the link predated publication.",
+    evidence:["tessera release gate", "--require-caller-conditions", agreement.conditions],
+    outcome:"Indexer controls its own condition. A fresh review alone cannot create one.",
+  },
+];
+const decisions = [...document.querySelectorAll("#decisions button")];
+const drained = {
+  subject:"Rolling deployment", verdict:data.initial ? "Pass" : "Hold", state:"ok",
+  title:"Every running Checkout is covered.",
+  detail:"Only the new Checkout commit remains in service. Its signed check covers the new Catalog. The same publication now passes the deployment gate.",
+  action:"Check again immediately before deployment. Consumer requirements can change after approval.",
+  next:"Add Indexer as a caller →",
+  evidence:["tessera release gate", "deployed = new", "tested = new", "current = " + data.initial],
+  label:"Source of the versions", outcome:"The deployer supplies current commits from its own inventory. The consumer’s test job signs the commits it tested.",
+};
 const controls = [...document.querySelectorAll(".steps button")];
+const readers = [...document.querySelectorAll("#readers button")];
 const tests = [...document.querySelectorAll(".matrix button")];
 const upper = s => s[0].toUpperCase() + s.slice(1);
 function pairName(pair) {
@@ -239,8 +334,21 @@ function showPair(index) {
   el("reason").textContent = pair.error ? "Checkout throws before it can use the title."
     : pair.body.format ? "The new reader uses the supplied format." : "No format was sent. Checkout defaults to print.";
 }
-function showStage(index) {
-  const item = stages[index];
+function showStage(index, newOnly = false, decision = -1, policy = 0) {
+  const rolling = index === 4;
+  const comparing = index === 5 && decision === -1;
+  const item = comparing ? {
+    subject:"Deployment policy", action:"Try each policy. Then let Indexer request a review.",
+    next:"Require review →",
+    label:"tessera_release · " + agreement.declared + " declared · " + agreement.conditioned + " protected",
+    ...policyCases[policy],
+  } : index === 5 ? recovery[decision] : rolling && newOnly ? drained : stages[index];
+  el("policies").hidden = !comparing;
+  policies.forEach((button, i) => button.setAttribute("aria-pressed", i === policy));
+  el("decisions").hidden = index !== 5 || comparing;
+  decisions.forEach((button, i) => button.setAttribute("aria-pressed", i === decision));
+  el("readers").hidden = !rolling;
+  readers.forEach((button, i) => button.setAttribute("aria-pressed", i === Number(newOnly)));
   controls.forEach((button, i) => button.setAttribute("aria-pressed", i === index));
   el("stage").textContent = item.subject;
   el("heading").textContent = item.title;
@@ -248,12 +356,19 @@ function showStage(index) {
   el("verdict").dataset.state = item.state;
   for (const id of ["verdict", "action", "next", "label", "outcome"]) el(id).textContent = item[id];
   el("evidence").textContent = item.evidence.join("\n");
-  el("next").onclick = () => showStage((index + 1) % stages.length);
-  showPair(index < 3 ? 1 : 3);
+  el("next").onclick = () => {
+    if (rolling && !newOnly) return showStage(index, true);
+    if (index === 5 && decision < recovery.length - 1) return showStage(index, true, decision + 1);
+    showStage((index + 1) % stages.length);
+  };
+  showPair(index < 3 || (rolling && !newOnly) ? 1 : 3);
 }
 el("operation").textContent = data.operation;
 el("raw").textContent = JSON.stringify(data, null, 2);
 controls.forEach((button, i) => button.onclick = () => showStage(i));
+policies.forEach((button, i) => button.onclick = () => showStage(5, true, -1, i));
+decisions.forEach((button, i) => button.onclick = () => showStage(5, true, i));
+readers.forEach((button, i) => button.onclick = () => showStage(4, i === 1));
 tests.forEach((button, i) => {
   const pair = data.matrix[i];
   button.textContent = pair.passed ? "Pass" : "Fail";

@@ -2,7 +2,7 @@ ifeq ($(origin PREFIX),undefined)
 PREFIX := $(value HOME)/.local
 endif
 
-.PHONY: all ui build install test test-client test-projects test-agent-projects vet demo clean
+.PHONY: all ui build install test test-client test-projects test-agent-projects test-route-behavior vet demo clean
 
 # Embed only after Vite finishes, including under make -j.
 all: ui
@@ -33,6 +33,9 @@ test-projects: build
 
 test-agent-projects: build
 	node scripts/check-agent-projects.mjs
+
+test-route-behavior: build
+	node scripts/check-route-behavior.mjs
 
 vet:
 	go vet ./cmd/... ./internal/...

@@ -13,16 +13,22 @@ import (
 
 const historyRouteLimit = 3
 
+type routeComparison struct{ before, after HistoryEntry }
+
 type HistoryRouteSearch struct {
-	Candidates int  `json:"candidate_pairs"`
-	Checked    int  `json:"checked_pairs"`
-	Limited    bool `json:"limited"`
+	Reused      int                `json:"reused_pairs,omitempty"`
+	ScreenedOut int                `json:"screened_out_pairs,omitempty"`
+	Unscreened  int                `json:"unscreened_pairs,omitempty"`
+	Audit       *RouteContinuation `json:"audit_arguments,omitempty"`
+	Candidates  int                `json:"candidate_pairs"`
+	Checked     int                `json:"checked_pairs"`
+	Limited     bool               `json:"limited"`
 }
 
 // A literal edit is a reason to inspect a commit, never evidence of a
 // service-level removal. Check both complete trees before listing a result.
-func reviewHistoryRoutes(ctx context.Context, dir string, batch *historyBatch, entries []HistoryEntry) (HistoryRouteSearch, []RouteReplay) {
-	search := HistoryRouteSearch{Limited: true}
+func reviewHistoryRoutes(ctx context.Context, dir string, batch *historyBatch, entries []HistoryEntry, completed map[string]routeComparison) (HistoryRouteSearch, []RouteReplay) {
+	search := HistoryRouteSearch{Limited: true, Unscreened: len(entries)}
 	if batch == nil {
 		return search, nil
 	}
@@ -32,11 +38,21 @@ func reviewHistoryRoutes(ctx context.Context, dir string, batch *historyBatch, e
 	if err != nil {
 		return search, nil
 	}
+	search.Unscreened = 0
+	search.ScreenedOut = len(entries) - len(candidates)
 	search.Candidates = len(candidates)
 	var pending []RouteReplay
 	for pos, index := range candidates {
 		entry := &entries[index]
+		entry.routeCandidate = true
 		pair := RouteReplay{Commit: entry.Head, ExpectedBase: entry.Base}
+		before := *entry
+		if last, ok := completed[entry.Head]; ok && last.before == before {
+			*entry = last.after
+			search.Reused++
+			search.Checked++
+			continue
+		}
 		if pos >= historyRouteLimit || ctx.Err() != nil {
 			pending = append(pending, pair)
 			continue
@@ -50,9 +66,6 @@ func reviewHistoryRoutes(ctx context.Context, dir string, batch *historyBatch, e
 		}
 		search.Checked++
 		removed := report.RouteScan.Removed
-		if len(removed) == 0 && len(report.RouteScan.Responses) == 0 && len(report.RouteScan.NewCalls) == 0 && len(report.RouteScan.Branches) == 0 {
-			continue
-		}
 		entry.Missing = len(removed)
 		if len(removed) > 0 && entry.Summary == "" {
 			entry.Summary = "HTTP registration missing from tracked source"
@@ -88,6 +101,18 @@ func reviewHistoryRoutes(ctx context.Context, dir string, batch *historyBatch, e
 				entry.Example = HistoryExample{FindingID: f.ID, Rule: f.Rule, Operation: f.Operation}
 			}
 		}
+		entry.NewSDKRoutes = len(report.RouteScan.NewSDKRoutes)
+		if entry.NewSDKRoutes > 0 {
+			if entry.Summary == "" {
+				entry.Summary = "Updated SDK matches a newly registered HTTP route"
+			}
+			if entry.Example.FindingID == "" {
+				var sample Brief
+				sample.newSDKRoute(report.RouteScan.NewSDKRoutes[0])
+				f := sample.Findings[0]
+				entry.Example = HistoryExample{FindingID: f.ID, Rule: f.Rule, Operation: f.Operation}
+			}
+		}
 		for _, change := range report.RouteScan.Responses {
 			entry.RemovedKeys += len(change.Removed)
 			entry.ChangedTypes += len(change.ChangedTypes)
@@ -110,6 +135,7 @@ func reviewHistoryRoutes(ctx context.Context, dir string, batch *historyBatch, e
 				}
 			}
 		}
+		completed[entry.Head] = routeComparison{before, *entry}
 	}
 	search.Limited = search.Checked < search.Candidates
 	return search, pending
@@ -122,9 +148,20 @@ type registrationFile struct{ id, name string }
 func (b *historyBatch) routeCandidates(ctx context.Context, dir string, entries []HistoryEntry) ([]int, error) {
 	files := map[registrationFile][]string{}
 	read := map[string][]string{}
-	for _, entry := range entries {
+	// Full review requires a changed registration and a changed caller in
+	// two distinct files. Either file may be entirely new. Avoid reading
+	// standalone additions that cannot satisfy that check.
+	possibleCall := make([]bool, len(entries))
+	for i, entry := range entries {
+		edits := 0
 		for _, e := range b.edits[entry.Head] {
-			if e.before == "" || !discovery.RegistrationFile(e.oldName) {
+			if e.name == e.oldName && e.after != "" && e.after != e.before && (discovery.RegistrationFile(e.name) || discovery.SDKRequestFile(e.name)) {
+				edits++
+			}
+		}
+		possibleCall[i] = edits >= 2
+		for _, e := range b.edits[entry.Head] {
+			if !discovery.RegistrationFile(e.oldName) || (e.before == "" && !possibleCall[i]) {
 				continue
 			}
 			for _, f := range []registrationFile{{e.before, e.oldName}, {e.after, e.name}} {
@@ -169,14 +206,14 @@ func (b *historyBatch) routeCandidates(ctx context.Context, dir string, entries 
 	}
 	var candidates []int
 	for i, entry := range entries {
-		// Added keys and routes need a client edit before checking rollout order.
-		// Confirm the specific read on the complete snapshots.
-		clientEdit := false
+		// Added response keys currently have a narrower set of supported
+		// readers than route calls. Confirm both on the full snapshots.
+		scriptEdit := false
 		for _, e := range b.edits[entry.Head] {
 			if e.after != "" && discovery.RegistrationFile(e.name) {
 				switch strings.ToLower(path.Ext(e.name)) {
 				case ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".vue":
-					clientEdit = true
+					scriptEdit = true
 				}
 			}
 		}
@@ -185,7 +222,13 @@ func (b *historyBatch) routeCandidates(ctx context.Context, dir string, entries 
 			after := files[registrationFile{e.after, e.name}]
 			newKey := slices.ContainsFunc(after, func(key string) bool {
 				_, found := slices.BinarySearch(before, key)
-				return !found && (strings.HasPrefix(key, "branch:") || clientEdit && (strings.HasPrefix(key, "key:") || strings.Contains(key, " /")))
+				if found {
+					return false
+				}
+				if possibleCall[i] && strings.Contains(key, " /") {
+					return true
+				}
+				return e.before != "" && (strings.HasPrefix(key, "branch:") || scriptEdit && strings.HasPrefix(key, "key:"))
 			})
 			if newKey || slices.ContainsFunc(before, func(route string) bool { _, ok := slices.BinarySearch(after, route); return !ok }) {
 				candidates = append(candidates, i)

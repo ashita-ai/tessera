@@ -52,11 +52,12 @@ func TestInspectSectionsAndStaleEvidence(t *testing.T) {
 	}
 	const name = "tessera_inspect_service"
 	type page struct {
-		ID      string `json:"inspection_id"`
-		Total   int
-		Summary inspectionSummary
-		Items   []json.RawMessage
-		Next    map[string]any `json:"next_arguments"`
+		ID       string `json:"inspection_id"`
+		Total    int
+		Summary  inspectionSummary
+		Coverage coordinator.ServiceCoverage `json:"service_coverage"`
+		Items    []json.RawMessage
+		Next     map[string]any `json:"next_arguments"`
 	}
 	read := func(args map[string]any) page {
 		t.Helper()
@@ -91,6 +92,19 @@ func TestInspectSectionsAndStaleEvidence(t *testing.T) {
 	changed := read(q)
 	if changed.ID == first.ID || changed.Summary.Signed != 1 || changed.Summary.Conditions != 1 || !strings.Contains(string(changed.Items[0]), buyer.ID) {
 		t.Fatalf("%+v", changed)
+	}
+	agreements := read(map[string]any{"service": producer.ID, "section": "agreements", "expected_inspection": changed.ID, "consumer_id": buyer.ID, "interface_id": iface, "operation_filter": "SKu"})
+	c := agreements.Coverage
+	if agreements.Total != 1 || c.ActiveOperations != 4 || c.WithCallers != 1 || c.Specific != 1 || c.Unresolved != 2 || c.Observed != 1 || c.Conditioned != 1 || c.Declared != 1 {
+		t.Fatalf("%+v", agreements)
+	}
+	var agreement coordinator.ServiceCaller
+	if err := json.Unmarshal(agreements.Items[0], &agreement); err != nil || agreement.DeclarationID != declared.ID || agreement.ConditionID != "signed-control" || agreement.Callers != 1 || len(agreement.Sources) != 2 || agreement.New || agreement.TraceLinked {
+		t.Fatalf("%v %+v", err, agreement)
+	}
+	control := read(map[string]any{"service": producer.ID, "section": "agreements", "interface_id": pub.Contracts[1].InterfaceID})
+	if control.Total != 0 || control.Coverage.WithCallers != 1 {
+		t.Fatal(control)
 	}
 	ops := read(map[string]any{"service": producer.ID, "section": "operations", "interface_id": iface, "operation_filter": "SKU", "expected_inspection": changed.ID})
 	if ops.Total != 1 || !strings.Contains(string(ops.Items[0]), iface) {

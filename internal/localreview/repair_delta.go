@@ -48,7 +48,7 @@ func repairKey(f BriefFinding) string {
 		file, _ := splitFileLine(f.sql.Path)
 		return findingID(f.Kind, f.Rule, file, f.sql.Relation, f.sql.Column)
 	}
-	if len(f.Evidence) > 0 && (f.Rule == "NEW_ROUTE_CALL" || f.Rule == "GO_RESPONSE_READER_FIRST") {
+	if len(f.Evidence) > 0 && (f.Rule == "NEW_SDK_ROUTE" || f.Rule == "NEW_ROUTE_CALL" || f.Rule == "GO_RESPONSE_READER_FIRST") {
 		e := f.Evidence[0]
 		return findingID(f.Kind, f.Rule, e.Producer, f.Operation, e.Consumer, f.Field)
 	}

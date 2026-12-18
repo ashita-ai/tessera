@@ -51,6 +51,9 @@ func TestReleaseStatusAtomicInterfaces(t *testing.T) {
 			requireOK(t, err)
 			checkRelease(t, c, updated.Contracts[0].ID)
 			after := checkRelease(t, c, public.ID, "superseded")
+			if _, err := c.DeploymentTransition(ctx, public.ID, coordinator.DeploymentBaselines{InitialInterfaces: []string{"public", "internal"}}); err == nil {
+				t.Fatal("compared a superseded sibling")
+			}
 			if after.Holds[0].InterfaceID != internal.InterfaceID || after.Holds[0].ActiveContractID != updated.Contracts[0].ID {
 				t.Fatal(after)
 			}
@@ -119,6 +122,34 @@ func TestReleaseStatusRequiresExactDeploymentStep(t *testing.T) {
 			checkRelease(t, c, id)
 			r, err := c.GetReceipt(ctx, store.ReleaseLookup{ContractID: id})
 			requireOK(t, err)
+			// A read-only comparison names both consumers of the public
+			// field even though neither blocks the final registry step.
+			jump := coordinator.DeploymentBaselines{ContractIDs: []string{internal.ID, pub.ID}}
+			direct, err := c.DeploymentTransition(ctx, id, jump)
+			requireOK(t, err)
+			if direct.BaselinesMatch || direct.Receipt != r.ReceiptRef || direct.Breaking != 1 || direct.Blocking != 2 || len(direct.Consumers) != 2 ||
+				len(direct.Findings) == 0 || direct.Findings[0].Field != "currency" || len(direct.Interfaces) != 2 || direct.Interfaces[0].From != pub.ID ||
+				direct.Interfaces[0].ReviewedFrom != step || !direct.Interfaces[0].Breaking || direct.Interfaces[1].Breaking {
+				t.Fatalf("wrong direct comparison %+v", direct)
+			}
+			for _, row := range direct.Evidence.Rows {
+				if row.InterfaceID != pub.InterfaceID || row.Operation != "GET /orders/{id}" {
+					t.Fatal(row)
+				}
+			}
+			last, err := c.DeploymentTransition(ctx, id, coordinator.DeploymentBaselines{ContractIDs: []string{internal.ID, step}})
+			requireOK(t, err)
+			if !last.BaselinesMatch || last.Breaking != 0 || last.Blocking != 0 {
+				t.Fatal(last)
+			}
+			for _, pins := range []coordinator.DeploymentBaselines{
+				{}, {ContractIDs: []string{step}}, {ContractIDs: []string{pub.ID, step}}, {ContractIDs: []string{step, "wrong"}},
+				{ContractIDs: []string{step}, InitialInterfaces: []string{"public"}}, {InitialInterfaces: []string{"internal", "internal"}},
+			} {
+				if _, err := c.DeploymentTransition(ctx, id, pins); err == nil {
+					t.Fatalf("accepted %+v", pins)
+				}
+			}
 			for _, tc := range []struct {
 				from []string
 				ok   bool
@@ -269,6 +300,58 @@ func TestReleaseStatusDetectsAnonymousTrafficAfterRemoval(t *testing.T) {
 			status := checkRelease(t, c, id, "unidentified_callers")
 			if status.Holds[0].Operation != "GET /orders/{id}" {
 				t.Fatal(status)
+			}
+		})
+	}
+}
+
+func TestReleaseAddedOperationCallers(t *testing.T) {
+	for name, dsn := range testDatabases(t) {
+		t.Run(name, func(t *testing.T) {
+			ctx := t.Context()
+			st, err := sqlstore.Open(ctx, dsn)
+			requireOK(t, err)
+			defer st.Close()
+			c := coordinator.New(st, engine.NewRegistry(openapi.New()), nil, true)
+			producer, oldReader, lateReader := impactService(t, st), impactService(t, st), impactService(t, st)
+			const addition = "  /summary/{id}:\n    get:\n      responses:\n        '200': {description: OK}\n"
+			const op = "GET /summary/{id}"
+			base, err := c.Publish(ctx, submission(producer, ordersHTTPv1))
+			requireOK(t, err)
+			iface := base.Contracts[0].InterfaceID
+			requireOK(t, st.UpsertDependency(ctx, &domain.ServiceDependency{ProducerServiceID: producer, ConsumerServiceID: oldReader, OperationKey: "GET /summary/private-1", Source: domain.SourceOTLP, CallCount: 2, LinkedServerSpans: 2}))
+			observe := func(id string) {
+				requireOK(t, st.RecordObservedOperation(ctx, &domain.ObservedOperation{ServiceID: producer, Protocol: domain.ProtocolOpenAPI, OperationKey: id, CallCount: 2}))
+			}
+			observe("GET /summary/private-1")
+			pub, err := c.Publish(ctx, submission(producer, ordersHTTPv1+addition))
+			requireOK(t, err)
+			id := pub.Contracts[0].ID
+			first := checkRelease(t, c, id).CallerChanges
+			if !first.Stable() || first.ReviewedLinks != 1 || first.CurrentLinks != 1 || first.ObservedOperations != 1 {
+				t.Fatalf("existing client on new operation: %+v", first)
+			}
+			observe("GET /orders/untouched")
+			observe("GET /unrelated")
+			if !checkRelease(t, c, id).CallerChanges.Stable() {
+				t.Fatal("control changed")
+			}
+			requireOK(t, st.UpsertDependency(ctx, &domain.ServiceDependency{ProducerServiceID: producer, ConsumerServiceID: lateReader, InterfaceID: iface, OperationKey: op, Source: domain.SourceDeclared}))
+			observe("GET /summary/private-2")
+			result := checkRelease(t, c, id).CallerChanges
+			if result.Stable() || result.NewLinks != 1 || result.CurrentLinks != 2 || result.IncreasedUnconfirmed != 1 || len(result.Changes) != 2 {
+				t.Fatal(result)
+			}
+			for _, v := range result.Changes {
+				if v.Operation != op || v.InterfaceID != iface || v.Kind == "new_link" && v.ConsumerID != lateReader {
+					t.Fatal(v)
+				}
+			}
+			from := coordinator.DeploymentBaselines{ContractIDs: []string{base.Contracts[0].ID}}
+			now, err := c.DeploymentCallers(ctx, id, from)
+			requireOK(t, err)
+			if !slices.Equal(now.Summary.Changes, result.Changes) {
+				t.Fatal(now)
 			}
 		})
 	}

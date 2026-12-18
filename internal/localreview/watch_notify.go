@@ -52,6 +52,8 @@ func alertReason(reason string) string {
 		title = "Go response key disappeared. Test the previous client."
 	case "REGISTRATION_MISSING":
 		title = "HTTP registration disappeared. Check the caller before deploying."
+	case "NEW_SDK_ROUTE":
+		title = "Updated SDK request matches a new registration. Check usage and test against the previous server."
 	case "NEW_ROUTE_CALL":
 		title = "Updated client calls a newly registered route. Test against the previous server."
 	case "REGISTRATION_ADDED":

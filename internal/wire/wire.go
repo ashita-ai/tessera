@@ -48,9 +48,15 @@ type Issue struct {
 // explicit JSON tag to distinguish wire models from ordinary implementation
 // details. The comparison is about Go keys and shapes, not observed traffic.
 func Compare(before, after map[string][]byte) Result {
+	return (*ParseCache)(nil).Compare(before, after)
+}
+
+// Compare reuses unchanged source declarations between comparisons.
+// A nil receiver performs an independent comparison.
+func (cache *ParseCache) Compare(before, after map[string][]byte) Result {
 	var result Result
-	old := parsePackage(before, "baseline", &result)
-	next := parsePackage(after, "current", &result)
+	old := parsePackage(cache, before, "baseline", &result)
+	next := parsePackage(cache, after, "current", &result)
 	if old == nil || next == nil || old.name != next.name {
 		return result
 	}

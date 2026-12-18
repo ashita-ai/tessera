@@ -40,6 +40,7 @@ type TrafficRow struct {
 }
 
 type TrafficComparisonRequest struct {
+	CallerCheck       string
 	Previous, Current []TrafficRow
 	ResponseCheck     string
 	WriteGroup        int
@@ -196,7 +197,8 @@ var localTools = []toolSpec{
 		"previous_traffic": map[string]any{"type": "array", "minItems": 1, "maxItems": 100, "items": trafficRows["items"],
 			"description": "Earlier counts paired with traffic. Use equal windows, environment, logging filters and service labels. Compares logged counts only."},
 		"write_group":    map[string]any{"type": "integer", "minimum": 1, "maximum": 200, "description": "Replay next_writes_arguments for the next status sites of one traffic group."},
-		"response_check": map[string]any{"type": "string", "enum": []string{"unlisted", "unverified", "listed"}, "description": "Two windows only. Filter matched routes by local OpenAPI response status coverage. Use unlisted for exceptions."},
+		"caller_check":   map[string]any{"type": "string", "enum": []string{"missing", "present"}, "description": "Two windows only. Filter matched routes by presence of local static caller sites. Sender identity remains unknown."},
+		"response_check": map[string]any{"type": "string", "enum": []string{"unlisted", "unverified", "listed", "unchecked", "fallback"}, "description": "Two windows only. Filter by OpenAPI status coverage. Unchecked includes missing routes. Unverified requires a matched route. Fallback finds range or default selectors. Unlisted finds exceptions."},
 		"traffic_id":     textArg("Page the last comparison in this session without resending counts. Optionally filter by query."),
 		"compare_base":   flagArg("With traffic and a pinned --head, check unmatched templates against the Git base and return watch arguments for unique baseline matches."),
 		"query":          map[string]any{"type": "string", "description": "Case-insensitive substring, e.g. GET /books, services/catalog or opcode 7. Omit for a project overview."},
@@ -210,9 +212,9 @@ var localTools = []toolSpec{
 	})},
 	{
 		Name:        "tessera_history",
-		Description: "Find contract edits, Go JSON risks, changed response keys and missing HTTP registrations in up to 100 first-parent pairs. Offset zero without a route_cursor refreshes history. Pass a head_commit as commit to tessera_review and example.finding_id as finding_id for details. partial_hint_count flags provisional leads. Use unchecked_routes.next_arguments for unverified pairs.",
+		Description: "Find contract edits, Go JSON risks, changed response keys and missing HTTP registrations in up to 100 first-parent pairs. Offset zero without a route_cursor refreshes history. Pass a head_commit as commit to tessera_review and example.finding_id as finding_id for details. partial_hint_count flags provisional leads. Use unchecked_routes.next_arguments for pending candidates or route_search.audit_arguments to check pairs outside the filter.",
 		InputSchema: localSchema(map[string]any{
-			"route_cursor": textArg("Page through unverified pairs using unchecked_routes.next_arguments from this session. Pass each preflight_arguments item to tessera_preflight."),
+			"route_cursor": textArg("Use a cursor from unchecked_routes, route_search.audit_arguments or route_audit in this session. Pass each preflight_arguments item to tessera_preflight."),
 		}),
 	},
 	{Name: "tessera_watch", Description: "Check one exact operation against tracked changes. Returns static caller locations, a suggested check, a reusable rule and a simulated notification. Optional control_operation tests an expected unaffected neighbor. Never writes files, subscribes or delivers.", InputSchema: schema(map[string]any{
@@ -235,7 +237,7 @@ var localTools = []toolSpec{
 		"commit":          textArg("Full head_commit already listed by history. Otherwise use the configured comparison."),
 		"expected_review": textArg("Require this review_id before drilling into a specific finding."),
 		"finding_id":      textArg("Focus on one current finding. Gate and counts remain repository-wide."),
-		"tests":           map[string]any{"type": "boolean", "description": "Find tracked HTTP test candidates. Multi-task results show the best site per task. Pass finding_id for selectors and alternatives."},
+		"tests":           map[string]any{"type": "boolean", "description": "Find tracked HTTP tests and possible base enum decoders. Multi-task results show the first of each per task. Pass finding_id for selectors and alternatives."},
 		"since":           textArg("One of the two most recent repair review_id values in this session. Keep the same baseline and freeze policy."),
 		"freeze":          map[string]any{"type": "boolean", "description": "Use the same strict gate as tessera_review with freeze."},
 		"limit":           map[string]any{"type": "integer", "minimum": 1, "maximum": 10, "description": "Maximum tasks to return. Defaults to 3."},
@@ -254,7 +256,7 @@ func planTool(git bool) toolSpec {
 		"service":       textArg("Exact producer, required if the operation has multiple owners."),
 		"expected_plan": textArg("Require the same plan_id when paging."),
 	}
-	description := "Before editing, trace an intended change to callers and field evidence. Use operation for an exact plan or query for candidates. No edits or compatibility verdict."
+	description := "Before editing, trace an intended change to callers and field evidence. Use operation for an exact plan or query for candidates. With --server, check conditions and pass preview_arguments to tessera_preview_operation. No edits or compatibility verdict."
 	if git {
 		args["expected_base"] = expectedBaseArg
 		args["history"] = flagArg("Include recent Git edits to the exact operation's source lines when available.")
@@ -309,6 +311,7 @@ func (s *Server) callLocal(ctx context.Context, name string, args map[string]any
 		query, _ := args["query"].(string)
 		id, _ := args["traffic_id"].(string)
 		responseCheck, _ := args["response_check"].(string)
+		callerCheck, _ := args["caller_check"].(string)
 		if group, ok := args["write_group"].(float64); ok {
 			if id == "" || len(args) != 3 || args["offset"] == nil {
 				return nil, fmt.Errorf("replay next_writes_arguments with only traffic_id, write_group and offset")
@@ -322,8 +325,11 @@ func (s *Server) callLocal(ctx context.Context, name string, args map[string]any
 			if id == "" && (args["traffic"] == nil || offset != 0) {
 				return nil, fmt.Errorf("supply traffic with previous_traffic and use the returned traffic_id to continue")
 			}
-			return s.local.CompareTraffic(ctx, TrafficComparisonRequest{ID: id, ResponseCheck: responseCheck, Query: query, Limit: limit, Offset: int(offset),
+			return s.local.CompareTraffic(ctx, TrafficComparisonRequest{ID: id, ResponseCheck: responseCheck, CallerCheck: callerCheck, Query: query, Limit: limit, Offset: int(offset),
 				CompareBase: compare, Previous: aggregateRows(args["previous_traffic"]), Current: aggregateRows(args["traffic"])})
+		}
+		if callerCheck != "" {
+			return nil, fmt.Errorf("caller_check requires both traffic windows or traffic_id")
 		}
 		if responseCheck != "" {
 			return nil, fmt.Errorf("response_check requires both traffic windows or traffic_id")

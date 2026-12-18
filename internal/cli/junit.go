@@ -14,41 +14,81 @@ import (
 // individual cases as well as suite counters. Never echo report contents:
 // even an XML syntax error can contain fragments of application output.
 const maxJUnitBytes = 64 << 20
+const junitBuildHelp = "Require CLASS#NAME once per pinned consumer revision. Include {commit} for the full Git SHA. Prefix FILE= with multiple reports (repeatable)"
 const junitHelp = "Require a passing JUnit CLASS#NAME, or FILE=CLASS#NAME with multiple reports (repeatable)"
 
 type junitCase struct{ class, name string }
 
+// Resolve selectors against the local signing or deployment inputs. Taking
+// the build list from a report could silently omit a deployed reader.
+func junitRequirements(reports, exact, perBuild []string, commits [][]string) ([][]junitCase, error) {
+	tests, err := junitSelectors(reports, exact)
+	if err != nil || len(perBuild) == 0 {
+		return tests, err
+	}
+	templates, err := parseJUnitSelectors(reports, perBuild, "--junit-per-commit")
+	if err != nil {
+		return nil, err
+	}
+	for i, list := range templates {
+		for _, test := range list {
+			if strings.Count(test.class, "{commit}")+strings.Count(test.name, "{commit}") != 1 {
+				return nil, errors.New("--junit-per-commit needs exactly one {commit} in CLASS#NAME")
+			}
+			if i >= len(commits) || len(commits[i]) == 0 {
+				return nil, errors.New("--junit-per-commit needs --consumer-commit when signing or --require-consumer-commit for the matching report when verifying")
+			}
+			// The signing and verification paths also check the actual IDs.
+			// Bound expansion before parsing a potentially large test report.
+			if len(commits[i]) > 32 {
+				return nil, errors.New("at most 32 consumer commits may be checked together")
+			}
+			for _, sha := range commits[i] {
+				if len(sha) != 40 && len(sha) != 64 {
+					return nil, errors.New("--junit-per-commit needs a full consumer commit hash")
+				}
+				tests[i] = append(tests[i], junitCase{strings.Replace(test.class, "{commit}", sha, 1), strings.Replace(test.name, "{commit}", sha, 1)})
+			}
+		}
+	}
+	return tests, nil
+}
+
+func junitSelectors(reports, selectors []string) ([][]junitCase, error) {
+	return parseJUnitSelectors(reports, selectors, "--junit-test")
+}
+
 // A single report needs only a case selector. When multiple signing keys
 // have separate reports, bind each selector to its exact report argument.
-func junitSelectors(reports, selectors []string) ([][]junitCase, error) {
+func parseJUnitSelectors(reports, selectors []string, flag string) ([][]junitCase, error) {
 	result := make([][]junitCase, len(reports))
 	for _, value := range selectors {
 		if len(reports) == 0 {
-			return nil, errors.New("--junit-test requires --report")
+			return nil, errors.New(flag + " requires --report")
 		}
 		index := 0
 		if len(reports) > 1 {
 			path, rest, ok := strings.Cut(value, "=")
 			if !ok || path == "" {
-				return nil, errors.New("with multiple reports use --junit-test FILE=CLASS#NAME")
+				return nil, errors.New("with multiple reports use " + flag + " FILE=CLASS#NAME")
 			}
 			index = -1
 			for i, r := range reports {
 				if path == r {
 					if index >= 0 {
-						return nil, errors.New("--junit-test report must match a single --report argument")
+						return nil, errors.New(flag + " report must match a single --report argument")
 					}
 					index = i
 				}
 			}
 			if index < 0 {
-				return nil, errors.New("--junit-test report does not match a --report argument")
+				return nil, errors.New(flag + " report does not match a --report argument")
 			}
 			value = rest
 		}
 		class, name, ok := strings.Cut(value, "#")
 		if !ok || strings.TrimSpace(class) == "" || strings.Contains(class, "=") || strings.TrimSpace(name) == "" {
-			return nil, errors.New("use an exact JUnit CLASS#NAME for --junit-test")
+			return nil, errors.New("use an exact JUnit CLASS#NAME for " + flag)
 		}
 		result[index] = append(result[index], junitCase{class, name})
 	}

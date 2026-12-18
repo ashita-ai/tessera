@@ -10,12 +10,13 @@ import (
 // This small lexer handles call argument boundaries and template strings. It
 // never runs a package manager, a compiler plugin, or a repository script.
 type jsToken struct {
-	suffixCall string // final template interpolation, only a simple helper call
-	value      string
-	line       int
-	literal    bool
-	escaped    bool // the literal contained a backslash, not decoded for JS object keys
-	skipped    bool // consumed non-string literal (JS regex, Python multiline string, Go rune)
+	suffixCall  string // final template interpolation, only a simple helper call
+	value       string
+	line        int
+	literal     bool
+	escaped     bool // the literal contained a backslash, not decoded for JS object keys
+	skipped     bool // consumed non-string literal (JS regex, Python multiline string, Go rune)
+	baseAndPath bool // literal forwarding of a client base URL and its path parameter
 }
 
 func startsTokens(tokens []jsToken, parts ...string) bool {
@@ -327,6 +328,12 @@ func jsTokens(src string) ([]jsToken, string) {
 		case src[i] == '"' || src[i] == '\'' || src[i] == '`':
 			t.literal = true
 			t.value, i = jsTemplate(src, i, 0, &t.suffixCall)
+			if t.value == "{}{}" {
+				switch src[start:i] {
+				case "`${this.baseUrl}${path}`", "`${this.baseURL}${path}`":
+					t.baseAndPath = true
+				}
+			}
 			t.escaped = strings.Contains(src[start:i], "\\")
 			if strings.Contains(t.value, "://") && jsxPlaceholder(tokens, src[i:]) && !strings.Contains(src[start:i], "${") {
 				masked = maskComment(src, masked, start, i)
@@ -1573,6 +1580,9 @@ func analyzeJSHTTP(sig *codeSignals, path, content string) string {
 	}
 	generatedSDK := isGeneratedJSSDK(path, content)
 	tokens, content := jsTokens(content)
+	if !generatedSDK && sdkSource(path) {
+		sig.jsSDKRequests(path, tokens)
+	}
 	analyzeNextJSRoute(sig, path, tokens)
 	sig.js.read(sig, path, tokens)
 	// Reject JavaScript line separators that cannot be represented by

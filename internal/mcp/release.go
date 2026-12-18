@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"strings"
@@ -50,9 +51,13 @@ type releasePage struct {
 func (s *Server) release(ctx context.Context, args map[string]any, limit, offset int) (any, error) {
 	arg := func(k string) string { v, _ := args[k].(string); return strings.TrimSpace(v) }
 	lookup := store.ReleaseLookup{ID: arg("receipt_id"), ContractID: arg("contract_id"), ChangeSetID: arg("changeset_id"), Phase: arg("phase")}
-	if arg("section") == "current" {
-		if lookup.ContractID == "" || lookup.ID != "" || lookup.ChangeSetID != "" || lookup.Phase != "" || arg("consumer_id") != "" || arg("operation") != "" || arg("interface_id") != "" {
-			return nil, domain.InvalidInput("current requires a published contract_id without filters")
+	if args["consumer_commits"] != nil && arg("section") != "readers" {
+		return nil, domain.InvalidInput("consumer_commits requires section=readers")
+	}
+	switch arg("section") {
+	case "current", "transition", "rollout", "callers", "agreements", "missing_callers", "readers":
+		if lookup.ContractID == "" || lookup.ID != "" || lookup.ChangeSetID != "" || lookup.Phase != "" || (arg("consumer_id") != "" && arg("section") != "readers") || arg("operation") != "" || arg("interface_id") != "" {
+			return nil, domain.InvalidInput("supply a published contract_id without operation or interface filters. Only readers accepts a consumer_id here")
 		}
 		readList := func(name string) []string {
 			values, _ := args[name].([]any)
@@ -63,13 +68,38 @@ func (s *Server) release(ctx context.Context, args map[string]any, limit, offset
 			return out
 		}
 		deployed := coordinator.DeploymentBaselines{ContractIDs: readList("from_contract_ids"), InitialInterfaces: readList("initial_interfaces")}
+		if arg("section") == "callers" || arg("section") == "agreements" || arg("section") == "missing_callers" {
+			return s.releaseCallers(ctx, arg("section"), lookup.ContractID, arg("expected_sha256"), arg("expected_status"), deployed, limit, offset)
+		}
+		if arg("section") == "readers" {
+			if args["limit"] != nil || args["offset"] != nil {
+				return nil, domain.InvalidInput("readers returns every supplied commit. Omit limit and offset.")
+			}
+			report, err := s.coordinator.ReaderCoverage(ctx, lookup.ContractID, arg("consumer_id"), deployed, readList("consumer_commits"))
+			if err != nil {
+				return nil, err
+			}
+			if expected := arg("expected_sha256"); expected != "" && expected != report.Publication.SHA256 {
+				return nil, domain.Conflict("RECEIPT_MISMATCH", "Check the publication checksum and server.")
+			}
+			if expected := arg("expected_status"); expected != "" && expected != report.ReviewSHA256 && !(expected == "none" && report.ReviewSHA256 == "") {
+				return nil, domain.Conflict("ROLLOUT_CHANGED", "Review the latest rollout decisions before checking reader commits.")
+			}
+			return readerEvidence(report), nil
+		}
+		if arg("section") == "rollout" {
+			return s.rollout(ctx, lookup.ContractID, arg("expected_sha256"), arg("expected_status"), deployed, limit, offset)
+		}
+		if arg("section") == "transition" {
+			return s.transition(ctx, lookup.ContractID, arg("expected_sha256"), arg("expected_status"), deployed, limit, offset)
+		}
 		return s.currentRelease(ctx, lookup.ContractID, arg("expected_sha256"), arg("expected_status"), deployed, limit, offset)
 	}
 	if args["from_contract_ids"] != nil || args["initial_interfaces"] != nil {
-		return nil, domain.InvalidInput("deployment baselines require section=current")
+		return nil, domain.InvalidInput("deployment baselines require current, transition, rollout, callers or readers")
 	}
 	if arg("expected_status") != "" {
-		return nil, domain.InvalidInput("expected_status requires section=current")
+		return nil, domain.InvalidInput("expected_status requires current, transition, rollout, callers or readers")
 	}
 	r, err := s.coordinator.GetReceipt(ctx, lookup)
 	if err != nil {
@@ -163,6 +193,9 @@ func (s *Server) currentRelease(ctx context.Context, contract, digest, expected 
 	}
 	status, err := s.coordinator.ReleaseStatusFrom(ctx, contract, deployed)
 	if err != nil {
+		if e, ok := errors.AsType[*domain.AppError](err); ok && e.Code == "RELEASE_BASELINE_MISMATCH" {
+			return nil, domain.Conflict(e.Code, e.Message+". To see the direct impact, retry with section=transition and the same deployment pins.")
+		}
 		return nil, err
 	}
 	if digest != "" && digest != status.Receipt.SHA256 {
@@ -175,6 +208,11 @@ func (s *Server) currentRelease(ctx context.Context, contract, digest, expected 
 	}
 	if !status.Current {
 		p.Guidance = "Hold deployment. Check the active contracts and review changes with the affected owners."
+		for _, h := range status.Holds {
+			if h.Code == "rollout_required" {
+				p.Guidance = "Hold deployment. Inspect section=rollout with deployment pins. The original publication cannot substitute for the current rollout review."
+			}
+		}
 	}
 	// Recheck the entire publication on every page. The receipt stays the
 	// same when a caller appears, so it cannot pin the live hold list.
@@ -194,13 +232,44 @@ func (s *Server) currentRelease(ctx context.Context, contract, digest, expected 
 	end := start + min(limit, p.Total-start)
 	p.Holds = status.Holds[start:end]
 	if end < p.Total {
-		p.Next = map[string]any{"section": "current", "contract_id": contract, "expected_sha256": status.Receipt.SHA256, "expected_status": token, "offset": end, "limit": limit}
-		if len(deployed.ContractIDs) > 0 {
-			p.Next["from_contract_ids"] = deployed.ContractIDs
-		}
-		if len(deployed.InitialInterfaces) > 0 {
-			p.Next["initial_interfaces"] = deployed.InitialInterfaces
-		}
+		p.Next = releaseNext("current", contract, status.Receipt.SHA256, token, deployed, limit, end)
 	}
 	return p, nil
+}
+
+func releaseNext(section, contract, digest, token string, deployed coordinator.DeploymentBaselines, limit, end int) map[string]any {
+	next := map[string]any{"section": section, "contract_id": contract, "expected_sha256": digest, "expected_status": token, "offset": end, "limit": limit}
+	if len(deployed.ContractIDs) > 0 {
+		next["from_contract_ids"] = deployed.ContractIDs
+	}
+	if len(deployed.InitialInterfaces) > 0 {
+		next["initial_interfaces"] = deployed.InitialInterfaces
+	}
+	return next
+}
+
+type readerPage struct {
+	*coordinator.ReaderCoverage
+	Guidance string `json:"guidance"`
+}
+
+func readerEvidence(report *coordinator.ReaderCoverage) readerPage {
+	p := readerPage{ReaderCoverage: report}
+	switch report.Status {
+	case "stale_rollout":
+		p.Guidance = "Repeat section=transition. Earlier checks cannot cover the changed scope."
+	case "publication_held":
+		p.Guidance = "Inspect section=current for holds before using the recorded approvals."
+	case "no_obligation":
+		p.Guidance = "No required approval for this consumer. Verify its identity and registered dependencies."
+	case "pending", "blocked":
+		p.Guidance = "Inspect section=rollout. No current approval from this consumer."
+	case "unsigned":
+		p.Guidance = "Approval has no signed build evidence. Check the consumer's release conditions."
+	case "missing_commits":
+		p.Guidance = "Check each missing build with the consumer team. An omitted commit gives no test result."
+	case "all_recorded":
+		p.Guidance = "Recorded for this consumer only. Run release gate with independent pins, keys, reports and every deployed commit."
+	}
+	return p
 }

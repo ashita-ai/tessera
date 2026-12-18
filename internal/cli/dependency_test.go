@@ -108,7 +108,7 @@ func testCLIReleaseCondition(t *testing.T, signed bool) {
 			t.Fatal("accepted approval without a signed report")
 		}
 		testOfflineSigner(t, proposal)
-		ack = append(ack, "--attestation", "proof.json")
+		ack = append(ack, "--attestation", "multi.json")
 	}
 	if text := cli(ack...); !strings.Contains(text, `"published"`) {
 		t.Fatal(text)
@@ -135,6 +135,10 @@ func testCLIReleaseCondition(t *testing.T, signed bool) {
 	gate = append(gate, "--from-contract", deployed)
 	if signed {
 		gate = append(gate, "--trusted-key", "checkout=public.pem", "--report", "result.txt", "--junit-test", "billing#invoice")
+		if out, err := runCLI(t, append(gate, "--require-consumer-commit", "checkout="+strings.Repeat("c", 40))...); err == nil || !strings.Contains(err.Error(), "does not cover consumer commit") {
+			t.Fatal(out, err)
+		}
+		gate = append(gate, "--require-consumer-commit", "checkout="+strings.Repeat("a", 40))
 		if out, err := runCLI(t, append(gate, "--junit-test", "billing#missing")...); err == nil {
 			t.Fatal(out)
 		}
@@ -152,6 +156,28 @@ func testCLIReleaseCondition(t *testing.T, signed bool) {
 		if out, err := runCLI(t, append(gate, extra...)...); err == nil {
 			t.Fatal(extra, out)
 		}
+	}
+	if text := cli(append(gate, "--freeze-callers", "-f", "json")...); !strings.Contains(text, `"new_links": 0`) {
+		t.Fatal(text)
+	}
+	// Same consumer and operation, stronger evidence. A new link on this
+	// compatible change still clears the regular gate.
+	if err := st.CreateService(ctx, &domain.Service{ID: "mobile", Name: "mobile"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"checkout", "mobile"} {
+		if err := st.UpsertDependency(ctx, &domain.ServiceDependency{ProducerServiceID: "shop", ConsumerServiceID: id, OperationKey: "Query.order", Source: domain.SourceStatic}); err != nil {
+			t.Fatal(err)
+		}
+		if id == "checkout" {
+			cli(append(gate, "--freeze-callers")...)
+		}
+	}
+	if text := cli(append(gate, "-f", "json")...); !strings.Contains(text, `"new_links": 1`) || !strings.Contains(text, `"consumer_id": "mobile"`) {
+		t.Fatal(text)
+	}
+	if out, err := runCLI(t, append(gate, "--freeze-callers")...); err == nil || !strings.Contains(err.Error(), "mobile") || !strings.Contains(err.Error(), "Query.order") {
+		t.Fatal(out, err)
 	}
 	// A later publication on the same interface must stop deployment.
 	spec("type Query { order(currency: String): String stock: ID }")
@@ -179,6 +205,10 @@ func testCLIReleaseCondition(t *testing.T, signed bool) {
 	if signed {
 		verify = append(verify, "--trusted-key", "checkout=public.pem", "--report", "result.txt")
 		cli(verify...)
+		verify = append(verify, "--require-consumer-commit", "checkout="+strings.Repeat("a", 40), "--require-consumer-commit", "checkout="+strings.Repeat("b", 64))
+		if out, err := runCLI(t, append(verify, "--require-consumer-commit", "checkout="+strings.Repeat("c", 40))...); err == nil {
+			t.Fatal(out)
+		}
 		cli(append(verify, "--junit-test", "billing#invoice")...)
 		if out, err := runCLI(t, append(verify, "--junit-test", "billing#other")...); err == nil {
 			t.Fatal(out)
@@ -234,9 +264,24 @@ func TestReleaseConditionAgainstOlderServer(t *testing.T) {
 	}
 	cmd := NewRootCmd()
 	cmd.SetContext(t.Context())
-	err = checkLiveRelease(cmd, srv.URL, "", "id", &coordinator.ReleaseReceipt{}, "json")
+	err = checkLiveRelease(cmd, srv.URL, "", coordinator.ReleasePolicy{ContractID: "id"}, &coordinator.ReleaseReceipt{}, "json", nil, callerPolicy{})
 	if !errors.As(err, &problem) || problem.Code != "RELEASE_STATUS_UNAVAILABLE" {
 		t.Fatalf("missing release-status endpoint: %v", err)
+	}
+	if err := checkCallerFreeze(nil); !errors.As(err, &problem) || problem.Code != "CALLER_COMPARISON_MISSING" {
+		t.Fatal("caller freeze accepted an old server", err)
+	}
+	if err := checkCallerFreeze(&coordinator.CallerChanges{}); !errors.As(err, &problem) || problem.Code != "CALLER_COMPARISON_MISSING" {
+		t.Fatal("accepted a comparison limited to previous operations", err)
+	}
+}
+
+func TestCallerConditionPolicy(t *testing.T) {
+	p := callerPolicy{conditions: true}
+	for _, c := range []*coordinator.CallerChanges{nil, {}, {IncludesAdditions: true, Agreements: &coordinator.CallerAgreements{}}, {IncludesAdditions: true, CurrentLinks: 1, Agreements: &coordinator.CallerAgreements{Declared: 1}}, {IncludesAdditions: true, CurrentLinks: 2, Agreements: &coordinator.CallerAgreements{Declared: 2, Conditioned: 1}}} {
+		if err := p.check(c); err == nil {
+			t.Fatalf("accepted missing conditions %+v", c)
+		}
 	}
 }
 
@@ -246,5 +291,36 @@ func TestDependencyUsageErrors(t *testing.T) {
 		if _, err := runCLI(t, append([]string{"dependency"}, args...)...); err == nil || strings.Contains(err.Error(), "http://") {
 			t.Fatalf("missing local validation %v %v", args, err)
 		}
+	}
+}
+
+func TestRequireBreakingCallers(t *testing.T) {
+	p := callerPolicy{breaking: true}
+	changes := &coordinator.CallerChanges{CurrentLinks: 1, IncludesAdditions: true, Agreements: &coordinator.CallerAgreements{Declared: 1, Conditioned: 1}}
+	if p.check(nil) == nil || p.check(changes) == nil {
+		t.Fatal("missing live coverage accepted")
+	}
+	c := &coordinator.BreakingCoverage{Operations: 2, WithoutCaller: 1, Example: &coordinator.CallerGap{Interface: "api", Operation: "GET /tax", Code: "ENDPOINT_REMOVED"}}
+	changes.BreakingCoverage = c
+	if err := p.check(changes); err == nil || !strings.Contains(err.Error(), "GET /tax") {
+		t.Fatal(err)
+	}
+	if err := (callerPolicy{}).check(changes); err != nil {
+		t.Fatal(err)
+	}
+	c.WithoutCaller = 0
+	c.Example = nil
+	c.Unscoped = 1
+	if p.check(changes) == nil {
+		t.Fatal("unscoped break accepted")
+	}
+	c.Unscoped = 0
+	changes.CurrentLinks = 2
+	if err := p.check(changes); err != nil {
+		t.Fatal(err)
+	}
+	c.Operations = 0
+	if err := p.check(changes); err != nil {
+		t.Fatal(err)
 	}
 }

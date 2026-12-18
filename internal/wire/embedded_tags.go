@@ -82,7 +82,7 @@ func (issue *Issue) LinkEmbeddedTags(files map[string][]byte) {
 	if ref == nil || len(files) == 0 {
 		return
 	}
-	p := parsePackage(files, "current", &Result{})
+	p := parsePackage(nil, files, "current", &Result{})
 	if p == nil || (ref.Package != "" && p.name != ref.Package) || p.types[ref.Type] == nil || p.problems[ref.Type] != "" {
 		return
 	}

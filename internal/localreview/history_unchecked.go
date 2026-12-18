@@ -23,22 +23,29 @@ type UncheckedRoutes struct {
 	Next   *RouteContinuation `json:"next_arguments,omitempty"`
 }
 
-// Even on the same HEAD, a scan timeout can change which pairs were checked.
-// Bind pagination to the exact ordered set, independent of ranked findings.
-func (h *History) routeCursor() string {
-	parts := make([]string, 0, 2*len(h.pending))
-	for _, pair := range h.pending {
+// A timeout can change coverage even on the same HEAD. Keep the two
+// populations separate and pin each cursor to its exact ordered list.
+func (h *History) routeCursor(kind string, pairs []RouteReplay) string {
+	parts := make([]string, 0, 2*len(pairs))
+	for _, pair := range pairs {
 		parts = append(parts, pair.Commit, pair.ExpectedBase)
 	}
-	return findingID("history", "unchecked_routes", h.Head, "", parts...)
+	return findingID("history", kind, h.Head, "", parts...)
 }
 
-func (p *Project) pendingRoutes(limit, offset int) *UncheckedRoutes {
-	h := p.historyWindow
-	checks, next := reviewPage(h.pending, limit, offset)
-	page := &UncheckedRoutes{Total: len(h.pending), Checks: checks}
+func (h *History) auditCursor() string {
+	kind := "screened_out"
+	if h.Routes.Unscreened > 0 {
+		kind = "unscreened"
+	}
+	return h.routeCursor(kind, h.audit)
+}
+
+func (p *Project) routePage(pairs []RouteReplay, cursor string, limit, offset int) *UncheckedRoutes {
+	checks, next := reviewPage(pairs, limit, offset)
+	page := &UncheckedRoutes{Total: len(pairs), Checks: checks}
 	if next > 0 {
-		page.Next = &RouteContinuation{Cursor: h.routeCursor(), Offset: next}
+		page.Next = &RouteContinuation{Cursor: cursor, Offset: next}
 	}
 	for _, pair := range checks {
 		p.listed[pair.Commit] = pair.ExpectedBase
@@ -50,16 +57,29 @@ func (p *Project) UncheckedRoutes(ctx context.Context, cursor string, limit, off
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	h := p.historyWindow
-	if h == nil || len(h.pending) == 0 || cursor != h.routeCursor() {
-		return nil, errors.New("unknown or stale route_cursor. Start with tessera_history without a cursor and use unchecked_routes.next_arguments")
-	}
 	if limit < 1 || limit > 20 || offset < 0 {
 		return nil, errors.New("use a limit from 1 to 20 and a non-negative offset")
 	}
-	return map[string]any{
-		"head_commit":      h.Head,
-		"unchecked_routes": p.pendingRoutes(limit, offset),
-		"scope":            "Unverified route candidates in this history snapshot. Pass each preflight_arguments item to tessera_preflight to compare that pair.",
-	}, nil
+	h := p.historyWindow
+	if h != nil {
+		switch {
+		case len(h.pending) > 0 && cursor == h.routeCursor("unchecked_routes", h.pending):
+			return map[string]any{
+				"head_commit":      h.Head,
+				"unchecked_routes": p.routePage(h.pending, cursor, limit, offset),
+				"scope":            "Unverified route candidates in this history snapshot. Pass each preflight_arguments item to tessera_preflight to compare that pair.",
+			}, nil
+		case len(h.audit) > 0 && cursor == h.auditCursor():
+			scope := "Pairs the HTTP route filter did not select, newest first. Use tessera_preflight to check for missed findings."
+			if h.Routes.Unscreened > 0 {
+				scope = "The HTTP route filter could not run. These pairs have unknown coverage. Use tessera_preflight to check each pair."
+			}
+			return map[string]any{
+				"head_commit": h.Head,
+				"route_audit": p.routePage(h.audit, cursor, limit, offset),
+				"scope":       scope,
+			}, nil
+		}
+	}
+	return nil, errors.New("unknown or stale route_cursor. Start with tessera_history without a cursor and use unchecked_routes.next_arguments or route_search.audit_arguments")
 }

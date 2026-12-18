@@ -62,10 +62,16 @@ func (p *ProtoProject) AffectedServices(next *ProtoProject, changed map[string]b
 	return affected
 }
 
+// NeedsProtoImports avoids walking other sources for a standalone file or
+// a previously encoded bundle.
+func NeedsProtoImports(content string) bool {
+	return strings.Contains(content, "import") && !strings.HasPrefix(strings.TrimSpace(content), "{")
+}
+
 // BundleProtoFile resolves imports for an explicitly selected CLI input.
 // Only enumerate sibling project sources if the file needs an import.
 func BundleProtoFile(base, filename, content string) (string, error) {
-	if !strings.Contains(content, "import") || strings.HasPrefix(strings.TrimSpace(content), "{") {
+	if !NeedsProtoImports(content) {
 		return content, nil
 	}
 	abs, err := filepath.Abs(filename)
@@ -88,14 +94,25 @@ func BundleProtoFile(base, filename, content string) (string, error) {
 		return "", err
 	}
 	defer root.Close()
-	rel = filepath.ToSlash(rel)
+	return BundleProtoFS(root.FS(), filepath.Base(root.Name()), filepath.ToSlash(rel), content)
+}
+
+// BundleProtoFS follows imports only within the supplied project snapshot.
+// The entry path is slash-separated and relative to that same snapshot.
+func BundleProtoFS(tree fs.FS, project, rel, content string) (string, error) {
+	if !NeedsProtoImports(content) {
+		return content, nil
+	}
+	resolver := func(inputs map[string]string) *ProtoProject {
+		return &ProtoProject{resolver: indexProtoImports(project, inputs)}
+	}
 	sources := map[string]string{rel: content}
 	// Built-in annotations require no neighboring files.
-	if single, _, err := NewProtoProject(root, sources).Bundle(rel); err == nil {
+	if single, _, err := resolver(sources).Bundle(rel); err == nil {
 		return single, nil
 	}
 	total := len(content)
-	err = fs.WalkDir(root.FS(), ".", func(path string, d fs.DirEntry, err error) error {
+	err := fs.WalkDir(tree, ".", func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
@@ -108,13 +125,13 @@ func BundleProtoFile(base, filename, content string) (string, error) {
 		if path == rel || !d.Type().IsRegular() || !strings.EqualFold(filepath.Ext(path), ".proto") {
 			return nil
 		}
-		data, ok := readCandidate(root.FS(), path, 2<<20)
+		data, ok := readCandidate(tree, path, 2<<20)
 		if !ok {
 			return nil
 		}
 		total += len(data)
 		if total > 32<<20 || len(sources) >= 4096 {
-			return fmt.Errorf("too many protobuf sources under %s. Select a smaller project", base)
+			return fmt.Errorf("too many protobuf sources under %s. Select a smaller project", project)
 		}
 		sources[path] = string(data)
 		return nil
@@ -122,7 +139,7 @@ func BundleProtoFile(base, filename, content string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	bundle, _, err := NewProtoProject(root, sources).Bundle(rel)
+	bundle, _, err := resolver(sources).Bundle(rel)
 	return bundle, err
 }
 

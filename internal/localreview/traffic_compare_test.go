@@ -3,6 +3,7 @@ package localreview
 import (
 	"encoding/json"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -38,8 +39,20 @@ func TestCompareTrafficPairing(t *testing.T) {
 	}
 	rows := slices.Concat(before, after)
 	report := compareTraffic(matchTraffic(source, rows), rows, len(before))
-	if report.Total != 7 || report.Paired != 5 || report.Previous != (TrafficTotals{Records: 42, Matched: 39, ServerErrors: 21, Ambiguous: 1, Unmatched: 1, WithoutRoute: 1, Unlocated: 3}) ||
-		report.Current != (TrafficTotals{Records: 47, Matched: 41, ServerErrors: 16, ClientErrors: 10, Ambiguous: 2, Unmatched: 2, WithoutRoute: 2, Unlocated: 6}) {
+	previous := TrafficTotals{
+		WithoutStaticCaller: 39, ServerErrorsWithoutCaller: 18,
+		ResponseCoverage: ResponseCoverage{"2xx": {Records: 21}, "5xx": {Records: 21}},
+		Records:          42, Matched: 39, ServerErrors: 21,
+		Ambiguous: 1, Unmatched: 1, WithoutRoute: 1, Unlocated: 3,
+	}
+	current := TrafficTotals{
+		WithoutStaticCaller: 41, ServerErrorsWithoutCaller: 10,
+		ResponseCoverage: ResponseCoverage{"2xx": {Records: 21}, "4xx": {Records: 10}, "5xx": {Records: 16}},
+		Records:          47, Matched: 41, ServerErrors: 16, ClientErrors: 10,
+		Ambiguous: 2, Unmatched: 2, WithoutRoute: 2, Unlocated: 6,
+	}
+	if report.Total != 7 || report.Paired != 5 ||
+		!reflect.DeepEqual(report.Previous, previous) || !reflect.DeepEqual(report.Current, current) {
 		t.Fatalf("%+v", report)
 	}
 	if report.Results[0].Presence != "previous_only" || report.Results[1].Presence != "current_only" || report.Results[1].Match != "parameter_shape" {
@@ -208,7 +221,7 @@ func TestTrafficResponseFilterPreservesTotals(t *testing.T) {
 	}
 	for i := range 3 {
 		r := report.page(mcp.TrafficComparisonRequest{Limit: 1, ResponseCheck: "unlisted", Offset: i})
-		if r.Previous != summary.Previous || r.Current != summary.Current || r.Matched != 3 || len(r.Results) != 1 || r.Results[0].StatusMatches[201] != "unlisted" || r.UnlistedArguments != nil || r.Preflight == nil || r.Preflight.Locations[0].Line != i+1 {
+		if !reflect.DeepEqual(r.Previous, summary.Previous) || !reflect.DeepEqual(r.Current, summary.Current) || r.Matched != 3 || len(r.Results) != 1 || r.Results[0].StatusMatches[201] != "unlisted" || r.UnlistedArguments != nil || r.Preflight == nil || r.Preflight.Locations[0].Line != i+1 {
 			t.Fatal(r)
 		}
 		if i < 2 && (r.Next["response_check"] != "unlisted" || r.Next["offset"] != i+1) || i == 2 && r.Next != nil {

@@ -2,7 +2,7 @@ import { useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
 import { api, ApiError, type ReceiptRef } from "@/lib/api";
-import { checkStatus, contractDecision, explainEvidence, explainHold, recordedDecision, type RecordedDecision } from "@/lib/release";
+import { checkStatus, compareConsumerCommits, contractDecision, explainEvidence, explainHold, recordedDecision, testedCommits, type RecordedCheck, type RecordedDecision } from "@/lib/release";
 import { extractErrorMessage, formatTimestamp } from "@/lib/utils";
 
 function count(n: number, label: string) {
@@ -130,6 +130,50 @@ function Decision({ receipt, review, published }: { receipt: ReceiptRef; review:
   return <Evidence {...data} receipt={receipt} contract={data.doc.interfaces?.[0]?.contract_id} />;
 }
 
+function ConsumerChecks({ checks, consumer }: { checks: RecordedCheck[]; consumer: string }) {
+  const [input, setInput] = useState("");
+  const result = compareConsumerCommits(checks, input);
+  const canCompare = checks.every(check => testedCommits(check).length > 0);
+  return <div className="mt-2 space-y-2">
+    {checks.map(check => {
+      const { statement } = check;
+      const commits = testedCommits(check);
+      return <details key={statement.verification_key}>
+        <summary className="cursor-pointer text-accent">Signed check · {statement.report_sha256.slice(0, 12)}</summary>
+        <dl className="mt-2 space-y-1">
+          <dt>Consumer commits reported by the signer</dt>
+          <dd className="space-y-1 font-mono text-[11px] text-t1">
+            {commits.length ? commits.map(sha => <p key={sha}>{sha}</p>) : "Unknown"}
+          </dd>
+          <dt>Report SHA-256</dt>
+          <dd className="font-mono text-[11px] text-t1">{statement.report_sha256}</dd>
+          <dt>Verification key</dt>
+          <dd className="font-mono text-[11px] text-t1">{statement.verification_key}</dd>
+        </dl>
+      </details>;
+    })}
+    {canCompare ? <details>
+      <summary className="cursor-pointer text-accent">Compare deployed commits</summary>
+      <label className="mt-2 block">
+        Current {consumer} commits, one per line
+        <textarea value={input} onChange={event => setInput(event.currentTarget.value)}
+          className="mt-1 block w-full rounded-md border border-line bg-bg-raised p-2 font-mono text-t1"
+          autoComplete="off" spellCheck={false} autoCapitalize="off" rows={3} />
+      </label>
+      <div className="mt-2" role="status">
+        {!result ? "This comparison stays in your browser." : result.invalid
+          ? <p className="text-amber">Use full lowercase Git hashes.</p>
+          : result.missing.length
+            ? <div className="text-amber">Missing from at least one signed check
+              {result.missing.map(sha => <p key={sha} className="font-mono">{sha}</p>)}
+            </div>
+            : <p className="text-t1">Every signed check lists {count(result.total, "entered commit")}.</p>}
+      </div>
+    </details> : <p className="text-amber">Consumer revisions unknown for one or more checks.</p>}
+    <p>Verify the receipt with the consumer’s trusted public key and original report before rollout.</p>
+  </div>;
+}
+
 function Evidence({ doc, raw, receipt, contract }: { doc: RecordedDecision; raw: string; receipt: ReceiptRef; contract?: string }) {
   const [limit, setLimit] = useState(8);
   const [filter, setFilter] = useState("");
@@ -169,18 +213,7 @@ function Evidence({ doc, raw, receipt, contract }: { doc: RecordedDecision; raw:
         <Link className="font-medium text-accent hover:underline" to={"/services/" + encodeURIComponent(o.consumer_id)}>{o.consumer}</Link>
         {" · "}{o.response ?? "No response"}
         {o.response && (o.authenticated_by ? " · key " + o.authenticated_by.key_id.slice(0, 8) : " · No verified key")}
-        {o.attestations?.map(({ statement }) => (
-          <details key={statement.verification_key} className="mt-1">
-            <summary className="cursor-pointer text-accent">Signed check · {statement.report_sha256.slice(0, 12)}</summary>
-            <dl className="mt-1 space-y-1">
-              <dt>Report SHA-256</dt>
-              <dd className="font-mono text-[11px] text-t1">{statement.report_sha256}</dd>
-              <dt>Verification key</dt>
-              <dd className="font-mono text-[11px] text-t1">{statement.verification_key}</dd>
-            </dl>
-            <p className="mt-2">Verify the download with the consumer’s public key and original report.</p>
-          </details>
-        ))}
+        {!!o.attestations?.length && <ConsumerChecks checks={o.attestations} consumer={o.consumer} />}
       </li>)}
     </ul>}
     <div className="space-y-1 text-amber">

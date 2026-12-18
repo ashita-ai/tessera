@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -17,7 +18,10 @@ import (
 const recentLimit = 100
 
 type History struct {
+	completed  map[string]routeComparison
+	window     string
 	pending    []RouteReplay
+	audit      []RouteReplay
 	Unchecked  *UncheckedRoutes   `json:"unchecked_routes,omitempty"`
 	Routes     HistoryRouteSearch `json:"route_search"`
 	Head       string             `json:"head_commit"`
@@ -37,6 +41,8 @@ type HistoryExample struct {
 }
 
 type HistoryEntry struct {
+	NewSDKRoutes        int `json:"new_sdk_routes,omitempty"`
+	routeCandidate      bool
 	ErrorBranches       int            `json:"go_error_branch_changes,omitempty"`
 	SharedComponents    int            `json:"shared_component_gaps,omitempty"`
 	ChangedTypes        int            `json:"changed_response_types,omitempty"`
@@ -65,6 +71,10 @@ type HistoryEntry struct {
 // Only timestamps and object IDs leave Git. Subjects can contain information
 // about other projects in a monorepo.
 func RecentHistory(ctx context.Context, dir, head string) (*History, error) {
+	return recentHistory(ctx, dir, head, nil)
+}
+
+func recentHistory(ctx context.Context, dir, head string, prior *History) (*History, error) {
 	if head == "" {
 		head = "HEAD"
 	}
@@ -73,6 +83,17 @@ func RecentHistory(ctx context.Context, dir, head string) (*History, error) {
 		fmt.Sprintf("--max-count=%d", recentLimit+2), head, "--").Output()
 	if err != nil {
 		return nil, err
+	}
+	// Re-enumerate the entire bounded window. Deepening a shallow clone
+	// can change the available parents without changing HEAD.
+	completed := make(map[string]routeComparison)
+	if prior != nil && prior.window != "" && prior.window == string(data) {
+		if prior.Routes.Checked == min(prior.Routes.Candidates, historyRouteLimit) {
+			return prior, nil
+		}
+		// Some full route checks timed out. Keep only completed comparisons
+		// from this same first-parent window when retrying the rest.
+		maps.Copy(completed, prior.completed)
 	}
 	var commits []HistoryEntry
 	for line := range strings.Lines(string(data)) {
@@ -90,7 +111,7 @@ func RecentHistory(ctx context.Context, dir, head string) (*History, error) {
 	if len(commits) == 0 {
 		return nil, errors.New("missing local Git history")
 	}
-	h := &History{Head: commits[0].Head, Entries: []HistoryEntry{}, Truncated: len(commits) > recentLimit+1}
+	h := &History{completed: completed, Head: commits[0].Head, Entries: []HistoryEntry{}, Truncated: len(commits) > recentLimit+1}
 	abs, err := filepath.Abs(dir)
 	if err != nil {
 		return nil, err
@@ -126,14 +147,27 @@ func RecentHistory(ctx context.Context, dir, head string) (*History, error) {
 		compared = append(compared, e)
 	}
 	if len(compared) > 0 {
-		h.Routes, h.pending = reviewHistoryRoutes(ctx, dir, batch, compared)
+		h.Routes, h.pending = reviewHistoryRoutes(ctx, dir, batch, compared, completed)
 	}
 	for _, e := range compared {
+		if !e.routeCandidate {
+			h.audit = append(h.audit, RouteReplay{Commit: e.Head, ExpectedBase: e.Base})
+		}
 		if e.Error != "" || e.Invalid > 0 || e.SharedComponents > 0 || e.Issues > 0 || e.ResponsesUnresolved > 0 {
 			h.Incomplete++
 		}
 		if e.Summary != "" {
 			h.Entries = append(h.Entries, e)
+		}
+	}
+	// A partial enumeration or an unavailable filter must be retried.
+	if len(compared) == len(window)-1 && h.Routes.Unscreened == 0 {
+		h.window = string(data)
+		for _, e := range h.Entries {
+			if e.Error != "" {
+				h.window = ""
+				break
+			}
 		}
 	}
 	return h, nil

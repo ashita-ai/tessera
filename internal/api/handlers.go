@@ -478,6 +478,11 @@ func (s *Server) handleCheckService(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
+	if r.URL.Query().Get("view") == "compact" {
+		for i := range res.Changes {
+			res.Changes[i].RawSpec = ""
+		}
+	}
 	writeJSON(w, http.StatusOK, res)
 }
 
@@ -507,6 +512,10 @@ func (s *Server) handlePublishService(w http.ResponseWriter, r *http.Request) {
 		status = http.StatusCreated
 	} else if res.Action == "proposal_created" {
 		status = http.StatusAccepted
+	}
+	if r.URL.Query().Get("view") == "brief" {
+		writeJSON(w, status, res.Brief())
+		return
 	}
 	writeJSON(w, status, res)
 }
@@ -684,6 +693,14 @@ func (s *Server) handleAcknowledgeChangeSet(w http.ResponseWriter, r *http.Reque
 		writeErr(w, err)
 		return
 	}
+	writeResponseResult(w, r, result)
+}
+
+func writeResponseResult(w http.ResponseWriter, r *http.Request, result coordinator.ResponseResult) {
+	if r.URL.Query().Get("view") == "brief" {
+		writeJSON(w, http.StatusOK, result.Brief())
+		return
+	}
 	writeJSON(w, http.StatusOK, result)
 }
 
@@ -704,15 +721,12 @@ func (s *Server) handleForcePublishChangeSet(w http.ResponseWriter, r *http.Requ
 		writeErr(w, domain.InvalidInput("reason is required for force-publish"))
 		return
 	}
-	cs, published, err := s.coordinator.ForcePublishChangeSet(r.Context(), r.PathValue("id"), in.Actor, in.Reason)
+	result, err := s.coordinator.ForcePublishResult(r.Context(), r.PathValue("id"), in.Actor, in.Reason)
 	if err != nil {
 		writeErr(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"changeset":           cs,
-		"published_contracts": published,
-	})
+	writeResponseResult(w, r, result)
 }
 
 // Only the current producer team or an administrator may replace or

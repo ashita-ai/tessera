@@ -134,7 +134,14 @@ tessera mcp --local . --server https://tessera.internal --environment production
 
 `--print-config` writes `--server` and `--environment` into the JSON arguments and omits `--api-key` so secrets stay out of client config files. Set `TESSERA_API_KEY` in the MCP client environment when the server requires authentication. Lookups are strictly read-only (`GET`), fail-open if the server is unreachable, and label every consumer by provenance (`local_static`, `server_declared`, `server_observed`, `server_static`).
 
-Tessera requests service and dependency lists by producer and filters locally. It keeps the search text and proposed change on the client. Check the environment and `interface_id` before attributing a server declaration to a local API. Two interfaces can expose the same operation. For observations, the client displays a server contract key or an exact operation already known from the local target. An unresolved trace stays at service scope.
+Tessera requests service and dependency lists by producer and filters locally. It keeps the search text and proposed change on the client. Check the environment and `interface_id` before attributing a server declaration to a local API. Two interfaces can expose the same operation. The compact server views return only matched contract keys for observations. Unresolved traces stay at service scope. With an older server, the client can also recognize an exact operation already known locally.
+
+For a local `tessera_plan` with `--server`, check the target in this order.
+
+1. Read `server_consumers` for links to the operation. A `review_trigger` identifies a consumer condition on a particular active declaration.
+2. Read `registered_conditions` and `conditions` separately. This counts rules, which can include a consumer that only calls another operation on the same interface. Its rule can still require review. A missing count means the scope could not be confirmed. Follow `next_offset` with `expected_plan` for more rows in both lists.
+3. Pass `preview_arguments` to `tessera_preview_operation` on the **same server**. This sends the operation and pins the active contract ID. Compare the returned environment and interface with the checkout. The match only establishes a shared key. The local source may differ. When the key is ambiguous or unavailable, pass `inspect_arguments` to `tessera_inspect_service` and resolve the interface first.
+4. Check the complete candidate for the publication decision. A break can require approvals even with zero registered rules. A multi-operation edit can activate more conditions.
 
 Search and operation filters apply before the 200-row per-producer limit. Check `unknowns` and `server_status.gaps` for missing evidence, including responses over 2 MiB. A static or observed wildcard means the operation is unknown. A declared wildcard covers the declared scope.
 
@@ -334,13 +341,13 @@ This analysis recognizes selected single-topic C# Confluent and Kotlin Kafka con
 
 ### Find a removed HTTP registration
 
-1. Inspect `history.route_search`. Tessera looks for disappearing routes in changed Go, Java, JavaScript, TypeScript and Python files. Changes to Go error branches, literal response keys or their JSON types can also trigger a check, as can removed or newly optional fields in a tagged struct. A declaration alone cannot establish that a route uses the type. Tessera compares both service snapshots for up to three of the newest candidate pairs. A move within one service can leave the same route available.
+1. Inspect `history.route_search`. Tessera looks for disappearing routes in Go, Java, JavaScript, TypeScript, Python and Rust. It also checks for a new route and a potential client edit in different files, even when both files are new. Changes to Go error branches, literal response keys or their JSON types can also trigger a check, as can removed or newly optional fields in a tagged struct. A declaration alone cannot establish that a route uses the type. Tessera compares both service snapshots for up to three of the newest candidate pairs. A move within one service can leave the same route available.
 2. Compare `checked_pairs` with `candidate_pairs`. If `limited` is true, some checks were skipped. Zero candidates with `limited: true` means the search was unavailable. The search has an 18-second budget inside the history deadline, with limits of 4,096 file versions, 2 MiB per file and 64 MiB total.
 3. Look for `recent_history.unchecked_routes` in preflight or `history.unchecked_routes` on the first history page. It holds unverified commit pairs separately from findings. Pass the first `preflight_arguments` item directly to `tessera_preflight`. It selects a commit and verifies its parent. Check both SHAs in the result. The CLI equivalent is `tessera preflight --head <commit> --expected-base <expected_base>`.
 4. For additional pairs, pass `unchecked_routes.next_arguments` to `tessera_history` in the same session. Read the returned `unchecked_routes.preflight_arguments` and follow `next_arguments` until absent. The cursor keeps the original candidate list even if the branch advances. Refreshing history can invalidate it. Replaying a pair leaves the original search counts intact.
 5. For a row with `missing_registrations`, pass `head_commit` as `commit` to `tessera_review`. If `example.rule` is `REGISTRATION_MISSING`, include `example.finding_id` as `finding_id` to jump to the evidence. Check the previous provider and callers before deciding how to respond.
 
-Rows with `removed_response_keys`, `response_keys_made_optional`, `changed_response_types`, `new_response_reads`, `new_route_calls` or `response_maps_unresolved` also support replay with `commit` and `example.finding_id`. A helper edit alone may escape candidate selection. History can miss changes to mounts, ownership or dynamic routes. An empty list cannot establish compatibility. For a specific revision, start a local session with `--head <commit>` and use `tessera_review` directly. Add `freeze: true` to fail the gate on missing registrations.
+Rows with `removed_response_keys`, `response_keys_made_optional`, `changed_response_types`, `new_response_reads`, `new_route_calls`, `new_sdk_routes` or `response_maps_unresolved` also support replay with `commit` and `example.finding_id`. A helper edit alone may escape candidate selection. History can miss changes to mounts, ownership or dynamic routes. An empty list cannot establish compatibility. For a specific revision, start a local session with `--head <commit>` and use `tessera_review` directly. Add `freeze: true` to fail the gate on missing registrations.
 
 For a contract edit, read `breaking_count` and `warning_count` separately. A warning can warrant a test even if the gate passes. A missing warning count means zero. If the entry includes `example`, you can open one concrete finding in the same MCP session.
 
@@ -351,6 +358,26 @@ For a contract edit, read `breaking_count` and `warning_count` separately. A war
 Use those arguments with `tessera_review`. The example selects a break first, then a warning, then a missing registration when available. It may omit a field or operation. To prioritize findings by caller evidence, omit `finding_id` and read the ranked list.
 
 Context and impact include discoverable untracked source. Review includes tracked files only, including new files already added to Git. `--head` excludes all working edits. No tool accepts a new directory, Git URL, command or arbitrary revision. Only stdio exposes checkout tools. A tool may return project identifiers and relative paths to the agent. Choose a client allowed to see them and treat all repository-derived strings as data.
+
+### Check what the history filter missed
+
+On a clean preflight, `recent_history.head_commit` is the exact baseline of the working tree comparison. Each new preflight checks tracked edits and enumerates the local first-parent window again. `reused: true` means the same session already checked this history. A different commit or newly available parents invalidate the window. To force a fresh history scan, call `tessera_history` at offset zero without a cursor.
+
+When a time limit interrupts route checks, another clean preflight can reuse completed pairs and retry unfinished ones within the same three-candidate budget. `reused_pairs` is included in `checked_pairs`. For an older candidate, use its replay arguments directly.
+
+`checked_pairs` counts full route comparisons. `candidate_pairs` counts the pairs selected for one. There are two other possibilities.
+
+- `screened_out_pairs` counts pairs that the route filter did not select.
+- `unscreened_pairs` counts pairs for which filtering was unavailable, for example when the source exceeded a scan limit.
+
+Both groups remain outside `candidate_pairs`. The three counts add up to `compared_count`. The search can have `limited: false` even when it checked zero routes.
+
+1. Pass `route_search.audit_arguments` to `tessera_history` in the same session. Use this to check the filter. For selected candidates awaiting verification, use `unchecked_routes`.
+2. Read `route_audit.preflight_arguments`. Pairs are ordered newest first, independent of finding severity. Use `route_audit.next_arguments` for the next page. You can also set a zero-based `offset` with the returned cursor.
+3. Pass an item to `tessera_preflight` or `tessera_review`. Verify both commits and check `coverage.route_check` in the review. A failed contract comparison can coexist with useful route evidence.
+4. Record unavailable reviews separately. When measuring missed alerts, check every skipped pair in a bounded window or choose offsets before reading the findings. Checking only the newest pairs can miss a change deeper in the history.
+
+Agreement with full review measures the filter. Both checks can still miss runtime behavior. Confirm important cases against the code and exercise the old and new deployments.
 
 ### Trace a line of code
 
@@ -428,7 +455,23 @@ The comparison pairs identical service and route labels against one source snaps
 
 Groups with the largest 5xx counts in either window come first, followed by 4xx. Use `next_arguments` to page without resending the counts. For an unchanged control, call `tessera_context` with `{"traffic_id":"RETURNED_ID","query":"GET /orders"}`. This filters source matches by substring. Check the exact operation and producer. Window totals always cover the entire input. Pass `preflight_arguments` to `tessera_preflight` for this page's error sites or the selected control. Check the deployed revision independently.
 
-Compare `responses_checked` with `matched` in each window. Both count records. A low number of `responses_unlisted` means little when only a few records had a usable OpenAPI declaration. Pass `unlisted_arguments` to `tessera_context` to find exceptions across all pages. Supply `traffic_id` with `response_check` set to `unverified` to inspect coverage gaps. Filtering by `query` or `response_check` includes `status_matches` when available.
+Read `response_coverage` for a single window or under `previous` and `current`. For each status class, `records` counts all supplied completions, including rows without a route. `checked` counts those with a usable OpenAPI response declaration, including any `unlisted` codes. For example, if all 50 successes were checked and none of 12 server errors were checked, zero exceptions tells you nothing about the 12 errors. Check the denominator for the class you care about. Tessera compares status codes only. It cannot verify response bodies or how much traffic reached your logs.
+
+For a comparison, pass `unchecked_arguments` to `tessera_context` to inspect gaps across pages or `unlisted_arguments` for unexpected statuses. For a narrower check, supply `traffic_id` with `response_check` set to `unverified` for mapped operations missing usable declarations or `fallback` for groups where at least one status used a class range or `default`. The `range` and `default` counts are part of `checked`. Filtering by `query` or `response_check` includes `status_matches` when available. The totals still cover the full windows.
+
+To find active routes that lack a known client, pass `missing_caller_arguments`
+to `tessera_context`. Each window counts matched records without a static caller
+in `without_static_caller` and the 5xx subset in `5xx_without_static_caller`.
+Both omit zeros. Missing route labels, ambiguous matches and unresolved
+requests have separate counts.
+
+For example, combine `caller_check: "missing"` with `response_check: "unchecked"`
+and the `traffic_id` to find requests with neither a local call site nor
+a verified response code. Use `caller_check: "present"` for controls.
+`static_callers` counts distinct local clients with an HTTP call site
+linked to that registration. Several call sites in one client count once.
+The sender of a particular request remains unknown. Check the deployed
+revision and external clients before changing a busy route.
 
 If an operation has `possible_write_count`, repeat the call with `traffic_id` and a `query` for that operation. `possible_writes` lists up to eight places per route that could emit one of the 4xx or 5xx codes in the two windows. Replay a result’s `next_writes_arguments` with `tessera_context` for the next page of that route’s sites. Server errors come first. Use `line` in the registration file unless `file` names a sibling.
 
@@ -482,6 +525,16 @@ One handler may implement several methods, including GET and HEAD. Check each se
 Tessera only looks for imported constants in uniquely named Java files already seen in the service. It reads up to 8 MiB of those files per service. Method calls, object conversions, ambiguous declarations and wildcard imports can leave gaps. Single-file history checks can miss inherited registrations or path constants. Replay a specific commit for a full scan.
 
 When a pinned discovery snapshot exceeds 512 MiB, Tessera retries without common media, font and archive extensions. The same size and entry limits apply. Use the relevant source subtree if the remaining inputs are still too large.
+
+### Find a client to test
+
+Search `tessera_context` by operation or client method. If a service ships matching client code under `sdk/` or `sdks/`, a registration can include `possible_sdk_requests.sites`. Pass a site's `file` and `line` to `tessera_preflight`. Check `definition_line` for the method and, when present, `transport_line` for the helper sending the request. The overview omits these sites. A focused result shows up to four, prioritizing your query.
+
+Use this evidence to select an SDK version for a test. Confirm the configured destination and exercise the method against both server versions. Inspect an unaffected operation and check authorization separately. The location match `possible_sdk_request` adds no callers, usage counts or release obligations.
+
+When a registration disappears, `tessera_review` keeps matching SDK methods from the base revision even if the same change removed them. Follow `REGISTRATION_MISSING` with its `finding_id` to page through `possible_sdk_request` evidence. Call `tessera_repair` with that ID and `tests: true` for up to four `possible_base_sdk_requests.sites`. Check out the base SDK separately and point it at the proposed server. Check both the status and the returned values.
+
+The lookup covers exported Go client methods with extracted relative requests and simple Python and TypeScript client helpers forwarding a path to an HTTP library. The method and path must match one registration in the same service. Dynamic dispatch, base path rewrites and other client layouts may be missing. An invalid API description still requires repair.
 
 ### Trace a generated Python SDK method
 
@@ -582,6 +635,10 @@ A client can switch to a new route while its old route still works. For example,
 
 Run the new client against the old server and assert the response body. Keep one unrelated operation as a control. Try `watch_arguments` in an `any` watch. Look for `new_registration`, candidate call sites and the new registration location. The rollout advisory alone passes a freeze. Check `new_route_calls` in coverage and history. History checks selected pairs and can miss new files and client languages. Replay a specific commit for a full comparison.
 
+A `NEW_SDK_ROUTE` advisory groups changed SDK requests for a newly registered operation on an existing service. Both the registration and request lines must change in different tracked files. A new OpenAPI operation can be compatible while the new SDK still needs a server update. Verify the configured destination and try the updated method against the previous server. Assert the status, object ID and the returned fields the application uses.
+
+Look for `new_sdk_routes` in coverage and history. Use `tessera_repair` with `tests: true` to get up to four `possible_target_sdk_requests.sites`. Page through `tessera_review` with the finding ID for the rest. SDK matches alone add no application callers and never block a release.
+
 ### Test a new client against the previous server
 
 `GO_RESPONSE_READER_FIRST` links a newly detected JavaScript or TypeScript read to a top-level key added to a Go response in the same comparison. Trace `evidence[].candidate_read` from `call` through `possible_read` to `key`. These locations all refer to the updated code. The outer `base` points to the previous response. `new_response_reads` counts distinct client services and fields per route. Tessera samples one read for each pair. Check fallback behavior explicitly.
@@ -654,6 +711,24 @@ To find existing tests, pass `{"tests":true}` to `tessera_repair` or run `tesser
 
 Check each candidate’s `basis`. A JavaScript `suite_title` or `test_title` and a standalone `route_literal` can help locate tests. Within each file Tessera prefers a `method_call` such as `client.get("/books")` or an adjacent `method_and_path` pair. A Java `new Request` carries `role: request_constructor`. A recognized Mock Service Worker handler carries `role: mock_handler`. Neither establishes that a request ran. Read the assertion and run the test before claiming coverage.
 
+For an OpenAPI response enum expansion, `tests: true` can also return
+`base_decoder_candidates`. Open these locations at **`base_commit`**,
+even if the same PR already regenerated the SDK. Follow `model_line` to
+the old response class, `field_line` to the nested field and `enum_line`
+to the permitted strings. Run the old reader on complete responses with
+an old value and the new one. A passing producer test can coexist with
+an old client that rejects the response.
+
+This search requires a named JSON success response, the same model name,
+the exact field path including arrays, and the same set of old strings.
+It covers simple Pydantic classes and literal string enums in one Python
+file. Generated types can be unused or shared across endpoints. Check
+the actual client and its installed version independently. No caller or
+release condition is inferred. The base search screens up to 8,192 Python
+files outside recognized tests, 1 MiB each and 64 MiB total, and parses
+up to 4 MiB of candidate files. Check `base_decoder_search.skipped_files`
+and `other_base_decoders`. A focused request returns up to three matches.
+
 For Python, `pytest_base_url` combines a request path with a FastAPI or Starlette test client's base URL. Inspect `fixture.file` at `client_line` and `prefix_line`. Supported prefixes include literal URLs and simple directory maps in local or inherited fixtures. A `pytest_template` matches a simple formatted segment such as `{book.id}` to one path parameter among the selected routes. Verify its actual value.
 
 `asserted_status` gives an expected status from an equality check on the request result. `assertion_line` points to the new response enum literal in an assertion that names that result or a direct JSON binding. Check what the assertion means and whether the server can actually send the value on that operation. A generated model can reject a payload the server never emits.
@@ -717,6 +792,13 @@ EOF
 ```
 
 ## Read the brief
+
+Start with `coverage.contracts_compared`. It counts contract files for
+which both versions were compared, even if there were no differences.
+`contracts` also counts additions, removals and invalid inputs. Inspect
+`contracts_added`, `contracts_removed` and `invalid_contracts` to tell those
+apart. With zero comparisons a passing gate can still report source checks.
+Older clients may omit the count. Treat missing coverage as unknown.
 
 `tessera review --format brief` returns the same versioned JSON as the local review tool for the same comparison. In `tessera explore`, choose **Review changes** and **Copy brief for agent**. The browser includes HTTP registration checks after you choose **Check HTTP routes**. Check `coverage.route_check` on a pasted brief.
 
@@ -805,11 +887,33 @@ dependency records and rules. Live call counts can move between pages.
 | Section | What to check |
 |---|---|
 | `summary` | Counts by source and distinct consumers, with those holding release conditions first. A single caller can have several links. |
+| `agreements` | Find active operations with known callers and missing declarations or conditions. Narrow by `consumer_id`, `interface_id` or `operation_filter`. |
 | `interfaces` | Active contract ID and compatibility mode per interface. Missing baselines limit what a comparison can establish. |
 | `operations` | Narrow by `interface_id` and optional `operation_filter` substring. Preserve both interface ID and exact key. |
 | `dependencies` | Narrow by `consumer_id` or `operation_filter`. Check status, source, site and declared fields. Unknown operations and wildcards stay visible under filtering. |
 | `conditions` | Check every rule for an `interface_id` or `consumer_id`. A rule on a different operation can cover the entire interface. |
 | `fields` | Use the declaration's `dependency_id` to read all declared fields when `omitted_fields` is positive. |
+
+For example, start with a single link from the service inventory.
+
+```json
+{"service":"orders-api","section":"agreements","limit":1}
+```
+
+Compare `operations_with_callers` with `active_operations`. Two clients of
+one operation give two `specific_links` and one covered operation. A client
+seen in code and traces still counts once. The service totals include all
+active interfaces even when filters narrow the page. Each item gives the
+number of distinct callers for its operation. Undeclared links come first,
+then declarations lacking a condition. Within each group the most shared
+operations come first. Follow `next_arguments` to see more.
+
+Ambiguous matches, wildcards and missing keys stay out of the specific
+links. Check `dependencies` for these rows and `conditions` for broader
+rules. A condition recorded here may have a trigger that does not apply to
+your edit. Use `tessera_preview_operation` for a proposed edit and
+`tessera_release` for a particular transition. Missing callers can reflect
+missing coverage.
 
 A declared `*` covers all operations in scope. A static link with no operation
 only identifies the service. An observed link reports the resolved contract
@@ -849,6 +953,11 @@ An empty catalog cannot establish that no clients read a field.
 {"service":"orders-api","operation":"GET /orders/{id}","response_field":"currency"}
 ```
 
+Compare `active_specific_callers` with `reviews_if_breaking`. A consumer can
+require review because of a wildcard or a condition on the interface.
+Stale links, unverified dependencies and observations with no calls also
+stay outside the active count. Check `verify_usage` before relying on a site.
+
 The first page compares two scenarios using the server's review logic.
 
 - `if_breaking` includes possible callers, except when a valid declaration
@@ -863,6 +972,12 @@ The first page compares two scenarios using the server's review logic.
 - `section: "evidence"` shows links for the selected operation, including
   exclusions. Check `match` for ambiguous routes and wildcards. Server and
   client counts can overlap. Keep anonymous traffic separate.
+- `observed` can come from a client naming its peer. `trace_linked` means
+  at least one server span for this operation matched that client's span
+  in the same trace. If `server_calls` is 20 and `linked_server_spans` is
+  3, the remaining 17 `unconfirmed_server_spans` still need investigation.
+  Check trace propagation and sampling before looking for new consumers.
+  A link cannot establish which fields a client reads or who authorized it.
 
 Copy `preview_id` into `expected_preview` when switching sections for the
 same scenario. Follow `next_arguments` for more rows. Restart after
@@ -879,7 +994,105 @@ Before rollout, call `tessera_release` with `{"section":"current","contract_id":
 
 For this check, supply `"from_contract_ids":["DEPLOYED_ID"]` from the last successful deployment for each changed interface and `"initial_interfaces":["NAME"]` for each first publication. Omit unused arrays. Cover the entire publication once. If `deployment_baselines_checked` is false, the result only describes registry state. On `RELEASE_BASELINE_MISMATCH`, stop and compare the actual deployed version with the target. Never substitute the candidate's recorded baseline to make a check pass.
 
+Check `caller_changes` in `section: "current"` or on the first page of `section: "rollout"`. A compatible change may have a new caller even when no approval is outstanding. `new_links` counts specific consumer, interface and operation combinations. `increased_unconfirmed` counts operations with more unpaired server spans. Use the deploy job's [caller freeze](ci-cd.md#hold-for-callers-discovered-after-review) to enforce those checks.
+
+For the full list, use `section: "callers"` with `contract_id`, `expected_sha256` and the same deployment baselines. Tessera selects the direct review if one exists. Check `proposal` and `review_sha256` before using its results. Each `new_link` names the consumer and operation. `unconfirmed_increased` compares server counts on one operation. `missing_span_split` means the receipt lacks comparable counts. Follow `next_arguments` unchanged and restart after `CALLER_COMPARISON_CHANGED`. An empty page cannot establish that a rollout was approved.
+
+#### Find callers without a condition
+
+Use `tessera_release` with `section: "agreements"`, `contract_id`, `expected_sha256` and the actual deployment baselines. This includes existing active links as well as new ones for operations in scope. Check the least protected links first.
+
+1. A missing `declaration_id` means the registry found no matching active declaration on that specific link. Check the evidence in `sources` and confirm usage with the consumer.
+2. A declaration without a `condition_id` records a dependency. A compatible change can proceed without this consumer's approval under the default policy.
+3. A `condition_id` identifies an applicable requirement. Check the live review for its outcome. The same consumer's condition on a different link cannot fill this gap.
+
+`trace_linked` indicates a confirmed server span. Multiple sources for one link count once. Missing instrumentation, unknown operations and ambiguous routes can leave consumers outside this list. Follow `next_arguments` to page through links. Use `release gate --require-caller-conditions` for enforcement.
+
+#### Diagnose a skipped release
+
+Suppose production runs A, the registry published B without a field, and C
+only adds an optional field. A check of B → C misses what the consumer
+loses in A → C. After a baseline mismatch, pass the same pins to
+`tessera_release` with `section: "transition"`.
+
+```json
+{"section":"transition","contract_id":"C_ID","from_contract_ids":["A_ID"],"expected_sha256":"C_RECEIPT_SHA256"}
+```
+
+Compare `from_contract_id` with `reviewed_from_contract_id` on each
+interface. Inspect `findings`, `consumers`, `coverage_gaps` and
+`evidence.rows`. Each list is paged at the same offset. Counts cover
+the whole comparison. Follow `next_arguments` unchanged. Restart at
+the first page if the evidence changes. Only interfaces published
+together are compared. The comparison uses today's dependency records
+and the supplied deployment IDs. It cannot recover unrecorded clients
+or establish which builds are running.
+
+Keep the release on hold when the baselines differ, even with zero
+breaks. `publication_decision` records the earlier decision.
+`blocking_consumers` counts consumers whose review the direct step
+would require. This diagnostic grants no approval and never changes
+the receipt or the deployment gate.
+
+For an active publication the producer can [open a separate rollout
+review](ci-cd.md#review-a-direct-rollout) for the same bytes. Give the
+producer the proposed step, evidence and `scope_sha256` from the preview.
+After a review opens, check its decisions with the same deployment pins.
+
+```json
+{"section":"rollout","contract_id":"C_ID","from_contract_ids":["A_ID"],"expected_sha256":"C_RECEIPT_SHA256"}
+```
+
+Inspect `scope_current`, `outstanding` and each consumer's response.
+If scope changed, repeat the preview. Follow `next_arguments` for the
+remaining decisions. Distinguish the immutable proposal checksum used for
+signing from `review_sha256`, which also covers the latest responses.
+Even a complete set of decisions requires a live gate with independent
+deployment pins. MCP cannot grant approval.
+
 If `next_action.signed_check` is present, retain the exact consumer ID, `proposal` reference, `previous_response_id` and `verification_keys`. Check scope and identify the consumer tests. For `verify_signed_check`, collect the signed outputs from the consumer's test job. The owner can [verify them offline](ci-cd.md#require-signed-consumer-checks) before deciding. Never put private keys in tool arguments or messages. A signed assertion says what the signer reported. It cannot establish the adequacy of the tests or grant approval.
+
+### Which deployed builds lack a signed check?
+
+Take the producer baselines and **all** active commits for one consumer
+from the deployment system. Include both revisions during a rolling update.
+Ask `tessera_release` for up to 32 distinct full Git hashes per call.
+
+```json
+{
+  "section": "readers",
+  "contract_id": "C_ID",
+  "from_contract_ids": ["A_ID"],
+  "consumer_id": "CHECKOUT_ID",
+  "consumer_commits": [
+    "1111111111111111111111111111111111111111",
+    "2222222222222222222222222222222222222222"
+  ]
+}
+```
+
+Check `status` first. For `missing_commits`, compare each build's
+`signed_checks` with `required_checks`. Each distinct required public key
+must cover each commit. `example_missing_key` identifies one job to check.
+An absent commit means the result is unknown. A block, pending response,
+stale review or held publication gets no credit. An unsigned approval or
+absence of an obligation gives no build evidence.
+
+These counts reflect the signed claims. MCP cannot inspect the consumer’s
+local report. To check for a distinct passing test per deployed build,
+verify the original report with [`--junit-per-commit`](ci-cd.md#require-a-passing-case-per-deployed-build)
+and independently supplied consumer commit pins.
+
+Once a rollout review opens, this lookup uses its latest decisions. The
+`obligations` section always describes the original receipt. To detect
+a change between calls, pin `expected_sha256` to the publication digest
+and `expected_status` to the rollout's `review_sha256` or `"none"` if
+there should be no rollout review.
+
+`all_recorded` applies only to the supplied builds and the keys in the
+registry. Other consumers can still block deployment. Independently
+[check keys, reports and deployed versions](ci-cd.md#check-the-consumer-versions-in-production)
+in the deployment gate.
 
 ### Keep proposal bodies out of routine checks
 
@@ -888,6 +1101,37 @@ They return an empty `raw_spec` while preserving the diff, requirements
 and migration steps. Clients that read the original text must pass
 `compact: false` on a full response. The check still takes a complete
 candidate as input.
+
+For a smaller `tessera_check_contract` response, pass `summary_only: true`.
+
+When a route disappears, check `breaking_coverage` even if `safe_to_ship` is true.
+A caller on another operation can leave a breaking edit without a reviewer.
+Set `require_breaking_callers: true` to hold the dry run for any operation
+without a specific active link or any unscoped break. `requires_proposal`
+still reports the registry's decision. A missing caller can require more
+investigation even when there is nobody to ask for approval.
+
+For a published version, request `tessera_release` with `section: "missing_callers"`,
+the contract ID and the actual deployment baselines. Follow `next_arguments`.
+Each row identifies a breaking operation without a specific link or a finding
+without a resolved operation. A declared wildcard can trigger review across
+the interface while leaving this list unchanged. Use
+`release gate --require-breaking-callers` to enforce the same coverage at
+deployment time. A single known caller cannot establish complete coverage.
+Read `interfaces` for every baseline ID and candidate SHA-256. The first
+five findings prioritize breaks. The first five consumers prioritize
+blockers and signed conditions. With `include_evidence: true` the evidence
+sample also stops at five. Check `omitted_findings`, `omitted_consumers` and
+`evidence.omitted_rows`. Repeat without `summary_only` for details and
+compare `check_token` to ensure the decision still matches. To keep a
+large local file out of the conversation, use [`tessera check -f brief`](ci-cd.md#publish-the-exact-reviewed-change)
+from the checkout. Both checks upload the full candidate to the server.
+For one tracked spec, pass the preflight's `base_commit` and `head_commit`
+to [`check --base … --head …`](ci-cd.md#carry-a-git-comparison-into-the-registry).
+The CLI compares `baseline_source_sha256` with the Git base and reads the
+candidate at the selected commit. A different active source means the
+local review and server decision cover different inputs. Resolve the
+discrepancy before submitting.
 
 For pending work, request `summary_only: true` and follow `next_arguments`
 unchanged. Each page returns eight headers by default. The cursor works

@@ -48,6 +48,7 @@ type ReleaseDocument struct {
 	Obligations     []Obligation       `json:"obligations"`
 	CoverageGaps    []string           `json:"coverage_gaps,omitempty"`
 	Evidence        ReleaseEvidence    `json:"evidence"`
+	Rollout         *RolloutScope      `json:"rollout,omitempty"`
 }
 
 type ReleaseInterface struct {

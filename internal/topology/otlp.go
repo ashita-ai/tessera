@@ -69,6 +69,7 @@ type spanInfo struct {
 
 type metricBucket struct {
 	calls     int64
+	linked    int64
 	errors    int64
 	latencies []float64
 	firstSeen time.Time
@@ -178,7 +179,12 @@ func (r *OTLPReceiver) IngestRequest(ctx context.Context, req *coltracepb.Export
 				}
 				spans = append(spans, info)
 				if info.key.spanID != "" && info.kind == tracepb.Span_SPAN_KIND_CLIENT {
-					clients[info.key] = info
+					// A duplicate parent ID in this batch cannot select a unique client.
+					if _, duplicate := clients[info.key]; duplicate {
+						clients[info.key] = spanInfo{}
+					} else {
+						clients[info.key] = info
+					}
 				}
 			}
 		}
@@ -306,16 +312,23 @@ func (r *OTLPReceiver) ingestSpans(ctx context.Context, spans []spanInfo, client
 		return key, nil
 	}
 
-	recordCall := func(caller nodeRef, fallback string, service nodeRef, operation string, durationMs float64, failed bool, at time.Time) {
+	recordCall := func(caller nodeRef, fallback string, service nodeRef, operation string, durationMs float64, failed bool, at time.Time, linked bool) {
 		if caller == service {
 			return
 		}
 		key := edgeKey{consumer: caller, producer: service, producerKind: domain.NodeService, op: firstNonEmpty(operation, fallback, "*")}
-		bucketFor(edges, key).add(durationMs, failed, at)
+		b := bucketFor(edges, key)
+		b.add(durationMs, failed, at)
+		if linked {
+			b.linked++
+		}
 	}
 
-	// Pass 1: SERVER spans -> record ObservedOperations & correlate with parent CLIENT span
-	for _, sp := range spans {
+	// Record the server observations before exposing pending parents to
+	// concurrent client batches. A failed write must never credit a link
+	// against some other observation of the same operation.
+	for i := range spans {
+		sp := &spans[i]
 		if sp.kind != tracepb.Span_SPAN_KIND_SERVER {
 			continue
 		}
@@ -331,53 +344,6 @@ func (r *OTLPReceiver) ingestSpans(ctx context.Context, spans []spanInfo, client
 			b := bucketFor(ops, k)
 			b.add(sp.durationMs, sp.isError, sp.endTime)
 		}
-		if sp.parent.spanID != "" {
-			if parent, ok := clients[sp.parent]; ok {
-				correlatedClientSpans[parent.key] = true
-				recordCall(parent.service, parent.operationKey, sp.service, sp.operationKey, sp.durationMs, sp.isError, sp.endTime)
-			} else if parent, result := r.pending.match(sp, true, time.Now()); result == matched {
-				recordCall(parent.service, parent.operation, sp.service, sp.operationKey, sp.durationMs, sp.isError, sp.endTime)
-			}
-		}
-	}
-
-	// Pass 2: Uncorrelated CLIENT & PRODUCER spans (services, databases, queues, external APIs)
-	for _, sp := range spans {
-		isClient := sp.kind == tracepb.Span_SPAN_KIND_CLIENT || sp.kind == tracepb.Span_SPAN_KIND_PRODUCER
-		if !isClient || correlatedClientSpans[sp.key] {
-			continue
-		}
-		if sp.kind == tracepb.Span_SPAN_KIND_CLIENT {
-			server, result := r.pending.match(sp, false, time.Now())
-			switch result {
-			case deferredPeer:
-				continue
-			case matched:
-				recordCall(sp.service, sp.operationKey, server.service, server.operation, server.durationMs, server.isError, server.endTime)
-				continue
-			}
-		}
-		if sp.peerService == (nodeRef{}) || sp.peerService == sp.service {
-			continue
-		}
-		op := firstNonEmpty(sp.peerOperation, sp.operationKey, "*")
-		if incompleteHTTPPeer(sp) {
-			op = "*"
-		}
-		pKind := sp.peerKind
-		if pKind == "" {
-			pKind = domain.NodeService
-		}
-		if pKind == domain.NodeService && sp.protocol == domain.ProtocolOpenAPI {
-			resolved, err := resolveRoute(sp.peerService, op)
-			if err != nil {
-				return nil, err
-			}
-			op = resolved
-		}
-		ek := edgeKey{consumer: sp.service, producer: sp.peerService, producerKind: pKind, op: op}
-		b := bucketFor(edges, ek)
-		b.add(sp.durationMs, sp.isError, sp.endTime)
 	}
 
 	// Persist ObservedOperations
@@ -404,6 +370,64 @@ func (r *OTLPReceiver) ingestSpans(ctx context.Context, spans []spanInfo, client
 		summary.OperationsRecorded++
 	}
 
+	// Correlate incoming server spans with their parent clients.
+	for _, sp := range spans {
+		if sp.kind != tracepb.Span_SPAN_KIND_SERVER {
+			continue
+		}
+		if sp.parent.spanID != "" {
+			if parent, ok := clients[sp.parent]; ok {
+				if parent.key != sp.parent {
+					continue
+				}
+				correlatedClientSpans[parent.key] = true
+				recordCall(parent.service, parent.operationKey, sp.service, sp.operationKey, sp.durationMs, sp.isError, sp.endTime, sp.linkableServer())
+			} else if parent, result := r.pending.match(sp, true, time.Now()); result == matched {
+				recordCall(parent.service, parent.operation, sp.service, sp.operationKey, sp.durationMs, sp.isError, sp.endTime, sp.linkableServer())
+			}
+		}
+	}
+
+	// Pass 2: Uncorrelated CLIENT & PRODUCER spans (services, databases, queues, external APIs)
+	for _, sp := range spans {
+		isClient := sp.kind == tracepb.Span_SPAN_KIND_CLIENT || sp.kind == tracepb.Span_SPAN_KIND_PRODUCER
+		if !isClient || correlatedClientSpans[sp.key] {
+			continue
+		}
+		parent, exists := clients[sp.key]
+		if sp.kind == tracepb.Span_SPAN_KIND_CLIENT && (!exists || parent.key == sp.key) {
+			server, result := r.pending.match(sp, false, time.Now())
+			switch result {
+			case deferredPeer:
+				continue
+			case matched:
+				recordCall(sp.service, sp.operationKey, server.service, server.operation, server.durationMs, server.isError, server.endTime, server.linkable)
+				continue
+			}
+		}
+		if sp.peerService == (nodeRef{}) || sp.peerService == sp.service {
+			continue
+		}
+		op := firstNonEmpty(sp.peerOperation, sp.operationKey, "*")
+		if incompleteHTTPPeer(sp) {
+			op = "*"
+		}
+		pKind := sp.peerKind
+		if pKind == "" {
+			pKind = domain.NodeService
+		}
+		if pKind == domain.NodeService && sp.protocol == domain.ProtocolOpenAPI {
+			resolved, err := resolveRoute(sp.peerService, op)
+			if err != nil {
+				return nil, err
+			}
+			op = resolved
+		}
+		ek := edgeKey{consumer: sp.service, producer: sp.peerService, producerKind: pKind, op: op}
+		b := bucketFor(edges, ek)
+		b.add(sp.durationMs, sp.isError, sp.endTime)
+	}
+
 	// Persist ServiceDependencies
 	for k, b := range edges {
 		consumer, err := ensureNode(k.consumer, domain.NodeService)
@@ -426,6 +450,7 @@ func (r *OTLPReceiver) ingestSpans(ctx context.Context, spans []spanInfo, client
 			Source:            domain.SourceOTLP,
 			Status:            domain.DepActive,
 			CallCount:         b.calls,
+			LinkedServerSpans: b.linked,
 			ErrorCount:        b.errors,
 			LatencyP50Ms:      p50,
 			LatencyP95Ms:      p95,

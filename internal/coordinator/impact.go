@@ -12,6 +12,7 @@ import (
 )
 
 type consumerEvidence struct {
+	breaking        *BreakingCoverage
 	release         ReleaseEvidence
 	known           map[operationScope]bool
 	hasDependencies bool
@@ -32,7 +33,7 @@ func (c *Coordinator) unknownCallers(breaking bool, evidence consumerEvidence) b
 
 // computeAffectedServices cross-references breaking changes against downstream dependencies
 // (both declared and OTLP-observed) and filters out consumers unaffected by field-level usage.
-func (c *Coordinator) computeAffectedServices(ctx context.Context, producerServiceID string, changes []domain.InterfaceChange, baselines map[string]*domain.Contract) ([]domain.AffectedService, consumerEvidence, error) {
+func (c *Coordinator) computeAffectedServices(ctx context.Context, producerServiceID string, changes []domain.InterfaceChange, baselines map[string]*domain.Contract, proposed proposedOperations) ([]domain.AffectedService, consumerEvidence, error) {
 	var evidence consumerEvidence
 	// Keep the interface on every change. Operation names alone are not
 	// unique across a service's public and internal interfaces.
@@ -94,6 +95,7 @@ func (c *Coordinator) computeAffectedServices(ctx context.Context, producerServi
 		}
 		activeOps.addContract(iface.ID, active)
 	}
+	builder.added = proposed.additions(activeOps)
 	deps = reconcileDependencies(deps, activeOps)
 	observed, err := c.store.ListObservedOperations(ctx, producerServiceID)
 	if err != nil {
@@ -252,6 +254,7 @@ func (c *Coordinator) computeAffectedServices(ctx context.Context, producerServi
 		return out[i].ServiceName < out[j].ServiceName
 	})
 	evidence.release = builder.finish(deps)
+	evidence.breaking = breakingCoverage(all, evidence.release)
 	return out, evidence, nil
 }
 

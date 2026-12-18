@@ -44,7 +44,7 @@ func (s *SQLStore) readContractSummaries(ctx context.Context, ids []any, out map
 	if s.dialect == DialectPostgres {
 		keys = `jsonb_path_query_array(c.operations, '$[*].key')`
 	}
-	query := `SELECT i.service_id, i.id, c.protocol, c.published_at, c.guarantees, ` + keys + `
+	query := `SELECT i.service_id, i.id, c.id, c.protocol, c.published_at, c.guarantees, ` + keys + `
 		FROM service_interfaces i
 		JOIN services s ON s.id = i.service_id
 		JOIN contracts c ON c.id = i.active_contract_id AND c.interface_id = i.id AND c.service_id = i.service_id
@@ -60,7 +60,7 @@ func (s *SQLStore) readContractSummaries(ctx context.Context, ids []any, out map
 		var summary store.ActiveContractSummary
 		var publishedAt, operations string
 		var guarantees sql.NullString
-		if err := rows.Scan(&summary.ServiceID, &summary.InterfaceID, &summary.Protocol, &publishedAt, &guarantees, &operations); err != nil {
+		if err := rows.Scan(&summary.ServiceID, &summary.InterfaceID, &summary.ContractID, &summary.Protocol, &publishedAt, &guarantees, &operations); err != nil {
 			return err
 		}
 		summary.PublishedAt = parseTime(publishedAt)

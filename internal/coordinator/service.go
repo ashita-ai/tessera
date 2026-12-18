@@ -45,21 +45,31 @@ type PublishInput struct {
 	Interfaces      []InterfaceSubmission `json:"interfaces"`
 }
 
+// CheckedInterface records both exact inputs without changing the canonical
+// encoding of a previously exported version 1 release receipt.
+type CheckedInterface struct {
+	ReleaseInterface
+	BaselineSourceSHA256 string `json:"baseline_source_sha256,omitempty"`
+}
+
 // CheckResult is the dry-run compatibility + live-traffic blast-radius verdict (used by PR gates & MCP).
 type CheckResult struct {
-	baselineIDs      map[string]string        // interface name to active contract at the decision, before publication
-	Evidence         *ReleaseEvidence         `json:"evidence,omitempty"`
-	CheckToken       string                   `json:"check_token"`
-	MissingBaselines []string                 `json:"missing_baselines,omitempty"`
-	CoverageGaps     []string                 `json:"coverage_gaps,omitempty"`
-	ServiceID        string                   `json:"service_id"`
-	ServiceName      string                   `json:"service_name"`
-	SafeToShip       bool                     `json:"safe_to_ship"`
-	RequiresProposal bool                     `json:"requires_proposal"`
-	ChangeType       domain.ChangeType        `json:"change_type"`
-	Changes          []domain.InterfaceChange `json:"changes"`
-	AffectedServices []domain.AffectedService `json:"affected_services"`
-	Summary          string                   `json:"summary"`
+	BreakingCoverage  *BreakingCoverage `json:"breaking_coverage,omitempty"`
+	baselineSources   map[string]string
+	CheckedInterfaces []CheckedInterface       `json:"checked_interfaces,omitempty"`
+	baselineIDs       map[string]string        // interface name to active contract at the decision, before publication
+	Evidence          *ReleaseEvidence         `json:"evidence,omitempty"`
+	CheckToken        string                   `json:"check_token"`
+	MissingBaselines  []string                 `json:"missing_baselines,omitempty"`
+	CoverageGaps      []string                 `json:"coverage_gaps,omitempty"`
+	ServiceID         string                   `json:"service_id"`
+	ServiceName       string                   `json:"service_name"`
+	SafeToShip        bool                     `json:"safe_to_ship"`
+	RequiresProposal  bool                     `json:"requires_proposal"`
+	ChangeType        domain.ChangeType        `json:"change_type"`
+	Changes           []domain.InterfaceChange `json:"changes"`
+	AffectedServices  []domain.AffectedService `json:"affected_services"`
+	Summary           string                   `json:"summary"`
 }
 
 // PublishResult reports whether the submission auto-published contracts or opened a blocking ChangeSet.
@@ -111,10 +121,22 @@ func (c *Coordinator) Check(ctx context.Context, in PublishInput) (*CheckResult,
 			return nil, err
 		}
 		result, err := snapshot.check(ctx, svc, in, true)
-		if result != nil && !in.IncludeEvidence {
+		if err != nil {
+			return nil, err
+		}
+		// Add the same input identities as the eventual receipt, after
+		// computing the token so existing clients can still submit it.
+		identities, err := releaseInterfaces(result.Changes, nil, result.baselineIDs)
+		if err != nil {
+			return nil, err
+		}
+		for _, id := range identities {
+			result.CheckedInterfaces = append(result.CheckedInterfaces, CheckedInterface{ReleaseInterface: id, BaselineSourceSHA256: result.baselineSources[id.Name]})
+		}
+		if !in.IncludeEvidence {
 			result.Evidence = nil
 		}
-		return result, err
+		return result, nil
 	})
 }
 
@@ -129,7 +151,9 @@ func (c *Coordinator) check(ctx context.Context, svc *domain.Service, in Publish
 	var missingBaselines []string
 	var unreadable []string
 	var inputs []checkedInput
+	proposed := proposedOperations{}
 	baselineIDs := map[string]string{}
+	baselineSources := map[string]string{}
 
 	for _, sub := range in.Interfaces {
 		sub.InterfaceName = strings.TrimSpace(sub.InterfaceName)
@@ -161,6 +185,9 @@ func (c *Coordinator) check(ctx context.Context, svc *domain.Service, in Publish
 			return nil, domain.Conflict("CHECK_STALE", fmt.Sprintf("The active contract for %q changed since you opened it. Review the latest version and check your edits again.", sub.InterfaceName))
 		}
 		if issueToken {
+			if activeContract != nil {
+				baselineSources[sub.InterfaceName] = checksum([]byte(activeContract.RawSpec))
+			}
 			inputs = append(inputs, snapshotInput(sub, existingIface, activeContract))
 		}
 		if existingIface != nil && existingIface.Protocol != sub.Protocol {
@@ -234,6 +261,7 @@ func (c *Coordinator) check(ctx context.Context, svc *domain.Service, in Publish
 		ifaceID := ""
 		if existingIface != nil {
 			ifaceID = existingIface.ID
+			proposed[ifaceID] = parsed.Operations
 		}
 		interfaceChanges = append(interfaceChanges, domain.InterfaceChange{
 			InterfaceID:       ifaceID,
@@ -248,7 +276,7 @@ func (c *Coordinator) check(ctx context.Context, svc *domain.Service, in Publish
 		})
 	}
 
-	affected, evidence, err := c.computeAffectedServices(ctx, svc.ID, interfaceChanges, nil)
+	affected, evidence, err := c.computeAffectedServices(ctx, svc.ID, interfaceChanges, nil, proposed)
 	if err != nil {
 		return nil, err
 	}
@@ -290,6 +318,7 @@ func (c *Coordinator) check(ctx context.Context, svc *domain.Service, in Publish
 
 	result := &CheckResult{
 		baselineIDs:      baselineIDs,
+		baselineSources:  baselineSources,
 		MissingBaselines: missingBaselines,
 		CoverageGaps:     evidence.gaps,
 		ServiceID:        svc.ID,
@@ -315,6 +344,9 @@ func (c *Coordinator) check(ctx context.Context, svc *domain.Service, in Publish
 	evidence.release.UnknownCallers = unknownCallers
 	evidence.release.UnreadableBaselines = unreadable
 	result.Evidence = &evidence.release
+	if hasBreaking {
+		result.BreakingCoverage = evidence.breaking
+	}
 	return result, nil
 }
 

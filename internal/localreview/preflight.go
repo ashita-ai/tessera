@@ -50,6 +50,8 @@ type PreflightMatchedReview struct {
 
 // PreflightHistory summarizes recent Git comparisons when the working tree is clean.
 type PreflightHistory struct {
+	Head         string             `json:"head_commit"`
+	Reused       bool               `json:"reused,omitempty"`
 	Unchecked    *UncheckedRoutes   `json:"unchecked_routes,omitempty"`
 	Compared     int                `json:"compared_count"`
 	Incomplete   int                `json:"incomplete_count"`
@@ -154,7 +156,10 @@ func (p *Project) preflightReview(ctx context.Context, req mcp.PreflightRequest,
 		Unknowns:   slices.Clone(brief.Unknowns),
 		NextAction: brief.NextAction,
 	}
-	rawHist, histErr := p.History(ctx, min(limit, 3), 0)
+	// Use the exact commit just compared. HEAD may have advanced since
+	// the working-tree check. Only committed history can be reused.
+	prior := p.historyWindow
+	rawHist, histErr := p.historyPage(ctx, brief.Base, min(limit, 3), 0, prior)
 	if histErr != nil {
 		if ctx.Err() != nil {
 			return PreflightReport{}, ctx.Err()
@@ -175,6 +180,8 @@ func (p *Project) preflightReview(ctx context.Context, req mcp.PreflightRequest,
 	omitted, _ := histMap["omitted"].(int)
 	note, _ := histMap["note"].(string)
 	recent := PreflightHistory{
+		Head:         h.Head,
+		Reused:       prior == p.historyWindow,
 		Unchecked:    h.Unchecked,
 		Compared:     h.Compared,
 		Incomplete:   h.Incomplete,
@@ -184,6 +191,9 @@ func (p *Project) preflightReview(ctx context.Context, req mcp.PreflightRequest,
 		Omitted:      omitted,
 		Entries:      entries,
 		Note:         note,
+	}
+	if recent.Reused {
+		recent.Routes.Reused = recent.Routes.Checked
 	}
 	out.RecentHistory = &recent
 	if recent.Note != "" {

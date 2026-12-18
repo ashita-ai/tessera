@@ -314,6 +314,14 @@ func printRouteScan(w io.Writer, scan *localreview.RouteScan) {
 			fmt.Fprintln(w, "no longer recognized. Check for a refactor.")
 		}
 	}
+	for i, r := range scan.NewSDKRoutes {
+		if i == 20 {
+			fmt.Fprintln(w, "  Use --format json for every new SDK route.")
+			break
+		}
+		first := r.Sites[0]
+		fmt.Fprintf(w, "SDK request at %s:%d matches %s on %s, newly registered at %s. Check usage and test against the previous server.\n", first.File, first.Line, r.Operation, r.Producer, r.Registration)
+	}
 	for i, c := range scan.NewCalls {
 		if i == 20 {
 			fmt.Fprintln(w, "  Use --format json for every new route call.")

@@ -414,6 +414,10 @@ func jsIndexFileFunctions(file string, tokens []jsToken) map[string]HandlerSpan 
 }
 
 func jsIndexClassMethods(file, className string, tokens []jsToken, startIdx, endIdx int, record func(string, int, int)) {
+	jsClassMethods(tokens, startIdx, endIdx, func(name string, start int, _, _ []jsToken, end int) { record(className+"."+name, start, end) })
+}
+
+func jsClassMethods(tokens []jsToken, startIdx, endIdx int, record func(string, int, []jsToken, []jsToken, int)) {
 	depth := 0
 	for i := startIdx; i < endIdx; i++ {
 		t := tokens[i]
@@ -465,7 +469,7 @@ func jsIndexClassMethods(file, className string, tokens []jsToken, startIdx, end
 		if closeBrace < 0 || closeBrace >= endIdx {
 			continue
 		}
-		record(className+"."+methodName, startLine, tokens[closeBrace].line)
+		record(methodName, startLine, tokens[k+1:closeParen], tokens[bodyStart+1:closeBrace], tokens[closeBrace].line)
 		i = closeBrace
 	}
 }

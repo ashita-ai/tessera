@@ -73,6 +73,18 @@ func TestReviewSnapshotPinnedSubtree(t *testing.T) {
 	if err := os.WriteFile(changed, []byte("modified"), 0600); err != nil {
 		t.Fatal(err)
 	}
+	t.Run("contract source", func(t *testing.T) {
+		got, _, err := ContractAt(t.Context(), sub, commit, "hidden.ts", "openapi")
+		if err != nil || got != "tracked" {
+			t.Fatalf("wrong source %q: %v", got, err)
+		}
+		for _, path := range []string{"link", "module", "dir with spaces", "../outside", "hidden.ts/../link"} {
+			if _, _, err := ContractAt(t.Context(), sub, commit, path, "openapi"); err == nil {
+				t.Fatalf("accepted non-file %q", path)
+			}
+		}
+		checkCleanup()
+	})
 	for _, dir := range []string{repo, sub, filepath.Join(sub, "new")} {
 		t.Run(filepath.Base(dir), func(t *testing.T) {
 			seen := false

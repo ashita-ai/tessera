@@ -14,18 +14,19 @@ import (
 // ReleaseStatus is a point-in-time check of the registry. It makes no claim
 // about deployment state and never changes a historical decision.
 type ReleaseStatus struct {
-	Receipt            ReceiptRef    `json:"receipt"`
-	CheckedAt          time.Time     `json:"checked_at"`
-	ContractID         string        `json:"contract_id"`
-	ServiceID          string        `json:"service_id"`
-	Environment        string        `json:"environment"`
-	Decision           string        `json:"decision"`
-	Interfaces         int           `json:"interfaces"`
-	Current            bool          `json:"current"`
-	Reassessed         bool          `json:"reassessed"`
-	Required           int           `json:"required"`
-	HasObservedTraffic bool          `json:"has_observed_traffic"`
-	Holds              []ReleaseHold `json:"holds"`
+	CallerChanges      *CallerChanges `json:"caller_changes,omitempty"`
+	Receipt            ReceiptRef     `json:"receipt"`
+	CheckedAt          time.Time      `json:"checked_at"`
+	ContractID         string         `json:"contract_id"`
+	ServiceID          string         `json:"service_id"`
+	Environment        string         `json:"environment"`
+	Decision           string         `json:"decision"`
+	Interfaces         int            `json:"interfaces"`
+	Current            bool           `json:"current"`
+	Reassessed         bool           `json:"reassessed"`
+	Required           int            `json:"required"`
+	HasObservedTraffic bool           `json:"has_observed_traffic"`
+	Holds              []ReleaseHold  `json:"holds"`
 }
 
 type ReleaseHold struct {
@@ -51,7 +52,6 @@ func (c *Coordinator) ReleaseStatus(ctx context.Context, contract string) (*Rele
 
 func (c *Coordinator) ReleaseStatusFrom(ctx context.Context, contract string, from DeploymentBaselines) (*ReleaseStatus, error) {
 	return readSnapshot(ctx, c, func(tx *Coordinator) (*ReleaseStatus, error) {
-		at := time.Now().UTC()
 		r, err := tx.GetReceipt(ctx, store.ReleaseLookup{ContractID: contract})
 		if err != nil {
 			return nil, err
@@ -62,25 +62,49 @@ func (c *Coordinator) ReleaseStatusFrom(ctx context.Context, contract string, fr
 				return nil, domain.Conflict("RELEASE_BASELINE_MISMATCH", err.Error())
 			}
 		}
-		result := &ReleaseStatus{CheckedAt: at, Receipt: r.ReceiptRef, ContractID: contract, ServiceID: d.ServiceID, Environment: d.Environment, Decision: d.Decision, Interfaces: len(d.Interfaces), Holds: []ReleaseHold{}}
-		if err := r.Verify(ReleasePolicy{SHA256: r.SHA256, ContractID: contract}); err != nil {
-			code := "unverified_publication"
-			if d.Decision == "overridden" {
-				code = "override"
-			}
-			result.hold(ReleaseHold{Code: code})
-		}
-		if err := tx.checkActive(ctx, d, result); err != nil {
+		result, err := tx.publicationStatus(ctx, contract, r)
+		if err != nil {
 			return nil, err
 		}
-		if len(result.Holds) == 0 {
-			if err := tx.reassessRelease(ctx, d, result); err != nil {
+		if result.Reassessed {
+			// Once the producer reopens deployment review, the original
+			// receipt alone can never clear a later block. This also covers
+			// clients predating the rollout flag and every sibling contract.
+			review, err := tx.loadRollout(ctx, r.ReceiptRef, "")
+			if err != nil {
 				return nil, err
 			}
+			if review != nil {
+				result.hold(ReleaseHold{Code: "rollout_required"})
+				result.Current = false
+			}
 		}
-		result.Current = result.Reassessed && len(result.Holds) == 0
 		return result, nil
 	})
+}
+
+// Check the publication in the caller's snapshot. The caller must also
+// account for a separate rollout review, which replaces its approvals.
+func (tx *Coordinator) publicationStatus(ctx context.Context, contract string, r *ReleaseReceipt) (*ReleaseStatus, error) {
+	d := r.Document
+	result := &ReleaseStatus{CheckedAt: time.Now().UTC(), Receipt: r.ReceiptRef, ContractID: contract, ServiceID: d.ServiceID, Environment: d.Environment, Decision: d.Decision, Interfaces: len(d.Interfaces), Holds: []ReleaseHold{}}
+	if err := r.Verify(ReleasePolicy{SHA256: r.SHA256, ContractID: contract}); err != nil {
+		code := "unverified_publication"
+		if d.Decision == "overridden" {
+			code = "override"
+		}
+		result.hold(ReleaseHold{Code: code})
+	}
+	if err := tx.checkActive(ctx, d, result); err != nil {
+		return nil, err
+	}
+	if len(result.Holds) == 0 {
+		if err := tx.reassessRelease(ctx, d, result); err != nil {
+			return nil, err
+		}
+	}
+	result.Current = result.Reassessed && len(result.Holds) == 0
+	return result, nil
 }
 
 func (c *Coordinator) checkActive(ctx context.Context, d ReleaseDocument, s *ReleaseStatus) error {
@@ -119,7 +143,7 @@ func (c *Coordinator) checkActive(ctx context.Context, d ReleaseDocument, s *Rel
 
 // Compare the published pair again, using the same engine, policy and
 // guarantee handling as a submission. Never compare a release to itself.
-func (c *Coordinator) publishedTransition(ctx context.Context, service string, i ReleaseInterface) (domain.InterfaceChange, *domain.Contract, error) {
+func (c *Coordinator) publishedTransition(ctx context.Context, service string, i ReleaseInterface, proposed proposedOperations) (domain.InterfaceChange, *domain.Contract, error) {
 	ch := domain.InterfaceChange{InterfaceID: i.ID, InterfaceName: i.Name, Protocol: i.Protocol, CompatibilityMode: i.CompatibilityMode, CurrentVersion: i.BaselineVersion, ProposedVersion: i.Version}
 	active, err := c.store.GetContract(ctx, i.ContractID)
 	if err != nil {
@@ -178,6 +202,7 @@ func (c *Coordinator) publishedTransition(ctx context.Context, service string, i
 	if invalid {
 		return ch, nil, domain.Conflict("RELEASE_UNREADABLE", "The current engine could not parse the prior contract.")
 	}
+	proposed[i.ID] = parsed.Operations
 	ch.Diff = *diff
 	return ch, old, nil
 }
@@ -200,9 +225,10 @@ func (c *Coordinator) reassessRelease(ctx context.Context, d ReleaseDocument, s 
 	}
 	var changes []domain.InterfaceChange
 	before := map[string]*domain.Contract{}
+	proposed := proposedOperations{}
 	breaking := false
 	for _, i := range d.Interfaces {
-		change, base, err := c.publishedTransition(ctx, d.ServiceID, i)
+		change, base, err := c.publishedTransition(ctx, d.ServiceID, i, proposed)
 		if err != nil {
 			return err
 		}
@@ -213,11 +239,13 @@ func (c *Coordinator) reassessRelease(ctx context.Context, d ReleaseDocument, s 
 		changes = append(changes, change)
 		before[i.ID] = base
 	}
-	current, evidence, err := c.computeAffectedServices(ctx, d.ServiceID, changes, before)
+	current, evidence, err := c.computeAffectedServices(ctx, d.ServiceID, changes, before, proposed)
 	if err != nil {
 		return err
 	}
 	s.Reassessed = true
+	s.CallerChanges = compareCallers(d.Evidence, evidence.release)
+	s.CallerChanges.BreakingCoverage = evidence.breaking
 	s.HasObservedTraffic = evidence.hasTraffic
 	s.Required = len(current)
 	for _, op := range evidence.gaps {

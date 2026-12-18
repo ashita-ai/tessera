@@ -1,0 +1,341 @@
+// Trace an actual Airflow revision through a synthetic release.
+// Never execute a project's code, install its dependencies or use a shared server.
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { createHash, generateKeyPairSync } from "node:crypto";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { publicProject } from "./lib/public-project.mjs";
+import { releaseFixture } from "./lib/release-fixture.mjs";
+
+const binary = resolve(process.env.TESSERA_BIN || "bin/tessera");
+const temp = mkdtempSync(join(tmpdir(), "tessera-agent-release-"));
+const { run, team, request, connection, services, mcp, cli, save, env } = releaseFixture(binary, temp);
+const producer = "airflow-core";
+const reader = "strict-reader";
+const operation = "GET /api/v2/triggers";
+const control = "GET /api/v2/version";
+const head = "6e860845b61409a5bf622b648bb5995284732e70";
+const spec = "airflow-core/src/airflow/api_fastapi/core_api/openapi/v2-rest-api-generated.yaml";
+const models = "airflow-ctl/src/airflowctl/api/datamodels/generated.py";
+const bytes = obj => Buffer.byteLength(JSON.stringify(obj));
+
+// Limit the reader model to a strict check of two status fields. Confirm the
+// binding at both revisions so a moved or untyped field breaks this fixture.
+function members(source) {
+  const block = name => source.split("class " + name + "(")[1].split("\nclass ")[0];
+  assert.match(block("TriggerCollectionResponse"), /triggers: Annotated\[list\[TriggerDetailResponse\]/);
+  assert.match(block("AssetCollectionResponse"), /assets: Annotated\[list\[AssetResponse\]/);
+  assert.match(block("AssetResponse"), /watchers: Annotated\[list\[AssetWatcherResponse\]/);
+  for (const name of ["TriggerDetailResponse", "AssetWatcherResponse"]) {
+    assert.match(block(name), /status: Annotated\[\s*TriggerStatus,/);
+  }
+  return [...block("TriggerStatus").matchAll(/^    [A-Z_]+ = "([a-z_]+)"$/gm)].map(m => m[1]);
+}
+
+function exercise(values, status, pass, build) {
+  const r = spawnSync(process.execPath, ["--test", "--test-reporter=junit", resolve("testdata/release/triggers.test.mjs")], {
+    cwd: temp, env: { ...env, READER_ENUM: JSON.stringify(values), TRIGGER_STATUS: status, READER_BUILD: build },
+    timeout: 15000, encoding: "utf8",
+  });
+  assert.equal(r.status, pass ? 0 : 1);
+  for (const route of ["triggers", "assets"]) {
+    assert(r.stdout.includes('name="reads ' + route + ' status [' + build + ']"'));
+    if (!pass) assert(r.stdout.includes("Unsupported " + route + " status finished"));
+  }
+  return r.stdout;
+}
+
+async function replay(project) {
+  const { base, git } = project;
+  assert.equal(base, "3cd59f28062e53f9cf5634d3e4f3d84e628338cf");
+  const [old, next] = [base, head].map(rev => {
+    const raw = git("show", rev + ":" + spec);
+    const values = members(git("show", rev + ":" + models));
+    const list = raw.match(/^    TriggerStatus:\n      type: string\n      enum:\n((?:      - [a-z_]+\n)+)/m);
+    assert(list);
+    assert.deepEqual(list[1].trim().split(/\s*-\s+/).slice(1), values);
+    return { raw, values, rev };
+  });
+  assert.deepEqual(next.values, [...old.values, "finished"]);
+  for (const version of [old, next]) exercise(version.values, "failing", true, version.rev);
+  const failed = exercise(old.values, "finished", false, base);
+  const passed = exercise(next.values, "finished", true, head);
+
+  const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+  save("reader.pem", publicKey.export({ type: "spki", format: "pem" }));
+  save("private.pem", privateKey.export({ type: "pkcs8", format: "pem" }));
+  save("candidate.yaml", next.raw);
+  for (const name of [producer, reader, "monitor"]) await team(name);
+  const service = services[producer];
+  const publish = "services/" + service + "/publish";
+  const input = raw_spec => ({ raw_spec, interface_name: "rest", protocol: "openapi" });
+  const [contract] = (await request(producer, publish, { interfaces: [input(old.raw)], commit_sha: base }, 201)).contracts;
+  const check = raw => mcp(producer, "check_contract", { service, ...input(raw),
+    expected_contract_id: contract.id, require_baseline: true, summary_only: true });
+  function declare(role, op, signed) {
+    const dep = cli(role, ["dependency", "declare", "--producer", service, "--consumer", services[role],
+      "--interface", contract.interface_id, "--operation", op]);
+    cli(role, ["dependency", "condition", dep.id, "--if-updated-at", dep.updated_at, "--trigger",
+      ...(signed ? ["signed_operation_change", "--verification-key", "reader.pem"] : ["operation_change"])]);
+  }
+  declare("monitor", control, false);
+  const before = await check(next.raw);
+  assert(before.safe_to_ship && !before.requires_proposal);
+  declare(reader, operation, true);
+  const after = await check(next.raw);
+  assert(after.requires_proposal && !after.safe_to_ship);
+  assert.deepEqual(after.consumers.map(c => c.consumer), [reader]);
+  assert.equal(after.signed_conditions, 1);
+  assert.equal(after.breaking_changes, 0);
+  assert.equal(after.interfaces[0].source_sha256, createHash("sha256").update(next.raw).digest("hex"));
+  assert.notEqual(before.check_token, after.check_token);
+  assert((await check(old.raw)).safe_to_ship);
+  const pinned = (args, status = 0) => cli(producer, args, status, undefined, "brief", project.dir);
+  const compare = ["check", "--service", service, "--spec", spec, "--interface", "rest",
+    "--expected-contract-id", contract.id, "--head", head, "--base"];
+  assert.equal(pinned([...compare, head], 1).code, "BASELINE_SOURCE_MISMATCH");
+  const concise = pinned([...compare, base], 1);
+  assert.deepEqual(concise, { ...after, base_commit: base, head_commit: head });
+  assert.equal(concise.interfaces[0].baseline_source_sha256, createHash("sha256").update(old.raw).digest("hex"));
+
+  const sizes = { check: bytes(after) };
+  await project.local(async ({ first, call }) => {
+    assert.equal(first.review.gate, "pass");
+    for (const [op, who] of [[operation, reader], [control, "monitor"], [operation + "/{trigger_id}/logs", null]]) {
+      const plan = await call("plan", { service: producer, operation: op, change: "change_operation" });
+      const t = plan.target;
+      assert.equal(t.registered_conditions, who ? 1 : 0);
+      assert.deepEqual((t.conditions || []).map(c => c.consumer), who ? [who] : []);
+      assert.equal(t.preview_arguments.expected_contract_id, contract.id);
+      const preview = await mcp(producer, "preview_operation", t.preview_arguments);
+      assert.equal(preview.reviews_if_compatible, who ? 1 : 0);
+      if (op === operation) {
+        sizes.plan = bytes(plan);
+        sizes.preview = bytes(preview);
+        assert.equal(preview.signed_conditions, 1);
+        assert(t.test_candidates.some(c => c.role !== "mock_handler"));
+      }
+    }
+  }, connection(producer));
+  for (const size of Object.values(sizes)) assert(size < 8192);
+
+
+  // Single-spec CLI and MCP preserve guarantees. An HTTP submission that
+  // implicitly drops them must fail even if it has exactly the same source.
+  const mismatched = { interfaces: [input(next.raw)], commit_sha: head, check_token: after.check_token };
+  assert.equal((await request(producer, publish, mismatched, 409)).code, "CHECK_STALE");
+  const submit = ["publish", "--service", service, "--spec", spec, "--interface", "rest",
+    "--head", concise.head_commit, "--check-token"];
+  assert.equal(pinned([...submit, before.check_token], 1).code, "CHECK_STALE");
+  const submission = pinned([...submit, concise.check_token]);
+  sizes.publish = bytes(submission);
+  const { changeset } = submission;
+  const { next_action: action } = await mcp(reader, "get_changeset", { changeset_id: changeset.id, action_only: true });
+  assert.equal(action.kind, "verify_signed_check");
+  const proposal = cli(reader, ["release", "show", "--changeset", changeset.id, "--proposed"], 0, "proposal.json");
+  assert.equal(proposal.sha256, action.signed_check.proposal.sha256);
+  const tests = ["triggers", "assets"].flatMap(route => ["--junit-test", `test#reads ${route} status [${head}]`]);
+  const perBuild = ["triggers", "assets"].flatMap(route => ["--junit-per-commit", `test#reads ${route} status [{commit}]`]);
+  const sign = ["release", "attest", "--file", "proposal.json", "--sha256", proposal.sha256, "--if-response", "none",
+    "--from-contract", contract.id, "--commit", head, "--spec", "rest=candidate.yaml", "--consumer", services[reader],
+    "--report", "reader.xml", "--private-key", "private.pem", ...perBuild];
+  save("reader.xml", failed);
+  assert.match(cli(null, [...sign, "--consumer-commit", base], 1).error, /JUnit report contains a failed/);
+  save("reader.xml", passed);
+  // One passing reader must not cover two builds under the per-commit policy.
+  const overclaim = cli(null, [...sign, "--consumer-commit", head, "--consumer-commit", base], 1);
+  assert.match(overclaim.error, /expected exactly one passing case/);
+  assert(overclaim.error.includes(base));
+  cli(null, [...sign, "--consumer-commit", head], 0, "proof.json");
+  const ack = ["changeset", "ack", changeset.id, "--consumer", services[reader],
+    "--if-response", "none", "--response", "approved", "--attestation", "proof.json"];
+  assert.equal(cli(producer, ack, 1).status, 403);
+  const approved = cli(reader, ack, 0, undefined, "brief");
+  sizes.ack = bytes(approved);
+  const published = approved.published_contracts[0].id;
+  const release = await mcp(producer, "release", { contract_id: published, section: "obligations" });
+  assert.equal(release.unmet, 0);
+  assert.deepEqual(release.items[0].attestations[0].statement.consumer_commits, [head]);
+  assert(approved.acknowledgment_id);
+  assert.equal(approved.consumer_service_id, services[reader]);
+  assert.equal(approved.response, "approved");
+  assert.equal(approved.publication_receipt.sha256, release.receipt.sha256);
+  assert.equal(submission.receipt.sha256, proposal.sha256);
+  assert(sizes.publish < 1024 && sizes.ack < 1024);
+  const gate = ["release", "gate", "--service", service, "--environment", "production",
+    "--contract", published, "--sha256", approved.publication_receipt.sha256, "--from-contract", contract.id,
+    "--require-authenticated", "--require-baseline", "--spec", spec,
+    "--trusted-key", services[reader] + "=" + join(temp, "reader.pem"), "--report", join(temp, "reader.xml"), ...tests];
+  const readerPin = sha => services[reader] + "=" + sha;
+  const deploy = (ref, status, readers = [head]) => cli(producer, [...gate, "--head", ref,
+    ...readers.flatMap(sha => ["--require-consumer-commit", readerPin(sha)])], status, undefined, "json", project.dir);
+  assert.equal(deploy(base, 1).code, "RELEASE_REJECTED");
+  for (const readers of [[base], [head, base]]) {
+    const rejected = deploy(head, 1, readers);
+    assert.equal(rejected.code, "RELEASE_REJECTED");
+    assert(rejected.error.includes(base));
+  }
+  const gateBuilds = ["--head", head, "--require-consumer-commit", readerPin(head), ...perBuild];
+  const missingBuild = cli(producer, [...gate, ...gateBuilds, "--require-consumer-commit", readerPin(base)], 1, undefined, "json", project.dir);
+  assert(missingBuild.error.includes(base) && missingBuild.error.includes("expected exactly one passing case"));
+  const current = cli(producer, [...gate, ...gateBuilds], 0, undefined, "json", project.dir);
+  assert(current.current);
+  const strict = "--require-caller-conditions";
+  const protectedRelease = cli(producer, [...gate, ...gateBuilds, strict, "--require-breaking-callers"], 0, undefined, "json", project.dir);
+  assert(protectedRelease.require_breaking_callers);
+  assert.equal(protectedRelease.caller_changes.agreements.conditioned, 1);
+  assert(protectedRelease.require_caller_conditions);
+  assert.deepEqual(current.checked_consumer_commits, [readerPin(head)]);
+  const coverage = (target, commits, pins = {}) => mcp(producer, "release", {
+    section: "readers", contract_id: target, from_contract_ids: [contract.id],
+    consumer_id: services[reader], consumer_commits: commits, ...pins,
+  });
+  const mixed = await coverage(published, [head, base], {
+    expected_sha256: release.receipt.sha256, expected_status: "none",
+  });
+  assert.equal(mixed.status, "missing_commits");
+  assert.deepEqual(mixed.builds.map(b => [b.commit, b.signed_checks]), [[head, 1], [base, 0]]);
+  assert.equal(mixed.builds[1].example_missing_key, release.items[0].attestations[0].statement.verification_key);
+  assert.equal((await coverage(published, [head])).status, "all_recorded");
+  assert.equal((await coverage(published, [head], { consumer_id: services.monitor })).status, "no_obligation");
+  sizes.readers = bytes(mixed);
+  assert(sizes.readers < 1024);
+  // Simulate a subsequent publication with one unrelated addition. A
+  // deployer still on the original parent skips the signed middle step.
+  const later = next.raw.replace("\npaths:\n", "\npaths:\n  /additional:\n    get:\n      responses:\n        '200': {description: ok}\n");
+  assert.notEqual(later, next.raw);
+  const final = (await request(producer, publish, { interfaces: [input(later)] }, 201)).contracts[0].id;
+  const compareFrom = from => mcp(producer, "release", {
+    section: "transition", contract_id: final, from_contract_ids: [from],
+  });
+  const lastStep = await compareFrom(published);
+  assert(lastStep.matches_publication_baselines);
+  assert.equal(lastStep.blocking_consumers, 0);
+  const direct = await compareFrom(contract.id);
+  assert(!direct.matches_publication_baselines);
+  assert.equal(direct.breaking_changes, 0);
+  assert.equal(direct.signed_conditions, 1);
+  assert.equal(direct.interfaces[0].reviewed_from_contract_id, published);
+  assert.deepEqual(direct.consumers.map(c => c.consumer), [reader]);
+  assert.equal(direct.safe_to_ship, undefined);
+  sizes.transition = bytes(direct);
+  // The intermediate approval covers different bytes. Exercise the
+  // direct rollout without changing the active contract or reusing it.
+  const rollout = ["release", "rollout", "--contract", final];
+  const from = ["--from-contract", contract.id];
+  const peek = cli(producer, [...rollout, "preview", ...from]);
+  assert.equal(peek.scope_sha256, direct.scope_sha256);
+  const start = [...rollout, "propose", ...from, "--sha256", direct.receipt.sha256,
+    "--scope-sha256", direct.scope_sha256, "--if-review", "none"];
+  assert.equal(cli(reader, start, 1).status, 403);
+  const opened = cli(producer, start);
+  const inspect = () => mcp(reader, "release", { section: "rollout", contract_id: final, from_contract_ids: [contract.id] });
+  const pending = await inspect();
+  assert.equal(pending.outstanding, 1);
+  assert.equal((await coverage(final, [head])).status, "pending");
+  assert.equal((await coverage(published, [head])).status, "publication_held");
+  assert.equal(pending.items[0].signed_conditions, 1);
+  const rolloutProposal = cli(reader, [...rollout, "show", "--proposal"], 0, "rollout.json");
+  assert.equal(rolloutProposal.sha256, pending.proposal.sha256);
+  const respond = [...rollout, "respond", "approved", "--consumer", services[reader],
+    "--proposal-sha256", rolloutProposal.sha256, "--if-response", "none", "--attestation"];
+  assert.match(cli(reader, [...respond, "proof.json"], 1).error, /attestation/);
+  save("later.yaml", later);
+  save("later.xml", exercise(next.values, "finished", true, head));
+  const statement = ["--file", "rollout.json", "--sha256", rolloutProposal.sha256, "--if-response", "none",
+    ...from, "--report", "later.xml", ...tests];
+  const attested = cli(null, ["release", "attest", ...statement, "--private-key", "private.pem", "--spec", "rest=later.yaml",
+    "--consumer", services[reader], "--consumer-commit", head], 0, "rollout-check.json");
+  assert.equal(attested.statement.rollout_id, rolloutProposal.id);
+  const trusted = ["--trusted-key", services[reader] + "=reader.pem", "--require-consumer-commit", readerPin(head)];
+  cli(null, ["release", "verify-check", ...statement, ...trusted, "--attestation", "rollout-check.json"]);
+  assert.equal(cli(producer, [...respond, "rollout-check.json"], 1).status, 403);
+  const closed = cli(reader, [...respond, "rollout-check.json"]);
+  const ready = await inspect();
+  assert.equal(ready.outstanding, 0);
+  assert.equal(ready.review_sha256, closed.review_sha256);
+  sizes.rollout = bytes(ready);
+  const directBuilds = await coverage(final, [base, head], { expected_status: closed.review_sha256 });
+  assert.equal(directBuilds.status, "missing_commits");
+  assert.deepEqual(directBuilds.builds, mixed.builds.toReversed());
+  assert.equal(directBuilds.rollout_event_id, ready.items[0].previous_response_id);
+  sizes.rollout_readers = bytes(directBuilds);
+  assert(sizes.rollout_readers < 1200);
+  const ship = ["release", "gate", "--service", service, "--environment", "production", "--contract", final,
+    "--sha256", direct.receipt.sha256, ...from, ...trusted, "--report", "later.xml", ...tests, "--spec", "later.yaml"];
+  assert.equal(cli(producer, ship, 1).code, "RELEASE_REJECTED");
+  assert.equal(cli(producer, [...ship, "--rollout-sha256", opened.review_sha256], 1).code, "ROLLOUT_REJECTED");
+  const gateDirect = [...ship, "--rollout-sha256", closed.review_sha256];
+  assert.equal(cli(producer, [...gateDirect, "--require-consumer-commit", readerPin(base)], 1).code, "ROLLOUT_REJECTED");
+  const frozen = [...gateDirect, "--freeze-callers"];
+  assert(cli(producer, frozen).current);
+  assert(cli(producer, [...gateDirect, strict, "--require-breaking-callers"]).current);
+  // Monitor already consumes another operation. It now declares a link
+  // on the changed route, without requesting another approval.
+  cli("monitor", ["dependency", "declare", "--producer", service, "--consumer", services.monitor,
+    "--interface", contract.interface_id, "--operation", operation]);
+  const changed = cli(producer, gateDirect);
+  assert(changed.current);
+  assert.equal(changed.caller_changes.new_links, 1);
+  assert.equal(changed.caller_changes.example.operation, operation);
+  assert.equal(changed.caller_changes.example.consumer_id, services.monitor);
+  const callers = await mcp(producer, "release", {
+    section: "callers", contract_id: final, from_contract_ids: [contract.id], expected_sha256: direct.receipt.sha256,
+  });
+  assert.equal(callers.review_sha256, closed.review_sha256);
+  assert.equal(callers.proposal.id, rolloutProposal.id);
+  assert.deepEqual(callers.items, [changed.caller_changes.example]);
+  sizes.callers = bytes(callers);
+  assert(sizes.callers < 1400);
+  assert.equal(cli(producer, frozen, 1).code, "CALLER_EVIDENCE_CHANGED");
+  assert.equal(cli(producer, [...gateDirect, strict], 1).code, "CALLER_CONDITIONS_MISSING");
+  const agreements = await mcp(producer, "release", {
+    section: "agreements", contract_id: final, from_contract_ids: [contract.id], expected_sha256: direct.receipt.sha256,
+  });
+  assert.equal(agreements.total, 2);
+  assert.equal(agreements.items[0].consumer_id, services.monitor);
+  assert(agreements.items[0].declaration_id && !agreements.items[0].condition_id);
+  assert.equal(agreements.items[1].consumer_id, services[reader]);
+  assert(agreements.items[1].condition_id);
+  assert.deepEqual(agreements.caller_changes.agreements, { declared: 2, conditioned: 1 });
+  sizes.agreements = bytes(agreements);
+  assert(sizes.agreements < 2100);
+  // The inventory includes the control operation that the rollout excludes.
+  const inspectInventory = args => mcp(producer, "inspect_service", args);
+  const inventory = await inspectInventory({ service, section: "agreements", limit: 1 });
+  assert.equal(inventory.total, 3);
+  assert.equal(inventory.service_coverage.operations_with_callers, 2);
+  assert.equal(inventory.service_coverage.declared_links, 3);
+  assert.equal(inventory.service_coverage.conditioned_links, 2);
+  assert.equal(inventory.items[0].operation, operation);
+  assert.equal(inventory.items[0].operation_callers, 2);
+  assert.equal(inventory.items[0].consumer_id, services.monitor);
+  const protectedPage = await inspectInventory(inventory.next_arguments);
+  assert.equal(protectedPage.items[0].condition_id, agreements.items[1].condition_id);
+  const controlPage = await inspectInventory(protectedPage.next_arguments);
+  assert.equal(controlPage.items[0].operation, control);
+  assert(controlPage.items[0].condition_id);
+  assert(!controlPage.next_arguments);
+  sizes.inventory = bytes(inventory);
+  assert(sizes.inventory < 1800);
+  cli(reader, [...rollout, "respond", "blocked", "--consumer", services[reader], "--proposal-sha256", rolloutProposal.sha256,
+    "--if-response", ready.items[0].previous_response_id]);
+  assert.equal(cli(producer, gateDirect, 1).code, "ROLLOUT_REJECTED");
+  const withdrawn = await coverage(final, [head]);
+  assert.equal(withdrawn.status, "blocked");
+  assert.equal(withdrawn.builds[0].signed_checks, 0);
+  assert.equal((await compareFrom(published)).receipt.sha256, direct.receipt.sha256);
+  console.log(JSON.stringify({ base, head, operation, reader_requests: 10, historical_gate: "pass",
+    compatible_reviews: after.blocking_consumers, old_reader: "rejected", updated_reader: "approved",
+    mixed_deployment: "rejected", missing_build_cases: "rejected", verified_before_next_publication: true, late_caller_freeze: "rejected",
+    skipped_step_reviews: direct.blocking_consumers, direct_rollout: "verified", retracted_rollout: "rejected", response_bytes: sizes }));
+}
+
+try {
+  const project = publicProject(binary, temp, "apache/airflow", head);
+  await run(() => replay(project));
+} finally {
+  rmSync(temp, { recursive: true, force: true });
+}
