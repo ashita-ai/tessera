@@ -298,7 +298,7 @@ type consumerEvidence struct {
 
 // Read owner, active baselines and direct incoming links in a single
 // snapshot. Both the combined response and individual sections use it.
-func readInspection(ctx context.Context, st store.Store, id, filterLower string, maxOps int, annotate bool) (*inspection, []domain.ServiceDependency, error) {
+func readInspection(ctx context.Context, st store.Store, id, filterLower string, maxOps int) (*inspection, []domain.ServiceDependency, error) {
 	out := &inspection{Interfaces: []surface{}, Dependencies: []consumerEvidence{}, Unknowns: []string{}}
 	var deps []domain.ServiceDependency
 	err := st.WithSnapshot(ctx, func(snapshot store.Store) error {
@@ -354,17 +354,14 @@ func readInspection(ctx context.Context, st store.Store, id, filterLower string,
 			return err
 		}
 
-		if annotate {
-			return topology.AnnotateDeclarations(ctx, snapshot, deps)
-		}
-		return nil
+		return topology.AnnotateDeclarations(ctx, snapshot, deps)
 	})
 	return out, deps, err
 }
 
 func inspectService(ctx context.Context, st store.Store, id string, limit, offset int, opFilter string, maxOps int) (*inspection, error) {
 	filterLower := strings.ToLower(strings.TrimSpace(opFilter))
-	out, deps, err := readInspection(ctx, st, id, filterLower, maxOps, false)
+	out, deps, err := readInspection(ctx, st, id, filterLower, maxOps)
 	if err != nil {
 		return nil, err
 	}
@@ -379,6 +376,12 @@ func inspectService(ctx context.Context, st store.Store, id string, limit, offse
 	for _, d := range deps {
 		if d.Status == domain.DepRejected {
 			continue
+		}
+		if d.Source == domain.SourceOTLP {
+			d.OperationKey = d.ContractOperationKey
+			if d.OperationKey == "" {
+				d.OperationKey = "*"
+			}
 		}
 		if filterLower != "" && d.OperationKey != "*" && !strings.Contains(strings.ToLower(d.OperationKey), filterLower) {
 			continue
@@ -471,7 +474,7 @@ type blastReport struct {
 func blastRadius(ctx context.Context, st store.Store, id, op string, depth, maxItems int) (*blastReport, error) {
 	out := &blastReport{Unknowns: []string{}}
 	err := st.WithSnapshot(ctx, func(snapshot store.Store) error {
-		r, err := topology.NewGraphBuilder(snapshot).BlastRadius(ctx, id, op, depth)
+		r, err := topology.NewGraphBuilder(snapshot).WithContractKeysOnly().BlastRadius(ctx, id, op, depth)
 		if err != nil {
 			return err
 		}

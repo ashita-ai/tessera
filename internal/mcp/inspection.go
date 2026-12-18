@@ -141,7 +141,7 @@ func inspectSection(ctx context.Context, st store.Store, req inspectionRequest) 
 	if req.Offset != 0 && req.Expected == "" {
 		return nil, domain.InvalidInput("replay next_arguments with expected_inspection to continue")
 	}
-	info, deps, err := readInspection(ctx, st, req.Service, "", 0, true)
+	info, deps, err := readInspection(ctx, st, req.Service, "", 0)
 	if err != nil {
 		return nil, err
 	}

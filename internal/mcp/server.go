@@ -26,7 +26,6 @@ type Server struct {
 	local       LocalProject
 	store       store.Store
 	coordinator *coordinator.Coordinator
-	graph       *topology.GraphBuilder
 	drift       *topology.DriftAnalyzer
 }
 
@@ -35,8 +34,7 @@ func NewServer(st store.Store, coord *coordinator.Coordinator, zombieWindow time
 	return &Server{
 		store:       st,
 		coordinator: coord,
-		graph:       topology.NewGraphBuilder(st),
-		drift:       topology.NewDriftAnalyzer(st, zombieWindow),
+		drift:       topology.NewDriftAnalyzer(st, zombieWindow).WithContractKeysOnly(),
 	}
 }
 
@@ -266,7 +264,13 @@ func (s *Server) callTool(ctx context.Context, name string, args map[string]any)
 		return strings.TrimSpace(v)
 	}
 	if name == "tessera_service_map" {
-		return buildServiceMap(ctx, s.store, s.graph, str("team_id"), str("environment"), str("service"), str("kind"), args["include_operations"] == true)
+		var result any
+		err := s.store.WithSnapshot(ctx, func(st store.Store) error {
+			var err error
+			result, err = buildServiceMap(ctx, st, topology.NewGraphBuilder(st).WithContractKeysOnly(), str("team_id"), str("environment"), str("service"), str("kind"), args["include_operations"] == true)
+			return err
+		})
+		return result, err
 	}
 	compact := args["compact"] != false
 	if name == "tessera_get_changeset" {

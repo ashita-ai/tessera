@@ -13,8 +13,16 @@ import (
 
 // DriftAnalyzer reconciles declared service contracts & dependencies against live OTLP telemetry.
 type DriftAnalyzer struct {
-	store        store.Store
-	zombieWindow time.Duration
+	store            store.Store
+	zombieWindow     time.Duration
+	contractKeysOnly bool
+}
+
+// WithContractKeysOnly omits unresolved span labels from both structured
+// keys and messages. Detection still uses the original observations.
+func (a DriftAnalyzer) WithContractKeysOnly() *DriftAnalyzer {
+	a.contractKeysOnly = true
+	return &a
 }
 
 // NewDriftAnalyzer constructs a DriftAnalyzer.
@@ -31,13 +39,13 @@ func (a *DriftAnalyzer) Analyze(ctx context.Context, serviceID string) (*domain.
 	var report *domain.DriftReport
 	err := a.store.WithSnapshot(ctx, func(st store.Store) error {
 		var err error
-		report, err = analyzeDrift(ctx, st, serviceID, a.zombieWindow)
+		report, err = analyzeDrift(ctx, st, serviceID, a.zombieWindow, a.contractKeysOnly)
 		return err
 	})
 	return report, err
 }
 
-func analyzeDrift(ctx context.Context, st store.Store, serviceID string, window time.Duration) (*domain.DriftReport, error) {
+func analyzeDrift(ctx context.Context, st store.Store, serviceID string, window time.Duration, contractKeysOnly bool) (*domain.DriftReport, error) {
 	now := time.Now().UTC()
 	cutoff := now.Add(-window)
 	var services []domain.Service
@@ -112,9 +120,25 @@ func analyzeDrift(ctx context.Context, st store.Store, serviceID string, window 
 				}
 			}
 		}
-		operationDrift(svc, byService[svc.ID], active, protocolPublished, cutoff, add)
+		record := add
+		if contractKeysOnly {
+			record = func(f domain.DriftFinding) {
+				switch f.Kind {
+				case domain.DriftShadowOperation:
+					f.OperationKey = ""
+					f.Message = "Observed an operation absent from active contracts. Raw operation withheld."
+				case domain.DriftUndeclaredConsumer:
+					if active[f.OperationKey] == nil {
+						f.OperationKey = ""
+						f.Message = "Consumer called an unresolved operation without a declaration. Raw operation withheld."
+					}
+				}
+				add(f)
+			}
+		}
+		operationDrift(svc, byService[svc.ID], active, protocolPublished, cutoff, record)
 		if rows := byProducer[svc.ID]; len(rows) > 0 {
-			dependencyDrift(svc, rows, indexRoutes(contracts[svc.ID]), cutoff, add)
+			dependencyDrift(svc, rows, indexRoutes(contracts[svc.ID]), cutoff, record)
 		}
 	}
 

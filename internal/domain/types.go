@@ -381,15 +381,18 @@ type InterfaceChange struct {
 
 // MigrationStep describes one breaking change matched to a consumer.
 type MigrationStep struct {
-	NeedsUsageCheck bool   `json:"needs_usage_check,omitempty"`
-	CallSite        string `json:"call_site,omitempty"`
-	InterfaceName   string `json:"interface_name"`
-	Operation       string `json:"operation"`
-	Code            string `json:"code"`
-	Path            string `json:"path"`
-	FieldPath       string `json:"field_path,omitempty"`
-	Message         string `json:"message"`
-	Action          string `json:"action"`
+	// Distinguish unresolved observations without copying customer paths
+	// into review records. A new dependency requires a new usage check.
+	UnresolvedDependencyID string `json:"unresolved_dependency_id,omitempty"`
+	NeedsUsageCheck        bool   `json:"needs_usage_check,omitempty"`
+	CallSite               string `json:"call_site,omitempty"`
+	InterfaceName          string `json:"interface_name"`
+	Operation              string `json:"operation"`
+	Code                   string `json:"code"`
+	Path                   string `json:"path"`
+	FieldPath              string `json:"field_path,omitempty"`
+	Message                string `json:"message"`
+	Action                 string `json:"action"`
 }
 
 // AffectedService identifies a downstream service impacted by a ChangeSet,

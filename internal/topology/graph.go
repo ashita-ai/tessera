@@ -78,14 +78,14 @@ type ServiceGraph struct {
 
 // BlastRadiusHop represents one downstream impacted service at a given hop distance.
 type BlastRadiusHop struct {
-	ServiceID     string   `json:"service_id"`
-	ServiceName   string   `json:"service_name"`
-	OwnerTeamID   string   `json:"owner_team_id"`
-	OwnerTeamName string   `json:"owner_team_name"`
-	RepoURL       string   `json:"repo_url,omitempty"`
-	RepoPath      string   `json:"repo_path,omitempty"`
-	Environment   string   `json:"environment,omitempty"`
-	Depth         int      `json:"depth"`
+	ServiceID         string   `json:"service_id"`
+	ServiceName       string   `json:"service_name"`
+	OwnerTeamID       string   `json:"owner_team_id"`
+	OwnerTeamName     string   `json:"owner_team_name"`
+	RepoURL           string   `json:"repo_url,omitempty"`
+	RepoPath          string   `json:"repo_path,omitempty"`
+	Environment       string   `json:"environment,omitempty"`
+	Depth             int      `json:"depth"`
 	ViaServiceID      string   `json:"via_service_id"`
 	Operations        []string `json:"operations"`
 	OmittedOperations int      `json:"omitted_operations,omitempty"`
@@ -108,12 +108,30 @@ type BlastRadiusResult struct {
 
 // GraphBuilder constructs service maps and blast-radius analyses from live Store state.
 type GraphBuilder struct {
-	store store.Store
+	store            store.Store
+	contractKeysOnly bool
 }
 
 // NewGraphBuilder constructs a GraphBuilder.
 func NewGraphBuilder(st store.Store) *GraphBuilder {
 	return &GraphBuilder{store: st}
+}
+
+// WithContractKeysOnly keeps observed paths out of the result while
+// retaining counts and matching against the original observations.
+func (g GraphBuilder) WithContractKeysOnly() *GraphBuilder {
+	g.contractKeysOnly = true
+	return &g
+}
+
+func (g *GraphBuilder) label(d domain.ServiceDependency) string {
+	if g.contractKeysOnly && d.Source == domain.SourceOTLP {
+		if d.ContractOperationKey == "" {
+			return "*"
+		}
+		return d.ContractOperationKey
+	}
+	return d.OperationKey
 }
 
 func activeHTTPRoutes(ctx context.Context, st store.Store, serviceID string) (map[string]domain.Operation, error) {
@@ -264,7 +282,7 @@ func (g *GraphBuilder) BuildServiceGraph(ctx context.Context, teamID, environmen
 	type pair struct{ c, p string }
 	edgeMap := map[pair]*GraphEdge{}
 	edgeSources := map[pair]map[string]bool{}
-	if err := annotateDeclarations(ctx, g.store, false, allDeps); err != nil {
+	if err := annotateDeclarations(ctx, g.store, g.contractKeysOnly, allDeps); err != nil {
 		return nil, err
 	}
 
@@ -304,7 +322,7 @@ func (g *GraphBuilder) BuildServiceGraph(ctx context.Context, teamID, environmen
 		e.Operations = append(e.Operations, OperationEdgeStat{
 			InterfaceID:  d.InterfaceID,
 			Undeclared:   undeclared,
-			OperationKey: d.OperationKey,
+			OperationKey: g.label(d),
 			Source:       string(d.Source),
 			CallSite:     d.CallSite,
 			CallCount:    d.CallCount,
@@ -385,12 +403,18 @@ func (g *GraphBuilder) BlastRadius(ctx context.Context, producerServiceID, opera
 	}
 
 	// A trace may predate contract discovery and retain a concrete path.
-	var routes map[string]domain.Operation
-	if strings.Contains(operationKey, " /") {
-		routes, err = activeHTTPRoutes(ctx, g.store, src.ID)
+	if g.contractKeysOnly {
+		if err := AnnotateDeclarations(ctx, g.store, allDeps); err != nil {
+			return nil, err
+		}
+	}
+	var routes contractRoutes
+	if operationKey != "" && operationKey != "*" {
+		summaries, err := g.store.ActiveContractSummaries(ctx, []string{src.ID})
 		if err != nil {
 			return nil, err
 		}
+		routes = indexRoutes(summaries[src.ID])
 	}
 
 	// Adjacency: producer -> []ServiceDependency
@@ -422,11 +446,20 @@ func (g *GraphBuilder) BlastRadius(ctx context.Context, producerServiceID, opera
 		// Group edges from cur.serviceID by consumer service
 		grouped := map[string][]domain.ServiceDependency{}
 		for _, d := range downstream[cur.serviceID] {
-			if cur.depth == 0 && operationKey != "" && operationKey != "*" && d.OperationKey != "*" && d.OperationKey != operationKey {
-				if d.Source == domain.SourceDeclared || !slices.Contains(MatchContractRoutes(d.OperationKey, routes), operationKey) {
-					continue
+			if cur.depth == 0 && operationKey != "" && operationKey != "*" {
+				// An explicit scope wins even when the concrete path happens
+				// to equal a literal operation on a sibling interface.
+				if _, known := routes[""][operationKey]; known && d.InterfaceID != "" {
+					if _, selected := routes[d.InterfaceID][operationKey]; !selected {
+						continue
+					}
 				}
-				d.OperationKey = operationKey
+				if d.OperationKey != "*" && d.OperationKey != operationKey {
+					if d.Source == domain.SourceDeclared || !slices.Contains(MatchContractRoutes(d.OperationKey, routes[d.InterfaceID]), operationKey) {
+						continue
+					}
+					d.OperationKey = operationKey
+				}
 			}
 			grouped[d.ConsumerServiceID] = append(grouped[d.ConsumerServiceID], d)
 		}
@@ -446,7 +479,7 @@ func (g *GraphBuilder) BlastRadius(ctx context.Context, producerServiceID, opera
 			srcSet := map[string]bool{}
 			var calls int64
 			for _, e := range edges {
-				opSet[e.OperationKey] = true
+				opSet[g.label(e)] = true
 				if e.CallSite != "" {
 					siteSet[e.CallSite] = true
 				}

@@ -131,7 +131,7 @@ func sortedSteps(steps map[domain.MigrationStep]stepEvidence) []domain.Migration
 	slices.SortFunc(out, func(a, b domain.MigrationStep) int {
 		return cmp.Or(cmp.Compare(a.InterfaceName, b.InterfaceName), cmp.Compare(a.Operation, b.Operation),
 			cmp.Compare(a.Path, b.Path), cmp.Compare(a.FieldPath, b.FieldPath), cmp.Compare(a.Code, b.Code),
-			cmp.Compare(a.Message, b.Message), cmp.Compare(a.Action, b.Action))
+			cmp.Compare(a.Message, b.Message), cmp.Compare(a.Action, b.Action), cmp.Compare(a.UnresolvedDependencyID, b.UnresolvedDependencyID))
 	})
 	return out
 }
