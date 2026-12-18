@@ -372,6 +372,20 @@ control. Keep the selectors in the protected deployment job. The signed
 statement binds the report bytes and claimed builds. It does not specify
 which selectors a verifier must enforce.
 
+If a passing report from the old producer would be misleading, include
+`{producer}` once in the selector. Tessera fills it from the receipt's
+producer commit. A missing or abbreviated hash stops this check. Choose
+a case name that also identifies the behavior at risk.
+
+```sh
+--junit-per-commit 'billing.orders#reads refunded [{commit}] from {producer}'
+```
+
+For example, test that the reader decodes `refunded` correctly. A report
+covering only `paid` should fail this requirement even if both revisions
+match. Use the same selector when signing and checking deployment. Have
+the test harness record the revisions it ran from its build inputs.
+
 A matching label cannot establish which executable ran or what its
 assertions covered. In the test, decode the response using that build,
 assert the expected ID and value, and confirm the assertion fails with

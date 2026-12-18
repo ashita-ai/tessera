@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bytes"
+	"encoding/hex"
 	"encoding/xml"
 	"errors"
 	"fmt"
@@ -14,14 +15,14 @@ import (
 // individual cases as well as suite counters. Never echo report contents:
 // even an XML syntax error can contain fragments of application output.
 const maxJUnitBytes = 64 << 20
-const junitBuildHelp = "Require CLASS#NAME once per pinned consumer revision. Include {commit} for the full Git SHA. Prefix FILE= with multiple reports (repeatable)"
+const junitBuildHelp = "Require CLASS#NAME once per pinned consumer revision. Use {commit} for the consumer Git SHA and optionally {producer} for the receipt's producer SHA. Prefix FILE= with multiple reports (repeatable)"
 const junitHelp = "Require a passing JUnit CLASS#NAME, or FILE=CLASS#NAME with multiple reports (repeatable)"
 
 type junitCase struct{ class, name string }
 
 // Resolve selectors against the local signing or deployment inputs. Taking
 // the build list from a report could silently omit a deployed reader.
-func junitRequirements(reports, exact, perBuild []string, commits [][]string) ([][]junitCase, error) {
+func junitRequirements(reports, exact, perBuild []string, commits [][]string, producer string) ([][]junitCase, error) {
 	tests, err := junitSelectors(reports, exact)
 	if err != nil || len(perBuild) == 0 {
 		return tests, err
@@ -35,6 +36,18 @@ func junitRequirements(reports, exact, perBuild []string, commits [][]string) ([
 			if strings.Count(test.class, "{commit}")+strings.Count(test.name, "{commit}") != 1 {
 				return nil, errors.New("--junit-per-commit needs exactly one {commit} in CLASS#NAME")
 			}
+			// A signed report for the right reader can still describe an
+			// older server. Only take the producer from the pinned receipt.
+			if n := strings.Count(test.class, "{producer}") + strings.Count(test.name, "{producer}"); n != 0 {
+				if n != 1 {
+					return nil, errors.New("--junit-per-commit supports at most one {producer} in CLASS#NAME")
+				}
+				if !fullJUnitCommit(producer) {
+					return nil, errors.New("--junit-per-commit with {producer} needs a full lowercase producer Git hash in the receipt")
+				}
+				test.class = strings.Replace(test.class, "{producer}", producer, 1)
+				test.name = strings.Replace(test.name, "{producer}", producer, 1)
+			}
 			if i >= len(commits) || len(commits[i]) == 0 {
 				return nil, errors.New("--junit-per-commit needs --consumer-commit when signing or --require-consumer-commit for the matching report when verifying")
 			}
@@ -44,7 +57,7 @@ func junitRequirements(reports, exact, perBuild []string, commits [][]string) ([
 				return nil, errors.New("at most 32 consumer commits may be checked together")
 			}
 			for _, sha := range commits[i] {
-				if len(sha) != 40 && len(sha) != 64 {
+				if !fullJUnitCommit(sha) {
 					return nil, errors.New("--junit-per-commit needs a full consumer commit hash")
 				}
 				tests[i] = append(tests[i], junitCase{strings.Replace(test.class, "{commit}", sha, 1), strings.Replace(test.name, "{commit}", sha, 1)})
@@ -52,6 +65,14 @@ func junitRequirements(reports, exact, perBuild []string, commits [][]string) ([
 		}
 	}
 	return tests, nil
+}
+
+func fullJUnitCommit(sha string) bool {
+	if len(sha) != 40 && len(sha) != 64 || strings.Trim(sha, "0") == "" || strings.ToLower(sha) != sha {
+		return false
+	}
+	_, err := hex.DecodeString(sha)
+	return err == nil
 }
 
 func junitSelectors(reports, selectors []string) ([][]junitCase, error) {

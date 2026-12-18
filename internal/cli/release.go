@@ -176,7 +176,7 @@ func newReleaseVerificationCmd(format *string, live bool) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			policy.TrustedChecks, err = trustedChecks(trustedKeys, reports, required, perBuild, commits)
+			policy.TrustedChecks, err = trustedChecks(trustedKeys, reports, required, perBuild, commits, r.Document.CommitSHA)
 			if err != nil {
 				return err
 			}

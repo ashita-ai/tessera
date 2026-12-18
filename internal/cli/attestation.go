@@ -87,10 +87,6 @@ func newAttestCmd() *cobra.Command {
 			if !passed && len(required)+len(perBuild) == 0 {
 				return fmt.Errorf("provide --junit-test CLASS#NAME, --junit-per-commit or explicitly confirm an independently checked report with --assert-passed")
 			}
-			tests, err := junitRequirements([]string{report}, required, perBuild, [][]string{commits})
-			if err != nil {
-				return err
-			}
 			raw, err := os.ReadFile(file)
 			if err != nil {
 				return err
@@ -101,6 +97,10 @@ func newAttestCmd() *cobra.Command {
 			}
 			if cmd.Flags().Changed("commit") && (strings.TrimSpace(commit) == "" || commit != r.Document.CommitSHA) {
 				return fmt.Errorf("proposal does not match the expected commit")
+			}
+			tests, err := junitRequirements([]string{report}, required, perBuild, [][]string{commits}, r.Document.CommitSHA)
+			if err != nil {
+				return err
 			}
 			sources, err := releaseSourceDigests(cmd.Context(), r.Document, specs, "", true)
 			if err != nil {
@@ -178,7 +178,7 @@ func newVerifyCheckCmd(format *string) *cobra.Command {
 					return err
 				}
 			}
-			trusted, err := trustedChecks(keys, reports, required, perBuild, commits)
+			trusted, err := trustedChecks(keys, reports, required, perBuild, commits, r.Document.CommitSHA)
 			if err != nil {
 				return err
 			}
@@ -238,7 +238,7 @@ func readAttestations(files []string, change, consumer, previous string) ([]coor
 	return proofs, nil
 }
 
-func trustedChecks(keys, reports, required, perBuild, commits []string) ([]coordinator.TrustedCheck, error) {
+func trustedChecks(keys, reports, required, perBuild, commits []string, producer string) ([]coordinator.TrustedCheck, error) {
 	if len(reports) > 0 && len(reports) != len(keys) {
 		return nil, fmt.Errorf("provide one --report per --trusted-key, in the same order")
 	}
@@ -275,7 +275,7 @@ func trustedChecks(keys, reports, required, perBuild, commits []string) ([]coord
 	for i, c := range checks {
 		builds[i] = c.ConsumerCommits
 	}
-	tests, err := junitRequirements(reports, required, perBuild, builds)
+	tests, err := junitRequirements(reports, required, perBuild, builds, producer)
 	if err != nil {
 		return nil, err
 	}
