@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -54,6 +55,25 @@ func (a StandingAgreement) Valid(id string) bool {
 
 // MaxAgreements bounds the extra lookups in a single live gate.
 const MaxAgreements = 32
+
+var declarationID = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$`)
+
+// ParseAgreementPins shares the independent deployment pin format across CLI
+// and MCP. A second digest for one declaration must never replace the first.
+func ParseAgreementPins(args []string) (map[string]string, error) {
+	if len(args) > MaxAgreements {
+		return nil, domain.InvalidInput(fmt.Sprintf("supply at most %d standing agreements", MaxAgreements))
+	}
+	pins := make(map[string]string, len(args))
+	for _, pair := range args {
+		id, digest, ok := strings.Cut(pair, "=")
+		if !ok || !declarationID.MatchString(id) || !validDigest(digest) || pins[id] != "" {
+			return nil, domain.InvalidInput("provide distinct DECLARATION_ID=SHA256 pairs from independently reviewed terms")
+		}
+		pins[id] = digest
+	}
+	return pins, nil
+}
 
 func (c *Coordinator) Agreement(ctx context.Context, id string) (*StandingAgreement, error) {
 	return readSnapshot(ctx, c, func(tx *Coordinator) (*StandingAgreement, error) {

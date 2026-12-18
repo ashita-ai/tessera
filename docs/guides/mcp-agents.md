@@ -1010,6 +1010,16 @@ A proposal records the initial state. Use `tessera_get_changeset` for current wo
 
 Before rollout, call `tessera_release` with `{"section":"current","contract_id":"CONTRACT_ID","expected_sha256":"RECEIPT_SHA256"}`. Supply the exact saved digest if available. This checks the whole publication, including sibling versions and current consumer obligations. Inspect `holds` and follow `next_arguments`. If the status changes between pages, restart from the beginning. Each consumer hold may show one example. When `reassessed` is false, the live impact counts are unavailable. A clear snapshot cannot authorize deployment. Use [the deploy job's independent checks](ci-cd.md#recheck-the-registry-at-rollout).
 
+If the protected [deployment policy](ci-cd.md#pin-a-deployment-policy)
+has `agreements`, pass that array as `require_agreements` on `current` or
+`rollout`. This checks even operations untouched by the change. Confirm
+`checked_agreements` equals the number you sent. An omitted count means
+the tool did not confirm the pins. On `AGREEMENT_CHANGED`, call
+`tessera_inspect_service` with the producer ID, `section: "terms"` and the
+reported `dependency_id`. Keep the approved digest unchanged until the
+consumer reviews the difference. An unavailable declaration also blocks
+the check. The protected job must repeat the check before deployment.
+
 For this check, supply `"from_contract_ids":["DEPLOYED_ID"]` from the last successful deployment for each changed interface and `"initial_interfaces":["NAME"]` for each first publication. Omit unused arrays. Cover the entire publication once. If `deployment_baselines_checked` is false, the result only describes registry state. On `RELEASE_BASELINE_MISMATCH`, stop and compare the actual deployed version with the target. Never substitute the candidate's recorded baseline to make a check pass.
 
 Check `caller_changes` in `section: "current"` or on the first page of `section: "rollout"`. A compatible change may have a new caller even when no approval is outstanding. `new_links` counts specific consumer, interface and operation combinations. `increased_unconfirmed` counts operations with more unpaired server spans. Use the deploy job's [caller freeze](ci-cd.md#hold-for-callers-discovered-after-review) to enforce those checks.

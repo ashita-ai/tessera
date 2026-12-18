@@ -37,11 +37,43 @@ func TestRolloutPinsAndPages(t *testing.T) {
 	}
 	a := publish("type Query { sku: String price: Int }")
 	b := publish("type Query { sku: String price: Int page: Int }")
+	var standing []string
 	for _, name := range []string{"search", "cart"} {
 		dep := &domain.ServiceDependency{ConsumerServiceID: name, ProducerServiceID: "catalog", InterfaceID: a.InterfaceID, OperationKey: "Query.sku", Source: domain.SourceDeclared}
 		must(s.store.UpsertDependency(ctx, dep))
 		_, err := s.store.SetReleaseCondition(ctx, dep.ID, dep.UpdatedAt, &domain.ReleaseCondition{ID: name, Trigger: domain.ReleaseTrigger("interface_change")})
 		must(err)
+		agreement, err := s.coordinator.Agreement(ctx, dep.ID)
+		must(err)
+		standing = append(standing, dep.ID+"="+agreement.SHA256)
+	}
+	live := map[string]any{"section": "current", "contract_id": b.ID, "from_contract_ids": []string{a.ID}, "require_agreements": standing, "limit": 1}
+	var held currentReleasePage
+	result := call(t, s, "tessera_release", live, &held)
+	if held.CheckedAgreements != 2 || held.AgreementDigests != nil || held.Next == nil || held.Current {
+		t.Fatal(result)
+	}
+	var next currentReleasePage
+	call(t, s, "tessera_release", held.Next, &next)
+	if next.CheckedAgreements != 2 || next.Next != nil {
+		t.Fatal(next)
+	}
+	delete(held.Next, "require_agreements")
+	if msg := call(t, s, "tessera_release", held.Next, nil); !strings.Contains(msg, "RELEASE_STATUS_CHANGED") {
+		t.Fatal(msg)
+	}
+	for _, bad := range [][]string{{}, {"x"}, {"unknown=" + strings.Repeat("f", 64)}, {standing[0], standing[0]}, {strings.Replace(standing[1], "=", "=a", 1)}} {
+		live["require_agreements"] = bad
+		call(t, s, "tessera_release", live, nil)
+	}
+	id0, _, _ := strings.Cut(standing[0], "=")
+	live["require_agreements"] = []string{id0 + "=" + strings.Repeat("d", 64)}
+	if msg := call(t, s, "tessera_release", live, nil); !strings.Contains(msg, "AGREEMENT_CHANGED") || !strings.Contains(msg, id0) {
+		t.Fatal(msg)
+	}
+	live["section"] = "agreements"
+	if msg := call(t, s, "tessera_release", live, nil); !strings.Contains(msg, "require_agreements") {
+		t.Fatal(msg)
 	}
 	from := coordinator.DeploymentBaselines{ContractIDs: []string{a.ID}}
 	preview, err := s.coordinator.DeploymentTransition(ctx, b.ID, from)
@@ -61,6 +93,21 @@ func TestRolloutPinsAndPages(t *testing.T) {
 	call(t, s, "tessera_release", first.Next, &last)
 	if last.Next != nil || len(last.Items) != 1 || last.Items[0].ID == first.Items[0].ID {
 		t.Fatal(last)
+	}
+	pinned := maps.Clone(args)
+	pinned["require_agreements"] = standing
+	var reviewed, second rolloutPage
+	check := call(t, s, "tessera_release", pinned, &reviewed)
+	if reviewed.CheckedAgreements != 2 || reviewed.Next == nil || reviewed.ReviewSHA256 != first.ReviewSHA256 || len(check) > 2300 {
+		t.Fatal(check)
+	}
+	call(t, s, "tessera_release", reviewed.Next, &second)
+	if second.CheckedAgreements != 2 || second.Next != nil {
+		t.Fatal(second)
+	}
+	delete(reviewed.Next, "require_agreements")
+	if msg := call(t, s, "tessera_release", reviewed.Next, nil); !strings.Contains(msg, "ROLLOUT_CHANGED") {
+		t.Fatal(msg)
 	}
 	id := first.Items[0].ID
 	_, err = s.coordinator.RespondRollout(keys[id], b.ID, coordinator.RolloutResponse{ConsumerID: id, ProposalSHA256: r.Review.Proposal.SHA256, Previous: "none", Response: domain.AckApproved})

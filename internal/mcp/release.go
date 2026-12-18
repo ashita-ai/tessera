@@ -55,6 +55,9 @@ func (s *Server) release(ctx context.Context, args map[string]any, limit, offset
 	if (args["consumer_commits"] != nil || args["producer_artifacts"] != nil) && arg("section") != "readers" {
 		return nil, domain.InvalidInput("consumer_commits and producer_artifacts require section=readers")
 	}
+	if args["require_agreements"] != nil && arg("section") != "current" && arg("section") != "rollout" {
+		return nil, domain.InvalidInput("require_agreements needs section=current or section=rollout")
+	}
 	switch arg("section") {
 	case "current", "transition", "rollout", "callers", "agreements", "missing_callers", "readers":
 		if lookup.ContractID == "" || lookup.ID != "" || lookup.ChangeSetID != "" || lookup.Phase != "" || (arg("consumer_id") != "" && arg("section") != "readers") || arg("operation") != "" || arg("interface_id") != "" {
@@ -88,13 +91,17 @@ func (s *Server) release(ctx context.Context, args map[string]any, limit, offset
 			}
 			return readerEvidence(report), nil
 		}
+		pins, err := coordinator.ParseAgreementPins(readList("require_agreements"))
+		if err != nil {
+			return nil, err
+		}
 		if arg("section") == "rollout" {
-			return s.rollout(ctx, lookup.ContractID, arg("expected_sha256"), arg("expected_status"), deployed, limit, offset)
+			return s.rollout(ctx, lookup.ContractID, arg("expected_sha256"), arg("expected_status"), deployed, pins, limit, offset)
 		}
 		if arg("section") == "transition" {
 			return s.transition(ctx, lookup.ContractID, arg("expected_sha256"), arg("expected_status"), deployed, limit, offset)
 		}
-		return s.currentRelease(ctx, lookup.ContractID, arg("expected_sha256"), arg("expected_status"), deployed, limit, offset)
+		return s.currentRelease(ctx, lookup.ContractID, arg("expected_sha256"), arg("expected_status"), deployed, pins, limit, offset)
 	}
 	if args["from_contract_ids"] != nil || args["initial_interfaces"] != nil {
 		return nil, domain.InvalidInput("deployment baselines require current, transition, rollout, callers or readers")
@@ -181,18 +188,19 @@ func (s *Server) release(ctx context.Context, args map[string]any, limit, offset
 
 type currentReleasePage struct {
 	coordinator.ReleaseStatus
-	BaselinesChecked bool           `json:"deployment_baselines_checked"`
-	Total            int            `json:"total_holds"`
-	Offset           int            `json:"offset"`
-	Next             map[string]any `json:"next_arguments,omitempty"`
-	Guidance         string         `json:"guidance"`
+	CheckedAgreements int            `json:"checked_agreements,omitempty"`
+	BaselinesChecked  bool           `json:"deployment_baselines_checked"`
+	Total             int            `json:"total_holds"`
+	Offset            int            `json:"offset"`
+	Next              map[string]any `json:"next_arguments,omitempty"`
+	Guidance          string         `json:"guidance"`
 }
 
-func (s *Server) currentRelease(ctx context.Context, contract, digest, expected string, deployed coordinator.DeploymentBaselines, limit, offset int) (*currentReleasePage, error) {
+func (s *Server) currentRelease(ctx context.Context, contract, digest, expected string, deployed coordinator.DeploymentBaselines, pins standingPins, limit, offset int) (*currentReleasePage, error) {
 	if offset != 0 && (expected == "" || digest == "") {
 		return nil, domain.InvalidInput("use next_arguments from the current release check")
 	}
-	status, err := s.coordinator.ReleaseStatusFrom(ctx, contract, deployed)
+	status, err := s.coordinator.ReleaseStatusFrom(ctx, contract, deployed, pins.ids()...)
 	if err != nil {
 		if e, ok := errors.AsType[*domain.AppError](err); ok && e.Code == "RELEASE_BASELINE_MISMATCH" {
 			return nil, domain.Conflict(e.Code, e.Message+". To see the direct impact, retry with section=transition and the same deployment pins.")
@@ -203,6 +211,11 @@ func (s *Server) currentRelease(ctx context.Context, contract, digest, expected 
 		return nil, domain.Conflict("RECEIPT_MISMATCH", "Check the receipt checksum and server.")
 	}
 	p := &currentReleasePage{ReleaseStatus: *status, Total: len(status.Holds), Offset: offset, Guidance: "Registry snapshot only. Use tessera release gate with independent pins immediately before deployment."}
+	if err := pins.check(status.ServiceID, status.AgreementDigests); err != nil {
+		return nil, err
+	}
+	p.CheckedAgreements = len(pins)
+	p.AgreementDigests = nil
 	p.BaselinesChecked = deployed.Specified()
 	if !p.BaselinesChecked {
 		p.Guidance = "Deployment baseline unverified. Supply from_contract_ids from deployment records and pin --from-contract at rollout."
@@ -234,6 +247,9 @@ func (s *Server) currentRelease(ctx context.Context, contract, digest, expected 
 	p.Holds = status.Holds[start:end]
 	if end < p.Total {
 		p.Next = releaseNext("current", contract, status.Receipt.SHA256, token, deployed, limit, end)
+		if len(pins) > 0 {
+			p.Next["require_agreements"] = pins.pairs()
+		}
 	}
 	return p, nil
 }

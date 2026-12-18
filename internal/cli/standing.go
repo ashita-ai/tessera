@@ -82,18 +82,7 @@ func validDigest(s string) bool {
 type agreementPins map[string]string
 
 func parseAgreements(args []string) (agreementPins, error) {
-	if len(args) > coordinator.MaxAgreements {
-		return nil, fmt.Errorf("at most %d --require-agreement values are supported", coordinator.MaxAgreements)
-	}
-	pins := agreementPins{}
-	for _, pair := range args {
-		id, digest, ok := strings.Cut(pair, "=")
-		if !ok || len(id) > 128 || !commandID.MatchString(id) || !validDigest(digest) || pins[id] != "" {
-			return nil, fmt.Errorf("provide distinct --require-agreement DECLARATION_ID=SHA256 pairs from dependency inspect")
-		}
-		pins[id] = digest
-	}
-	return pins, nil
+	return coordinator.ParseAgreementPins(args)
 }
 
 func (p agreementPins) query() string {
