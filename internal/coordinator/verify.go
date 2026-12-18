@@ -32,6 +32,18 @@ func DecodeReceipt(raw []byte) (*ReleaseReceipt, error) {
 // TrustedCheck pins a consumer key independently of the recorded condition.
 type TrustedCheck struct {
 	ConsumerID, VerificationKey, ReportSHA256 string
+	ConsumerCommits                           []string
+}
+
+// The signer may have tested more versions than are currently deployed.
+// Every requested revision must appear under this particular key.
+func (t TrustedCheck) checkCommits(msg ConsumerCheck) error {
+	for _, sha := range t.ConsumerCommits {
+		if !slices.Contains(msg.ConsumerCommits, sha) {
+			return fmt.Errorf("signed check for %q does not cover consumer commit %q", t.ConsumerID, sha)
+		}
+	}
+	return nil
 }
 
 // ReleasePolicy pins a deployment to an independently retained checksum.
@@ -161,12 +173,8 @@ func (r ReleaseReceipt) Verify(p ReleasePolicy) error {
 		approved = append(approved, o.ConsumerID)
 	}
 	for _, trusted := range p.TrustedChecks {
-		if !slices.ContainsFunc(d.Obligations, func(o Obligation) bool {
-			return o.ConsumerID == trusted.ConsumerID && o.Satisfied && o.Response == domain.AckApproved && o.ResponseID != "" && slices.ContainsFunc(o.Attestations, func(a Attestation) bool {
-				return a.Statement.VerificationKey == trusted.VerificationKey && (trusted.ReportSHA256 == "" || a.Statement.ReportSHA256 == trusted.ReportSHA256)
-			})
-		}) {
-			return fmt.Errorf("missing trusted consumer check for %q", trusted.ConsumerID)
+		if err := trusted.verifyApproval(d.Obligations); err != nil {
+			return err
 		}
 	}
 	for _, id := range p.Consumers {
@@ -175,4 +183,19 @@ func (r ReleaseReceipt) Verify(p ReleasePolicy) error {
 		}
 	}
 	return nil
+}
+
+func (t TrustedCheck) verifyApproval(obligations []Obligation) error {
+	for _, o := range obligations {
+		if o.ConsumerID != t.ConsumerID || !o.Satisfied || o.Response != domain.AckApproved || o.ResponseID == "" {
+			continue
+		}
+		for _, a := range o.Attestations {
+			msg := a.Statement
+			if msg.VerificationKey == t.VerificationKey && (t.ReportSHA256 == "" || msg.ReportSHA256 == t.ReportSHA256) {
+				return t.checkCommits(msg)
+			}
+		}
+	}
+	return fmt.Errorf("missing trusted consumer check for %q", t.ConsumerID)
 }

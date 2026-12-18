@@ -100,7 +100,7 @@ func checkProposalSources(doc coordinator.ReleaseDocument, specs []string) error
 
 func newAttestCmd() *cobra.Command {
 	var file, consumer, key, report, digest, previous, commit string
-	var specs, required []string
+	var specs, required, commits []string
 	var deployed coordinator.DeploymentBaselines
 	var passed bool
 	cmd := &cobra.Command{
@@ -150,7 +150,7 @@ func newAttestCmd() *cobra.Command {
 			if err != nil || !ok {
 				return fmt.Errorf("expected an Ed25519 private key in PKCS#8 format")
 			}
-			proof, err := r.Attest(digest, consumer, previous, reportSHA, private)
+			proof, err := r.Attest(digest, consumer, previous, reportSHA, private, commits...)
 			if err != nil {
 				return err
 			}
@@ -165,15 +165,18 @@ func newAttestCmd() *cobra.Command {
 	cmd.Flags().StringArrayVar(&required, "junit-test", nil, "Require a passing JUnit CLASS#NAME in the report (repeatable)")
 	cmd.Flags().BoolVar(&passed, "assert-passed", false, "I independently confirmed the required tests passed. Hash the report without parsing it")
 	cmd.Flags().StringVar(&commit, "commit", "", "Expected producer commit")
+	cmd.Flags().StringArrayVar(&commits, "consumer-commit", nil, "Attest that this report covers the given consumer Git SHA (repeat for every tested revision)")
 	cmd.Flags().StringArrayVar(&specs, "spec", nil, "Compare exact submitted bytes for INTERFACE_NAME=FILE (repeat for every interface)")
 	addDeploymentFlags(cmd, &deployed)
 	cmd.Flags().StringVar(&key, "private-key", "", "Path to the CI job's Ed25519 PKCS#8 PEM file (local only)")
 	return cmd
 }
 
+const requireConsumerCommitHelp = "Require every trusted key for this consumer to cover CONSUMER_ID=GIT_SHA (repeat for mixed deployments)"
+
 func newVerifyCheckCmd(format *string) *cobra.Command {
 	var file, digest, previous string
-	var keys, reports, files, required []string
+	var keys, reports, files, required, commits []string
 	var deployed coordinator.DeploymentBaselines
 	cmd := &cobra.Command{
 		Use: "verify-check", Short: "Verify a consumer's signed reports offline before approving", Args: cobra.NoArgs,
@@ -197,7 +200,7 @@ func newVerifyCheckCmd(format *string) *cobra.Command {
 					return err
 				}
 			}
-			trusted, err := trustedChecks(keys, reports, required)
+			trusted, err := trustedChecks(keys, reports, required, commits)
 			if err != nil {
 				return err
 			}
@@ -210,9 +213,10 @@ func newVerifyCheckCmd(format *string) *cobra.Command {
 				return &commandError{Code: "CHECK_REJECTED", Message: err.Error()}
 			}
 			if *format == "json" {
-				return writeJSON(cmd.OutOrStdout(), map[string]any{"verified": true, "proposal": r.ReceiptRef, "consumer_id": consumer, "previous_response_id": previous, "checks": len(proofs)})
+				return writeJSON(cmd.OutOrStdout(), map[string]any{"verified": true, "proposal": r.ReceiptRef, "consumer_id": consumer, "previous_response_id": previous, "checks": len(proofs), "checked_consumer_commits": commits})
 			}
 			fmt.Fprintf(cmd.OutOrStdout(), "Verified %d signed checks for %s against proposal %s. No approval submitted.\n", len(proofs), consumer, r.ID)
+			printCheckedCommits(cmd, commits)
 			return nil
 		},
 	}
@@ -221,6 +225,7 @@ func newVerifyCheckCmd(format *string) *cobra.Command {
 	cmd.Flags().StringVar(&digest, "sha256", "", "Expected proposal receipt checksum")
 	cmd.Flags().StringVar(&previous, "if-response", "", "Previous acknowledgment ID or none for the first response")
 	cmd.Flags().StringArrayVar(&keys, "trusted-key", nil, "Trusted CONSUMER_ID=PUBLIC_KEY_FILE (repeat for each key)")
+	cmd.Flags().StringArrayVar(&commits, "require-consumer-commit", nil, requireConsumerCommitHelp)
 	cmd.Flags().StringArrayVar(&reports, "report", nil, "Original report for each key in order")
 	cmd.Flags().StringArrayVar(&files, "attestation", nil, "JSON statement for each key in order")
 	addDeploymentFlags(cmd, &deployed)
@@ -250,7 +255,7 @@ func readAttestations(files []string, change, consumer, previous string) ([]coor
 	return proofs, nil
 }
 
-func trustedChecks(keys, reports, required []string) ([]coordinator.TrustedCheck, error) {
+func trustedChecks(keys, reports, required, commits []string) ([]coordinator.TrustedCheck, error) {
 	if len(reports) > 0 && len(reports) != len(keys) {
 		return nil, fmt.Errorf("provide one --report per --trusted-key, in the same order")
 	}
@@ -276,6 +281,22 @@ func trustedChecks(keys, reports, required []string) ([]coordinator.TrustedCheck
 			}
 		}
 		checks = append(checks, check)
+	}
+	for _, entry := range commits {
+		id, sha, ok := strings.Cut(entry, "=")
+		if !ok || id == "" || sha == "" {
+			return nil, fmt.Errorf("use --require-consumer-commit CONSUMER_ID=GIT_SHA")
+		}
+		matched := false
+		for i := range checks {
+			if checks[i].ConsumerID == id {
+				checks[i].ConsumerCommits = append(checks[i].ConsumerCommits, sha)
+				matched = true
+			}
+		}
+		if !matched {
+			return nil, fmt.Errorf("--require-consumer-commit needs a --trusted-key for %q", id)
+		}
 	}
 	return checks, nil
 }

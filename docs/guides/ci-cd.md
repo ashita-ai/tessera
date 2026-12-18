@@ -309,6 +309,52 @@ tessera changeset ack "$REVIEW_ID" --consumer "$BILLING_ID" \
 
 At deployment, add `--trusted-key "$BILLING_ID=billing.pub.pem" --report invoices.xml` to [release verification](#verify-a-publication-before-deployment). Pin the trusted key outside the server. This rejects an approval without that key, including after a condition has been removed. Only the signed statement and report digest travel to the server. Keep the original report with the consumer.
 
+#### Check the consumer versions in production
+
+A new client can pass its tests while a previous version still rejects the
+new response. If both versions serve traffic, keep the producer rollout on
+hold until the old version is drained or both versions have passed.
+
+In the protected consumer test job, add the following arguments to
+`release attest` **only if the report covers both revisions**.
+
+```sh
+--consumer-commit "$OLD_BILLING_SHA" --consumer-commit "$NEW_BILLING_SHA"
+```
+
+Use full lowercase Git object IDs. A report can cover up to 32 distinct
+consumer commits. The producer revision still uses `--commit`. The
+consumer CI job is responsible for identifying the tested builds. Tessera
+signs that assertion together with the report digest. It cannot determine
+the builds from a test name.
+
+Independently obtain the active consumer revisions from the deployment
+system, including older versions still serving requests. For the example
+above, add these arguments to `release verify-check` before approval and
+to `release gate` immediately before rollout. Saved receipts also support
+them with `release verify`.
+
+```sh
+--require-consumer-commit "$BILLING_ID=$OLD_BILLING_SHA" \
+--require-consumer-commit "$BILLING_ID=$NEW_BILLING_SHA"
+```
+
+Keep `--trusted-key` for each consumer being checked. Every trusted key
+for that consumer must cover every requested commit. Extra tested commits
+are allowed. Look for the requested pairs in `checked_consumer_commits`
+in the JSON result. With no pins Tessera makes no claim about deployed
+consumer versions. Check the deployment inventory for missing consumers
+before building the command.
+
+Upgrade all servers, clients and verifiers before using v2 signed statements.
+An older server may report `ATTESTATION_STALE` on submission or a checksum
+mismatch when reading a publication containing a v2 statement. After a
+rollback, restore a supporting server and verify the original receipt
+before retrying. Preserve the original digest.
+Omitting `--consumer-commit` preserves v1 signatures, which can still
+authorize an approval but cannot satisfy a commit pin. Commit IDs in v2
+are visible to anyone with access to the release.
+
 ### Publish the exact reviewed change
 
 Save the JSON verdict with your build artifacts. After reviewing it, use its `check_token` with the same manifest, files, service and environment. Keep the full report private because it can include contract source and consumer details.

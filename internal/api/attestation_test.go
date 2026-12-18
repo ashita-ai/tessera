@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -177,7 +178,17 @@ func TestSignedApprovalLifecycle(t *testing.T) {
 		f.must(json.Unmarshal([]byte(ack("consumer", migration.AcknowledgmentID, domain.AckBlocked, 200)), &blocked))
 		previous := blocked.AcknowledgmentID
 		ack("consumer", previous, domain.AckApproved, 409, first)
-		fresh := *sign(previous)
+		sha := strings.Repeat("e", 40)
+		signed, err := draft.Attest(draft.SHA256, dep.ConsumerServiceID, previous, report, private, sha)
+		f.must(err)
+		fresh := *signed
+		bad = fresh
+		bad.Statement.ConsumerCommits = []string{strings.Repeat("d", 40)}
+		ack("consumer", previous, domain.AckApproved, 400, bad)
+		bad.Statement.ConsumerCommits = nil
+		ack("consumer", previous, domain.AckApproved, 409, bad)
+		bad.Statement.Type = first.Statement.Type
+		ack("consumer", previous, domain.AckApproved, 400, bad)
 		var out coordinator.ResponseResult
 		f.must(json.Unmarshal([]byte(ack("consumer", previous, domain.AckApproved, 200, fresh)), &out))
 		if len(out.PublishedContracts) != 1 {
@@ -185,11 +196,17 @@ func TestSignedApprovalLifecycle(t *testing.T) {
 		}
 		final := fetch(path + "/release")
 		o := final.Document.Obligations[0]
-		if len(o.Attestations) != 1 || o.Attestations[0] != fresh || o.PreviousResponseID != previous || !o.Satisfied {
+		if len(o.Attestations) != 1 || !reflect.DeepEqual(o.Attestations[0], fresh) || o.PreviousResponseID != previous || !o.Satisfied {
 			t.Fatal("missing signed evidence")
 		}
 		policy := coordinator.ReleasePolicy{SHA256: final.SHA256, ContractID: out.PublishedContracts[0].ID, RequireAuthenticated: true,
 			TrustedChecks: []coordinator.TrustedCheck{{ConsumerID: o.ConsumerID, VerificationKey: dep.ReleaseCondition.VerificationKey, ReportSHA256: report}}}
+		f.must(final.Verify(policy))
+		policy.TrustedChecks[0].ConsumerCommits = []string{sha, strings.Repeat("a", 40)}
+		if err := final.Verify(policy); err == nil || !strings.Contains(err.Error(), "does not cover consumer commit") {
+			t.Fatalf("expected a hold while an untested revision is deployed: %v", err)
+		}
+		policy.TrustedChecks[0].ConsumerCommits = []string{sha}
 		f.must(final.Verify(policy))
 		policy.TrustedChecks[0].ReportSHA256 = alternative
 		if final.Verify(policy) == nil {

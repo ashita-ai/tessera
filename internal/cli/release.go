@@ -76,6 +76,9 @@ func newReleaseCmd() *cobra.Command {
 				fmt.Fprintf(out, "  %s  %s  team %s  %d conditions\n", o.Consumer, status, o.OwnerTeamID, len(o.Requirements))
 				for _, proof := range o.Attestations {
 					fmt.Fprintf(out, "    Signed check · %s\n    Report SHA256  %s\n", proof.Statement.VerificationKey, proof.Statement.ReportSHA256)
+					for _, sha := range proof.Statement.ConsumerCommits {
+						fmt.Fprintf(out, "    Tested consumer commit  %s\n", sha)
+					}
 				}
 			}
 			if d.Phase == "proposed" {
@@ -107,7 +110,7 @@ func newReleaseVerificationCmd(format *string, live bool) *cobra.Command {
 	var server, key, service, environment string
 	var policy coordinator.ReleasePolicy
 	var file, spec, head string
-	var trustedKeys, reports, required []string
+	var trustedKeys, reports, required, commits []string
 	cmd := &cobra.Command{Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if cmd.Flags().Changed("head") {
@@ -166,7 +169,7 @@ func newReleaseVerificationCmd(format *string, live bool) *cobra.Command {
 				}
 				policy.SourceSHA256 = fmt.Sprintf("%x", sha256.Sum256(b))
 			}
-			policy.TrustedChecks, err = trustedChecks(trustedKeys, reports, required)
+			policy.TrustedChecks, err = trustedChecks(trustedKeys, reports, required, commits)
 			if err != nil {
 				return err
 			}
@@ -177,12 +180,13 @@ func newReleaseVerificationCmd(format *string, live bool) *cobra.Command {
 				if service != r.Document.ServiceID || environment != r.Document.Environment {
 					return &commandError{Code: "RELEASE_REJECTED", Message: "publication does not match the expected service ID and environment"}
 				}
-				return checkLiveRelease(cmd, server, key, policy.ContractID, r, *format)
+				return checkLiveRelease(cmd, server, key, policy.ContractID, r, *format, commits)
 			}
 			if *format == "json" {
-				return writeJSON(cmd.OutOrStdout(), map[string]any{"verified": true, "receipt": r.ReceiptRef, "contract_id": policy.ContractID, "decision": r.Document.Decision, "deployment_baselines_checked": policy.Deployment.Specified()})
+				return writeJSON(cmd.OutOrStdout(), map[string]any{"verified": true, "receipt": r.ReceiptRef, "contract_id": policy.ContractID, "decision": r.Document.Decision, "deployment_baselines_checked": policy.Deployment.Specified(), "checked_consumer_commits": commits})
 			}
 			fmt.Fprintf(cmd.OutOrStdout(), "Verified %s publication for %s against receipt %s.\n", r.Document.Decision, policy.ContractID, r.ID)
+			printCheckedCommits(cmd, commits)
 			return nil
 		},
 	}
@@ -209,12 +213,19 @@ func newReleaseVerificationCmd(format *string, live bool) *cobra.Command {
 	cmd.Flags().BoolVar(&policy.RequireBaseline, "require-baseline", false, "Require readable prior versions for every published interface")
 	cmd.Flags().BoolVar(&policy.RequireAuthenticated, "require-authenticated", false, "Require recorded credentials for publication and approvals")
 	cmd.Flags().StringArrayVar(&trustedKeys, "trusted-key", nil, "Require a signed check by CONSUMER_ID=PUBLIC_KEY_FILE (repeatable)")
+	cmd.Flags().StringArrayVar(&commits, "require-consumer-commit", nil, requireConsumerCommitHelp)
 	cmd.Flags().StringArrayVar(&reports, "report", nil, "Check local report bytes against each --trusted-key in order")
 	cmd.Flags().StringArrayVar(&required, "junit-test", nil, junitHelp)
 	return cmd
 }
 
-func checkLiveRelease(cmd *cobra.Command, server, key, id string, r *coordinator.ReleaseReceipt, format string) error {
+func printCheckedCommits(cmd *cobra.Command, commits []string) {
+	for _, pin := range commits {
+		fmt.Fprintf(cmd.OutOrStdout(), "  Verified consumer commit  %s\n", pin)
+	}
+}
+
+func checkLiveRelease(cmd *cobra.Command, server, key, id string, r *coordinator.ReleaseReceipt, format string, commits []string) error {
 	path := "/api/v1/contracts/" + url.PathEscape(id) + "/release-status"
 	var s coordinator.ReleaseStatus
 	if err := serverJSON(cmd.Context(), http.MethodGet, server, key, path, nil, &s); err != nil {
@@ -229,8 +240,9 @@ func checkLiveRelease(cmd *cobra.Command, server, key, id string, r *coordinator
 	if format == "json" {
 		result := struct {
 			coordinator.ReleaseStatus
-			BaselinesChecked bool `json:"deployment_baselines_checked"`
-		}{s, true}
+			BaselinesChecked       bool     `json:"deployment_baselines_checked"`
+			CheckedConsumerCommits []string `json:"checked_consumer_commits"`
+		}{s, true, commits}
 		if err := writeJSON(out, result); err != nil {
 			return err
 		}
@@ -240,6 +252,7 @@ func checkLiveRelease(cmd *cobra.Command, server, key, id string, r *coordinator
 			verdict = "Current"
 		}
 		fmt.Fprintf(out, "%s · %s in %s · %d interface(s) · %s\n", verdict, d.Service, d.Environment, s.Interfaces, s.CheckedAt.Format(time.RFC3339Nano))
+		printCheckedCommits(cmd, commits)
 		for _, h := range s.Holds {
 			fmt.Fprintf(out, "  %s", h.Code)
 			for _, item := range [][2]string{{"interface", h.InterfaceID}, {"active contract", h.ActiveContractID}, {"consumer", h.ConsumerID}, {"operation", h.Operation}, {"field", h.Field}, {"condition", h.ConditionID}, {"source", h.Source}, {"site", h.CallSite}} {

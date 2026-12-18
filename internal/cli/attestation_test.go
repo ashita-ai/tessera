@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -87,6 +88,11 @@ func testOfflineSigner(t *testing.T, proposal string) {
 	reject("--consumer", "control")
 	reject("--sha256", strings.Repeat("0", 64))
 	reject("--if-response", "")
+	a, b := strings.Repeat("a", 40), strings.Repeat("b", 64)
+	for _, invalid := range []string{"", "main", "abc123", strings.Repeat("0", 40), strings.Repeat("g", 40), strings.ToUpper(b)} {
+		reject("--consumer-commit", invalid)
+	}
+	reject("--consumer-commit", a, "--consumer-commit", a)
 	var requests atomic.Int32
 	oldServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		requests.Add(1)
@@ -117,6 +123,28 @@ func testOfflineSigner(t *testing.T, proposal string) {
 	}
 	if text, err := runCLI(t, verify...); err != nil || !strings.Contains(text, "No approval submitted") {
 		t.Fatalf("verify before approval: %q %v", text, err)
+	}
+	if !strings.Contains(out, "consumer-check.passed/v1") || strings.Contains(out, "consumer_commits") {
+		t.Fatal("unexpected change to original signing format")
+	}
+	const pin = "--require-consumer-commit"
+	if _, err := runCLI(t, append(verify, pin, "checkout="+a)...); err == nil {
+		t.Fatal("legacy signature passed a revision requirement")
+	}
+	multi, err := runCLI(t, append(args, "--consumer-commit", b, "--consumer-commit", a)...)
+	if err != nil || !strings.Contains(multi, "consumer-check.passed/v2") || strings.Index(multi, a) > strings.Index(multi, b) {
+		t.Fatal("expected canonical consumer revisions", err)
+	}
+	write("multi.json", multi)
+	covered := slices.Clone(verify)
+	covered[slices.Index(covered, "proof.json")] = "multi.json"
+	if _, err := runCLI(t, append(covered, pin, "checkout="+b, pin, "checkout="+a)...); err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []string{"other=" + a, a, "checkout=", "checkout=" + strings.Repeat("f", 40)} {
+		if _, err := runCLI(t, append(covered, pin, "checkout="+a, pin, bad)...); err == nil {
+			t.Fatal("accepted unverified consumer commit", bad)
+		}
 	}
 	for _, changed := range [][]string{{"--sha256", strings.Repeat("0", 64)}, {"--if-response", "other"}, {"--report", "empty.txt"}} {
 		if _, err := runCLI(t, append(verify, changed...)...); err == nil {

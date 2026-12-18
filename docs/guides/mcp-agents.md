@@ -939,6 +939,8 @@ the receipt or the deployment gate.
 
 If `next_action.signed_check` is present, retain the exact consumer ID, `proposal` reference, `previous_response_id` and `verification_keys`. Check scope and identify the consumer tests. For `verify_signed_check`, collect the signed outputs from the consumer's test job. The owner can [verify them offline](ci-cd.md#require-signed-consumer-checks) before deciding. Never put private keys in tool arguments or messages. A signed assertion says what the signer reported. It cannot establish the adequacy of the tests or grant approval.
 
+For a published contract, ask `tessera_release` for `section: "obligations"` with the exact `consumer_id`. Inspect `attestations[].statement.consumer_commits` to see which consumer revisions the signer says were tested. Missing revisions mean coverage is unknown. Obtain active commits independently and [check those versions at rollout](ci-cd.md#check-the-consumer-versions-in-production). A current registry entry alone cannot establish which clients are deployed.
+
 ### Keep proposal bodies out of routine checks
 
 Contract checks and both ChangeSet tools now default to `compact: true`.

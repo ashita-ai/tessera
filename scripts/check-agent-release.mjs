@@ -141,9 +141,9 @@ async function replay(project) {
     "--from-contract", contract.id, "--commit", head, "--spec", "rest=candidate.yaml", "--consumer", services[reader],
     "--report", "reader.xml", "--private-key", "private.pem", ...tests];
   save("reader.xml", failed);
-  assert.match(cli(null, sign, 1).error, /JUnit report contains a failed/);
+  assert.match(cli(null, [...sign, "--consumer-commit", base], 1).error, /JUnit report contains a failed/);
   save("reader.xml", passed);
-  cli(null, sign, 0, "proof.json");
+  cli(null, [...sign, "--consumer-commit", head], 0, "proof.json");
   const ack = ["changeset", "ack", changeset.id, "--consumer", services[reader],
     "--if-response", "none", "--response", "approved", "--attestation", "proof.json"];
   assert.equal(cli(producer, ack, 1).status, 403);
@@ -152,6 +152,7 @@ async function replay(project) {
   const published = approved.published_contracts[0].id;
   const release = await mcp(producer, "release", { contract_id: published, section: "obligations" });
   assert.equal(release.unmet, 0);
+  assert.deepEqual(release.items[0].attestations[0].statement.consumer_commits, [head]);
   assert(approved.acknowledgment_id);
   assert.equal(approved.consumer_service_id, services[reader]);
   assert.equal(approved.response, "approved");
@@ -162,9 +163,18 @@ async function replay(project) {
     "--contract", published, "--sha256", approved.publication_receipt.sha256, "--from-contract", contract.id,
     "--require-authenticated", "--require-baseline", "--spec", spec,
     "--trusted-key", services[reader] + "=" + join(temp, "reader.pem"), "--report", join(temp, "reader.xml"), ...tests];
-  const deploy = (ref, status) => cli(producer, [...gate, "--head", ref], status, undefined, "json", project.dir);
+  const readerPin = sha => services[reader] + "=" + sha;
+  const deploy = (ref, status, readers = [head]) => cli(producer, [...gate, "--head", ref,
+    ...readers.flatMap(sha => ["--require-consumer-commit", readerPin(sha)])], status, undefined, "json", project.dir);
   assert.equal(deploy(base, 1).code, "RELEASE_REJECTED");
-  assert(deploy(head, 0).current);
+  for (const readers of [[base], [head, base]]) {
+    const rejected = deploy(head, 1, readers);
+    assert.equal(rejected.code, "RELEASE_REJECTED");
+    assert(rejected.error.includes(base));
+  }
+  const current = deploy(head, 0);
+  assert(current.current);
+  assert.deepEqual(current.checked_consumer_commits, [readerPin(head)]);
   // Simulate a subsequent publication with one unrelated addition. A
   // deployer still on the original parent skips the signed middle step.
   const later = next.raw.replace("\npaths:\n", "\npaths:\n  /additional:\n    get:\n      responses:\n        '200': {description: ok}\n");
@@ -186,7 +196,8 @@ async function replay(project) {
   sizes.transition = bytes(direct);
   console.log(JSON.stringify({ base, head, operation, reader_requests: 8, historical_gate: "pass",
     compatible_reviews: after.blocking_consumers, old_reader: "rejected", updated_reader: "approved",
-    verified_before_next_publication: true, skipped_step_reviews: direct.blocking_consumers, response_bytes: sizes }));
+    mixed_deployment: "rejected", verified_before_next_publication: true,
+    skipped_step_reviews: direct.blocking_consumers, response_bytes: sizes }));
 }
 
 try {

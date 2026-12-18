@@ -108,7 +108,7 @@ func testCLIReleaseCondition(t *testing.T, signed bool) {
 			t.Fatal("accepted approval without a signed report")
 		}
 		testOfflineSigner(t, proposal)
-		ack = append(ack, "--attestation", "proof.json")
+		ack = append(ack, "--attestation", "multi.json")
 	}
 	if text := cli(ack...); !strings.Contains(text, `"published"`) {
 		t.Fatal(text)
@@ -135,6 +135,10 @@ func testCLIReleaseCondition(t *testing.T, signed bool) {
 	gate = append(gate, "--from-contract", deployed)
 	if signed {
 		gate = append(gate, "--trusted-key", "checkout=public.pem", "--report", "result.txt", "--junit-test", "billing#invoice")
+		if out, err := runCLI(t, append(gate, "--require-consumer-commit", "checkout="+strings.Repeat("c", 40))...); err == nil || !strings.Contains(err.Error(), "does not cover consumer commit") {
+			t.Fatal(out, err)
+		}
+		gate = append(gate, "--require-consumer-commit", "checkout="+strings.Repeat("a", 40))
 		if out, err := runCLI(t, append(gate, "--junit-test", "billing#missing")...); err == nil {
 			t.Fatal(out)
 		}
@@ -179,6 +183,10 @@ func testCLIReleaseCondition(t *testing.T, signed bool) {
 	if signed {
 		verify = append(verify, "--trusted-key", "checkout=public.pem", "--report", "result.txt")
 		cli(verify...)
+		verify = append(verify, "--require-consumer-commit", "checkout="+strings.Repeat("a", 40), "--require-consumer-commit", "checkout="+strings.Repeat("b", 64))
+		if out, err := runCLI(t, append(verify, "--require-consumer-commit", "checkout="+strings.Repeat("c", 40))...); err == nil {
+			t.Fatal(out)
+		}
 		cli(append(verify, "--junit-test", "billing#invoice")...)
 		if out, err := runCLI(t, append(verify, "--junit-test", "billing#other")...); err == nil {
 			t.Fatal(out)
@@ -234,7 +242,7 @@ func TestReleaseConditionAgainstOlderServer(t *testing.T) {
 	}
 	cmd := NewRootCmd()
 	cmd.SetContext(t.Context())
-	err = checkLiveRelease(cmd, srv.URL, "", "id", &coordinator.ReleaseReceipt{}, "json")
+	err = checkLiveRelease(cmd, srv.URL, "", "id", &coordinator.ReleaseReceipt{}, "json", nil)
 	if !errors.As(err, &problem) || problem.Code != "RELEASE_STATUS_UNAVAILABLE" {
 		t.Fatalf("missing release-status endpoint: %v", err)
 	}
