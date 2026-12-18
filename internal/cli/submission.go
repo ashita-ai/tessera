@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strings"
 	"text/tabwriter"
+	"time"
 
 	"github.com/spf13/cobra"
 	"gopkg.in/yaml.v3"
@@ -36,7 +37,8 @@ func newCheckCmd() *cobra.Command {
 	var opts submissionOptions
 	var expectedContract string
 	var expectInitial bool
-	var requireBaseline, includeEvidence, requireCallers bool
+	var requireBaseline, includeEvidence, requireCallers, requireTraces bool
+	var traceAge time.Duration
 
 	cmd := &cobra.Command{
 		Use:     "check",
@@ -44,6 +46,9 @@ func newCheckCmd() *cobra.Command {
 		Example: "  tessera check\n  tessera check --service orders-api --spec openapi.yaml --format markdown",
 		Args:    cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if cmd.Flags().Changed("max-breaking-trace-age") && traceAge <= 0 {
+				return errors.New("--max-breaking-trace-age must be positive")
+			}
 			pin := cmd.Flags().Changed("expected-contract-id")
 			if pin && (strings.TrimSpace(expectedContract) != expectedContract || expectedContract == "") {
 				return errors.New("provide a nonempty --expected-contract-id or use --expect-initial")
@@ -83,6 +88,9 @@ func newCheckCmd() *cobra.Command {
 				}
 			}
 			missing := requireBaseline && enforceBaselines(&res, subs)
+			if requireTraces || traceAge > 0 {
+				res.RequireBreakingTraces(traceAge)
+			}
 			if requireCallers {
 				res.RequireBreakingCallers()
 			}
@@ -126,6 +134,8 @@ func newCheckCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&expectInitial, "expect-initial", false, "Require that --spec has no active contract yet")
 	cmd.Flags().BoolVar(&includeEvidence, "evidence", false, "Show declared, static and observed evidence behind this check")
 	cmd.Flags().BoolVar(&requireBaseline, "require-baseline", false, "Fail if any submitted interface lacks an active contract for comparison")
+	cmd.Flags().DurationVar(&traceAge, "max-breaking-trace-age", 0, traceAgeHelp)
+	cmd.Flags().BoolVar(&requireTraces, "require-breaking-traces", false, breakingTraceHelp)
 	cmd.Flags().BoolVar(&requireCallers, "require-breaking-callers", false, "Require specific active callers for every breaking operation and hold on unscoped breaks")
 	cmd.Flags().StringVar(&opts.Base, "base", "", "Require all active sources to match this Git commit byte for byte")
 	cmd.MarkFlagsMutuallyExclusive("base", "expect-initial")

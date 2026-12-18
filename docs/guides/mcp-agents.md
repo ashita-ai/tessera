@@ -837,6 +837,13 @@ History checks strict readers in the changed Go package. Replay the pair with `t
 
 A Go struct can embed a type from another package and add its own fields. Tessera can compare those direct fields when both revisions embed the same simple struct from the same tracked module. For example, if `Order` embeds `model.Page`, changing `Order.ID` from `id` to `number` is a potential rename when `Page` supplies neither key. The defining file must be unchanged, with no conflicting keys, competing embeddings or custom codecs in either package. Tessera checks tracked siblings for methods. Test the actual reader even when the inferred keys look compatible.
 
+For a generic page such as `Results[T]` with an embedded `model.Page`,
+Tessera compares direct metadata keys if the type parameters and fields
+using them stay the same. Try the next page token with an actual client.
+The first page may decode successfully while a lost token silently ends
+iteration. Check each concrete payload separately. For example, Go writes
+`[]byte` as a base64 string and `[]int` as an array.
+
 For a `GO_JSON_GAP` with `custom_codec` evidence, inspect the method at `base` and `target`. A changed Go JSON or text method can alter the wire format even when all tags stay the same. Tessera lists edited methods first and flags ambiguous declarations. It compares the methods directly on tagged models, including local alias receivers. Changes confined to helpers or dependencies can escape this check. Exercise the full request in both rollout orders and assert decoded values. A successful HTTP status can hide a zero value.
 
 A `removed_json_tag` on a coverage gap points to a previously declared JSON key and its Go field in the base revision. Inspect the embedded types and custom methods before treating it as a removal. They can still supply the same key. This evidence leaves the comparison incomplete and does not generate a synthetic field test.
@@ -1171,6 +1178,34 @@ without a resolved operation. A declared wildcard can trigger review across
 the interface while leaving this list unchanged. Use
 `release gate --require-breaking-callers` to enforce the same coverage at
 deployment time. A single known caller cannot establish complete coverage.
+To require traffic as well, set `require_breaking_traces: true` on
+`tessera_check_contract`. Compare `breaking_coverage.trace_linked_operations`
+with `operations`. Each operation needs a linked OTLP client and server
+span. Inspect `trace_example` for the first gap. For a published version,
+use the same release arguments with
+`section: "missing_traces"`. Look at `trace_gap` to choose a next step.
+
+| Gap | What to check |
+| --- | --- |
+| `no_server_span` | Verify instrumentation, routing and the service name in the producer export. |
+| `ambiguous_route` | Compare matching templates and interfaces before attributing the request. |
+| `no_linked_caller` | Check client export and parent propagation across the call. |
+| `unknown_scope` | Inspect the finding and determine which operations it changes. |
+| `unknown_trace_time` | Obtain a matched request with a reported server end time. Legacy links may lack timestamps. |
+| `stale_trace` | Compare `last_linked_at` with the release window. Verify traffic on that operation. |
+| `future_trace_time` | Check clock synchronization between the collector, registry and gate. |
+
+Pass `max_breaking_trace_age: "24h"` on the dry run or the
+`missing_traces` section to request a time window. Follow
+`next_arguments` exactly. If the evidence changes or a trace expires,
+restart from page one. Use the same duration with
+`release gate --max-breaking-trace-age 24h`. A later `last_seen_at` can
+come from a peer hint and cannot refresh a linked timestamp.
+
+Use `release gate --require-breaking-traces` to repeat this check at
+deployment. One pair is enough. Confirm the affected consumer, builds and
+payload in a separate test. Telemetry alone cannot establish those facts.
+
 Read `interfaces` for every baseline ID and candidate SHA-256. The first
 five findings prioritize breaks. The first five consumers prioritize
 blockers and signed conditions. With `include_evidence: true` the evidence

@@ -174,6 +174,7 @@ func (s *Server) previewOperation(ctx context.Context, q previewRequest) (*previ
 			add(d)
 		}
 		r.LastObservedAt = nil
+		r.LastLinkedAt = nil
 		r.ObservedCalls = 0
 		// Keep pagination stable as call volume changes, but restart
 		// when evidence first gains a pair or loses complete coverage.

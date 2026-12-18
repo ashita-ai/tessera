@@ -27,7 +27,7 @@ type EmbeddedTag struct {
 func (p *sourcePackage) importedEmbedding(name string) *EmbeddedSource {
 	def := p.types[name]
 	st, ok := ast.Unparen(def.Type).(*ast.StructType)
-	if !ok || def.TypeParams != nil || p.problems[name] != embedProblem {
+	if !ok || p.problems[name] != embedProblem {
 		return nil
 	}
 	var embedded *ast.SelectorExpr

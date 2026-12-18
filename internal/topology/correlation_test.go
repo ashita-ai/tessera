@@ -77,6 +77,9 @@ func TestSplitBatchCorrelation(t *testing.T) {
 				// A precise peer reported immediately has no retained parent.
 				want = 0
 			}
+			if at := deps[0].LastLinkedAt; (want == 0 && at != nil) || (want == 1 && (at == nil || at.UnixNano() != int64(server.EndTimeUnixNano))) {
+				t.Fatalf("unexpected linked server end time %v", at)
+			}
 			if deps[0].LinkedServerSpans != want {
 				t.Fatalf("client hint credited as a pair or link lost: %+v", deps[0])
 			}

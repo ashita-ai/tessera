@@ -21,6 +21,7 @@ import (
 // Only stable requirements belong in this file. No server addresses,
 // credentials, commands, paths or assertions about the deployed inventory.
 type deploymentPolicy struct {
+	TraceAge    *string       `json:"max_breaking_trace_age,omitempty"`
 	Version     int           `json:"version"`
 	Service     string        `json:"service_id"`
 	Environment string        `json:"environment"`
@@ -79,14 +80,19 @@ func readDeploymentPolicy(file string) (deploymentPolicy, string, error) {
 		return p, "", fmt.Errorf("expected a UTF-8 JSON policy up to 256 KiB")
 	}
 	var checks []json.RawMessage
-	if err := policyFields(data, map[string]any{"version": &p.Version, "service_id": &p.Service, "environment": &p.Environment, "require": &p.Require, "agreements": &p.Agreements, "checks": &checks}); err != nil {
+	if err := policyFields(data, map[string]any{"version": &p.Version, "service_id": &p.Service, "environment": &p.Environment, "require": &p.Require, "max_breaking_trace_age": &p.TraceAge, "agreements": &p.Agreements, "checks": &checks}); err != nil {
 		return p, "", err
 	}
 	if p.Version != 1 || !commandID.MatchString(p.Service) || p.Environment == "" ||
 		strings.TrimSpace(p.Environment) != p.Environment || strings.ContainsFunc(p.Environment, unicode.IsControl) {
 		return p, "", fmt.Errorf("expected version 1, service_id and environment")
 	}
-	if len(p.Require)+len(p.Agreements)+len(checks) == 0 {
+	if p.TraceAge != nil {
+		if _, err := coordinator.ParseTraceAge(*p.TraceAge); err != nil {
+			return p, "", err
+		}
+	}
+	if len(p.Require)+len(p.Agreements)+len(checks) == 0 && p.TraceAge == nil {
 		return p, "", fmt.Errorf("policy has no deployment requirements")
 	}
 	if _, err := parseAgreements(p.Agreements); err != nil {
@@ -98,7 +104,7 @@ func readDeploymentPolicy(file string) (deploymentPolicy, string, error) {
 	seen := map[string]bool{}
 	for _, r := range p.Require {
 		switch r {
-		case "authenticated", "baseline", "build_review", "producer_confirmation", "spec", "git_source", "breaking_callers", "caller_conditions", "freeze_callers":
+		case "authenticated", "baseline", "build_review", "producer_confirmation", "spec", "git_source", "breaking_callers", "breaking_traces", "caller_conditions", "freeze_callers":
 		default:
 			return p, "", fmt.Errorf("unrecognized deployment requirement")
 		}
@@ -158,6 +164,17 @@ func (p deploymentPolicy) enforce(policy *coordinator.ReleasePolicy, callers *ca
 	callers.freeze = callers.freeze || has("freeze_callers")
 	callers.conditions = callers.conditions || has("caller_conditions")
 	callers.breaking = callers.breaking || has("breaking_callers")
+	callers.traces = callers.traces || has("breaking_traces")
+	if p.TraceAge != nil {
+		age, err := coordinator.ParseTraceAge(*p.TraceAge)
+		if err != nil {
+			return err
+		}
+		if callers.traceAge == 0 || age < callers.traceAge {
+			callers.traceAge = age
+		}
+		callers.traces = true
+	}
 	if has("git_source") && (len(specs) == 0 || strings.TrimSpace(head) == "") {
 		return fmt.Errorf("deployment policy requires --head and --spec from Git")
 	}
@@ -180,6 +197,9 @@ func releasePolicyCmd(format *string) *cobra.Command {
 			}
 			out := cmd.OutOrStdout()
 			fmt.Fprintf(out, "Deployment policy for %s in %q\n", p.Service, p.Environment)
+			if p.TraceAge != nil {
+				fmt.Fprintf(out, "  Require linked traces within %s for every breaking operation\n", *p.TraceAge)
+			}
 			for _, r := range p.Require {
 				fmt.Fprintf(out, "  Require %s\n", r)
 			}

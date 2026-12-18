@@ -379,6 +379,14 @@ func (s *Server) callTool(ctx context.Context, name string, args map[string]any)
 	case "tessera_blast_radius":
 		return blastRadius(ctx, s.store, serviceID, str("operation"), integer("max_depth", 5), integer("max_items", 10))
 	case "tessera_check_contract":
+		var age time.Duration
+		if raw, ok := args["max_breaking_trace_age"].(string); ok {
+			d, err := coordinator.ParseTraceAge(raw)
+			if err != nil {
+				return nil, err
+			}
+			age = d
+		}
 		if args["summary_only"] == true && !compact {
 			return nil, domain.InvalidInput("summary_only excludes raw specs. Omit compact=false")
 		}
@@ -407,6 +415,9 @@ func (s *Server) callTool(ctx context.Context, name string, args map[string]any)
 		if args["require_baseline"] == true && len(result.MissingBaselines) > 0 {
 			result.SafeToShip = false
 			result.Summary = "Active baseline required. Verify the service, environment and interface with tessera_inspect_service before comparing this edit."
+		}
+		if args["require_breaking_traces"] == true || age > 0 {
+			result.RequireBreakingTraces(age)
 		}
 		if args["require_breaking_callers"] == true {
 			result.RequireBreakingCallers()

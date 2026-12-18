@@ -70,7 +70,8 @@ func disjointFields(old, next *sourcePackage, name string, stable StableImport) 
 	a, b := old.importedEmbedding(name), next.importedEmbedding(name)
 	if a == nil || b == nil || a.Import != b.Import || a.Type != b.Type || a.Package != b.Package ||
 		a.pointer != b.pointer || path.Dir(a.File) != path.Dir(b.File) ||
-		old.types[name].Assign.IsValid() || next.types[name].Assign.IsValid() {
+		old.types[name].Assign.IsValid() || next.types[name].Assign.IsValid() ||
+		genericPart(old.types[name]) != genericPart(next.types[name]) {
 		return message{}, message{}, false
 	}
 	target := stable(*b)
@@ -87,4 +88,24 @@ func disjointFields(old, next *sourcePackage, name string, stable StableImport) 
 		}
 	}
 	return left, right, true
+}
+
+// Generic wrappers commonly put a slice of T beside pagination metadata.
+// Compare the metadata only if the parameter list and all fields referring
+// to it are unchanged. Do not assume any JSON shape for T (even []T can
+// encode as a string when T is byte). Leave cached syntax trees intact.
+func genericPart(def *ast.TypeSpec) string {
+	if def.TypeParams == nil {
+		return ""
+	}
+	params := parameters(def)
+	var fields []*ast.Field
+	for _, field := range ast.Unparen(def.Type).(*ast.StructType).Fields.List {
+		if params.usedBy(field.Type) {
+			fields = append(fields, field)
+		}
+	}
+	part := *def
+	part.Type = &ast.StructType{Fields: &ast.FieldList{List: fields}}
+	return declaration(&part)
 }

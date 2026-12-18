@@ -719,8 +719,29 @@ tessera release gate --policy orders.json --policy-sha256 "$APPROVED_POLICY" \
   --require-producer-artifact "api=sha256:$IMAGE_DIGEST" -f json
 ```
 
+To see exactly which tests to run, expand the reviewed policy offline.
+Pass the same producer, serving versions, reader versions and artifacts
+that the protected job will check.
+
+```sh
+tessera release plan orders.json --policy-sha256 "$APPROVED_POLICY" \
+  --commit "$GIT_SHA" --require-consumer-commit "$BILLING_ID=$BILLING_SHA" \
+  --require-producer-artifact "api=sha256:$IMAGE_DIGEST" -f json
+```
+
+Without reports the command lists required JUnit classes and names.
+Add `--report billing.xml` to see only missing or duplicate cases. For
+multiple checks pass one report per check in policy order. The command
+checks every case even when the page is short. Pass `next_offset` to
+`--offset` for the next page and use `--limit` to choose 1 to 50 rows.
+A missing or repeated case exits nonzero. A failed, skipped or invalid
+report stops the comparison. Two selectors resolving to the same case
+also stop the check. `reports_match` covers only local XML. Run
+`release gate` to verify the signatures and current release conditions.
+
 - `require` accepts `authenticated`, `baseline`, `producer_confirmation`,
-  `build_review`, `spec`, `git_source`, `breaking_callers`, `caller_conditions`
+  `build_review`, `spec`, `git_source`, `breaking_callers`, `breaking_traces`,
+  `caller_conditions`
   and `freeze_callers`. `spec` requires local source verification.
   `git_source` requires both `--head` and `--spec`. Other entries enable
   the corresponding gate checks, even if a flag tries to turn them off.
@@ -759,7 +780,35 @@ Use `release gate --require-caller-conditions` when each named caller must have 
 
 Use `--require-breaking-callers` on both `tessera check` and `tessera release gate` to require an active, specific link for **each breaking operation**. For example, removing two routes can leave one with no known callers. Even if every known caller has approved the other removal, this policy holds the release. An interface-wide break without a specific operation also stops this check. A compatible change needs no link under this policy.
 
-The three checks can run together. Combine them with `--require-baseline` to require a prior contract. Only the live gate reassesses current callers against the deployment pins. Configure the checks in CI and require them before deployment. The flags apply to those invocations. They leave publication policy unchanged.
+For runtime evidence, use `--require-breaking-traces` on both commands or
+include `breaking_traces` in a deployment policy. Each breaking operation
+needs at least one active OTLP caller with a client span linked to a server
+span on that operation. An unscoped finding stops the check. For example,
+a declaration plus 100 server requests with no linked client still leaves
+a gap. A single linked request satisfies the minimum even if others have
+unconfirmed callers. Check `with_unconfirmed_spans` for the number of
+affected operations. The gate does not check when the call happened,
+which builds were serving, whether it succeeded or which fields the caller
+used. A compatible change can pass with zero traffic.
+
+To require recent activity, add `--max-breaking-trace-age 24h` on either
+command, or set `"max_breaking_trace_age": "24h"` at the top of the
+deployment policy. This implies the linked trace requirement. The shorter
+window wins when both are set. Use positive durations such as `30m` or
+`168h`. The gate uses its own clock and the timestamps the producer
+reported. Keep the clocks in sync and trust only controlled collectors.
+
+For each operation Tessera takes the newest linked server end time.
+`least_recent_trace` shows the operation with the oldest of those times,
+with unknown times first. For instance, with orders seen two hours ago and
+refunds seen two days ago, a 24-hour policy holds on refunds. An unpaired
+request now cannot refresh it. A missing, inverted or future timestamp at
+ingest cannot establish freshness. Earlier registry versions counted links
+without retaining their times. After upgrade, collect a new pair before
+applying an age requirement. Existing counts and recorded decisions remain
+intact.
+
+These checks can run together. Combine them with `--require-baseline` to require a prior contract. Only the live gate reassesses current callers against the deployment pins. Configure the checks in CI and require them before deployment. The flags apply to those invocations. They leave publication policy unchanged.
 
 For example, Billing has a signed condition on a changed endpoint. Monitor declares the same operation without a condition. The gate stops with `CALLER_CONDITIONS_MISSING` even after Billing approves. Inspect `tessera_release` with `section: "agreements"` to find the gap. Each consumer controls its own declaration. Recheck the deployment after any necessary changes to the review.
 

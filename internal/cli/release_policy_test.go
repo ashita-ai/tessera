@@ -9,6 +9,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ashita-ai/tessera/internal/coordinator"
 )
@@ -136,5 +137,27 @@ func TestDeploymentPolicyReports(t *testing.T) {
 	}
 	if _, err := pins.trustedChecks(nil, files, []string{"test#bills"}, nil, ""); err == nil {
 		t.Fatal("replaced policy selector")
+	}
+}
+
+func TestProtectedTraceWindow(t *testing.T) {
+	t.Chdir(t.TempDir())
+	const body = `{"version":1,"service_id":"orders","environment":"prod","max_breaking_trace_age":%s}`
+	for _, bad := range []string{`""`, `0`, `null`, `"0"`, `"-1h"`, `"120"`, `"never"`} {
+		writePolicyInput(t, "trace.json", fmt.Sprintf(body, bad))
+		if _, _, err := readDeploymentPolicy("trace.json"); err == nil {
+			t.Fatal(bad)
+		}
+	}
+	writePolicyInput(t, "trace.json", fmt.Sprintf(body, `"24h"`))
+	p, _, err := readDeploymentPolicy("trace.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for in, want := range map[time.Duration]time.Duration{0: 24 * time.Hour, time.Hour: time.Hour, 72 * time.Hour: 24 * time.Hour} {
+		c := callerPolicy{traceAge: in}
+		if err := p.enforce(&coordinator.ReleasePolicy{}, &c, nil, ""); err != nil || !c.traces || c.traceAge != want {
+			t.Fatal(c, err)
+		}
 	}
 }

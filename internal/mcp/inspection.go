@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/ashita-ai/tessera/internal/coordinator"
 	"github.com/ashita-ai/tessera/internal/domain"
@@ -69,21 +70,22 @@ type inspectionConsumer struct {
 }
 
 type inspectionLink struct {
-	ID          string                  `json:"dependency_id"`
-	Consumer    string                  `json:"consumer_id"`
-	Name        string                  `json:"consumer"`
-	Interface   string                  `json:"interface_id,omitempty"`
-	Operation   string                  `json:"operation,omitempty"`
-	Source      domain.DependencySource `json:"source"`
-	Status      domain.DependencyStatus `json:"status"`
-	Condition   string                  `json:"condition_id,omitempty"`
-	Trigger     domain.ReleaseTrigger   `json:"trigger,omitempty"`
-	Declaration string                  `json:"declaration_id,omitempty"`
-	CallSite    string                  `json:"call_site,omitempty"`
-	Observed    int64                   `json:"observed_calls,omitempty"`
-	Linked      int64                   `json:"linked_server_spans,omitempty"`
-	Fields      []string                `json:"used_fields,omitempty"`
-	Omitted     int                     `json:"omitted_fields,omitempty"`
+	ID           string                  `json:"dependency_id"`
+	Consumer     string                  `json:"consumer_id"`
+	Name         string                  `json:"consumer"`
+	Interface    string                  `json:"interface_id,omitempty"`
+	Operation    string                  `json:"operation,omitempty"`
+	Source       domain.DependencySource `json:"source"`
+	Status       domain.DependencyStatus `json:"status"`
+	Condition    string                  `json:"condition_id,omitempty"`
+	Trigger      domain.ReleaseTrigger   `json:"trigger,omitempty"`
+	Declaration  string                  `json:"declaration_id,omitempty"`
+	CallSite     string                  `json:"call_site,omitempty"`
+	Observed     int64                   `json:"observed_calls,omitempty"`
+	LastLinkedAt *time.Time              `json:"last_linked_at,omitempty"`
+	Linked       int64                   `json:"linked_server_spans,omitempty"`
+	Fields       []string                `json:"used_fields,omitempty"`
+	Omitted      int                     `json:"omitted_fields,omitempty"`
 }
 
 func inspectionRow(d domain.ServiceDependency) inspectionLink {
@@ -96,6 +98,7 @@ func inspectionRow(d domain.ServiceDependency) inspectionLink {
 		row.Declaration = d.DeclarationID
 		row.Observed = d.CallCount
 		row.Linked = d.LinkedServerSpans
+		row.LastLinkedAt = d.LastLinkedAt
 	case domain.SourceStatic:
 		row.CallSite = d.CallSite
 		if row.Operation == "*" {
@@ -121,6 +124,7 @@ func inspectionID(info *inspection, deps []domain.ServiceDependency) string {
 	_ = enc.Encode(info)
 	for _, d := range deps {
 		row := inspectionRow(d)
+		row.LastLinkedAt = nil
 		row.Observed = min(row.Observed, 1)
 		if row.Linked > d.CallCount {
 			row.Linked = 0

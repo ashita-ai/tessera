@@ -310,6 +310,10 @@ func (p *sourcePackage) structFields(name string, directOnly bool) message {
 		field  field
 	}
 
+	var opaque typeParameters
+	if directOnly {
+		opaque = parameters(t)
+	}
 	level := []embedNode{{name: name, st: st}}
 	visited := map[string]bool{name: true}
 	candidates := map[string][]candidate{}
@@ -371,6 +375,9 @@ func (p *sourcePackage) structFields(name string, directOnly bool) message {
 
 				shape := p.shape(f.Type, 0)
 				limits := p.constraint(f.Type)
+				if opaque.usedBy(f.Type) {
+					shape, limits = "", constraint{}
+				}
 				if shape != "" && slices.Contains(strings.Split(opts, ","), "string") && p.quotedScalar(f.Type) {
 					// The outer token is a string, but its contents must themselves
 					// be JSON. In particular "demo" and "\"demo\"" are different.
@@ -581,4 +588,38 @@ func incompatible(a, b string) bool {
 		return incompatible(a[6:len(a)-1], b[6:len(b)-1])
 	}
 	return true
+}
+
+// A parameter shadows an identically named package type. Its concrete
+// encoding depends on instantiation, even for slices (for example []byte).
+type typeParameters map[string]bool
+
+func parameters(def *ast.TypeSpec) typeParameters {
+	if def.TypeParams == nil {
+		return nil
+	}
+	names := typeParameters{}
+	for _, field := range def.TypeParams.List {
+		for _, name := range field.Names {
+			names[name.Name] = true
+		}
+	}
+	return names
+}
+
+func (params typeParameters) usedBy(expr ast.Expr) bool {
+	if len(params) == 0 {
+		return false
+	}
+	found := false
+	ast.Inspect(expr, func(node ast.Node) bool {
+		switch x := node.(type) {
+		case *ast.SelectorExpr:
+			return false
+		case *ast.Ident:
+			found = found || params[x.Name]
+		}
+		return !found
+	})
+	return found
 }

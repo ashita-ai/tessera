@@ -188,11 +188,11 @@ func checkLiveRollout(cmd *cobra.Command, server, key string, publication *coord
 		return err
 	}
 	if format == "json" {
-		return writeJSON(cmd.OutOrStdout(), map[string]any{"current": true, "policy_sha256": builds.PolicySHA256, "require_build_review": p.RequireBuildReview, "agreement_sha256": s.AgreementDigests, "caller_changes": s.CallerChanges, "require_breaking_callers": callers.breaking, "freeze_callers": callers.freeze, "require_caller_conditions": callers.conditions, "checked_at": s.CheckedAt, "contract_id": p.ContractID, "receipt": publication.ReceiptRef, "rollout": s.Review.Proposal.ReceiptRef, "rollout_event_id": s.Review.EventID(), "review_sha256": s.SHA256, "deployment_baselines_checked": true, "checked_consumer_commits": builds.Consumers, "checked_serving_commits": builds.Serving, "checked_producer_artifacts": builds.Artifacts, "checked_interfaces": slices.Sorted(maps.Keys(p.Sources))})
+		return writeJSON(cmd.OutOrStdout(), map[string]any{"current": true, "policy_sha256": builds.PolicySHA256, "require_build_review": p.RequireBuildReview, "agreement_sha256": s.AgreementDigests, "caller_changes": s.CallerChanges, "require_breaking_traces": callers.traces, "max_breaking_trace_age": callers.ageLabel(), "require_breaking_callers": callers.breaking, "freeze_callers": callers.freeze, "require_caller_conditions": callers.conditions, "checked_at": s.CheckedAt, "contract_id": p.ContractID, "receipt": publication.ReceiptRef, "rollout": s.Review.Proposal.ReceiptRef, "rollout_event_id": s.Review.EventID(), "review_sha256": s.SHA256, "deployment_baselines_checked": true, "checked_consumer_commits": builds.Consumers, "checked_serving_commits": builds.Serving, "checked_producer_artifacts": builds.Artifacts, "checked_interfaces": slices.Sorted(maps.Keys(p.Sources))})
 	}
 	fmt.Fprintf(cmd.OutOrStdout(), "Current · direct rollout %s · %s · %s · %d approved consumers\n", s.Review.Proposal.ID, publication.Document.Service, publication.Document.Environment, len(s.Review.Decisions))
 	printCheckedInputs(cmd, p, builds)
-	printCallerChanges(cmd.OutOrStdout(), s.CallerChanges)
+	callers.printChanges(cmd.OutOrStdout(), s.CallerChanges)
 	callers.pins.print(cmd.OutOrStdout())
 	fmt.Fprintf(cmd.OutOrStdout(), "Rollout event  %s\n", s.Review.EventID())
 	return nil

@@ -147,6 +147,27 @@ func TestBreakingCoverageAcrossReviewedAndUnreviewedOperations(t *testing.T) {
 		call(t, s, "tessera_release", a, &page)
 		return page
 	}
+	traces := maps.Clone(args)
+	traces["section"] = "missing_traces"
+	traces["max_breaking_trace_age"] = "24h"
+	links := read(traces)
+	if links.Total != 3 || links.Next == nil || links.Next["max_breaking_trace_age"] != "24h0m0s" || links.Items[0].TraceGap != "no_server_span" {
+		t.Fatal(links)
+	}
+	if read(links.Next).Offset != 1 {
+		t.Fatal("page did not advance")
+	}
+	links.Next["max_breaking_trace_age"] = "48h"
+	if msg := call(t, s, "tessera_release", links.Next, nil); !strings.Contains(msg, "CALLER_COMPARISON_CHANGED") {
+		t.Fatal(msg)
+	}
+	for _, bad := range []string{"", "0s", "-1h", "24"} {
+		traces["max_breaking_trace_age"] = bad
+		call(t, s, "tessera_release", traces, nil)
+	}
+	traces["section"] = "missing_callers"
+	traces["max_breaking_trace_age"] = "1h"
+	call(t, s, "tessera_release", traces, nil)
 	first := read(args)
 	if first.Status != "publication" || first.Total != 2 || first.Summary.CurrentLinks != 1 || first.Items[0].Operation != "Query.price" || first.Next == nil {
 		t.Fatalf("%+v", first)

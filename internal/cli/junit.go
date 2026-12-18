@@ -230,13 +230,32 @@ func xmlChild(parent, tag string) bool {
 	return false
 }
 
-func checkJUnit(r io.Reader, required []junitCase) error {
-	limited := &io.LimitedReader{R: r, N: maxJUnitBytes + 1}
-	decoder := xml.NewDecoder(limited)
-	wanted := map[junitCase]int{}
+func wantedJUnit(required []junitCase) map[junitCase]int {
+	wanted := make(map[junitCase]int, len(required))
 	for _, tc := range required {
 		wanted[tc] = 0
 	}
+	return wanted
+}
+
+func checkJUnit(r io.Reader, required []junitCase) error {
+	wanted := wantedJUnit(required)
+	if err := countJUnit(r, wanted); err != nil {
+		return err
+	}
+	for _, tc := range required {
+		if wanted[tc] != 1 {
+			return fmt.Errorf("expected exactly one passing case for %q, found %d", tc.class+"#"+tc.name, wanted[tc])
+		}
+	}
+	return nil
+}
+
+// Count only selected cases. Discard all counts if any suite is invalid,
+// fails, or never finishes. Never copy report text into diagnostics.
+func countJUnit(r io.Reader, wanted map[junitCase]int) error {
+	limited := &io.LimitedReader{R: r, N: maxJUnitBytes + 1}
+	decoder := xml.NewDecoder(limited)
 	var stack []junitElement
 	complete, declaration := false, false
 	for {
@@ -335,11 +354,6 @@ func checkJUnit(r io.Reader, required []junitCase) error {
 	}
 	if !complete || len(stack) != 0 {
 		return errors.New("missing or incomplete JUnit suite")
-	}
-	for _, tc := range required {
-		if wanted[tc] != 1 {
-			return fmt.Errorf("expected exactly one passing case for %q, found %d", tc.class+"#"+tc.name, wanted[tc])
-		}
 	}
 	return nil
 }
