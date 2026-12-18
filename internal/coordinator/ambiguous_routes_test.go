@@ -79,6 +79,13 @@ func TestImpactAmbiguousHTTPTrace(t *testing.T) {
 				t.Errorf("expected a single ambiguous call group: %+v", rows)
 			}
 			for _, op := range []string{first, second} {
+				p, err := c.PreviewOperation(ctx, producer, "", op, "currency", "")
+				requireOK(t, err)
+				if !slices.ContainsFunc(p.Evidence.Rows, func(row coordinator.EvidenceRow) bool {
+					return row.Source == "otlp" && row.Match == "ambiguous_route" && row.Operation == op && row.ObservedCalls == 2
+				}) {
+					t.Fatalf("expected ambiguous client traffic for %s: %+v", op, p.Evidence.Rows)
+				}
 				blast, err := topology.NewGraphBuilder(st).BlastRadius(ctx, producer, op, 1)
 				requireOK(t, err)
 				if blast.TotalServices != 1 || blast.TotalObservedCalls != 2 {

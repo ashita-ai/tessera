@@ -1,0 +1,137 @@
+package mcp
+
+import (
+	"encoding/base64"
+	"encoding/json"
+	"strings"
+	"testing"
+
+	"github.com/ashita-ai/tessera/internal/coordinator"
+	"github.com/ashita-ai/tessera/internal/domain"
+)
+
+func TestPreviewPagesAndApprovalScope(t *testing.T) {
+	ctx := t.Context()
+	s := databaseServer(t)
+	create := func(name string) string {
+		t.Helper()
+		svc := &domain.Service{Name: name}
+		if err := s.store.CreateService(ctx, svc); err != nil {
+			t.Fatal(err)
+		}
+		return svc.ID
+	}
+	producer := create("catalog")
+	in := coordinator.PublishInput{ServiceID: producer, Interfaces: []coordinator.InterfaceSubmission{{InterfaceName: "public", Protocol: domain.ProtocolGraphQL, RawSpec: "type Query { sku: ID name: String currency: String }"}}}
+	pub, err := s.coordinator.Publish(ctx, in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	iface := pub.Contracts[0].InterfaceID
+	add := func(name, op string, source domain.DependencySource) *domain.ServiceDependency {
+		t.Helper()
+		d := &domain.ServiceDependency{ProducerServiceID: producer, ConsumerServiceID: create(name), OperationKey: op, Source: source, InterfaceID: iface}
+		if source == domain.SourceStatic {
+			d.CallSite = "handler.go:4"
+		}
+		if err := s.store.UpsertDependency(ctx, d); err != nil {
+			t.Fatal(err)
+		}
+		return d
+	}
+	other := add("export", "Query.name", domain.SourceDeclared)
+	plain := add("cart", "Query.sku", domain.SourceStatic)
+	broad := add("jobs", "*", domain.SourceStatic)
+	control := add("money", "Query.currency", domain.SourceDeclared)
+	if _, err := s.store.SetReleaseCondition(ctx, control.ID, control.UpdatedAt, &domain.ReleaseCondition{ID: "control", Trigger: domain.ReviewOperation}); err != nil {
+		t.Fatal(err)
+	}
+	secret := base64.StdEncoding.EncodeToString(make([]byte, 32))
+	changed, err := s.store.SetReleaseCondition(ctx, other.ID, other.UpdatedAt, &domain.ReleaseCondition{ID: "signed", Trigger: domain.SignedInterface, VerificationKey: secret})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const tool = "tessera_preview_operation"
+	type page struct {
+		previewPage
+		Items []json.RawMessage `json:"items"`
+		Next  map[string]any    `json:"next_arguments"`
+	}
+	get := func(args map[string]any) page {
+		t.Helper()
+		var p page
+		raw := call(t, s, tool, args, &p)
+		for _, bad := range []string{"safe_to_ship", "check_token", secret, "type Query", control.ConsumerServiceID} {
+			if strings.Contains(raw, bad) {
+				t.Fatalf("leaked %s in %s", bad, raw)
+			}
+		}
+		return p
+	}
+	q := map[string]any{"service": "catalog", "operation": "Query.sku", "limit": 1}
+	first := get(q)
+	if first.Total != 3 || first.ServiceOnly != 1 || first.IfBreaking != 3 || first.IfCompatible != 1 || first.Signed != 1 || len(first.Items) != 1 || first.Next == nil {
+		t.Fatalf("wrong header %+v", first)
+	}
+	var who previewConsumer
+	if err := json.Unmarshal(first.Items[0], &who); err != nil || who.ID != other.ConsumerServiceID || !who.Compatible || who.Scope != "condition_only" || who.Declared || who.Observed {
+		t.Fatalf("condition on another operation attributed to this route: %s", first.Items[0])
+	}
+	second := get(first.Next)
+	third := get(second.Next)
+	if !strings.Contains(string(second.Items[0]), plain.ConsumerServiceID) || !strings.Contains(string(second.Items[0]), "handler.go:4") || !strings.Contains(string(third.Items[0]), broad.ConsumerServiceID) || !strings.Contains(string(third.Items[0]), "verify_usage") || third.Next != nil {
+		t.Fatal(string(second.Items[0]), string(third.Items[0]))
+	}
+	q["expected_preview"] = first.ID
+	q["section"] = "conditions"
+	rules := get(q)
+	if rules.Total != 1 || !strings.Contains(string(rules.Items[0]), "Query.name") {
+		t.Fatal(rules)
+	}
+	q["section"] = "evidence"
+	rows := get(q)
+	if rows.Total != 2 || len(get(rows.Next).Items) != 1 {
+		t.Fatal(rows)
+	}
+	q["section"] = "response_fields"
+	if got := get(q); got.Total != 0 {
+		t.Fatal(got)
+	}
+	for _, bad := range []map[string]any{{"offset": 1}, {"expected_contract_id": "wrong"}, {"interface_id": "missing"}, {"response_field": "name"}, {"operation": "*"}, {"operation": "query.sku"}} {
+		bad["service"] = producer
+		if bad["operation"] == nil {
+			bad["operation"] = "Query.sku"
+		}
+		call(t, s, tool, bad, nil)
+	}
+	if _, err := s.store.SetReleaseCondition(ctx, other.ID, changed.UpdatedAt, nil); err != nil {
+		t.Fatal(err)
+	}
+	if msg := call(t, s, tool, first.Next, nil); !strings.Contains(msg, "PREVIEW_CHANGED") {
+		t.Fatal(msg)
+	}
+}
+
+func TestPreviewKeepsSpecificMatchAcrossSources(t *testing.T) {
+	links := []coordinator.EvidenceRow{
+		{Source: "static", Match: "unknown_operation", CallSite: "config.go:1"},
+		{Source: "declared", Match: "declared_wildcard"},
+		{Source: "otlp", Match: "ambiguous_route", ObservedCalls: 3},
+		{Source: "static", Match: "exact", CallSite: "caller.go:123", Status: domain.DepActive},
+	}
+	for i, want := range []string{"service_only", "declared_wildcard", "possible_operation", "operation"} {
+		for _, reverse := range []bool{false, true} {
+			c := previewConsumer{Scope: "condition_only"}
+			for j := 0; j <= i; j++ {
+				k := j
+				if reverse {
+					k = i - j
+				}
+				c.observe(links[k])
+			}
+			if c.Scope != want || c.confirmed != (i == 3) || c.Site == "config.go:1" {
+				t.Fatalf("want %s, got %+v", want, c)
+			}
+		}
+	}
+}
