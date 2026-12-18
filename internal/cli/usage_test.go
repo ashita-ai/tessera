@@ -64,6 +64,9 @@ func TestUsageOptInAndFeedback(t *testing.T) {
 	if out, err := runCLI(t, "usage"); err != nil || !strings.Contains(out, "No calls recorded") {
 		t.Fatal(out, err)
 	}
+	if page, err := runCLI(t, "usage", "-f", "html"); err != nil || !strings.Contains(page, "No calls recorded") || strings.Contains(page, "<progress") {
+		t.Fatal(err, "expected opt-in instructions without charts")
+	}
 	if _, err := os.Stat(dir); !errors.Is(err, os.ErrNotExist) {
 		t.Fatal(err)
 	}
@@ -94,6 +97,23 @@ func TestUsageOptInAndFeedback(t *testing.T) {
 	}
 	if out, err := runCLI(t, "usage"); err != nil || !strings.Contains(out, "useful=1") || strings.Contains(out, id) {
 		t.Fatal(out, err)
+	}
+	page, err := runCLI(t, "usage", "-f", "html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, v := range []string{id, sha, "hidden-value", p.dir, "<script", "ZgotmplZ"} {
+		if strings.Contains(page, v) {
+			t.Fatalf("unexpected content %q in usage report", v)
+		}
+	}
+	for _, v := range []string{"default-src 'none'", "useful <b>1</b>", "codex", "preflight", "project", r.Through, "1 / 4", "unresolved"} {
+		if !strings.Contains(page, v) {
+			t.Fatalf("missing %q from report", v)
+		}
+	}
+	if _, err := runCLI(t, "usage", "--recent", "1", "-f", "html"); err == nil {
+		t.Fatal("accepted call IDs in HTML mode")
 	}
 	if _, err := runCLI(t, "usage", "clear"); err == nil {
 		t.Fatal("missing confirmation")

@@ -66,8 +66,12 @@ func newUsageCmd() *cobra.Command {
 		Long:  "Show recorded stdio calls on this device. Opt in with tessera mcp --record-usage. Client names are self-reported. Returned results can still be wrong. Only explicit ratings contribute to feedback.",
 		Example: `  tessera usage --days 7 --recent 5
   tessera usage rate CALL_ID missed
-  tessera usage --format json`,
+  tessera usage --format json
+  tessera usage --format html > usage.html`,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if format == "html" && recent != 0 {
+				return errors.New("the HTML report is aggregate only. Use table or json with --recent")
+			}
 			store, err := openRecorded(cmd)
 			if err != nil {
 				return err
@@ -80,18 +84,20 @@ func newUsageCmd() *cobra.Command {
 				return err
 			}
 			switch format {
+			case "html":
+				return writeUsageHTML(cmd.OutOrStdout(), report)
 			case "json":
 				return json.NewEncoder(cmd.OutOrStdout()).Encode(report)
 			case "table":
 				return printUsage(cmd.OutOrStdout(), report)
 			default:
-				return errors.New("expected --format table or json")
+				return errors.New("expected --format table, json or html")
 			}
 		},
 	}
 	cmd.Flags().IntVar(&days, "days", 7, "UTC days including today (1–30)")
 	cmd.Flags().IntVar(&recent, "recent", 0, "Include the latest calls and their rating IDs (0–100)")
-	cmd.Flags().StringVarP(&format, "format", "f", "table", "Output format (table or json)")
+	cmd.Flags().StringVarP(&format, "format", "f", "table", "Output format (table, json or aggregate html)")
 	rate := &cobra.Command{
 		Use: "rate CALL_ID useful|incorrect|missed|unclear|clear", Args: cobra.ExactArgs(2),
 		Short: "Set, replace or clear one local rating by call ID",

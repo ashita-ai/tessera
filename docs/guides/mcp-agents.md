@@ -173,7 +173,16 @@ To see which answers need work, enable recording for a native stdio client. Gene
 tessera mcp --git-root --record-usage --print-config
 tessera usage --days 7 --recent 10
 tessera usage --format json
+tessera usage --days 7 --format html > usage.html
 ```
+
+Open `usage.html` offline. Group calls by tool, client, scope or UTC day
+and expand a row to see outcomes, gate decisions, timings and explicit
+ratings. The report counts incomplete and unresolved results as gaps.
+A failed gate may be a useful catch. Calls without ratings tell you
+nothing about perceived usefulness. The aggregate export omits call IDs
+and cannot be combined with `--recent`. Keep the snapshot private and
+outside the checkout. Clearing the database leaves exported files intact.
 
 Check `unresolved`, `no_matches` and `incomplete` alongside the gate. A passing gate can accompany a failed lookup. `returned` means the call completed without a more specific label. `rpc_error` and `tool_error` count separately. Client labels come from initialization and can be missing or inaccurate. A later page means the request had a positive `offset`. Time covers handling the request, excluding recording and transport. Bytes measure UTF-8 text returned in content blocks, excluding the duplicate structured result and protocol overhead.
 
