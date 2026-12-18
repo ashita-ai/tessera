@@ -919,6 +919,8 @@ For this check, supply `"from_contract_ids":["DEPLOYED_ID"]` from the last succe
 
 Check `caller_changes` in `section: "current"` or on the first page of `section: "rollout"`. A compatible change may have a new caller even when no approval is outstanding. `new_links` counts specific consumer, interface and operation combinations. `increased_unconfirmed` counts operations with more unpaired server spans. Use the deploy job's [caller freeze](ci-cd.md#hold-for-callers-discovered-after-review) to enforce those checks.
 
+For the full list, use `section: "callers"` with `contract_id`, `expected_sha256` and the same deployment baselines. Tessera selects the direct review if one exists. Check `proposal` and `review_sha256` before using its results. Each `new_link` names the consumer and operation. `unconfirmed_increased` compares server counts on one operation. `missing_span_split` means the receipt lacks comparable counts. Follow `next_arguments` unchanged and restart after `CALLER_COMPARISON_CHANGED`. An empty page cannot establish that a rollout was approved.
+
 #### Diagnose a skipped release
 
 Suppose production runs A, the registry published B without a field, and C

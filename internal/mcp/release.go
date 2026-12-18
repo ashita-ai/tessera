@@ -54,7 +54,8 @@ func (s *Server) release(ctx context.Context, args map[string]any, limit, offset
 	if args["consumer_commits"] != nil && arg("section") != "readers" {
 		return nil, domain.InvalidInput("consumer_commits requires section=readers")
 	}
-	if arg("section") == "current" || arg("section") == "transition" || arg("section") == "rollout" || arg("section") == "readers" {
+	switch arg("section") {
+	case "current", "transition", "rollout", "callers", "readers":
 		if lookup.ContractID == "" || lookup.ID != "" || lookup.ChangeSetID != "" || lookup.Phase != "" || (arg("consumer_id") != "" && arg("section") != "readers") || arg("operation") != "" || arg("interface_id") != "" {
 			return nil, domain.InvalidInput("supply a published contract_id without operation or interface filters. Only readers accepts a consumer_id here")
 		}
@@ -67,6 +68,9 @@ func (s *Server) release(ctx context.Context, args map[string]any, limit, offset
 			return out
 		}
 		deployed := coordinator.DeploymentBaselines{ContractIDs: readList("from_contract_ids"), InitialInterfaces: readList("initial_interfaces")}
+		if arg("section") == "callers" {
+			return s.releaseCallers(ctx, lookup.ContractID, arg("expected_sha256"), arg("expected_status"), deployed, limit, offset)
+		}
 		if arg("section") == "readers" {
 			if args["limit"] != nil || args["offset"] != nil {
 				return nil, domain.InvalidInput("readers returns every supplied commit. Omit limit and offset.")
@@ -92,10 +96,10 @@ func (s *Server) release(ctx context.Context, args map[string]any, limit, offset
 		return s.currentRelease(ctx, lookup.ContractID, arg("expected_sha256"), arg("expected_status"), deployed, limit, offset)
 	}
 	if args["from_contract_ids"] != nil || args["initial_interfaces"] != nil {
-		return nil, domain.InvalidInput("deployment baselines require current, transition, rollout or readers")
+		return nil, domain.InvalidInput("deployment baselines require current, transition, rollout, callers or readers")
 	}
 	if arg("expected_status") != "" {
-		return nil, domain.InvalidInput("expected_status requires current, transition, rollout or readers")
+		return nil, domain.InvalidInput("expected_status requires current, transition, rollout, callers or readers")
 	}
 	r, err := s.coordinator.GetReceipt(ctx, lookup)
 	if err != nil {

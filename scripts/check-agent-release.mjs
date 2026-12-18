@@ -267,6 +267,14 @@ async function replay(project) {
   assert.equal(changed.caller_changes.new_links, 1);
   assert.equal(changed.caller_changes.example.operation, operation);
   assert.equal(changed.caller_changes.example.consumer_id, services.monitor);
+  const callers = await mcp(producer, "release", {
+    section: "callers", contract_id: final, from_contract_ids: [contract.id], expected_sha256: direct.receipt.sha256,
+  });
+  assert.equal(callers.review_sha256, closed.review_sha256);
+  assert.equal(callers.proposal.id, rolloutProposal.id);
+  assert.deepEqual(callers.items, [changed.caller_changes.example]);
+  sizes.callers = bytes(callers);
+  assert(sizes.callers < 1400);
   assert.equal(cli(producer, frozen, 1).code, "CALLER_EVIDENCE_CHANGED");
   cli(reader, [...rollout, "respond", "blocked", "--consumer", services[reader], "--proposal-sha256", rolloutProposal.sha256,
     "--if-response", ready.items[0].previous_response_id]);

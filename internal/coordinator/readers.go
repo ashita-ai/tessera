@@ -5,7 +5,6 @@ import (
 	"slices"
 
 	"github.com/ashita-ai/tessera/internal/domain"
-	"github.com/ashita-ai/tessera/internal/store"
 )
 
 // ReaderCoverage explains the recorded assertions for one independently
@@ -43,30 +42,20 @@ func (c *Coordinator) ReaderCoverage(ctx context.Context, contract, consumer str
 		return nil, err
 	}
 	return readSnapshot(ctx, c, func(tx *Coordinator) (*ReaderCoverage, error) {
-		pub, err := tx.GetReceipt(ctx, store.ReleaseLookup{ContractID: contract})
+		review, err := tx.deploymentReview(ctx, contract, from)
 		if err != nil {
 			return nil, err
 		}
-		r, err := tx.loadRollout(ctx, pub.ReceiptRef, "")
-		if err != nil {
-			return nil, err
-		}
+		pub := review.publication
 		d := pub.Document
-		if r != nil {
-			d = r.Proposal.Document
-		}
-		if err := d.CheckBaselines(from); err != nil {
-			return nil, domain.Conflict("RELEASE_BASELINE_MISMATCH", err.Error()+". Inspect section=transition with the deployed baselines.")
-		}
+		var r *RolloutReview
 		result := &ReaderCoverage{Publication: pub.ReceiptRef, ContractID: contract, ConsumerID: consumer, Status: "no_obligation"}
 		for _, sha := range commits {
 			result.Builds = append(result.Builds, ReaderBuild{Commit: sha})
 		}
-		if r != nil {
-			s, err := tx.reviewStatus(ctx, pub, contract, r)
-			if err != nil {
-				return nil, err
-			}
+		if s := review.rollout; s != nil {
+			r = &s.Review
+			d = r.Proposal.Document
 			result.ReviewSHA256, result.RolloutEventID = s.SHA256, r.EventID()
 			if !s.ScopeCurrent {
 				result.Status = "stale_rollout"
@@ -77,15 +66,9 @@ func (c *Coordinator) ReaderCoverage(ctx context.Context, contract, consumer str
 					result.OtherOutstanding++
 				}
 			}
-		} else {
-			s, err := tx.publicationStatus(ctx, contract, pub)
-			if err != nil {
-				return nil, err
-			}
-			if !s.Current {
-				result.Status = "publication_held"
-				return result, nil
-			}
+		} else if !review.status.Current {
+			result.Status = "publication_held"
+			return result, nil
 		}
 		for _, o := range d.Obligations {
 			if o.ConsumerID != consumer || !o.Blocking {
