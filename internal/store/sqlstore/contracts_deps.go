@@ -129,7 +129,7 @@ func (s *SQLStore) DeprecateActiveContracts(ctx context.Context, interfaceID str
 }
 
 const dependencyInsertColumns = `id, consumer_service_id, producer_service_id, interface_id, operation_key, used_fields,
-		 source, status, pinned_version, call_site, call_count, error_count, latency_p50_ms, latency_p95_ms,
+		 source, status, pinned_version, call_site, call_count, linked_server_spans, error_count, latency_p50_ms, latency_p95_ms,
 		 latency_p99_ms, confidence, first_seen_at, last_seen_at, created_at, updated_at`
 
 // Routine imports and declaration edits can never install or clear policy.
@@ -207,6 +207,9 @@ func (s *SQLStore) upsertDependency(ctx context.Context, dep *domain.ServiceDepe
 	// Build the insert locally. In a conflict, the generated ID and timestamps
 	// may be different from the persisted row returned to the caller.
 	d := *dep
+	if d.LinkedServerSpans < 0 || d.LinkedServerSpans > d.CallCount || (d.LinkedServerSpans != 0 && d.Source != domain.SourceOTLP) {
+		return domain.InvalidInput("linked server spans must be a subset of OTLP calls")
+	}
 	now := time.Now().UTC()
 	if d.ID == "" {
 		d.ID = uuid.NewString()
@@ -235,7 +238,7 @@ func (s *SQLStore) upsertDependency(ctx context.Context, dep *domain.ServiceDepe
 
 	q := s.rebind(`INSERT INTO service_dependencies
 		(` + dependencyInsertColumns + `)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(consumer_service_id, producer_service_id, operation_key, source, interface_id)
 		DO UPDATE SET
 			used_fields = CASE WHEN ? THEN excluded.used_fields ELSE service_dependencies.used_fields END,
@@ -243,6 +246,7 @@ func (s *SQLStore) upsertDependency(ctx context.Context, dep *domain.ServiceDepe
 			call_site = excluded.call_site,
 			pinned_version = CASE WHEN excluded.pinned_version != '' THEN excluded.pinned_version ELSE service_dependencies.pinned_version END,
 			call_count = service_dependencies.call_count + excluded.call_count,
+			linked_server_spans = service_dependencies.linked_server_spans + excluded.linked_server_spans,
 			error_count = service_dependencies.error_count + excluded.error_count,
 			latency_p50_ms = CASE WHEN excluded.last_seen_at >= service_dependencies.last_seen_at AND excluded.latency_p50_ms > 0 THEN excluded.latency_p50_ms ELSE service_dependencies.latency_p50_ms END,
 			latency_p95_ms = CASE WHEN excluded.last_seen_at >= service_dependencies.last_seen_at AND excluded.latency_p95_ms > 0 THEN excluded.latency_p95_ms ELSE service_dependencies.latency_p95_ms END,
@@ -257,7 +261,7 @@ func (s *SQLStore) upsertDependency(ctx context.Context, dep *domain.ServiceDepe
 	row := s.db.QueryRowContext(ctx, q,
 		d.ID, d.ConsumerServiceID, d.ProducerServiceID, d.InterfaceID, d.OperationKey,
 		marshalJSON(d.UsedFields), string(d.Source), string(d.Status), d.PinnedVersion, d.CallSite,
-		d.CallCount, d.ErrorCount, d.LatencyP50Ms, d.LatencyP95Ms, d.LatencyP99Ms,
+		d.CallCount, d.LinkedServerSpans, d.ErrorCount, d.LatencyP50Ms, d.LatencyP95Ms, d.LatencyP99Ms,
 		d.Confidence, formatTime(d.FirstSeenAt), formatTime(d.LastSeenAt),
 		formatTime(now), formatTime(now), setFields, allowUpdate,
 	)
@@ -321,7 +325,7 @@ func scanDependency(row interface{ Scan(...any) error }, dep *domain.ServiceDepe
 	var usedFields, source, status, firstSeen, lastSeen, createdAt, updatedAt string
 	columns := []any{
 		&d.ID, &d.ConsumerServiceID, &d.ProducerServiceID, &d.InterfaceID, &d.OperationKey,
-		&usedFields, &source, &status, &d.PinnedVersion, &d.CallSite, &d.CallCount, &d.ErrorCount,
+		&usedFields, &source, &status, &d.PinnedVersion, &d.CallSite, &d.CallCount, &d.LinkedServerSpans, &d.ErrorCount,
 		&d.LatencyP50Ms, &d.LatencyP95Ms, &d.LatencyP99Ms, &d.Confidence,
 		&firstSeen, &lastSeen, &createdAt, &updatedAt, &condition,
 	}

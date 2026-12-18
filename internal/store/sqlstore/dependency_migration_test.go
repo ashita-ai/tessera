@@ -41,6 +41,7 @@ func TestScopedDependencyUpgrade(t *testing.T) {
 			// Recreate the previous constraint, including PostgreSQL's
 			// automatically shortened name, without changing global DDL.
 			legacy := strings.Replace(dependencyTable, "operation_key, source, interface_id)", "operation_key, source)", 1)
+			legacy = strings.Replace(legacy, "linked_server_spans BIGINT NOT NULL DEFAULT 0,", "", 1)
 			for _, q := range []string{
 				"DROP TABLE static_dependency_origins",
 				"DROP TABLE service_dependencies",
@@ -88,7 +89,7 @@ func TestScopedDependencyUpgrade(t *testing.T) {
 				t.Fatalf("lost dependency: %+v", rows)
 			}
 			for _, row := range rows {
-				if row.ID != string(row.Source) || row.InterfaceID != "public" || row.CallCount != 17 || !row.UpdatedAt.Equal(at) || !slices.Equal(row.UsedFields, []string{"id"}) {
+				if row.ID != string(row.Source) || row.InterfaceID != "public" || row.CallCount != 17 || row.LinkedServerSpans != 0 || !row.UpdatedAt.Equal(at) || !slices.Equal(row.UsedFields, []string{"id"}) {
 					t.Fatalf("changed legacy row: %+v", row)
 				}
 			}

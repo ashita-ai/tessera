@@ -21,6 +21,7 @@ const (
 		pinned_version TEXT NOT NULL DEFAULT '',
 		call_site TEXT NOT NULL DEFAULT '',
 		call_count BIGINT NOT NULL DEFAULT 0,
+		linked_server_spans BIGINT NOT NULL DEFAULT 0,
 		error_count BIGINT NOT NULL DEFAULT 0,
 		latency_p50_ms DOUBLE PRECISION NOT NULL DEFAULT 0,
 		latency_p95_ms DOUBLE PRECISION NOT NULL DEFAULT 0,
@@ -307,6 +308,7 @@ var schemaStatements = []string{
 }
 
 var incrementalAlterStatements = []string{
+	`ALTER TABLE service_dependencies ADD COLUMN linked_server_spans BIGINT NOT NULL DEFAULT 0`,
 	`ALTER TABLE service_dependencies ADD COLUMN release_condition {{JSON}}`,
 	`ALTER TABLE changesets ADD COLUMN commit_sha TEXT NOT NULL DEFAULT ''`,
 	`ALTER TABLE service_dependencies ADD COLUMN call_site TEXT NOT NULL DEFAULT ''`,

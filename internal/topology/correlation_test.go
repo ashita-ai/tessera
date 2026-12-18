@@ -72,6 +72,14 @@ func TestSplitBatchCorrelation(t *testing.T) {
 			if (!tc.peer || tc.serverFirst) && (deps[0].LatencyP99Ms != 25 || deps[0].ErrorCount != 1) {
 				t.Fatalf("lost server metrics: %+v", deps[0])
 			}
+			want := int64(1)
+			if tc.peer && !tc.serverFirst {
+				// A precise peer reported immediately has no retained parent.
+				want = 0
+			}
+			if deps[0].LinkedServerSpans != want {
+				t.Fatalf("client hint credited as a pair or link lost: %+v", deps[0])
+			}
 			ops, err := st.ListAllObservedOperations(ctx)
 			if err != nil || len(ops) != 1 || ops[0].CallCount != 1 {
 				t.Fatalf("invalid observed counts %+v, %v", ops, err)
@@ -275,5 +283,65 @@ func TestRouteInHTTPSpanName(t *testing.T) {
 		if proto != domain.ProtocolOpenAPI || op != tc.want {
 			t.Errorf("span %q, route %q: got %s %q, want %q", tc.span, tc.route, proto, op, tc.want)
 		}
+	}
+}
+
+func TestServerLinkRequiresAnIdentifiableParent(t *testing.T) {
+	ctx := t.Context()
+	st, err := sqlstore.Open(ctx, "sqlite://:memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	r := NewOTLPReceiver(st)
+	makeSpan := func(service string, kind tracepb.Span_SpanKind, key spanKey) spanInfo {
+		return spanInfo{key: key, kind: kind, service: nodeRef{name: service}, operationKey: "GET /books", protocol: domain.ProtocolOpenAPI}
+	}
+	clientID := spanKey{"abcdefghijklmnop", "12345678"}
+	child := makeSpan("catalog", tracepb.Span_SPAN_KIND_SERVER, spanKey{clientID.traceID, "87654321"})
+	child.parent = clientID
+	client := makeSpan("store", tracepb.Span_SPAN_KIND_CLIENT, clientID)
+	unidentified := child
+	unidentified.key.spanID = ""
+	self := child
+	self.key = clientID
+	anonymous := child
+	anonymous.parent = spanKey{}
+	empty := child
+	empty.operationKey = ""
+	hint := client
+	hint.kind = tracepb.Span_SPAN_KIND_PRODUCER
+	hint.peerService = child.service
+	hint.peerKind = domain.NodeService
+	hint.peerOperation = child.operationKey
+	_, err = r.ingestSpans(ctx, []spanInfo{client, child, unidentified, self, anonymous, empty, hint}, map[spanKey]spanInfo{clientID: client})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ops, err := st.ListAllObservedOperations(ctx)
+	if err != nil || len(ops) != 1 || ops[0].CallCount != 4 {
+		t.Fatal(ops, err)
+	}
+	edges, err := st.ListDependencies(ctx, "", "")
+	if err != nil || len(edges) != 1 || edges[0].LinkedServerSpans != 1 {
+		t.Fatal(edges, err)
+	}
+	// Same-batch parent collisions must not select the last service.
+	req := &coltracepb.ExportTraceServiceRequest{}
+	for _, name := range []string{"one", "two", "catalog"} {
+		sp := &tracepb.Span{TraceId: []byte(clientID.traceID), SpanId: []byte(clientID.spanID), Kind: tracepb.Span_SPAN_KIND_CLIENT, Name: "GET /books"}
+		if name == "catalog" {
+			sp.Kind = tracepb.Span_SPAN_KIND_SERVER
+			sp.ParentSpanId = sp.SpanId
+			sp.SpanId = []byte(child.key.spanID)
+		}
+		req.ResourceSpans = append(req.ResourceSpans, &tracepb.ResourceSpans{
+			Resource:   &resourcepb.Resource{Attributes: []*commonpb.KeyValue{{Key: "service.name", Value: &commonpb.AnyValue{Value: &commonpb.AnyValue_StringValue{StringValue: name}}}}},
+			ScopeSpans: []*tracepb.ScopeSpans{{Spans: []*tracepb.Span{sp}}},
+		})
+	}
+	summary, err := r.IngestRequest(ctx, req)
+	if err != nil || summary.EdgesRecorded != 0 || summary.OperationsRecorded != 1 {
+		t.Fatal(summary, err)
 	}
 }

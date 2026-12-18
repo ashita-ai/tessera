@@ -306,6 +306,12 @@ func printReleaseEvidence(out io.Writer, e *coordinator.ReleaseEvidence) {
 		if r.ObservedCalls > 0 {
 			fmt.Fprintf(out, "  %d calls", r.ObservedCalls)
 		}
+		if r.LinkedServerSpans > 0 {
+			fmt.Fprintf(out, "  %d linked server spans", r.LinkedServerSpans)
+		}
+		if r.UnconfirmedServerSpans > 0 {
+			fmt.Fprintf(out, "  %d server spans without a confirmed caller", r.UnconfirmedServerSpans)
+		}
 		if r.CallSite != "" {
 			fmt.Fprintf(out, "  %s", r.CallSite)
 		}

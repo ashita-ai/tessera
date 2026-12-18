@@ -79,6 +79,7 @@ type inspectionLink struct {
 	Declaration string                  `json:"declaration_id,omitempty"`
 	CallSite    string                  `json:"call_site,omitempty"`
 	Observed    int64                   `json:"observed_calls,omitempty"`
+	Linked      int64                   `json:"linked_server_spans,omitempty"`
 	Fields      []string                `json:"used_fields,omitempty"`
 	Omitted     int                     `json:"omitted_fields,omitempty"`
 }
@@ -92,6 +93,7 @@ func inspectionRow(d domain.ServiceDependency) inspectionLink {
 		row.Operation = d.ContractOperationKey
 		row.Declaration = d.DeclarationID
 		row.Observed = d.CallCount
+		row.Linked = d.LinkedServerSpans
 	case domain.SourceStatic:
 		row.CallSite = d.CallSite
 		if row.Operation == "*" {
@@ -118,6 +120,7 @@ func inspectionID(info *inspection, deps []domain.ServiceDependency) string {
 	for _, d := range deps {
 		row := inspectionRow(d)
 		row.Observed = 0
+		row.Linked = min(row.Linked, 1)
 		_ = enc.Encode(row)
 		_ = enc.Encode(d.UsedFields)
 		_ = enc.Encode(d.ReleaseCondition)

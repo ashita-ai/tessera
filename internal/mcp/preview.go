@@ -43,6 +43,8 @@ type previewPage struct {
 	ServiceOnly  int                      `json:"service_only,omitempty"`
 	Signed       int                      `json:"signed_conditions"`
 	ServerCalls  int64                    `json:"server_calls,omitempty"`
+	Linked       int64                    `json:"linked_server_spans,omitempty"`
+	Unconfirmed  int64                    `json:"unconfirmed_server_spans,omitempty"`
 	Unknowns     []string                 `json:"unknowns,omitempty"`
 	Section      string                   `json:"section"`
 	Total        int                      `json:"total"`
@@ -52,21 +54,22 @@ type previewPage struct {
 }
 
 type previewConsumer struct {
-	ID         string `json:"consumer_id"`
-	Name       string `json:"consumer"`
-	Team       string `json:"owner_team_id,omitempty"`
-	TeamName   string `json:"owner_team_name,omitempty"`
-	Breaking   bool   `json:"if_breaking"`
-	Compatible bool   `json:"if_compatible"`
-	Signed     int    `json:"signed_conditions,omitempty"`
-	Declared   bool   `json:"declared,omitempty"`
-	Static     bool   `json:"static,omitempty"`
-	Site       string `json:"sample_call_site,omitempty"`
-	Observed   bool   `json:"observed,omitempty"`
-	Excluded   int    `json:"projection_exclusions,omitempty"`
-	Scope      string `json:"scope"`
-	Verify     bool   `json:"verify_usage,omitempty"`
-	confirmed  bool
+	ID          string `json:"consumer_id"`
+	Name        string `json:"consumer"`
+	Team        string `json:"owner_team_id,omitempty"`
+	TeamName    string `json:"owner_team_name,omitempty"`
+	Breaking    bool   `json:"if_breaking"`
+	Compatible  bool   `json:"if_compatible"`
+	Signed      int    `json:"signed_conditions,omitempty"`
+	Declared    bool   `json:"declared,omitempty"`
+	Static      bool   `json:"static,omitempty"`
+	Site        string `json:"sample_call_site,omitempty"`
+	Observed    bool   `json:"observed,omitempty"`
+	TraceLinked bool   `json:"trace_linked,omitempty"`
+	Excluded    int    `json:"projection_exclusions,omitempty"`
+	Scope       string `json:"scope"`
+	Verify      bool   `json:"verify_usage,omitempty"`
+	confirmed   bool
 }
 
 type previewRule struct {
@@ -152,6 +155,7 @@ func (s *Server) previewOperation(ctx context.Context, q previewRequest) (*previ
 		ambiguous = ambiguous || r.Match == "ambiguous_route"
 		if r.Source == "server" {
 			p.ServerCalls = r.ObservedCalls
+			p.Linked, p.Unconfirmed = r.LinkedServerSpans, r.UnconfirmedServerSpans
 		} else {
 			c := consumer(r.ConsumerID, r.Consumer)
 			c.observe(r)
@@ -170,10 +174,16 @@ func (s *Server) previewOperation(ctx context.Context, q previewRequest) (*previ
 		}
 		r.LastObservedAt = nil
 		r.ObservedCalls = 0
+		// Keep pagination stable as call volume changes, but restart
+		// when evidence first gains a pair or loses complete coverage.
+		r.LinkedServerSpans = min(1, r.LinkedServerSpans)
+		r.UnconfirmedServerSpans = min(1, r.UnconfirmedServerSpans)
 		_ = enc.Encode(r)
 	}
 	if len(model.Gaps) > 0 {
 		p.Unknowns = append(p.Unknowns, "Server traffic lacks a known consumer for this operation.")
+	} else if p.Unconfirmed > 0 {
+		p.Unknowns = append(p.Unknowns, "Some server spans lack a confirmed client link. Known dependencies cannot account for them.")
 	}
 	if ambiguous {
 		p.Unknowns = append(p.Unknowns, "Evidence matches multiple routes or interfaces. Counts may overlap.")
@@ -265,5 +275,6 @@ func (c *previewConsumer) observe(row coordinator.EvidenceRow) {
 		c.Site = cmp.Or(c.Site, row.CallSite)
 	case domain.SourceOTLP:
 		c.Observed = c.Observed || row.ObservedCalls > 0
+		c.TraceLinked = c.TraceLinked || row.LinkedServerSpans > 0
 	}
 }

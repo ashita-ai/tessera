@@ -895,6 +895,12 @@ The first page compares two scenarios using the server's review logic.
 - `section: "evidence"` shows links for the selected operation, including
   exclusions. Check `match` for ambiguous routes and wildcards. Server and
   client counts can overlap. Keep anonymous traffic separate.
+- `observed` can come from a client naming its peer. `trace_linked` means
+  at least one server span for this operation matched that client's span
+  in the same trace. If `server_calls` is 20 and `linked_server_spans` is
+  3, the remaining 17 `unconfirmed_server_spans` still need investigation.
+  Check trace propagation and sampling before looking for new consumers.
+  A link cannot establish which fields a client reads or who authorized it.
 
 Copy `preview_id` into `expected_preview` when switching sections for the
 same scenario. Follow `next_arguments` for more rows. Restart after

@@ -348,6 +348,8 @@ type ServiceDependency struct {
 	LastSeenAt           time.Time         `json:"last_seen_at"`
 	CreatedAt            time.Time         `json:"created_at"`
 	UpdatedAt            time.Time         `json:"updated_at"`
+	// Subset of OTLP calls with a server operation and matching client parent.
+	LinkedServerSpans int64 `json:"linked_server_spans,omitempty"`
 }
 
 // ObservedOperation records real-time server-side traffic on a service operation
