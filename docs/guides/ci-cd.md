@@ -619,6 +619,10 @@ available with `-f json`.
 
 ### Verify a publication before deployment
 
+[Try the offline exercise](verify-receipt.md) to check a real signed
+report from a disposable registry. Append a newline and compare the
+test plan with the signature check.
+
 Use `tessera check --evidence -f json` before submission to inspect which consumers require review and which calls were excluded. After publication, obtain the exact contract ID and receipt checksum from your trusted publication job or protected audit record. Save them independently of the downloaded file. A proposal checksum identifies only the proposal.
 
 ```sh
@@ -739,7 +743,7 @@ checks every case even when the page is short. Pass `next_offset` to
 `--offset` for the next page and use `--limit` to choose 1 to 50 rows.
 A missing or repeated case exits nonzero. A failed, skipped or invalid
 report stops the comparison. Two selectors resolving to the same case
-also stop the check. `reports_match` covers only local XML. Run
+also stop the check. `status: "reports_match"` covers only local XML. Run
 `release gate` to verify the signatures and current release conditions.
 
 - `require` accepts `authenticated`, `baseline`, `producer_confirmation`,

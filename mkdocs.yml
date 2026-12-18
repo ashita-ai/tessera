@@ -102,6 +102,7 @@ nav:
     - OpenTelemetry Setup: guides/otel-setup.md
     - Git Repository Sync: guides/git-repo-sync.md
     - CI/CD & PR Gates: guides/ci-cd.md
+    - Verify a release offline: guides/verify-receipt.md
     - MCP for AI Agents: guides/mcp-agents.md
     - Docker & PostgreSQL: guides/docker.md
   - API Reference:

@@ -89,6 +89,8 @@ Read the summary in order.
 Use `node scripts/last-page.mjs --json` to read the results by field.
 Use `node scripts/last-page.mjs --check` to compare a fresh replay with
 the [HTML capture](../last-page.html). A mismatch exits nonzero.
+To see which checks catch a changed JUnit file, [verify the receipt
+offline](../guides/verify-receipt.md) with `--evidence`.
 
 ## What to ask an agent
 

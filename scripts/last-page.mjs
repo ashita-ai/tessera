@@ -9,7 +9,8 @@ import { localProject } from "./lib/public-project.mjs";
 import { releaseFixture } from "./lib/release-fixture.mjs";
 
 const mode = process.argv[2] ?? "--check";
-assert(["--http", "--brief", "--json", "--check", "--write"].includes(mode), "Use --http, --brief, --json, --check or --write");
+assert(["--http", "--brief", "--json", "--check", "--write", "--evidence"].includes(mode),
+  "Use --http, --brief, --json, --check, --write or --evidence");
 const temp = mkdtempSync(join(tmpdir(), "tessera-orders-"));
 const binary = resolve(process.env.TESSERA_BIN || "bin/tessera");
 const { run, env, save, team, services, request, cli, mcp, connection } = releaseFixture(binary, temp);
@@ -222,12 +223,59 @@ async function rehearse(api, readers) {
   const verified = deploy(gate);
   assert(verified.current && verified.require_build_review);
   assert.equal(verified.policy_sha256, approved);
+  cli(orders, ["release", "show", "--contract", contract], 0, "receipt.json");
+  save("pins.json", JSON.stringify({
+    contract, receipt_sha256: digest, from_contract: baseline.id, policy_sha256: approved,
+    producer: head, serving: old, artifact, consumer, reader: fixed, retired_reader: readers.original.rev,
+  }, null, 2));
   return {
     local, ordinary: plain.action, breaks: checked.breaking_changes, reviews: checked.signed_conditions,
     firstAction: assigned.next_action.kind, cases: testsRequired, producerAsConsumer: denied.status,
     ready: consent.changeset.status, withdrawn: hold.status, missing, previousSignature: "rejected", superseded: stale.status,
     finalized: published.changeset.status, rebuild: "rejected", current: verified.current, artifact,
   };
+}
+
+// Copy only the public exercise inputs. The signing key, complete runner directories,
+// registry database and failed report must never be included in the archive.
+function checkArchive() {
+  const dir = mkdtempSync(join(tmpdir(), "tessera-evidence-"));
+  let keep = false;
+  try {
+    for (const file of ["pins.json", "policy.json", "receipt.json", "fixed.xml", "public.pem",
+      "orders/orders.json", "orders/orders.mjs"]) {
+      const data = readFileSync(join(temp, file));
+      assert(!data.includes(temp) && !data.includes("PRIVATE KEY"));
+      writeFileSync(join(dir, file.split("/").at(-1)), data, { mode: 0o600, flag: "wx" });
+    }
+    const read = file => readFileSync(join(dir, file));
+    const offline = (args, status = 0) => cli(null, ["release", ...args], status, undefined, "json", dir);
+    const pins = JSON.parse(read("pins.json"));
+    const policy = JSON.parse(read("policy.json"));
+    const artifact = "api=sha256:" + sha256(read("orders.mjs"));
+    assert.equal(artifact, pins.artifact);
+    const inventory = ["--commit", pins.producer, "--serving-commit", pins.serving,
+      "--require-producer-artifact", artifact, "--require-consumer-commit", pins.consumer + "=" + pins.reader];
+    const plan = ["plan", "policy.json", "--policy-sha256", pins.policy_sha256, ...inventory];
+    const verify = ["verify", "--file", "receipt.json", "--contract", pins.contract, "--sha256", pins.receipt_sha256,
+      "--from-contract", pins.from_contract, "--spec", "orders.json", "--trusted-key", pins.consumer + "=public.pem",
+      "--require-authenticated", "--require-baseline", "--require-build-review", "--require-producer-confirmation",
+      ...inventory, ...policy.checks[0].junit_per_commit.flatMap(test => ["--junit-per-commit", test])];
+    assert(offline([...plan, "--report", "fixed.xml"]).status === "reports_match");
+    const historical = offline([...verify, "--report", "fixed.xml"]);
+    assert(historical.verified && historical.require_build_review);
+    assert.equal(historical.current, undefined);
+    // An extra newline preserves passing test names and changes the signed digest.
+    writeFileSync(join(dir, "edited.xml"), Buffer.concat([read("fixed.xml"), Buffer.from("\n")]));
+    assert(offline([...plan, "--report", "edited.xml"]).status === "reports_match");
+    const changed = offline([...verify, "--report", "edited.xml"], 1);
+    assert.equal(changed.error, "missing trusted consumer check for " + JSON.stringify(pins.consumer));
+    rmSync(join(dir, "edited.xml"));
+    keep = mode === "--evidence";
+    return dir;
+  } finally {
+    if (!keep) rmSync(dir, { recursive: true, force: true });
+  }
 }
 
 async function main() {
@@ -239,6 +287,11 @@ async function main() {
     return;
   }
   const review = await run(() => rehearse(api, readers));
+  const archive = checkArchive();
+  if (mode === "--evidence") {
+    console.log(archive);
+    return;
+  }
   if (mode === "--brief") {
     const counts = row => patterns.map(k => row[k].ids.length + "/" + row[k].count).join("      ");
     console.log([

@@ -109,6 +109,10 @@ the embedded capture with `--write`. The example verifies the IDs in
 order, the server build on each page and the consumer's current signature.
 Use `node frontend/browser/last-page.mjs` with Chrome and the frontend
 dependencies installed to check the controls at four widths.
+The check also verifies a saved receipt after shutdown and rejects a
+modified JUnit file with the same passing cases. Run
+`node scripts/last-page.mjs --evidence` to retain just the
+[offline verification files](guides/verify-receipt.md).
 
 Run `make test-route-behavior` with Node 22 for an independent check on Go registration alerts. It builds two disposable `net/http` servers from a fixed driver, sends each old request to both over loopback, and then asks the local MCP server to review the change. It scores every exercised operation, including those with no Tessera finding. A failed request is a former 204 that now returns 404 or 405. Read `tp` and `fn` for the alerts and misses on these failures, `fp` and `tn` for the alerts and quiet cases on unchanged behavior. The generated cases fail the check on any mismatch.
 
