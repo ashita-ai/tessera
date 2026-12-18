@@ -540,7 +540,7 @@ func (s *Server) handleGetContract(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleReleaseStatus(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
-	result, err := s.coordinator.ReleaseStatus(r.Context(), r.PathValue("contract"))
+	result, err := s.coordinator.ReleaseStatusFrom(r.Context(), r.PathValue("contract"), coordinator.DeploymentBaselines{}, r.URL.Query()["agreement_id"]...)
 	if err != nil {
 		writeErr(w, err)
 		return

@@ -111,6 +111,7 @@ func newReleaseVerificationCmd(format *string, live bool) *cobra.Command {
 	var policy coordinator.ReleasePolicy
 	var file, head, archive string
 	var callers callerPolicy
+	var agreements []string
 	var trustedKeys, reports, required, perBuild, commits, specs []string
 	cmd := &cobra.Command{Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -135,6 +136,11 @@ func newReleaseVerificationCmd(format *string, live bool) *cobra.Command {
 			}
 			var raw json.RawMessage
 			if live {
+				pins, err := parseAgreements(agreements)
+				if err != nil {
+					return err
+				}
+				callers.pins = pins
 				if !commandID.MatchString(policy.ContractID) || policy.SHA256 == "" || strings.TrimSpace(service) == "" || strings.TrimSpace(environment) == "" {
 					return fmt.Errorf("provide --contract, --sha256, --service and --environment")
 				}
@@ -200,6 +206,7 @@ func newReleaseVerificationCmd(format *string, live bool) *cobra.Command {
 
 	if live {
 		cmd.Use = "gate"
+		cmd.Flags().StringArrayVar(&agreements, "require-agreement", nil, "Require standing terms from dependency inspect as DECLARATION_ID=SHA256, including unchanged operations (repeatable)")
 		cmd.Flags().BoolVar(&callers.breaking, "require-breaking-callers", false, "Require specific active callers for every breaking operation and hold on unscoped breaks")
 		cmd.Flags().BoolVar(&callers.conditions, "require-caller-conditions", false, "Require at least one specific active caller link and an applicable release condition on each such link")
 		cmd.Flags().BoolVar(&callers.freeze, "freeze-callers", false, "Hold for new links on changed operations, more unconfirmed server spans or unavailable comparisons")
@@ -248,7 +255,7 @@ func printCheckedCommits(cmd *cobra.Command, commits []string) {
 
 func checkLiveRelease(cmd *cobra.Command, server, key string, policy coordinator.ReleasePolicy, r *coordinator.ReleaseReceipt, format string, commits []string, callers callerPolicy) error {
 	id := policy.ContractID
-	path := "/api/v1/contracts/" + url.PathEscape(id) + "/release-status"
+	path := "/api/v1/contracts/" + url.PathEscape(id) + "/release-status" + callers.pins.query()
 	var s coordinator.ReleaseStatus
 	if err := serverJSON(cmd.Context(), http.MethodGet, server, key, path, nil, &s); err != nil {
 		return err
@@ -259,6 +266,9 @@ func checkLiveRelease(cmd *cobra.Command, server, key string, policy coordinator
 		return &commandError{Code: "RELEASE_STATUS_INVALID", Message: "server did not return a consistent status for the pinned publication"}
 	}
 	if s.Current {
+		if err := callers.pins.check(s.AgreementDigests); err != nil {
+			return err
+		}
 		if err := callers.check(s.CallerChanges); err != nil {
 			return err
 		}
@@ -285,6 +295,9 @@ func checkLiveRelease(cmd *cobra.Command, server, key string, policy coordinator
 		fmt.Fprintf(out, "%s · %s in %s · %d interface(s) · %s\n", verdict, d.Service, d.Environment, s.Interfaces, s.CheckedAt.Format(time.RFC3339Nano))
 		printCheckedInputs(cmd, policy, commits)
 		printCallerChanges(out, s.CallerChanges)
+		if s.Current {
+			callers.pins.print(out)
+		}
 		for _, h := range s.Holds {
 			if h.Code == "rollout_required" {
 				fmt.Fprintln(out, "  rollout_required  Inspect release rollout show and verify the latest review with --rollout-sha256.")

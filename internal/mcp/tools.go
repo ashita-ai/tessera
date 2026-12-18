@@ -69,9 +69,9 @@ var tools = []toolSpec{
 		Description: "For a known service start with section=summary for consumers, evidence sources and release condition counts. Follow one section with expected_inspection. Omit section for the combined view (20 dependencies and 25 keys per interface).",
 		InputSchema: schema(map[string]any{
 			"service":             serviceArg,
-			"section":             map[string]any{"type": "string", "enum": []string{"summary", "interfaces", "operations", "dependencies", "conditions", "fields", "agreements"}, "description": "Summary pages consumers. Agreements ranks specific active links by gaps and callers, with service-wide coverage. Conditions include interface-wide obligations. Replay next_arguments for more."},
-			"expected_inspection": textArg("Pin service, baselines and dependency state to inspection_id. Live traffic counts can change. Requires section."),
-			"dependency_id":       textArg("Exact declaration ID for section=fields when used_fields is truncated."),
+			"section":             map[string]any{"type": "string", "enum": []string{"summary", "interfaces", "operations", "dependencies", "conditions", "fields", "agreements", "terms"}, "description": "Summary pages consumers. Agreements ranks specific links by gaps and callers. Terms checks one standing declaration across releases. Conditions include interface-wide obligations. Replay next_arguments for more."},
+			"expected_inspection": textArg("Pin the inspection_id. For section=terms only, use the independently saved agreement SHA-256. Requires section."),
+			"dependency_id":       textArg("Exact declaration ID for section=terms or section=fields."),
 			"consumer_id":         textArg("Exact consumer ID for dependencies, conditions or agreements."),
 			"interface_id":        textArg("Exact interface ID for operations, conditions or agreements."),
 			"environment":         envArg,

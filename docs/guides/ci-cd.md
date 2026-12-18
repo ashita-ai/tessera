@@ -590,6 +590,18 @@ For example, Billing has a signed condition on a changed endpoint. Monitor decla
 
 This policy checks the named links Tessera found. It cannot establish complete discovery, require that a particular consumer was found or prove that a client exercised the new version. Service hints, wildcards, ambiguous links and unattributed server requests cannot satisfy it. Check traffic coverage separately. Pin trusted consumer keys and test reports when specific signed checks are required.
 
+#### Retain a standing agreement
+
+Monitor requires review of changes to `GET /version`. Today's release changes only `GET /orders`. Monitor has no decision to make. If the deployment also requires Monitor's agreement to remain in force, check it separately.
+
+1. Run `tessera dependency inspect "$DECLARATION_ID"`. Review both service and team IDs, environments, interface, operation, fields and any condition with Monitor. An empty field list covers all fields. A declaration can have no extra condition.
+2. Retain the reviewed `DECLARATION_ID=SHA256` pair in protected deployment configuration outside the producer checkout. Save the JSON from `-f json` alongside it for later comparison. Generating the expected value inside the deployment job defeats the check.
+3. Add `--require-agreement "$MONITOR_AGREEMENT"` to the existing `release gate` command. Repeat for up to 32 declarations on this producer. The check also applies with `--rollout-sha256`. Offline verification cannot establish current terms.
+
+The digest covers declaration identity, service and team IDs, environments, interface ID, protocol, operation, sorted distinct fields, any declared version and the condition including its ID and public key. A new contract can retain those terms. Recreating a condition requires a new review even with the same trigger. Traffic, timestamps and labels can change independently. A match establishes current registry state. It cannot prove uninterrupted enforcement, independent team ownership, actual field reads or successful consumer tests.
+
+Use `tessera_inspect_service` with `section: "terms"`, `service` and `dependency_id` to review a single declaration. Its `inspection_id` is the digest of all terms. Supply the saved digest as `expected_inspection` to detect changes, and follow `next_arguments` for more fields. For HTTP clients, repeat `agreement_id` on the contract's `GET release-status` or `GET rollout` request. Compare **every** requested entry of `agreement_sha256` with the protected values, even when `current` is true. Hold deployment on any error, missing digest or mismatch.
+
 #### Registry holds
 
 | Example hold | Next check |

@@ -323,3 +323,47 @@ func (p *inspectionPage) summarize(info *inspection, deps []domain.ServiceDepend
 		p.Unknowns = append(p.Unknowns, "Links alone cannot establish field usage.")
 	}
 }
+
+// A terms page is pinned to one agreement. An unrelated publication or a
+// traffic sample must not invalidate it. Truncated lists carry an explicit
+// count and next request, including the digest of the entire field set.
+type termsPage struct {
+	InspectionID string                     `json:"inspection_id"`
+	Section      string                     `json:"section"`
+	Terms        coordinator.AgreementTerms `json:"terms"`
+	Total        int                        `json:"total_fields"`
+	Offset       int                        `json:"offset"`
+	All          bool                       `json:"all_fields"`
+	Next         *inspectionRequest         `json:"next_arguments,omitempty"`
+}
+
+func (s *Server) inspectTerms(ctx context.Context, req inspectionRequest) (*termsPage, error) {
+	if req.Dependency == "" || req.Consumer != "" || req.Interface != "" || req.Filter != "" {
+		return nil, domain.InvalidInput("section=terms needs the producer service and one dependency_id. Omit consumer_id, interface_id and operation_filter")
+	}
+	if req.Offset < 0 || req.Limit <= 0 || req.Offset > 0 && req.Expected == "" {
+		return nil, domain.InvalidInput("replay next_arguments with expected_inspection to continue")
+	}
+	a, err := s.coordinator.Agreement(ctx, req.Dependency)
+	if err != nil {
+		return nil, err
+	}
+	if a.Terms.ProducerID != req.Service {
+		return nil, domain.InvalidInput("declaration does not belong to this producer")
+	}
+	if req.Expected != "" && a.SHA256 != req.Expected {
+		return nil, domain.Conflict("AGREEMENT_CHANGED", "Review the current terms with the consumer before revising the deployment policy.")
+	}
+	n := len(a.Terms.UsedFields)
+	if req.Offset > n || req.Offset == n && n > 0 {
+		return nil, domain.InvalidInput("field offset outside this declaration")
+	}
+	end := req.Offset + min(req.Limit, n-req.Offset)
+	p := &termsPage{InspectionID: a.SHA256, Section: req.Section, Terms: a.Terms, Total: n, All: n == 0, Offset: req.Offset}
+	p.Terms.UsedFields = a.Terms.UsedFields[req.Offset:end]
+	if end < n {
+		req.Offset, req.Expected = end, a.SHA256
+		p.Next = &req
+	}
+	return p, nil
+}

@@ -207,6 +207,7 @@ curl -s -X POST http://localhost:9440/api/v1/services/orders-api/publish \
 | `GET` | `/api/v1/topology/drift` | Reconcile contracts vs. live OTLP traffic (`shadow_operation`, `zombie_operation`, `undeclared_consumer`, `stale_dependency`, `slo_breach`). Query param: `service_id`. |
 | `GET` | `/api/v1/dependencies` | List dependency edges. Query params: `consumer_service_id`, `producer_service_id`. |
 | `POST` | `/api/v1/dependencies` | Upsert a dependency by consumer, producer, interface, operation and source. Omitting `used_fields` keeps the previous projection. Send `[]` to include all fields. Returns the stored edge with its stable ID. |
+| `GET` | `/api/v1/dependencies/{id}/agreement` | Read `terms` and `sha256` for a [standing declaration](../guides/ci-cd.md#retain-a-standing-agreement). Use the exact declaration ID. Inferred links and retired operations cannot supply a pin. |
 | `POST` | `/api/v1/dependencies/{id}/release-condition` | Consumer team only. Send `expected_updated_at` and a [trigger](../concepts/changesets.md#consumer-release-conditions). Signed triggers also require `verification_key`, the 32-byte Ed25519 public key in padded standard base64. To change or remove a signed condition, include `expected_condition_id`. A stale ID returns HTTP 409 `CONDITION_STALE`. |
 | `DELETE` | `/api/v1/dependencies/{id}` | Delete a dependency edge (`admin` scope). Pass the row's URL-encoded `updated_at` as the `expected_updated_at` query parameter to reject a stale deletion. |
 

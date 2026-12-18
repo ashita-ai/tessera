@@ -87,6 +87,16 @@ func testCLIReleaseCondition(t *testing.T, signed bool) {
 	if text := cli("dependency", "list", "--consumer", "checkout", "--operation", "Query.order"); !strings.Contains(text, "operation_change") || !strings.Contains(text, dep.ID) {
 		t.Fatal(text)
 	}
+	var agreement coordinator.StandingAgreement
+	if err := json.Unmarshal([]byte(cli("dependency", "inspect", dep.ID, "-f", "json")), &agreement); err != nil || !agreement.Valid(dep.ID) || agreement.Terms.Condition == nil || agreement.Terms.Condition.Trigger.Signed() != signed {
+		t.Fatal(agreement, err)
+	}
+	if got := cli("dependency", "inspect", dep.ID, "--sha256", agreement.SHA256); !strings.Contains(got, "--require-agreement "+dep.ID+"="+agreement.SHA256) || !strings.Contains(got, "Fields  all") {
+		t.Fatal(got)
+	}
+	if _, err := runCLI(t, "dependency", "inspect", dep.ID, "--sha256", strings.Repeat("0", 64)); !agreementErrorCode(err, "AGREEMENT_CHANGED") {
+		t.Fatal(err)
+	}
 	spec("type Query { order(currency: String): String }")
 	out, err := runCLI(t, append([]string{"check", "--evidence"}, input...)...)
 	if !errors.Is(err, ErrReviewRequired) || !strings.Contains(out, "CONSUMER_REVIEW") || !strings.Contains(out, `"disposition": "release_condition"`) {
@@ -145,6 +155,12 @@ func testCLIReleaseCondition(t *testing.T, signed bool) {
 	}
 	if text := cli(gate...); !strings.Contains(text, "Current") {
 		t.Fatal(text)
+	}
+	if text := cli(append(gate, "--require-agreement", dep.ID+"="+agreement.SHA256)...); !strings.Contains(text, agreement.SHA256) {
+		t.Fatal(text)
+	}
+	if _, err := runCLI(t, append(gate, "--require-agreement", dep.ID+"="+strings.Repeat("0", 64))...); !agreementErrorCode(err, "AGREEMENT_CHANGED") {
+		t.Fatal(err)
 	}
 	if text := cli(append(gate, "-f", "json")...); !strings.Contains(text, `"deployment_baselines_checked": true`) {
 		t.Fatal(text)

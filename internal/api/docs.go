@@ -712,9 +712,12 @@ paths:
       - { name: id, in: path, required: true, schema: { type: string } }
     get:
       summary: Inspect the latest direct review of the atomic publication
+      parameters:
+        - { name: agreement_id, in: query, description: "Repeat for standing declaration digests in agreement_sha256. Compare each value with independently retained terms.", style: form, explode: true, schema: { type: array, maxItems: 32, uniqueItems: true, items: {type: string} } }
       responses:
         "200": { description: Proposal and decisions with review_sha256, scope_current and outstanding consumer IDs }
         "404": { description: No rollout review }
+        "409": { description: Requested agreement unavailable }
     post:
       summary: Start a fresh direct deployment review as the producer team
       requestBody:
@@ -770,6 +773,7 @@ paths:
       summary: Recheck the published group against the current registry
       parameters:
         - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: agreement_id, in: query, description: "Repeat for standing declaration digests in agreement_sha256. Compare each value with independently retained terms.", style: form, explode: true, schema: { type: array, maxItems: 32, uniqueItems: true, items: {type: string} } }
       responses:
         "200":
           description: Inspect holds even on success. Traffic and required counts are available only when reassessed.
@@ -779,6 +783,7 @@ paths:
                 type: object
                 required: [receipt, checked_at, contract_id, service_id, environment, decision, interfaces, current, reassessed, required, has_observed_traffic, holds]
                 properties:
+                  agreement_sha256: { type: object, additionalProperties: { type: string, pattern: '^[0-9a-f]{64}$' } }
                   receipt:
                     type: object
                     required: [id, sha256]
@@ -812,7 +817,7 @@ paths:
                         field: { type: string }
                         condition_id: { type: string }
         "404": { description: No recorded publication }
-        "409": { description: Unable to verify or compare contracts }
+        "409": { description: Requested agreement unavailable or unable to verify or compare contracts }
   /api/v1/diff:
     post:
       summary: Stateless protocol-native contract diff
@@ -1005,6 +1010,15 @@ paths:
       responses:
         "201": { description: Dependency saved }
         "409": { description: Declaration changed or was removed }
+  /api/v1/dependencies/{id}/agreement:
+    get:
+      summary: Inspect active standing terms for one consumer declaration
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: Canonical terms and sha256 for independent retention }
+        "404": { description: Declaration missing }
+        "409": { description: No active declaration on an exact published operation }
   /api/v1/dependencies/{id}/release-condition:
     post:
       summary: Set a consumer review requirement on a declared operation
