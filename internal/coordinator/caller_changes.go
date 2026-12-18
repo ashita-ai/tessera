@@ -6,6 +6,7 @@ import "github.com/ashita-ai/tessera/internal/domain"
 // Count distinct links by consumer, interface and operation. A single
 // service can acquire a new link without changing its release obligations.
 type CallerChanges struct {
+	IncludesAdditions    bool           `json:"includes_additions"`
 	ReviewedLinks        int            `json:"reviewed_links"`
 	CurrentLinks         int            `json:"current_links"`
 	ObservedOperations   int            `json:"observed_operations"`
@@ -49,7 +50,7 @@ func splitKnown(r EvidenceRow) bool {
 }
 
 func compareCallers(reviewed, current ReleaseEvidence) *CallerChanges {
-	result := &CallerChanges{}
+	result := &CallerChanges{IncludesAdditions: true}
 	known := map[callerLink]bool{}
 	baseline := map[operationScope]EvidenceRow{}
 	for _, r := range reviewed.Rows {

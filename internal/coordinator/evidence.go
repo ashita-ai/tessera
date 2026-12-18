@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/ashita-ai/tessera/internal/domain"
+	"github.com/ashita-ai/tessera/internal/topology"
 )
 
 // ReleaseEvidence records what was considered, including links that did not
@@ -57,12 +58,37 @@ type evidenceKey struct {
 // Rows are collected at the same branches that decide impact. Keep one row
 // for a dependency matching several findings on a single operation.
 type evidenceBuilder struct {
+	added       *activeOperations
 	release     ReleaseEvidence
 	rows        map[evidenceKey]*EvidenceRow
 	original    map[string]domain.ServiceDependency
 	linkedScope map[string]operationScope
 	matched     map[string]bool
 	suppressed  map[string]bool
+}
+
+// Keep proposed operations separate from the baseline used to assess
+// breaking changes. A client of a new route cannot account for traffic on
+// an old route, or make a previously invalid field projection trustworthy.
+type proposedOperations map[string][]domain.Operation
+
+func (p proposedOperations) additions(base *activeOperations) *activeOperations {
+	var added *activeOperations
+	for id, ops := range p {
+		var fresh []domain.Operation
+		for _, op := range ops {
+			if !base.contains(id, op.Key) {
+				fresh = append(fresh, op)
+			}
+		}
+		if len(fresh) > 0 {
+			if added == nil {
+				added = newActiveOperations()
+			}
+			added.add(id, fresh)
+		}
+	}
+	return added
 }
 
 func newEvidenceBuilder(deps []domain.ServiceDependency) *evidenceBuilder {
@@ -188,6 +214,31 @@ func (b *evidenceBuilder) consider(d domain.ServiceDependency, changes []changeS
 	if d.OperationKey == "*" {
 		return
 	}
+	// Inferred links have already been resolved against the baseline. Use
+	// the new catalog only for otherwise unmatched requests. A declaration
+	// always names an exact operation, never a concrete request path.
+	if b.added != nil && !active.contains(d.InterfaceID, d.OperationKey) {
+		ops := []string{d.OperationKey}
+		if d.Source != domain.SourceDeclared {
+			ops = topology.MatchContractRoutes(d.OperationKey, b.added.routesFor(d.InterfaceID))
+		}
+		for _, op := range ops {
+			next := d
+			next.OperationKey = op
+			if next.InterfaceID == "" {
+				next.InterfaceID = b.added.uniqueOwner[op]
+			}
+			for _, ch := range changes {
+				if (next.InterfaceID == "" || next.InterfaceID == ch.iface) && ch.includes(op) && b.added.contains(ch.iface, op) {
+					row := b.dependency(next, ch.iface, ch.name, op)
+					if len(ops) > 1 {
+						row.Match = "ambiguous_route"
+					}
+				}
+			}
+		}
+		return
+	}
 	for _, ch := range changes {
 		if d.InterfaceID != "" && d.InterfaceID != ch.iface || !active.contains(ch.iface, d.OperationKey) {
 			continue
@@ -221,16 +272,21 @@ func (b *evidenceBuilder) observe(observed []domain.ObservedOperation, active *a
 		if obs.CallCount <= 0 {
 			continue
 		}
-		ops := candidateOperations(obs.OperationKey, active.routes)
+		catalog := active
+		ops := topology.MatchContractRoutes(obs.OperationKey, active.routes)
+		if len(ops) == 0 && b.added != nil {
+			catalog = b.added
+			ops = topology.MatchContractRoutes(obs.OperationKey, catalog.routes)
+		}
 		matched := false
 		for _, op := range ops {
-			if !active.contains("", op) || op == "*" {
+			if op == "*" {
 				continue
 			}
 			matched = true
 			for _, ch := range changes {
 				id := ch.iface
-				if !active.contains(id, op) || !ch.includes(op) {
+				if !catalog.contains(id, op) || !ch.includes(op) {
 					continue
 				}
 				k := operationScope{id, op}
@@ -242,15 +298,16 @@ func (b *evidenceBuilder) observe(observed []domain.ObservedOperation, active *a
 					}
 					traffic[k] = row
 				}
-				if len(ops) > 1 || active.uniqueOwner[op] == "" {
+				if len(ops) > 1 || catalog.uniqueOwner[op] == "" {
 					row.Match = "ambiguous_route"
 				}
 				row.ObservedCalls += obs.CallCount
 				count := linked[obs.OperationKey]
-				if len(ops) != 1 || active.uniqueOwner[op] == "" || keys[obs.OperationKey] != 1 || count < 0 || count > obs.CallCount {
+				if len(ops) != 1 || catalog.uniqueOwner[op] == "" || keys[obs.OperationKey] != 1 || count < 0 || count > obs.CallCount {
 					count = 0
 				} else if count > 0 {
 					b.linkedScope[obs.OperationKey] = k
+					row.Disposition = "candidate_callers"
 				}
 				row.LinkedServerSpans += count
 				row.UnconfirmedServerSpans += obs.CallCount - count

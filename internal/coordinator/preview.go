@@ -75,7 +75,7 @@ func (c *Coordinator) PreviewOperation(ctx context.Context, service, iface, oper
 			diff.Direction = "response"
 		}
 		change := domain.InterfaceChange{InterfaceID: p.Interface.ID, InterfaceName: p.Interface.Name, Protocol: p.Interface.Protocol, Diff: domain.DiffResult{IsBreaking: true, BreakingCount: 1, Changes: []domain.DiffChange{diff}}}
-		affected, ev, err := tx.computeAffectedServices(ctx, service, []domain.InterfaceChange{change}, nil)
+		affected, ev, err := tx.computeAffectedServices(ctx, service, []domain.InterfaceChange{change}, nil, nil)
 		if err != nil {
 			return nil, err
 		}

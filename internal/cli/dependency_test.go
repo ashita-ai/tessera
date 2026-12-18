@@ -271,6 +271,9 @@ func TestReleaseConditionAgainstOlderServer(t *testing.T) {
 	if err := checkCallerFreeze(nil); !errors.As(err, &problem) || problem.Code != "CALLER_COMPARISON_MISSING" {
 		t.Fatal("caller freeze accepted an old server", err)
 	}
+	if err := checkCallerFreeze(&coordinator.CallerChanges{}); !errors.As(err, &problem) || problem.Code != "CALLER_COMPARISON_MISSING" {
+		t.Fatal("accepted a comparison limited to previous operations", err)
+	}
 }
 
 func TestDependencyUsageErrors(t *testing.T) {

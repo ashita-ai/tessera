@@ -8,8 +8,8 @@ import (
 )
 
 func checkCallerFreeze(c *coordinator.CallerChanges) error {
-	if c == nil {
-		return &commandError{Code: "CALLER_COMPARISON_MISSING", Message: "Server did not return a live comparison of operation callers. Check the server version and the release review."}
+	if c == nil || !c.IncludesAdditions {
+		return &commandError{Code: "CALLER_COMPARISON_MISSING", Message: "Server did not return a live caller comparison covering operation additions. Check the server version and the release review."}
 	}
 	if c.Stable() {
 		return nil

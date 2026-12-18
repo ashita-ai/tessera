@@ -304,3 +304,55 @@ func TestReleaseStatusDetectsAnonymousTrafficAfterRemoval(t *testing.T) {
 		})
 	}
 }
+
+func TestReleaseAddedOperationCallers(t *testing.T) {
+	for name, dsn := range testDatabases(t) {
+		t.Run(name, func(t *testing.T) {
+			ctx := t.Context()
+			st, err := sqlstore.Open(ctx, dsn)
+			requireOK(t, err)
+			defer st.Close()
+			c := coordinator.New(st, engine.NewRegistry(openapi.New()), nil, true)
+			producer, oldReader, lateReader := impactService(t, st), impactService(t, st), impactService(t, st)
+			const addition = "  /summary/{id}:\n    get:\n      responses:\n        '200': {description: OK}\n"
+			const op = "GET /summary/{id}"
+			base, err := c.Publish(ctx, submission(producer, ordersHTTPv1))
+			requireOK(t, err)
+			iface := base.Contracts[0].InterfaceID
+			requireOK(t, st.UpsertDependency(ctx, &domain.ServiceDependency{ProducerServiceID: producer, ConsumerServiceID: oldReader, OperationKey: "GET /summary/private-1", Source: domain.SourceOTLP, CallCount: 2, LinkedServerSpans: 2}))
+			observe := func(id string) {
+				requireOK(t, st.RecordObservedOperation(ctx, &domain.ObservedOperation{ServiceID: producer, Protocol: domain.ProtocolOpenAPI, OperationKey: id, CallCount: 2}))
+			}
+			observe("GET /summary/private-1")
+			pub, err := c.Publish(ctx, submission(producer, ordersHTTPv1+addition))
+			requireOK(t, err)
+			id := pub.Contracts[0].ID
+			first := checkRelease(t, c, id).CallerChanges
+			if !first.Stable() || first.ReviewedLinks != 1 || first.CurrentLinks != 1 || first.ObservedOperations != 1 {
+				t.Fatalf("existing client on new operation: %+v", first)
+			}
+			observe("GET /orders/untouched")
+			observe("GET /unrelated")
+			if !checkRelease(t, c, id).CallerChanges.Stable() {
+				t.Fatal("control changed")
+			}
+			requireOK(t, st.UpsertDependency(ctx, &domain.ServiceDependency{ProducerServiceID: producer, ConsumerServiceID: lateReader, InterfaceID: iface, OperationKey: op, Source: domain.SourceDeclared}))
+			observe("GET /summary/private-2")
+			result := checkRelease(t, c, id).CallerChanges
+			if result.Stable() || result.NewLinks != 1 || result.CurrentLinks != 2 || result.IncreasedUnconfirmed != 1 || len(result.Changes) != 2 {
+				t.Fatal(result)
+			}
+			for _, v := range result.Changes {
+				if v.Operation != op || v.InterfaceID != iface || v.Kind == "new_link" && v.ConsumerID != lateReader {
+					t.Fatal(v)
+				}
+			}
+			from := coordinator.DeploymentBaselines{ContractIDs: []string{base.Contracts[0].ID}}
+			now, err := c.DeploymentCallers(ctx, id, from)
+			requireOK(t, err)
+			if !slices.Equal(now.Summary.Changes, result.Changes) {
+				t.Fatal(now)
+			}
+		})
+	}
+}

@@ -574,6 +574,8 @@ Tessera compares the current evidence with the publication, or with the proposal
 
 Inspect `caller_changes` in the normal gate's JSON to see the counts and an example. Check the source and trace propagation, then open a fresh direct rollout review if the new evidence changes the deployment decision. Keep the flag in the protected deploy job.
 
+For example, adding `Query.summary` can be compatible. A reader that registers for it after publication still stops a caller freeze. The server checks the previous catalog first, then resolves previously unmatched requests against added operations. When a path already matched an old template, the match stays with that template. A new operation cannot explain away traffic on a removed operation. The CLI requires `includes_additions: true` from the server for this policy. Upgrade the registry before enabling the flag.
+
 The comparison uses cumulative counts at two points in time. Later trace matches can offset new unconfirmed spans. Unmatched operations outside the comparison and missing instrumentation remain unknown. The flag can pass with zero observed operations. It cannot require that clients actually exercised a particular build.
 
 #### Registry holds

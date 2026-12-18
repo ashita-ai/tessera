@@ -84,6 +84,7 @@ func (tx *Coordinator) compareRollout(ctx context.Context, contract string, r *R
 	}
 	res := &Transition{Receipt: r.ReceiptRef, ContractID: contract, ServiceID: d.ServiceID, Environment: d.Environment, CheckedAt: time.Now().UTC(), PublicationDecision: d.Decision, BaselinesMatch: true}
 	var changes []domain.InterfaceChange
+	proposed := proposedOperations{}
 	var interfaces []ReleaseInterface
 	var checked []CheckedInterface
 	for _, i := range d.Interfaces {
@@ -96,7 +97,7 @@ func (tx *Coordinator) compareRollout(ctx context.Context, contract string, r *R
 		if pair.ReviewedFrom != pair.From {
 			res.BaselinesMatch = false
 		}
-		ch, _, err := tx.publishedTransition(ctx, d.ServiceID, i)
+		ch, _, err := tx.publishedTransition(ctx, d.ServiceID, i, proposed)
 		if err != nil {
 			return nil, err
 		}
@@ -111,7 +112,7 @@ func (tx *Coordinator) compareRollout(ctx context.Context, contract string, r *R
 		res.Interfaces = append(res.Interfaces, pair)
 		changes = append(changes, ch)
 	}
-	current, evidence, err := tx.computeAffectedServices(ctx, d.ServiceID, changes, inputs)
+	current, evidence, err := tx.computeAffectedServices(ctx, d.ServiceID, changes, inputs, proposed)
 	if err != nil {
 		return nil, err
 	}

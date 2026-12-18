@@ -150,6 +150,7 @@ func (c *Coordinator) check(ctx context.Context, svc *domain.Service, in Publish
 	var missingBaselines []string
 	var unreadable []string
 	var inputs []checkedInput
+	proposed := proposedOperations{}
 	baselineIDs := map[string]string{}
 	baselineSources := map[string]string{}
 
@@ -259,6 +260,7 @@ func (c *Coordinator) check(ctx context.Context, svc *domain.Service, in Publish
 		ifaceID := ""
 		if existingIface != nil {
 			ifaceID = existingIface.ID
+			proposed[ifaceID] = parsed.Operations
 		}
 		interfaceChanges = append(interfaceChanges, domain.InterfaceChange{
 			InterfaceID:       ifaceID,
@@ -273,7 +275,7 @@ func (c *Coordinator) check(ctx context.Context, svc *domain.Service, in Publish
 		})
 	}
 
-	affected, evidence, err := c.computeAffectedServices(ctx, svc.ID, interfaceChanges, nil)
+	affected, evidence, err := c.computeAffectedServices(ctx, svc.ID, interfaceChanges, nil, proposed)
 	if err != nil {
 		return nil, err
 	}

@@ -143,7 +143,7 @@ func (c *Coordinator) checkActive(ctx context.Context, d ReleaseDocument, s *Rel
 
 // Compare the published pair again, using the same engine, policy and
 // guarantee handling as a submission. Never compare a release to itself.
-func (c *Coordinator) publishedTransition(ctx context.Context, service string, i ReleaseInterface) (domain.InterfaceChange, *domain.Contract, error) {
+func (c *Coordinator) publishedTransition(ctx context.Context, service string, i ReleaseInterface, proposed proposedOperations) (domain.InterfaceChange, *domain.Contract, error) {
 	ch := domain.InterfaceChange{InterfaceID: i.ID, InterfaceName: i.Name, Protocol: i.Protocol, CompatibilityMode: i.CompatibilityMode, CurrentVersion: i.BaselineVersion, ProposedVersion: i.Version}
 	active, err := c.store.GetContract(ctx, i.ContractID)
 	if err != nil {
@@ -202,6 +202,7 @@ func (c *Coordinator) publishedTransition(ctx context.Context, service string, i
 	if invalid {
 		return ch, nil, domain.Conflict("RELEASE_UNREADABLE", "The current engine could not parse the prior contract.")
 	}
+	proposed[i.ID] = parsed.Operations
 	ch.Diff = *diff
 	return ch, old, nil
 }
@@ -224,9 +225,10 @@ func (c *Coordinator) reassessRelease(ctx context.Context, d ReleaseDocument, s 
 	}
 	var changes []domain.InterfaceChange
 	before := map[string]*domain.Contract{}
+	proposed := proposedOperations{}
 	breaking := false
 	for _, i := range d.Interfaces {
-		change, base, err := c.publishedTransition(ctx, d.ServiceID, i)
+		change, base, err := c.publishedTransition(ctx, d.ServiceID, i, proposed)
 		if err != nil {
 			return err
 		}
@@ -237,7 +239,7 @@ func (c *Coordinator) reassessRelease(ctx context.Context, d ReleaseDocument, s 
 		changes = append(changes, change)
 		before[i.ID] = base
 	}
-	current, evidence, err := c.computeAffectedServices(ctx, d.ServiceID, changes, before)
+	current, evidence, err := c.computeAffectedServices(ctx, d.ServiceID, changes, before, proposed)
 	if err != nil {
 		return err
 	}
