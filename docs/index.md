@@ -7,6 +7,8 @@ Tessera connects the code you’re editing to its API contract and the services 
 
 Rename a field and watch an old storefront fail. The interactive example runs in your browser. For a terminal walkthrough, [trace a broken client in a temporary checkout](getting-started/first-review.md).
 
+[Try the release walkthrough](release.html) to see why a compatible addition can still break a consumer, how that team can require a signed test, and when to stop a deployment after approval.
+
 ## Start in a checkout
 
 ```sh

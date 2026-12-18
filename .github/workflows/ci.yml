@@ -37,6 +37,8 @@ jobs:
         run: npm ci && npm run lint && npm run typecheck && npm test && npm run build
       - name: Walk through the offline bookshop demo in Chrome
         run: node frontend/browser/bookshop.mjs
+      - name: Walk through the offline release demo in Chrome
+        run: node frontend/browser/release.mjs
       - name: Check that frontend build leaves internal/ui/dist untracked
         run: |
           changes=$(git status --porcelain --untracked-files=all -- internal/ui/dist)
@@ -111,6 +113,8 @@ jobs:
         run: bash scripts/check-bookshop.sh
       - name: Verify the demo against live Go responses and local Tessera reports
         run: node scripts/bookshop-demo.mjs --check
+      - name: Reproduce the release demo with independent consumer credentials
+        run: node scripts/release-demo.mjs --check
       - name: Prepare disposable repo for GitHub Action smoke test
         run: |
           repo="${RUNNER_TEMP}/action-smoke"

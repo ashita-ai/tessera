@@ -92,6 +92,10 @@ func FuzzJUnit(f *testing.F) {
 
 func TestJUnitUngroupedNodeCases(t *testing.T) {
 	cases := []junitCase{{"test", "invoice"}}
+	failed := `<testsuites><testcase name="invoice" classname="test" failure="private-detail"><failure/></testcase></testsuites>`
+	if err := checkJUnit(strings.NewReader(failed), cases); err == nil || !strings.Contains(err.Error(), "failed") || strings.Contains(err.Error(), "private-detail") {
+		t.Fatal(err)
+	}
 	for _, body := range []string{"", `<skipped type="todo" message="true"/>`, `<failure type="testCodeFailure"/>`} {
 		doc := `<testsuites><testcase name="invoice" time="0.01" classname="test">` + body + `</testcase><!-- tests 1 --></testsuites>`
 		if err := checkJUnit(strings.NewReader(doc), cases); (err == nil) != (body == "") {

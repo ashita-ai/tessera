@@ -131,6 +131,9 @@ func checkJUnit(r io.Reader, required []junitCase) error {
 				}
 				attrs[k] = v
 				switch k {
+				case "failure", "error":
+					// Node writes the failure message on the case before the child element.
+					return errors.New("JUnit report contains a failed, skipped or retried case")
 				case "tests":
 					n, err := strconv.ParseUint(v, 10, 31)
 					if err != nil {
