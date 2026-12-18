@@ -82,6 +82,7 @@ nav:
   - Getting Started:
     - Quickstart: getting-started/quickstart.md
     - Find a breaking change: getting-started/first-review.md
+    - Find the missing orders: getting-started/missing-orders.md
     - Installation: getting-started/installation.md
     - Try Apache Airflow: getting-started/airflow.md
     - Configuration: getting-started/configuration.md

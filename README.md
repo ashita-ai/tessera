@@ -18,9 +18,13 @@ Suppose Orders drops `currency` from `GET /orders/{id}`. Two services call it. C
 
 ![Tessera asks Payments to verify Billing against a response without currency and shows the surrounding services](docs/assets/review.png)
 
-[Try the interactive bookshop](docs/bookshop.html) to rename a field, see why an empty title can break the old storefront even with HTTP 200, and test a safe rollout. The [repair replay](docs/bookshop.html#repair) shows which findings survive each edit in one MCP session. Open the HTML file in a browser from this checkout. It works offline without installing Tessera.
+Choose a failure to investigate. Each example opens as an offline HTML page.
 
-[Try the release walkthrough](docs/release.html) to see an optional field pass OpenAPI review and break Checkout. Test both rollout orders, see why a rolling deployment still fails after approval, then drain the old reader and recheck. In the last step, let a second consumer approve the rollout or block it before deployment.
+| What did the first check miss? | Try it |
+| --- | --- |
+| All requests returned 200, but three orders went missing. | [Switch builds between pages](docs/last-page.html) and see how Billing can stop publication. |
+| A renamed field left a storefront with blank titles. | [Trace a reader in the bookshop](docs/bookshop.html) and compare rollout orders. |
+| An optional field passed contract review and broke a strict reader. | [Test a rolling deployment](docs/release.html) and check the signed evidence. |
 
 ## 60-Second Quickstart
 

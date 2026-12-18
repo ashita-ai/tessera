@@ -84,6 +84,15 @@ The [release walkthrough](release.html) demonstrates an OpenAPI addition that br
 
 With Node 22, `make test-client` calls every method of Tessera’s frontend API against a local fetch stub. It compares the resulting HTTP methods and normalized paths with the static scan. It also calls local MCP to check five property reads in React, including two reads of different fields from the same Go handler. It makes no requests to a running server. Add argument fixtures in `scripts/check-client.mjs` for methods that require structured inputs.
 
+The [missing orders example](last-page.html) uses the same five IDs in
+every test. Run `node scripts/last-page.mjs --http` to check the HTTP
+behavior alone, then `node scripts/last-page.mjs --check` to compare the
+page with a fresh authenticated replay. Inspect `--json` before updating
+the embedded capture with `--write`. The example verifies the IDs in
+order, the server build on each page and the consumer's current signature.
+Use `node frontend/browser/last-page.mjs` with Chrome and the frontend
+dependencies installed to check the controls at four widths.
+
 Run `make test-route-behavior` with Node 22 for an independent check on Go registration alerts. It builds two disposable `net/http` servers from a fixed driver, sends each old request to both over loopback, and then asks the local MCP server to review the change. It scores every exercised operation, including those with no Tessera finding. A failed request is a former 204 that now returns 404 or 405. Read `tp` and `fn` for the alerts and misses on these failures, `fp` and `tn` for the alerts and quiet cases on unchanged behavior. The generated cases fail the check on any mismatch.
 
 For other route shapes, run `node scripts/check-route-behavior.mjs /path/to/openapi.json`. This prints a report for analysis. Use `TESSERA_BIN` to compare two builds on the same file. The script uses GET, POST, PUT, PATCH, DELETE, HEAD and OPTIONS under `paths`. It counts unsupported paths separately, normalizes parameter names and isolates each operation under a unique prefix. It never runs code from the supplied project. About one operation in thirty loses its registration or changes method by deterministic hash assignment. The six registration forms share a generator. These synthetic edits test specific failure modes and cannot estimate the real frequency of breaks or the time saved by agents. Keep fresh inputs aside for evaluating changes after development.

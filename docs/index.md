@@ -9,6 +9,11 @@ Rename a field and watch an old storefront fail. The interactive example runs in
 
 [Try the release walkthrough](release.html) to see why a compatible addition can still break a consumer, how that team can require a signed test, and when to stop a deployment after approval.
 
+[Find the three missing orders](last-page.html) in an export where every
+request returned 200 and the OpenAPI file never changed. Switch builds
+between pages. Then follow the consumer's decision from a failed test
+through withdrawal and a fresh producer confirmation.
+
 ## Start in a checkout
 
 ```sh
