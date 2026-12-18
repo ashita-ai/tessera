@@ -328,6 +328,10 @@ The comparison pairs identical service and route labels against one source snaps
 
 Groups with the largest 5xx counts in either window come first, followed by 4xx. Use `next_arguments` to page without resending the counts. For an unchanged control, call `tessera_context` with `{"traffic_id":"RETURNED_ID","query":"GET /orders"}`. This filters source matches by substring. Check the exact operation and producer. Window totals always cover the entire input. Pass `preflight_arguments` to `tessera_preflight` for this page's error sites or the selected control. Check the deployed revision independently.
 
+If an operation has `possible_write_count`, repeat the call with `traffic_id` and a `query` for that operation. In a Go `net/http` handler, `possible_writes` lists up to eight places that could emit one of the 4xx or 5xx codes in the two windows. Server errors come first. Use `line` in the registration file unless `file` names a sibling. For a forwarding helper, `forwarded_at` points to where it passes that status to `WriteHeader` or `http.Error`. Check `forwarded_file` if the helper lives in another file. A nearby `err != nil` check can identify the preceding call in `error_from` and `call_line`. An `errors.Is` guard can identify an `error_symbol`.
+
+Treat these as leads. Check the guard, any earlier response and a matching trace or diagnostic. Middleware, other packages, computed codes and deeper calls can be missed. Several branches can return the same code.
+
 Only the latest successful comparison stays in session memory. Paging returns that snapshot even after a working file changes. Resend both windows to rescan. Optional `compare_base` checks unmatched templates against a pinned Git baseline. The two log windows have no implied association with either Git revision.
 
 

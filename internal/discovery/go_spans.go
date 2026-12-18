@@ -47,10 +47,10 @@ type goSpanDecl struct {
 // eligible. Missing evidence is omitted, including conditional definitions.
 // Cap source at 1 MiB per file, 512 files per directory and 32 MiB per scan.
 func GoRouteSpans(tree fs.FS, locations []string) map[string]HandlerSpan {
-	return goRouteSpans(tree, locations, nil)
+	return goRouteSpans(tree, locations, nil, nil)
 }
 
-func goRouteSpans(tree fs.FS, locations []string, checks map[HandlerSpan][]GoErrorBranch) map[string]HandlerSpan {
+func goRouteSpans(tree fs.FS, locations []string, checks map[HandlerSpan][]GoErrorBranch, writes map[HandlerSpan][]GoStatusWrite) map[string]HandlerSpan {
 	requests := map[string]map[string]map[int]string{}
 	for _, loc := range locations {
 		i := strings.LastIndexByte(loc, ':')
@@ -79,7 +79,7 @@ func goRouteSpans(tree fs.FS, locations []string, checks map[HandlerSpan][]GoErr
 		if remaining <= 0 {
 			break
 		}
-		goSpanDirectory(tree, dir, requests[dir], out, &remaining, checks)
+		goSpanDirectory(tree, dir, requests[dir], out, &remaining, checks, writes)
 	}
 	return out
 }
@@ -89,7 +89,12 @@ func goSpanFile(name string) bool {
 		name[0] != '.' && name[0] != '_'
 }
 
-func goSpanDirectory(tree fs.FS, dir string, requested map[string]map[int]string, out map[string]HandlerSpan, remaining *int, checks map[HandlerSpan][]GoErrorBranch) {
+func conditionalGoFile(file *ast.File, name string, header []byte) bool {
+	return ast.IsGenerated(file) || goPlatformFile.MatchString(name) ||
+		bytes.Contains(header, []byte("//go:build")) || bytes.Contains(header, []byte("// +build"))
+}
+
+func goSpanDirectory(tree fs.FS, dir string, requested map[string]map[int]string, out map[string]HandlerSpan, remaining *int, checks map[HandlerSpan][]GoErrorBranch, writes map[HandlerSpan][]GoStatusWrite) {
 	// Do not follow links supplied in a registration path.
 	var parent string
 	for part := range strings.SplitSeq(dir, "/") {
@@ -120,9 +125,13 @@ func goSpanDirectory(tree fs.FS, dir string, requested map[string]map[int]string
 	decls := map[goSpanSymbol]goSpanDecl{}
 	wrappers := map[goSpanSymbol]int{}
 	refs := map[string]goSpanRef{}
+	var statuses *statusDirectory
+	if writes != nil {
+		statuses = &statusDirectory{sites: map[HandlerSpan][]statusSite{}, helpers: map[HandlerSpan]statusWriter{}}
+	}
 	for _, name := range append(registrations, siblings...) {
 		lines := requested[name]
-		if lines == nil && len(refs) == 0 {
+		if lines == nil && len(refs) == 0 && (statuses == nil || len(statuses.sites) == 0) {
 			break // Inline handlers need no cross-file lookup.
 		}
 		src, ok := readCandidate(tree, name, int64(min(*remaining, 1<<20)))
@@ -135,7 +144,7 @@ func goSpanDirectory(tree fs.FS, dir string, requested map[string]map[int]string
 		}
 		set := token.NewFileSet()
 		mode := parser.ParseComments
-		if lines == nil && (checks == nil || !bytes.Contains(src, []byte("ResponseWriter"))) {
+		if lines == nil && ((checks == nil && writes == nil) || !bytes.Contains(src, []byte("ResponseWriter"))) {
 			mode |= parser.SkipObjectResolution
 		}
 		file, err := parser.ParseFile(set, name, src, mode)
@@ -152,8 +161,11 @@ func goSpanDirectory(tree fs.FS, dir string, requested map[string]map[int]string
 			imports[alias] = pkg
 		}
 		header := src[:set.PositionFor(file.Package, false).Offset]
-		conditional := ast.IsGenerated(file) || goPlatformFile.MatchString(name) ||
-			bytes.Contains(header, []byte("//go:build")) || bytes.Contains(header, []byte("// +build"))
+		conditional := conditionalGoFile(file, name, header)
+		var status *statusFile
+		if statuses != nil && !conditional && imports["."] == "" && mode&parser.SkipObjectResolution == 0 {
+			status = &statusFile{set: set, imports: imports, pkg: file.Name.Name, dir: statuses}
+		}
 		hasDBOS := hasImportPrefix(imports, "github.com/dbos-inc/dbos-transact-golang")
 		for _, d := range file.Decls {
 			fn, ok := d.(*ast.FuncDecl)
@@ -191,11 +203,21 @@ func goSpanDirectory(tree fs.FS, dir string, requested map[string]map[int]string
 					checks[decl.span] = branches
 				}
 			}
+			if status != nil {
+				if helper := status.forwarding(fn); helper.line != 0 {
+					statuses.helpers[decl.span] = helper
+				}
+				body, typ := httpHandlerBody(fn, decl.factory)
+				status.inspect(decl.span, typ, body)
+			}
 			decls[key] = decl
 		}
 		if lines != nil && !conditional && imports["."] == "" {
-			goSpanRegistrations(set, file, name, lines, imports, refs, out)
+			goSpanRegistrations(set, file, name, lines, imports, refs, out, status)
 		}
+	}
+	if statuses != nil {
+		statuses.resolve(decls, writes)
 	}
 	resolveRef := func(ref goSpanRef) (HandlerSpan, bool) {
 		if ref.symbol.name == "" {
@@ -309,7 +331,7 @@ func goSpanHelpers(file *ast.File, name string, imports map[string]string) map[*
 	return helpers
 }
 
-func goSpanRegistrations(set *token.FileSet, file *ast.File, name string, lines map[int]string, imports map[string]string, refs map[string]goSpanRef, out map[string]HandlerSpan) {
+func goSpanRegistrations(set *token.FileSet, file *ast.File, name string, lines map[int]string, imports map[string]string, refs map[string]goSpanRef, out map[string]HandlerSpan, status *statusFile) {
 	type spanCandidate struct {
 		primary     ast.Expr
 		fallback    ast.Expr
@@ -387,6 +409,9 @@ func goSpanRegistrations(set *token.FileSet, file *ast.File, name string, lines 
 		}
 		if lit, ok := goInlineHandlerLit(cand.primary, imports); ok {
 			out[loc] = goFunctionSpan(set, lit, name, "inline")
+			if status != nil {
+				status.inspect(out[loc], lit.Type, lit.Body)
+			}
 			continue
 		}
 		ref, hasPrimary := goSpanExprRef(cand.primary, pkgName, imports, types)
