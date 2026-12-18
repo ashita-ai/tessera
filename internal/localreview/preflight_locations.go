@@ -174,6 +174,9 @@ func matchLocations(full *Brief, incomplete bool, locations []PreflightLocation,
 			m.Status = status
 		}
 		if show {
+			if f.sql != nil && len(f.sql.CandidateUses) > 0 {
+				f.focusSQL(locations)
+			}
 			m.Findings = append(m.Findings, f)
 		}
 	}

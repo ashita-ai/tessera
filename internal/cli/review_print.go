@@ -26,11 +26,18 @@ func printReport(w io.Writer, r *localreview.Report) {
 		for _, f := range sql.Findings {
 			rule, summary, action := f.Description()
 			fmt.Fprintf(w, "  %s  [%s]  %s\n    %s\n", f.Path, rule, summary, action)
-			for _, s := range f.Uses[:min(3, len(f.Uses))] {
-				fmt.Fprintf(w, "    Possible baseline %s (%s) at %s:%d\n", s.Kind, s.Evidence, s.File, s.Line)
+			for _, at := range f.AlsoAdded {
+				fmt.Fprintf(w, "    Also added at %s\n", at)
 			}
-			if len(f.Uses) > 3 {
-				fmt.Fprintf(w, "    %d more baseline sites\n", len(f.Uses)-3)
+			sites, label := f.Uses, "baseline"
+			if len(f.CandidateUses) > 0 {
+				sites, label = f.CandidateUses, "candidate"
+			}
+			for _, s := range sites[:min(3, len(sites))] {
+				fmt.Fprintf(w, "    Possible %s %s (%s) at %s:%d\n", label, s.Kind, s.Evidence, s.File, s.Line)
+			}
+			if len(sites) > 3 {
+				fmt.Fprintf(w, "    %d more %s sites\n", len(sites)-3, label)
 			}
 		}
 	}

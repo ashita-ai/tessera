@@ -16,9 +16,10 @@ type Change struct {
 }
 
 const (
-	Added   = "add"
-	Removed = "remove"
-	Renamed = "rename"
+	Added     = "add"
+	Removed   = "remove"
+	Renamed   = "rename"
+	Rewritten = "rewrite"
 )
 
 type shape struct {
@@ -30,7 +31,14 @@ type shape struct {
 func forward(src string) (shape, bool) {
 	state := shape{map[string]int{}, map[Target]int{}, map[Target]Change{}}
 	overflow := false
-	ok := statements(src, 1, true, func(ts []token) {
+	ok := statements(src, 1, forwardMigration, func(ts []token) {
+		if tokens(ts).at(0) == "update" {
+			state.backfill(ts)
+			if len(state.actions) >= 20000 {
+				overflow = true
+			}
+			return
+		}
 		ddl(ts, func(d Definition) {
 			if len(state.tables)+len(state.columns)+len(state.actions) >= 20000 {
 				overflow = true
@@ -67,6 +75,38 @@ func forward(src string) (shape, bool) {
 		})
 	})
 	return state, ok && !overflow
+}
+
+// Look for an UPDATE that populates a new column and also remaps
+// another column with CASE. An old SELECT can still succeed and return
+// a different value. A CASE that only fills the new column is routine.
+func (s *shape) backfill(ts tokens) {
+	relation, set := ts.update()
+	if relation == "" {
+		return
+	}
+	fills := false
+	for field := range set.assignments {
+		if s.actions[Target{relation, field.value}].Kind == Added {
+			fills = true
+			break
+		}
+	}
+	if !fills {
+		return
+	}
+	for field, value := range set.assignments {
+		k := Target{relation, field.value}
+		if s.actions[k].Kind != "" || value.at(0) != "case" || value.at(len(value)-1) != "end" {
+			continue
+		}
+		for i := range value {
+			if value.name(i) == field.value && value.at(i+1) != "(" {
+				s.actions[k] = Change{k, Rewritten, field.line}
+				break
+			}
+		}
+	}
 }
 
 func Changes(before, after string) ([]Change, bool) {
@@ -113,8 +153,10 @@ func (c Change) Relevant(site Site) bool {
 	switch c.Kind {
 	case Added:
 		return site.Evidence == "positional"
+	case Rewritten:
+		return site.Kind == "select" && site.NamedColumn()
 	case Renamed:
-		return site.Evidence == "column" || site.Evidence == "ambiguous_join"
+		return site.NamedColumn() || site.Evidence == "ambiguous_join"
 	default:
 		return true
 	}

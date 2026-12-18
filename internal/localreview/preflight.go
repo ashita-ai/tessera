@@ -225,7 +225,18 @@ func (p *Project) preflightReview(ctx context.Context, req mcp.PreflightRequest,
 func preflightMatchesFinding(f BriefFinding, file string, line int, impact ImpactReport) bool {
 	if f.sql != nil {
 		// A baseline query may have moved or changed in the candidate.
-		// Only the migration coordinate is in the proposed revision.
+		// Match candidate queries, including those beyond the evidence page.
+		for _, use := range f.sql.CandidateUses {
+			if use.File == file && (line == 0 || use.Line == line) {
+				return true
+			}
+		}
+		for _, at := range f.sql.AlsoAdded {
+			path, number := splitFileLine(at)
+			if path == file && (line == 0 || number == line) {
+				return true
+			}
+		}
 		path, number := splitFileLine(f.sql.Path)
 		return path == file && (line == 0 || number == line)
 	}

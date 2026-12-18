@@ -56,6 +56,30 @@ try {
       assert(control.results.some(x => x.kind === "select"));
       assert(!control.results.some(x => x.kind === "insert"));
     });
+    await replay("abhinavxd/libredesk", "d42923ddf95afc32e9f190363754e6f59c468433", async ({ first, call, line, base }) => {
+      const review = first.review;
+      assert.equal(review.gate, "pass");
+      assert.equal(review.status, "needs_review");
+      const [finding] = review.findings;
+      assert.equal(finding.rule, "SQL_NEW_COLUMN_USE");
+      assert.equal(finding.path, "schema.sql:829");
+      assert.match(line(finding.path), /display_name/);
+      const detail = await call("review", { finding_id: finding.id, expected_review: review.review_id, limit: 10 });
+      const file = "internal/ai/queries.sql";
+      const sites = detail.findings[0].evidence;
+      assert.deepEqual(sites.map(x => x.target), [106, 109, 118, 124, 128].map(n => file + ":" + n));
+      for (const site of sites) {
+        assert.equal(site.symbol, "ai_tools");
+        assert.match(line(site.target), /display_name/);
+        assert.doesNotMatch(line(site.target, base), /display_name/);
+      }
+      const hit = await call("preflight", { file, line: 128 });
+      assert.equal(hit.matched_review.matched_total, 1);
+      assert.equal(hit.matched_review.findings[0].evidence[0].target, file + ":128");
+      assert.equal((await call("preflight", { file: "schema.sql", line: 829 })).matched_review.matched_total, 1);
+      assert.match(line(file + ":112"), /SELECT id FROM ai_tools/);
+      assert.equal((await call("preflight", { file, line: 112 })).matched_review.matched_total, 0);
+    });
   }
   if (process.argv.includes("--queues")) {
     await replay("open-telemetry/opentelemetry-demo", "bc82e79f8e7224c4604e9f6bf1df2d81cd471d73", async ({ call, line, impact }) => {

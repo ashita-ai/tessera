@@ -137,6 +137,7 @@ const (
 type BriefFinding struct {
 	targetSDK      *SDKRequests
 	baseSDK        *SDKRequests
+	OtherOrderPath string   `json:"other_order_path,omitempty"`
 	SQLDefinitions []string `json:"possible_sql_declarations,omitempty"`
 	sql            *SQLFinding
 	queueUses      map[reviewOperation]bool
