@@ -15,6 +15,7 @@ import (
 // owner_judgment requires a decision. Mechanical work gathers the evidence
 // for that decision. A closed review has no outstanding request.
 type ReviewAction struct {
+	SignedCheck               *CheckRequest         `json:"signed_check,omitempty"`
 	Kind                      string                `json:"kind"`
 	Attention                 string                `json:"attention"`
 	ServiceID                 string                `json:"service_id,omitempty"`
@@ -124,11 +125,16 @@ func (r *Review) nextAction(check *CheckResult) ReviewAction {
 	}
 	a.ServiceID, a.ServiceName = consumer.ServiceID, consumer.ServiceName
 	a.OwnerTeamID, a.OwnerTeamName = consumer.OwnerTeamID, consumer.OwnerTeamName
+	a.SignedCheck = r.checkRequest(consumer)
 	switch {
 	case step != nil && step.NeedsUsageCheck:
 		a.Kind = "verify_usage"
 		a.Question = fmt.Sprintf("Does %s use %s?", name, target)
 		a.Verification = fmt.Sprintf("Search the consumer's call sites and traces for %s. A service link alone cannot confirm usage.", target)
+	case a.SignedCheck != nil:
+		a.Kind = "verify_signed_check"
+		a.Question = fmt.Sprintf("Which signed checks cover %s for %s?", target, name)
+		a.Verification = "Run the consumer tests against the entire proposal. Check the report and signature for each required key before the owner approves."
 	case next.response == domain.AckMigrating:
 		a.Kind = "verify_migration"
 		a.Question = fmt.Sprintf("Has %s completed its recorded migration for %s?", name, target)
@@ -187,4 +193,33 @@ func outstandingWork(services []domain.AffectedService, acks []domain.Acknowledg
 		}
 	}
 	return next, count
+}
+
+// CheckRequest contains only public inputs. The consumer's CI job keeps
+// its signing key and actual test results outside Tessera.
+type CheckRequest struct {
+	Proposal           *ReceiptRef `json:"proposal"`
+	PreviousResponseID string      `json:"previous_response_id"`
+	VerificationKeys   []string    `json:"verification_keys"`
+}
+
+func (r *Review) checkRequest(consumer *domain.AffectedService) *CheckRequest {
+	var keys []string
+	for _, condition := range consumer.Requirements {
+		if condition.Trigger.Signed() {
+			keys = append(keys, condition.VerificationKey)
+		}
+	}
+	if len(keys) == 0 {
+		return nil
+	}
+	slices.Sort(keys)
+	req := &CheckRequest{Proposal: r.ProposalReceipt, PreviousResponseID: "none", VerificationKeys: slices.Compact(keys)}
+	for _, ack := range r.Acknowledgments {
+		if ack.ConsumerServiceID == consumer.ServiceID {
+			req.PreviousResponseID = ack.ID
+			break
+		}
+	}
+	return req
 }

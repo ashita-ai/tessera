@@ -247,6 +247,52 @@ tessera dependency condition "$DECLARATION_ID" --trigger operation_change \
 
 A stale timestamp returns `DECLARATION_STALE`. Read the declaration again before making another decision. Use `--trigger interface_change` to include every edit to this interface. Use `--trigger off` before deleting the declaration. Changing a condition can invalidate a pending review even if the reviewer stays the same. See [consumer release conditions](../concepts/changesets.md#consumer-release-conditions).
 
+### Require signed consumer checks
+
+Use this when a downstream test job and a consumer owner must both participate. For example, orders wants to change `GET /orders`. Billing requires its invoice tests to pass on the exact API revision. The billing team controls the test job, its private signing key and the operation declaration. The producer can request a check but cannot supply billing's approval.
+
+**Set up the condition.** Use an authenticated server with all writers upgraded. Provision an Ed25519 signing key in the consumer's protected CI environment. The offline signer reads an unencrypted PKCS#8 PEM file. Give reviewers and deployment jobs the matching PKIX public key in PEM format through a trusted channel. Keep the private key out of source control, logs, agent context and build artifacts. Run the signer in a trusted job isolated from proposed code.
+
+```sh
+tessera dependency condition "$DECLARATION_ID" \
+  --if-updated-at "$UPDATED_AT" --trigger signed_operation_change \
+  --verification-key billing.pub.pem
+```
+
+Use `signed_interface_change` to cover every change to this interface. To rotate a key, switch triggers or remove a signed condition, also pass `--if-condition "$CONDITION_ID"`. Get `release_condition.id` and `updated_at` from `tessera dependency list --consumer "$BILLING_ID" -f json`. Any pending review with changed requirements needs a fresh assessment.
+
+**Rollback precaution.** Keep all writers on a version that supports signed triggers while a signed rule exists. Servers that only understand unsigned triggers can return errors reading those dependencies. Earlier servers without condition support cannot enforce them. If a signed approval endpoint is unavailable, restore a supporting server and recheck the review before retrying.
+
+**Prepare the test.** Review the open ChangeSet. Save the original proposal with `tessera release show --changeset "$REVIEW_ID" --proposed -f json > proposal.json`. Retain the trusted proposal digest separately as `PROPOSAL_SHA256`. Read the current billing response ID into `PREVIOUS`, using `none` for a first response. Use the exact consumer service ID. Obtain the producer's submitted files separately. The receipt only contains hashes.
+
+**After a successful test**, give the signing job the original proposal, expected digest, tested files and test report. In this example the submitted interface is named `public`. The producer supplied the Git revision at publication. The signing command runs offline and signs an assertion of success. It hashes the report bytes without interpreting the test result. Arrange for failed or skipped tests to prevent the signing job from running.
+
+```sh
+tessera release attest --file proposal.json --sha256 "$PROPOSAL_SHA256" \
+  --consumer "$BILLING_ID" --if-response "$PREVIOUS" \
+  --commit "$GIT_SHA" --spec public=orders.yaml \
+  --report invoices.xml --private-key "$SIGNING_KEY_FILE" > check.json
+```
+
+The optional `--spec` comparison requires one `NAME=FILE` per submitted interface, including any bundled Protobuf source. Each proof covers the entire atomic submission, including the commit, submitted source checksums, prior baselines and the consumer's conditions. It also binds the proposal checksum, consumer, previous response and SHA-256 of the report. A replacement proposal or a new response needs new checks.
+
+**Review before approving.** In the consumer owner's environment, inspect the report and verify the signatures offline. For multiple keys, repeat the three flags on the second and third lines in matching order for each distinct key. A successful verification submits nothing.
+
+```sh
+tessera release verify-check --file proposal.json --sha256 "$PROPOSAL_SHA256" \
+  --trusted-key "$BILLING_ID=billing.pub.pem" \
+  --report invoices.xml --attestation check.json --if-response "$PREVIOUS"
+```
+
+If the review is still current and the consumer owner decides to approve, submit the exact verified file with their credential. The last approval can publish immediately. Repeat `--attestation` for each required key. Block or record a migration without an attestation if work remains.
+
+```sh
+tessera changeset ack "$REVIEW_ID" --consumer "$BILLING_ID" \
+  --response approved --if-response "$PREVIOUS" --attestation check.json
+```
+
+At deployment, add `--trusted-key "$BILLING_ID=billing.pub.pem" --report invoices.xml` to [release verification](#verify-a-publication-before-deployment). Pin the trusted key outside the server. This rejects an approval without that key, including after a condition has been removed. Only the signed statement and report digest travel to the server. Keep the original report with the consumer.
+
 ### Publish the exact reviewed change
 
 Save the JSON verdict with your build artifacts. After reviewing it, use its `check_token` with the same manifest, files, service and environment. Keep the full report private because it can include contract source and consumer details.

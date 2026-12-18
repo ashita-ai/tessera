@@ -141,7 +141,7 @@ func (s *SQLStore) SetReleaseCondition(ctx context.Context, id string, expected 
 	}
 	var value any
 	if condition != nil {
-		if !condition.Trigger.Valid() || condition.ID == "" {
+		if !condition.Valid() {
 			return nil, domain.InvalidInput("invalid release condition")
 		}
 		value = marshalJSON(condition)
@@ -333,7 +333,7 @@ func scanDependency(row interface{ Scan(...any) error }, dep *domain.ServiceDepe
 	}
 	if condition.Valid {
 		var rule domain.ReleaseCondition
-		if err := json.Unmarshal([]byte(condition.String), &rule); err != nil || !rule.Trigger.Valid() || rule.ID == "" || source != string(domain.SourceDeclared) || d.InterfaceID == "" || d.OperationKey == "*" {
+		if err := json.Unmarshal([]byte(condition.String), &rule); err != nil || !rule.Valid() || source != string(domain.SourceDeclared) || d.InterfaceID == "" || d.OperationKey == "*" {
 			return fmt.Errorf("invalid release condition on dependency %s", d.ID)
 		}
 		d.ReleaseCondition = &rule

@@ -148,6 +148,9 @@ func serverJSON(ctx context.Context, method, baseURL, apiKey, path string, body,
 		if resp.StatusCode == http.StatusNotFound && strings.HasSuffix(path, "/release-condition") {
 			return &commandError{Code: "RELEASE_CONDITION_UNAVAILABLE", Message: "Check that the server supports release conditions and the declaration still exists.", Status: resp.StatusCode}
 		}
+		if resp.StatusCode == http.StatusNotFound && strings.HasSuffix(req.URL.Path, "/approve-with-evidence") {
+			return &commandError{Code: "SIGNED_APPROVAL_UNAVAILABLE", Message: "Check that the server supports signed approvals and the ChangeSet still exists. Keep the signed checks attached.", Status: resp.StatusCode}
+		}
 		return fmt.Errorf("server returned HTTP %s: %s", resp.Status, strings.TrimSpace(string(raw)))
 	}
 	raw, err := io.ReadAll(resp.Body)

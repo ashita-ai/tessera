@@ -65,17 +65,19 @@ type ReleaseInterface struct {
 }
 
 type Obligation struct {
-	ConsumerID      string                     `json:"consumer_id"`
-	Consumer        string                     `json:"consumer"`
-	OwnerTeamID     string                     `json:"owner_team_id,omitempty"`
-	Blocking        bool                       `json:"blocking"`
-	Requirements    []domain.ReviewRequirement `json:"requirements,omitempty"`
-	Response        domain.AckResponse         `json:"response,omitempty"`
-	ResponseEventID string                     `json:"response_event_id,omitempty"`
-	AuthenticatedBy *domain.Principal          `json:"authenticated_by,omitempty"`
-	ResponseID      string                     `json:"response_id,omitempty"`
-	RespondedAt     *time.Time                 `json:"responded_at,omitempty"`
-	Satisfied       bool                       `json:"satisfied"`
+	Attestations       []Attestation              `json:"attestations,omitempty"`
+	PreviousResponseID string                     `json:"previous_response_id,omitempty"`
+	ConsumerID         string                     `json:"consumer_id"`
+	Consumer           string                     `json:"consumer"`
+	OwnerTeamID        string                     `json:"owner_team_id,omitempty"`
+	Blocking           bool                       `json:"blocking"`
+	Requirements       []domain.ReviewRequirement `json:"requirements,omitempty"`
+	Response           domain.AckResponse         `json:"response,omitempty"`
+	ResponseEventID    string                     `json:"response_event_id,omitempty"`
+	AuthenticatedBy    *domain.Principal          `json:"authenticated_by,omitempty"`
+	ResponseID         string                     `json:"response_id,omitempty"`
+	RespondedAt        *time.Time                 `json:"responded_at,omitempty"`
+	Satisfied          bool                       `json:"satisfied"`
 }
 
 func checksum(b []byte) string {
@@ -143,6 +145,16 @@ func (c *Coordinator) linkReview(ctx context.Context, doc *ReleaseDocument) erro
 				continue
 			}
 			o.ResponseEventID = e.ID
+			if proofs := e.Payload["attestations"]; proofs != nil {
+				raw, err := json.Marshal(proofs)
+				if err != nil {
+					return err
+				}
+				if err := json.Unmarshal(raw, &o.Attestations); err != nil {
+					return err
+				}
+				o.PreviousResponseID, _ = e.Payload["previous_acknowledgment_id"].(string)
+			}
 			o.AuthenticatedBy, err = auditPrincipal(e)
 			if err != nil {
 				return err
@@ -241,6 +253,15 @@ func (c *Coordinator) recordRelease(ctx context.Context, svc *domain.Service, cs
 	}
 	if doc.Decision == "approved" && (len(doc.CoverageGaps) > 0 || slices.ContainsFunc(doc.Obligations, func(o Obligation) bool { return o.Blocking && !o.Satisfied })) {
 		return nil, domain.Conflict("CHANGESET_IMPACT_CHANGED", "An approval does not match the current consumer team. Refresh the review.")
+	}
+	if doc.Decision == "approved" {
+		for _, o := range doc.Obligations {
+			if o.Satisfied {
+				if err := doc.verifyRecordedChecks(o); err != nil {
+					return nil, err
+				}
+			}
+		}
 	}
 	raw, err := json.Marshal(doc)
 	if err != nil {

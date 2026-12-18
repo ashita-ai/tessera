@@ -18,6 +18,14 @@ import (
 )
 
 func TestCLIReleaseCondition(t *testing.T) {
+	testCLIReleaseCondition(t, false)
+}
+
+func TestCLISignedCondition(t *testing.T) {
+	testCLIReleaseCondition(t, true)
+}
+
+func testCLIReleaseCondition(t *testing.T, signed bool) {
 	t.Chdir(t.TempDir())
 	ctx := t.Context()
 	st, err := sqlstore.Open(ctx, "sqlite://:memory:")
@@ -64,6 +72,11 @@ func TestCLIReleaseCondition(t *testing.T) {
 		t.Fatalf("duplicate declaration: %v", err)
 	}
 	set := []string{"dependency", "condition", dep.ID, "--trigger", "operation_change", "--if-updated-at", dep.UpdatedAt.Format(time.RFC3339Nano)}
+	if signed {
+		writeSigningPair(t)
+		set[4] = "signed_operation_change"
+		set = append(set, "--verification-key", "public.pem")
+	}
 	if text := cli(set...); !strings.Contains(text, "operation_change") {
 		t.Fatal(text)
 	}
@@ -88,7 +101,15 @@ func TestCLIReleaseCondition(t *testing.T) {
 	if _, err := runCLI(t, "release", "show", "--changeset", pub.ChangeSet.ID); err == nil {
 		t.Fatal("unexpected publication")
 	}
-	if text := cli("changeset", "ack", pub.ChangeSet.ID, "--consumer", "checkout", "--response", "approved", "--if-response", "none", "-f", "json"); !strings.Contains(text, `"published"`) {
+	ack := []string{"changeset", "ack", pub.ChangeSet.ID, "--consumer", "checkout", "--response", "approved", "--if-response", "none", "-f", "json"}
+	if signed {
+		if _, err := runCLI(t, ack...); err == nil {
+			t.Fatal("accepted approval without a signed report")
+		}
+		testOfflineSigner(t, proposal)
+		ack = append(ack, "--attestation", "proof.json")
+	}
+	if text := cli(ack...); !strings.Contains(text, `"published"`) {
 		t.Fatal(text)
 	}
 	raw := cli("release", "show", "--changeset", pub.ChangeSet.ID, "-f", "json")
@@ -114,6 +135,10 @@ func TestCLIReleaseCondition(t *testing.T) {
 	save(raw)
 	verify := []string{"release", "verify", "--file", "receipt.json", "--contract", id, "--sha256", r.SHA256, "--require-baseline", "--consumer", "checkout", "--commit", "abc123", "--spec", "shop.graphql"}
 	cli(verify...)
+	if signed {
+		verify = append(verify, "--trusted-key", "checkout=public.pem", "--report", "result.txt")
+		cli(verify...)
+	}
 	reject := func(extra ...string) {
 		t.Helper()
 		if out, err := runCLI(t, append(verify, extra...)...); err == nil {
@@ -126,6 +151,16 @@ func TestCLIReleaseCondition(t *testing.T) {
 	reject("--require-authenticated")
 	reject("--commit", "different")
 	reject("--commit", "")
+	if signed {
+		reject("--trusted-key", "other=public.pem", "--report", "result.txt")
+		reject("--trusted-key", "checkout=private.pem")
+		reject("--report", "result.txt")
+		if err := os.WriteFile("result.txt", []byte("changed"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		reject()
+		verify = verify[:len(verify)-4]
+	}
 	for _, altered := range []string{
 		proposal, strings.Replace(raw, "approved", "overridden", 1),
 		strings.Replace(raw, "{", `{"unknown":true,`, 1),

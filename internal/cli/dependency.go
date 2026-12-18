@@ -29,6 +29,7 @@ func newDependencyCmd() *cobra.Command {
 	cmd.PersistentFlags().StringVarP(&format, "format", "f", "table", "Output format (table|json)")
 	var consumer, producer, operation, iface, trigger, updated string
 	var fields []string
+	var verificationKey, expectedCondition string
 	list := &cobra.Command{
 		Use: "list", Short: "List declarations, inferred links and traffic for a service ID", Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -94,21 +95,43 @@ func newDependencyCmd() *cobra.Command {
 		Args: cobra.ExactArgs(1),
 		Long: `Use operation_change to require approval on changes to this operation or findings without operation scope.
 Use interface_change to review all changes to this interface, including compatible changes to unrelated operations.
+Use signed_operation_change or signed_interface_change with --verification-key to require a signed check.
 Use off to remove the extra condition. Standard breaking-change checks still apply.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if !commandID.MatchString(args[0]) {
 				return fmt.Errorf("use an exact declaration ID")
 			}
 			if !domain.ReleaseTrigger(trigger).Valid() && trigger != "off" {
-				return fmt.Errorf("set --trigger to operation_change, interface_change or off")
+				return fmt.Errorf("choose an operation, interface or signed review trigger, or off")
 			}
 			if ts, err := time.Parse(time.RFC3339Nano, updated); err != nil || ts.IsZero() {
 				return fmt.Errorf("set --if-updated-at to the updated_at timestamp from dependency list")
 			}
-			return save(cmd, dependenciesPath+"/"+url.PathEscape(args[0])+"/release-condition", map[string]string{"trigger": trigger, "expected_updated_at": updated})
+			body := map[string]string{"trigger": trigger, "expected_updated_at": updated}
+			if domain.ReleaseTrigger(trigger).Signed() {
+				if verificationKey == "" {
+					return fmt.Errorf("signed conditions require --verification-key")
+				}
+				public, err := readVerificationKey(verificationKey)
+				if err != nil {
+					return err
+				}
+				body["verification_key"] = public
+			} else if cmd.Flags().Changed("verification-key") {
+				return fmt.Errorf("--verification-key requires a signed trigger")
+			}
+			if cmd.Flags().Changed("if-condition") {
+				if !commandID.MatchString(expectedCondition) {
+					return fmt.Errorf("--if-condition requires the current release condition ID")
+				}
+				body["expected_condition_id"] = expectedCondition
+			}
+			return save(cmd, dependenciesPath+"/"+url.PathEscape(args[0])+"/release-condition", body)
 		},
 	}
-	condition.Flags().StringVar(&trigger, "trigger", "", "operation_change, interface_change or off")
+	condition.Flags().StringVar(&trigger, "trigger", "", "operation_change, interface_change, signed_operation_change, signed_interface_change or off")
+	condition.Flags().StringVar(&verificationKey, "verification-key", "", "Ed25519 public key file in PKIX PEM format")
+	condition.Flags().StringVar(&expectedCondition, "if-condition", "", "Current condition ID (required to edit or remove signed conditions)")
 	condition.Flags().StringVar(&updated, "if-updated-at", "", "Require this exact declaration timestamp")
 	cmd.AddCommand(list, declare, condition)
 	return cmd

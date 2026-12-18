@@ -29,9 +29,15 @@ func DecodeReceipt(raw []byte) (*ReleaseReceipt, error) {
 	return &r, nil
 }
 
+// TrustedCheck pins a consumer key independently of the recorded condition.
+type TrustedCheck struct {
+	ConsumerID, VerificationKey, ReportSHA256 string
+}
+
 // ReleasePolicy pins a deployment to an independently retained checksum.
 // A receipt alone cannot establish the trustworthiness of its own issuer.
 type ReleasePolicy struct {
+	TrustedChecks                               []TrustedCheck
 	SHA256, ContractID, CommitSHA, SourceSHA256 string
 	RequireBaseline, RequireAuthenticated       bool
 	Consumers                                   []string
@@ -96,7 +102,19 @@ func (r ReleaseReceipt) Verify(p ReleasePolicy) error {
 		if p.RequireAuthenticated && (o.ResponseEventID == "" || o.AuthenticatedBy == nil || o.AuthenticatedBy.KeyID == "" || o.OwnerTeamID == "" || o.AuthenticatedBy.TeamID != o.OwnerTeamID) {
 			return fmt.Errorf("missing consumer team credential for %s", o.ConsumerID)
 		}
+		if err := d.verifyRecordedChecks(o); err != nil {
+			return err
+		}
 		approved = append(approved, o.ConsumerID)
+	}
+	for _, trusted := range p.TrustedChecks {
+		if !slices.ContainsFunc(d.Obligations, func(o Obligation) bool {
+			return o.ConsumerID == trusted.ConsumerID && o.Satisfied && o.Response == domain.AckApproved && o.ResponseID != "" && slices.ContainsFunc(o.Attestations, func(a Attestation) bool {
+				return a.Statement.VerificationKey == trusted.VerificationKey && (trusted.ReportSHA256 == "" || a.Statement.ReportSHA256 == trusted.ReportSHA256)
+			})
+		}) {
+			return fmt.Errorf("missing trusted consumer check for %q", trusted.ConsumerID)
+		}
 	}
 	for _, id := range p.Consumers {
 		if id == "" || !slices.Contains(approved, id) {

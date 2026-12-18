@@ -1,0 +1,136 @@
+package cli
+
+import (
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/x509"
+	"encoding/pem"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	"github.com/ashita-ai/tessera/internal/coordinator"
+)
+
+func writeSigningPair(t *testing.T) {
+	t.Helper()
+	pub, private, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := x509.MarshalPKCS8PrivateKey(private)
+	if err != nil {
+		t.Fatal(err)
+	}
+	der, err := x509.MarshalPKIXPublicKey(pub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	write := func(path, kind string, b []byte) {
+		t.Helper()
+		if err := os.WriteFile(path, pem.EncodeToMemory(&pem.Block{Type: kind, Bytes: b}), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("private.pem", "PRIVATE KEY", key)
+	write("public.pem", "PUBLIC KEY", der)
+}
+
+func testOfflineSigner(t *testing.T, proposal string) {
+	t.Helper()
+	r, err := coordinator.DecodeReceipt([]byte(proposal))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const result = "test output stays local"
+	write := func(name, text string) {
+		t.Helper()
+		if err := os.WriteFile(name, []byte(text), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("draft.json", proposal)
+	write("result.txt", result)
+	write("empty.txt", "")
+	args := []string{"release", "attest", "--file", "draft.json", "--sha256", r.SHA256, "--consumer", "checkout", "--if-response", "none", "--report", "result.txt", "--private-key", "private.pem", "--commit", "abc123"}
+	reject := func(extra ...string) {
+		t.Helper()
+		if out, err := runCLI(t, append(args, extra...)...); err == nil || out != "" {
+			t.Errorf("unexpected signature for %v: %v", extra, err)
+		}
+	}
+	reject("--commit", "")
+	reject("--commit", "another")
+	reject("--spec", "public=result.txt")
+	reject("--spec", "other=shop.graphql")
+	reject("--spec", "public=shop.graphql", "--spec", "public=shop.graphql")
+	reject("--private-key", "public.pem")
+	reject("--report", "empty.txt")
+	reject("--consumer", "control")
+	reject("--sha256", strings.Repeat("0", 64))
+	reject("--if-response", "")
+	var requests atomic.Int32
+	oldServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		requests.Add(1)
+		if req.URL.Path != "/api/v1/changesets/"+r.Document.ChangeSetID+"/approve-with-evidence" {
+			t.Errorf("unsafe fallback %s", req.URL.Path)
+		}
+		body, err := io.ReadAll(req.Body)
+		if err != nil || strings.Contains(string(body), result) || strings.Contains(string(body), "PRIVATE KEY") || !strings.Contains(string(body), "attestations") {
+			t.Error("expected only the public statement")
+		}
+		http.NotFound(w, req)
+	}))
+	defer oldServer.Close()
+	t.Setenv("TESSERA_API_KEY", "")
+	out, err := runCLI(t, append(args, "--spec", "public=shop.graphql")...)
+	if err != nil || strings.Contains(out, result) || strings.Contains(out, "PRIVATE KEY") || !strings.Contains(out, fmt.Sprintf("%x", sha256.Sum256([]byte(result)))) {
+		t.Fatal("failed to sign report", err)
+	}
+	write("proof.json", out)
+	verify := []string{"release", "verify-check", "--file", "draft.json", "--sha256", r.SHA256, "--if-response", "none", "--trusted-key", "checkout=public.pem", "--report", "result.txt", "--attestation", "proof.json"}
+	if text, err := runCLI(t, verify...); err != nil || !strings.Contains(text, "No approval submitted") {
+		t.Fatalf("verify before approval: %q %v", text, err)
+	}
+	for _, changed := range [][]string{{"--sha256", strings.Repeat("0", 64)}, {"--if-response", "other"}, {"--report", "empty.txt"}} {
+		if _, err := runCLI(t, append(verify, changed...)...); err == nil {
+			t.Errorf("accepted changed argument %v", changed)
+		}
+	}
+	write("bad.json", strings.Replace(out, "{", `{"unexpected":"data",`, 1))
+	for _, file := range []string{"bad.json", "private.pem", "result.txt", "proof.json"} {
+		if _, err := runCLI(t, "changeset", "ack", r.Document.ChangeSetID, "--consumer", "checkout", "--response", "approved", "--if-response", "none", "--attestation", file, "--server", oldServer.URL); err == nil {
+			t.Fatal("unexpected legacy acceptance", file)
+		} else if file == "proof.json" && !strings.Contains(err.Error(), "SIGNED_APPROVAL_UNAVAILABLE") {
+			t.Fatalf("expected upgrade guidance, got %v", err)
+		}
+	}
+	if requests.Load() != 1 {
+		t.Fatalf("got %d requests, expected one public statement", requests.Load())
+	}
+}
+
+func TestProposalSourcesAreAtomic(t *testing.T) {
+	t.Chdir(t.TempDir())
+	doc := coordinator.ReleaseDocument{}
+	for _, name := range []string{"public", "private"} {
+		if err := os.WriteFile(name, []byte(name), 0600); err != nil {
+			t.Fatal(err)
+		}
+		doc.Interfaces = append(doc.Interfaces, coordinator.ReleaseInterface{Name: name, SourceSHA256: fmt.Sprintf("%x", sha256.Sum256([]byte(name)))})
+	}
+	if err := checkProposalSources(doc, []string{"private=private", "public=public"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, specs := range [][]string{{"public=public"}, {"public=public", "public=public"}, {"private=public", "public=private"}} {
+		if checkProposalSources(doc, specs) == nil {
+			t.Errorf("accepted %v", specs)
+		}
+	}
+}

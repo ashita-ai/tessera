@@ -14,8 +14,10 @@ import (
 // syncing projections must never implicitly opt a consumer in or out.
 func (s *Server) handleReleaseCondition(w http.ResponseWriter, r *http.Request) {
 	var in struct {
-		ExpectedUpdatedAt string                `json:"expected_updated_at"`
-		Trigger           domain.ReleaseTrigger `json:"trigger"`
+		VerificationKey     string                `json:"verification_key"`
+		ExpectedConditionID string                `json:"expected_condition_id"`
+		ExpectedUpdatedAt   string                `json:"expected_updated_at"`
+		Trigger             domain.ReleaseTrigger `json:"trigger"`
 	}
 	if err := decodeJSON(r, &in); err != nil {
 		writeErr(w, err)
@@ -27,7 +29,17 @@ func (s *Server) handleReleaseCondition(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	if in.Trigger != "off" && !in.Trigger.Valid() {
-		writeErr(w, domain.InvalidInput("trigger must be operation_change, interface_change or off"))
+		writeErr(w, domain.InvalidInput("choose operation_change, interface_change, signed_operation_change, signed_interface_change or off"))
+		return
+	}
+
+	if in.Trigger.Signed() {
+		if domain.VerificationKey(in.VerificationKey) == nil {
+			writeErr(w, domain.InvalidInput("signed review requires a base64 Ed25519 verification_key"))
+			return
+		}
+	} else if in.VerificationKey != "" {
+		writeErr(w, domain.InvalidInput("verification_key requires a signed review trigger"))
 		return
 	}
 
@@ -53,6 +65,11 @@ func (s *Server) handleReleaseCondition(w http.ResponseWriter, r *http.Request) 
 			return domain.Conflict("DECLARATION_STALE", "The declaration changed. Review it before setting a release condition.")
 		}
 		before := current.ReleaseCondition
+		mismatch := in.ExpectedConditionID != "" && (before == nil || before.ID != in.ExpectedConditionID)
+		missing := before != nil && before.Trigger.Signed() && in.ExpectedConditionID == ""
+		if mismatch || missing {
+			return domain.Conflict("CONDITION_STALE", "Read the current condition and supply its exact expected_condition_id before replacing or removing a signed rule.")
+		}
 		var next *domain.ReleaseCondition
 		if in.Trigger != "off" {
 			// Unlike a declaration, a release condition requires a published
@@ -67,9 +84,9 @@ func (s *Server) handleReleaseCondition(w http.ResponseWriter, r *http.Request) 
 			if !found || current.Status != domain.DepActive {
 				return domain.InvalidInput("choose an active declaration on an operation in the published contract")
 			}
-			next = &domain.ReleaseCondition{ID: uuid.NewString(), Trigger: in.Trigger}
+			next = &domain.ReleaseCondition{ID: uuid.NewString(), Trigger: in.Trigger, VerificationKey: in.VerificationKey}
 		}
-		if before == nil && next == nil || before != nil && next != nil && before.Trigger == next.Trigger {
+		if before == nil && next == nil || before != nil && next != nil && before.Trigger == next.Trigger && before.VerificationKey == next.VerificationKey {
 			dep = current
 			return nil
 		}

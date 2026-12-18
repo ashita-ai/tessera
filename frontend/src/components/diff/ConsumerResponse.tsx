@@ -11,6 +11,7 @@ interface Props {
   name: string;
   saved?: Acknowledgment;
   canRespond: boolean;
+  signedKeys: string[];
   busy: boolean;
   refreshFailed: boolean;
   retry: () => void;
@@ -44,7 +45,7 @@ function useResponseDraft(review: string, consumer: string, saved?: Acknowledgme
   return [draft, setDraft] as const;
 }
 
-export function ConsumerResponse({ reviewId, consumerId, name, saved, canRespond, busy, refreshFailed, retry, respond }: Props) {
+export function ConsumerResponse({ reviewId, consumerId, name, saved, canRespond, signedKeys, busy, refreshFailed, retry, respond }: Props) {
   const toast = useToast();
   const [draft, setDraft] = useResponseDraft(reviewId, consumerId, saved);
   const [sending, setSending] = useState(false);
@@ -168,7 +169,14 @@ export function ConsumerResponse({ reviewId, consumerId, name, saved, canRespond
           )}
           {sending && <p role="status" className="text-xs text-t2">Updating response…</p>}
           <div className="flex flex-wrap gap-1.5">
-            {actions.map(({ response, label, active }) => (
+            {signedKeys.length > 0 && (
+              <div className="w-full space-y-1 rounded border border-line bg-bg-raised p-2 text-xs text-t2 [overflow-wrap:anywhere]">
+                <p className="font-medium text-t1">Signed checks required for approval</p>
+                <p>Check the reports against the proposal with <code>tessera release verify-check</code>. To approve, use <code>tessera changeset ack</code> with one <code>--attestation</code> file per key.</p>
+                {signedKeys.map((key) => <code key={key} className="block text-[11px]">{key}</code>)}
+              </div>
+            )}
+            {actions.filter(({ response }) => !signedKeys.length || response !== "approved").map(({ response, label, active }) => (
               <button key={response} type="button" aria-pressed={saved?.response === response} aria-disabled={disabled || unchangedResponse(draft, response, saved)}
                 onClick={() => void send(response)}
                 className={cn(
