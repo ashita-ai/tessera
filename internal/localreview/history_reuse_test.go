@@ -4,8 +4,6 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
-
-	"github.com/ashita-ai/tessera/internal/mcp"
 )
 
 func TestCleanPreflightPinsAndReusesOnlyHistory(t *testing.T) {
@@ -22,13 +20,13 @@ func TestCleanPreflightPinsAndReusesOnlyHistory(t *testing.T) {
 	// Simulate HEAD advancing after the working tree comparison.
 	p.write("notes.txt", "new work")
 	head := p.save()
-	old, err := project.preflightReview(t.Context(), mcp.PreflightRequest{}, report, 1)
+	old, err := project.preflightReview(t.Context(), PreflightRequest{}, report, 1)
 	if err != nil || old.RecentHistory == nil || old.RecentHistory.Head != base || old.RecentHistory.Compared != 0 || old.RecentHistory.Reused {
 		t.Fatal(old, err)
 	}
 	check := func(reused bool) {
 		t.Helper()
-		out := runPreflight(t, project, mcp.PreflightRequest{ExpectedBase: head})
+		out := runPreflight(t, project, PreflightRequest{ExpectedBase: head})
 		h := out.RecentHistory
 		if h == nil || h.Head != head || h.Compared != 1 || h.Reused != reused {
 			t.Fatalf("history %+v", h)
@@ -42,7 +40,7 @@ func TestCleanPreflightPinsAndReusesOnlyHistory(t *testing.T) {
 	}
 	check(true)
 	breakPreflightBookshop(p)
-	dirty := runPreflight(t, project, mcp.PreflightRequest{ExpectedBase: head})
+	dirty := runPreflight(t, project, PreflightRequest{ExpectedBase: head})
 	if dirty.Gate != "fail" || dirty.RecentHistory != nil || dirty.Mode != "review" {
 		t.Fatal(dirty)
 	}
@@ -64,7 +62,7 @@ func TestCleanPreflightDeepenedClone(t *testing.T) {
 	}
 	check := func(count int, reused bool) {
 		t.Helper()
-		h := runPreflight(t, project, mcp.PreflightRequest{ExpectedBase: head}).RecentHistory
+		h := runPreflight(t, project, PreflightRequest{ExpectedBase: head}).RecentHistory
 		if h == nil || h.Head != head || h.Compared != count || h.Reused != reused {
 			t.Fatal(h)
 		}
@@ -92,7 +90,7 @@ func TestCleanPreflightRetriesOnlyUnfinishedRoutes(t *testing.T) {
 	}
 	check := func(full bool, reused int) {
 		t.Helper()
-		h := runPreflight(t, project, mcp.PreflightRequest{ExpectedBase: head}).RecentHistory
+		h := runPreflight(t, project, PreflightRequest{ExpectedBase: head}).RecentHistory
 		if h == nil || h.Reused != full || h.Routes.Checked != 2 || h.Routes.Reused != reused || len(h.Entries) != 2 || h.Entries[0].Head != head || h.Entries[1].Head != first {
 			t.Fatalf("unexpected replay %+v", h)
 		}

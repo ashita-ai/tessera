@@ -4,8 +4,6 @@ import (
 	"fmt"
 	"strings"
 	"testing"
-
-	"github.com/ashita-ai/tessera/internal/mcp"
 )
 
 func TestRemovedRouteBaseSDK(t *testing.T) {
@@ -39,14 +37,14 @@ func (c *Client) Show(id string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	review := func(req mcp.ReviewRequest) Brief {
+	review := func(req ReviewRequest) Brief {
 		v, err := project.Review(t.Context(), req)
 		if err != nil {
 			t.Fatal(err)
 		}
 		return v.(Brief)
 	}
-	b := review(mcp.ReviewRequest{Limit: 5})
+	b := review(ReviewRequest{Limit: 5})
 	if len(b.Findings) != 1 || b.Findings[0].Rule != "REGISTRATION_MISSING" || b.Gate != "pass" {
 		t.Fatalf("review %+v", b)
 	}
@@ -54,7 +52,7 @@ func (c *Client) Show(id string) {
 	if f.priority != advisory || f.More != 3 || len(f.Evidence) != 3 {
 		t.Fatalf("unexpected ranking or count: %+v", f)
 	}
-	page := review(mcp.ReviewRequest{Limit: 3, Offset: 3, FindingID: f.ID, ExpectedReview: b.ReviewID})
+	page := review(ReviewRequest{Limit: 3, Offset: 3, FindingID: f.ID, ExpectedReview: b.ReviewID})
 	rows := append(f.Evidence, page.Findings[0].Evidence...)
 	if len(rows) != 6 {
 		t.Fatal(rows)
@@ -65,7 +63,7 @@ func (c *Client) Show(id string) {
 		}
 	}
 	for _, tests := range []bool{false, true} {
-		out, err := project.Repair(t.Context(), mcp.RepairRequest{Tests: tests, FindingID: f.ID})
+		out, err := project.Repair(t.Context(), RepairRequest{Tests: tests, FindingID: f.ID})
 		if err != nil {
 			t.Fatal(err)
 		}

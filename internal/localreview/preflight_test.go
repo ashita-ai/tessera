@@ -9,7 +9,6 @@ import (
 	"testing"
 
 	"github.com/ashita-ai/tessera/internal/discovery"
-	"github.com/ashita-ai/tessera/internal/mcp"
 )
 
 const preflightBookshopSpec = `openapi: 3.0.3
@@ -81,7 +80,7 @@ func breakPreflightBookshop(p rangeFixture) {
 	p.write("services/catalog/main.py", strings.Replace(preflightBookshopMainPy, `, "title": "The Left Hand of Darkness"`, "", 1))
 }
 
-func runPreflight(t *testing.T, p *Project, req mcp.PreflightRequest) PreflightReport {
+func runPreflight(t *testing.T, p *Project, req PreflightRequest) PreflightReport {
 	t.Helper()
 	raw, err := p.Preflight(t.Context(), req)
 	if err != nil {
@@ -100,7 +99,7 @@ func TestPreflightMode1ImpactAndDiffCorrelation(t *testing.T) {
 	}
 
 	// Clean working tree: Mode 1 returns impact + watch_targets without matched_review.
-	clean := runPreflight(t, project, mcp.PreflightRequest{File: "services/storefront/client.ts", Line: 4})
+	clean := runPreflight(t, project, PreflightRequest{File: "services/storefront/client.ts", Line: 4})
 	if clean.Mode != "impact" || clean.Status != "located" || clean.Gate != "pass" || clean.Base != base || clean.MatchedReview != nil {
 		t.Fatalf("clean mode 1: %+v", clean)
 	}
@@ -110,7 +109,7 @@ func TestPreflightMode1ImpactAndDiffCorrelation(t *testing.T) {
 
 	// Dirty working tree with breaking change on GET /books/{id}.
 	breakPreflightBookshop(p)
-	dirty := runPreflight(t, project, mcp.PreflightRequest{File: "services/storefront/client.ts", Line: 4})
+	dirty := runPreflight(t, project, PreflightRequest{File: "services/storefront/client.ts", Line: 4})
 	if dirty.Mode != "impact" || dirty.Status != "breaking" || dirty.Gate != "fail" || dirty.MatchedReview == nil {
 		t.Fatalf("dirty mode 1: %+v", dirty)
 	}
@@ -126,7 +125,7 @@ func TestPreflightMode1ImpactAndDiffCorrelation(t *testing.T) {
 	}
 
 	// Unaffected operation in the same handler file: matched_total=0, other_findings=1, gate still fail.
-	unaffected := runPreflight(t, project, mcp.PreflightRequest{File: "services/catalog/main.py", Line: 8})
+	unaffected := runPreflight(t, project, PreflightRequest{File: "services/catalog/main.py", Line: 8})
 	if unaffected.Mode != "impact" || unaffected.Status != "located" || unaffected.Gate != "fail" || unaffected.MatchedReview == nil {
 		t.Fatalf("unaffected mode 1: %+v", unaffected)
 	}
@@ -141,7 +140,7 @@ func TestPreflightMode1ImpactAndDiffCorrelation(t *testing.T) {
 	}
 
 	// Unaffected operation line in the SAME OpenAPI spec file must not falsely match GET /books/{id}.
-	unaffectedSpec := runPreflight(t, project, mcp.PreflightRequest{File: "services/catalog/openapi.yaml", Line: 20})
+	unaffectedSpec := runPreflight(t, project, PreflightRequest{File: "services/catalog/openapi.yaml", Line: 20})
 	if unaffectedSpec.MatchedReview == nil || unaffectedSpec.MatchedReview.MatchedTotal != 0 || unaffectedSpec.MatchedReview.OtherFindings != 1 {
 		t.Fatalf("unaffected spec line falsely matched: %+v", unaffectedSpec.MatchedReview)
 	}
@@ -156,7 +155,7 @@ func TestPreflightMode1ImpactAndDiffCorrelation(t *testing.T) {
 	// Break billing (with caller -> knownCallerBreak) AND break catalog GET /authors (no caller -> unlinkedBreak).
 	p.write("services/billing/openapi.yaml", strings.Replace(callerSpec, "    get: {}\n", "", 1))
 	p.write("services/catalog/openapi.yaml", strings.Replace(preflightBookshopSpec, "  /authors:\n    get:\n      responses:\n        '200':\n          description: Authors\n          content:\n            application/json:\n              schema: {type: array, items: {type: string}}\n", "", 1))
-	focused := runPreflight(t, project, mcp.PreflightRequest{File: "services/catalog/main.py", Line: 8, Limit: 1})
+	focused := runPreflight(t, project, PreflightRequest{File: "services/catalog/main.py", Line: 8, Limit: 1})
 	if focused.Status != "breaking" || focused.MatchedReview == nil || focused.MatchedReview.MatchedTotal != 1 || focused.MatchedReview.OtherFindings != 1 {
 		t.Fatalf("lower-ranked finding on req.File dropped under limit=1: %+v", focused)
 	}
@@ -177,14 +176,14 @@ func TestPreflightMode1GoStructAndDeletedRoute(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		got := runPreflight(t, project, mcp.PreflightRequest{File: "services/orders/types.go", Line: 5})
+		got := runPreflight(t, project, PreflightRequest{File: "services/orders/types.go", Line: 5})
 		if got.Mode != "impact" || got.Status != "needs_review" || got.Gate != "pass" || got.MatchedReview == nil {
 			t.Fatalf("go struct preflight: %+v", got)
 		}
 		if got.Impact.Status != "unresolved" || got.MatchedReview.MatchedTotal != 1 || got.MatchedReview.Findings[0].Rule != "JSON_RENAMED" {
 			t.Fatalf("expected JSON_RENAMED match: %+v", got)
 		}
-		frozen := runPreflight(t, project, mcp.PreflightRequest{File: "services/orders/types.go", Freeze: true})
+		frozen := runPreflight(t, project, PreflightRequest{File: "services/orders/types.go", Freeze: true})
 		if frozen.Gate != "fail" || !frozen.Freeze || frozen.MatchedReview == nil || frozen.MatchedReview.MatchedTotal != 1 {
 			t.Fatalf("expected freeze gate fail on go struct rename: %+v", frozen)
 		}
@@ -201,17 +200,17 @@ func TestPreflightMode1GoStructAndDeletedRoute(t *testing.T) {
 			t.Fatal(err)
 		}
 		// File-level lookup matches REGISTRATION_MISSING.
-		fileRes := runPreflight(t, project, mcp.PreflightRequest{File: "services/shop/routes.ts"})
+		fileRes := runPreflight(t, project, PreflightRequest{File: "services/shop/routes.ts"})
 		if fileRes.Status != "needs_review" || fileRes.MatchedReview == nil || fileRes.MatchedReview.MatchedTotal != 1 || fileRes.MatchedReview.Findings[0].Rule != "REGISTRATION_MISSING" {
 			t.Fatalf("deleted route file preflight: %+v", fileRes)
 		}
 		// Deleted line 2 (unresolved in candidate) matches REGISTRATION_MISSING.
-		line2 := runPreflight(t, project, mcp.PreflightRequest{File: "services/shop/routes.ts", Line: 2})
+		line2 := runPreflight(t, project, PreflightRequest{File: "services/shop/routes.ts", Line: 2})
 		if line2.MatchedReview == nil || line2.MatchedReview.MatchedTotal != 1 || line2.MatchedReview.Findings[0].Rule != "REGISTRATION_MISSING" {
 			t.Fatalf("deleted route line 2 preflight: %+v", line2)
 		}
 		// Surviving line 1 (/books) does not falsely match /legacy removal.
-		line1 := runPreflight(t, project, mcp.PreflightRequest{File: "services/shop/routes.ts", Line: 1})
+		line1 := runPreflight(t, project, PreflightRequest{File: "services/shop/routes.ts", Line: 1})
 		if line1.MatchedReview == nil || line1.MatchedReview.MatchedTotal != 0 || line1.MatchedReview.OtherFindings != 1 {
 			t.Fatalf("surviving line 1 should not match removed route: %+v", line1.MatchedReview)
 		}
@@ -236,12 +235,12 @@ func TestPreflightMode1HistoricalCommitUsesSnapshotCoordinates(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Clean preflight populates p.listed via Mode 3.
-	clean := runPreflight(t, project, mcp.PreflightRequest{})
+	clean := runPreflight(t, project, PreflightRequest{})
 	if clean.Mode != "clean_history" || clean.RecentHistory == nil || len(clean.RecentHistory.Entries) == 0 {
 		t.Fatalf("expected clean_history: %+v", clean)
 	}
 	// Historical commit + file must scan breakingHead's snapshot (line 4 is book.title there).
-	hist := runPreflight(t, project, mcp.PreflightRequest{
+	hist := runPreflight(t, project, PreflightRequest{
 		Commit: breakingHead,
 		File:   "services/storefront/client.ts",
 		Line:   4,
@@ -274,12 +273,12 @@ func TestPreflightMode2ReviewPinnedAndFreeze(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	first := runPreflight(t, pinned, mcp.PreflightRequest{})
+	first := runPreflight(t, pinned, PreflightRequest{})
 	stored := pinned.pinnedReview
 	if first.Mode != "review" || first.Status != "needs_review" || first.Gate != "pass" || stored == nil {
 		t.Fatalf("pinned mode 2: %+v", first)
 	}
-	second := runPreflight(t, pinned, mcp.PreflightRequest{})
+	second := runPreflight(t, pinned, PreflightRequest{})
 	if pinned.pinnedReview != stored || second.Review == nil || second.Review.Total != first.Review.Total {
 		t.Fatalf("expected pinnedReview reuse: %+v", second)
 	}
@@ -290,11 +289,11 @@ func TestPreflightMode2ReviewPinnedAndFreeze(t *testing.T) {
 		t.Fatal(err)
 	}
 	p.write(route, "router.get('/other', list)\n")
-	normal := runPreflight(t, working, mcp.PreflightRequest{})
+	normal := runPreflight(t, working, PreflightRequest{})
 	if normal.Mode != "review" || normal.Gate != "pass" || normal.Status != "needs_review" || len(normal.WatchTargets) == 0 {
 		t.Fatalf("dirty working tree review: %+v", normal)
 	}
-	frozen := runPreflight(t, working, mcp.PreflightRequest{Freeze: true})
+	frozen := runPreflight(t, working, PreflightRequest{Freeze: true})
 	if frozen.Mode != "review" || frozen.Gate != "fail" || !frozen.Freeze || working.frozenBase != head {
 		t.Fatalf("frozen review: %+v (frozenBase=%q)", frozen, working.frozenBase)
 	}
@@ -315,7 +314,7 @@ func TestPreflightMode3CleanHistory(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		clean := runPreflight(t, project, mcp.PreflightRequest{})
+		clean := runPreflight(t, project, PreflightRequest{})
 		if clean.Mode != "clean_history" || clean.Status != "no_findings" || clean.Gate != "pass" || clean.Review == nil || clean.RecentHistory == nil {
 			t.Fatalf("clean_history: %+v", clean)
 		}
@@ -327,7 +326,7 @@ func TestPreflightMode3CleanHistory(t *testing.T) {
 		}
 
 		// Immediate follow-up with the returned head_commit works without calling History().
-		followUp := runPreflight(t, project, mcp.PreflightRequest{Commit: breakingCommit})
+		followUp := runPreflight(t, project, PreflightRequest{Commit: breakingCommit})
 		if followUp.Mode != "review" || followUp.Status != "breaking" || followUp.Gate != "fail" || followUp.Head != breakingCommit {
 			t.Fatalf("follow-up commit preflight: %+v", followUp)
 		}
@@ -344,7 +343,7 @@ func TestPreflightMode3CleanHistory(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		clean := runPreflight(t, project, mcp.PreflightRequest{})
+		clean := runPreflight(t, project, PreflightRequest{})
 		if clean.Mode != "clean_history" || clean.RecentHistory == nil || clean.RecentHistory.Compared != 0 || len(clean.RecentHistory.Entries) != 0 {
 			t.Fatalf("single commit repo: %+v", clean)
 		}
@@ -366,7 +365,7 @@ func TestPreflightMode3CleanHistory(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		clean := runPreflight(t, project, mcp.PreflightRequest{})
+		clean := runPreflight(t, project, PreflightRequest{})
 		if clean.Mode != "clean_history" || clean.RecentHistory == nil || len(clean.RecentHistory.Entries) == 0 {
 			t.Fatalf("expected partial hint history entry: %+v", clean)
 		}
@@ -389,11 +388,11 @@ func TestPreflightSourceOnlyDirectoryAndWorkspace(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		overview := runPreflight(t, project, mcp.PreflightRequest{})
+		overview := runPreflight(t, project, PreflightRequest{})
 		if overview.Mode != "overview" || overview.Status != "overview" || overview.Overview == nil || overview.Overview.TotalMatches == 0 || overview.WatchTargets != nil || overview.MatchedReview != nil {
 			t.Fatalf("directory overview: %+v", overview)
 		}
-		impact := runPreflight(t, project, mcp.PreflightRequest{File: "shop.graphql"})
+		impact := runPreflight(t, project, PreflightRequest{File: "shop.graphql"})
 		if impact.Mode != "impact" || impact.Status != "located" || impact.Impact == nil || impact.Impact.Total != 1 || impact.WatchTargets != nil || impact.MatchedReview != nil {
 			t.Fatalf("directory impact: %+v", impact)
 		}
@@ -404,7 +403,7 @@ func TestPreflightSourceOnlyDirectoryAndWorkspace(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		overview := runPreflight(t, project, mcp.PreflightRequest{})
+		overview := runPreflight(t, project, PreflightRequest{})
 		if overview.Mode != "overview" || overview.Status != "empty" || overview.Overview == nil || overview.Overview.TotalMatches != 0 {
 			t.Fatalf("empty directory overview: %+v", overview)
 		}
@@ -417,11 +416,11 @@ func TestPreflightSourceOnlyDirectoryAndWorkspace(t *testing.T) {
 		}
 		defer ws.Close()
 		project := NewWorkspaceProject(ws)
-		overview := runPreflight(t, project, mcp.PreflightRequest{})
+		overview := runPreflight(t, project, PreflightRequest{})
 		if overview.Mode != "overview" || overview.Scope != "workspace" || overview.Status != "overview" || overview.Overview == nil || overview.Overview.TotalMatches == 0 {
 			t.Fatalf("workspace overview: %+v", overview)
 		}
-		impact := runPreflight(t, project, mcp.PreflightRequest{File: "storefront/client.ts", Line: 2})
+		impact := runPreflight(t, project, PreflightRequest{File: "storefront/client.ts", Line: 2})
 		if impact.Mode != "impact" || impact.Scope != "workspace" || impact.Status != "located" || impact.Impact == nil || impact.Impact.Total != 1 || impact.WatchTargets != nil {
 			t.Fatalf("workspace impact: %+v", impact)
 		}
@@ -435,7 +434,7 @@ func TestPreflightValidationAndConfinement(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, req := range []mcp.PreflightRequest{
+	for _, req := range []PreflightRequest{
 		{Line: 1},
 		{File: "services/storefront/client.ts", Line: -1},
 		{File: "../escape.ts"},
@@ -453,7 +452,7 @@ func TestPreflightValidationAndConfinement(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if _, err := project.Preflight(ctx, mcp.PreflightRequest{}); !errors.Is(err, context.Canceled) {
+	if _, err := project.Preflight(ctx, PreflightRequest{}); !errors.Is(err, context.Canceled) {
 		t.Fatalf("expected context.Canceled, got %v", err)
 	}
 
@@ -461,7 +460,7 @@ func TestPreflightValidationAndConfinement(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, req := range []mcp.PreflightRequest{
+	for _, req := range []PreflightRequest{
 		{Commit: head},
 		{Freeze: true},
 		{Line: 2},

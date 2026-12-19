@@ -335,16 +335,22 @@ func newDiffCmd() *cobra.Command {
 }
 
 func newMapCmd() *cobra.Command {
-	var serverURL, apiKey, localDir string
+	var serverURL, apiKey, localDir, format string
 	cmd := &cobra.Command{
 		Use:   "map",
 		Args:  cobra.NoArgs,
 		Short: "Inspect live service topology from Tessera or scan a local repo for specs",
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if format != "table" && format != "json" {
+				return fmt.Errorf("invalid --format %q (use table or json)", format)
+			}
 			if localDir != "" {
 				scan, err := discovery.ScanDirectory(localDir)
 				if err != nil {
 					return err
+				}
+				if format == "json" {
+					return writeJSON(cmd.OutOrStdout(), scan)
 				}
 				fmt.Fprintf(cmd.OutOrStdout(), "Scanned %s: %d manifest(s), %d spec file(s), %d CODEOWNERS rule(s)\n\n",
 					scan.RootDir, len(scan.Manifests), len(scan.Specs), len(scan.CodeOwners))
@@ -360,6 +366,9 @@ func newMapCmd() *cobra.Command {
 			if err := serverJSON(cmd.Context(), http.MethodGet, serverURL, apiKey, "/api/v1/topology", nil, &g); err != nil {
 				return err
 			}
+			if format == "json" {
+				return writeJSON(cmd.OutOrStdout(), g)
+			}
 			fmt.Fprintf(cmd.OutOrStdout(), "Services: %d | Dependency Edges: %d\n\n", len(g.Nodes), len(g.Edges))
 			tw := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 2, 2, ' ', 0)
 			fmt.Fprintln(tw, "CONSUMER\tPRODUCER\tCALLS\tP99(ms)\tSOURCES\tUNDECLARED")
@@ -373,6 +382,7 @@ func newMapCmd() *cobra.Command {
 	}
 	addServerFlags(cmd, &serverURL, &apiKey)
 	cmd.Flags().StringVar(&localDir, "local", "", "Scan a local directory instead of querying server")
+	cmd.Flags().StringVarP(&format, "format", "f", "table", "Output format (table|json)")
 	return cmd
 }
 

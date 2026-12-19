@@ -7,7 +7,6 @@ import (
 	"testing"
 
 	"github.com/ashita-ai/tessera/internal/domain"
-	"github.com/ashita-ai/tessera/internal/mcp"
 )
 
 func TestReviewWatchSkipsAmbiguousOrUnsafeTargets(t *testing.T) {
@@ -61,7 +60,7 @@ func TestWatchReusesOnlyCommittedIndexes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	request := mcp.WatchRequest{Service: "catalog", Operation: "POST /books", Mode: "breaking"}
+	request := WatchRequest{Service: "catalog", Operation: "POST /books", Mode: "breaking"}
 	run := func(want string) AgentWatchReport {
 		t.Helper()
 		v, err := project.Watch(t.Context(), request)
@@ -79,7 +78,7 @@ func TestWatchReusesOnlyCommittedIndexes(t *testing.T) {
 	if old == nil || old.candidate == nil {
 		t.Fatal("missing snapshot")
 	}
-	first, err := project.Review(t.Context(), mcp.ReviewRequest{Limit: 1})
+	first, err := project.Review(t.Context(), ReviewRequest{Limit: 1})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -96,7 +95,7 @@ func TestWatchReusesOnlyCommittedIndexes(t *testing.T) {
 	if old != project.pinnedWatch || view.Preview[0].Destination != "team" || view.Control == nil || view.Control.Signal != "missing_registration" {
 		t.Fatalf("stale preview: %+v", view)
 	}
-	if _, err := project.Review(t.Context(), mcp.ReviewRequest{Limit: 1, ExpectedReview: first.(Brief).ReviewID}); err != nil || project.pinnedReview != stored || project.pinnedWatch != old {
+	if _, err := project.Review(t.Context(), ReviewRequest{Limit: 1, ExpectedReview: first.(Brief).ReviewID}); err != nil || project.pinnedReview != stored || project.pinnedWatch != old {
 		t.Fatalf("lost comparison on drilldown %v", err)
 	}
 	ctx, cancel := context.WithCancel(t.Context())
@@ -114,14 +113,14 @@ func TestWatchReusesOnlyCommittedIndexes(t *testing.T) {
 	if old == project.pinnedWatch || project.pinnedReview != nil {
 		t.Fatal("reused a different baseline")
 	}
-	if _, err := project.Review(t.Context(), mcp.ReviewRequest{Limit: 1, Freeze: true}); err != nil || project.pinnedReview == nil || project.pinnedReview.candidate != nil || project.pinnedWatch != nil {
+	if _, err := project.Review(t.Context(), ReviewRequest{Limit: 1, Freeze: true}); err != nil || project.pinnedReview == nil || project.pinnedReview.candidate != nil || project.pinnedWatch != nil {
 		t.Fatal("confused a freeze with a watch")
 	}
 	project, err = NewProject(t.Context(), p.dir, base, "", true, false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	request = mcp.WatchRequest{Service: "catalog", Operation: "POST /books"}
+	request = WatchRequest{Service: "catalog", Operation: "POST /books"}
 	for _, status := range []string{"changed", "unchanged"} {
 		run(status)
 		if project.pinnedReview != nil || project.pinnedWatch != nil {

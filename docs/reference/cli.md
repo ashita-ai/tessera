@@ -52,7 +52,7 @@ These commands run directly against your files and Git history with no database 
 |---|---|---|
 | `tessera discover docker` | Inspect running Docker containers to map services, databases, queues, and links | `tessera discover docker --format json` |
 | `tessera discover k8s` | Map Kubernetes workloads and Services from rendered YAML/Helm (`--file -`) or `kubectl` (`--context`), with optional `--import` or `--import-local` | `helm template app ./chart \| tessera discover k8s --file - -n shop` |
-| `tessera map` | Print live service topology from a Tessera server, or scan a local directory with `--local` | `tessera map` / `tessera map --local .` |
+| `tessera map` | Print live service topology from a Tessera server, or scan a local directory with `--local` (`table`, `json`) | `tessera map` / `tessera map --local . -f json` |
 
 ---
 

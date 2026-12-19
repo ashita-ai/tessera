@@ -3,8 +3,6 @@ package localreview
 import (
 	"strings"
 	"testing"
-
-	"github.com/ashita-ai/tessera/internal/mcp"
 )
 
 func TestRepairUsesBaseEnumModel(t *testing.T) {
@@ -59,11 +57,11 @@ class Order(BaseModel):
 		if err != nil {
 			t.Fatal(err)
 		}
-		first, err := p.Plan(t.Context(), mcp.RepairRequest{}, nil)
+		first, err := p.Plan(t.Context(), RepairRequest{}, nil)
 		if err != nil || first.Gate != "pass" || first.Decoders != nil || len(first.Tasks) != 1 || len(first.Tasks[0].Decoders) != 0 {
 			t.Fatal(err, first)
 		}
-		r, err := p.Plan(t.Context(), mcp.RepairRequest{Tests: true, ExpectedReview: first.Review}, nil)
+		r, err := p.Plan(t.Context(), RepairRequest{Tests: true, ExpectedReview: first.Review}, nil)
 		if err != nil || r.Decoders == nil || r.Decoders.Unavailable || r.Decoders.Screened != 5 || r.Decoders.Skipped != 0 ||
 			r.Base != base || r.Gate != first.Gate || len(r.Tasks) != 1 || r.Review != first.Review {
 			t.Fatal(err, r, r.Decoders)

@@ -225,6 +225,10 @@ func runServer(cmd *cobra.Command, cfg config.Config, start serverStart) error {
 
 	reg := newEngineRegistry()
 	disp := notify.NewDispatcher(st, cfg.WebhookSecret, cfg.WebhookAllowedDomains, cfg.AllowPrivateWebhooks)
+	disp.SetLogger(logger)
+	if strings.EqualFold(cfg.Environment, "production") && cfg.AuthDisabled && cfg.Explore == nil && !start.localDemo {
+		logger.Warn("AUTH_DISABLED=true in production environment; configure API keys and set AUTH_DISABLED=false before exposing this server")
+	}
 	coord := coordinator.New(st, reg, disp, cfg.AllowZeroTrafficAutoPass)
 	otlpRx := topology.NewOTLPReceiver(st)
 	mcpSrv := mcp.NewServer(st, coord, cfg.ZombieWindow)
@@ -458,7 +462,8 @@ func runServer(cmd *cobra.Command, cfg config.Config, start serverStart) error {
 				waiting.stop()
 			}
 			shutdownErr := httpSrv.Shutdown(shutCtx)
-			return errors.Join(shutdownErr, otlpRx.FlushPeerHints(shutCtx, true))
+			poller.Stop()
+			return errors.Join(shutdownErr, otlpRx.FlushPeerHints(shutCtx, true), disp.Close(shutCtx))
 		}
 	}
 }

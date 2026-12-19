@@ -4,8 +4,6 @@ import (
 	"fmt"
 	"strings"
 	"testing"
-
-	"github.com/ashita-ai/tessera/internal/mcp"
 )
 
 func TestClientTraceAcrossRevisions(t *testing.T) {
@@ -52,7 +50,7 @@ async function info(id) {
 	}
 	at := func(file string, line int) PreflightReport {
 		t.Helper()
-		return runPreflight(t, project, mcp.PreflightRequest{File: file, Line: line, Freeze: true, ExpectedBase: base})
+		return runPreflight(t, project, PreflightRequest{File: file, Line: line, Freeze: true, ExpectedBase: base})
 	}
 	whole := at(page, 0)
 	if whole.Impact.Total != 2 || whole.Impact.QueryTracked == nil || !*whole.Impact.QueryTracked {
@@ -86,7 +84,7 @@ async function info(id) {
 			t.Fatalf("control %d %+v", line, out)
 		}
 	}
-	watch, err := project.Watch(t.Context(), mcp.WatchRequest{Service: "catalog", Operation: "GET /items/{id}", ControlOperation: "GET /items"})
+	watch, err := project.Watch(t.Context(), WatchRequest{Service: "catalog", Operation: "GET /items/{id}", ControlOperation: "GET /items"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -112,7 +110,7 @@ async function info(id) {
 	if f := out.MatchedReview.Findings[0]; f.Rule != "GO_RESPONSE_READER_FIRST" || f.Field != "product" || f.Evidence[0].CandidateRead.Read.ClientCall != page+":6" {
 		t.Fatalf("expected updated reader only: %+v", f)
 	}
-	review := runPreflight(t, project, mcp.PreflightRequest{Freeze: true})
+	review := runPreflight(t, project, PreflightRequest{Freeze: true})
 	if read := review.Review.Findings[0].Evidence[1].PossibleRead; read != call.Read {
 		t.Fatalf("lost base read %+v", read)
 	}
@@ -141,7 +139,7 @@ async function show() {
 		t.Fatal(err)
 	}
 	at := func(line int) PreflightReport {
-		return runPreflight(t, project, mcp.PreflightRequest{File: page, Line: line, ExpectedBase: base})
+		return runPreflight(t, project, PreflightRequest{File: page, Line: line, ExpectedBase: base})
 	}
 	out := at(4)
 	if out.Status != "breaking" || out.Gate != "fail" || out.MatchedReview.MatchedTotal != 1 {

@@ -49,3 +49,15 @@ func TestDialectParityServiceTxAndPagination(t *testing.T) {
 		})
 	}
 }
+
+func TestWithSQLitePragmas(t *testing.T) {
+	if got := withSQLitePragmas(":memory:"); got != ":memory:" {
+		t.Fatalf("expected :memory: unchanged, got %q", got)
+	}
+	if got := withSQLitePragmas("./tessera.db"); got != "./tessera.db?_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)" {
+		t.Fatalf("unexpected pragma DSN: %q", got)
+	}
+	if got := withSQLitePragmas("./tessera.db?cache=shared"); got != "./tessera.db?cache=shared&_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)" {
+		t.Fatalf("unexpected pragma DSN with existing query: %q", got)
+	}
+}

@@ -10,7 +10,6 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/ashita-ai/tessera/internal/discovery"
-	"github.com/ashita-ai/tessera/internal/mcp"
 )
 
 // TrafficComparison keeps one bounded snapshot for sequential stdio calls.
@@ -84,7 +83,7 @@ type TrafficChange struct {
 	ClientDelta      *int64          `json:"4xx_delta,omitempty"`
 }
 
-func (p *Project) CompareTraffic(ctx context.Context, req mcp.TrafficComparisonRequest) (any, error) {
+func (p *Project) CompareTraffic(ctx context.Context, req TrafficComparisonRequest) (any, error) {
 	if req.Offset < 0 || req.Limit < 1 || req.Limit > 20 || !safeContextHit(ContextHit{Producer: "local", Operation: req.Query}) {
 		return nil, fmt.Errorf("use a short operation, service or location filter and a valid page")
 	}
@@ -114,7 +113,7 @@ func (p *Project) CompareTraffic(ctx context.Context, req mcp.TrafficComparisonR
 	return p.lastTraffic.page(req), nil
 }
 
-func (r TrafficComparison) page(req mcp.TrafficComparisonRequest) TrafficComparison {
+func (r TrafficComparison) page(req TrafficComparisonRequest) TrafficComparison {
 	query := strings.ToLower(strings.TrimSpace(req.Query))
 	all := r.Results
 	r.Results = []TrafficChange{}
@@ -237,7 +236,7 @@ type TrafficWritePage struct {
 	Next         map[string]any              `json:"next_writes_arguments,omitempty"`
 }
 
-func (r *TrafficComparison) writePage(req mcp.TrafficComparisonRequest) (any, error) {
+func (r *TrafficComparison) writePage(req TrafficComparisonRequest) (any, error) {
 	if req.WriteGroup < 1 || req.WriteGroup > len(r.Results) || req.Offset >= r.Results[req.WriteGroup-1].WriteCount {
 		return nil, fmt.Errorf("invalid status write page. Replay next_writes_arguments")
 	}
@@ -250,7 +249,7 @@ func (r *TrafficComparison) writePage(req mcp.TrafficComparisonRequest) (any, er
 // at the failing registrations visible on this page, including 4xx.
 func (r *TrafficComparison) selectPreflight(focused bool) {
 	q := &TrafficPreflight{ExpectedBase: r.expectedBase, Limit: 1}
-	seen := map[mcp.SourceLocation]bool{}
+	seen := map[SourceLocation]bool{}
 	for _, hit := range r.Results {
 		if !focused {
 			a, b := errorsByClass(hit.Previous)
@@ -271,7 +270,7 @@ func (r *TrafficComparison) selectPreflight(focused bool) {
 	}
 }
 
-func (t *TrafficTotals) count(r mcp.TrafficRow, hit TrafficMatch) {
+func (t *TrafficTotals) count(r TrafficRow, hit TrafficMatch) {
 	t.Records += r.Count
 	t.ResponseCoverage.count(r, hit.StatusMatches[r.Status])
 	if selector := hit.StatusMatches[r.Status]; selector != "" {
@@ -322,7 +321,7 @@ func errorsByClass(counts map[int]int64) (client, server int64) {
 	return
 }
 
-func compareTraffic(report TrafficReport, rows []mcp.TrafficRow, split int) *TrafficComparison {
+func compareTraffic(report TrafficReport, rows []TrafficRow, split int) *TrafficComparison {
 	r := &TrafficComparison{ID: uuid.NewString(), Scope: report.Scope, Commit: report.Commit, Base: report.Base}
 	r.Unknowns = []string{
 		"Logged counts only. Check equal windows, filters and sampling. Missing rows cannot establish recovery. Static callers are local code links. Deployment, sender and cause unverified.",

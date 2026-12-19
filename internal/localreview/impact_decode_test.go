@@ -4,8 +4,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-
-	"github.com/ashita-ai/tessera/internal/mcp"
 )
 
 func TestPrivateHandlerDecodeImpact(t *testing.T) {
@@ -55,7 +53,7 @@ export const list = () => fetch("http://catalog/orders")
 	if err != nil {
 		t.Fatal(err)
 	}
-	got := runPreflight(t, project, mcp.PreflightRequest{File: file, Line: 5})
+	got := runPreflight(t, project, PreflightRequest{File: file, Line: 5})
 	if got.Impact == nil || got.Impact.Status != "located" || got.Impact.Total != 1 {
 		t.Fatalf("private input unresolved: %+v", got.Impact)
 	}
@@ -67,7 +65,7 @@ export const list = () => fetch("http://catalog/orders")
 	if d == nil || d.StrictAt != "services/catalog/server.go:12" || d.Location != "services/catalog/server.go:13" || d.Type != "createRequest" || d.Input != "wrapper" || !slices.ContainsFunc(got.Impact.Unknowns, func(note string) bool { return strings.Contains(note, "wrapper") }) {
 		t.Fatalf("wrong decoder: %+v, %+v", d, got.Impact.Unknowns)
 	}
-	cache := runPreflight(t, project, mcp.PreflightRequest{File: file, Line: 9})
+	cache := runPreflight(t, project, PreflightRequest{File: file, Line: 9})
 	if cache.Impact.Status != "unresolved" {
 		t.Fatalf("cache overclaim: %+v", cache.Impact)
 	}
@@ -172,7 +170,7 @@ func list(w http.ResponseWriter, r *http.Request) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			got := runPreflight(t, project, mcp.PreflightRequest{File: "server.go", Line: 3})
+			got := runPreflight(t, project, PreflightRequest{File: "server.go", Line: 3})
 			if !tt.want {
 				if got.Impact.Status != "unresolved" {
 					t.Fatal(got.Impact.Results)

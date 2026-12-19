@@ -3,8 +3,6 @@ package localreview
 import (
 	"strings"
 	"testing"
-
-	"github.com/ashita-ai/tessera/internal/mcp"
 )
 
 const moveFile = "services/catalog/routes.go"
@@ -37,7 +35,7 @@ func TestHandlerMoveKeepsOriginalVerdictAndWatch(t *testing.T) {
 	next := strings.Replace(moveBase, "GET /orders", "POST /search", 1)
 	p.write(moveFile, "\n"+next)
 	p.write(newClient, `fetch("/search",{method:"POST"})`)
-	req := mcp.PreflightRequest{ExpectedBase: base, Locations: []mcp.SourceLocation{
+	req := PreflightRequest{ExpectedBase: base, Locations: []SourceLocation{
 		{File: moveFile, Line: 5}, {File: moveFile, Line: 9}, {File: newClient, Line: 1}, {File: moveFile, Line: 6},
 	}}
 	check := func(r PreflightReport, gate string) string {
@@ -65,7 +63,7 @@ func TestHandlerMoveKeepsOriginalVerdictAndWatch(t *testing.T) {
 	if check(runPreflight(t, pr, req), "fail") != id {
 		t.Fatal("freeze changed finding id")
 	}
-	raw, err := pr.Watch(t.Context(), mcp.WatchRequest{Service: "catalog", Operation: "GET /orders", ControlOperation: "GET /other", ExpectedBase: base})
+	raw, err := pr.Watch(t.Context(), WatchRequest{Service: "catalog", Operation: "GET /orders", ControlOperation: "GET /other", ExpectedBase: base})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -78,7 +76,7 @@ func TestHandlerMoveKeepsOriginalVerdictAndWatch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	history := runPreflight(t, pinned, mcp.PreflightRequest{}).RecentHistory
+	history := runPreflight(t, pinned, PreflightRequest{}).RecentHistory
 	if history == nil || len(history.Entries) != 1 || history.Entries[0].Example.FindingID != id {
 		t.Fatalf("history %+v", history)
 	}
@@ -116,7 +114,7 @@ func TestSkipSpeculativeMoves(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			r := runPreflight(t, pr, mcp.PreflightRequest{Freeze: true})
+			r := runPreflight(t, pr, PreflightRequest{Freeze: true})
 			if r.Gate != "fail" || r.Review.Coverage.Missing == 0 {
 				t.Fatalf("missing removal %+v", r)
 			}
@@ -146,7 +144,7 @@ func TestNamedHandlerInOtherLanguages(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			r := runPreflight(t, project, mcp.PreflightRequest{Freeze: true})
+			r := runPreflight(t, project, PreflightRequest{Freeze: true})
 			if r.Gate != "fail" || len(r.Review.Findings) != 1 {
 				t.Fatalf("missing review %+v", r.Review)
 			}

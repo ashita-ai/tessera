@@ -3,8 +3,6 @@ package localreview
 import (
 	"slices"
 	"testing"
-
-	"github.com/ashita-ai/tessera/internal/mcp"
 )
 
 func TestImpactAndPreflightGRPCProtoTypesAndPolyglotHandlers(t *testing.T) {
@@ -237,7 +235,7 @@ public class ShippingEndpoint extends ShippingServiceGrpc.ShippingServiceImplBas
 	}
 	for _, tc := range handlerChecks {
 		t.Run(tc.name, func(t *testing.T) {
-			pre := runPreflight(t, project, mcp.PreflightRequest{File: tc.file, Line: tc.line})
+			pre := runPreflight(t, project, PreflightRequest{File: tc.file, Line: tc.line})
 			if pre.Status != "located" || pre.Impact == nil || pre.Impact.Total != 1 {
 				t.Fatalf("preflight %s:%d: status=%s impact=%+v", tc.file, tc.line, pre.Status, pre.Impact)
 			}
@@ -401,11 +399,11 @@ public class Paths {
 	if reg.Location != file+":5" || reg.Handler == nil || reg.Handler.Name != "prepareRequest" || !slices.Equal(reg.Constants, []string{fields + ":3"}) {
 		t.Fatal(reg)
 	}
-	plan, err := project.Plan(t.Context(), mcp.RepairRequest{Freeze: true}, nil)
+	plan, err := project.Plan(t.Context(), RepairRequest{Freeze: true}, nil)
 	if err != nil || plan.Gate != "fail" || plan.Total != 1 || plan.Tasks[0].OperationKey() != "GET /v2/books" || plan.Tasks[0].Rule != "REGISTRATION_MISSING" {
 		t.Fatal(plan, err)
 	}
-	raw, err := project.Watch(t.Context(), mcp.WatchRequest{Service: "books", Operation: "GET /v2/books", ControlOperation: "GET /authors", ExpectedBase: base, ExpectedHead: head})
+	raw, err := project.Watch(t.Context(), WatchRequest{Service: "books", Operation: "GET /v2/books", ControlOperation: "GET /authors", ExpectedBase: base, ExpectedHead: head})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -197,3 +197,39 @@ func TestDiscoverSimulateTraceRejectsTruncatedJSON(t *testing.T) {
 		t.Fatalf("expected 200 on empty body, got %d: %s", rec2.Code, rec2.Body.String())
 	}
 }
+
+func TestCreateInterfaceRejectsUnsupportedProtocols(t *testing.T) {
+	cfg := config.LoadFromEnv()
+	cfg.AuthDisabled = true
+	srv, st := newHardeningServer(t, cfg)
+	ctx := context.Background()
+
+	team := &domain.Team{Name: "Core"}
+	if err := st.CreateTeam(ctx, team); err != nil {
+		t.Fatal(err)
+	}
+	svc := &domain.Service{Name: "events-api", OwnerTeamID: team.ID}
+	if err := st.CreateService(ctx, svc); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, proto := range []string{"asyncapi", "json_schema"} {
+		body := `{"name":"events","protocol":"` + proto + `"}`
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/services/"+svc.ID+"/interfaces", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		srv.ServeHTTP(rec, req)
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("expected 400 for unsupported protocol %q, got %d: %s", proto, rec.Code, rec.Body.String())
+		}
+	}
+
+	// Supported protocol still succeeds.
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/services/"+svc.ID+"/interfaces", strings.NewReader(`{"name":"http","protocol":"openapi"}`))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("expected 201 for openapi, got %d: %s", rec.Code, rec.Body.String())
+	}
+}

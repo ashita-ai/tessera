@@ -8,7 +8,6 @@ import (
 	"strings"
 
 	"github.com/ashita-ai/tessera/internal/discovery"
-	"github.com/ashita-ai/tessera/internal/mcp"
 )
 
 // A control is evidence about the comparison, never another subscription.
@@ -78,7 +77,7 @@ type AgentCall struct {
 	Location           string                   `json:"location"`
 }
 
-func (p *Project) Watch(ctx context.Context, request mcp.WatchRequest) (any, error) {
+func (p *Project) Watch(ctx context.Context, request WatchRequest) (any, error) {
 	base, head, err := p.checkedComparison(ctx, request.Commit, request.ExpectedBase, false)
 	if err != nil {
 		return nil, err

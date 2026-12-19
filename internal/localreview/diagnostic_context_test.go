@@ -8,8 +8,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-
-	"github.com/ashita-ai/tessera/internal/mcp"
 )
 
 func TestContextUnverifiedMethods(t *testing.T) {
@@ -39,7 +37,7 @@ paths:
 			t.Fatalf("missing sibling coordinates %+v", issue)
 		}
 	}
-	traffic, err := p.Traffic(t.Context(), []mcp.TrafficRow{{Route: "GET /items", Status: 200, Count: 4}}, false)
+	traffic, err := p.Traffic(t.Context(), []TrafficRow{{Route: "GET /items", Status: 200, Count: 4}}, false)
 	if err != nil || traffic.(TrafficReport).Matched != 0 {
 		t.Fatal(err, traffic)
 	}

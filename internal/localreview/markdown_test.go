@@ -524,8 +524,8 @@ func TestMarkdownTruncatesAt24KiBUTF8Safe(t *testing.T) {
 			Routes:    "compared",
 			Callers:   "base_revision",
 		},
-		Total:    60,
-		Unknowns: []string{"Static evidence only.", "Check deployed consumers."},
+		Total:      60,
+		Unknowns:   []string{"Static evidence only.", "Check deployed consumers."},
 		NextAction: "Coordinate migration with all downstream teams.",
 	}
 	for i := range 60 {

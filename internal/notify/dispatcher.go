@@ -9,11 +9,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/netip"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/ashita-ai/tessera/internal/domain"
@@ -36,6 +38,38 @@ type Dispatcher struct {
 	defaultSecret  string
 	allowedDomains []string
 	allowPrivate   bool
+	logger         *slog.Logger
+	sem            chan struct{}
+	wg             sync.WaitGroup
+}
+
+// SetLogger configures structured logging for asynchronous webhook delivery failures.
+func (d *Dispatcher) SetLogger(l *slog.Logger) {
+	if l != nil {
+		d.logger = l
+	}
+}
+
+func (d *Dispatcher) log() *slog.Logger {
+	if d.logger != nil {
+		return d.logger
+	}
+	return slog.Default()
+}
+
+// Close waits for in-flight asynchronous webhook deliveries to finish or ctx to expire.
+func (d *Dispatcher) Close(ctx context.Context) error {
+	done := make(chan struct{})
+	go func() {
+		d.wg.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 // NewDispatcher creates a notification dispatcher.
@@ -81,6 +115,7 @@ func NewDispatcher(st store.Store, defaultSecret string, allowedDomains []string
 		defaultSecret:  defaultSecret,
 		allowedDomains: allowedDomains,
 		allowPrivate:   allowPrivate,
+		sem:            make(chan struct{}, 16),
 	}
 }
 
@@ -126,10 +161,21 @@ func (d *Dispatcher) Emit(ctx context.Context, ev Event, teamIDs []string) {
 	}
 
 	for _, target := range targets {
+		d.wg.Add(1)
 		go func(w domain.WebhookConfig) {
+			defer d.wg.Done()
 			deliverCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 			defer cancel()
-			_ = d.Deliver(deliverCtx, w, ev)
+			select {
+			case d.sem <- struct{}{}:
+				defer func() { <-d.sem }()
+			case <-deliverCtx.Done():
+				d.log().Warn("webhook delivery skipped: concurrency limit saturated", "event", ev.Type, "kind", w.Kind)
+				return
+			}
+			if err := d.Deliver(deliverCtx, w, ev); err != nil {
+				d.log().Warn("webhook delivery failed", "event", ev.Type, "kind", w.Kind, "err", err)
+			}
 		}(target)
 	}
 }

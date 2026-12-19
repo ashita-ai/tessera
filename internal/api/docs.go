@@ -353,7 +353,7 @@ const apiDocsHTML = `<!doctype html>
       <div class="endpoint"><div class="ep-head"><span class="method PATCH">PATCH</span><code class="path">/api/v1/services/{id}</code></div><p class="desc">Update service properties.</p></div>
       <div class="endpoint"><div class="ep-head"><span class="method DELETE">DELETE</span><code class="path">/api/v1/services/{id}</code></div><p class="desc">Soft-delete a service.</p></div>
       <div class="endpoint"><div class="ep-head"><span class="method GET">GET</span><code class="path">/api/v1/services/{id}/interfaces</code></div><p class="desc">List protocol-typed interfaces exposed by a service.</p></div>
-      <div class="endpoint"><div class="ep-head"><span class="method POST">POST</span><code class="path">/api/v1/services/{id}/interfaces</code></div><p class="desc">Create a new interface (<code>openapi</code>, <code>grpc</code>, <code>graphql</code>, <code>asyncapi</code>, <code>json_schema</code>).</p></div>
+      <div class="endpoint"><div class="ep-head"><span class="method POST">POST</span><code class="path">/api/v1/services/{id}/interfaces</code></div><p class="desc">Create a new interface (<code>openapi</code>, <code>grpc</code>, <code>graphql</code>).</p></div>
     </section>
 
     <section id="contracts">

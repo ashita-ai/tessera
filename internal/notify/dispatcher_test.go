@@ -100,3 +100,32 @@ func TestWebhookRejectsRedirect(t *testing.T) {
 		t.Fatalf("redirect response %v, followed %v", err, followed.Load())
 	}
 }
+
+func TestDispatcherCloseWaitsForInFlightDeliveries(t *testing.T) {
+	ctx := t.Context()
+	st, err := sqlstore.Open(ctx, "sqlite://:memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	var completed atomic.Bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(50 * time.Millisecond)
+		completed.Store(true)
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer server.Close()
+	if err := st.CreateWebhook(ctx, &domain.WebhookConfig{URL: server.URL, Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	disp := notify.NewDispatcher(st, "", nil, true)
+	disp.Emit(ctx, notify.Event{Type: "changeset.created"}, nil)
+	closeCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	if err := disp.Close(closeCtx); err != nil {
+		t.Fatalf("Close failed: %v", err)
+	}
+	if !completed.Load() {
+		t.Fatal("expected Close to wait for in-flight delivery completion")
+	}
+}

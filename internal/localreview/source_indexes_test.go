@@ -6,8 +6,6 @@ import (
 	"errors"
 	"strings"
 	"testing"
-
-	"github.com/ashita-ai/tessera/internal/mcp"
 )
 
 func TestPinnedIndexesIndependentOfEntryPoint(t *testing.T) {
@@ -27,7 +25,7 @@ func TestPinnedIndexesIndependentOfEntryPoint(t *testing.T) {
 		}
 		switch first {
 		case "review":
-			_, err = p.Review(ctx, mcp.ReviewRequest{})
+			_, err = p.Review(ctx, ReviewRequest{})
 		case "context":
 			_, err = p.Context(ctx, "", 1, 0)
 		case "impact":

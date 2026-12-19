@@ -3,8 +3,6 @@ package localreview
 import (
 	"strconv"
 	"strings"
-
-	"github.com/ashita-ai/tessera/internal/mcp"
 )
 
 // Count input records before any output filter or pagination. A service
@@ -19,7 +17,7 @@ type ResponseClass struct {
 	Default  int64 `json:"default,omitempty"`
 }
 
-func (c *ResponseCoverage) count(row mcp.TrafficRow, selector string) {
+func (c *ResponseCoverage) count(row TrafficRow, selector string) {
 	if *c == nil {
 		*c = ResponseCoverage{}
 	}

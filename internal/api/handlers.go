@@ -423,7 +423,11 @@ func (s *Server) handleCreateInterface(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if strings.TrimSpace(in.Name) == "" || !in.Protocol.Valid() {
-		writeErr(w, domain.InvalidInput("valid name and protocol (openapi, grpc, graphql, asyncapi, json_schema) are required"))
+		writeErr(w, domain.InvalidInput("valid name and supported protocol (openapi, grpc, graphql) are required"))
+		return
+	}
+	if _, err := s.engines.Get(in.Protocol); err != nil {
+		writeErr(w, domain.InvalidInput("valid name and supported protocol (openapi, grpc, graphql) are required"))
 		return
 	}
 	if in.CompatibilityMode != "" && !in.CompatibilityMode.Valid() {

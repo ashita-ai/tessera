@@ -5,8 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-
-	"github.com/ashita-ai/tessera/internal/mcp"
 )
 
 // PreflightReport is the bounded, single-call response for tessera_preflight.
@@ -63,12 +61,12 @@ type PreflightHistory struct {
 	Note         string             `json:"note,omitempty"`
 }
 
-func (p *Project) Preflight(ctx context.Context, req mcp.PreflightRequest) (any, error) {
+func (p *Project) Preflight(ctx context.Context, req PreflightRequest) (any, error) {
 	return p.Check(ctx, req)
 }
 
 // Check runs the same bounded preflight for CLI and MCP clients.
-func (p *Project) Check(ctx context.Context, req mcp.PreflightRequest) (PreflightReport, error) {
+func (p *Project) Check(ctx context.Context, req PreflightRequest) (PreflightReport, error) {
 	if err := ctx.Err(); err != nil {
 		return PreflightReport{}, err
 	}
@@ -82,7 +80,7 @@ func (p *Project) Check(ctx context.Context, req mcp.PreflightRequest) (Prefligh
 	if limit <= 0 {
 		limit = 5
 	}
-	limit = min(limit, mcp.MaxPreflightResults)
+	limit = min(limit, MaxPreflightResults)
 	if req.File != "" || req.Locations != nil {
 		return p.preflightLocations(ctx, req, limit)
 	}
@@ -117,7 +115,7 @@ func (p *Project) preflightSourceOnly(ctx context.Context, limit int) (Preflight
 	}, nil
 }
 
-func (p *Project) preflightReview(ctx context.Context, req mcp.PreflightRequest, report *Report, limit int) (PreflightReport, error) {
+func (p *Project) preflightReview(ctx context.Context, req PreflightRequest, report *Report, limit int) (PreflightReport, error) {
 	brief, err := report.Brief(BriefPage{historyCommit: req.Commit, Limit: limit}, false)
 	if err != nil {
 		return PreflightReport{}, err

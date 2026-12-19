@@ -15,7 +15,6 @@ import (
 	"github.com/ashita-ai/tessera/internal/discovery"
 	"github.com/ashita-ai/tessera/internal/domain"
 	"github.com/ashita-ai/tessera/internal/engine/openapi"
-	"github.com/ashita-ai/tessera/internal/mcp"
 	"github.com/ashita-ai/tessera/internal/sourcefs"
 )
 
@@ -24,10 +23,10 @@ const directoryScopeNote = "Current files only. Reviews and watches require a Gi
 const workspaceScopeNote = "Current files across the selected inputs, including untracked source. Use the exact returned paths. Git comparisons require a single checkout."
 
 type CheckoutContext struct {
-	HTTPRoutes    *HTTPRouteCoverage       `json:"http_routes,omitempty"`
-	Next          *mcp.RouteContextRequest `json:"next_arguments,omitempty"`
-	Preflight     *TrafficPreflight        `json:"preflight_arguments,omitempty"`
-	OmittedSites  int                      `json:"omitted_locations,omitempty"`
+	HTTPRoutes    *HTTPRouteCoverage   `json:"http_routes,omitempty"`
+	Next          *RouteContextRequest `json:"next_arguments,omitempty"`
+	Preflight     *TrafficPreflight    `json:"preflight_arguments,omitempty"`
+	OmittedSites  int                  `json:"omitted_locations,omitempty"`
 	responseCodes map[routeIdentity][]string
 	Scope         string          `json:"scope"`
 	Commit        string          `json:"commit,omitempty"`

@@ -6,8 +6,6 @@ import (
 	"reflect"
 	"strings"
 	"testing"
-
-	"github.com/ashita-ai/tessera/internal/mcp"
 )
 
 func TestLocalReviewReusesOnlyTheLastPinnedPairAndPolicy(t *testing.T) {
@@ -28,7 +26,7 @@ func TestLocalReviewReusesOnlyTheLastPinnedPairAndPolicy(t *testing.T) {
 	}
 	read := func(commit, id string, freeze bool) Brief {
 		t.Helper()
-		result, err := project.Review(t.Context(), mcp.ReviewRequest{Commit: commit, FindingID: id, Limit: 1, Freeze: freeze})
+		result, err := project.Review(t.Context(), ReviewRequest{Commit: commit, FindingID: id, Limit: 1, Freeze: freeze})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -45,10 +43,10 @@ func TestLocalReviewReusesOnlyTheLastPinnedPairAndPolicy(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if _, err = project.Review(ctx, mcp.ReviewRequest{Limit: 1}); !errors.Is(err, context.Canceled) {
+	if _, err = project.Review(ctx, ReviewRequest{Limit: 1}); !errors.Is(err, context.Canceled) {
 		t.Fatalf("served a canceled request: %v", err)
 	}
-	if _, err = project.Review(t.Context(), mcp.ReviewRequest{Commit: head, Limit: 1}); err == nil {
+	if _, err = project.Review(t.Context(), ReviewRequest{Commit: head, Limit: 1}); err == nil {
 		t.Fatal("cached result bypassed history selection")
 	}
 	if b := read("", "", true); !b.Freeze || b.Gate != "fail" || project.pinnedReview == stored {
@@ -80,7 +78,7 @@ func TestLocalReviewRereadsWorkingTreeEvenWhenFrozen(t *testing.T) {
 	for _, freeze := range []bool{false, true} {
 		for _, body := range []string{callerSpec, "openapi: 3.0.3\npaths: {}\n", callerSpec} {
 			p.write(file, body)
-			got, err := project.Review(t.Context(), mcp.ReviewRequest{Limit: 1, Freeze: freeze})
+			got, err := project.Review(t.Context(), ReviewRequest{Limit: 1, Freeze: freeze})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -121,7 +119,7 @@ func TestExpectedBaseWithMovingHead(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	req := mcp.ReviewRequest{ExpectedBase: old, Freeze: true, Limit: 1}
+	req := ReviewRequest{ExpectedBase: old, Freeze: true, Limit: 1}
 	p.write("note", "two")
 	next := p.save()
 	if _, err = project.Review(t.Context(), req); err == nil || project.frozenBase != "" {
@@ -165,7 +163,7 @@ func TestReviewContinuationRejectsStalePages(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	review := func(req mcp.ReviewRequest) Brief {
+	review := func(req ReviewRequest) Brief {
 		t.Helper()
 		raw, err := project.Review(t.Context(), req)
 		if err != nil {
@@ -175,7 +173,7 @@ func TestReviewContinuationRejectsStalePages(t *testing.T) {
 	}
 	change := strings.NewReplacer(`"item"`, `"amount"`, `"id"`, `"key"`).Replace(responseWriterFixture)
 	p.write(src, change)
-	req := mcp.PreflightRequest{Limit: 1, Freeze: true, ExpectedBase: base}
+	req := PreflightRequest{Limit: 1, Freeze: true, ExpectedBase: base}
 	first := runPreflight(t, project, req).Review
 	if first.ReviewID == "" || first.NextArguments == nil || first.NextArguments.ExpectedReview != first.ReviewID || first.NextArguments.ExpectedBase != base || !first.NextArguments.Freeze || first.NextArguments.Offset != 1 {
 		t.Fatalf("continuation %+v", first)
@@ -189,11 +187,11 @@ func TestReviewContinuationRejectsStalePages(t *testing.T) {
 	if loc == nil || loc.ReviewID != first.ReviewID {
 		t.Fatalf("location %+v", loc)
 	}
-	detail := review(mcp.ReviewRequest{FindingID: first.Findings[0].ID, Limit: 1, Freeze: true, ExpectedReview: loc.ReviewID})
+	detail := review(ReviewRequest{FindingID: first.Findings[0].ID, Limit: 1, Freeze: true, ExpectedReview: loc.ReviewID})
 	if detail.NextArguments == nil || detail.NextArguments.FindingID != first.Findings[0].ID || len(review(*detail.NextArguments).Findings[0].Evidence) != 1 {
 		t.Fatalf("detail %+v", detail)
 	}
-	checkStale := func(req mcp.ReviewRequest) {
+	checkStale := func(req ReviewRequest) {
 		t.Helper()
 		raw, err := project.Review(t.Context(), req)
 		if raw != nil || err == nil || !strings.Contains(err.Error(), "expected_review mismatch") {
@@ -209,7 +207,7 @@ func TestReviewContinuationRejectsStalePages(t *testing.T) {
 	p.write(src, change)
 	head := p.save()
 	project.listed[head] = base
-	historical := review(mcp.ReviewRequest{Commit: head, Limit: 1, Freeze: true})
+	historical := review(ReviewRequest{Commit: head, Limit: 1, Freeze: true})
 	if historical.ReviewID == first.ReviewID || historical.NextArguments.Commit != head || review(*historical.NextArguments).Head != head {
 		t.Fatalf("history %+v", historical)
 	}

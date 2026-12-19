@@ -8,7 +8,6 @@ import (
 
 	"github.com/ashita-ai/tessera/internal/discovery"
 	"github.com/ashita-ai/tessera/internal/domain"
-	"github.com/ashita-ai/tessera/internal/mcp"
 )
 
 func TestRouteContextCoverageGaps(t *testing.T) {
@@ -37,7 +36,7 @@ func routes() { mux.HandleFunc("GET /books", list) }`)
 				f.write("services/catalog/another.yaml", tc.second)
 			}
 			p := &Project{dir: f.dir, sourceOnly: true}
-			raw, err := p.RouteContext(t.Context(), mcp.RouteContextRequest{Coverage: "unverified", Limit: 5})
+			raw, err := p.RouteContext(t.Context(), RouteContextRequest{Coverage: "unverified", Limit: 5})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -86,8 +85,8 @@ func TestRouteCoverageBoundedPreflight(t *testing.T) {
 	src.WriteString("}")
 	f.write("services/catalog/routes.go", src.String())
 	p := &Project{dir: f.dir, sourceOnly: true}
-	req := mcp.RouteContextRequest{Coverage: "all", CallerCheck: "missing", Query: "ITEMS", Limit: 10}
-	page := func(req mcp.RouteContextRequest) CheckoutContext {
+	req := RouteContextRequest{Coverage: "all", CallerCheck: "missing", Query: "ITEMS", Limit: 10}
+	page := func(req RouteContextRequest) CheckoutContext {
 		t.Helper()
 		raw, err := p.RouteContext(t.Context(), req)
 		if err != nil {
@@ -96,7 +95,7 @@ func TestRouteCoverageBoundedPreflight(t *testing.T) {
 		return raw.(CheckoutContext)
 	}
 	first := page(req)
-	if first.TotalMatches != 12 || first.Preflight == nil || len(first.Preflight.Locations) != mcp.MaxPreflightLocations || first.OmittedSites != 2 || first.Next == nil || first.Next.Query != req.Query || first.Next.Offset != 10 || first.Next.CallerCheck != "missing" {
+	if first.TotalMatches != 12 || first.Preflight == nil || len(first.Preflight.Locations) != MaxPreflightLocations || first.OmittedSites != 2 || first.Next == nil || first.Next.Query != req.Query || first.Next.Offset != 10 || first.Next.CallerCheck != "missing" {
 		t.Fatal(first)
 	}
 	last := page(*first.Next)
@@ -124,7 +123,7 @@ class Books:
         return self.api_client.param_serialize(method="GET", resource_path="/books/{id}")
 `)
 	p := &Project{dir: f.dir, sourceOnly: true}
-	raw, err := p.RouteContext(t.Context(), mcp.RouteContextRequest{Coverage: "matched", CallerCheck: "missing", Limit: 5})
+	raw, err := p.RouteContext(t.Context(), RouteContextRequest{Coverage: "matched", CallerCheck: "missing", Limit: 5})
 	if err != nil {
 		t.Fatal(err)
 	}

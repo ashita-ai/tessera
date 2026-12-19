@@ -5,8 +5,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-
-	"github.com/ashita-ai/tessera/internal/mcp"
 )
 
 func TestImportedRequestFromVue(t *testing.T) {
@@ -48,7 +46,7 @@ async function load(){ await shop.list(); }`)
 	if err != nil {
 		t.Fatal(err)
 	}
-	req := mcp.PreflightRequest{ExpectedBase: base, Locations: []mcp.SourceLocation{
+	req := PreflightRequest{ExpectedBase: base, Locations: []SourceLocation{
 		{File: view, Line: 5}, {File: view, Line: 6}, {File: detail, Line: 3}, {File: view, Line: 1},
 	}}
 	check := func(r PreflightReport) {
@@ -83,7 +81,7 @@ async function load(){ await shop.list(); }`)
 	if out.Locations[0].Impact.Total != 0 {
 		t.Fatalf("stale invocation %+v", out.Locations[0])
 	}
-	w, err := project.Watch(t.Context(), mcp.WatchRequest{ExpectedBase: base, Service: "catalog", Operation: "GET /items", ControlOperation: "GET /items/{id}"})
+	w, err := project.Watch(t.Context(), WatchRequest{ExpectedBase: base, Service: "catalog", Operation: "GET /items", ControlOperation: "GET /items/{id}"})
 	if err != nil {
 		t.Fatal(err)
 	}

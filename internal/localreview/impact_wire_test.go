@@ -6,8 +6,6 @@ import (
 	"strings"
 	"testing"
 	"testing/fstest"
-
-	"github.com/ashita-ai/tessera/internal/mcp"
 )
 
 func TestImpactWireStructAndPathConstant(t *testing.T) {
@@ -196,7 +194,7 @@ type internalOnly struct {
 }
 `, `json:"amount"`, `json:"total_cents"`, 1))
 
-	pre := runPreflight(t, project, mcp.PreflightRequest{File: "wire/spec.go", Line: 5})
+	pre := runPreflight(t, project, PreflightRequest{File: "wire/spec.go", Line: 5})
 	if pre.Impact == nil || pre.Impact.Status != "located" || pre.Impact.Total != 1 {
 		t.Fatalf("preflight impact on wire/spec.go: %+v", pre.Impact)
 	}
@@ -366,7 +364,7 @@ func SendBatch(env wire.BatchEnvelope) error {
 	// Direct test of indexGoWireDefsForFile with >300 unrelated route files in aaa/ proves
 	// target-dir-first + ImportsOnly fast-path finds zzz/wire without alphabetical starvation.
 	memFS := fstest.MapFS{
-		"go.mod": {Data: []byte("module example.test/big\ngo 1.24\n")},
+		"go.mod":            {Data: []byte("module example.test/big\ngo 1.24\n")},
 		"zzz/wire/types.go": {Data: []byte("package wire\n\ntype Inner struct {\n\tFoo string\n}\n\ntype Outer struct {\n\tInner Inner\n}\n")},
 		"zzz/wire/paths.go": {Data: []byte("package wire\n\nconst SpecPath = \"/v1/spec\"\n")},
 		"zzz/server/handler.go": {Data: []byte(`package server

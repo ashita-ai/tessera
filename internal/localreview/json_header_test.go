@@ -2,8 +2,6 @@ package localreview
 
 import (
 	"testing"
-
-	"github.com/ashita-ai/tessera/internal/mcp"
 )
 
 func TestJSONDictionaryAndContractReview(t *testing.T) {
@@ -45,12 +43,12 @@ paths:
 	if err != nil {
 		t.Fatal(err)
 	}
-	b := runPreflight(t, project, mcp.PreflightRequest{ExpectedBase: base}).Review
+	b := runPreflight(t, project, PreflightRequest{ExpectedBase: base}).Review
 	if b.Gate != "fail" || len(b.Findings) != 1 || b.Findings[0].Watch == nil || b.Findings[0].Operation != "QUERY /books" {
 		t.Fatalf("%+v", b)
 	}
 	w := b.Findings[0].Watch
-	result, err := project.Watch(t.Context(), mcp.WatchRequest{ExpectedBase: w.ExpectedBase, ExpectedHead: w.ExpectedHead, Service: w.Service, SpecPath: w.SpecPath, Operation: w.Operation, ControlOperation: "GET /books"})
+	result, err := project.Watch(t.Context(), WatchRequest{ExpectedBase: w.ExpectedBase, ExpectedHead: w.ExpectedHead, Service: w.Service, SpecPath: w.SpecPath, Operation: w.Operation, ControlOperation: "GET /books"})
 	if err != nil {
 		t.Fatal(err)
 	}

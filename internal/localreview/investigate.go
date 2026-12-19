@@ -13,7 +13,6 @@ import (
 	"unicode"
 
 	"github.com/ashita-ai/tessera/internal/discovery"
-	"github.com/ashita-ai/tessera/internal/mcp"
 )
 
 // A plan is a pre-edit investigation. It must not predict a gate or convert
@@ -105,7 +104,7 @@ const requestLiteralNote = "Literal keys can change in wrappers and serializatio
 
 var planFieldName = regexp.MustCompile(`^[A-Za-z_$][A-Za-z_$0-9-]{0,127}$`)
 
-func validatePlan(req mcp.PlanRequest) error {
+func validatePlan(req PlanRequest) error {
 	if req.History && req.Operation == "" {
 		return errors.New("choose an exact operation before requesting history")
 	}
@@ -138,7 +137,7 @@ func validatePlan(req mcp.PlanRequest) error {
 	return nil
 }
 
-func (p *Project) Investigate(ctx context.Context, req mcp.PlanRequest) (any, error) {
+func (p *Project) Investigate(ctx context.Context, req PlanRequest) (any, error) {
 	if err := validatePlan(req); err != nil {
 		return nil, err
 	}
@@ -235,7 +234,7 @@ func planPage[T any](all []T, offset, limit int) ([]T, int) {
 
 // Match all significant words. Free text yields choices even if there is
 // only one candidate. Never apply an edit or bind to a guessed operation.
-func planMatches(index *impactIndex, req mcp.PlanRequest) []*ImpactHit {
+func planMatches(index *impactIndex, req PlanRequest) []*ImpactHit {
 	var terms []string
 	for _, word := range strings.FieldsFunc(strings.ToLower(req.Query), func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) }) {
 		switch word {
@@ -271,7 +270,7 @@ func planMatches(index *impactIndex, req mcp.PlanRequest) []*ImpactHit {
 
 // A field-only search cannot rely on a fuzzy string hit. Look up the
 // exact key in each direction separately. A writer is not a reader.
-func fieldEvidence(h *ImpactHit, req mcp.PlanRequest) []string {
+func fieldEvidence(h *ImpactHit, req PlanRequest) []string {
 	if req.Change == "change_message_field" {
 		if h.queueField(req.Field) == nil {
 			return nil
@@ -395,7 +394,7 @@ func planChoice(h *ImpactHit) PlanChoice {
 	return choice
 }
 
-func (out *ChangePlan) populate(ctx context.Context, p *Project, req mcp.PlanRequest, h *ImpactHit) {
+func (out *ChangePlan) populate(ctx context.Context, p *Project, req PlanRequest, h *ImpactHit) {
 	t := &PlanTarget{PlanChoice: planChoice(h)}
 	out.Target = t
 	// An unrelated error in the document can block a unique local source

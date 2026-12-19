@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"github.com/ashita-ai/tessera/internal/domain"
-	"github.com/ashita-ai/tessera/internal/mcp"
 )
 
 type roundTripFunc func(*http.Request) (*http.Response, error)
@@ -650,7 +649,7 @@ func TestServerBridgeEnrichesRemovedRouteImpactContextAndPreflight(t *testing.T)
 	}
 
 	// First Review fails server lookup -> must NOT pin the failed report in pinnedReview!
-	firstRaw, err := proj.Review(t.Context(), mcp.ReviewRequest{Limit: 5})
+	firstRaw, err := proj.Review(t.Context(), ReviewRequest{Limit: 5})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -664,7 +663,7 @@ func TestServerBridgeEnrichesRemovedRouteImpactContextAndPreflight(t *testing.T)
 
 	// Now server recovers -> second Review re-queries and enriches REGISTRATION_MISSING!
 	failFirst.Store(false)
-	secondRaw, err := proj.Review(t.Context(), mcp.ReviewRequest{Limit: 5})
+	secondRaw, err := proj.Review(t.Context(), ReviewRequest{Limit: 5})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -713,7 +712,7 @@ func TestServerBridgeEnrichesRemovedRouteImpactContextAndPreflight(t *testing.T)
 	}
 
 	// Preflight automatically carries server enrichment for both impact and review.
-	pfRaw, err := proj.Preflight(t.Context(), mcp.PreflightRequest{File: "services/orders/openapi.yaml", Line: 4})
+	pfRaw, err := proj.Preflight(t.Context(), PreflightRequest{File: "services/orders/openapi.yaml", Line: 4})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -728,7 +727,7 @@ func TestServerBridgeEnrichesRemovedRouteImpactContextAndPreflight(t *testing.T)
 	// The spec and its control share a producer. Fetch its live dependencies
 	// once, and keep the observed order reader off the health check.
 	start := lookups.Load()
-	batch := runPreflight(t, proj, mcp.PreflightRequest{Locations: []mcp.SourceLocation{{File: "services/orders/openapi.yaml", Line: 4}, {File: routeFile, Line: 1}}})
+	batch := runPreflight(t, proj, PreflightRequest{Locations: []SourceLocation{{File: "services/orders/openapi.yaml", Line: 4}, {File: routeFile, Line: 1}}})
 	if n := lookups.Load() - start; n != 1 || batch.ServerStatus == nil || batch.ServerStatus.ProducersQueried != 1 || batch.ServerStatus.Status != "ok" {
 		t.Fatalf("batch lookups=%d status=%+v", n, batch.ServerStatus)
 	}
@@ -815,7 +814,7 @@ func TestServerBridgeScopesBeforeTruncationAndPinsHiddenRows(t *testing.T) {
 		t.Fatal(err)
 	}
 	proj.WithServer(cfg)
-	req := mcp.PlanRequest{Operation: op, Service: "orders", Change: "remove_operation", Limit: 5}
+	req := PlanRequest{Operation: op, Service: "orders", Change: "remove_operation", Limit: 5}
 	plan := func() ChangePlan {
 		t.Helper()
 		value, err := proj.Investigate(t.Context(), req)
@@ -972,7 +971,7 @@ func TestPinnedReviewRefreshesConsumerEvidence(t *testing.T) {
 	proj.WithServer(cfg)
 	review := func() Brief {
 		t.Helper()
-		r, err := proj.Review(t.Context(), mcp.ReviewRequest{Limit: 5})
+		r, err := proj.Review(t.Context(), ReviewRequest{Limit: 5})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -991,23 +990,23 @@ func TestPinnedReviewRefreshesConsumerEvidence(t *testing.T) {
 	if proj.pinnedReview != cached || cached.ServerScan != nil || len(cached.Files[0].ServerConsumers) != 0 {
 		t.Fatal("server data entered the Git comparison cache")
 	}
-	if _, err := proj.Review(t.Context(), mcp.ReviewRequest{ExpectedReview: initial.ReviewID}); err == nil || !strings.Contains(err.Error(), "expected_review mismatch") {
+	if _, err := proj.Review(t.Context(), ReviewRequest{ExpectedReview: initial.ReviewID}); err == nil || !strings.Contains(err.Error(), "expected_review mismatch") {
 		t.Fatal(err)
 	}
-	if _, err := proj.Repair(t.Context(), mcp.RepairRequest{ExpectedReview: initial.ReviewID}); err == nil || !strings.Contains(err.Error(), "expected_review mismatch") {
+	if _, err := proj.Repair(t.Context(), RepairRequest{ExpectedReview: initial.ReviewID}); err == nil || !strings.Contains(err.Error(), "expected_review mismatch") {
 		t.Fatal(err)
 	}
 
 	// A single preflight compares the pinned diff and traces the head file.
 	// Both uses must share the same GET, even on a refresh failure.
 	before := reads
-	pf := runPreflight(t, proj, mcp.PreflightRequest{File: file, Line: 4})
+	pf := runPreflight(t, proj, PreflightRequest{File: file, Line: 4})
 	if reads-before != 1 || pf.MatchedReview == nil || pf.MatchedReview.ReviewID != active.ReviewID || pf.Impact == nil || len(pf.Impact.Results[0].ServerConsumers) != 1 {
 		t.Fatal(reads-before, pf)
 	}
 	unavailable = true
 	before = reads
-	failed := runPreflight(t, proj, mcp.PreflightRequest{File: file, Line: 4})
+	failed := runPreflight(t, proj, PreflightRequest{File: file, Line: 4})
 	raw, _ := json.Marshal(failed)
 	if reads-before != 1 || failed.MatchedReview.Coverage.ServerConsumers != "failed" || failed.Impact.ServerStatus.Status != "failed" || bytes.Contains(raw, []byte("billing")) || bytes.Contains(raw, []byte("private marker")) {
 		t.Fatalf("%d %s", reads-before, raw)

@@ -23,6 +23,9 @@ func newWatchCmd() *cobra.Command {
 			if len(args) == 1 {
 				dir = args[0]
 			}
+			if cmd.Flags().Changed("base") && strings.TrimSpace(base) == "" {
+				return errors.New("--base requires a local Git revision")
+			}
 			if cmd.Flags().Changed("head") && strings.TrimSpace(head) == "" {
 				return errors.New("--head requires a local Git revision")
 			}

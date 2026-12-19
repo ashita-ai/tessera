@@ -3,8 +3,6 @@ package localreview
 import (
 	"strings"
 	"testing"
-
-	"github.com/ashita-ai/tessera/internal/mcp"
 )
 
 func TestNewReaderAgainstOldWriter(t *testing.T) {
@@ -29,7 +27,7 @@ fetch("/items")`
 	const old = `"item": 42,`
 	updated := strings.Replace(responseWriterFixture, old, old+"\n\t\t\"product\":42,", 1)
 	p.write(server, updated)
-	req := mcp.PreflightRequest{Freeze: true, ExpectedBase: base, Locations: []mcp.SourceLocation{
+	req := PreflightRequest{Freeze: true, ExpectedBase: base, Locations: []SourceLocation{
 		{File: client, Line: 5}, {File: client, Line: 4}, {File: client, Line: 7}, {File: server, Line: 10},
 	}}
 	assertClean := func() {
@@ -60,7 +58,7 @@ fetch("/items")`
 		}
 	}
 	for _, mode := range []string{"any", "breaking"} {
-		raw, err := project.Watch(t.Context(), mcp.WatchRequest{ExpectedBase: base, Service: f.Watch.Service, Operation: f.Watch.Operation, ControlOperation: "GET /items", Mode: mode})
+		raw, err := project.Watch(t.Context(), WatchRequest{ExpectedBase: base, Service: f.Watch.Service, Operation: f.Watch.Operation, ControlOperation: "GET /items", Mode: mode})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -74,7 +72,7 @@ fetch("/items")`
 	if err != nil {
 		t.Fatal(err)
 	}
-	h := runPreflight(t, clean, mcp.PreflightRequest{}).RecentHistory
+	h := runPreflight(t, clean, PreflightRequest{}).RecentHistory
 	if h == nil || len(h.Entries) != 1 || h.Entries[0].Head != head || h.Entries[0].NewReads != 1 || h.Entries[0].Example.FindingID != f.ID {
 		t.Fatalf("history %+v", h)
 	}
@@ -104,7 +102,7 @@ func TestExistingReaderDoesNotBecomeNewWhenKeyArrives(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	report := runPreflight(t, project, mcp.PreflightRequest{Freeze: true})
+	report := runPreflight(t, project, PreflightRequest{Freeze: true})
 	if report.Review.Coverage.NewReads != 0 || report.Gate != "pass" {
 		t.Fatalf("existing read %+v", report.Review)
 	}

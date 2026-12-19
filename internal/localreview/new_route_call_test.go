@@ -3,8 +3,6 @@ package localreview
 import (
 	"strings"
 	"testing"
-
-	"github.com/ashita-ai/tessera/internal/mcp"
 )
 
 func TestNewRouteCall(t *testing.T) {
@@ -24,13 +22,13 @@ func TestNewRouteCall(t *testing.T) {
 		t.Fatal(err)
 	}
 	p.write(src, routes+added)
-	if out := runPreflight(t, project, mcp.PreflightRequest{Freeze: true}); out.Review.Coverage.NewCalls != 0 || out.Gate != "pass" {
+	if out := runPreflight(t, project, PreflightRequest{Freeze: true}); out.Review.Coverage.NewCalls != 0 || out.Gate != "pass" {
 		t.Fatalf("server-only %+v", out.Review)
 	}
 	p.write(client, updated)
 	var id string
 	for _, freeze := range []bool{false, true} {
-		out := runPreflight(t, project, mcp.PreflightRequest{File: client, Line: 1, ExpectedBase: base, Freeze: freeze})
+		out := runPreflight(t, project, PreflightRequest{File: client, Line: 1, ExpectedBase: base, Freeze: freeze})
 		m := out.MatchedReview
 		if out.Gate != "pass" || m == nil || m.MatchedTotal != 1 || m.Coverage.NewCalls != 1 || m.Coverage.Breaking != 0 {
 			t.Fatalf("caller %+v %+v", out, m)
@@ -44,13 +42,13 @@ func TestNewRouteCall(t *testing.T) {
 		if c == nil || c.Registration != src+":3" || c.Call != client+":1" || c.Producer != "catalog" || c.Consumer != "storefront" {
 			t.Fatalf("candidate %+v", c)
 		}
-		other := runPreflight(t, project, mcp.PreflightRequest{File: client, Line: 2, Freeze: freeze})
+		other := runPreflight(t, project, PreflightRequest{File: client, Line: 2, Freeze: freeze})
 		if other.MatchedReview.MatchedTotal != 0 {
 			t.Fatalf("control %+v", other.MatchedReview)
 		}
 	}
 	for _, mode := range []string{"any", "breaking"} {
-		raw, err := project.Watch(t.Context(), mcp.WatchRequest{Mode: mode, Service: "catalog", Operation: "GET /search/page", ControlOperation: "GET /items", ExpectedBase: base})
+		raw, err := project.Watch(t.Context(), WatchRequest{Mode: mode, Service: "catalog", Operation: "GET /search/page", ControlOperation: "GET /items", ExpectedBase: base})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -64,11 +62,11 @@ func TestNewRouteCall(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	history := runPreflight(t, clean, mcp.PreflightRequest{}).RecentHistory
+	history := runPreflight(t, clean, PreflightRequest{}).RecentHistory
 	if history == nil || len(history.Entries) != 1 || history.Entries[0].NewCalls != 1 || history.Entries[0].Example.FindingID != id {
 		t.Fatalf("history %+v", history)
 	}
-	replay := runPreflight(t, clean, mcp.PreflightRequest{Commit: head, Freeze: true, ExpectedBase: base})
+	replay := runPreflight(t, clean, PreflightRequest{Commit: head, Freeze: true, ExpectedBase: base})
 	if replay.Gate != "pass" || replay.Review.Coverage.NewCalls != 1 || replay.Review.Findings[0].ID != id || !strings.Contains(replay.Review.Markdown(), src+":3") {
 		t.Fatalf("replay %+v", replay.Review)
 	}

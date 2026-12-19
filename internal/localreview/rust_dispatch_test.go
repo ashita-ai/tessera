@@ -5,8 +5,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-
-	"github.com/ashita-ai/tessera/internal/mcp"
 )
 
 func TestRustPathChecks(t *testing.T) {
@@ -60,7 +58,7 @@ fn main() {
 	p.sourceOnly = true
 	plan := func(query, operation string) ChangePlan {
 		t.Helper()
-		report, err := p.Investigate(t.Context(), mcp.PlanRequest{Change: "remove_operation", Query: query, Operation: operation})
+		report, err := p.Investigate(t.Context(), PlanRequest{Change: "remove_operation", Query: query, Operation: operation})
 		if err != nil {
 			t.Fatal(err)
 		}
