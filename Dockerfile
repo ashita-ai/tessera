@@ -7,13 +7,16 @@ COPY frontend/ ./
 RUN npm run build
 
 FROM golang:1.26-alpine AS go-builder
+ARG VERSION=2.0.0-dev
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
 COPY cmd/ ./cmd/
 COPY internal/ ./internal/
 COPY --from=ui-builder /src/internal/ui/dist ./internal/ui/dist
-RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/tessera ./cmd/tessera
+RUN CGO_ENABLED=0 go build -trimpath -buildvcs=false \
+    -ldflags="-s -w -X github.com/ashita-ai/tessera/internal/config.Version=${VERSION}" \
+    -o /out/tessera ./cmd/tessera
 
 FROM alpine:3.23 AS runtime
 RUN apk add --no-cache ca-certificates tzdata git \

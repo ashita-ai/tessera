@@ -1,5 +1,7 @@
 .git
 **/node_modules
+frontend/browser
+frontend/tests
 internal/ui/dist
 bin/*
 !bin/release/
