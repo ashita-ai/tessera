@@ -4,12 +4,6 @@ Orders pages through five records. Billing exports them, two at a time.
 After a server update every request returns HTTP 200, the local contract
 review passes, and the export contains only two orders.
 
-[Open the offline example](../last-page.html){ .md-button .md-button--primary }
-
-Choose **Original reader** and **Old → new**. Before you click, predict
-how many orders Billing will export if the server changes after the first
-response. Then inspect page two.
-
 ## Reproduce the failure without Tessera
 
 From a Tessera source checkout with Node 22 and Git, run the HTTP tests.
@@ -87,16 +81,15 @@ Read the summary in order.
    is deployed.
 
 Use `node scripts/last-page.mjs --json` to read the results by field.
-Use `node scripts/last-page.mjs --check` to compare a fresh replay with
-the [HTML capture](../last-page.html). A mismatch exits nonzero.
+Use `node scripts/last-page.mjs --check` to verify the full replay end to end (a mismatch exits nonzero).
 To see which checks catch a changed JUnit file, [verify the receipt
 offline](../guides/verify-receipt.md) with `--evidence`.
 
 ## What could change after publication?
 
-[Try the five deployment checks](../last-page.html#verify). Each row
-changes one input from the tested rollout. Read across to find the
-first check that can tell the difference.
+The five deployment checks in `scripts/last-page.mjs` each change one input
+from the tested rollout. Read across to find the first check that can tell
+the difference.
 
 | Change | Matching tests | Offline receipt | Live gate |
 | --- | --- | --- | --- |

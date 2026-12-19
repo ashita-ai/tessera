@@ -6,7 +6,7 @@
 |---|---|
 | A local repository | `tessera explore .` (browser map) or `tessera preflight` (terminal report) |
 | A coding agent (Claude Code, Cursor, Codex) | `tessera init .` or `tessera mcp --local . --print-config` |
-| No project handy | `tessera demo` (sample approval flow) or [try an interactive browser demo](../walkthroughs/index.md) |
+| No project handy | `tessera demo` (sample approval flow) |
 
 ---
 
@@ -109,7 +109,7 @@ Press Ctrl+C to stop the demo and discard its in-memory SQLite database.
 
 ## Next Steps
 
-- [Walkthroughs & interactive browser demos](../walkthroughs/index.md) — Investigate real failure modes in Bookshop, Apache Airflow, Shipping, and Missing Orders.
+- [Bookshop walkthrough](first-review.md) — Trace a breaking response change through CLI, browser map, and MCP.
 - [MCP for AI Agents](../guides/mcp-agents.md) — Connect Claude Code, Cursor, Antigravity, or Codex.
 - [CI/CD & PR Gates](../guides/ci-cd.md) — Add the zero-server GitHub Action, operation watches, or server-backed publishing.
 - [OpenTelemetry Setup](../guides/otel-setup.md) — Combine static maps with live production traffic.

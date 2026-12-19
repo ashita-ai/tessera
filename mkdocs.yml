@@ -83,8 +83,7 @@ nav:
     - Installation: getting-started/installation.md
     - Quickstart: getting-started/quickstart.md
     - Configuration: getting-started/configuration.md
-  - Walkthroughs & Labs:
-    - Interactive Demos & Labs: walkthroughs/index.md
+  - Walkthroughs:
     - Bookshop (Breaking Change): getting-started/first-review.md
     - Apache Airflow (Real Codebase): getting-started/airflow.md
     - Shipping (Strict Go Readers): getting-started/express.md

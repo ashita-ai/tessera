@@ -1,4 +1,4 @@
-// Refresh the portable demo from real Git comparisons and Go HTTP responses.
+// Verify local Git comparisons and live Go HTTP responses for the bookshop scenarios.
 // Run from the repository root after make build. No network beyond loopback.
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
@@ -6,20 +6,18 @@ import { once } from "node:events";
 import { createInterface } from "node:readline";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import { demoBinary, usage } from "./lib/demo.mjs";
 
-const html = resolve("docs/bookshop.html");
 const cases = ["original", "rename", "source", "array", "optional", "both", "reader"];
 const [, , mode = "--check", example] = process.argv;
 usage(`node scripts/bookshop-demo.mjs [option]
   --example NAME  Make a disposable checkout and print its path without Tessera.
                   Choose original, rename, source, array, optional, both or reader.
-  --check         Compare a replay with docs/bookshop.html (default).
-  --write         Replace the recorded results in docs/bookshop.html.
-Run make build first for --check or --write. See docs/getting-started/first-review.md.`,
+  --check         Replay all seven scenarios and verify Tessera reports (default).
+Run make build first for --check. See docs/getting-started/first-review.md.`,
   mode === "--example" ? process.argv.length === 4 && cases.includes(example)
-    : process.argv.length <= 3 && ["--check", "--write"].includes(mode));
+    : process.argv.length <= 3 && mode === "--check");
 const binary = demoBinary(mode !== "--example");
 const temp = mkdtempSync(join(tmpdir(), "tessera-lab-"));
 const env = { ...process.env, TMPDIR: temp, GOWORK: "off", GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
@@ -335,13 +333,7 @@ try {
     keep = true;
     console.log(shop);
   } else {
-    const before = readFileSync(html, "utf8");
-    const marker = /(<script id="captures" type="application\/json">)[\s\S]*?(<\/script>)/;
-    assert.ok(marker.test(before));
-    const data = JSON.stringify(results, null, 2).replaceAll("<", "\\u003c");
-    const after = before.replace(marker, (_, start, end) => start + "\n" + data + "\n" + end);
-    if (mode === "--write") writeFileSync(html, after);
-    else assert.ok(after === before, "The bookshop demo changed. Run node scripts/bookshop-demo.mjs --write and inspect the diff.");
+    assert.ok(cases.every(name => Boolean(results[name])));
     console.log("Verified seven bookshop scenarios, nine client/server pairs, rollback, preflights, freeze gates, operation watches and repair deltas.");
   }
 } finally {

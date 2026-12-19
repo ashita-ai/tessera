@@ -6,7 +6,6 @@ Tessera maps service calls across code, API contracts, and live traffic so devel
 
 [Quickstart](getting-started/quickstart.md){ .md-button .md-button--primary }
 [Install Tessera](getting-started/installation.md){ .md-button }
-[Try Interactive Demos](walkthroughs/index.md){ .md-button }
 
 ---
 
@@ -36,18 +35,6 @@ tessera mcp --local . --print-config
 ```
 
 Want to see a full team approval workflow without any repository? Run `tessera demo`.
-
----
-
-## Try an Interactive Demo (No Install)
-
-These walkthroughs run completely offline in your browser using outputs captured from the real Tessera binary:
-
-| Scenario | What Happened | Try It |
-|---|---|---|
-| **Blank storefront titles** | A renamed/omitted JSON field broke a TypeScript client even when HTTP returned 200. | [Bookshop demo](bookshop.html) |
-| **Strict reader failure** | An additive optional field passed OpenAPI diff review and broke a strict reader. | [Rolling release demo](release.html) |
-| **Silent partial export** | All requests returned 200 with an unchanged spec, yet 3 of 5 orders vanished mid-rollout. | [Missing orders demo](last-page.html) |
 
 ---
 

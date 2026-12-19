@@ -35,12 +35,6 @@ jobs:
           cache-dependency-path: frontend/package-lock.json
       - working-directory: frontend
         run: npm ci && npm run lint && npm run typecheck && npm test && npm run build
-      - name: Walk through the offline bookshop demo in Chrome
-        run: node frontend/browser/bookshop.mjs
-      - name: Walk through the offline release demo in Chrome
-        run: node frontend/browser/release.mjs
-      - name: Replay paginated exports and release decisions offline
-        run: node frontend/browser/last-page.mjs
       - name: Check that frontend build leaves internal/ui/dist untracked
         run: |
           changes=$(git status --porcelain --untracked-files=all -- internal/ui/dist)

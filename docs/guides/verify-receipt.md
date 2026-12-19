@@ -124,8 +124,8 @@ Preserve the original bytes with the receipt.
 A verified historical decision cannot authorize a new rollout. Use
 [the live gate](release-gates.md#6-live-pre-deployment-gate-release-gate) with the
 current policy, inventory and deployment baseline. This example has
-already stopped the registry. Before shutdown, the driver recorded
-[five deployment checks](../last-page.html#verify). Select **Remove
-Billing’s condition** to see why the same receipt that verifies here
-can still fail the live check.
+already stopped the registry; see the
+[five deployment checks](../getting-started/missing-orders.md#what-could-change-after-publication)
+for why the same receipt that verifies here can still fail the live check
+when Billing removes its condition.
 Return to the checkout with `cd -` when finished.
