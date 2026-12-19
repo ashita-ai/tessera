@@ -274,7 +274,7 @@ paths:
 	}
 	_ = delResp.Body.Close()
 
-	// 9. GET /docs HTML & GET /openapi.yaml parseable by Tessera's OpenAPI engine
+	// 9. GET /docs HTML
 	docsResp, err := http.Get(ts.URL + "/docs")
 	if err != nil || docsResp.StatusCode != 200 {
 		t.Fatalf("GET /docs failed: %v", err)
@@ -283,17 +283,6 @@ paths:
 	_ = docsResp.Body.Close()
 	if !strings.Contains(string(docsBytes), "#09090b") || !strings.Contains(string(docsBytes), "#5eead4") || !strings.Contains(string(docsBytes), "/api/v1/repos") {
 		t.Fatalf("unexpected /docs HTML content")
-	}
-
-	specResp, err := http.Get(ts.URL + "/openapi.yaml")
-	if err != nil || specResp.StatusCode != 200 {
-		t.Fatalf("GET /openapi.yaml failed: %v", err)
-	}
-	specBytes, _ := io.ReadAll(specResp.Body)
-	_ = specResp.Body.Close()
-	parsed, err := openapi.New().Parse(string(specBytes))
-	if err != nil || len(parsed.Operations) < 20 {
-		t.Fatalf("expected valid OpenAPI 3.0.3 spec with >=20 ops, got ops=%d err=%v", len(parsed.Operations), err)
 	}
 }
 

@@ -92,7 +92,7 @@ func visitTestRouteLiterals(file string, data []byte, match func(string, int, st
 	visit := func(ts []jsToken) {
 		for i, t := range ts {
 			if t.literal && t.value != "" {
-				if key := testRouteLiteral(ts, i); isHTTPKey(key) {
+				if key := testRouteLiteral(ts, i); IsHTTPKey(key) {
 					basis := testLiteralBasis(ts, i, ext)
 					role := ""
 					if ext == ".java" && basis == "method_and_path" && i >= 5 &&
