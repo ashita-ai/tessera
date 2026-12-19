@@ -13,7 +13,8 @@ import (
 
 // GoRouteHandlers maps existing Go Handle and HandleFunc locations to local
 // function names or Receiver.Method symbols. Consumers must match the symbol
-// in the same package directory. Only the listed files are opened.
+// in the same package directory. For middleware candidates, GoRouteSpans
+// also checks package siblings for a unique forwarding implementation.
 func GoRouteHandlers(tree fs.FS, locations []string) map[string]string {
 	files := map[string]map[int]string{}
 	for _, location := range locations {
@@ -33,6 +34,7 @@ func GoRouteHandlers(tree fs.FS, locations []string) map[string]string {
 		files[name][line] = location
 	}
 	out := map[string]string{}
+	var wrapped []string
 	for name, lines := range files {
 		src, ok := readCandidate(tree, name, 1<<20)
 		if !ok {
@@ -73,8 +75,15 @@ func GoRouteHandlers(tree fs.FS, locations []string) map[string]string {
 		for key, handler := range handlers {
 			if symbol := goHandlerSymbol(handler, imports, types); symbol != "" {
 				out[key] = symbol
+			} else if call, ok := handler.(*ast.CallExpr); ok {
+				if wrapper, target := httpMiddlewareSymbols(call, imports, types); wrapper != "" && target != "" {
+					wrapped = append(wrapped, key)
+				}
 			}
 		}
+	}
+	for loc, span := range GoRouteSpans(tree, wrapped) {
+		out[loc] = span.Name
 	}
 	return out
 }

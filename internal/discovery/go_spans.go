@@ -23,6 +23,7 @@ type HandlerSpan struct {
 
 type goSpanSymbol struct{ pkg, name string }
 type goSpanRef struct {
+	httpTarget  string
 	symbol      goSpanSymbol
 	constructor string
 	factory     bool
@@ -34,12 +35,14 @@ type goSpanRef struct {
 }
 
 type goSpanDecl struct {
-	span        HandlerSpan
-	firstResult string
-	factory     bool
-	request     string
-	forwards    string
-	arity       int
+	httpHandler    bool
+	httpMiddleware bool
+	span           HandlerSpan
+	firstResult    string
+	factory        bool
+	request        string
+	forwards       string
+	arity          int
 }
 
 // GoRouteSpans resolves existing registration locations without loading Go
@@ -190,6 +193,10 @@ func goSpanDirectory(tree fs.FS, dir string, requested map[string]map[int]string
 				}
 			}
 			decl := goSpanDecl{span: goFunctionSpan(set, fn, name, symbol), factory: goHandlerFactory(fn, imports)}
+			if fn.Type.TypeParams == nil && imports["."] == "" {
+				decl.httpHandler = httpHandlerSignature(fn.Type, imports)
+				decl.httpMiddleware = forwardsHTTP(fn, imports)
+			}
 			if fn.Recv == nil && fn.Type.Results.NumFields() > 0 {
 				decl.firstResult = localTypeName(fn.Type.Results.List[0].Type)
 				if fn.Type.TypeParams == nil && imports["."] == "" {
@@ -232,6 +239,17 @@ func goSpanDirectory(tree fs.FS, dir string, requested map[string]map[int]string
 			ref.symbol.name = typ + "." + ref.symbol.name
 		}
 		decl := decls[ref.symbol]
+		if ref.httpTarget != "" {
+			if decl.httpMiddleware {
+				target := decls[goSpanSymbol{ref.symbol.pkg, ref.httpTarget}]
+				return target.span, target.httpHandler
+			}
+			// Only bare function calls are also candidates for the
+			// existing factory and single-request forwarding checks.
+			if !ref.factory {
+				return HandlerSpan{}, false
+			}
+		}
 		if ref.wrapped != "" && decl.forwards != "" && ref.arity == decl.arity {
 			target := decls[goSpanSymbol{ref.symbol.pkg, ref.wrapped}]
 			if target.request == decl.forwards && target.span.File != "" {
@@ -473,13 +491,18 @@ func unwrapHTTPHandlerFunc(handler ast.Expr, imports map[string]string) ast.Expr
 func goSpanExprRef(handler ast.Expr, pkgName string, imports map[string]string, types map[*ast.Object]string) (goSpanRef, bool) {
 	h := goUnwrapFun(unwrapHTTPHandlerFunc(handler, imports))
 	if call, ok := h.(*ast.CallExpr); ok {
+		wrapper, target := httpMiddlewareSymbols(call, imports, types)
 		if id, ok := call.Fun.(*ast.Ident); ok && localFunction(id) {
 			return goSpanRef{
-				symbol:  goSpanSymbol{pkgName, id.Name},
-				factory: true,
-				wrapped: goSpanWrapped(call),
-				arity:   len(call.Args),
+				httpTarget: target,
+				symbol:     goSpanSymbol{pkgName, id.Name},
+				factory:    true,
+				wrapped:    goSpanWrapped(call),
+				arity:      len(call.Args),
 			}, true
+		}
+		if wrapper != "" && target != "" {
+			return goSpanRef{symbol: goSpanSymbol{pkgName, wrapper}, httpTarget: target}, true
 		}
 		return goSpanRef{}, false
 	}

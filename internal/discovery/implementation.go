@@ -166,7 +166,7 @@ func compareImplementations(res *AutoDetectResult) ([]domain.RouteMatch, []domai
 		var unmatched []string
 		httpCount := 0
 		for _, key := range sortedKeys(locations) {
-			if !isHTTPKey(key) {
+			if !IsHTTPKey(key) {
 				continue
 			}
 			httpCount++

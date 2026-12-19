@@ -224,7 +224,7 @@ func RelinkStore(ctx context.Context, st store.Store) (*RelinkReport, error) {
 		}
 		if svc.RuntimeNeeds != nil {
 			for _, route := range svc.RuntimeNeeds.ExposedRoutes {
-				if !isHTTPKey(route) {
+				if !IsHTTPKey(route) {
 					continue
 				}
 				if !declaredShapes[routeShape(route)] {

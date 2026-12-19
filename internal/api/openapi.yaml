@@ -1,0 +1,1014 @@
+openapi: 3.0.3
+info:
+  title: Tessera v2 API
+  version: "2.0.0"
+  description: >
+    Service topology mapping, continuous repository auto-discovery, and protocol-native
+    contract coordination across OpenAPI, gRPC/Protobuf, and GraphQL.
+servers:
+  - url: http://localhost:9440
+    description: Local Tessera server
+components:
+  securitySchemes:
+    ApiKeyHeader:
+      type: apiKey
+      in: header
+      name: X-API-Key
+    BearerAuth:
+      type: http
+      scheme: bearer
+  schemas:
+    ErrorResponse:
+      type: object
+      properties:
+        code: { type: string }
+        error: { type: string }
+    StatsResponse:
+      type: object
+      properties:
+        teams: { type: integer }
+        services: { type: integer }
+        interfaces: { type: integer }
+        contracts: { type: integer }
+        repos: { type: integer }
+        pending_changesets: { type: integer }
+        drift_findings: { type: integer }
+        observed_calls: { type: integer, format: int64 }
+        dependencies: { type: integer }
+    Repo:
+      type: object
+      properties:
+        id: { type: string }
+        name: { type: string }
+        git_url: { type: string }
+        default_branch: { type: string }
+        owner_team_id: { type: string }
+        owner_team_name: { type: string }
+        spec_paths:
+          type: array
+          items: { type: string }
+        sync_enabled: { type: boolean }
+        poll_interval_seconds: { type: integer }
+        last_synced_at: { type: string, format: date-time }
+        last_synced_commit: { type: string }
+        last_sync_error: { type: string }
+        last_sync_summary: { $ref: '#/components/schemas/SyncReport' }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+    SyncReport:
+      type: object
+      properties:
+        repo_id: { type: string }
+        repo_name: { type: string }
+        commit_sha: { type: string }
+        services_discovered:
+          type: array
+          items: { type: string }
+        specs_found: { type: integer }
+        contracts_published: { type: integer }
+        changesets_created: { type: integer }
+        dependencies_inferred: { type: integer }
+        codeowners_found: { type: integer }
+        errors:
+          type: array
+          items: { type: string }
+        synced_at: { type: string, format: date-time }
+    ScanResponse:
+      type: object
+      properties:
+        path: { type: string }
+        imported: { type: boolean }
+        services:
+          type: array
+          items:
+            type: object
+            properties:
+              name: { type: string }
+              root_path: { type: string }
+              source: { type: string }
+              interfaces: { type: array, items: { type: string } }
+              dependencies: { type: array, items: { type: string } }
+        specs:
+          type: array
+          items:
+            type: object
+            properties:
+              service_name: { type: string }
+              interface_name: { type: string }
+              rel_path: { type: string }
+              protocol: { type: string }
+        dependencies:
+          type: array
+          items:
+            type: object
+            properties:
+              consumer: { type: string }
+              producer: { type: string }
+              operation_key: { type: string }
+              source: { type: string }
+              evidence: { type: string }
+        codeowners:
+          type: object
+          additionalProperties: { type: string }
+        report: { $ref: '#/components/schemas/SyncReport' }
+    InfraDiscoveryResponse:
+      type: object
+      required: [source, imported, nodes, edges]
+      properties:
+        source: { type: string }
+        imported: { type: boolean }
+        nodes:
+          type: array
+          nullable: true
+          items:
+            type: object
+            required: [name, kind]
+            properties:
+              name: { type: string }
+              kind: { type: string }
+              namespace: { type: string }
+              image: { type: string }
+              runtime: { type: string }
+              resource_name: { type: string }
+              workload_kind: { type: string }
+              service_aliases: { type: array, items: { type: string } }
+              inferred_owners: { type: array, items: { type: string } }
+              runtime_needs: { type: object }
+              tags: { type: array, items: { type: string } }
+              secret_refs: { type: integer }
+              config_map_refs: { type: integer }
+        edges:
+          type: array
+          nullable: true
+          items:
+            type: object
+            required: [consumer, producer, source]
+            properties:
+              consumer: { type: string }
+              producer: { type: string }
+              source: { type: string }
+              operation_key: { type: string }
+              used_fields: { type: array, items: { type: string } }
+              evidence: { type: string }
+        warnings: { type: array, items: { type: string } }
+        report: { $ref: '#/components/schemas/SyncReport' }
+    IngestSummary:
+      type: object
+      properties:
+        spans_processed: { type: integer }
+        services_discovered: { type: integer }
+        edges_recorded: { type: integer }
+        operations_recorded: { type: integer }
+security:
+  - ApiKeyHeader: []
+  - BearerAuth: []
+paths:
+  /healthz:
+    get:
+      summary: Health check
+      security: []
+      responses:
+        "200":
+          description: Healthy
+        "503": { description: Database unavailable }
+  /health:
+    get:
+      summary: Alias for the database health check at /healthz
+      security: []
+      responses:
+        "200": { description: Healthy }
+        "503": { description: Database unavailable }
+  /docs:
+    get:
+      summary: Interactive HTML API Reference
+      security: []
+      responses:
+        "200":
+          description: HTML documentation page
+  /openapi.yaml:
+    get:
+      summary: OpenAPI 3.0.3 YAML specification
+      security: []
+      responses:
+        "200":
+          description: OpenAPI YAML document
+  /v1/traces:
+    post:
+      summary: Ingest OTLP/HTTP traces (Protobuf or JSON)
+      security: []
+      responses:
+        "200":
+          description: Ingest summary
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/IngestSummary' }
+  /mcp:
+    post:
+      summary: Model Context Protocol JSON-RPC 2.0 endpoint
+      security: []
+      responses:
+        "200":
+          description: JSON-RPC 2.0 response
+  /api/v1/stats:
+    get:
+      summary: Workspace statistics
+      responses:
+        "200":
+          description: Aggregated counters
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/StatsResponse' }
+  /api/v1/teams:
+    get:
+      summary: List teams
+      responses:
+        "200": { description: Team list }
+    post:
+      summary: Create team
+      responses:
+        "201": { description: Created team }
+  /api/v1/teams/{id}:
+    get:
+      summary: Get team
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: Team detail }
+    patch:
+      summary: Update team
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: Updated team }
+  /api/v1/services:
+    get:
+      summary: List services
+      parameters:
+        - { name: team_id, in: query, schema: { type: string } }
+        - { name: environment, in: query, schema: { type: string } }
+        - { name: q, in: query, schema: { type: string } }
+      responses:
+        "200": { description: Service list }
+    post:
+      summary: Register a service
+      responses:
+        "201": { description: Created service }
+  /api/v1/services/{id}:
+    get:
+      summary: Get service detail
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: Service detail with contracts and topology }
+    patch:
+      summary: Update service
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: Updated service }
+    delete:
+      summary: Delete service
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "204": { description: Deleted }
+  /api/v1/services/{id}/interfaces:
+    get:
+      summary: List service interfaces
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: Interface list }
+    post:
+      summary: Create service interface
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "201": { description: Created interface }
+  /api/v1/services/{id}/check:
+    post:
+      summary: Dry-run PR compatibility check & blast radius
+      description: Each interface can include expected_contract_id to require a matching active revision. An empty string requires no active revision. Set review_build to true with a full producer commit_sha to apply consumer conditions across each active submitted interface. Verify reviewed_commit in the response.
+      parameters:
+        - { name: view, in: query, description: Omit echoed source in the response, schema: { type: string, enum: [compact] } }
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: environment, in: query, schema: { type: string } }
+      responses:
+        "200": { description: Check verdict including a check_token for optional conditional publication }
+        "409": { description: CHECK_STALE if an expected contract changed }
+  /api/v1/services/{id}/publish:
+    post:
+      summary: Publish contracts or create an atomic ChangeSet
+      description: Requires the producer team or an administrator. Authenticated actors come from the API key. Optionally pass the check_token returned by check with identical interfaces and force setting to require the reviewed outcome. Repeat review_build and the same commit_sha for implementation reviews.
+      parameters:
+        - { name: view, in: query, description: Return IDs and receipt references without contract bodies, schema: { type: string, enum: [brief] } }
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: environment, in: query, schema: { type: string } }
+      responses:
+        "200": { description: No change or existing review }
+        "201": { description: Contracts published }
+        "202": { description: Atomic ChangeSet created }
+        "409": { description: Publication conflict including CHECK_STALE when a precondition fails }
+  /api/v1/interfaces/{id}/contracts:
+    get:
+      summary: List contract revisions for an interface
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: Contract list }
+  /api/v1/contracts/{id}:
+    get:
+      summary: Get contract revision
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: Contract detail }
+  /api/v1/contracts/{id}/release:
+    get:
+      summary: Read the receipt for the whole publication
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: Publication with evidence and recorded approvals }
+        "404": { description: No recorded publication }
+  /api/v1/releases/{id}:
+    get:
+      summary: Fetch a historical receipt by audit event ID
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: Original proposal or publication receipt }
+        "404": { description: No recorded receipt }
+  /api/v1/contracts/{id}/transition:
+    get:
+      summary: Preview the direct transition from deployed contracts
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: from_contract_id, in: query, schema: { type: array, items: { type: string } } }
+        - { name: initial_interface, in: query, schema: { type: array, items: { type: string } } }
+      responses:
+        "200": { description: Direct comparison with scope_sha256 and consumer evidence }
+        "400": { description: Invalid or missing deployment baselines }
+        "409": { description: Publication changed or baseline unreadable }
+  /api/v1/contracts/{id}/rollout:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string } }
+    get:
+      summary: Inspect the latest direct review of the atomic publication
+      parameters:
+        - { name: agreement_id, in: query, description: "Repeat for standing declaration digests in agreement_sha256. Compare each value with independently retained terms.", style: form, explode: true, schema: { type: array, maxItems: 32, uniqueItems: true, items: {type: string} } }
+      responses:
+        "200": { description: Proposal and decisions with review_sha256, scope_current and outstanding consumer IDs }
+        "404": { description: No rollout review }
+        "409": { description: Requested agreement unavailable }
+    post:
+      summary: Start a fresh direct deployment review as the producer team
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [publication_sha256, scope_sha256, expected_review]
+              properties:
+                publication_sha256: { type: string }
+                scope_sha256: { type: string }
+                expected_review: { type: string, description: Current review digest or none }
+                from_contract_ids: { type: array, items: { type: string } }
+                initial_interfaces: { type: array, items: { type: string } }
+      responses:
+        "201": { description: New proposal without prior approvals }
+        "409": { description: Stale review or incomplete evidence }
+  /api/v1/contracts/{id}/rollout/events/{event}:
+    get:
+      summary: Export the proposal and latest decisions as of one recorded event
+      description: Historical evidence only. A later decision may have superseded this review.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: event, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: Original review with event_id and review_sha256 }
+        "404": { description: No such event in this publication }
+  /api/v1/contracts/{id}/rollout/respond:
+    post:
+      summary: Respond to the rollout as the consumer team
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [consumer_id, proposal_sha256, previous_response_id, response]
+              properties:
+                consumer_id: { type: string }
+                proposal_sha256: { type: string }
+                previous_response_id: { type: string, description: Previous decision ID or none }
+                response: { type: string, enum: [approved, blocked] }
+                attestations: { type: array, items: { type: object } }
+      responses:
+        "200": { description: Updated rollout review }
+        "403": { description: Requires the current consumer team }
+        "409": { description: Stale decision or review }
+  /api/v1/contracts/{id}/release-status:
+    get:
+      summary: Recheck the published group against the current registry
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: agreement_id, in: query, description: "Repeat for standing declaration digests in agreement_sha256. Compare each value with independently retained terms.", style: form, explode: true, schema: { type: array, maxItems: 32, uniqueItems: true, items: {type: string} } }
+      responses:
+        "200":
+          description: Inspect holds even on success. Traffic and required counts are available only when reassessed.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [receipt, checked_at, contract_id, service_id, environment, decision, interfaces, current, reassessed, required, has_observed_traffic, holds]
+                properties:
+                  agreement_sha256: { type: object, additionalProperties: { type: string, pattern: '^[0-9a-f]{64}$' } }
+                  receipt:
+                    type: object
+                    required: [id, sha256]
+                    properties:
+                      id: { type: string }
+                      sha256: { type: string }
+                  checked_at: { type: string, format: date-time }
+                  contract_id: { type: string }
+                  service_id: { type: string }
+                  environment: { type: string }
+                  decision: { type: string }
+                  interfaces: { type: integer }
+                  current: { type: boolean }
+                  reassessed: { type: boolean }
+                  required: { type: integer }
+                  has_observed_traffic: { type: boolean }
+                  holds:
+                    type: array
+                    items:
+                      type: object
+                      required: [code]
+                      properties:
+                        code: { type: string }
+                        interface_id: { type: string }
+                        active_contract_id: { type: string }
+                        consumer_id: { type: string }
+                        consumer: { type: string }
+                        operation: { type: string }
+                        source: { type: string }
+                        call_site: { type: string }
+                        field: { type: string }
+                        condition_id: { type: string }
+        "404": { description: No recorded publication }
+        "409": { description: Requested agreement unavailable or unable to verify or compare contracts }
+  /api/v1/diff:
+    post:
+      summary: Stateless protocol-native contract diff
+      responses:
+        "200": { description: Diff result }
+  /api/v1/repos:
+    get:
+      summary: List registered repositories
+      responses:
+        "200":
+          description: Repository list
+    post:
+      summary: Register a repository for auto-discovery
+      responses:
+        "201":
+          description: Created repository
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Repo' }
+  /api/v1/repos/{id}:
+    get:
+      summary: Get repository detail
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200":
+          description: Repository detail
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Repo' }
+    patch:
+      summary: Update repository
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200":
+          description: Updated repository
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Repo' }
+    delete:
+      summary: Delete repository
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "204": { description: Deleted }
+  /api/v1/repos/{id}/sync:
+    post:
+      summary: Trigger immediate repository clone/pull and auto-discovery sync
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200":
+          description: Sync report
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SyncReport' }
+  /api/v1/discover/scan:
+    post:
+      summary: Scan a local directory for services, specs, and static dependencies
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [path]
+              properties:
+                path: { type: string }
+                owner_team_id: { type: string }
+                auto_import: { type: boolean }
+      responses:
+        "200":
+          description: Scan response
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ScanResponse' }
+  /api/v1/discover/relink:
+    post:
+      summary: Rebuild cross-repository links from stored outbound calls
+      description: Requires an administrator when authentication is enabled. Replaces inferred links and removes stale ones.
+      responses:
+        "200":
+          description: Relinking results
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [origins_processed, cross_repo_edges_linked, services_indexed]
+                properties:
+                  origins_processed: { type: integer }
+                  cross_repo_edges_linked: { type: integer }
+                  services_indexed: { type: integer }
+        "401": { description: Missing or invalid API key }
+        "403": { description: Administrator access required }
+        "500": { description: Could not rebuild links }
+  /api/v1/discover/docker:
+    post:
+      summary: Inspect running containers with the server's Docker CLI
+      description: Requires an administrator when authentication is enabled. Set auto_import to persist the discovered topology.
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                auto_import: { type: boolean, default: false }
+      responses:
+        "200":
+          description: Container topology and optional import report
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/InfraDiscoveryResponse' }
+        "400": { description: Invalid input or Docker unavailable }
+        "401": { description: Missing or invalid API key }
+        "403": { description: Administrator access required }
+        "500": { description: Inspection or import failed }
+  /api/v1/discover/k8s:
+    post:
+      summary: Inspect Kubernetes workloads and Services with the server's kubectl
+      description: Requires an administrator when authentication is enabled. Set auto_import to persist the discovered topology.
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                context: { type: string, description: Defaults to the server's current kubectl context }
+                namespace: { type: string, description: Omit or leave empty to inspect all namespaces }
+                auto_import: { type: boolean, default: false }
+      responses:
+        "200":
+          description: Kubernetes topology and optional import report
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/InfraDiscoveryResponse' }
+        "400": { description: Invalid input or Kubernetes unavailable }
+        "401": { description: Missing or invalid API key }
+        "403": { description: Administrator access required }
+        "500": { description: Inspection or import failed }
+  /api/v1/discover/k8s/snapshot:
+    post:
+      summary: Replace Kubernetes bindings and inferred dependencies for one namespace
+      description: Used by tessera discover k8s --import-local. An empty map clears the namespace's Kubernetes evidence. Authenticated servers require an admin key.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [namespace, nodes, edges]
+              properties:
+                namespace: { type: string, minLength: 1, maxLength: 63 }
+                nodes:
+                  type: array
+                  items:
+                    type: object
+                    additionalProperties: false
+                    required: [name, kind, service_names]
+                    properties:
+                      name: { type: string }
+                      resource_name: { type: string }
+                      workload_kind: { type: string, enum: [Deployment, StatefulSet, DaemonSet, Service, ''] }
+                      kind: { type: string, enum: [service, database, queue, external] }
+                      service_names: { type: array, items: { type: string } }
+                      secret_refs: { type: integer, minimum: 0 }
+                      config_map_refs: { type: integer, minimum: 0 }
+                edges:
+                  type: array
+                  items:
+                    type: object
+                    additionalProperties: false
+                    required: [consumer, producer]
+                    properties:
+                      consumer: { type: string }
+                      producer: { type: string }
+      responses:
+        "200": { description: Resolved namespace map and import report }
+        "400": { description: Invalid or incomplete snapshot }
+        "403": { description: Admin scope required }
+  /api/v1/discover/promote-edge:
+    post:
+      summary: Promote an observed or static edge into a declared dependency
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [consumer_service_id, producer_service_id]
+              properties:
+                consumer_service_id: { type: string }
+                producer_service_id: { type: string }
+                interface_id: { type: string, description: Interface belonging to the producer }
+                operation_key: { type: string }
+                used_fields: { type: array, items: { type: string } }
+      responses:
+        "201": { description: Promoted declared dependency }
+        "400": { description: Invalid scope or unknown or ambiguous operation }
+        "409": { description: Declaration already exists }
+  /api/v1/discover/simulate-trace:
+    post:
+      summary: Generate and ingest a correlated CLIENT->SERVER OTLP trace
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                consumer_service: { type: string }
+                producer_service: { type: string }
+                operation: { type: string }
+                protocol: { type: string, enum: [openapi, grpc, graphql] }
+                latency_ms: { type: number }
+                status_code: { type: integer }
+      responses:
+        "200":
+          description: OTLP ingest summary
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/IngestSummary' }
+  /api/v1/topology:
+    get:
+      summary: Get live service topology graph
+      responses:
+        "200": { description: Service graph }
+  /api/v1/topology/blast-radius/{id}:
+    get:
+      summary: Compute transitive downstream blast radius
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: operation, in: query, schema: { type: string } }
+        - { name: depth, in: query, schema: { type: integer } }
+      responses:
+        "200": { description: Blast radius graph }
+  /api/v1/topology/drift:
+    get:
+      summary: Compute contract-vs-traffic drift report
+      parameters:
+        - { name: service_id, in: query, schema: { type: string } }
+      responses:
+        "200": { description: Drift report }
+  /api/v1/dependencies:
+    get:
+      summary: List service dependencies
+      description: Use view=impact with one producer_service_id for compact evidence. Use view=plan for the same evidence with active interface and contract IDs and operation keys. Both omit raw observed paths, rejected links and verification keys. Omit consumer_service_id for these views.
+      responses:
+        "200": { description: Dependency list }
+    post:
+      summary: Upsert a service dependency
+      description: Only the consumer team can declare usage. Administrative access is required to submit static or OTLP evidence here. Use expected_updated_at with the original updated_at timestamp for edits or an empty string for creation only. Omit it to allow unconditional writes. Send an empty used_fields array to restore full response coverage.
+      responses:
+        "201": { description: Dependency saved }
+        "409": { description: Declaration changed or was removed }
+  /api/v1/dependencies/{id}/agreement:
+    get:
+      summary: Inspect active standing terms for one consumer declaration
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: Canonical terms and sha256 for independent retention }
+        "404": { description: Declaration missing }
+        "409": { description: No active declaration on an exact published operation }
+  /api/v1/dependencies/{id}/release-condition:
+    post:
+      summary: Set a consumer review requirement on a declared operation
+      description: Use the current consumer team's key and the exact declaration timestamp. Only a scoped operation on a published interface can be protected. Clear a rule explicitly before deleting its declaration.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [trigger, expected_updated_at]
+              properties:
+                trigger: { type: string, enum: [operation_change, interface_change, signed_operation_change, signed_interface_change, "off"] }
+                verification_key: { type: string, description: Padded base64 Ed25519 public key for signed triggers }
+                expected_condition_id: { type: string, description: Required when replacing or clearing a signed condition }
+                expected_updated_at: { type: string, format: date-time }
+      responses:
+        "200": { description: Current declaration and condition }
+        "403": { description: Current consumer team required }
+        "409": { description: Declaration changed }
+  /api/v1/dependencies/{id}:
+    delete:
+      summary: Delete a dependency
+      description: Only the consumer team can delete its declarations. Other sources require admin scope.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: expected_updated_at, in: query, schema: { type: string, format: date-time } }
+      responses:
+        "204": { description: Deleted }
+        "404": { description: Dependency does not exist }
+        "409": { description: Dependency changed since the given timestamp }
+  /api/v1/services/{id}/pending-reviews:
+    get:
+      summary: List pending proposals that originally named this consumer
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 200, default: 10 } }
+        - { name: after_id, in: query, schema: { type: string }, description: Copy next_after_id from the previous page }
+      responses:
+        "200": { description: Original assignments and latest response summaries }
+        "400": { description: Invalid limit or cursor }
+        "404": { description: Unknown consumer ID }
+  /api/v1/changesets/{id}/consumers/{consumerID}:
+    get:
+      summary: Check a proposal for one downstream service
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: consumerID, in: path, required: true, schema: { type: string } }
+        - { name: view, in: query, description: Include the current saved response and notes for this consumer only, schema: { type: string, enum: [editor] } }
+      responses:
+        "200": { description: Current state and next task for this service }
+        "404": { description: Unknown ChangeSet or consumer ID }
+  /api/v1/changesets:
+    get:
+      summary: List atomic ChangeSets
+      parameters:
+        - { name: q, in: query, schema: { type: string }, description: Search reviews and migration steps }
+        - { name: status, in: query, schema: { type: string } }
+        - { name: service_id, in: query, schema: { type: string } }
+        - { name: participant_id, in: query, schema: { type: string }, description: Exact producer or affected consumer service ID }
+        - { name: limit, in: query, schema: { type: integer } }
+        - { name: offset, in: query, schema: { type: integer } }
+      responses:
+        "200": { description: ChangeSet list }
+  /api/v1/changesets/{id}:
+    get:
+      summary: Get ChangeSet and consumer acknowledgments
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: ChangeSet detail }
+  /api/v1/changesets/{id}/release:
+    get:
+      summary: Read a publication or the original proposal
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: phase, in: query, schema: { type: string, enum: [proposed, published], default: published } }
+      responses:
+        "200": { description: Receipt for the requested phase }
+        "404": { description: No receipt recorded for that phase }
+  /api/v1/changesets/{id}/approve-with-evidence:
+    post:
+      summary: Approve for the consumer with signed checks
+      parameters:
+        - { name: view, in: query, description: Return IDs and receipt references without contract bodies, schema: { type: string, enum: [brief] } }
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [consumer_service_id, response, expected_acknowledgment_id, attestations]
+              properties:
+                consumer_service_id: { type: string }
+                response: { type: string, enum: [approved, ready] }
+                expected_acknowledgment_id: { type: string, description: Previous ID or none }
+                notes: { type: string }
+                attestations:
+                  type: array
+                  minItems: 1
+                  items:
+                    type: object
+                    required: [statement, signature]
+                    properties:
+                      statement: { type: object, description: Exact statement from the consumer signing job }
+                      signature: { type: string }
+      responses:
+        "200": { description: Recorded approval and any published contracts }
+        "403": { description: Requires the current consumer team }
+        "409": { description: Approval or review changed }
+  /api/v1/changesets/{id}/acknowledge:
+    post:
+      summary: Submit consumer acknowledgment for a ChangeSet
+      description: Requires the current consumer team even for admin keys. For release conditions and when submitting or replacing ready, pass expected_acknowledgment_id with the previous response ID or none for a first response. Use force-publish to override a review explicitly.
+      parameters:
+        - { name: view, in: query, description: Return IDs and receipt references without contract bodies, schema: { type: string, enum: [brief] } }
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: environment, in: query, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [consumer_service_id, response]
+              properties:
+                consumer_service_id: { type: string }
+                response: { type: string, enum: [approved, ready, blocked, migrating] }
+                expected_acknowledgment_id: { type: string, description: Previous ID or none }
+                notes: { type: string }
+                migration_deadline: { type: string, format: date-time }
+      responses:
+        "200": { description: Updated ChangeSet }
+        "403": { description: Requires the current consumer team }
+        "409": { description: Response or review changed }
+  /api/v1/changesets/{id}/finalize:
+    post:
+      summary: Confirm publication when a required consumer requested it
+      description: All required consumers must consent and coverage gaps must be resolved. Copy the token from the producer review. A response replacement invalidates it.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: view, in: query, schema: { type: string, enum: [brief] } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [finalization_token]
+              properties:
+                finalization_token: { type: string, pattern: '^[0-9a-f]{64}$' }
+      responses:
+        "200": { description: Published contracts and receipt reference }
+        "403": { description: Requires the current producer team }
+        "409": { description: Approval missing or review changed }
+  /api/v1/changesets/{id}/force-publish:
+    post:
+      summary: Force-publish a ChangeSet with audit trail
+      parameters:
+        - { name: view, in: query, description: Return IDs and receipt references without contract bodies, schema: { type: string, enum: [brief] } }
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: Force-published ChangeSet }
+  /api/v1/changesets/{id}/refresh:
+    post:
+      summary: Recalculate consumer impact and start a fresh review
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                actor: { type: string }
+      responses:
+        "201": { description: Pending replacement ChangeSet without approvals }
+        "403": { description: Requires the producer team or an administrator }
+        "409": { description: Review is current or closed, contract changed or a replacement already exists }
+  /api/v1/changesets/{id}/rebase/preview:
+    post:
+      summary: Preview a three-way merge of a stale review
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                choices:
+                  type: object
+                  description: Overlapping edits by interface name
+                  additionalProperties:
+                    type: object
+                    required: [active_contract_id, paths]
+                    properties:
+                      active_contract_id: { type: string }
+                      paths:
+                        type: object
+                        description: Decisions by JSON pointer
+                        additionalProperties: { type: string, enum: [active, proposed] }
+      responses:
+        "200": { description: Preview with conflicts or a merged check and a rebase_token when ready }
+        "400": { description: Invalid request }
+        "403": { description: Requires the producer team or an administrator }
+        "409": { description: The proposal or its baseline changed }
+  /api/v1/changesets/{id}/rebase:
+    post:
+      summary: Replace a stale review using its checked preview token
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [rebase_token]
+              properties:
+                actor: { type: string }
+                rebase_token: { type: string }
+                choices:
+                  type: object
+                  description: Overlapping edits by interface name
+                  additionalProperties:
+                    type: object
+                    required: [active_contract_id, paths]
+                    properties:
+                      active_contract_id: { type: string }
+                      paths:
+                        type: object
+                        description: Decisions by JSON pointer
+                        additionalProperties: { type: string, enum: [active, proposed] }
+      responses:
+        "201": { description: Pending replacement ChangeSet with no prior approvals }
+        "400": { description: Invalid request }
+        "403": { description: Requires the producer team or an administrator }
+        "409": { description: The proposal or its baseline changed }
+  /api/v1/changesets/{id}/withdraw:
+    post:
+      summary: Withdraw a pending ChangeSet as the producer team or an administrator
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: Withdrawn ChangeSet }
+  /api/v1/audit:
+    get:
+      summary: List append-only audit events
+      responses:
+        "200": { description: Audit event list }
+  /api/v1/api-keys:
+    get:
+      summary: List API keys
+      responses:
+        "200": { description: API key list }
+    post:
+      summary: Create API key (admin only)
+      responses:
+        "201": { description: Issued API key }
+  /api/v1/api-keys/{id}:
+    delete:
+      summary: Revoke API key
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "204": { description: Revoked }
+  /api/v1/webhooks:
+    get:
+      summary: List webhooks
+      responses:
+        "200": { description: Webhook list }
+    post:
+      summary: Create webhook
+      responses:
+        "201": { description: Created webhook }
+  /api/v1/webhooks/{id}:
+    delete:
+      summary: Delete webhook
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "204": { description: Deleted }

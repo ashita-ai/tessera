@@ -23,9 +23,14 @@ separately from API key authentication.
 
 ## Health, Stats & Docs
 
+The binary embeds `internal/api/openapi.yaml` and serves that file at
+`/openapi.yaml`. The document covers the normal server. Temporary
+`tessera explore` sessions also install local inspection routes under
+`/api/v1/explore/` when a scan is available.
+
 | Method | Path | Description |
 |---|---|---|
-| `GET` | `/healthz` | Health check returning `status`, `version`, and `dialect` (`sqlite` or `postgres`). |
+| `GET` | `/healthz` | Also available at `/health`. The health check returns `status`, `version`, and `dialect` (`sqlite` or `postgres`). |
 | `GET` | `/api/v1/stats` | High-level counts across teams, services, interfaces, `active_contracts`, historical and current versions combined (`contracts`), dependencies, pending ChangeSets, and drift findings. |
 | `GET` | `/docs` | Interactive API documentation UI. |
 | `GET` | `/openapi.yaml` | Machine-readable OpenAPI 3.x specification for the Tessera REST v1 API. |
@@ -318,6 +323,10 @@ curl -s "http://localhost:9440/api/v1/topology/drift?service_id=orders-api" | jq
 | `DELETE` | `/api/v1/repos/{id}` | Disconnect a repository (`admin` scope). |
 | `POST` | `/api/v1/repos/{id}/sync` | Trigger an immediate Git clone/pull and discovery sync. |
 | `POST` | `/api/v1/discover/scan` | Scan a local directory path for `tessera.yaml`, Docker Compose, K8s manifests, API specs, and `CODEOWNERS`. |
+| `POST` | `/api/v1/discover/relink` | Rebuild cross-repository links from stored outbound calls and remove stale links. Requires an administrator. |
+| `POST` | `/api/v1/discover/docker` | Inspect running containers with the server’s Docker CLI. Set `auto_import` to true to save the topology. Requires an administrator. |
+| `POST` | `/api/v1/discover/k8s` | Use the server’s kubectl to inspect workloads and Services. Defaults to the current `context` and all namespaces. Supply `namespace` to narrow the scan and `auto_import` to persist results. Requires an administrator. |
+| `POST` | `/api/v1/discover/k8s/snapshot` | Replace the derived Kubernetes map for one namespace using `tessera discover k8s --import-local`. Requires an administrator. |
 | `POST` | `/api/v1/discover/promote-edge` | Create a declaration from an observed or inferred call. Include `interface_id` to limit the scope. A duplicate returns HTTP 409 and preserves existing fields. |
 | `POST` | `/api/v1/discover/simulate-trace` | Emit synthetic OTLP spans into Tessera to test live topology & drift workflows. |
 

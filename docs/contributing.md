@@ -29,6 +29,13 @@ Contributions are welcome! Tessera v2 is a Go + React/TypeScript monorepo that c
 
 ## Build and run
 
+When changing HTTP routes in `internal/api/`, update `internal/api/openapi.yaml`.
+The server embeds this file and serves it at `/openapi.yaml`. Run
+`go test ./internal/api -run TestServedOpenAPIMatchesServerRoutes` to check
+both directions of the route map and compare the served bytes with the file.
+For the full checkout, inspect [HTTP coverage with MCP](guides/mcp-agents.md#find-gaps-in-http-coverage).
+Temporary Explore endpoints live outside the server contract.
+
 From the repository root, `make all` installs the pinned frontend dependencies, builds the UI into `internal/ui/dist/` (gitignored) and compiles the Go binary. After the UI has been built once, `make build` recompiles Go quickly without rebuilding the frontend. Use `make clean` to remove locally built executables; SQLite data and the local `internal/ui/dist/` build stay in place.
 
 ```sh

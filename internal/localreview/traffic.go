@@ -41,6 +41,22 @@ type TrafficPreflight struct {
 	Limit        int                  `json:"limit"`
 }
 
+// Add a distinct registration to a bounded page. A single location may
+// register several operations. Include enough results to disambiguate them.
+func (q *TrafficPreflight) addRegistration(seen map[mcp.SourceLocation]bool, registration string, width int) (omitted bool) {
+	loc, valid := trafficLocation(registration)
+	if !valid || seen[loc] {
+		return false
+	}
+	seen[loc] = true
+	if len(q.Locations) == mcp.MaxPreflightLocations {
+		return true
+	}
+	q.Locations = append(q.Locations, loc)
+	q.Limit = max(q.Limit, min(width, mcp.MaxPreflightResults))
+	return false
+}
+
 type TrafficErrors struct {
 	Records   int64             `json:"records"`
 	Unlocated int64             `json:"unlocated_records"`
@@ -283,22 +299,18 @@ func matchTraffic(source CheckoutContext, rows []mcp.TrafficRow) TrafficReport {
 		if hit.Registration == "" {
 			continue
 		}
-		op := hit.Route
-		if op == "" {
-			op = hit.Operation
-		}
-		shape := discovery.NamedRouteShape(op)
+		id := hit.routeID()
+		shape := discovery.NamedRouteShape(id.operation)
 		if index[shape] == nil {
 			index[shape] = map[routeIdentity]ContextHit{}
 		}
-		id := routeIdentity{hit.Producer, op, hit.Registration}
 		if _, seen := index[shape][id]; !seen {
 			widths[hit.Registration]++
 		}
 		index[shape][id] = hit
 		// Only count calls bound to this registration. A service-wide
 		// declaration, generated SDK or a duplicate spec cannot identify it.
-		if hit.Source == "code:http" && hit.Consumer != "" && hit.Call != "" {
+		if hit.localHTTPCaller() {
 			if callers[id] == nil {
 				callers[id] = map[string]bool{}
 			}
@@ -335,11 +347,7 @@ func matchTraffic(source CheckoutContext, rows []mcp.TrafficRow) TrafficReport {
 				m.width = widths[m.Registration]
 				m.Collector = candidate.Collector.sample(nil)
 				m.Handler, m.SpecPath = candidate.Handler, candidate.SpecPath
-				op := candidate.Route
-				if op == "" {
-					op = candidate.Operation
-				}
-				id := routeIdentity{m.Producer, op, m.Registration}
+				id := candidate.routeID()
 				m.responseCodes = source.responseCodes[id]
 				n := len(callers[id])
 				m.StaticCallers = &n

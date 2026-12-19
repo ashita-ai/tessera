@@ -121,16 +121,10 @@ func httpHandlerBody(fn *ast.FuncDecl, factory bool) (*ast.BlockStmt, *ast.FuncT
 }
 
 func httpHandlerWriter(signature *ast.FuncType, imports map[string]string) *ast.Object {
-	params := signature.Params.List
-	if len(params) != 2 || signature.Results.NumFields() != 0 || len(params[0].Names) != 1 ||
-		!fromPackage(params[0].Type, imports, "net/http", "ResponseWriter") {
+	if !httpHandlerSignature(signature, imports) || len(signature.Params.List[0].Names) != 1 {
 		return nil
 	}
-	req, ok := params[1].Type.(*ast.StarExpr)
-	if !ok || !fromPackage(req.X, imports, "net/http", "Request") {
-		return nil
-	}
-	return params[0].Names[0].Obj
+	return signature.Params.List[0].Names[0].Obj
 }
 
 var (

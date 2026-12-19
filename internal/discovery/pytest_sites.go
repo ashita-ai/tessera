@@ -162,7 +162,7 @@ func (c *RouteTestContext) pythonTests(file string, data []byte, hits map[string
 				}
 				key = strings.ToUpper(ts[pos-2].value) + " " + sub
 			}
-			if !isHTTPKey(key) {
+			if !IsHTTPKey(key) {
 				continue
 			}
 			site := TestCandidate{File: file, Line: t.line, Basis: testLiteralBasis(ts, i, ".py")}
