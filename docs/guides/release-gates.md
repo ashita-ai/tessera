@@ -17,7 +17,7 @@ Tessera's shared registry lets consumer teams attach **release conditions**, sig
 | **4. Pre-deploy gate** | Recheck live registry state, deployed baselines, policy digest, and current holds | `tessera release policy` / `plan` / `gate` |
 | **5. Direct rollout** | Review a skipped version or post-publication condition without republishing | `tessera release rollout preview` / `propose` / `respond` |
 
-[Try five deployment scenarios in the interactive demo](../last-page.html#verify) or follow the [Missing Orders lab](../getting-started/missing-orders.md) end to end.
+Follow the [Missing Orders lab](../getting-started/missing-orders.md) to run all five deployment scenarios end to end.
 
 ---
 

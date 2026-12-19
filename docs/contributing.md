@@ -91,13 +91,13 @@ Run `make build` first for all checks except `--http` / `--otlp` / `--example`. 
 | Check | Command | What It Verifies |
 |---|---|---|
 | **Bookshop E2E** | `bash scripts/check-bookshop.sh` | Temporary `make install`, CLI/MCP trace, breaking review, control watch, and clean restore |
-| **Interactive bookshop HTML** | `node scripts/bookshop-demo.mjs --check` | 7 scenarios, 9 client/server pairs, rollback, freeze gates, and embedded JSON in `docs/bookshop.html` (`--write` to refresh) |
-| **Release walkthrough HTML** | `node scripts/release-demo.mjs --check` | 4 decoder pairs, OTLP trace, independent signed approval, deployment checks, and `docs/release.html` (`--traces`, `--otlp`, `--browser`, `--write`) |
-| **Missing orders HTML** | `node scripts/last-page.mjs --check` | 8 paginated exports, withdrawal, 5 deployment trials, offline verification, and `docs/last-page.html` (`--http`, `--brief`, `--evidence`, `--write`) |
+| **Bookshop replay** | `node scripts/bookshop-demo.mjs --check` | 7 scenarios, 9 client/server pairs, rollback, freeze gates, and local Tessera reports |
+| **Release walkthrough** | `node scripts/release-demo.mjs --check` | 4 decoder pairs, OTLP trace, independent signed approval, and deployment checks (`--traces`, `--otlp`, `--browser`) |
+| **Missing orders** | `node scripts/last-page.mjs --check` | 8 paginated exports, withdrawal, 5 deployment trials, and offline verification (`--http`, `--brief`, `--evidence`) |
 | **Strict Go readers** | `bash scripts/shipping-demo.sh` | `JSON_STRICT_ADDITION`, `--fail-on-wire`, and 16 loopback HTTP responses |
 | **SQL migrations** | `node --experimental-sqlite scripts/migration-demo.mjs` | Staged migration + late writes on SQLite (add `--postgres` for a disposable Postgres cluster) |
 | **Frontend API client map** | `make test-client` | Compares all `frontend/src/lib/api.ts` calls against static `tessera scan` + 5 React field reads |
-| **Offline browser checks** | `node frontend/browser/{bookshop,release,last-page}.mjs` | Chrome checks at desktop and phone widths (320px–1440px) with zero network requests |
+| **Browser UI checks** | `make test-browser` | Chrome checks against the built binary UI (`confirmation.mjs`, `consumer.mjs`, `usage.mjs`) |
 | **Route behavior benchmark** | `make test-route-behavior` | 400 synthetic Go `net/http` routes verified via loopback HTTP vs. local MCP review |
 | **Pinned public repos** | `make test-projects` | Determinism and accuracy across 11 pinned OSS repos (needs Git, jq, Helm; set `TESSERA_SAMPLES_DIR` for offline runs) |
 | **Public MCP replays** | `make test-agent-projects` | Real MCP sessions across 7+ pinned OSS repos (supports `--plans`, `--traffic`, `--queues`, `--sql`; set `TESSERA_AGENT_SAMPLES_DIR` offline) |

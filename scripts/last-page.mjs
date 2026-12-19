@@ -15,10 +15,9 @@ usage(`node scripts/last-page.mjs [option]
   --brief     Show the export counts and release decisions.
   --json      Print the recorded exchanges and deployment trials.
   --evidence  Keep the offline verification files and print their directory.
-  --check     Compare a replay with docs/last-page.html (default).
-  --write     Replace the recorded results in docs/last-page.html.
+  --check     Verify all eight exports and five deployment trials (default).
 Run make build first for all options except --http. See docs/getting-started/missing-orders.md.`,
-  process.argv.length <= 3 && ["--http", "--brief", "--json", "--check", "--write", "--evidence"].includes(mode));
+  process.argv.length <= 3 && ["--http", "--brief", "--json", "--check", "--evidence"].includes(mode));
 const binary = demoBinary(mode !== "--http", process.env.TESSERA_BIN || undefined);
 const temp = mkdtempSync(join(tmpdir(), "tessera-orders-"));
 const { run, env, save, team, services, request, cli, mcp, connection } = releaseFixture(binary, temp);
@@ -376,17 +375,9 @@ async function main() {
     console.log(JSON.stringify(capture, null, 2));
     return;
   }
-  const page = "docs/last-page.html";
-  const html = readFileSync(page, "utf8");
-  const marker = /(<script type="application\/json" id="capture">)(.*?)(<\/script>)/gs;
-  const found = [...html.matchAll(marker)];
-  assert.equal(found.length, 1, "Expected one capture in " + page);
-  if (mode === "--write") {
-    const data = JSON.stringify(capture).replaceAll("<", "\\u003c");
-    writeFileSync(page, html.replace(marker, (_, start, body, end) => start + data + end));
-  } else {
-    assert.deepEqual(JSON.parse(found[0][2]), capture, "Reproduce the example and inspect the difference before updating the capture.");
-  }
+  assert.equal(Object.keys(samples.old).length, 4);
+  assert.equal(Object.keys(samples.fixed).length, 4);
+  assert.equal(review.finalized, "published");
   console.log("Verified eight exports, four required tests, withdrawal, stale confirmation and five deployment trials.");
 }
 

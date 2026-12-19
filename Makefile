@@ -29,9 +29,6 @@ test-ui:
 	cd frontend && npm run lint && npm run typecheck && npm test
 
 test-browser: all
-	node frontend/browser/bookshop.mjs
-	node frontend/browser/release.mjs
-	node frontend/browser/last-page.mjs
 	node frontend/browser/confirmation.mjs
 	node frontend/browser/consumer.mjs
 	node frontend/browser/usage.mjs
