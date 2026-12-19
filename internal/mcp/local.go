@@ -15,6 +15,7 @@ type LocalProject interface {
 	HasServer() bool
 	Preflight(ctx context.Context, request PreflightRequest) (any, error)
 	Context(ctx context.Context, query string, limit, offset int) (any, error)
+	RouteContext(ctx context.Context, req RouteContextRequest) (any, error)
 	SQLContext(ctx context.Context, relation, column string, limit, offset int) (any, error)
 	Traffic(ctx context.Context, rows []TrafficRow, compareBase bool) (any, error)
 	CompareTraffic(ctx context.Context, req TrafficComparisonRequest) (any, error)
@@ -37,6 +38,14 @@ type TrafficRow struct {
 	Service string
 	Status  int
 	Count   int64
+}
+
+type RouteContextRequest struct {
+	Coverage    string `json:"route_coverage"`
+	CallerCheck string `json:"caller_check,omitempty"`
+	Query       string `json:"query,omitempty"`
+	Limit       int    `json:"limit,omitempty"`
+	Offset      int    `json:"offset,omitempty"`
 }
 
 type TrafficComparisonRequest struct {
@@ -197,7 +206,8 @@ var localTools = []toolSpec{
 		"previous_traffic": map[string]any{"type": "array", "minItems": 1, "maxItems": 100, "items": trafficRows["items"],
 			"description": "Earlier counts paired with traffic. Use equal windows, environment, logging filters and service labels. Compares logged counts only."},
 		"write_group":    map[string]any{"type": "integer", "minimum": 1, "maximum": 200, "description": "Replay next_writes_arguments for the next status sites of one traffic group."},
-		"caller_check":   map[string]any{"type": "string", "enum": []string{"missing", "present"}, "description": "Two windows only. Filter matched routes by presence of local static caller sites. Sender identity remains unknown."},
+		"route_coverage": map[string]any{"type": "string", "enum": []string{"all", "matched", "unmatched", "outside", "unverified"}, "description": "One row per local HTTP registration. Unmatched combines routes outside OpenAPI and unverified comparisons. Use only with query, caller_check, limit and offset."},
+		"caller_check":   map[string]any{"type": "string", "enum": []string{"missing", "present"}, "description": "With route_coverage or two traffic windows, filter by local static caller sites. Sender identity remains unknown."},
 		"response_check": map[string]any{"type": "string", "enum": []string{"unlisted", "unverified", "listed", "unchecked", "fallback"}, "description": "Two windows only. Filter by OpenAPI status coverage. Unchecked includes missing routes. Unverified requires a matched route. Fallback finds range or default selectors. Unlisted finds exceptions."},
 		"traffic_id":     textArg("Page the last comparison in this session without resending counts. Optionally filter by query."),
 		"compare_base":   flagArg("With traffic and a pinned --head, check unmatched templates against the Git base and return watch arguments for unique baseline matches."),
@@ -312,6 +322,16 @@ func (s *Server) callLocal(ctx context.Context, name string, args map[string]any
 		id, _ := args["traffic_id"].(string)
 		responseCheck, _ := args["response_check"].(string)
 		callerCheck, _ := args["caller_check"].(string)
+		if coverage, ok := args["route_coverage"].(string); ok {
+			for key := range args {
+				switch key {
+				case "route_coverage", "caller_check", "query", "limit", "offset":
+				default:
+					return nil, fmt.Errorf("use route_coverage only with query, caller_check, limit and offset")
+				}
+			}
+			return s.local.RouteContext(ctx, RouteContextRequest{Coverage: coverage, CallerCheck: callerCheck, Query: query, Limit: limit, Offset: int(offset)})
+		}
 		if group, ok := args["write_group"].(float64); ok {
 			if id == "" || len(args) != 3 || args["offset"] == nil {
 				return nil, fmt.Errorf("replay next_writes_arguments with only traffic_id, write_group and offset")
@@ -329,7 +349,7 @@ func (s *Server) callLocal(ctx context.Context, name string, args map[string]any
 				CompareBase: compare, Previous: aggregateRows(args["previous_traffic"]), Current: aggregateRows(args["traffic"])})
 		}
 		if callerCheck != "" {
-			return nil, fmt.Errorf("caller_check requires both traffic windows or traffic_id")
+			return nil, fmt.Errorf("caller_check requires route_coverage, both traffic windows or traffic_id")
 		}
 		if responseCheck != "" {
 			return nil, fmt.Errorf("response_check requires both traffic windows or traffic_id")

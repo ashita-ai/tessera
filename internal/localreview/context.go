@@ -15,6 +15,7 @@ import (
 	"github.com/ashita-ai/tessera/internal/discovery"
 	"github.com/ashita-ai/tessera/internal/domain"
 	"github.com/ashita-ai/tessera/internal/engine/openapi"
+	"github.com/ashita-ai/tessera/internal/mcp"
 	"github.com/ashita-ai/tessera/internal/sourcefs"
 )
 
@@ -23,6 +24,10 @@ const directoryScopeNote = "Current files only. Reviews and watches require a Gi
 const workspaceScopeNote = "Current files across the selected inputs, including untracked source. Use the exact returned paths. Git comparisons require a single checkout."
 
 type CheckoutContext struct {
+	HTTPRoutes    *HTTPRouteCoverage       `json:"http_routes,omitempty"`
+	Next          *mcp.RouteContextRequest `json:"next_arguments,omitempty"`
+	Preflight     *TrafficPreflight        `json:"preflight_arguments,omitempty"`
+	OmittedSites  int                      `json:"omitted_locations,omitempty"`
 	responseCodes map[routeIdentity][]string
 	Scope         string          `json:"scope"`
 	Commit        string          `json:"commit,omitempty"`
@@ -55,6 +60,8 @@ const pathCheckNote = "Path checks are literal URI comparisons in source. A guar
 // Project only source coordinates and API identities. Discovery also holds
 // raw manifests, parser diagnostics, environment hints and owner identities.
 type ContextHit struct {
+	RouteIssue     string                 `json:"route_issue,omitempty"`
+	StaticCallers  *int                   `json:"static_callers,omitempty"`
 	InterfaceID    string                 `json:"interface_id,omitempty"`
 	InterfaceName  string                 `json:"interface_name,omitempty"`
 	Issue          *DocumentIssue         `json:"document_issue,omitempty"`
@@ -266,6 +273,7 @@ func (p *Project) buildContext(tree fs.FS, found *discovery.AutoDetectResult) *c
 
 	index := &contextIndex{base: result}
 	index.producers = index.collect(tree, found)
+	index.base.HTTPRoutes = countHTTPRoutes(index.base.Results)
 	return index
 }
 
@@ -331,6 +339,7 @@ func (index *contextIndex) collect(tree fs.FS, found *discovery.AutoDetectResult
 		handlers[loc] = span.Name
 	}
 	rust, checks := discovery.RustRouteEvidence(tree, found.RouteLocations)
+	issueFor := routeIssues(found)
 	ops := map[reviewOperation][]ContextHit{}
 	for service, routes := range found.RouteLocations {
 		for route, loc := range routes {
@@ -348,6 +357,8 @@ func (index *contextIndex) collect(tree fs.FS, found *discovery.AutoDetectResult
 				if route != m.Operation {
 					row.Route = route
 				}
+			} else {
+				row.RouteIssue = issueFor(service, route)
 			}
 			row.Collector = exports[reviewOperation{service, route}]
 			if span, ok := rust[loc]; ok {

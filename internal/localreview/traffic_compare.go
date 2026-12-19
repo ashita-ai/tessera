@@ -259,17 +259,9 @@ func (r *TrafficComparison) selectPreflight(focused bool) {
 				continue
 			}
 		}
-		loc, valid := trafficLocation(hit.Registration)
-		if !valid || seen[loc] {
-			continue
-		}
-		seen[loc] = true
-		if len(q.Locations) == mcp.MaxPreflightLocations {
+		if q.addRegistration(seen, hit.Registration, hit.width) {
 			r.OmittedSites++
-			continue
 		}
-		q.Locations = append(q.Locations, loc)
-		q.Limit = max(q.Limit, min(hit.width, mcp.MaxPreflightResults))
 	}
 	if len(q.Locations) > 0 {
 		r.Preflight = q
