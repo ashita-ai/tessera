@@ -40,9 +40,17 @@ tessera mcp --local . <<'EOF' > "$work/responses"
 {"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"tessera_preflight","arguments":{"file":"services/storefront/client.ts","line":4}}}
 {"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"tessera_preflight","arguments":{"locations":[{"file":"services/storefront/client.ts","line":4},{"file":"services/catalog/main.py","line":4},{"file":"services/catalog/main.py","line":8}]}}}
 {"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"tessera_repair","arguments":{}}}
+{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"tessera_context","arguments":{"route_coverage":"matched","caller_check":"present"}}}
+{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"tessera_context","arguments":{"route_coverage":"matched","caller_check":"missing"}}}
 EOF
 jq -se --slurpfile before "$work/before.json" --slurpfile batch "$work/batch.json" --slurpfile preflight "$work/preflight.json" --slurpfile brief "$work/report.json" '
     map(.result.structuredContent) as $r |
+    $r[7].http_routes.matched == 2 and $r[7].total_matches == 1 and
+    $r[7].results[0].operation == "GET /books/{id}" and
+    $r[7].results[0].call == "services/storefront/client.ts:2" and
+    $r[7].results[0].static_callers == 1 and
+    $r[8].total_matches == 1 and $r[8].results[0].operation == "GET /authors" and
+    $r[8].results[0].static_callers == 0 and
     ($r[6] | del(.recheck_arguments)) == ($before[0] | del(.snapshot)) and
     $r[6].review_id == $brief[0].review_id and
     $r[6].tasks[0].rollout == "consumer_first" and

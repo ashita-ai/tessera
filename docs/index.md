@@ -41,6 +41,7 @@ Start with `tessera_preflight` for source locations, tracked changes and gaps. C
 | Question | Start with | What to verify |
 |---|---|---|
 | Where is this API used? | [Repository scan](getting-started/auto-discovery.md) | A call site shows a possible dependency. Confirm the client’s assumptions in code. |
+| Which routes have callers but no matching contract? | [HTTP route coverage](getting-started/auto-discovery.md#check-http-routes-against-openapi) | Check whether a route falls outside the document or the comparison is inconclusive. |
 | Is the API change compatible? | [Git review](guides/ci-cd.md#start-without-a-server) and [protocol rules](concepts/native-contracts.md) | Check coverage as well as the gate. Static analysis can miss changes in behavior. |
 | Can the new client go first? | [Try two Go readers](getting-started/express.md) | Compare an omitted key with an explicit false value. Verify the response content. |
 | Which database change goes first? | [Test a migration](guides/migrations.md) | Compare the old and new readers before and after the backfill. |

@@ -51,6 +51,18 @@ Use the directory printed above as the project in the [MCP configuration](../gui
 
 Expect `breaking_contract` for the book and `unchanged` for the authors. The watch is a preview. It cannot contact a team.
 
+### Why both routes still match
+
+Ask `tessera_context` for `{"route_coverage":"matched","caller_check":"present"}`.
+Expect `http_routes.matched` to be `2` and one result, `GET /books/{id}`.
+Its example caller is `services/storefront/client.ts:2`. Change `caller_check`
+to `"missing"` to see `GET /authors`, which has no local caller in this example.
+
+Both registrations still match their OpenAPI methods and paths. The book
+response lost `title`, so the field review above still fails. Use the
+[route filters](../guides/mcp-agents.md#find-gaps-in-http-coverage) to find
+calls to investigate, then review the actual change.
+
 ## Check the fix
 
 In this temporary checkout only, restore the two catalog files and rerun the same review.

@@ -85,6 +85,12 @@ Try asking your agent this question.
 4. **For a single operation**, [`tessera_watch`](docs/guides/mcp-agents.md#check-one-operation) takes the producer and operation key. Pass `watch_targets[i]` from `tessera_preflight` or `watch_arguments` from an impact or review result when available. Review and preflight arguments carry the comparison, including any history `commit`. Add an expected unaffected neighbor as `control_operation`. Get the source locations for both, a proposed rule and a message preview. The tool cannot send it.
 5. **After editing**, `tessera_review` returns a full paged JSON brief. Read `status`, `coverage` and `unknowns` alongside `gate`. For large changes, use [`breaking_rules`](docs/guides/mcp-agents.md#read-a-large-review) to see counts and inspect an example of each common rule. Page through findings or pass a finding’s `id` as `finding_id` to inspect its evidence. A duplicate OpenAPI path blocks the gate. Check [partial review hints](docs/guides/mcp-agents.md#review-a-file-with-duplicate-paths) for changes elsewhere in the same file.
 
+**Which routes have callers but no matching OpenAPI operation?** Ask
+[`tessera_context`](docs/guides/mcp-agents.md#find-gaps-in-http-coverage)
+for `{"route_coverage":"unmatched","caller_check":"present"}`. Check
+`route_issue` before adding a path. A missing or invalid document can leave
+the entire service unverified.
+
 **Before editing an operation**, ask [`tessera_plan`](docs/guides/mcp-agents.md#plan-an-operation-change-before-editing) for the exact callers, possible field reads, test candidates and rollout checks to investigate.
 
 **Separate checkouts or API files?** Repeat `--local` for each input. [Trace across projects](docs/guides/mcp-agents.md#trace-across-projects) with `tessera_preflight`, `tessera_context`, `tessera_impact` and `tessera_plan`. These tools also work on a folder before the first commit. Start a new session with one Git checkout for comparisons.

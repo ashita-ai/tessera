@@ -9,6 +9,7 @@ Start with the question “If I change this field, who could break?” An agent 
 | What you need to know | First call | What to keep |
 | --- | --- | --- |
 | Which reader could break? | Local [`tessera_preflight`](#check-a-caller-handler-and-control-together) with `locations` for a file, line and control | Exact operation, relevant read, matching finding and the comparison range |
+| Which routes have callers but no OpenAPI match? | Local [`tessera_context`](#find-gaps-in-http-coverage) with `route_coverage` set to `unmatched` and `caller_check` set to `present` | Registration, example caller, reason and `preflight_arguments` |
 | What must remain true? | Local [`tessera_plan`](#plan-an-operation-change-before-editing) with the producer and operation | Declared conditions if connected, candidate tests and unresolved callers |
 | What changed in Git? | Local [`tessera_review`](#read-a-large-review) | Coverage, first relevant finding and its ID for follow-up |
 | What does my team owe? | Shared [`tessera_pending_changesets`](#decide-whether-a-person-needs-to-act) with `consumer_id`, then `tessera_get_changeset` with the returned `review_arguments` and `action_only: true` | Current review, next check and the owner who can resolve it |
@@ -241,6 +242,7 @@ Start with **`tessera_preflight`** as the one-call entry point, then drill down 
 | [Before editing an operation](#plan-an-operation-change-before-editing) | `tessera_plan` | Use `change` with an exact `operation` or a short `query` for choices. |
 | At a specific line (drill-down) | `tessera_impact` | Pass `{"file":"services/catalog/routes.go","line":42}`. Omit the line to see all direct matches for the file. |
 | Searching the repo | `tessera_context` | Start with `{}` or narrow by `{"query":"GET /books"}`. Search service names, operations, files and supported Go or Rust handler symbols. |
+| [Finding gaps in HTTP coverage](#find-gaps-in-http-coverage) | `tessera_context` | Pass `{"route_coverage":"unmatched","caller_check":"present"}` for local registrations with callers and no unique OpenAPI match. |
 | For one operation | `tessera_watch` | Pass `service` and `operation` from the producer side (or copy an entry from `watch_targets`). Add a `control_operation` to test an expected unaffected neighbor in the same comparison. |
 | With a clean tree (full list) | `tessera_history` | `{"limit":3}` ranks recent contract edits, Go JSON changes and missing HTTP registrations. Look in `history.entries`. |
 | After editing (full brief) | `tessera_review` | `{}` checks the configured comparison. Use `{"commit":"<full head_commit>"}` for a pair returned by `tessera_preflight` or `tessera_history` in this process. |
@@ -371,6 +373,56 @@ Omit `service` and `operation` to discover candidates. With an exact operation, 
 Follow `possible_decoder` in the subscription file from `receive_line` through any `forward_line` to `decode_line`. A `possible_reads` entry can point to a helper in another `file` via `via_line` in the subscriber. Pass the read location to `tessera_preflight` to find the publisher and field. A break on another field can remain in `other_findings` while the repository gate fails.
 
 This analysis recognizes selected single-topic C# Confluent and Kotlin Kafka consumers. It checks the generated namespace or import and follows a direct value decode, one local C# method, or a typed Java method called from Kotlin. It keeps the first supported read per field for up to 16 fields. Ambiguous subscriptions, transformations, nested fields and dynamic handlers can leave gaps. Confirm the actual decoder and replay representative records before claiming impact.
+
+### Find gaps in HTTP coverage
+
+Ask `tessera_context` for `{}`. When it finds visible HTTP registrations,
+`http_routes` counts each producer, route and registration location once.
+Its totals cover the whole local scan, even on a filtered page. Pass
+`http_routes.unmatched_arguments` back to `tessera_context` to inspect the
+gaps. To start with routes that have local callers, use
+
+```json
+{"route_coverage":"unmatched","caller_check":"present","limit":5}
+```
+
+| `route_coverage` | Which registrations appear |
+|---|---|
+| `all` | Every visible local HTTP registration. |
+| `matched` | A unique OpenAPI method and path match. Check `route` when a prefix or parameter name differs from `operation`. |
+| `outside` | Discovery compared the service’s documents and identified an undocumented route. A private endpoint may intentionally fall outside the public API. |
+| `unverified` | No conclusive comparison. Check `route_issue` for an absent or invalid document, a possible mount prefix mismatch or a match that could not be uniquely established. |
+| `unmatched` | Both `outside` and `unverified`. |
+
+Use `route_issue` to choose the next check.
+
+| Issue | Next check |
+|---|---|
+| `UNDOCUMENTED_ROUTE` | Compare the registration and example call with the intended public interface. |
+| `NO_OPENAPI_DOCUMENT` | Check which files discovery assigned to the producer. Inferred drafts cannot establish coverage. |
+| `INVALID_OPENAPI` | Repair the service’s invalid document and repeat the scan. One invalid file can prevent matches for other routes on that service. |
+| `ROUTE_PREFIX_UNVERIFIED` | Compare the router mount point, proxy prefix and document server URL. |
+| `NO_UNIQUE_MATCH` | Check overlapping declarations and document scope before assigning the route to one interface. |
+
+Use `caller_check: "missing"` to look for registrations without a visible local
+caller. `static_callers` counts distinct local consumers. Each row shows at
+most one example call site. A `query` for a client or file selects a matching
+example and keeps the full count. Generated SDK methods, declarations and
+shared-server dependencies do not count as local calls. External or dynamic
+callers may still exist. Use the traffic comparison for recorded requests.
+
+Pass `next_arguments` to `tessera_context` for another page. Pass
+`preflight_arguments` to `tessera_preflight` to trace up to eight distinct
+registration locations on the page. Check `omitted_locations` and narrow
+the query for additional sites. For Go, a single local `http.HandlerFunc`
+wrapper can lead to its inner handler when the closure forwards the original
+writer and request. A guard may still reject a request before it reaches that
+handler.
+
+A Go binary can serve an OpenAPI document that the scanner cannot see inside
+a string literal. Keep the document in a YAML or JSON file and embed that
+file with `//go:embed`. This gives discovery, Git review and the HTTP endpoint
+a common source. See [the API reference](../api/reference.md#health-stats-docs).
 
 ### Find a removed HTTP registration
 

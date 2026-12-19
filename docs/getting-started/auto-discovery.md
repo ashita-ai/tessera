@@ -79,6 +79,56 @@ For checked-in ConfigMaps, Tessera looks for both an imported address and code r
 
 For a chart or multiple deployment variants, [map the rendered application](../guides/docker.md#map-a-kubernetes-application) to resolve selectors across the complete set of resources. Use OpenTelemetry to confirm actual traffic.
 
+### Check HTTP routes against OpenAPI
+
+Run `tessera explore .` and open **Contracts**. Select **With source callers**
+to focus on routes that have a local client. Compare the source registration
+with the producer’s API document.
+
+| Filter | What to check next |
+|---|---|
+| **Matched** | Confirm the client and handler agree on request fields, status codes and response values. A match checks the method and path only. |
+| **Outside OpenAPI** | Check whether the route belongs to the public API. A local preview, private admin route or health alias may be intentionally absent. |
+| **Unverified** | Locate the producer’s document, fix validation errors and check for competing declarations or a mount prefix. |
+
+For the same investigation with a [local agent](../guides/mcp-agents.md#find-gaps-in-http-coverage),
+pass the following arguments to `tessera_context`.
+
+```json
+{"route_coverage":"unmatched","caller_check":"present"}
+```
+
+Read `route_issue` on each result. The combined `unmatched` filter includes
+both **Outside OpenAPI** and **Unverified**. If every route has
+`NO_OPENAPI_DOCUMENT`, check how the application serves its specification.
+For example, a Go service can keep the file beside the handler and include it
+in the binary.
+
+```go
+package api
+
+import (
+    _ "embed"
+    "net/http"
+)
+
+//go:embed openapi.yaml
+var spec []byte
+
+func serveSpec(w http.ResponseWriter, _ *http.Request) {
+    w.Header().Set("Content-Type", "application/yaml")
+    _, _ = w.Write(spec)
+}
+```
+
+Place `openapi.yaml` in the same directory, track it in Git and rebuild the
+binary. Scanning can now find the file, and later Git reviews can compare
+it with a tracked baseline. Git review sees a new file on the first pass.
+When moving an existing document out of source code, save the previously
+served bytes outside the checkout so the scanner sees just one document.
+For a spec at the repository root, run
+`tessera diff ../previous.yaml openapi.yaml --mode backward` from that root.
+
 ### Connect a Git Repository via API
 
 ```bash

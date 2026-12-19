@@ -22,6 +22,11 @@ If you know a source location, open **API map → Trace code**. You can trace a 
 
 If there’s a **Follow** link on the service map, try it. The caller’s dependency list opens with one operation selected. Select **Find operation** to inspect the provider’s handler and response fields. When Tessera finds a registration without a matching contract, it shows the source location separately.
 
+To find a place to start, open **Contracts**. Select **Outside OpenAPI**
+and **With source callers**. Pick a route and check the registration and
+caller before editing the contract. If the comparison is **Unverified**,
+[check the document and its owner](auto-discovery.md#check-http-routes-against-openapi).
+
 If there’s no suggested call, open **View scan report** to see the source files, service names and warnings behind the map. An unknown operation means the scan found a dependency without enough evidence to name an operation. [Try the same flow with Apache Airflow](airflow.md) for a known example.
 
 Press Ctrl+C to discard the in-memory session. The checkout and your configured database stay untouched. The service map is a snapshot. Restart the preview to refresh it. If the new preview reuses the same address, reload the tab before reviewing changes. A new working-tree trace reads current files.
