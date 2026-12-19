@@ -136,7 +136,12 @@ func (s *SQLStore) WithServiceTx(ctx context.Context, serviceID string, fn func(
 	} else {
 		// Acquire the SQLite writer lock before taking a read snapshot, even
 		// when multiple Tessera processes share a WAL database.
-		_, err = tx.ExecContext(ctx, "UPDATE services SET updated_at = updated_at WHERE id = ?", serviceID)
+		res, execErr := tx.ExecContext(ctx, "UPDATE services SET updated_at = updated_at WHERE id = ?", serviceID)
+		if execErr != nil {
+			err = execErr
+		} else if n, _ := res.RowsAffected(); n == 0 {
+			return domain.NotFound("service", serviceID)
+		}
 	}
 	if err != nil {
 		return err

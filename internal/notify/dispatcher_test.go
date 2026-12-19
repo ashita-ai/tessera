@@ -29,13 +29,19 @@ func TestWebhookSignAndSSRFGuard(t *testing.T) {
 		t.Fatalf("unexpected slack text: %+v", slack)
 	}
 
-	// SSRF guard must reject localhost when allowPrivate=false
+	// SSRF guard must reject loopback, CGNAT, and link-local addresses when allowPrivate=false
 	disp := notify.NewDispatcher(nil, "", nil, false)
-	err := disp.Deliver(context.Background(), domain.WebhookConfig{
-		URL: "http://127.0.0.1:9999/hook",
-	}, notify.Event{Type: "test", Summary: "hi"})
-	if err == nil || !strings.Contains(err.Error(), "blocked private IP") {
-		t.Fatalf("expected SSRF private IP rejection, got %v", err)
+	for _, rawURL := range []string{
+		"http://127.0.0.1:9999/hook",
+		"http://100.64.0.1/hook",
+		"http://169.254.169.254/latest/meta-data/",
+	} {
+		err := disp.Deliver(context.Background(), domain.WebhookConfig{
+			URL: rawURL,
+		}, notify.Event{Type: "test", Summary: "hi"})
+		if err == nil || !strings.Contains(err.Error(), "blocked private IP") {
+			t.Fatalf("expected SSRF private IP rejection for %s, got %v", rawURL, err)
+		}
 	}
 }
 

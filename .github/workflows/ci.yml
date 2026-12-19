@@ -328,7 +328,7 @@ jobs:
         run: node scripts/smoke-download.mjs dist ${{ needs.go.outputs.version }}
 
   release:
-    needs: [downloads, image]
+    needs: [downloads, image, desktop]
     if: github.event_name == 'push' && github.ref_type == 'tag' && startsWith(github.ref, 'refs/tags/v2.')
     runs-on: ubuntu-latest
     timeout-minutes: 15

@@ -867,7 +867,20 @@ func (s *Server) handleListAudit(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleListAPIKeys(w http.ResponseWriter, r *http.Request) {
-	keys, err := s.store.ListAPIKeys(r.Context(), r.URL.Query().Get("team_id"))
+	teamID := strings.TrimSpace(r.URL.Query().Get("team_id"))
+	if !s.isAdmin(r) {
+		p, ok := domain.Caller(r.Context())
+		if !ok || p.TeamID == "" {
+			writeErr(w, domain.ErrForbidden)
+			return
+		}
+		if teamID != "" && teamID != p.TeamID {
+			writeErr(w, domain.ErrForbidden)
+			return
+		}
+		teamID = p.TeamID
+	}
+	keys, err := s.store.ListAPIKeys(r.Context(), teamID)
 	if err != nil {
 		writeErr(w, err)
 		return

@@ -269,9 +269,6 @@ runs:
         if [[ -n "$INPUT_SERVER" ]]; then
           args+=(--server "$INPUT_SERVER")
         fi
-        if [[ -n "$INPUT_API_KEY" ]]; then
-          args+=(--api-key "$INPUT_API_KEY")
-        fi
         if [[ -n "$INPUT_ENVIRONMENT" ]]; then
           args+=(--environment "$INPUT_ENVIRONMENT")
         fi
@@ -279,7 +276,7 @@ runs:
         md_file="${RUNNER_TEMP}/tessera-review.md"
         err_file="${RUNNER_TEMP}/tessera-review.err"
         set +e
-        "$TESSERA_BIN" "${args[@]}" > "$md_file" 2> "$err_file"
+        TESSERA_API_KEY="$INPUT_API_KEY" "$TESSERA_BIN" "${args[@]}" > "$md_file" 2> "$err_file"
         exit_code=$?
         set -e
 
@@ -347,7 +344,8 @@ runs:
           exit 0
         fi
 
-        comment_id=$(printf '%s\n' "$comments_json" | jq -rs 'add // [] | map(select(.user.type == "Bot" and ((.body // "") | startswith("<!-- tessera-review -->")))) | .[0].id // empty')
+        viewer_login=$(gh api user --jq .login 2>/dev/null || true)
+        comment_id=$(printf '%s\n' "$comments_json" | jq -rs --arg viewer "$viewer_login" 'add // [] | map(select((.user.type == "Bot" or ($viewer != "" and .user.login == $viewer)) and ((.body // "") | startswith("<!-- tessera-review -->")))) | .[0].id // empty')
 
         set +e
         if [[ -n "$comment_id" ]]; then

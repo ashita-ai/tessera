@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash, generateKeyPairSync } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { demoBinary, usage } from "./lib/demo.mjs";
@@ -83,7 +83,13 @@ function testExport(api, reader, label) {
     }
     samples[pattern] = sample;
   }
-  save(label + ".xml", test.stdout);
+  // Node 24's JUnit reporter emits absolute file paths inside testcase attributes.
+  // Strip the temporary workspace prefix so archived reports stay deterministic and private.
+  let junit = test.stdout;
+  for (const prefix of new Set([cwd, realpathSync(cwd)])) {
+    junit = junit.replaceAll(prefix + "/", "").replaceAll(prefix + "\\", "");
+  }
+  save(label + ".xml", junit);
   return samples;
 }
 

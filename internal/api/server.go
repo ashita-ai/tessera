@@ -174,7 +174,7 @@ func (s *Server) buildRouter() http.Handler {
 	// Embedded Web UI SPA
 	mux.Handle("/", ui.Handler())
 
-	return s.withCORS(s.withAuth(s.withRecovery(mux)))
+	return s.withRecovery(s.withCORS(s.withAuth(mux)))
 }
 
 func (s *Server) withRecovery(next http.Handler) http.Handler {
@@ -191,11 +191,31 @@ func (s *Server) withRecovery(next http.Handler) http.Handler {
 
 func (s *Server) withCORS(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		origin := "*"
-		if len(s.cfg.CORSAllowedOrigins) > 0 {
-			origin = s.cfg.CORSAllowedOrigins[0]
+		if len(s.cfg.CORSAllowedOrigins) == 0 {
+			w.Header().Set("Access-Control-Allow-Origin", "*")
+		} else {
+			allowAll := false
+			reqOrigin := r.Header.Get("Origin")
+			matched := false
+			for _, allowed := range s.cfg.CORSAllowedOrigins {
+				if allowed == "*" {
+					allowAll = true
+					break
+				}
+				if reqOrigin != "" && allowed == reqOrigin {
+					matched = true
+					break
+				}
+			}
+			if allowAll {
+				w.Header().Set("Access-Control-Allow-Origin", "*")
+			} else {
+				w.Header().Add("Vary", "Origin")
+				if matched {
+					w.Header().Set("Access-Control-Allow-Origin", reqOrigin)
+				}
+			}
 		}
-		w.Header().Set("Access-Control-Allow-Origin", origin)
 		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PATCH, PUT, DELETE, OPTIONS")
 		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-API-Key, MCP-Protocol-Version")
 		if r.Method == http.MethodOptions {
@@ -272,7 +292,8 @@ func (s *Server) withAuth(next http.Handler) http.Handler {
 
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	if err := s.store.Ping(r.Context()); err != nil {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"status": "unhealthy", "error": err.Error()})
+		s.logger.Error("health check failed", "error", err)
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"status": "unhealthy", "error": "database unavailable"})
 		return
 	}
 	health := map[string]any{"status": "ok", "version": config.Version, "dialect": s.store.Dialect()}
@@ -324,6 +345,23 @@ func decodeJSON(r *http.Request, dst any) error {
 	return nil
 }
 
+func decodeOptionalJSON(r *http.Request, dst any) error {
+	if r.Body == nil {
+		return nil
+	}
+	dec := json.NewDecoder(http.MaxBytesReader(nil, r.Body, 8*1024*1024))
+	if err := dec.Decode(dst); err != nil {
+		if errors.Is(err, io.EOF) {
+			return nil
+		}
+		return domain.InvalidInput("invalid JSON payload: " + err.Error())
+	}
+	if err := dec.Decode(new(any)); err != io.EOF {
+		return domain.InvalidInput("expected a single JSON payload within 8 MiB")
+	}
+	return nil
+}
+
 func writeJSON(w http.ResponseWriter, status int, payload any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
@@ -354,7 +392,12 @@ func writeErr(w http.ResponseWriter, err error) {
 	if errors.As(err, &appErr) && appErr.Code != "" {
 		code = appErr.Code
 	}
-	writeJSON(w, status, map[string]any{"code": code, "error": err.Error()})
+	msg := err.Error()
+	if status == http.StatusInternalServerError && appErr == nil {
+		slog.Error("internal API error", "error", err)
+		msg = "internal server error"
+	}
+	writeJSON(w, status, map[string]any{"code": code, "error": msg})
 }
 
 func queryInt(r *http.Request, key string, fallback int) int {

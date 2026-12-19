@@ -74,11 +74,15 @@ export function TeamsPage() {
     onError: (err) => toast.error("Failed to revoke key", extractErrorMessage(err)),
   });
 
-  const copyToken = () => {
+  const copyToken = async () => {
     if (!createdToken) return;
-    navigator.clipboard.writeText(createdToken.token);
-    setCopiedToken(true);
-    window.setTimeout(() => setCopiedToken(false), 2000);
+    try {
+      await navigator.clipboard.writeText(createdToken.token);
+      setCopiedToken(true);
+      window.setTimeout(() => setCopiedToken(false), 2000);
+    } catch {
+      toast.error("Copy failed", "Select and copy the token manually.");
+    }
   };
 
   return (
@@ -682,7 +686,6 @@ function WebhookFormModal({
                   type="checkbox"
                   checked={events.includes(ev)}
                   onChange={() => toggleEvent(ev)}
-                  className="accent-[#5eead4]"
                 />
                 {ev}
               </label>
@@ -819,7 +822,6 @@ function APIKeyFormModal({
                   type="checkbox"
                   checked={scopes.includes(sc)}
                   onChange={() => toggleScope(sc)}
-                  className="accent-[#5eead4]"
                 />
                 {sc}
               </label>

@@ -279,11 +279,9 @@ func (s *Server) handleDiscoverDocker(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		AutoImport bool `json:"auto_import"`
 	}
-	if r.Body != nil {
-		if err := decodeJSON(r, &in); err != nil && !strings.Contains(err.Error(), io.EOF.Error()) {
-			writeErr(w, err)
-			return
-		}
+	if err := decodeOptionalJSON(r, &in); err != nil {
+		writeErr(w, err)
+		return
 	}
 	res, err := discovery.DiscoverDocker(r.Context(), s.store, in.AutoImport)
 	if err != nil {
@@ -299,11 +297,9 @@ func (s *Server) handleDiscoverK8s(w http.ResponseWriter, r *http.Request) {
 		Context    string `json:"context"`
 		AutoImport bool   `json:"auto_import"`
 	}
-	if r.Body != nil {
-		if err := decodeJSON(r, &in); err != nil && !strings.Contains(err.Error(), io.EOF.Error()) {
-			writeErr(w, err)
-			return
-		}
+	if err := decodeOptionalJSON(r, &in); err != nil {
+		writeErr(w, err)
+		return
 	}
 	res, err := discovery.DiscoverKubernetes(r.Context(), s.store, in.Context, in.Namespace, in.AutoImport)
 	if err != nil {
@@ -354,11 +350,9 @@ func (s *Server) handleSimulateTrace(w http.ResponseWriter, r *http.Request) {
 		IncludeInfra    bool            `json:"include_infra"`
 	}
 	// Allow empty body with realistic defaults
-	if r.Body != nil {
-		if err := decodeJSON(r, &in); err != nil && !strings.Contains(err.Error(), io.EOF.Error()) {
-			writeErr(w, err)
-			return
-		}
+	if err := decodeOptionalJSON(r, &in); err != nil {
+		writeErr(w, err)
+		return
 	}
 
 	kind := domain.NodeKind(strings.ToLower(strings.TrimSpace(string(in.Kind))))

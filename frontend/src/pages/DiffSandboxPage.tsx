@@ -124,7 +124,7 @@ export function DiffSandboxPage() {
             aria-label="Current specification"
             onChange={(e) => edit("oldSpec", e.target.value)}
             spellCheck={false}
-            className="w-full resize-y bg-bg p-4 font-mono text-[11.5px] leading-relaxed text-t2 focus:outline-none"
+            className="w-full resize-y bg-bg p-4 font-mono text-[11.5px] leading-relaxed text-t2"
           />
         </div>
 
@@ -142,7 +142,7 @@ export function DiffSandboxPage() {
             aria-label="Proposed specification"
             onChange={(e) => edit("newSpec", e.target.value)}
             spellCheck={false}
-            className="w-full resize-y bg-bg p-4 font-mono text-[11.5px] leading-relaxed text-t1 focus:outline-none"
+            className="w-full resize-y bg-bg p-4 font-mono text-[11.5px] leading-relaxed text-t1"
           />
         </div>
       </div>

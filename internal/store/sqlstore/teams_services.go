@@ -254,12 +254,18 @@ func (s *SQLStore) ListServices(ctx context.Context, f store.ServiceFilter) ([]d
 	limit := f.Limit
 	if limit <= 0 {
 		limit = 200
+	} else if limit > 1000 {
+		limit = 1000
+	}
+	offset := f.Offset
+	if offset < 0 {
+		offset = 0
 	}
 	q := fmt.Sprintf(`SELECT s.id, s.name, s.display_name, s.description, s.environment, s.owner_team_id, COALESCE(t.name, ''),
 		s.kind, s.language, s.runtime_needs, s.repo_url, s.repo_path, s.otel_service_name, s.tier, s.tags, s.metadata, s.created_at, s.updated_at, s.deleted_at
 		FROM services s LEFT JOIN teams t ON t.id = s.owner_team_id
 		WHERE %s ORDER BY s.name ASC, s.id ASC LIMIT ? OFFSET ?`, strings.Join(where, " AND "))
-	args = append(args, limit, f.Offset)
+	args = append(args, limit, offset)
 
 	rows, err := s.db.QueryContext(ctx, s.rebind(q), args...)
 	if err != nil {

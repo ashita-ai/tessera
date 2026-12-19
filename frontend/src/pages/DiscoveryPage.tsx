@@ -565,7 +565,6 @@ export function DiscoveryPage() {
                 checked={synthesizeContracts}
                 disabled={scanMut.isPending}
                 onChange={(e) => { scanMut.reset(); setSynthesizeContracts(e.target.checked); }}
-                className="accent-[#5eead4]"
               />
               <span>Generate OpenAPI contracts from Go, TypeScript or Python routes</span>
             </label>
@@ -1334,7 +1333,6 @@ function RegisterRepoModal({
               type="checkbox"
               checked={syncEnabled}
               onChange={(e) => setSyncEnabled(e.target.checked)}
-              className="accent-[#5eead4]"
             />
             Enable background polling sync
           </label>
@@ -1343,7 +1341,6 @@ function RegisterRepoModal({
               type="checkbox"
               checked={syncNow}
               onChange={(e) => setSyncNow(e.target.checked)}
-              className="accent-[#5eead4]"
             />
             Run initial sync immediately
           </label>

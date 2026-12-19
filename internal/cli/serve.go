@@ -357,7 +357,7 @@ func runServer(cmd *cobra.Command, cfg config.Config, start serverStart) error {
 		if err != nil {
 			logger.Warn("OTLP gRPC port unavailable, continuing with HTTP OTLP only", "addr", cfg.OTLPGRPCAddr, "err", err)
 		} else {
-			grpcSrv = grpc.NewServer()
+			grpcSrv = grpc.NewServer(grpc.MaxRecvMsgSize(16 << 20))
 			coltracepb.RegisterTraceServiceServer(grpcSrv, otlpRx)
 			go func() {
 				logger.Info("OTLP gRPC receiver listening", "addr", cfg.OTLPGRPCAddr)
@@ -389,6 +389,7 @@ func runServer(cmd *cobra.Command, cfg config.Config, start serverStart) error {
 		Addr:              cfg.HTTPAddr,
 		Handler:           apiSrv,
 		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       60 * time.Second,
 	}
 
 	var waiting previewConnections
@@ -446,13 +447,13 @@ func runServer(cmd *cobra.Command, cfg config.Config, start serverStart) error {
 			}
 			return err
 		case <-ctx.Done():
-			shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			defer cancel()
 			if grpcSrv != nil {
 				stop := time.AfterFunc(5*time.Second, grpcSrv.Stop)
-				defer stop.Stop()
 				grpcSrv.GracefulStop()
+				stop.Stop()
 			}
+			shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
 			if httpSrv.ConnState != nil {
 				waiting.stop()
 			}
