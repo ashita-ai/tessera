@@ -12,7 +12,7 @@ The printed address belongs to a temporary process on one machine. Keep its term
 
 ### Why does my review say there are no findings?
 
-Check the Git range and the `coverage` object. A plain `tessera review` checks tracked edits against `HEAD`. Add new files to Git before reviewing them. To inspect the last commit, run `tessera review --head HEAD -f brief`. This needs the first parent in the local clone. For a pull request, [choose an explicit base](guides/ci-cd.md#reproduce-a-change-from-git).
+Check the Git range and the `coverage` object. A plain `tessera review` checks tracked edits against `HEAD`. Add new files to Git before reviewing them. To inspect the last commit, run `tessera review --head HEAD -f brief`. This needs the first parent in the local clone. For a pull request, [choose an explicit base](guides/ci-cd.md#local-git-review-no-server-required).
 
 ### Why does the map still show a route I just edited?
 
@@ -20,7 +20,7 @@ The map shows the initial scan. Restart `explore` to rescan the graph. In a sing
 
 ### Why does my agent have different tools from the browser?
 
-[Local MCP](guides/mcp-agents.md#connect-a-checkout) uses `tessera mcp --local /absolute/path/to/project` over stdio. It reads a checkout. [Shared MCP](guides/mcp-agents.md#connect-a-shared-tessera-server) reads the server’s map, published contracts and pending reviews. Starting `tessera mcp` without `--local` can create or migrate a database.
+[Local MCP](guides/mcp-agents.md#1-quick-setup-local-mode) uses `tessera mcp --local /absolute/path/to/project` over stdio. It reads a checkout. [Shared MCP](guides/mcp-agents.md#4-connect-a-shared-tessera-server) reads the server’s map, published contracts and pending reviews. Starting `tessera mcp` without `--local` can create or migrate a database.
 
 ## Discovery & OpenTelemetry
 
@@ -87,7 +87,7 @@ deployment decision and use a new review for further changes.
 It establishes what the registry recorded at publication. A new consumer
 or changed deployment baseline can still stop rollout. [Verify a saved
 report](guides/verify-receipt.md), then check the
-[live deployment gate](guides/ci-cd.md#recheck-the-registry-at-rollout).
+[live deployment gate](guides/release-gates.md#6-live-pre-deployment-gate-release-gate).
 
 ### Can an admin bypass a pending ChangeSet during an incident?
 

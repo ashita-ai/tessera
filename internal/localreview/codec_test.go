@@ -4,8 +4,6 @@ import (
 	"reflect"
 	"strings"
 	"testing"
-
-	"github.com/ashita-ai/tessera/internal/mcp"
 )
 
 func TestCodecChangePreflight(t *testing.T) {
@@ -27,7 +25,7 @@ func (b *Item) UnmarshalJSON(data []byte) error {
 	if err != nil {
 		t.Fatal(err)
 	}
-	req := mcp.PreflightRequest{ExpectedBase: base, Locations: []mcp.SourceLocation{
+	req := PreflightRequest{ExpectedBase: base, Locations: []SourceLocation{
 		{File: "codec.go", Line: 7}, {File: "model.go", Line: 3}, {File: "codec.go", Line: 5}, {File: "model.go", Line: 5},
 	}}
 	check := func(r PreflightReport, gate string) string {
@@ -60,7 +58,7 @@ func (b *Item) UnmarshalJSON(data []byte) error {
 	if err != nil {
 		t.Fatal(err)
 	}
-	history := runPreflight(t, pr, mcp.PreflightRequest{}).RecentHistory
+	history := runPreflight(t, pr, PreflightRequest{}).RecentHistory
 	if history == nil || len(history.Entries) != 1 || history.Entries[0].Example.FindingID != id {
 		t.Fatalf("history %+v", history)
 	}
@@ -105,7 +103,7 @@ func authors(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	req := mcp.PreflightRequest{ExpectedBase: base, Locations: []mcp.SourceLocation{
+	req := PreflightRequest{ExpectedBase: base, Locations: []SourceLocation{
 		{File: "wire/codec.go", Line: 3}, {File: "services/catalog/routes.go", Line: 12},
 		{File: "services/storefront/client.js", Line: 1}, {File: "services/storefront/client.js", Line: 2}, {File: "wire/codec.go", Line: 5},
 	}}
@@ -125,7 +123,7 @@ func authors(w http.ResponseWriter, r *http.Request) {
 	if f.Watch == nil || f.Watch.Operation != "GET /orders" || len(f.Evidence) != 2 || f.Evidence[1].Kind != "type_reference" || f.Evidence[1].Target != "services/catalog/routes.go:8" {
 		t.Fatalf("not linked %+v", f)
 	}
-	watchReq := mcp.WatchRequest{ExpectedBase: base, Service: f.Watch.Service, Operation: f.Watch.Operation, ControlOperation: "GET /authors"}
+	watchReq := WatchRequest{ExpectedBase: base, Service: f.Watch.Service, Operation: f.Watch.Operation, ControlOperation: "GET /authors"}
 	w, err := pr.Watch(t.Context(), watchReq)
 	if err != nil {
 		t.Fatal(err)
@@ -143,7 +141,7 @@ func authors(w http.ResponseWriter, r *http.Request) {
 		t.Fatal(err)
 	}
 	p.write("wire/codec.go", method)
-	first := runPreflight(t, pinned, mcp.PreflightRequest{Freeze: true, ExpectedBase: base, Limit: 1}).Review
+	first := runPreflight(t, pinned, PreflightRequest{Freeze: true, ExpectedBase: base, Limit: 1}).Review
 	stored := pinned.pinnedReview
 	if stored == nil || first.Status != "incomplete" || first.Gate != "fail" || first.Findings[0].ID != f.ID {
 		t.Fatalf("pinned gap %+v", first)
@@ -162,7 +160,7 @@ func authors(w http.ResponseWriter, r *http.Request) {
 			t.Fatalf("pinned watch %+v", result)
 		}
 		watch = pinned.pinnedWatch
-		page, err := pinned.Review(t.Context(), mcp.ReviewRequest{Freeze: true, ExpectedReview: first.ReviewID, FindingID: f.ID, Limit: 1, Offset: i})
+		page, err := pinned.Review(t.Context(), ReviewRequest{Freeze: true, ExpectedReview: first.ReviewID, FindingID: f.ID, Limit: 1, Offset: i})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -205,7 +203,7 @@ func preview(w http.ResponseWriter,r *http.Request){json.NewEncoder(w).Encode(mo
 	if err != nil {
 		t.Fatal(err)
 	}
-	r := runPreflight(t, pr, mcp.PreflightRequest{ExpectedBase: base, Locations: []mcp.SourceLocation{
+	r := runPreflight(t, pr, PreflightRequest{ExpectedBase: base, Locations: []SourceLocation{
 		{File: "model/item.go", Line: 2}, {File: "main.go", Line: 11}, {File: "main.go", Line: 12}, {File: "preview.go", Line: 4},
 	}})
 	if r.Locations[0].Impact.Total != 0 || r.Locations[0].MatchedTotal != 1 {
@@ -234,7 +232,7 @@ func TestOpaqueEmbeddedModelShowsOnlyDeclarationEvidence(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	req := mcp.PreflightRequest{ExpectedBase: base, Locations: []mcp.SourceLocation{{File: "model.go", Line: 3}, {File: "model.go", Line: 5}}}
+	req := PreflightRequest{ExpectedBase: base, Locations: []SourceLocation{{File: "model.go", Line: 3}, {File: "model.go", Line: 5}}}
 	r := runPreflight(t, pr, req)
 	if r.Gate != "pass" || r.Status != "incomplete" || r.MatchedReview.MatchedTotal != 1 || r.Locations[1].MatchedTotal != 0 || r.MatchedReview.Coverage.Breaking != 0 || r.MatchedReview.Coverage.Groups != 0 {
 		t.Fatalf("gap %+v", r)
@@ -244,7 +242,7 @@ func TestOpaqueEmbeddedModelShowsOnlyDeclarationEvidence(t *testing.T) {
 		t.Fatalf("unexpected finding %+v", f)
 	}
 	for i, key := range []string{"book_id", "title"} {
-		raw, err := pr.Review(t.Context(), mcp.ReviewRequest{ExpectedBase: base, FindingID: f.ID, Limit: 1, Offset: i, Freeze: true})
+		raw, err := pr.Review(t.Context(), ReviewRequest{ExpectedBase: base, FindingID: f.ID, Limit: 1, Offset: i, Freeze: true})
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -4,8 +4,6 @@ import (
 	"fmt"
 	"strings"
 	"testing"
-
-	"github.com/ashita-ai/tessera/internal/mcp"
 )
 
 func TestHistoryVerifiesRegistrationPerService(t *testing.T) {
@@ -121,7 +119,7 @@ func TestUncheckedRoutesArePagedSeparately(t *testing.T) {
 	if _, err := project.UncheckedRoutes(t.Context(), "unknown", 1, 0); err == nil {
 		t.Fatal("accepted unknown cursor")
 	}
-	out := runPreflight(t, project, mcp.PreflightRequest{Limit: 1})
+	out := runPreflight(t, project, PreflightRequest{Limit: 1})
 	h := out.RecentHistory
 	if h == nil || h.TotalMatches != historyRouteLimit || len(h.Entries) != 1 || h.Unchecked == nil || h.Unchecked.Total != 4 || len(h.Unchecked.Checks) != 1 || h.Unchecked.Next == nil {
 		t.Fatalf("unexpected coverage %+v", h)
@@ -165,7 +163,7 @@ func TestUncheckedRoutesArePagedSeparately(t *testing.T) {
 		t.Fatal("accepted stale cursor")
 	}
 	// Full comparisons still select the exact listed pair, independent of a new HEAD.
-	report := runPreflight(t, project, mcp.PreflightRequest{Commit: first.Commit, ExpectedBase: first.ExpectedBase, Freeze: true})
+	report := runPreflight(t, project, PreflightRequest{Commit: first.Commit, ExpectedBase: first.ExpectedBase, Freeze: true})
 	if report.Head != heads[4] || report.Base != heads[3] || report.Gate != "fail" || report.Review.Coverage.Missing != 1 || report.Review.Findings[0].Operation != "GET /books/v3" {
 		t.Fatalf("incorrect replay %+v", report)
 	}
@@ -185,7 +183,7 @@ func TestHistoryAuditSeparatesNonCandidates(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h := runPreflight(t, project, mcp.PreflightRequest{Limit: 1}).RecentHistory
+	h := runPreflight(t, project, PreflightRequest{Limit: 1}).RecentHistory
 	if h == nil || h.Compared != 3 || h.Routes.ScreenedOut != 2 || h.Routes.Unscreened != 0 || h.Routes.Checked != 1 || h.Routes.Candidates != 1 || h.Routes.Audit == nil || h.Unchecked != nil {
 		t.Fatalf("missing denominators %+v", h)
 	}
@@ -223,7 +221,7 @@ func TestHistoryAuditSeparatesNonCandidates(t *testing.T) {
 	if _, err := project.UncheckedRoutes(t.Context(), part.Next.Cursor, 1, 1); err == nil {
 		t.Fatal("stale cursor accepted")
 	}
-	replay := runPreflight(t, project, mcp.PreflightRequest{Commit: first, ExpectedBase: base})
+	replay := runPreflight(t, project, PreflightRequest{Commit: first, ExpectedBase: base})
 	if replay.Base != base || replay.Head != first || replay.Gate != "pass" {
 		t.Fatal(replay)
 	}

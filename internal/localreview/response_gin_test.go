@@ -3,8 +3,6 @@ package localreview
 import (
 	"strings"
 	"testing"
-
-	"github.com/ashita-ai/tessera/internal/mcp"
 )
 
 func TestGinResponsePreflightHistoryAndWatch(t *testing.T) {
@@ -37,11 +35,11 @@ fetch("/api/authors")`)
 	if err != nil {
 		t.Fatal(err)
 	}
-	history := runPreflight(t, project, mcp.PreflightRequest{}).RecentHistory
+	history := runPreflight(t, project, PreflightRequest{}).RecentHistory
 	if history == nil || len(history.Entries) != 1 || history.Entries[0].Head != head || history.Entries[0].RemovedKeys != 1 {
 		t.Fatalf("history %+v", history)
 	}
-	req := mcp.PreflightRequest{Commit: head, ExpectedBase: base, Freeze: true, Locations: []mcp.SourceLocation{
+	req := PreflightRequest{Commit: head, ExpectedBase: base, Freeze: true, Locations: []SourceLocation{
 		{File: client, Line: 4}, {File: src, Line: 6}, {File: src, Line: 7}, {File: client, Line: 6}, {File: client, Line: 7},
 	}}
 	result := runPreflight(t, project, req)
@@ -57,7 +55,7 @@ fetch("/api/authors")`)
 			t.Errorf("unexpected match at %d %+v", i, loc)
 		}
 	}
-	raw, err := project.Watch(t.Context(), mcp.WatchRequest{Commit: head, ExpectedBase: base, Service: f.Watch.Service, Operation: f.Watch.Operation, ControlOperation: "HEAD /api/books/{id}", Mode: "any"})
+	raw, err := project.Watch(t.Context(), WatchRequest{Commit: head, ExpectedBase: base, Service: f.Watch.Service, Operation: f.Watch.Operation, ControlOperation: "HEAD /api/books/{id}", Mode: "any"})
 	if err != nil {
 		t.Fatal(err)
 	}

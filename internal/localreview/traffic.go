@@ -11,7 +11,6 @@ import (
 	"strings"
 
 	"github.com/ashita-ai/tessera/internal/discovery"
-	"github.com/ashita-ai/tessera/internal/mcp"
 )
 
 // TrafficReport accounts for the supplied records, including missing route
@@ -36,24 +35,24 @@ type TrafficReport struct {
 }
 
 type TrafficPreflight struct {
-	Locations    []mcp.SourceLocation `json:"locations"`
-	ExpectedBase string               `json:"expected_base,omitempty"`
-	Limit        int                  `json:"limit"`
+	Locations    []SourceLocation `json:"locations"`
+	ExpectedBase string           `json:"expected_base,omitempty"`
+	Limit        int              `json:"limit"`
 }
 
 // Add a distinct registration to a bounded page. A single location may
 // register several operations. Include enough results to disambiguate them.
-func (q *TrafficPreflight) addRegistration(seen map[mcp.SourceLocation]bool, registration string, width int) (omitted bool) {
+func (q *TrafficPreflight) addRegistration(seen map[SourceLocation]bool, registration string, width int) (omitted bool) {
 	loc, valid := trafficLocation(registration)
 	if !valid || seen[loc] {
 		return false
 	}
 	seen[loc] = true
-	if len(q.Locations) == mcp.MaxPreflightLocations {
+	if len(q.Locations) == MaxPreflightLocations {
 		return true
 	}
 	q.Locations = append(q.Locations, loc)
-	q.Limit = max(q.Limit, min(width, mcp.MaxPreflightResults))
+	q.Limit = max(q.Limit, min(width, MaxPreflightResults))
 	return false
 }
 
@@ -64,17 +63,17 @@ type TrafficErrors struct {
 	Preflight *TrafficPreflight `json:"preflight_arguments,omitempty"`
 }
 
-func trafficLocation(registration string) (mcp.SourceLocation, bool) {
+func trafficLocation(registration string) (SourceLocation, bool) {
 	file, line := routeLocation(registration)
-	return mcp.SourceLocation{File: file, Line: line}, validImpactFile(file) && line >= 1 && line <= 2147483647
+	return SourceLocation{File: file, Line: line}, validImpactFile(file) && line >= 1 && line <= 2147483647
 }
 
 // Only use coordinates already found in the candidate tree. A row can
 // identify a registration without identifying the cause of an error.
 func (r *TrafficReport) collectServerErrors(widths map[string]int) {
 	var group TrafficErrors
-	counts := map[mcp.SourceLocation]int64{}
-	var sites []mcp.SourceLocation
+	counts := map[SourceLocation]int64{}
+	var sites []SourceLocation
 	for _, hit := range r.Results {
 		var count int64
 		for code, n := range hit.StatusCounts {
@@ -101,10 +100,10 @@ func (r *TrafficReport) collectServerErrors(widths map[string]int) {
 	}
 	r.ServerErrors = &group
 	if len(sites) > 0 {
-		slices.SortStableFunc(sites, func(a, b mcp.SourceLocation) int {
+		slices.SortStableFunc(sites, func(a, b SourceLocation) int {
 			return cmp.Compare(counts[b], counts[a])
 		})
-		n := min(mcp.MaxPreflightLocations, len(sites))
+		n := min(MaxPreflightLocations, len(sites))
 		group.Omitted = len(sites) - n
 		// Several routes can share a registration, including operations
 		// with no supplied errors that sort before the failing ones.
@@ -115,7 +114,7 @@ func (r *TrafficReport) collectServerErrors(widths map[string]int) {
 		if limit > 1 {
 			r.Unknowns = append(r.Unknowns, "Multiple operations share a registration line. Match each 5xx result by producer and operation. If impact.next_offset is present, continue with tessera_impact using that file, line and offset.")
 		}
-		group.Preflight = &TrafficPreflight{Locations: sites[:n], Limit: min(limit, mcp.MaxPreflightResults)}
+		group.Preflight = &TrafficPreflight{Locations: sites[:n], Limit: min(limit, MaxPreflightResults)}
 		r.Unknowns = append(r.Unknowns, "Check 5xx registrations with tessera_preflight in this session. Counts order the locations. A static match cannot establish cause or a healthy control.")
 	}
 }
@@ -171,11 +170,11 @@ func (m *TrafficMatch) checkResponse(code int) {
 
 var logTemplate = regexp.MustCompile(`^(GET|HEAD|POST|PUT|PATCH|DELETE|OPTIONS|TRACE|QUERY|CONNECT) /[a-zA-Z0-9_./:@{}~-]*$`)
 
-func (p *Project) Traffic(ctx context.Context, rows []mcp.TrafficRow, compareBase bool) (any, error) {
+func (p *Project) Traffic(ctx context.Context, rows []TrafficRow, compareBase bool) (any, error) {
 	return p.trafficReport(ctx, rows, compareBase, 0)
 }
 
-func (p *Project) trafficReport(ctx context.Context, rows []mcp.TrafficRow, compareBase bool, split int) (TrafficReport, error) {
+func (p *Project) trafficReport(ctx context.Context, rows []TrafficRow, compareBase bool, split int) (TrafficReport, error) {
 	if compareBase && (p.SourceOnly() || p.head == "" || p.base == "") {
 		return TrafficReport{}, fmt.Errorf("compare_base requires a Git project started with --head")
 	}
@@ -234,7 +233,7 @@ func (p *Project) trafficReport(ctx context.Context, rows []mcp.TrafficRow, comp
 // Compare against one checkout. Pinned projects already collect the
 // handler spans. For mutable sources inspect only the matched locations
 // with errors during this scan, without caching their files.
-func (p *Project) matchTrafficSnapshot(ctx context.Context, rows []mcp.TrafficRow, evidence bool) (TrafficReport, error) {
+func (p *Project) matchTrafficSnapshot(ctx context.Context, rows []TrafficRow, evidence bool) (TrafficReport, error) {
 	if !evidence {
 		idx, err := p.localContext(ctx)
 		if err != nil {
@@ -279,7 +278,7 @@ func (p *Project) matchTrafficSnapshot(ctx context.Context, rows []mcp.TrafficRo
 
 type routeIdentity struct{ producer, operation, registration string }
 
-func matchTraffic(source CheckoutContext, rows []mcp.TrafficRow) TrafficReport {
+func matchTraffic(source CheckoutContext, rows []TrafficRow) TrafficReport {
 	result := TrafficReport{Scope: source.Scope, Commit: source.Commit, Coverage: source.Coverage, Unknowns: []string{
 		"Counts reflect supplied log records only. Sampling, omitted successes and duplicates can skew rates. The deployed revision and caller are unverified.",
 		"Rows are zero-based input indices. Only local registrations are compared. Check unmatched and ambiguous patterns before attributing traffic.",

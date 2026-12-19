@@ -423,7 +423,11 @@ func (s *Server) handleCreateInterface(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if strings.TrimSpace(in.Name) == "" || !in.Protocol.Valid() {
-		writeErr(w, domain.InvalidInput("valid name and protocol (openapi, grpc, graphql, asyncapi, json_schema) are required"))
+		writeErr(w, domain.InvalidInput("valid name and supported protocol (openapi, grpc, graphql) are required"))
+		return
+	}
+	if _, err := s.engines.Get(in.Protocol); err != nil {
+		writeErr(w, domain.InvalidInput("valid name and supported protocol (openapi, grpc, graphql) are required"))
 		return
 	}
 	if in.CompatibilityMode != "" && !in.CompatibilityMode.Valid() {
@@ -867,7 +871,20 @@ func (s *Server) handleListAudit(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleListAPIKeys(w http.ResponseWriter, r *http.Request) {
-	keys, err := s.store.ListAPIKeys(r.Context(), r.URL.Query().Get("team_id"))
+	teamID := strings.TrimSpace(r.URL.Query().Get("team_id"))
+	if !s.isAdmin(r) {
+		p, ok := domain.Caller(r.Context())
+		if !ok || p.TeamID == "" {
+			writeErr(w, domain.ErrForbidden)
+			return
+		}
+		if teamID != "" && teamID != p.TeamID {
+			writeErr(w, domain.ErrForbidden)
+			return
+		}
+		teamID = p.TeamID
+	}
+	keys, err := s.store.ListAPIKeys(r.Context(), teamID)
 	if err != nil {
 		writeErr(w, err)
 		return

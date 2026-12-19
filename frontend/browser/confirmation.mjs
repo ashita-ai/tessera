@@ -8,7 +8,7 @@ import { createInterface } from "node:readline";
 import { chromium } from "playwright-core";
 
 async function confirmPublication(browser, width) {
-  const child = spawn(resolve("bin/tessera"), ["demo", "--addr", "127.0.0.1:0"], {
+  const child = spawn(resolve(process.env.TESSERA_BIN || "bin/tessera"), ["demo", "--addr", "127.0.0.1:0"], {
     timeout: 120000, stdio: ["ignore", "pipe", "inherit"],
   });
   const closed = once(child, "close");

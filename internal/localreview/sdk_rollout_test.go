@@ -3,8 +3,6 @@ package localreview
 import (
 	"strings"
 	"testing"
-
-	"github.com/ashita-ai/tessera/internal/mcp"
 )
 
 func TestNewSDKRoute(t *testing.T) {
@@ -40,11 +38,11 @@ func (c *Client) Prior(id string) {
 	}
 	p.write(server, before+" mux.HandleFunc(\"PATCH /books/{id}\", update)\n}")
 	p.write(sdk, "// shifted\n"+client)
-	if b := runPreflight(t, project, mcp.PreflightRequest{}).Review; b.Coverage.NewSDKRoutes != 0 || b.Total != 0 {
+	if b := runPreflight(t, project, PreflightRequest{}).Review; b.Coverage.NewSDKRoutes != 0 || b.Total != 0 {
 		t.Fatalf("unchanged SDK request: %+v", b)
 	}
 	p.write(sdk, client+patch)
-	b := runPreflight(t, project, mcp.PreflightRequest{Freeze: true}).Review
+	b := runPreflight(t, project, PreflightRequest{Freeze: true}).Review
 	if b.Coverage.NewSDKRoutes != 1 || b.Coverage.NewCalls != 0 || b.Total != 1 || b.Gate != "pass" {
 		t.Fatalf("advisory: %+v", b)
 	}
@@ -53,13 +51,13 @@ func (c *Client) Prior(id string) {
 		t.Fatal(f)
 	}
 	for line, want := range map[int]int{5: 0, 11: 1} {
-		got := runPreflight(t, project, mcp.PreflightRequest{File: sdk, Line: line})
+		got := runPreflight(t, project, PreflightRequest{File: sdk, Line: line})
 		if got.MatchedReview.MatchedTotal != want {
 			t.Fatalf("line %d: %+v", line, got.MatchedReview)
 		}
 	}
 	for _, mode := range []string{"any", "breaking"} {
-		out, err := project.Watch(t.Context(), mcp.WatchRequest{Service: "catalog", Operation: "PATCH /books/{id}", ControlOperation: "GET /books/{id}", ExpectedBase: base, Mode: mode})
+		out, err := project.Watch(t.Context(), WatchRequest{Service: "catalog", Operation: "PATCH /books/{id}", ControlOperation: "GET /books/{id}", ExpectedBase: base, Mode: mode})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -68,7 +66,7 @@ func (c *Client) Prior(id string) {
 			t.Fatal(w)
 		}
 	}
-	out, err := project.Repair(t.Context(), mcp.RepairRequest{Tests: true, FindingID: f.ID})
+	out, err := project.Repair(t.Context(), RepairRequest{Tests: true, FindingID: f.ID})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -81,7 +79,7 @@ func (c *Client) Prior(id string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h := runPreflight(t, clean, mcp.PreflightRequest{}).RecentHistory
+	h := runPreflight(t, clean, PreflightRequest{}).RecentHistory
 	if h == nil || len(h.Entries) != 1 || h.Entries[0].NewSDKRoutes != 1 || h.Entries[0].NewCalls != 0 || h.Entries[0].Example.FindingID != f.ID {
 		t.Fatalf("history %+v", h)
 	}
@@ -125,7 +123,7 @@ func (c *Client) Create() {
 		if err != nil {
 			t.Fatal(err)
 		}
-		b := runPreflight(t, project, mcp.PreflightRequest{}).Review
+		b := runPreflight(t, project, PreflightRequest{}).Review
 		if b.Gate != "pass" || b.Coverage.NewCalls != 0 {
 			t.Fatalf("declared %v: %+v", declared, b)
 		}
@@ -138,7 +136,7 @@ func (c *Client) Create() {
 		if b.Coverage.NewSDKRoutes != 1 || b.Coverage.ContractsCompared != 1 {
 			t.Fatal(b)
 		}
-		out, err := project.Watch(t.Context(), mcp.WatchRequest{Service: "catalog", Operation: "POST /books", ControlOperation: "GET /books", Mode: "any", ExpectedBase: base})
+		out, err := project.Watch(t.Context(), WatchRequest{Service: "catalog", Operation: "POST /books", ControlOperation: "GET /books", Mode: "any", ExpectedBase: base})
 		if err != nil {
 			t.Fatal(err)
 		}

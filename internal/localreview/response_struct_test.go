@@ -3,8 +3,6 @@ package localreview
 import (
 	"strings"
 	"testing"
-
-	"github.com/ashita-ai/tessera/internal/mcp"
 )
 
 func TestResponseStructRollout(t *testing.T) {
@@ -34,7 +32,7 @@ func TestResponseStructRollout(t *testing.T) {
 	// for the map-to-struct migration, then move it into its own file.
 	withType := func(typ string) string { return updated + strings.TrimPrefix(typ, "package main\n") }
 	p.write(src, withType(dto))
-	compatible := runPreflight(t, project, mcp.PreflightRequest{ExpectedBase: base, Freeze: true})
+	compatible := runPreflight(t, project, PreflightRequest{ExpectedBase: base, Freeze: true})
 	if compatible.Gate != "pass" || compatible.Review.Coverage.ResponsesCompared != 2 || compatible.Review.Coverage.ResponsesUnresolved != 0 {
 		t.Fatalf("compatible %+v", compatible.Review)
 	}
@@ -42,7 +40,7 @@ func TestResponseStructRollout(t *testing.T) {
 	p.write(src, withType(omitted))
 	at := func(file string, line int, freeze bool) PreflightReport {
 		t.Helper()
-		return runPreflight(t, project, mcp.PreflightRequest{File: file, Line: line, ExpectedBase: base, Freeze: freeze})
+		return runPreflight(t, project, PreflightRequest{File: file, Line: line, ExpectedBase: base, Freeze: freeze})
 	}
 	for _, frozen := range []bool{false, true} {
 		out := at(client, 4, frozen)
@@ -59,7 +57,7 @@ func TestResponseStructRollout(t *testing.T) {
 		}
 	}
 	for _, mode := range []string{"any", "breaking"} {
-		raw, err := project.Watch(t.Context(), mcp.WatchRequest{ExpectedBase: base, Service: "catalog", Operation: "GET /items/{id}", ControlOperation: "GET /items", Mode: mode})
+		raw, err := project.Watch(t.Context(), WatchRequest{ExpectedBase: base, Service: "catalog", Operation: "GET /items/{id}", ControlOperation: "GET /items", Mode: mode})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -73,11 +71,11 @@ func TestResponseStructRollout(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h := runPreflight(t, clean, mcp.PreflightRequest{}).RecentHistory
+	h := runPreflight(t, clean, PreflightRequest{}).RecentHistory
 	if h == nil || len(h.Entries) != 1 || h.Entries[0].OptionalKeys != 1 || h.Entries[0].RemovedKeys != 0 || h.Entries[0].Head != head {
 		t.Fatalf("history %+v", h)
 	}
-	replay := runPreflight(t, clean, mcp.PreflightRequest{Commit: head, ExpectedBase: base, Freeze: true})
+	replay := runPreflight(t, clean, PreflightRequest{Commit: head, ExpectedBase: base, Freeze: true})
 	if replay.Gate != "fail" || replay.Review.Coverage.OptionalKeys != 1 {
 		t.Fatalf("replay %+v", replay)
 	}
@@ -89,7 +87,7 @@ func TestResponseStructRollout(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	out := runPreflight(t, check, mcp.PreflightRequest{File: client, Line: 4, ExpectedBase: migrated, Freeze: true})
+	out := runPreflight(t, check, PreflightRequest{File: client, Line: 4, ExpectedBase: migrated, Freeze: true})
 	if out.Gate != "fail" || out.MatchedReview.Coverage.RemovedKeys != 1 {
 		t.Fatalf("renamed %+v", out)
 	}
@@ -103,7 +101,7 @@ func TestResponseStructRollout(t *testing.T) {
 		t.Fatalf("missing route evidence %+v", out.MatchedReview)
 	}
 	p.write(model, omitted+"func (Detail) MarshalJSON() ([]byte,error) { return nil,nil }\n")
-	gap := runPreflight(t, check, mcp.PreflightRequest{File: client, Line: 4, ExpectedBase: migrated, Freeze: true})
+	gap := runPreflight(t, check, PreflightRequest{File: client, Line: 4, ExpectedBase: migrated, Freeze: true})
 	if gap.Gate != "fail" || gap.MatchedReview.Coverage.RemovedKeys != 0 || gap.MatchedReview.Coverage.ResponsesUnresolved != 1 {
 		t.Fatalf("gap %+v", gap.MatchedReview)
 	}

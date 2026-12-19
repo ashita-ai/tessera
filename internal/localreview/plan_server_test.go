@@ -7,7 +7,6 @@ import (
 	"testing"
 
 	"github.com/ashita-ai/tessera/internal/domain"
-	"github.com/ashita-ai/tessera/internal/mcp"
 )
 
 func TestPlanSeparatesRegisteredConditionsFromConsumers(t *testing.T) {
@@ -47,7 +46,7 @@ func TestPlanSeparatesRegisteredConditionsFromConsumers(t *testing.T) {
 		t.Fatal(err)
 	}
 	proj.WithServer(&ServerConfig{URL: "https://tessera.internal", HTTPClient: &http.Client{Transport: rt}})
-	req := mcp.PlanRequest{Service: "orders", Operation: op, Change: "remove_operation", Limit: 1}
+	req := PlanRequest{Service: "orders", Operation: op, Change: "remove_operation", Limit: 1}
 	plan := func() ChangePlan {
 		t.Helper()
 		v, err := proj.Investigate(t.Context(), req)

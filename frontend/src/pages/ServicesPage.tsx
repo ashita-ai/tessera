@@ -39,7 +39,7 @@ export function ServicesPage() {
   });
 
   const { data: topoData } = useQuery({
-    queryKey: ["topology"],
+    queryKey: ["topology", ""],
     queryFn: () => api.topology(),
   });
 

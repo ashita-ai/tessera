@@ -251,6 +251,9 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22'
       - name: Build Linux, macOS and Windows downloads
         run: scripts/package.sh "$ARCH" "$VERSION"
       - name: Open a local map with the Linux download
@@ -261,6 +264,11 @@ jobs:
             options+=(--browser)
           fi
           node scripts/smoke-download.mjs bin/release "$VERSION" "${options[@]}"
+          if [[ "$ARCH" == amd64 ]]; then
+            TESSERA_BIN=bin/release/tessera-linux-amd64 node frontend/browser/confirmation.mjs
+            TESSERA_BIN=bin/release/tessera-linux-amd64 node frontend/browser/consumer.mjs
+            TESSERA_BIN=bin/release/tessera-linux-amd64 node frontend/browser/usage.mjs
+          fi
       - name: Exercise the release container on its native CPU
         run: |
           docker build --target packaged --tag "tessera:$ARCH" \
@@ -324,11 +332,14 @@ jobs:
         with:
           name: tessera-downloads
           path: dist
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22'
       - name: Open a local map with the native desktop download
         run: node scripts/smoke-download.mjs dist ${{ needs.go.outputs.version }}
 
   release:
-    needs: [downloads, image]
+    needs: [downloads, image, desktop]
     if: github.event_name == 'push' && github.ref_type == 'tag' && startsWith(github.ref, 'refs/tags/v2.')
     runs-on: ubuntu-latest
     timeout-minutes: 15

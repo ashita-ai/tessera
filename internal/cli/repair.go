@@ -10,13 +10,12 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/ashita-ai/tessera/internal/localreview"
-	"github.com/ashita-ai/tessera/internal/mcp"
 )
 
 func newRepairCmd() *cobra.Command {
 	var dir, base, head, format, since string
 	var snapshot bool
-	var req mcp.RepairRequest
+	var req localreview.RepairRequest
 	cmd := &cobra.Command{
 		Use: "repair", Short: "Prioritize fixes and compare remaining findings after editing",
 		Long: "Review tracked changes. Show a short read-only plan with rollout advice, possible readers and suggested tests. A failing repository gate still exits nonzero. Save JSON with --snapshot to compare the next attempt against the same base.",
@@ -72,7 +71,10 @@ func newRepairCmd() *cobra.Command {
 				return err
 			}
 			if plan.Gate == "fail" {
-				return errors.New(plan.GateReason)
+				if plan.GateReason != "" {
+					return fmt.Errorf("%w: %s", ErrBreaking, plan.GateReason)
+				}
+				return ErrBreaking
 			}
 			return nil
 		},

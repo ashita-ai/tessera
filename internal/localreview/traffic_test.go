@@ -5,8 +5,6 @@ import (
 	"fmt"
 	"strings"
 	"testing"
-
-	"github.com/ashita-ai/tessera/internal/mcp"
 )
 
 func TestTrafficAccounting(t *testing.T) {
@@ -14,7 +12,7 @@ func TestTrafficAccounting(t *testing.T) {
 	other := book
 	other.Producer, other.Registration = "library", "b.go:7"
 	source := CheckoutContext{Scope: "commit", Commit: "fixed", Results: []ContextHit{book, book, other, {Producer: "catalog", Operation: "GET /other", SpecPath: "a.yaml"}}}
-	rows := []mcp.TrafficRow{
+	rows := []TrafficRow{
 		{Service: "catalog", Route: "GET /books/{key}", Status: 200, Count: 4},
 		{Service: "catalog", Route: "GET /books/{key}", Status: 404, Count: 3},
 		{Service: "catalog", Route: "GET /books/{key}", Status: 200, Count: 1},
@@ -46,7 +44,7 @@ func TestTrafficFreshWorkingTree(t *testing.T) {
 	f := rangeFixture{t, t.TempDir()}
 	f.write("svc/routes.ts", `router.get('/books', list)`)
 	p := &Project{dir: f.dir, sourceOnly: true}
-	rows := []mcp.TrafficRow{{Route: "GET /books", Status: 404, Count: 1}}
+	rows := []TrafficRow{{Route: "GET /books", Status: 404, Count: 1}}
 	check := func(n int64) {
 		got, err := p.Traffic(t.Context(), rows, false)
 		if err != nil || got.(TrafficReport).Matched != n || p.pinnedContext != nil {
@@ -60,11 +58,11 @@ func TestTrafficFreshWorkingTree(t *testing.T) {
 
 func TestTrafficErrorLocations(t *testing.T) {
 	source := CheckoutContext{}
-	var rows []mcp.TrafficRow
-	for i := 1; i <= mcp.MaxPreflightLocations+2; i++ {
+	var rows []TrafficRow
+	for i := 1; i <= MaxPreflightLocations+2; i++ {
 		op := fmt.Sprintf("GET /books/%d", i)
 		source.Results = append(source.Results, ContextHit{Producer: "books", Operation: op, Registration: fmt.Sprintf("main.go:%d", i)})
-		rows = append(rows, mcp.TrafficRow{Route: op, Status: 503, Count: 1})
+		rows = append(rows, TrafficRow{Route: op, Status: 503, Count: 1})
 	}
 	source.Results = append(source.Results,
 		ContextHit{Producer: "books", Operation: "POST /books", Registration: "main.go:2"},
@@ -72,29 +70,29 @@ func TestTrafficErrorLocations(t *testing.T) {
 		ContextHit{Producer: "users", Operation: "GET /duplicate", Registration: "other.go:4"},
 		ContextHit{Producer: "users", Operation: "GET /unsafe", Registration: "../bad.go:3"})
 	rows = append(rows,
-		mcp.TrafficRow{Route: "POST /books", Status: 500, Count: 5},
-		mcp.TrafficRow{Route: "GET /books/3", Status: 502, Count: 4},
-		mcp.TrafficRow{Route: "GET /books/1", Status: 429, Count: 100},
-		mcp.TrafficRow{Route: "GET /duplicate", Status: 502, Count: 9},
-		mcp.TrafficRow{Route: "GET /unsafe", Status: 500, Count: 2},
-		mcp.TrafficRow{Route: "GET /missing", Status: 500, Count: 1},
-		mcp.TrafficRow{Status: 503, Count: 2})
+		TrafficRow{Route: "POST /books", Status: 500, Count: 5},
+		TrafficRow{Route: "GET /books/3", Status: 502, Count: 4},
+		TrafficRow{Route: "GET /books/1", Status: 429, Count: 100},
+		TrafficRow{Route: "GET /duplicate", Status: 502, Count: 9},
+		TrafficRow{Route: "GET /unsafe", Status: 500, Count: 2},
+		TrafficRow{Route: "GET /missing", Status: 500, Count: 1},
+		TrafficRow{Status: 503, Count: 2})
 	got := matchTraffic(source, rows).ServerErrors
-	if got == nil || got.Records != mcp.MaxPreflightLocations+25 || got.Unlocated != 14 || got.Omitted != 2 || got.Preflight == nil {
+	if got == nil || got.Records != MaxPreflightLocations+25 || got.Unlocated != 14 || got.Omitted != 2 || got.Preflight == nil {
 		t.Fatalf("%+v", got)
 	}
 	sites := got.Preflight.Locations
-	if len(sites) != mcp.MaxPreflightLocations || sites[0].Line != 2 || sites[1].Line != 3 || sites[2].Line != 1 || sites[3].Line != 4 {
+	if len(sites) != MaxPreflightLocations || sites[0].Line != 2 || sites[1].Line != 3 || sites[2].Line != 1 || sites[3].Line != 4 {
 		t.Fatalf("unexpected sites %+v", sites)
 	}
-	if _, err := preflightQueries(mcp.PreflightRequest{Locations: sites}); err != nil {
+	if _, err := preflightQueries(PreflightRequest{Locations: sites}); err != nil {
 		t.Fatal(err)
 	}
 	only := matchTraffic(source, rows[len(rows)-4:]).ServerErrors
 	if only == nil || only.Preflight != nil || only.Unlocated != 14 {
 		t.Fatalf("offered unresolved coordinates %+v", only)
 	}
-	if matchTraffic(source, []mcp.TrafficRow{{Route: "GET /books/2", Status: 404, Count: 3}}).ServerErrors != nil {
+	if matchTraffic(source, []TrafficRow{{Route: "GET /books/2", Status: 404, Count: 3}}).ServerErrors != nil {
 		t.Fatal("4xx counted as server errors")
 	}
 }
@@ -107,7 +105,7 @@ func TestTrafficBatchWidth(t *testing.T) {
 	}
 	source.Results = append(source.Results, ContextHit{Producer: "example", Operation: "POST /media", Registration: "main.go:7"})
 	for op, limit := range map[string]int{"GET /media/9": 10, "POST /media": 1} {
-		report := matchTraffic(source, []mcp.TrafficRow{{Route: op, Status: 503, Count: 1}})
+		report := matchTraffic(source, []TrafficRow{{Route: op, Status: 503, Count: 1}})
 		if got := report.ServerErrors.Preflight.Limit; got != limit {
 			t.Fatalf("%s: width %d, want %d", op, got, limit)
 		}

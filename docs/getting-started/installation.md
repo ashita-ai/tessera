@@ -21,13 +21,13 @@ For a different location, use `make install PREFIX="$HOME/tools"` to install int
 
 After changing the frontend, run `make all`, then `make install` to update the installed copy. See [contributing](../contributing.md) for the full verification steps.
 
-For a coding agent, run `tessera mcp --local . --print-config` from the project it should inspect. [Connect the generated entry](../guides/mcp-agents.md#connect-a-checkout) to your client.
+For a coding agent, run `tessera mcp --local . --print-config` from the project it should inspect. [Connect the generated entry](../guides/mcp-agents.md#1-quick-setup-local-mode) to your client.
 
 Next, [trace your own code](quickstart.md) or [review a broken client](first-review.md) in a temporary checkout.
 
 ## Run a downloaded binary
 
-Choose a successful **main** run for the intended revision under [GitHub Actions](https://github.com/ashita-ai/tessera/actions/workflows/ci.yml). Download and extract the **tessera-downloads** artifact. GitHub sign-in may be required. Use a recent run if the artifact has expired. The archive contains six executables and `SHA256SUMS`. You only need the executable for your operating system and CPU.
+Download the binary for your operating system and CPU along with `SHA256SUMS` from the latest [GitHub Release](https://github.com/ashita-ai/tessera/releases/latest) (or pull the container image from `ghcr.io/ashita-ai/tessera:latest`).
 
 | Operating system | Intel or AMD 64-bit | Arm64 |
 |---|---|---|
@@ -35,14 +35,17 @@ Choose a successful **main** run for the intended revision under [GitHub Actions
 | macOS | `tessera-darwin-amd64` | `tessera-darwin-arm64` (Apple silicon) |
 | Windows | `tessera-windows-amd64.exe` | `tessera-windows-arm64.exe` |
 
-On Linux and macOS, open a terminal in the extracted directory. With all six files present, run `sha256sum -c SHA256SUMS` on Linux or `shasum -a 256 -c SHA256SUMS` on macOS. After all checks pass, select the matching file from the table. For example, on Apple silicon run
+On Linux and macOS, verify the checksum for your downloaded file and install it onto your `PATH`. For example, on Apple silicon:
 
 ```sh
+grep '  tessera-darwin-arm64$' SHA256SUMS | shasum -a 256 -c -
 mkdir -p "$HOME/.local/bin"
 install -m 755 tessera-darwin-arm64 "$HOME/.local/bin/tessera"
 export PATH="$HOME/.local/bin:$PATH"
 tessera --version
 ```
+
+*(On Linux, use `sha256sum -c -` in place of `shasum -a 256 -c -`.)*
 
 On Windows, open PowerShell in the extracted directory. For an Intel or AMD processor, run
 
@@ -90,7 +93,7 @@ By default, the container runs `tessera serve` in `/data` with SQLite (`DATABASE
 - `TESSERA_WORKSPACE=/workspace/tessera-workspace.yaml` (or `--workspace`) — scan and import a multi-repo workspace manifest on startup.
 - `TESSERA_SEED_DEMO=true` (or `--seed-demo`) — seed the sample topology and pending ChangeSets into an empty database.
 
-For containerized AI agent integration over stdio, see [Run MCP in Docker](../guides/mcp-agents.md#run-mcp-in-docker).
+For containerized AI agent integration over stdio, see [MCP in Docker](../guides/mcp-agents.md#1-quick-setup-local-mode).
 
 ## Docker Compose with PostgreSQL 16
 

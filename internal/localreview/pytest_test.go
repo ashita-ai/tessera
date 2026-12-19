@@ -4,8 +4,6 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
-
-	"github.com/ashita-ai/tessera/internal/mcp"
 )
 
 func TestRepairPytestFixture(t *testing.T) {
@@ -70,7 +68,7 @@ def session(request, app):
 		if err != nil {
 			t.Fatal(err)
 		}
-		raw, err := project.Repair(t.Context(), mcp.RepairRequest{Limit: 5, Tests: true})
+		raw, err := project.Repair(t.Context(), RepairRequest{Limit: 5, Tests: true})
 		if err != nil {
 			t.Fatal(err)
 		}

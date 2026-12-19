@@ -12,7 +12,6 @@ import (
 
 	"github.com/ashita-ai/tessera/internal/discovery"
 	"github.com/ashita-ai/tessera/internal/domain"
-	"github.com/ashita-ai/tessera/internal/mcp"
 	"github.com/ashita-ai/tessera/internal/wire"
 )
 
@@ -28,25 +27,25 @@ type BriefPage struct {
 type Brief struct {
 	page          BriefPage
 	evidenceHash  *json.Encoder
-	ReviewID      string             `json:"review_id,omitempty"`
-	NextArguments *mcp.ReviewRequest `json:"next_arguments,omitempty"`
-	Version       int                `json:"version"`
-	Status        string             `json:"status"`
-	Gate          string             `json:"gate"`
-	Freeze        bool               `json:"freeze,omitempty"`
-	GateReason    string             `json:"gate_reason,omitempty"`
-	Base          string             `json:"base_commit"`
-	Head          string             `json:"head_commit,omitempty"`
-	Scope         string             `json:"scope"`
-	Coverage      BriefCoverage      `json:"coverage"`
-	Unknowns      []string           `json:"unknowns"`
-	Findings      []BriefFinding     `json:"findings"`
-	BreakingRules []BriefRule        `json:"breaking_rules,omitempty"`
-	OtherRules    int                `json:"other_breaking_rules,omitempty"`
-	Total         int                `json:"total_findings"`
-	Omitted       int                `json:"omitted"`
-	Next          int                `json:"next_offset,omitempty"`
-	NextAction    string             `json:"next_action"`
+	ReviewID      string         `json:"review_id,omitempty"`
+	NextArguments *ReviewRequest `json:"next_arguments,omitempty"`
+	Version       int            `json:"version"`
+	Status        string         `json:"status"`
+	Gate          string         `json:"gate"`
+	Freeze        bool           `json:"freeze,omitempty"`
+	GateReason    string         `json:"gate_reason,omitempty"`
+	Base          string         `json:"base_commit"`
+	Head          string         `json:"head_commit,omitempty"`
+	Scope         string         `json:"scope"`
+	Coverage      BriefCoverage  `json:"coverage"`
+	Unknowns      []string       `json:"unknowns"`
+	Findings      []BriefFinding `json:"findings"`
+	BreakingRules []BriefRule    `json:"breaking_rules,omitempty"`
+	OtherRules    int            `json:"other_breaking_rules,omitempty"`
+	Total         int            `json:"total_findings"`
+	Omitted       int            `json:"omitted"`
+	Next          int            `json:"next_offset,omitempty"`
+	NextAction    string         `json:"next_action"`
 }
 
 // Counts describe the full comparison. The example points to the first

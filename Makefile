@@ -2,7 +2,7 @@ ifeq ($(origin PREFIX),undefined)
 PREFIX := $(value HOME)/.local
 endif
 
-.PHONY: all ui build install test test-client test-projects test-agent-projects test-route-behavior vet demo clean
+.PHONY: all ui build install test test-ui test-browser test-client test-projects test-agent-projects test-route-behavior vet demo clean
 
 # Embed only after Vite finishes, including under make -j.
 all: ui
@@ -24,6 +24,17 @@ install:
 
 test:
 	go test -race -v ./cmd/... ./internal/...
+
+test-ui:
+	cd frontend && npm run lint && npm run typecheck && npm test
+
+test-browser: all
+	node frontend/browser/bookshop.mjs
+	node frontend/browser/release.mjs
+	node frontend/browser/last-page.mjs
+	node frontend/browser/confirmation.mjs
+	node frontend/browser/consumer.mjs
+	node frontend/browser/usage.mjs
 
 test-client: build
 	node --experimental-strip-types scripts/check-client.mjs

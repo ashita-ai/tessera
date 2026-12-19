@@ -7,8 +7,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-
-	"github.com/ashita-ai/tessera/internal/mcp"
 )
 
 func TestCompareTrafficPairing(t *testing.T) {
@@ -18,7 +16,7 @@ func TestCompareTrafficPairing(t *testing.T) {
 		{Producer: "library", Operation: book, Registration: "book.go:3"},
 		{Producer: "shop", Operation: "GET /books", Registration: "book.go:4"},
 	}}
-	before := []mcp.TrafficRow{
+	before := []TrafficRow{
 		{Service: "shop", Route: book, Status: 503, Count: 2},
 		{Service: "shop", Route: book, Status: 503, Count: 5},
 		{Service: "shop", Route: "GET /books", Status: 200, Count: 21},
@@ -27,7 +25,7 @@ func TestCompareTrafficPairing(t *testing.T) {
 		{Route: book, Status: 504, Count: 1},
 		{Route: "GET /unlisted/private-value", Status: 502, Count: 1},
 	}
-	after := []mcp.TrafficRow{
+	after := []TrafficRow{
 		{Service: "shop", Route: book, Status: 400, Count: 10},
 		{Service: "shop", Route: book, Status: 500, Count: 1},
 		{Service: "shop", Route: "GET /books", Status: 200, Count: 21},
@@ -79,8 +77,8 @@ func TestCompareTrafficSnapshotPages(t *testing.T) {
 router.post('/books', create)
 router.get('/authors', authors)`)
 	p := &Project{dir: f.dir, sourceOnly: true}
-	rows := []mcp.TrafficRow{{Route: "GET /books", Status: 500, Count: 3}, {Route: "POST /books", Status: 502, Count: 3}, {Route: "GET /authors", Status: 200, Count: 12}}
-	run := func(req mcp.TrafficComparisonRequest) TrafficComparison {
+	rows := []TrafficRow{{Route: "GET /books", Status: 500, Count: 3}, {Route: "POST /books", Status: 502, Count: 3}, {Route: "GET /authors", Status: 200, Count: 12}}
+	run := func(req TrafficComparisonRequest) TrafficComparison {
 		t.Helper()
 		got, err := p.CompareTraffic(t.Context(), req)
 		if err != nil {
@@ -88,13 +86,13 @@ router.get('/authors', authors)`)
 		}
 		return got.(TrafficComparison)
 	}
-	req := mcp.TrafficComparisonRequest{Previous: rows, Current: rows, Limit: 1, Query: "books"}
+	req := TrafficComparisonRequest{Previous: rows, Current: rows, Limit: 1, Query: "books"}
 	a := run(req)
 	if a.Total != 3 || a.Matched != 2 || len(a.Results) != 1 || a.Results[0].Operation != "GET /books" || a.Next["traffic_id"] != a.ID || a.Next["offset"] != 1 || a.Next["query"] != "books" || a.Next["traffic"] != nil {
 		t.Fatal(a)
 	}
 	f.write("svc/routes.ts", `router.get('/authors', authors)`)
-	page := mcp.TrafficComparisonRequest{ID: a.ID, Offset: 1, Query: "books", Limit: 1}
+	page := TrafficComparisonRequest{ID: a.ID, Offset: 1, Query: "books", Limit: 1}
 	b := run(page)
 	if b.ID != a.ID || b.Matched != 2 || len(b.Results) != 1 || b.Results[0].Operation != "POST /books" || b.Next != nil {
 		t.Fatal(b)
@@ -114,10 +112,10 @@ func FuzzTrafficAccounting(f *testing.F) {
 		if len(raw) < 2 || len(raw) > 100 {
 			return
 		}
-		var rows []mcp.TrafficRow
+		var rows []TrafficRow
 		var total int64
 		for _, v := range raw {
-			row := mcp.TrafficRow{Route: fmt.Sprintf("GET /%d", v%6), Status: 400 + int(v)%200, Count: int64(v) + 1}
+			row := TrafficRow{Route: fmt.Sprintf("GET /%d", v%6), Status: 400 + int(v)%200, Count: int64(v) + 1}
 			rows = append(rows, row)
 			total += row.Count
 		}
@@ -152,8 +150,8 @@ func setup(){
  })
 }`)
 	p := &Project{dir: f.dir, sourceOnly: true}
-	rows := []mcp.TrafficRow{{Route: "GET /books", Status: 403, Count: 100}, {Route: "GET /books", Status: 500, Count: 1}}
-	brief, err := p.CompareTraffic(t.Context(), mcp.TrafficComparisonRequest{Current: rows, Previous: rows, Limit: 1})
+	rows := []TrafficRow{{Route: "GET /books", Status: 403, Count: 100}, {Route: "GET /books", Status: 500, Count: 1}}
+	brief, err := p.CompareTraffic(t.Context(), TrafficComparisonRequest{Current: rows, Previous: rows, Limit: 1})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -163,7 +161,7 @@ func setup(){
 	}
 	f.write("svc/routes.go", "package main")
 	for _, q := range []string{"GET /books", "", "books"} {
-		detail, err := p.CompareTraffic(t.Context(), mcp.TrafficComparisonRequest{ID: a.ID, Query: q, Limit: 1})
+		detail, err := p.CompareTraffic(t.Context(), TrafficComparisonRequest{ID: a.ID, Query: q, Limit: 1})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -181,7 +179,7 @@ func setup(){
 		if h.NextWrites["traffic_id"] != a.ID || h.NextWrites["write_group"] != 1 || h.NextWrites["offset"] != 8 {
 			t.Fatal(h.NextWrites)
 		}
-		page, err := p.CompareTraffic(t.Context(), mcp.TrafficComparisonRequest{ID: a.ID, WriteGroup: 1, Offset: 8, Limit: 1})
+		page, err := p.CompareTraffic(t.Context(), TrafficComparisonRequest{ID: a.ID, WriteGroup: 1, Offset: 8, Limit: 1})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -190,7 +188,7 @@ func setup(){
 			t.Fatal(got)
 		}
 	}
-	for _, req := range []mcp.TrafficComparisonRequest{
+	for _, req := range []TrafficComparisonRequest{
 		{ID: a.ID, WriteGroup: 2, Limit: 1},
 		{ID: a.ID, WriteGroup: 1, Offset: 11, Limit: 1},
 		{ID: "stale", WriteGroup: 1, Offset: 8, Limit: 1},
@@ -203,7 +201,7 @@ func setup(){
 
 func TestTrafficResponseFilterPreservesTotals(t *testing.T) {
 	source := CheckoutContext{Scope: "commit", Commit: "head", responseCodes: map[routeIdentity][]string{}}
-	var rows []mcp.TrafficRow
+	var rows []TrafficRow
 	for i, op := range []string{"GET /books", "GET /authors", "GET /shelves", "GET /loans"} {
 		reg := fmt.Sprintf("server.go:%d", i+1)
 		hit := ContextHit{Producer: "shop", Operation: op, Registration: reg}
@@ -212,15 +210,15 @@ func TestTrafficResponseFilterPreservesTotals(t *testing.T) {
 			source.responseCodes[routeIdentity{"shop", op, reg}] = []string{"200"}
 		}
 		source.Results = append(source.Results, hit)
-		rows = append(rows, mcp.TrafficRow{Route: op, Status: 201, Count: int64(i + 1)})
+		rows = append(rows, TrafficRow{Route: op, Status: 201, Count: int64(i + 1)})
 	}
 	report := compareTraffic(matchTraffic(source, rows), rows, 2)
-	summary := report.page(mcp.TrafficComparisonRequest{Limit: 1})
+	summary := report.page(TrafficComparisonRequest{Limit: 1})
 	if summary.Current.Checked != 3 || summary.Current.Unlisted != 3 || summary.Previous.Unlisted != 3 || summary.UnlistedArguments["traffic_id"] != report.ID || summary.UnlistedArguments["response_check"] != "unlisted" || summary.Results[0].StatusMatches != nil {
 		t.Fatal(summary)
 	}
 	for i := range 3 {
-		r := report.page(mcp.TrafficComparisonRequest{Limit: 1, ResponseCheck: "unlisted", Offset: i})
+		r := report.page(TrafficComparisonRequest{Limit: 1, ResponseCheck: "unlisted", Offset: i})
 		if !reflect.DeepEqual(r.Previous, summary.Previous) || !reflect.DeepEqual(r.Current, summary.Current) || r.Matched != 3 || len(r.Results) != 1 || r.Results[0].StatusMatches[201] != "unlisted" || r.UnlistedArguments != nil || r.Preflight == nil || r.Preflight.Locations[0].Line != i+1 {
 			t.Fatal(r)
 		}
@@ -229,7 +227,7 @@ func TestTrafficResponseFilterPreservesTotals(t *testing.T) {
 		}
 	}
 	for _, q := range []string{"books", "loans"} {
-		r := report.page(mcp.TrafficComparisonRequest{Limit: 1, Query: q})
+		r := report.page(TrafficComparisonRequest{Limit: 1, Query: q})
 		if (q == "loans") != (r.UnlistedArguments == nil) || q == "books" && r.UnlistedArguments["query"] != "books" {
 			t.Fatal(r)
 		}
@@ -249,7 +247,7 @@ paths:
 `
 	f.write("shop/a.yaml", doc)
 	p := &Project{dir: f.dir, sourceOnly: true}
-	rows := []mcp.TrafficRow{{Route: "GET /orders", Status: 404, Count: 1}}
+	rows := []TrafficRow{{Route: "GET /orders", Status: 404, Count: 1}}
 	check := func(want string) {
 		t.Helper()
 		r, err := p.trafficReport(t.Context(), rows, false, 0)

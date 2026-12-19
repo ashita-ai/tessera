@@ -3,8 +3,6 @@ package localreview
 import (
 	"strings"
 	"testing"
-
-	"github.com/ashita-ai/tessera/internal/mcp"
 )
 
 const wireMetadata = "package model\ntype Metadata struct { Page int `json:\"page\"` }\n"
@@ -43,7 +41,7 @@ func checkStableWrapper(t *testing.T, source func(string) string) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		req := mcp.PreflightRequest{File: "api/order.go", Line: 5, ExpectedBase: base, Freeze: true}
+		req := PreflightRequest{File: "api/order.go", Line: 5, ExpectedBase: base, Freeze: true}
 		report := runPreflight(t, project, req).MatchedReview
 		if report == nil || report.Gate != "fail" || report.MatchedTotal != 1 || report.Findings[0].Rule != "JSON_RENAMED" {
 			t.Fatalf("rename %+v", report)

@@ -1,51 +1,65 @@
-# Can we ship this change?
+# Tessera
 
-An order export used to return five records. Now it returns two. Every request still succeeds and the API description hasn’t changed. How would you catch this before the rollout?
+**Know what might break before you ship.**
 
-[Find the missing orders](last-page.html){ .md-button .md-button--primary }
+Tessera maps service calls across code, API contracts, and live traffic so developers and coding agents can trace consumers, catch breaking changes, and coordinate releases—all from a single static Go binary.
+
+[Quickstart](getting-started/quickstart.md){ .md-button .md-button--primary }
 [Install Tessera](getting-started/installation.md){ .md-button }
+[Try Interactive Demos](walkthroughs/index.md){ .md-button }
 
-Switch servers halfway through an export. Follow Billing’s decision to block the release, test the fix and withdraw approval when an old worker returns. The walkthrough runs offline in your browser.
+---
 
-## Choose a starting point
+## Two Ways to Use Tessera
 
-| You have | Try | What you can learn |
-| --- | --- | --- |
-| A line of code | [Trace a book title](bookshop.html) | Which client reads a response field and what happens when it disappears |
-| A pull request | [Review a diff](getting-started/first-review.md) | Which changes the gate compared and how to check an unaffected operation |
-| A downstream team | [Test a rolling deployment](release.html) | How a consumer can require a signed check for an optional field |
-| A release receipt | [Change one input](last-page.html#verify) | Why four passing tests and a valid signature can still leave deployment on hold |
+| Mode | What You Need | What It Gives You |
+|---|---|---|
+| **Local / Offline Mode** | Just the `tessera` binary + Git | Trace a source line to its handler, OpenAPI/gRPC/GraphQL contract, and callers (`tessera preflight`, `tessera explore .`, `tessera review`, `tessera repair`, `tessera watch`, and local MCP for AI agents). No server, no database, no running app. |
+| **Shared Registry Mode** | `tessera serve` + SQLite or PostgreSQL | Persistent cross-repo service topology, live OpenTelemetry trace ingestion, drift & shadow API detection, consumer `used_fields` filtering, atomic ChangeSets, and cryptographic pre-deploy gates. |
 
-## Start in a checkout
+Start locally in 60 seconds, then add a shared server only if you need multi-repo coordination or runtime traffic correlation.
+
+---
+
+## Start in 60 Seconds
 
 ```sh
+# 1. Inspect a repository locally in your browser (in-memory, zero setup)
 tessera explore .
+
+# 2. Check tracked edits or trace a specific line from the terminal
+tessera preflight
+tessera preflight -f text src/api/client.ts:42
+
+# 3. Connect your AI coding agent (Claude Code, Cursor, Antigravity, Codex)
+tessera mcp --local . --print-config
 ```
 
-Run this inside a project after installing Tessera. Open the printed URL on the same machine. In **API map → Trace code**, enter a source file and line. With a clean Git checkout, **Recent changes** lets you investigate a past edit. The server runs in memory until you press Ctrl+C.
+Want to see a full team approval workflow without any repository? Run `tessera demo`.
 
-[Follow an Apache Airflow request](getting-started/airflow.md) from its TypeScript caller to a Python handler and the public API spec.
+---
 
-![Local Airflow map with a suggested GET /api/v2/version call](assets/airflow-map.png)
+## Try an Interactive Demo (No Install)
 
-## Give the task to an agent
+These walkthroughs run completely offline in your browser using outputs captured from the real Tessera binary:
 
-[Connect your client over MCP](guides/mcp-agents.md) and ask a concrete question.
-
-> Trace this request from the caller to the handler. Which fields does the client actually use? Show me what to test before changing the response.
-
-Start with `tessera_preflight` for source locations, tracked changes and gaps. Connect a shared registry to check another team’s requirements. [Choose the next call](guides/mcp-agents.md#choose-the-next-question) based on the decision you need to make.
-
-## Pick the evidence you need
-
-| Question | Start with | What to verify |
+| Scenario | What Happened | Try It |
 |---|---|---|
-| Where is this API used? | [Repository scan](getting-started/auto-discovery.md) | A call site shows a possible dependency. Confirm the client’s assumptions in code. |
-| Which routes have callers but no matching contract? | [HTTP route coverage](getting-started/auto-discovery.md#check-http-routes-against-openapi) | Check whether a route falls outside the document or the comparison is inconclusive. |
-| Is the API change compatible? | [Git review](guides/ci-cd.md#start-without-a-server) and [protocol rules](concepts/native-contracts.md) | Check coverage as well as the gate. Static analysis can miss changes in behavior. |
-| Can the new client go first? | [Try two Go readers](getting-started/express.md) | Compare an omitted key with an explicit false value. Verify the response content. |
-| Which database change goes first? | [Test a migration](guides/migrations.md) | Compare the old and new readers before and after the backfill. |
-| Who is calling in production? | [OpenTelemetry](guides/otel-setup.md) | Check instrumentation, sampling and the observation window. |
-| Who needs to act? | [Operation watches](guides/ci-cd.md#watch-an-operation) or [ChangeSets](concepts/changesets.md) | A watch can notify a team. A pending ChangeSet coordinates publication and required approvals. |
+| **Blank storefront titles** | A renamed/omitted JSON field broke a TypeScript client even when HTTP returned 200. | [Bookshop demo](bookshop.html) |
+| **Strict reader failure** | An additive optional field passed OpenAPI diff review and broke a strict reader. | [Rolling release demo](release.html) |
+| **Silent partial export** | All requests returned 200 with an unchanged spec, yet 3 of 5 orders vanished mid-rollout. | [Missing orders demo](last-page.html) |
 
-Tessera ships as one Go binary with a CLI, an embedded browser UI and an MCP server. Shared deployments support SQLite or PostgreSQL. See the [architecture](concepts/overview.md), [configuration](getting-started/configuration.md) and [REST reference](api/reference.md).
+---
+
+## Pick Your Next Step
+
+| Goal | Start Here |
+|---|---|
+| Trace a real open-source codebase | [Apache Airflow walkthrough](getting-started/airflow.md) |
+| Connect Claude Code, Cursor, or Codex over MCP | [MCP for AI Agents](guides/mcp-agents.md) & [MCP Tools Reference](reference/mcp-tools.md) |
+| Gate pull requests in GitHub Actions (no server) | [CI/CD & PR Gates](guides/ci-cd.md#github-action-no-server-required) |
+| Understand protocol-native compatibility rules | [Native Contract Engines](concepts/native-contracts.md) (OpenAPI, gRPC, GraphQL, SLOs) |
+| Coordinate breaking changes across teams | [Atomic ChangeSets](concepts/changesets.md) & [Release Governance](guides/release-gates.md) |
+| Ingest production OpenTelemetry spans | [OpenTelemetry Setup](guides/otel-setup.md) & [Drift Detection](concepts/drift-detection.md) |
+| Deploy a persistent server | [Docker & PostgreSQL](guides/docker.md) & [Configuration](getting-started/configuration.md) |
+| Look up CLI commands or REST endpoints | [CLI Reference](reference/cli.md) & [REST v1 API Reference](api/reference.md) |

@@ -2,6 +2,8 @@ module github.com/ashita-ai/tessera
 
 go 1.26.12
 
+ignore ./frontend/node_modules
+
 require (
 	github.com/bufbuild/protocompile v0.14.1
 	github.com/google/uuid v1.6.0

@@ -1,6 +1,8 @@
-# Tessera Specs
+# Tessera Specs (Historical v1 Archive)
 
-Technical specifications for planned features. These implement the strategy outlined in [`docs/strategy/`](../strategy/README.md).
+> **Historical note:** These draft specifications were written for the original Python/data-warehouse v1 design (predating ADR-014 and ADR-016). They are retained for context and excluded from site navigation and search. For current Tessera v2 documentation, see [`docs/index.md`](../index.md).
+
+Technical specifications for planned v1 features. These implemented the strategy outlined in [`docs/strategy/`](../strategy/README.md).
 
 Distinct from the implementation specs under `docs/adrs/specs/` which are tied to ADR-001 (AI enablement) and several of which are already implemented.
 

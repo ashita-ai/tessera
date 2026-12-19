@@ -45,7 +45,7 @@ Line 4 reads `book.title`. With `{"id":"42","title":"Dune"}` the result is `DUNE
 
 ## Give the same task to an agent
 
-Use the directory printed above as the project in the [MCP configuration](../guides/mcp-agents.md#connect-a-checkout). Try this prompt.
+Use the directory printed above as the project in the [MCP configuration](../guides/mcp-agents.md#1-quick-setup-local-mode). Try this prompt.
 
 > Call `tessera_impact` on `services/storefront/client.ts` line 2. Review the edits with `tessera_review`. Check the caller’s field access and show an input that fails. Use `tessera_watch` with service `catalog`, operation `GET /books/{id}`, control operation `GET /authors` and mode `breaking`. Did the second endpoint change?
 
@@ -60,7 +60,7 @@ to `"missing"` to see `GET /authors`, which has no local caller in this example.
 
 Both registrations still match their OpenAPI methods and paths. The book
 response lost `title`, so the field review above still fails. Use the
-[route filters](../guides/mcp-agents.md#find-gaps-in-http-coverage) to find
+[route filters](../reference/mcp-tools.md#tessera_context) to find
 calls to investigate, then review the actual change.
 
 ## Check the fix

@@ -4,8 +4,6 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
-
-	"github.com/ashita-ai/tessera/internal/mcp"
 )
 
 func TestResponseTypeReview(t *testing.T) {
@@ -27,7 +25,7 @@ func TestResponseTypeReview(t *testing.T) {
 	}
 	at := func(line int, freeze bool) PreflightReport {
 		t.Helper()
-		return runPreflight(t, project, mcp.PreflightRequest{File: client, Line: line, ExpectedBase: base, Freeze: freeze})
+		return runPreflight(t, project, PreflightRequest{File: client, Line: line, ExpectedBase: base, Freeze: freeze})
 	}
 	for _, value := range []string{"-1.5", "r.PathValue(\"id\")"} {
 		p.write(src, strings.Replace(responseWriterFixture, "42", value, 1))
@@ -61,7 +59,7 @@ func TestResponseTypeReview(t *testing.T) {
 		t.Fatalf("unrelated read %+v", out)
 	}
 	for _, mode := range []string{"any", "breaking"} {
-		raw, err := project.Watch(t.Context(), mcp.WatchRequest{ExpectedBase: base, Service: "catalog", Operation: "GET /items/{id}", ControlOperation: "GET /items", Mode: mode})
+		raw, err := project.Watch(t.Context(), WatchRequest{ExpectedBase: base, Service: "catalog", Operation: "GET /items/{id}", ControlOperation: "GET /items", Mode: mode})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -75,11 +73,11 @@ func TestResponseTypeReview(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h := runPreflight(t, clean, mcp.PreflightRequest{}).RecentHistory
+	h := runPreflight(t, clean, PreflightRequest{}).RecentHistory
 	if h == nil || len(h.Entries) != 1 || h.Entries[0].ChangedTypes != 1 || h.Entries[0].Head != head || h.Entries[0].Example.FindingID != id {
 		t.Fatalf("history %+v", h)
 	}
-	replay := runPreflight(t, clean, mcp.PreflightRequest{Commit: head, ExpectedBase: base, Freeze: true})
+	replay := runPreflight(t, clean, PreflightRequest{Commit: head, ExpectedBase: base, Freeze: true})
 	if replay.Gate != "fail" || replay.Review.Findings[0].ID != id {
 		t.Fatalf("replay %+v", replay)
 	}

@@ -1,6 +1,6 @@
 # Auto-Discovery
 
-Start with a repository or [combine local checkouts and API files](quickstart.md#map-separate-projects-and-api-files) to see where services appear to interact. Add traces to find calls that static analysis missed and compare observed operations with published contracts.
+Start with a repository or [combine local checkouts and API files](quickstart.md#2-combine-separate-repos-or-spec-files) to see where services appear to interact. Add traces to find calls that static analysis missed and compare observed operations with published contracts.
 
 ```mermaid
 flowchart TB
@@ -18,7 +18,7 @@ Tessera embeds a native OpenTelemetry trace receiver on **`:4317` (OTLP/gRPC)** 
 
 When spans arrive, Tessera automatically:
 
-1. **Identifies the service** from a [matched Kubernetes workload](../guides/docker.md#connect-traces-to-the-map) or `service.name`. New services receive the `auto-discovered` tag and have no owner until a team or repository sync claims them.
+1. **Identifies the service** from a [matched Kubernetes workload](../guides/kubernetes.md#4-connect-opentelemetry-traces-to-kubernetes-workloads) or `service.name`. New services receive the `auto-discovered` tag and have no owner until a team or repository sync claims them.
 2. **Normalizes operations across protocols** using OTel semantic conventions:
    - **OpenAPI / HTTP**: `http.request.method` + `http.route` (falling back to `url.path` / `http.target`) &rarr; `GET /orders/{id}`
    - **gRPC**: `rpc.service` + `rpc.method` &rarr; `orders.v1.OrderService/GetOrder`
@@ -77,7 +77,7 @@ Repository scans group a Kubernetes Service with its workload when the selector 
 
 For checked-in ConfigMaps, Tessera looks for both an imported address and code reading its key. Importing a shared ConfigMap alone creates no calls. The scanner keeps service destinations and source locations, discarding credentials and URL paths. It does not fetch ConfigMaps or Secrets from a cluster.
 
-For a chart or multiple deployment variants, [map the rendered application](../guides/docker.md#map-a-kubernetes-application) to resolve selectors across the complete set of resources. Use OpenTelemetry to confirm actual traffic.
+For a chart or multiple deployment variants, [map the rendered application](../guides/kubernetes.md) to resolve selectors across the complete set of resources. Use OpenTelemetry to confirm actual traffic.
 
 ### Check HTTP routes against OpenAPI
 
@@ -91,7 +91,7 @@ with the producer’s API document.
 | **Outside OpenAPI** | Check whether the route belongs to the public API. A local preview, private admin route or health alias may be intentionally absent. |
 | **Unverified** | Locate the producer’s document, fix validation errors and check for competing declarations or a mount prefix. |
 
-For the same investigation with a [local agent](../guides/mcp-agents.md#find-gaps-in-http-coverage),
+For the same investigation with a [local agent](../reference/mcp-tools.md#tessera_context),
 pass the following arguments to `tessera_context`.
 
 ```json

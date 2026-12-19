@@ -9,29 +9,28 @@ import (
 	"slices"
 
 	"github.com/ashita-ai/tessera/internal/discovery"
-	"github.com/ashita-ai/tessera/internal/mcp"
 	"github.com/ashita-ai/tessera/internal/wire"
 )
 
 type RepairReport struct {
-	Decoders   *DecoderSearch     `json:"base_decoder_search,omitempty"`
-	Search     *TestSearch        `json:"test_search,omitempty"`
-	Base       string             `json:"base_commit"`
-	Head       string             `json:"head_commit,omitempty"`
-	Review     string             `json:"review_id"`
-	Freeze     bool               `json:"freeze,omitempty"`
-	Status     string             `json:"status"`
-	Gate       string             `json:"gate"`
-	GateReason string             `json:"gate_reason,omitempty"`
-	Incomplete bool               `json:"incomplete,omitempty"`
-	Scope      string             `json:"scope"`
-	Delta      *RepairDelta       `json:"delta,omitempty"`
-	Total      int                `json:"total_findings"`
-	Tasks      []RepairTask       `json:"tasks"`
-	Omitted    int                `json:"omitted,omitempty"`
-	Next       string             `json:"next_action,omitempty"`
-	Recheck    *mcp.RepairRequest `json:"recheck_arguments,omitempty"`
-	Snapshot   *RepairSnapshot    `json:"snapshot,omitempty"`
+	Decoders   *DecoderSearch  `json:"base_decoder_search,omitempty"`
+	Search     *TestSearch     `json:"test_search,omitempty"`
+	Base       string          `json:"base_commit"`
+	Head       string          `json:"head_commit,omitempty"`
+	Review     string          `json:"review_id"`
+	Freeze     bool            `json:"freeze,omitempty"`
+	Status     string          `json:"status"`
+	Gate       string          `json:"gate"`
+	GateReason string          `json:"gate_reason,omitempty"`
+	Incomplete bool            `json:"incomplete,omitempty"`
+	Scope      string          `json:"scope"`
+	Delta      *RepairDelta    `json:"delta,omitempty"`
+	Total      int             `json:"total_findings"`
+	Tasks      []RepairTask    `json:"tasks"`
+	Omitted    int             `json:"omitted,omitempty"`
+	Next       string          `json:"next_action,omitempty"`
+	Recheck    *RepairRequest  `json:"recheck_arguments,omitempty"`
+	Snapshot   *RepairSnapshot `json:"snapshot,omitempty"`
 }
 
 type RepairTask struct {
@@ -179,7 +178,7 @@ func repairTask(f BriefFinding) RepairTask {
 
 // Start with a short action list. A delta always covers the full ranked
 // report, including findings outside the current display limit.
-func (p *Project) Repair(ctx context.Context, req mcp.RepairRequest) (any, error) {
+func (p *Project) Repair(ctx context.Context, req RepairRequest) (any, error) {
 	previous, err := p.previousRepair(req.Since)
 	if err != nil {
 		return nil, err
@@ -190,7 +189,7 @@ func (p *Project) Repair(ctx context.Context, req mcp.RepairRequest) (any, error
 	}
 	if out.Snapshot != nil {
 		p.rememberRepair(out.Snapshot)
-		out.Recheck = &mcp.RepairRequest{ExpectedBase: out.Base, Commit: req.Commit, Freeze: req.Freeze, Since: out.Review, Limit: req.Limit, Tests: req.Tests}
+		out.Recheck = &RepairRequest{ExpectedBase: out.Base, Commit: req.Commit, Freeze: req.Freeze, Since: out.Review, Limit: req.Limit, Tests: req.Tests}
 		out.Snapshot = nil
 	}
 	// Keep the MCP list short without changing CLI output. A focused
@@ -211,7 +210,7 @@ func (p *Project) Repair(ctx context.Context, req mcp.RepairRequest) (any, error
 	return out, nil
 }
 
-func (p *Project) Plan(ctx context.Context, req mcp.RepairRequest, previous *RepairSnapshot) (RepairReport, error) {
+func (p *Project) Plan(ctx context.Context, req RepairRequest, previous *RepairSnapshot) (RepairReport, error) {
 	if p.SourceOnly() {
 		return RepairReport{}, errors.New("repair requires a local Git baseline")
 	}

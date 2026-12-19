@@ -3,8 +3,6 @@ package localreview
 import (
 	"strings"
 	"testing"
-
-	"github.com/ashita-ai/tessera/internal/mcp"
 )
 
 func TestNewKeyWithStrictBaseReader(t *testing.T) {
@@ -68,17 +66,17 @@ func replace(w http.ResponseWriter, r *http.Request){
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, location := range []mcp.PreflightRequest{{File: file, Line: 4}, {File: server, Line: 14}, {File: server, Line: 15}} {
+	for _, location := range []PreflightRequest{{File: file, Line: 4}, {File: server, Line: 14}, {File: server, Line: 15}} {
 		got := runPreflight(t, project, location)
 		if got.Gate != "pass" || got.MatchedReview == nil || got.MatchedReview.MatchedTotal != 1 || got.MatchedReview.Findings[0].ID != f.ID {
 			t.Fatalf("preflight missed %v: %+v", location, got)
 		}
 	}
-	frozen := runPreflight(t, project, mcp.PreflightRequest{File: file, Line: 4, Freeze: true})
+	frozen := runPreflight(t, project, PreflightRequest{File: file, Line: 4, Freeze: true})
 	if frozen.Gate != "fail" || !frozen.Freeze {
 		t.Fatalf("freeze passed: %+v", frozen)
 	}
-	unaffected := runPreflight(t, project, mcp.PreflightRequest{File: server, Line: 19})
+	unaffected := runPreflight(t, project, PreflightRequest{File: server, Line: 19})
 	if unaffected.MatchedReview != nil && unaffected.MatchedReview.MatchedTotal != 0 {
 		t.Fatalf("permissive reader got advisory: %+v", unaffected)
 	}

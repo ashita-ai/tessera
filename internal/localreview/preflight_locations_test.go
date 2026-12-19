@@ -5,8 +5,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-
-	"github.com/ashita-ai/tessera/internal/mcp"
 )
 
 func TestBatchPreflightMatchesBeforePaging(t *testing.T) {
@@ -25,7 +23,7 @@ fetch('/items/42')`)
 	}
 	p.write(local, "fetch('/items')\n")
 	p.write(src, strings.Replace(responseWriterFixture, `"item"`, `"product"`, 1))
-	req := mcp.PreflightRequest{ExpectedBase: base, Limit: 1, Freeze: true, Locations: []mcp.SourceLocation{
+	req := PreflightRequest{ExpectedBase: base, Limit: 1, Freeze: true, Locations: []SourceLocation{
 		{File: client}, {File: client, Line: 1}, {File: client, Line: 2}, {File: src, Line: 9}, {File: local, Line: 1}, {File: client, Line: 99},
 	}}
 	report := runPreflight(t, project, req)
@@ -54,12 +52,12 @@ fetch('/items/42')`)
 		} else if r.MatchedTotal != 0 || len(r.FindingIDs) != 0 || (r.Status == "unresolved") != (i == 5) {
 			t.Errorf("unrelated at %d: %+v", i, r)
 		}
-		single := runPreflight(t, project, mcp.PreflightRequest{File: r.File, Line: r.Line, ExpectedBase: base, Limit: 1, Freeze: true})
+		single := runPreflight(t, project, PreflightRequest{File: r.File, Line: r.Line, ExpectedBase: base, Limit: 1, Freeze: true})
 		if single.Status != r.Status || single.MatchedReview.MatchedTotal != r.MatchedTotal || !reflect.DeepEqual(*single.Impact, r.Impact) {
 			t.Errorf("differs from single %d: %+v / %+v", i, r, single.Impact)
 		}
 	}
-	req.Locations = []mcp.SourceLocation{{File: client, Line: 1}, {File: local, Line: 1}}
+	req.Locations = []SourceLocation{{File: client, Line: 1}, {File: local, Line: 1}}
 	control := runPreflight(t, project, req)
 	if control.Gate != "fail" || control.MatchedReview.OtherFindings != 1 || control.MatchedReview.MatchedTotal != 0 || control.Status != "located" {
 		t.Fatalf("unrelated failure %+v", control)
@@ -85,8 +83,8 @@ func TestBatchPreflightGuardsAndIndependentLimits(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	runPreflight(t, project, mcp.PreflightRequest{})
-	req := mcp.PreflightRequest{ExpectedBase: base, Commit: head, Limit: 1, Locations: []mcp.SourceLocation{{File: src, Line: 8}, {File: src, Line: 14}}}
+	runPreflight(t, project, PreflightRequest{})
+	req := PreflightRequest{ExpectedBase: base, Commit: head, Limit: 1, Locations: []SourceLocation{{File: src, Line: 8}, {File: src, Line: 14}}}
 	out := runPreflight(t, project, req)
 	if out.Head != head || out.Base != base || out.Scope != "commit" || out.MatchedReview == nil || out.MatchedReview.MatchedTotal != 3 || len(out.MatchedReview.Findings) != 2 || out.Locations[0].MatchedTotal != 2 || out.Locations[1].MatchedTotal != 1 {
 		t.Fatalf("independent limits %+v, %+v", out.Locations, out.MatchedReview)
@@ -141,9 +139,9 @@ fetch("/items");
 	if err != nil {
 		t.Fatal(err)
 	}
-	run := func(commit string, loc mcp.SourceLocation, want string) {
+	run := func(commit string, loc SourceLocation, want string) {
 		t.Helper()
-		req := mcp.PreflightRequest{Commit: commit, ExpectedBase: base, Limit: 1, Locations: []mcp.SourceLocation{{File: client, Line: 5}, loc}}
+		req := PreflightRequest{Commit: commit, ExpectedBase: base, Limit: 1, Locations: []SourceLocation{{File: client, Line: 5}, loc}}
 		out := runPreflight(t, project, req)
 		if len(out.WatchTargets) != 1 {
 			t.Fatalf("%+v", out.WatchTargets)
@@ -153,12 +151,12 @@ fetch("/items");
 			t.Fatalf("%+v got %+v want control %q", loc, w, want)
 		}
 	}
-	run("", mcp.SourceLocation{File: client, Line: 4}, "")
-	run("", mcp.SourceLocation{File: other, Line: 1}, "")
-	run("", mcp.SourceLocation{File: client}, "")
-	run("", mcp.SourceLocation{File: client, Line: 7}, "GET /items")
+	run("", SourceLocation{File: client, Line: 4}, "")
+	run("", SourceLocation{File: other, Line: 1}, "")
+	run("", SourceLocation{File: client}, "")
+	run("", SourceLocation{File: client, Line: 7}, "GET /items")
 	p.write(src, strings.Replace(changed, `"items"`, `"rows"`, 1))
-	both := runPreflight(t, project, mcp.PreflightRequest{ExpectedBase: base, Limit: 2, Locations: []mcp.SourceLocation{{File: client, Line: 5}, {File: client, Line: 7}}})
+	both := runPreflight(t, project, PreflightRequest{ExpectedBase: base, Limit: 2, Locations: []SourceLocation{{File: client, Line: 5}, {File: client, Line: 7}}})
 	if len(both.WatchTargets) != 2 || both.WatchTargets[0].ControlOperation != "" || both.WatchTargets[1].ControlOperation != "" {
 		t.Fatalf("paired changed operations %+v", both.WatchTargets)
 	}
@@ -167,8 +165,8 @@ fetch("/items");
 	p.git("commit", "-qm", "change detail")
 	head := p.git("rev-parse", "HEAD")
 	project.listed[head] = base
-	run(head, mcp.SourceLocation{File: client, Line: 7}, "GET /items")
-	_, err = project.Watch(t.Context(), mcp.WatchRequest{ExpectedBase: base, Service: "catalog", Operation: "GET /items/{id}", ControlOperation: "GET /items"})
+	run(head, SourceLocation{File: client, Line: 7}, "GET /items")
+	_, err = project.Watch(t.Context(), WatchRequest{ExpectedBase: base, Service: "catalog", Operation: "GET /items/{id}", ControlOperation: "GET /items"})
 	if err == nil || !strings.Contains(err.Error(), "expected_base mismatch") {
 		t.Fatalf("watch moved to new HEAD: %v", err)
 	}

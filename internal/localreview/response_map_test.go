@@ -3,8 +3,6 @@ package localreview
 import (
 	"strings"
 	"testing"
-
-	"github.com/ashita-ai/tessera/internal/mcp"
 )
 
 const responseWriterFixture = `package main
@@ -46,12 +44,12 @@ func TestAgentResponseMapReview(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	start := runPreflight(t, project, mcp.PreflightRequest{File: src, Line: 9})
+	start := runPreflight(t, project, PreflightRequest{File: src, Line: 9})
 	if start.Impact.Total != 1 || len(start.Impact.Results[0].ResponseKeys) != 1 || start.Impact.Results[0].ResponseKeys[0].Field != "item" || start.Impact.Results[0].ResponseKeys[0].Encode != src+":18" {
 		t.Fatalf("clean handler evidence %+v", start.Impact)
 	}
 	p.write(src, strings.Replace(responseWriterFixture, `"item"`, `"product"`, 1))
-	call := runPreflight(t, project, mcp.PreflightRequest{File: client, Line: 5})
+	call := runPreflight(t, project, PreflightRequest{File: client, Line: 5})
 	if call.Base != base || call.Status != "needs_review" || call.Gate != "pass" || call.MatchedReview == nil || call.MatchedReview.MatchedTotal != 1 || len(call.WatchTargets) != 1 {
 		t.Fatalf("caller preflight %+v, matched %+v", call, call.MatchedReview)
 	}
@@ -59,11 +57,11 @@ func TestAgentResponseMapReview(t *testing.T) {
 	if f.Rule != "GO_RESPONSE_KEY_REMOVED" || f.Field != "item" || f.Operation != "GET /items/{id}" || f.Watch == nil || len(f.Evidence) != 2 || f.Evidence[0].Base != src+":9" || f.Evidence[0].Target != src+":8" || f.Evidence[0].Encode != src+":18" || f.Evidence[1].Call != client+":5" || f.Evidence[1].FieldUsage != "unverified" {
 		t.Fatalf("finding %+v", f)
 	}
-	frozen := runPreflight(t, project, mcp.PreflightRequest{File: src, Line: 9, Freeze: true})
+	frozen := runPreflight(t, project, PreflightRequest{File: src, Line: 9, Freeze: true})
 	if frozen.Gate != "fail" || frozen.MatchedReview == nil || frozen.MatchedReview.MatchedTotal != 1 || frozen.MatchedReview.Findings[0].ID != f.ID || frozen.MatchedReview.Coverage.Breaking != 0 || frozen.MatchedReview.Coverage.ResponsesCompared != 2 {
 		t.Fatalf("freeze %+v, matched %+v", frozen, frozen.MatchedReview)
 	}
-	raw, err := project.Review(t.Context(), mcp.ReviewRequest{FindingID: f.ID, Limit: 1, Offset: 1})
+	raw, err := project.Review(t.Context(), ReviewRequest{FindingID: f.ID, Limit: 1, Offset: 1})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -71,19 +69,19 @@ func TestAgentResponseMapReview(t *testing.T) {
 	if len(page.Findings) != 1 || len(page.Findings[0].Evidence) != 1 || page.Findings[0].Evidence[0].Call != client+":5" {
 		t.Fatalf("page %+v", page)
 	}
-	control := runPreflight(t, project, mcp.PreflightRequest{File: client, Line: 6})
+	control := runPreflight(t, project, PreflightRequest{File: client, Line: 6})
 	if control.MatchedReview == nil || control.MatchedReview.MatchedTotal != 0 || control.Impact.Total != 1 {
 		t.Fatalf("control %+v", control)
 	}
 	for _, file := range []string{client, src} {
-		unknown := runPreflight(t, project, mcp.PreflightRequest{File: file, Line: 1, Freeze: true})
+		unknown := runPreflight(t, project, PreflightRequest{File: file, Line: 1, Freeze: true})
 		if unknown.Gate != "fail" || unknown.Impact.Total != 0 || unknown.MatchedReview.MatchedTotal != 0 || unknown.MatchedReview.OtherFindings != 1 {
 			t.Fatalf("unrelated line in %s: %+v, matched %+v", file, unknown, unknown.MatchedReview)
 		}
 	}
 	checkWatch := func(mode, signal string) {
 		t.Helper()
-		w, err := project.Watch(t.Context(), mcp.WatchRequest{Service: f.Watch.Service, Operation: f.Watch.Operation, ControlOperation: "GET /items", Mode: mode})
+		w, err := project.Watch(t.Context(), WatchRequest{Service: f.Watch.Service, Operation: f.Watch.Operation, ControlOperation: "GET /items", Mode: mode})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -95,14 +93,14 @@ func TestAgentResponseMapReview(t *testing.T) {
 	checkWatch("any", "source_hint")
 	checkWatch("breaking", "none")
 	p.write(src, strings.Replace(responseWriterFixture, `"item": 42`, `dynamicKey: 42`, 1))
-	gap := runPreflight(t, project, mcp.PreflightRequest{Freeze: true})
+	gap := runPreflight(t, project, PreflightRequest{Freeze: true})
 	if gap.Status != "incomplete" || gap.Gate != "fail" || gap.Review.Coverage.RemovedKeys != 0 || gap.Review.Coverage.ResponsesUnresolved != 1 || gap.Review.Findings[0].Rule != "GO_RESPONSE_MAP_UNRESOLVED" {
 		t.Fatalf("dynamic key %+v", gap.Review)
 	}
 	checkWatch("any", "incomplete")
 	p.write(src, strings.Replace(responseWriterFixture, `"item": 42`, `"extra": 0, "item": 42`, 1))
 	checkWatch("any", "none")
-	if c := runPreflight(t, project, mcp.PreflightRequest{Freeze: true}); c.Gate != "pass" || c.Status != "no_findings" {
+	if c := runPreflight(t, project, PreflightRequest{Freeze: true}); c.Gate != "pass" || c.Status != "no_findings" {
 		t.Fatalf("additive change %+v", c)
 	}
 	p.write(src, strings.Replace(responseWriterFixture, `"items"`, `"data"`, 1))
@@ -112,7 +110,7 @@ func TestAgentResponseMapReview(t *testing.T) {
 		t.Fatal(err)
 	}
 	p.write(src, responseWriterFixture)
-	out := runPreflight(t, pinned, mcp.PreflightRequest{})
+	out := runPreflight(t, pinned, PreflightRequest{})
 	if out.Head != head || out.Base != base || out.Review == nil || len(out.Review.Findings) != 1 || out.Review.Findings[0].Field != "items" || out.Review.Findings[0].Operation != "GET /items" {
 		t.Fatalf("committed %+v", out)
 	}
@@ -131,12 +129,12 @@ func TestRecentResponseMapReplay(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h := runPreflight(t, project, mcp.PreflightRequest{}).RecentHistory
+	h := runPreflight(t, project, PreflightRequest{}).RecentHistory
 	if h == nil || h.Incomplete != 1 || len(h.Entries) != 2 || h.Entries[0].Head != head || h.Entries[0].RemovedKeys != 1 || h.Entries[1].ResponsesUnresolved != 1 {
 		t.Fatalf("history %+v", h)
 	}
 	for _, row := range h.Entries {
-		raw, err := project.Review(t.Context(), mcp.ReviewRequest{Commit: row.Head, ExpectedBase: row.Base, FindingID: row.Example.FindingID, Limit: 1})
+		raw, err := project.Review(t.Context(), ReviewRequest{Commit: row.Head, ExpectedBase: row.Base, FindingID: row.Example.FindingID, Limit: 1})
 		if err != nil {
 			t.Fatal(err)
 		}

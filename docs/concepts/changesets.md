@@ -36,7 +36,7 @@ Suppose billing depends on `GET /orders`. An optional discount field passes a ba
 3. As the producer, submit a dry run. Check `requires_proposal`, `affected_services[].requirements` and `safe_to_ship`. A compatible diff can still require a ChangeSet. Test an unrelated operation as a control.
 4. As the consumer, check the proposed revision and test the interaction before responding. An approval covers the whole ChangeSet for that service, including all of its listed conditions. An administrative override requires a reason and leaves approvals outstanding in the historical record.
 
-The [CLI walkthrough](../guides/ci-cd.md#require-consumer-review) covers the same flow. On an authenticated server the current consumer team controls the condition. The local demo trusts its users. For a protected review pass `--if-response none` on the first response or `--if-response RESPONSE_ID` when replacing one. The matching API field is `expected_acknowledgment_id`.
+The [CLI walkthrough](../guides/release-gates.md#1-require-consumer-review) covers the same flow. On an authenticated server the current consumer team controls the condition. The local demo trusts its users. For a protected review pass `--if-response none` on the first response or `--if-response RESPONSE_ID` when replacing one. The matching API field is `expected_acknowledgment_id`.
 
 | Trigger | When a review is required |
 |---|---|
@@ -67,11 +67,11 @@ Repeating the active revision with identical inputs is a no-op.
 
 A compatible build with no applicable condition can still publish
 automatically. To require independent consent, enforce
-[build review at deployment](../guides/ci-cd.md#review-a-build-with-an-unchanged-spec).
+[build review at deployment](../guides/release-gates.md#4-review-a-build-with-an-unchanged-spec).
 It requires an approved condition from another team for every published
 interface. Pin the expected consumer agreements and outputs separately.
 
-For example, billing can require its CI job to sign a report before its owner approves an invoice change. The signing job needs no server access. The owner needs the consumer's API credential and the signed result. The server requires both for approval. A block or migration needs only the owner response. Keep control of the signing job separate from control of the producer. [Set up signed consumer checks](../guides/ci-cd.md#require-signed-consumer-checks).
+For example, billing can require its CI job to sign a report before its owner approves an invoice change. The signing job needs no server access. The owner needs the consumer's API credential and the signed result. The server requires both for approval. A block or migration needs only the owner response. Keep control of the signing job separate from control of the producer. [Set up signed consumer checks](../guides/release-gates.md#2-require-signed-consumer-checks).
 
 Releases are enforced by the Tessera server. Use the server check in CI and require publication before deployment if the deployment depends on consumer consent. A purely local Git review has no authority over the shared release state. Deploy the upgraded server on all writers before enabling conditions. Older writers cannot enforce them.
 
@@ -98,7 +98,7 @@ The receipt lists each required consumer, the team responsible at decision time,
 
 Use **Download receipt** to keep the original JSON. Treat the record as private. It contains operation keys, service and team IDs, field names, call sites, observations and key IDs. Specifications appear as hashes. [Try the offline verification exercise](../guides/verify-receipt.md).
 A valid historical receipt can outlive a deployment decision. Recheck
-the [live release gate](../guides/ci-cd.md#recheck-the-registry-at-rollout)
+the [live release gate](../guides/release-gates.md#6-live-pre-deployment-gate-release-gate)
 before rollout.
 
 ## Lifecycle Overview
@@ -141,7 +141,7 @@ closes the entire ChangeSet.
 
 After all required consumers consent and coverage gaps clear, the producer can select **Review publication** or run `tessera changeset show ID`. Review the changes and each response. To publish, select **Confirm publication** or run `tessera changeset finalize ID --if-review TOKEN` with the token from that review. A replacement response invalidates the token even if it repeats the same decision. Re-read the review on conflict.
 
-For deployment, `tessera release gate --require-producer-confirmation` requires an authenticated producer confirmation and authenticated approvals. An ordinary automatic publication, an administrator override and an unauthenticated demo all fail this policy. Use this flag with the other [deployment checks](../guides/ci-cd.md#verify-a-publication-before-deployment).
+For deployment, `tessera release gate --require-producer-confirmation` requires an authenticated producer confirmation and authenticated approvals. An ordinary automatic publication, an administrator override and an unauthenticated demo all fail this policy. Use this flag with the other [deployment checks](../guides/release-gates.md#5-offline-receipt-verification-release-verify).
 
 ## When a review stalls
 
@@ -150,7 +150,7 @@ For deployment, `tessera release gate --require-producer-confirmation` requires 
 - **A retry.** The same actor resubmitting the same source, title, description, changes and reviewers reuses the pending proposal with HTTP 200 and `proposal_existing`. Approvals survive the retry.
 - **Consumer impact changed.** `CHANGESET_IMPACT_CHANGED` identifies added or removed consumers, ownership changes and differences in migration work. Tessera rechecks pending drafts against current compatibility rules. New breaking findings after an upgrade require a fresh review even when the same consumers are involved. Call counts alone never reset a review. Check the preview with `tessera changeset show ID`, then choose **Refresh review** or run `tessera changeset refresh ID`. The producer team or an administrator can do this.
 - **Draft no longer valid.** `CHANGESET_INVALID` shows why a fresh submission would fail. Withdraw the draft and submit a corrected version. Neither approval nor force publication can bypass this check.
-- **A newer contract shipped.** `CHANGESET_STALE` shows what changed since the review began. Choose **Preview rebase** or run [`tessera changeset rebase ID`](../guides/ci-cd.md#merge-a-stale-proposal). A stale proposal cannot be refreshed, approved or force-published.
+- **A newer contract shipped.** `CHANGESET_STALE` shows what changed since the review began. Choose **Preview rebase** or run [`tessera changeset rebase ID`](../guides/ci-cd.md#merge-a-stale-proposal-changeset-rebase). A stale proposal cannot be refreshed, approved or force-published.
 - **A failed publication.** Contract writes, final acknowledgment, status and audit events share one database transaction. A failure rolls back that transition. Notifications follow commit.
 
 A refresh keeps the draft and source reference, withdraws the old ChangeSet and creates a pending replacement in one transaction. Its audit entries link both IDs. Prior approvals, deadlines and notes stay on the old review. The replacement starts with no responses, even if the consumer list is empty. Refresh never publishes a contract.

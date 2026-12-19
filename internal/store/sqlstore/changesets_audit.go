@@ -190,13 +190,19 @@ func (s *SQLStore) ListChangeSets(ctx context.Context, f store.ChangeSetFilter) 
 	limit := f.Limit
 	if limit <= 0 {
 		limit = 100
+	} else if limit > 1000 {
+		limit = 1000
+	}
+	offset := f.Offset
+	if offset < 0 {
+		offset = 0
 	}
 	q := changeSetQuery
 	if len(where) > 0 {
 		q += " WHERE " + strings.Join(where, " AND ")
 	}
 	q += " ORDER BY c.created_at DESC, c.id DESC LIMIT ? OFFSET ?"
-	args = append(args, limit, f.Offset)
+	args = append(args, limit, offset)
 
 	rows, err := s.db.QueryContext(ctx, s.rebind(q), args...)
 	if err != nil {
@@ -341,13 +347,19 @@ func (s *SQLStore) ListAuditEvents(ctx context.Context, f store.AuditFilter) ([]
 	limit := f.Limit
 	if limit <= 0 {
 		limit = 100
+	} else if limit > 1000 {
+		limit = 1000
+	}
+	offset := f.Offset
+	if offset < 0 {
+		offset = 0
 	}
 	q := `SELECT id, entity_type, entity_id, action, actor, actor_type, payload, occurred_at FROM audit_events`
 	if len(where) > 0 {
 		q += " WHERE " + strings.Join(where, " AND ")
 	}
 	q += " ORDER BY occurred_at DESC, id DESC LIMIT ? OFFSET ?"
-	args = append(args, limit, f.Offset)
+	args = append(args, limit, offset)
 
 	rows, err := s.db.QueryContext(ctx, s.rebind(q), args...)
 	if err != nil {

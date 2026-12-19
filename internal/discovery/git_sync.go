@@ -350,7 +350,7 @@ func (g *GitSyncer) checkoutRemote(ctx context.Context, repoID, gitURL, branch s
 		}
 		args = append(args, "--", gitURL, dest)
 		if out, err := runGit(cmdCtx, "", args...); err != nil {
-			return "", "", fmt.Errorf("git clone failed: %w (%s)", err, strings.TrimSpace(out))
+			return "", "", fmt.Errorf("git clone failed: %w (%s)", err, scrubCredentials(strings.TrimSpace(out)))
 		}
 	} else if err != nil {
 		return "", "", fmt.Errorf("inspect cached repository: %w", err)
@@ -360,10 +360,10 @@ func (g *GitSyncer) checkoutRemote(ctx context.Context, repoID, gitURL, branch s
 			fetchArgs = append(fetchArgs, branch)
 		}
 		if out, err := runGit(cmdCtx, dest, fetchArgs...); err != nil {
-			return "", "", fmt.Errorf("git fetch failed: %w (%s)", err, strings.TrimSpace(out))
+			return "", "", fmt.Errorf("git fetch failed: %w (%s)", err, scrubCredentials(strings.TrimSpace(out)))
 		}
 		if out, err := runGit(cmdCtx, dest, "reset", "--hard", "FETCH_HEAD"); err != nil {
-			return "", "", fmt.Errorf("git reset failed: %w (%s)", err, strings.TrimSpace(out))
+			return "", "", fmt.Errorf("git reset failed: %w (%s)", err, scrubCredentials(strings.TrimSpace(out)))
 		}
 	}
 
@@ -426,8 +426,16 @@ func sanitizeRepoURL(raw string) string {
 	return s
 }
 
+var reEmbeddedURLCreds = regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.-]*://)([^/\s@]+)@`)
+
+// scrubCredentials removes embedded userinfo (tokens or passwords) from URLs inside git output.
+func scrubCredentials(s string) string {
+	return reEmbeddedURLCreds.ReplaceAllString(s, "${1}***@")
+}
+
 func runGit(ctx context.Context, workDir string, args ...string) (string, error) {
-	cmd := exec.CommandContext(ctx, "git", args...)
+	fullArgs := append([]string{"-c", "core.hooksPath=/dev/null"}, args...)
+	cmd := exec.CommandContext(ctx, "git", fullArgs...)
 	if workDir != "" {
 		cmd.Dir = workDir
 	}
@@ -1020,6 +1028,7 @@ type RepoPoller struct {
 	syncer       *GitSyncer
 	tickInterval time.Duration
 	logger       *slog.Logger
+	wg           sync.WaitGroup
 }
 
 // NewRepoPoller constructs a RepoPoller.
@@ -1040,7 +1049,9 @@ func NewRepoPoller(st store.Store, syncer *GitSyncer, tickInterval time.Duration
 
 // Start launches the background polling loop until ctx is canceled.
 func (p *RepoPoller) Start(ctx context.Context) {
+	p.wg.Add(1)
 	go func() {
+		defer p.wg.Done()
 		ticker := time.NewTicker(p.tickInterval)
 		defer ticker.Stop()
 		for {
@@ -1054,7 +1065,13 @@ func (p *RepoPoller) Start(ctx context.Context) {
 	}()
 }
 
-// PollOnce checks all registered repos and syncs any whose poll interval has elapsed.
+// Stop waits for the background polling loop and any in-flight syncs to finish.
+func (p *RepoPoller) Stop() {
+	p.wg.Wait()
+}
+
+// PollOnce checks all registered repos and syncs any whose poll interval has elapsed
+// with bounded concurrency so one slow remote cannot starve other repositories.
 func (p *RepoPoller) PollOnce(ctx context.Context) {
 	repos, err := p.store.ListRepos(ctx)
 	if err != nil {
@@ -1062,6 +1079,7 @@ func (p *RepoPoller) PollOnce(ctx context.Context) {
 		return
 	}
 	now := time.Now().UTC()
+	var due []domain.Repo
 	for _, repo := range repos {
 		if !repo.SyncEnabled || repo.PollIntervalSeconds <= 0 {
 			continue
@@ -1070,16 +1088,35 @@ func (p *RepoPoller) PollOnce(ctx context.Context) {
 		if repo.LastSyncedAt != nil && now.Sub(*repo.LastSyncedAt) < interval {
 			continue
 		}
-		rep, err := p.syncer.SyncRepo(ctx, repo.ID)
-		if err != nil {
-			p.logger.Warn("repo poll sync failed", "repo", repo.Name, "err", err)
-			continue
-		}
-		p.logger.Info("repo polled and synced",
-			"repo", repo.Name,
-			"services", len(rep.ServicesDiscovered),
-			"contracts_published", rep.ContractsPublished,
-			"changesets_created", rep.ChangeSetsCreated,
-		)
+		due = append(due, repo)
 	}
+	if len(due) == 0 {
+		return
+	}
+	const maxConcurrentSyncs = 4
+	sem := make(chan struct{}, maxConcurrentSyncs)
+	var batch sync.WaitGroup
+	for _, repo := range due {
+		if ctx.Err() != nil {
+			break
+		}
+		sem <- struct{}{}
+		batch.Add(1)
+		go func(r domain.Repo) {
+			defer batch.Done()
+			defer func() { <-sem }()
+			rep, err := p.syncer.SyncRepo(ctx, r.ID)
+			if err != nil {
+				p.logger.Warn("repo poll sync failed", "repo", r.Name, "err", err)
+				return
+			}
+			p.logger.Info("repo polled and synced",
+				"repo", r.Name,
+				"services", len(rep.ServicesDiscovered),
+				"contracts_published", rep.ContractsPublished,
+				"changesets_created", rep.ChangeSetsCreated,
+			)
+		}(repo)
+	}
+	batch.Wait()
 }

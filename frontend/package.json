@@ -3,21 +3,24 @@
   "private": true,
   "version": "0.1.0",
   "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
   "scripts": {
     "dev": "vite",
-    "build": "node -e \"const fs = require('fs'); for (const p of ['assets','images','index.html']) fs.rmSync('../internal/ui/dist/' + p, { recursive: true, force: true });\" && tsc -b && vite build",
+    "build": "node -e \"const fs = require('fs'); for (const p of ['assets','images','index.html']) fs.rmSync('../internal/ui/dist/' + p, { recursive: true, force: true });\" && tsc --noEmit && vite build",
     "preview": "vite preview",
-    "lint": "eslint . --ext ts,tsx --report-unused-disable-directives --max-warnings 0",
+    "lint": "eslint . --report-unused-disable-directives --max-warnings 0",
     "typecheck": "tsc --noEmit",
     "test": "node --experimental-strip-types --test tests/*.test.mjs"
   },
   "dependencies": {
     "@tanstack/react-query": "^5.62.0",
     "clsx": "^2.1.0",
-    "d3": "^7.9.0",
-    "d3-force": "^3.0.0",
-    "date-fns": "^4.1.0",
-    "motion": "^12.0.0",
+    "d3-force": "^3.0.1",
+    "d3-selection": "^3.0.1",
+    "d3-transition": "^3.0.2",
+    "d3-zoom": "^3.0.1",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
     "react-router-dom": "^7.1.0",
@@ -25,7 +28,10 @@
   },
   "devDependencies": {
     "@eslint/js": "^9.39.5",
-    "@types/d3": "^7.4.3",
+    "@types/d3-force": "^3.0.10",
+    "@types/d3-selection": "^3.0.14",
+    "@types/d3-transition": "^3.0.9",
+    "@types/d3-zoom": "^3.0.9",
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",
     "@vitejs/plugin-react": "^4.3.0",

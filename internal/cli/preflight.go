@@ -3,20 +3,20 @@ package cli
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strconv"
 	"strings"
 
 	"github.com/spf13/cobra"
 
 	"github.com/ashita-ai/tessera/internal/localreview"
-	"github.com/ashita-ai/tessera/internal/mcp"
 )
 
 // The command and MCP share one report and the same repository-wide gate.
 // A narrow query must never hide the failure of an unrelated operation.
 func newPreflightCmd() *cobra.Command {
 	var dir, base, head, format string
-	var req mcp.PreflightRequest
+	var req localreview.PreflightRequest
 	cmd := &cobra.Command{
 		Use:   "preflight [file[:line] ...]",
 		Short: "Trace source locations or review local changes",
@@ -26,7 +26,7 @@ func newPreflightCmd() *cobra.Command {
   tessera preflight -f text services/storefront/client.ts:4 services/catalog/main.py:8
   tessera preflight --local ./shop --head HEAD --freeze
   tessera preflight --expected-base "$(git rev-parse HEAD)"`,
-		Args: cobra.MaximumNArgs(mcp.MaxPreflightLocations),
+		Args: cobra.MaximumNArgs(localreview.MaxPreflightLocations),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			flags := cmd.Flags()
 			if format != "json" && format != "text" {
@@ -40,7 +40,7 @@ func newPreflightCmd() *cobra.Command {
 			}
 			for _, arg := range args {
 				file, line, hasLine := strings.Cut(arg, ":")
-				loc := mcp.SourceLocation{File: strings.TrimPrefix(file, "./")}
+				loc := localreview.SourceLocation{File: strings.TrimPrefix(file, "./")}
 				if loc.File == "" {
 					return errors.New("provide a project-relative file or omit the location")
 				}
@@ -74,7 +74,10 @@ func newPreflightCmd() *cobra.Command {
 				return err
 			}
 			if report.Gate == "fail" {
-				return errors.New(report.GateReason)
+				if report.GateReason != "" {
+					return fmt.Errorf("%w: %s", ErrBreaking, report.GateReason)
+				}
+				return ErrBreaking
 			}
 			return nil
 		},

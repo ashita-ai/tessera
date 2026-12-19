@@ -12,10 +12,7 @@ import (
 	"time"
 
 	"github.com/ashita-ai/tessera/internal/discovery"
-	"github.com/ashita-ai/tessera/internal/mcp"
 )
-
-var _ mcp.LocalProject = (*Project)(nil)
 
 // Owned by one sequential stdio session. Only comparisons actually returned
 // from history can be selected. Working files are read anew on each call.
@@ -220,7 +217,7 @@ func (p *Project) loadReview(ctx context.Context, commit, expectedBase string, f
 	return live, nil
 }
 
-func (p *Project) Review(ctx context.Context, req mcp.ReviewRequest) (any, error) {
+func (p *Project) Review(ctx context.Context, req ReviewRequest) (any, error) {
 	report, err := p.loadReview(ctx, req.Commit, req.ExpectedBase, req.Freeze, p.server)
 	if err != nil {
 		return nil, err
@@ -235,7 +232,7 @@ func (p *Project) Review(ctx context.Context, req mcp.ReviewRequest) (any, error
 
 func (b *Brief) continueReview(commit, finding string, limit int) {
 	if b.Next > 0 {
-		b.NextArguments = &mcp.ReviewRequest{
+		b.NextArguments = &ReviewRequest{
 			Commit: commit, ExpectedBase: b.Base, ExpectedReview: b.ReviewID,
 			FindingID: finding, Limit: limit, Offset: b.Next, Freeze: b.Freeze,
 		}

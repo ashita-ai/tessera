@@ -50,11 +50,11 @@ func Open(ctx context.Context, databaseURL string) (*SQLStore, error) {
 		dialect = DialectPostgres
 	case strings.HasPrefix(url, "sqlite://"):
 		driver = "sqlite"
-		dsn = strings.TrimPrefix(url, "sqlite://")
+		dsn = withSQLitePragmas(strings.TrimPrefix(url, "sqlite://"))
 		dialect = DialectSQLite
 	default:
 		driver = "sqlite"
-		dsn = url
+		dsn = withSQLitePragmas(url)
 		dialect = DialectSQLite
 	}
 
@@ -91,6 +91,21 @@ func Open(ctx context.Context, databaseURL string) (*SQLStore, error) {
 		return nil, fmt.Errorf("migrate %s database: %w", dialect, err)
 	}
 	return s, nil
+}
+
+// withSQLitePragmas appends foreign_keys and busy_timeout query pragmas to
+// file-backed SQLite DSNs so they remain active even if database/sql opens a
+// fresh connection after an error.
+func withSQLitePragmas(dsn string) string {
+	trimmed := strings.TrimSpace(dsn)
+	if trimmed == "" || trimmed == ":memory:" || strings.Contains(trimmed, "mode=memory") || strings.Contains(trimmed, "_pragma=") {
+		return trimmed
+	}
+	sep := "?"
+	if strings.Contains(trimmed, "?") {
+		sep = "&"
+	}
+	return trimmed + sep + "_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)"
 }
 
 // WithSnapshot avoids combining an old pending status with a newer approval
@@ -136,7 +151,12 @@ func (s *SQLStore) WithServiceTx(ctx context.Context, serviceID string, fn func(
 	} else {
 		// Acquire the SQLite writer lock before taking a read snapshot, even
 		// when multiple Tessera processes share a WAL database.
-		_, err = tx.ExecContext(ctx, "UPDATE services SET updated_at = updated_at WHERE id = ?", serviceID)
+		res, execErr := tx.ExecContext(ctx, "UPDATE services SET updated_at = updated_at WHERE id = ?", serviceID)
+		if execErr != nil {
+			err = execErr
+		} else if n, _ := res.RowsAffected(); n == 0 {
+			return domain.NotFound("service", serviceID)
+		}
 	}
 	if err != nil {
 		return err

@@ -1,5 +1,7 @@
 import { useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type Ref } from "react";
-import { select, zoom, zoomIdentity, zoomTransform, type ZoomBehavior } from "d3";
+import { select } from "d3-selection";
+import "d3-transition";
+import { zoom, zoomIdentity, zoomTransform, type ZoomBehavior } from "d3-zoom";
 import type { GraphEdge, GraphNode } from "@/lib/api";
 import { formatCompact, formatLatency, getNodeColor, nodeKindLabel, normalizeNodeKind } from "@/lib/utils";
 import { DatabaseIcon, GlobeIcon, QueueIcon, ServiceIcon } from "@/components/shared/Icons";

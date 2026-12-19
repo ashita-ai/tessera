@@ -8,10 +8,14 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
+	"log/slog"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/ashita-ai/tessera/internal/domain"
@@ -34,19 +38,84 @@ type Dispatcher struct {
 	defaultSecret  string
 	allowedDomains []string
 	allowPrivate   bool
+	logger         *slog.Logger
+	sem            chan struct{}
+	wg             sync.WaitGroup
+}
+
+// SetLogger configures structured logging for asynchronous webhook delivery failures.
+func (d *Dispatcher) SetLogger(l *slog.Logger) {
+	if l != nil {
+		d.logger = l
+	}
+}
+
+func (d *Dispatcher) log() *slog.Logger {
+	if d.logger != nil {
+		return d.logger
+	}
+	return slog.Default()
+}
+
+// Close waits for in-flight asynchronous webhook deliveries to finish or ctx to expire.
+func (d *Dispatcher) Close(ctx context.Context) error {
+	done := make(chan struct{})
+	go func() {
+		d.wg.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 // NewDispatcher creates a notification dispatcher.
 func NewDispatcher(st store.Store, defaultSecret string, allowedDomains []string, allowPrivate bool) *Dispatcher {
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	if !allowPrivate {
+		dialer := &net.Dialer{Timeout: 5 * time.Second, KeepAlive: 30 * time.Second}
+		transport.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+			host, port, err := net.SplitHostPort(addr)
+			if err != nil {
+				return nil, err
+			}
+			ips, err := net.DefaultResolver.LookupIPAddr(ctx, host)
+			if err != nil {
+				return nil, fmt.Errorf("resolve webhook host: %w", err)
+			}
+			for _, ip := range ips {
+				if isBlockedIP(ip.IP) {
+					return nil, fmt.Errorf("webhook host %q resolves to blocked private IP %s", host, ip.IP)
+				}
+			}
+			var lastErr error
+			for _, ip := range ips {
+				conn, err := dialer.DialContext(ctx, network, net.JoinHostPort(ip.IP.String(), port))
+				if err == nil {
+					return conn, nil
+				}
+				lastErr = err
+			}
+			if lastErr != nil {
+				return nil, lastErr
+			}
+			return nil, fmt.Errorf("webhook host %q resolved to no addresses", host)
+		}
+	}
 	return &Dispatcher{
 		store: st,
 		client: &http.Client{
 			Timeout:       8 * time.Second,
+			Transport:     transport,
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		},
 		defaultSecret:  defaultSecret,
 		allowedDomains: allowedDomains,
 		allowPrivate:   allowPrivate,
+		sem:            make(chan struct{}, 16),
 	}
 }
 
@@ -92,10 +161,21 @@ func (d *Dispatcher) Emit(ctx context.Context, ev Event, teamIDs []string) {
 	}
 
 	for _, target := range targets {
+		d.wg.Add(1)
 		go func(w domain.WebhookConfig) {
+			defer d.wg.Done()
 			deliverCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 			defer cancel()
-			_ = d.Deliver(deliverCtx, w, ev)
+			select {
+			case d.sem <- struct{}{}:
+				defer func() { <-d.sem }()
+			case <-deliverCtx.Done():
+				d.log().Warn("webhook delivery skipped: concurrency limit saturated", "event", ev.Type, "kind", w.Kind)
+				return
+			}
+			if err := d.Deliver(deliverCtx, w, ev); err != nil {
+				d.log().Warn("webhook delivery failed", "event", ev.Type, "kind", w.Kind, "err", err)
+			}
 		}(target)
 	}
 }
@@ -146,6 +226,7 @@ func (d *Dispatcher) Deliver(ctx context.Context, w domain.WebhookConfig, ev Eve
 			lastErr = err
 			continue
 		}
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 		_ = resp.Body.Close()
 		if resp.StatusCode >= 200 && resp.StatusCode < 300 {
 			return nil
@@ -234,12 +315,27 @@ func (d *Dispatcher) validateURL(ctx context.Context, rawURL string) error {
 			return fmt.Errorf("resolve webhook host: %w", err)
 		}
 		for _, ip := range ips {
-			if ip.IP.IsLoopback() || ip.IP.IsPrivate() || ip.IP.IsLinkLocalUnicast() || ip.IP.IsLinkLocalMulticast() || ip.IP.IsUnspecified() {
+			if isBlockedIP(ip.IP) {
 				return fmt.Errorf("webhook host %q resolves to blocked private IP %s", host, ip.IP)
 			}
 		}
 	}
 	return nil
+}
+
+var cgnatPrefix = netip.MustParsePrefix("100.64.0.0/10")
+
+func isBlockedIP(ip net.IP) bool {
+	if ip == nil {
+		return true
+	}
+	if ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsMulticast() || ip.IsUnspecified() {
+		return true
+	}
+	if addr, ok := netip.AddrFromSlice(ip); ok && cgnatPrefix.Contains(addr.Unmap()) {
+		return true
+	}
+	return false
 }
 
 func eventMatches(subscribed []string, evType string) bool {

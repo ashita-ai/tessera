@@ -8,7 +8,6 @@ import (
 
 	"github.com/ashita-ai/tessera/internal/discovery"
 	"github.com/ashita-ai/tessera/internal/domain"
-	"github.com/ashita-ai/tessera/internal/mcp"
 )
 
 func TestDynamicPathDoesNotAssertCaller(t *testing.T) {
@@ -35,7 +34,7 @@ func register(){
 	if err != nil {
 		t.Fatal(err)
 	}
-	request := mcp.PreflightRequest{Locations: []mcp.SourceLocation{{File: page, Line: 3}, {File: client, Line: 2}, {File: server, Line: 4}, {File: server, Line: 6}}, ExpectedBase: base, Freeze: true}
+	request := PreflightRequest{Locations: []SourceLocation{{File: page, Line: 3}, {File: client, Line: 2}, {File: server, Line: 4}, {File: server, Line: 6}}, ExpectedBase: base, Freeze: true}
 	check := func(r PreflightReport) {
 		t.Helper()
 		if r.Gate != "pass" || len(r.Locations) != 4 {
@@ -61,19 +60,19 @@ func register(){
 		}
 	}
 	check(runPreflight(t, project, request))
-	single := runPreflight(t, project, mcp.PreflightRequest{File: page, Line: 3})
+	single := runPreflight(t, project, PreflightRequest{File: page, Line: 3})
 	if single.Impact.DynamicPath == nil || len(single.WatchTargets) != 0 || single.Impact.QueryTracked == nil || !*single.Impact.QueryTracked || !strings.Contains(single.NextAction, "segment 4") {
 		t.Fatalf("single %+v", single)
 	}
 	// A literal route is authoritative. Never leave stale alternatives behind.
 	p.write(client, strings.Replace(src, "${kind}", "team", 1))
-	actual := runPreflight(t, project, mcp.PreflightRequest{File: page, Line: 3})
+	actual := runPreflight(t, project, PreflightRequest{File: page, Line: 3})
 	if actual.Impact.DynamicPath != nil || actual.Impact.Total != 1 || actual.Impact.Results[0].Operation != "PUT /orders/{id}/assign/team" {
 		t.Fatalf("literal %+v", actual.Impact)
 	}
 	p.write(server, strings.Replace(handlers, " http.HandleFunc(\"PUT /orders/{id}/assign/team\", assignTeam)\n", "", 1))
 	p.write(client, src)
-	removed := runPreflight(t, project, mcp.PreflightRequest{File: page, Line: 3, Freeze: true})
+	removed := runPreflight(t, project, PreflightRequest{File: page, Line: 3, Freeze: true})
 	if removed.Gate != "fail" || removed.Impact.DynamicPath != nil || removed.MatchedReview.MatchedTotal != 0 || removed.MatchedReview.OtherFindings == 0 || len(removed.WatchTargets) > 0 {
 		t.Fatalf("attributed missing route %+v", removed)
 	}

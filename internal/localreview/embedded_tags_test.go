@@ -6,7 +6,6 @@ import (
 	"testing"
 	"testing/fstest"
 
-	"github.com/ashita-ai/tessera/internal/mcp"
 	"github.com/ashita-ai/tessera/internal/wire"
 )
 
@@ -25,7 +24,7 @@ func TestReviewEmbeddedTagAcrossTrackedPackages(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	req := mcp.PreflightRequest{File: inner, Line: 3, ExpectedBase: base, Freeze: true}
+	req := PreflightRequest{File: inner, Line: 3, ExpectedBase: base, Freeze: true}
 	m := runPreflight(t, project, req).MatchedReview
 	if m == nil || m.MatchedTotal != 1 || m.Gate != "fail" || m.Status != "incomplete" || m.Coverage.Breaking != 0 {
 		t.Fatalf("gap %+v", m)

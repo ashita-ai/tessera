@@ -37,7 +37,7 @@ export default defineConfig({
       output: {
         manualChunks: {
           "vendor-react": ["react", "react-dom", "react-router-dom", "@tanstack/react-query"],
-          "vendor-d3": ["d3"],
+          "vendor-d3": ["d3-force", "d3-selection", "d3-zoom"],
         },
       },
     },

@@ -29,13 +29,19 @@ func TestWebhookSignAndSSRFGuard(t *testing.T) {
 		t.Fatalf("unexpected slack text: %+v", slack)
 	}
 
-	// SSRF guard must reject localhost when allowPrivate=false
+	// SSRF guard must reject loopback, CGNAT, and link-local addresses when allowPrivate=false
 	disp := notify.NewDispatcher(nil, "", nil, false)
-	err := disp.Deliver(context.Background(), domain.WebhookConfig{
-		URL: "http://127.0.0.1:9999/hook",
-	}, notify.Event{Type: "test", Summary: "hi"})
-	if err == nil || !strings.Contains(err.Error(), "blocked private IP") {
-		t.Fatalf("expected SSRF private IP rejection, got %v", err)
+	for _, rawURL := range []string{
+		"http://127.0.0.1:9999/hook",
+		"http://100.64.0.1/hook",
+		"http://169.254.169.254/latest/meta-data/",
+	} {
+		err := disp.Deliver(context.Background(), domain.WebhookConfig{
+			URL: rawURL,
+		}, notify.Event{Type: "test", Summary: "hi"})
+		if err == nil || !strings.Contains(err.Error(), "blocked private IP") {
+			t.Fatalf("expected SSRF private IP rejection for %s, got %v", rawURL, err)
+		}
 	}
 }
 
@@ -92,5 +98,34 @@ func TestWebhookRejectsRedirect(t *testing.T) {
 	err := disp.Deliver(t.Context(), domain.WebhookConfig{URL: server.URL}, notify.Event{})
 	if err == nil || followed.Load() {
 		t.Fatalf("redirect response %v, followed %v", err, followed.Load())
+	}
+}
+
+func TestDispatcherCloseWaitsForInFlightDeliveries(t *testing.T) {
+	ctx := t.Context()
+	st, err := sqlstore.Open(ctx, "sqlite://:memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	var completed atomic.Bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(50 * time.Millisecond)
+		completed.Store(true)
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer server.Close()
+	if err := st.CreateWebhook(ctx, &domain.WebhookConfig{URL: server.URL, Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	disp := notify.NewDispatcher(st, "", nil, true)
+	disp.Emit(ctx, notify.Event{Type: "changeset.created"}, nil)
+	closeCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	if err := disp.Close(closeCtx); err != nil {
+		t.Fatalf("Close failed: %v", err)
+	}
+	if !completed.Load() {
+		t.Fatal("expected Close to wait for in-flight delivery completion")
 	}
 }

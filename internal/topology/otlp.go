@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"net/netip"
 	"sort"
 	"strings"
 	"time"
@@ -594,9 +595,24 @@ func stripHostPort(host string) string {
 	return h
 }
 
+var cgnatPrefix = netip.MustParsePrefix("100.64.0.0/10")
+
 func isExternalHost(host string) bool {
 	h := stripHostPort(host)
-	if h == "" || !strings.Contains(h, ".") {
+	h = strings.TrimPrefix(strings.TrimSuffix(h, "]"), "[")
+	if h == "" || h == "localhost" {
+		return false
+	}
+	if addr, err := netip.ParseAddr(h); err == nil {
+		addr = addr.Unmap()
+		if addr.IsLoopback() || addr.IsPrivate() || addr.IsLinkLocalUnicast() ||
+			addr.IsLinkLocalMulticast() || addr.IsMulticast() || addr.IsUnspecified() ||
+			cgnatPrefix.Contains(addr) {
+			return false
+		}
+		return true
+	}
+	if !strings.Contains(h, ".") {
 		return false
 	}
 	// Internal cluster DNS / loopback / local domains are NOT external APIs.
@@ -604,9 +620,6 @@ func isExternalHost(host string) bool {
 		if strings.HasSuffix(h, internal) {
 			return false
 		}
-	}
-	if strings.HasPrefix(h, "127.") || strings.HasPrefix(h, "10.") || strings.HasPrefix(h, "192.168.") || h == "localhost" {
-		return false
 	}
 	return true
 }

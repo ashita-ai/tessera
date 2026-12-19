@@ -9,18 +9,17 @@ import (
 
 	"github.com/ashita-ai/tessera/internal/discovery"
 	"github.com/ashita-ai/tessera/internal/domain"
-	"github.com/ashita-ai/tessera/internal/mcp"
 )
 
 // Counts refer to visible local registrations, before query or page filters.
 // An unmatched registration can also have competing or invalid documents.
 type HTTPRouteCoverage struct {
-	Matched              int                      `json:"matched"`
-	Unmatched            int                      `json:"unmatched"`
-	Outside              int                      `json:"outside"`
-	Unverified           int                      `json:"unverified"`
-	UnmatchedWithCallers int                      `json:"unmatched_with_callers"`
-	UnmatchedArguments   *mcp.RouteContextRequest `json:"unmatched_arguments,omitempty"`
+	Matched              int                  `json:"matched"`
+	Unmatched            int                  `json:"unmatched"`
+	Outside              int                  `json:"outside"`
+	Unverified           int                  `json:"unverified"`
+	UnmatchedWithCallers int                  `json:"unmatched_with_callers"`
+	UnmatchedArguments   *RouteContextRequest `json:"unmatched_arguments,omitempty"`
 }
 
 func (h ContextHit) routeID() routeIdentity {
@@ -103,7 +102,7 @@ func countHTTPRoutes(hits []ContextHit) *HTTPRouteCoverage {
 	}
 	totals.Unmatched = totals.Outside + totals.Unverified
 	if totals.Unmatched > 0 {
-		totals.UnmatchedArguments = &mcp.RouteContextRequest{Coverage: "unmatched"}
+		totals.UnmatchedArguments = &RouteContextRequest{Coverage: "unmatched"}
 	}
 	return &totals
 }
@@ -111,7 +110,7 @@ func countHTTPRoutes(hits []ContextHit) *HTTPRouteCoverage {
 // RouteContext groups the same sanitized evidence as ordinary context search.
 // Filter only after counting local consumers. A query for one client must
 // not hide the fact that other clients use the same route.
-func (p *Project) RouteContext(ctx context.Context, req mcp.RouteContextRequest) (any, error) {
+func (p *Project) RouteContext(ctx context.Context, req RouteContextRequest) (any, error) {
 	switch req.Coverage {
 	case "all", "matched", "unmatched", "outside", "unverified":
 	default:
@@ -183,7 +182,7 @@ func (p *Project) RouteContext(ctx context.Context, req mcp.RouteContextRequest)
 	if !p.SourceOnly() && reviewObjectID.MatchString(p.base) {
 		check.ExpectedBase = p.base
 	}
-	sites := map[mcp.SourceLocation]bool{}
+	sites := map[SourceLocation]bool{}
 	for _, hit := range r.Results {
 		if check.addRegistration(sites, hit.Registration, widths[hit.Registration]) {
 			r.OmittedSites++

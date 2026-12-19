@@ -375,7 +375,6 @@ export function PublishContractModal({
                 type="checkbox"
                 checked={!!draft.idempotent}
                 onChange={(e) => update({ idempotent: e.target.checked || (draft.original.idempotent == null ? undefined : false) })}
-                className="accent-[#5eead4]"
               />
               Idempotent
             </label>

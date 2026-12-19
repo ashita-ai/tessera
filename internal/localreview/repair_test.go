@@ -4,8 +4,6 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
-
-	"github.com/ashita-ai/tessera/internal/mcp"
 )
 
 func TestRepairAfterEdits(t *testing.T) {
@@ -25,7 +23,7 @@ fetch('/items')`)
 	if err != nil {
 		t.Fatal(err)
 	}
-	run := func(req mcp.RepairRequest) RepairReport {
+	run := func(req RepairRequest) RepairReport {
 		t.Helper()
 		raw, err := project.Repair(t.Context(), req)
 		if err != nil {
@@ -33,7 +31,7 @@ fetch('/items')`)
 		}
 		return raw.(RepairReport)
 	}
-	reject := func(req mcp.RepairRequest) {
+	reject := func(req RepairRequest) {
 		t.Helper()
 		if v, err := project.Repair(t.Context(), req); err == nil || v != nil {
 			t.Fatalf("accepted %+v", req)
@@ -41,12 +39,12 @@ fetch('/items')`)
 	}
 	change := strings.Replace(responseWriterFixture, "42", `"private"`, 1)
 	p.write(src, strings.Replace(change, `"id"`, `"isbn"`, 1))
-	req := mcp.RepairRequest{Freeze: true, Limit: 1, ExpectedBase: base}
+	req := RepairRequest{Freeze: true, Limit: 1, ExpectedBase: base}
 	a := run(req)
 	if a.Total != 2 || a.Omitted != 1 || a.Gate != "fail" || a.Snapshot != nil || a.Recheck == nil || a.Recheck.Since != a.Review {
 		t.Fatalf("first %+v", a)
 	}
-	ref := runPreflight(t, project, mcp.PreflightRequest{Freeze: true}).Review
+	ref := runPreflight(t, project, PreflightRequest{Freeze: true}).Review
 	if ref.ReviewID != a.Review {
 		t.Fatal("repair and review differ")
 	}
@@ -134,7 +132,7 @@ paths:
 	if err != nil {
 		t.Fatal(err)
 	}
-	a, err := project.Plan(t.Context(), mcp.RepairRequest{}, nil)
+	a, err := project.Plan(t.Context(), RepairRequest{}, nil)
 	if err != nil || a.Total != 3 || len(a.Tasks) != 2 || a.Tasks[0].Related != 1 || a.Tasks[1].Related != 0 ||
 		a.Gate != "fail" || a.Omitted != 1 || !a.Incomplete {
 		t.Fatalf("plan %+v %v", a, err)
@@ -147,11 +145,11 @@ paths:
 	if strings.Contains(string(raw), "shared-private") {
 		t.Fatal("exposed pointer")
 	}
-	b := runPreflight(t, project, mcp.PreflightRequest{}).Review
+	b := runPreflight(t, project, PreflightRequest{}).Review
 	if len(b.Findings) != 3 || b.ReviewID != a.Review {
 		t.Fatal(b)
 	}
-	req := mcp.RepairRequest{ExpectedReview: a.Review, FindingID: b.Findings[1].ID}
+	req := RepairRequest{ExpectedReview: a.Review, FindingID: b.Findings[1].ID}
 	one, err := project.Plan(t.Context(), req, nil)
 	if err != nil || len(one.Tasks) != 1 || one.Tasks[0].ID != req.FindingID || one.Tasks[0].Related != 0 || one.Total != 3 {
 		t.Fatal(one, err)
@@ -160,7 +158,7 @@ paths:
 	if _, err := project.Plan(t.Context(), req, nil); err == nil {
 		t.Fatal("accepted stale reference group")
 	}
-	updated, err := project.Plan(t.Context(), mcp.RepairRequest{}, a.Snapshot)
+	updated, err := project.Plan(t.Context(), RepairRequest{}, a.Snapshot)
 	if err != nil || len(updated.Tasks) != 3 || updated.Delta.Remaining != 3 || updated.Delta.Resolved != 0 {
 		t.Fatal(updated, err)
 	}

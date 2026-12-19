@@ -5,14 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-
-	"github.com/ashita-ai/tessera/internal/mcp"
 )
 
 // PreflightLocation keeps the requested coordinate and its evidence together.
 // Several locations can refer to the same finding in matched_review.findings.
 type PreflightLocation struct {
-	mcp.SourceLocation
+	SourceLocation
 	Status       string       `json:"status"`
 	Impact       ImpactReport `json:"impact"`
 	MatchedTotal int          `json:"matched_total"`
@@ -20,15 +18,15 @@ type PreflightLocation struct {
 	FindingIDs   []string `json:"finding_ids"`
 }
 
-func preflightQueries(req mcp.PreflightRequest) ([]impactQuery, error) {
+func preflightQueries(req PreflightRequest) ([]impactQuery, error) {
 	locations := req.Locations
 	if locations == nil {
-		locations = []mcp.SourceLocation{{File: req.File, Line: req.Line}}
+		locations = []SourceLocation{{File: req.File, Line: req.Line}}
 	} else if req.File != "" || req.Line != 0 {
 		return nil, errors.New("locations cannot be combined with file or line")
 	}
-	if len(locations) == 0 || len(locations) > mcp.MaxPreflightLocations {
-		return nil, fmt.Errorf("provide between 1 and %d locations", mcp.MaxPreflightLocations)
+	if len(locations) == 0 || len(locations) > MaxPreflightLocations {
+		return nil, fmt.Errorf("provide between 1 and %d locations", MaxPreflightLocations)
 	}
 	queries := make([]impactQuery, 0, len(locations))
 	for _, loc := range locations {
@@ -44,7 +42,7 @@ func preflightQueries(req mcp.PreflightRequest) ([]impactQuery, error) {
 	return queries, nil
 }
 
-func (p *Project) preflightLocations(ctx context.Context, req mcp.PreflightRequest, limit int) (PreflightReport, error) {
+func (p *Project) preflightLocations(ctx context.Context, req PreflightRequest, limit int) (PreflightReport, error) {
 	queries, err := preflightQueries(req)
 	if err != nil {
 		return PreflightReport{}, err
@@ -80,7 +78,7 @@ func (p *Project) preflightLocations(ctx context.Context, req mcp.PreflightReque
 			out.ServerStatus, r.ServerStatus = r.ServerStatus, nil
 		}
 		locations[i] = PreflightLocation{
-			SourceLocation: mcp.SourceLocation{File: q.file, Line: q.line},
+			SourceLocation: SourceLocation{File: q.file, Line: q.line},
 			Status:         r.Status,
 			nextAction:     r.NextAction,
 			Impact:         r,
