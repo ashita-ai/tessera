@@ -16,16 +16,20 @@ Tessera v2 is configured via environment variables and CLI flags. CLI flags on `
 | `WEBHOOK_SECRET` | Default HMAC-SHA256 signing secret used to sign outbound webhooks (`X-Tessera-Signature: sha256=...`) when a webhook record does not define its own secret. | *(empty)* |
 | `WEBHOOK_ALLOWED_DOMAINS` | Comma-separated allowlist of permitted outbound webhook hostnames/suffixes (e.g., `hooks.slack.com,internal.example.com`). Empty permits all public hosts. | *(all public)* |
 | `TESSERA_ALLOW_PRIVATE_WEBHOOKS` | Permit outbound webhooks to loopback or RFC 1918 private IPs. Keep `false` in production for SSRF protection. | `false` |
-| `CORS_ALLOWED_ORIGINS` | Comma-separated allowed CORS origins for browser clients. | `*` |
+| `CORS_ALLOWED_ORIGINS` | Comma-separated allowed CORS origins for browser clients (matched against the request `Origin` header). | `*` |
+| `TESSERA_SCAN` | Comma-separated local paths or Git URLs to scan and import on server startup (overridden by `--scan`). Set at most one startup import option. | *(empty)* |
+| `TESSERA_WORKSPACE` | Path to a `tessera-workspace.yaml` manifest to scan and import on startup (overridden by `--workspace`). | *(empty)* |
+| `TESSERA_SEED_DEMO` | Seed the sample microservice topology and pending ChangeSet into an empty database on startup (overridden by `--seed-demo`). | `false` |
 
 ## CLI Environment Variables
 
-Client commands (`tessera check`, `tessera publish`, `tessera map`) also read:
+Client commands (`tessera check`, `tessera publish`, `tessera changeset`, `tessera dependency`, `tessera release`, `tessera map`, `tessera review --server`, `tessera mcp --server`) also read:
 
 | Variable | Description | Default |
 |---|---|---|
 | `TESSERA_URL` | Base URL of the Tessera server (overridden by `--server`). | `http://localhost:9440` |
 | `TESSERA_API_KEY` | API key sent in the `X-API-Key` header (overridden by `--api-key`). | *(empty)* |
+| `TESSERA_SLACK_<DESTINATION>` | Incoming Slack webhook URL (`https://hooks.slack.com/services/...`) used by `tessera watch --notify` for a matching uppercased destination name (e.g., `TESSERA_SLACK_BOOK_TEAM` for `book-team`). | *(empty)* |
 
 ## Database Selection
 
@@ -63,7 +67,7 @@ Before enabling authentication on a new database, create a team and an admin key
 
 | Scope | Allowed Operations |
 |---|---|
-| `read` | HTTP MCP and all `GET` endpoints under `/api/` |
+| `read` | HTTP MCP and `GET` endpoints under `/api/` (`GET /api/v1/api-keys` is scoped to your own team unless you hold `admin`). |
 | `write` | Read, check and diff. Manage your team's services, interfaces, settings and webhooks. Publish, rebase, refresh or withdraw for your producers. Create, edit or delete declarations and respond to reviews for your consumers. |
 | `admin` | Manage teams, keys, service ownership, global hooks, repositories, discovery and simulated evidence. Manage any producer. Override publication with a recorded reason. Consumer declarations and responses still require a key for the consumer's team. |
 

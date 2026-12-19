@@ -1,6 +1,8 @@
-# Tessera Strategy
+# Tessera Strategy (Historical v1 Archive)
 
-Working documents for strategic analysis and planning.
+> **Historical note:** These strategy memos belong to the original Python/data-warehouse v1 phase of Tessera (predating ADR-014 and ADR-016). They are retained for historical context and excluded from site navigation and search. For current Tessera v2 documentation, see [`docs/index.md`](../index.md).
+
+Working documents for v1 strategic analysis and planning.
 
 ## Documents
 

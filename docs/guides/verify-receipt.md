@@ -122,7 +122,7 @@ report digest. Even harmless reformatting makes the report unverifiable.
 Preserve the original bytes with the receipt.
 
 A verified historical decision cannot authorize a new rollout. Use
-[the live gate](ci-cd.md#recheck-the-registry-at-rollout) with the
+[the live gate](release-gates.md#6-live-pre-deployment-gate-release-gate) with the
 current policy, inventory and deployment baseline. This example has
 already stopped the registry. Before shutdown, the driver recorded
 [five deployment checks](../last-page.html#verify). Select **Remove

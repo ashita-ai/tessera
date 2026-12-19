@@ -21,7 +21,7 @@ For a different location, use `make install PREFIX="$HOME/tools"` to install int
 
 After changing the frontend, run `make all`, then `make install` to update the installed copy. See [contributing](../contributing.md) for the full verification steps.
 
-For a coding agent, run `tessera mcp --local . --print-config` from the project it should inspect. [Connect the generated entry](../guides/mcp-agents.md#connect-a-checkout) to your client.
+For a coding agent, run `tessera mcp --local . --print-config` from the project it should inspect. [Connect the generated entry](../guides/mcp-agents.md#1-quick-setup-local-mode) to your client.
 
 Next, [trace your own code](quickstart.md) or [review a broken client](first-review.md) in a temporary checkout.
 
@@ -90,7 +90,7 @@ By default, the container runs `tessera serve` in `/data` with SQLite (`DATABASE
 - `TESSERA_WORKSPACE=/workspace/tessera-workspace.yaml` (or `--workspace`) — scan and import a multi-repo workspace manifest on startup.
 - `TESSERA_SEED_DEMO=true` (or `--seed-demo`) — seed the sample topology and pending ChangeSets into an empty database.
 
-For containerized AI agent integration over stdio, see [Run MCP in Docker](../guides/mcp-agents.md#run-mcp-in-docker).
+For containerized AI agent integration over stdio, see [MCP in Docker](../guides/mcp-agents.md#1-quick-setup-local-mode).
 
 ## Docker Compose with PostgreSQL 16
 

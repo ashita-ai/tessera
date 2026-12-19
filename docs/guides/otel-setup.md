@@ -245,7 +245,7 @@ to count breaking operations with some unattributed requests.
 For a published revision, use `tessera_release` with
 `section: "missing_traces"`, the exact contract and predecessor IDs and
 the same age limit. Follow the [agent guide](mcp-agents.md) and
-[deployment checks](ci-cd.md#require-conditions-for-known-callers) to
+[deployment checks](release-gates.md#caller-trace-standing-agreement-checks) to
 keep the candidate, deployment baseline and policy aligned.
 
 ### Receiver reference

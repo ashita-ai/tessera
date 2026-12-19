@@ -1,6 +1,6 @@
 site_name: Tessera
 site_description: Trace calls across services and review API changes with a coding agent.
-site_url: https://ashita-ai.github.io/tessera
+site_url: https://ashita.ai/tessera
 repo_url: https://github.com/ashita-ai/tessera
 repo_name: ashita-ai/tessera
 edit_uri: edit/main/docs/
@@ -80,32 +80,39 @@ markdown_extensions:
 nav:
   - Home: index.md
   - Getting Started:
-    - Quickstart: getting-started/quickstart.md
-    - Find a breaking change: getting-started/first-review.md
-    - Check an optional field: getting-started/express.md
-    - Find the missing orders: getting-started/missing-orders.md
     - Installation: getting-started/installation.md
-    - Try Apache Airflow: getting-started/airflow.md
+    - Quickstart: getting-started/quickstart.md
     - Configuration: getting-started/configuration.md
-    - Auto-Discovery: getting-started/auto-discovery.md
+  - Walkthroughs & Labs:
+    - Interactive Demos & Labs: walkthroughs/index.md
+    - Bookshop (Breaking Change): getting-started/first-review.md
+    - Apache Airflow (Real Codebase): getting-started/airflow.md
+    - Shipping (Strict Go Readers): getting-started/express.md
+    - Missing Orders (Rollout Gates): getting-started/missing-orders.md
+    - Rolling Database Migrations: guides/migrations.md
   - Concepts:
     - Architecture Overview: concepts/overview.md
     - Service Topology: concepts/service-topology.md
+    - Auto-Discovery: getting-started/auto-discovery.md
     - Native Contract Engines: concepts/native-contracts.md
     - Atomic ChangeSets: concepts/changesets.md
-    - Drift & Shadow API Detection: concepts/drift-detection.md
+    - Drift & Shadow APIs: concepts/drift-detection.md
   - Guides:
+    - MCP for AI Agents: guides/mcp-agents.md
+    - CI/CD & PR Gates: guides/ci-cd.md
+    - Release Governance & Signed Checks: guides/release-gates.md
+    - Verify a Release Offline: guides/verify-receipt.md
     - OpenAPI Contracts: guides/openapi.md
     - gRPC & Protobuf Contracts: guides/grpc.md
     - GraphQL Contracts: guides/graphql.md
-    - Rolling database migrations: guides/migrations.md
     - OpenTelemetry Setup: guides/otel-setup.md
     - Git Repository Sync: guides/git-repo-sync.md
-    - CI/CD & PR Gates: guides/ci-cd.md
-    - Verify a release offline: guides/verify-receipt.md
-    - MCP for AI Agents: guides/mcp-agents.md
-    - Docker & PostgreSQL: guides/docker.md
-  - API Reference:
+    - Kubernetes Discovery: guides/kubernetes.md
+    - Docker & PostgreSQL Deployment: guides/docker.md
+  - Reference:
+    - CLI Reference: reference/cli.md
+    - MCP Tools Reference: reference/mcp-tools.md
+    - Static Analysis Limits: reference/analysis-limits.md
     - REST v1 API: api/reference.md
   - FAQ: faq.md
   - Contributing: contributing.md

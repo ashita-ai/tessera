@@ -57,6 +57,7 @@ For an offline workspace, run `./bin/tessera explore testdata/storefront testdat
 - Check compatibility in the caller’s direction. Include an unaffected caller in impact tests. For competing edits, verify stale responses cannot approve a different revision or overwrite newer work.
 - Keep contract and ChangeSet transitions atomic with their append-only audit events. Test rollback on failure. Preserve existing IDs, history and data on upgrade.
 - Support SQLite and PostgreSQL. Use `s.rebind(...)` for positional SQL parameters. Use a disposable database for integration tests. Keep tests independent of the operator’s cluster and personal configuration.
+- Keep user-facing guides (`README.md`, `docs/getting-started/quickstart.md`, `docs/guides/mcp-agents.md`, `docs/guides/ci-cd.md`) readable for humans. Put new CLI flags in `docs/reference/cli.md`, MCP tool parameters in `docs/reference/mcp-tools.md`, and scanner heuristics or size/file caps in `docs/reference/analysis-limits.md`.
 
 ## Verify the change
 

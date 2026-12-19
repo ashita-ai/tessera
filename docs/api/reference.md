@@ -115,9 +115,14 @@ curl -s -X POST http://localhost:9440/api/v1/services/orders-api/interfaces \
 | `GET` | `/api/v1/interfaces/{id}/contracts` | List immutable contract version history for an interface. |
 | `GET` | `/api/v1/contracts/{id}` | Fetch a specific contract version including `raw_spec`, `operations`, and `guarantees`. |
 | `GET` | `/api/v1/contracts/{id}/release` | Read the recorded publication for one exact contract version. Several contracts can share one receipt. |
-| `GET` | `/api/v1/contracts/{id}/release-status` | [Recheck the entire publication](../guides/ci-cd.md#recheck-the-registry-at-rollout). HTTP 200 can report holds. Read `current` and `holds`. Older contracts may lack a receipt (404). |
+| `GET` | `/api/v1/contracts/{id}/release-status` | [Recheck the entire publication](../guides/release-gates.md#6-live-pre-deployment-gate-release-gate). HTTP 200 can report holds. Read `current` and `holds`. Older contracts may lack a receipt (404). |
+| `GET` | `/api/v1/contracts/{id}/transition` | Compare a published contract directly against a deployed baseline (`?from_contract_id=...`) for skipped-version diagnosis. |
+| `GET` | `/api/v1/contracts/{id}/rollout` | Inspect the current direct rollout review for a published contract (pass `?at_event=<id>` or use the event endpoint for historical archives). |
+| `GET` | `/api/v1/contracts/{id}/rollout/events/{event}` | Fetch a point-in-time historical direct rollout snapshot for offline audit verification. |
+| `POST` | `/api/v1/contracts/{id}/rollout` | Open or replace a direct rollout review for an active publication (producer team or admin). |
+| `POST` | `/api/v1/contracts/{id}/rollout/respond` | Submit a consumer response (`approved`\|`blocked`, optional signed `attestations`) to an active direct rollout review. |
 | `GET` | `/api/v1/changesets/{id}/release` | Read the published decision. Request `?phase=proposed` for the original proposal. A pending or withdrawn review has no publication. |
-| `GET` | `/api/v1/releases/{id}` | Read a receipt by its audit event ID. See [verification](../guides/ci-cd.md#verify-a-publication-before-deployment). |
+| `GET` | `/api/v1/releases/{id}` | Read a receipt by its audit event ID. See [verification](../guides/release-gates.md#5-offline-receipt-verification-release-verify). |
 | `POST` | `/api/v1/diff` | Stateless protocol-native + SLO diff between `old_spec`/`new_spec` and optional `old_guarantees`/`new_guarantees`. |
 
 Pass `"include_evidence": true` on a check to include links, observations and field exclusions. The extra output leaves the check token unchanged. A new proposal or publication returns a `receipt` reference with `id` and `sha256`. A ChangeSet detail response can contain `proposal_receipt` and `publication_receipt`. Each receipt records the decision in the same transaction as its audit event. A lookup returns 404 if that phase has no record, including historical releases made before receipts. Never substitute today's topology. A checksum mismatch returns 409 `RECEIPT_INVALID`.
@@ -275,9 +280,9 @@ checked inputs intact on publication.
 | `GET` | `/api/v1/topology/drift` | Reconcile contracts vs. live OTLP traffic (`shadow_operation`, `zombie_operation`, `undeclared_consumer`, `stale_dependency`, `slo_breach`). Query param: `service_id`. |
 | `GET` | `/api/v1/dependencies` | List dependency edges. Query params: `consumer_service_id`, `producer_service_id`. |
 | `POST` | `/api/v1/dependencies` | Upsert a dependency by consumer, producer, interface, operation and source. Omitting `used_fields` keeps the previous projection. Send `[]` to include all fields. Returns the stored edge with its stable ID. |
-| `GET` | `/api/v1/dependencies/{id}/agreement` | Read `terms` and `sha256` for a [standing declaration](../guides/ci-cd.md#retain-a-standing-agreement). Use the exact declaration ID. Inferred links and retired operations cannot supply a pin. |
+| `GET` | `/api/v1/dependencies/{id}/agreement` | Read `terms` and `sha256` for a [standing declaration](../guides/release-gates.md#caller-trace-standing-agreement-checks). Use the exact declaration ID. Inferred links and retired operations cannot supply a pin. |
 | `POST` | `/api/v1/dependencies/{id}/release-condition` | Consumer team only. Send `expected_updated_at` and a [trigger](../concepts/changesets.md#consumer-release-conditions). Signed triggers also require `verification_key`, the 32-byte Ed25519 public key in padded standard base64. To change or remove a signed condition, include `expected_condition_id`. A stale ID returns HTTP 409 `CONDITION_STALE`. |
-| `DELETE` | `/api/v1/dependencies/{id}` | Delete a dependency edge (`admin` scope). Pass the row's URL-encoded `updated_at` as the `expected_updated_at` query parameter to reject a stale deletion. |
+| `DELETE` | `/api/v1/dependencies/{id}` | Delete a dependency edge (`write` scope for the consumer team's own `declared` dependencies; `admin` scope for `otlp` or `static` edges). Pass the row's URL-encoded `updated_at` as the `expected_updated_at` query parameter to reject a stale deletion. |
 
 Scanned services can include `runtime_needs.route_locations`, a map from registered HTTP operations to repository-relative source locations such as `src/orders/routes.py:42`. A source registration can exist without an active contract. The service page shows these separately.
 
@@ -371,6 +376,8 @@ Promotion uses the producer's active operations. A request such as `GET /orders/
 | `POST` | `/api/v1/changesets/{id}/force-publish` | Bypass remaining pending acknowledgments (`reason` required, audit-logged). |
 | `POST` | `/api/v1/changesets/{id}/withdraw` | Cancel a pending ChangeSet as the producer team or an administrator. |
 | `POST` | `/api/v1/changesets/{id}/refresh` | Replace a review after a change in consumer impact. The producer team or an administrator can request a refresh. On authenticated requests the key identifies the actor. Returns `201` with `{"changeset": ...}` and a new ID. |
+| `POST` | `/api/v1/changesets/{id}/rebase/preview` | Preview a three-way OpenAPI merge for a stale ChangeSet (`CHANGESET_STALE`), returning merged specs, overlap conflicts, and a `rebase_token` when ready. |
+| `POST` | `/api/v1/changesets/{id}/rebase` | Apply a checked rebase (`rebase_token` required), withdrawing the stale ChangeSet and opening a fresh pending replacement in one transaction. |
 
 Checks and pending review details list any observed operations with missing consumer identities in `coverage_gaps`. Each affected service can include `migration_steps` with `interface_name`, `operation`, `code`, `path`, optional `field_path`, `message` and `action`. Review detail can include `conflict.details` with `kind` (`added`, `removed`, `changed` or `baseline`), `name` and `summary`.
 
@@ -378,7 +385,7 @@ Only `CHANGESET_IMPACT_CHANGED` can be refreshed. Refresh returns `409` for unch
 
 Before responding, read the review and find the acknowledgment for your consumer. Send its `id` as `expected_acknowledgment_id`, or `"none"` if the consumer has yet to respond. Every accepted response gets a new ID, returned as `acknowledgment_id`. A concurrent response from that consumer causes HTTP 409 `ACKNOWLEDGMENT_STALE`. Read the new notes and decision before trying again. Other consumers can respond independently. Consumers with release conditions must include this field. Older clients can omit it for ordinary responses.
 
-For [signed checks](../guides/ci-cd.md#require-signed-consumer-checks), submit exactly one proof per distinct required key. The server checks each signature against the original proposal, the current consumer and the previous response. An invalid signature returns HTTP 400. A mismatched revision can return HTTP 409 `ATTESTATION_STALE`. The server records the statements in the acknowledgment event and publication receipt. Keep private keys and report contents outside Tessera.
+For [signed checks](../guides/release-gates.md#2-require-signed-consumer-checks), submit exactly one proof per distinct required key. The server checks each signature against the original proposal, the current consumer and the previous response. An invalid signature returns HTTP 400. A mismatched revision can return HTTP 409 `ATTESTATION_STALE`. The server records the statements in the acknowledgment event and publication receipt. Keep private keys and report contents outside Tessera.
 
 The CLI shows the current value in `tessera changeset show <id>`. Pass it to `tessera changeset ack <id> --consumer checkout-svc --response approved --if-response <ID-or-none>`.
 
@@ -420,7 +427,7 @@ Team responses expose `has_slack_webhook`. Webhook responses return only the URL
 | Method | Path | Description |
 |---|---|---|
 | `GET` | `/api/v1/audit` | Query append-only audit events. Query params: `entity_type`, `entity_id`, `action`, `limit`, `offset`. |
-| `GET` | `/api/v1/api-keys` | List API keys (prefix & metadata only; hashes are never exposed). Query param: `team_id`. |
+| `GET` | `/api/v1/api-keys` | List API keys (prefix & metadata only; hashes are never exposed). Scoped to the caller's team for non-admin keys; admins may pass `?team_id=`. |
 | `POST` | `/api/v1/api-keys` | Create an API key (admin only, `name` and `team_id` required; optional `scopes`, `agent_name`, `agent_framework`, `expires_at`). Returns plaintext `token` (`tsr_...`) **once**. |
 | `DELETE` | `/api/v1/api-keys/{id}` | Revoke an API key (`admin` scope). |
 | `GET` | `/api/v1/webhooks` | List configured webhooks and Slack targets. Query param: `team_id`. |

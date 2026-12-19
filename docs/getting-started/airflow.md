@@ -86,7 +86,7 @@ helm template airflow "$sample/airflow/chart" --namespace airflow \
 
 Expect **eight workloads** and **zero inferred connections**. Search for `airflow-postgresql-hl`. The headless Service points to the existing PostgreSQL workload, so it does not create a second database.
 
-The chart has 51 references to Secret-backed environment values. Tessera counts those references without resolving their values. A workload list cannot establish who actually called PostgreSQL. For a deployed cluster, send traces with namespace and workload attributes to a [reachable receiver](../guides/docker.md#map-a-kubernetes-application). A Pod cannot reach the local preview through its own loopback address.
+The chart has 51 references to Secret-backed environment values. Tessera counts those references without resolving their values. A workload list cannot establish who actually called PostgreSQL. For a deployed cluster, send traces with namespace and workload attributes to a [reachable receiver](../guides/kubernetes.md#4-connect-opentelemetry-traces-to-kubernetes-workloads). A Pod cannot reach the local preview through its own loopback address.
 
 The checkout and edited copy stay in the temporary directory. Use `printf '%s\n' "$sample"` to locate it when you are finished.
 

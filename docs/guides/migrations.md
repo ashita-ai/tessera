@@ -137,7 +137,7 @@ is unresolved.
 
 `tessera_repair` returns `rollout: "staged"`. It cannot infer the correct
 business state names or tell you when a deployment has drained. Use the
-[SQL evidence guide](mcp-agents.md#review-a-proposed-migration) for the
+[SQL evidence limits](../reference/analysis-limits.md#sql-migrations-queries) for the
 limits of the source analysis.
 
 ## Check a public change
