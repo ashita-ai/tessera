@@ -1,4 +1,4 @@
-import { forceCollide, forceLink, forceManyBody, forceSimulation, forceX, forceY } from "d3";
+import { forceCollide, forceLink, forceManyBody, forceSimulation, forceX, forceY } from "d3-force";
 import type { GraphEdge, GraphNode, ServiceGraph } from "@/lib/api";
 
 export type LayoutMode = "flow" | "force";

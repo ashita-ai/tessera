@@ -1,5 +1,10 @@
-import { format } from "date-fns";
 import type { AckResponse, Acknowledgment } from "./api";
+
+function formatLocalDateTime(value: string): string {
+  const d = new Date(value);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
 
 export interface ResponseDraft {
   revision: string;
@@ -18,7 +23,7 @@ export function responseDraft(saved?: Acknowledgment, copy = false): ResponseDra
     ...(copy && { copied: true }),
     notes: copy ? saved?.notes ?? "" : "",
     deadline: copy && saved?.migration_deadline
-      ? format(new Date(saved.migration_deadline), "yyyy-MM-dd'T'HH:mm")
+      ? formatLocalDateTime(saved.migration_deadline)
       : "",
   };
 }
