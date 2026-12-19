@@ -8,7 +8,6 @@
   <a href="#60-second-quickstart">Quickstart</a> &bull;
   <a href="#mcp-for-ai-agents">MCP for Agents</a> &bull;
   <a href="#github-action-no-server-required">GitHub Action</a> &bull;
-  <a href="docs/walkthroughs/index.md">Walkthroughs</a> &bull;
   <a href="https://ashita.ai/tessera">Documentation</a>
 </p>
 
@@ -22,18 +21,6 @@ It ships as **one static Go binary** with an embedded React + D3 UI, native Open
 Suppose `orders-api` drops `currency` from `GET /orders/{id}`. Checkout declares that it only reads `id` and `status`, while Billing reads `currency`. Tessera filters out the false-positive block on Checkout and gives Billing a specific migration step and test to run before approving.
 
 ![Tessera asks Payments to verify Billing against a response without currency and shows the surrounding services](docs/assets/review.png)
-
----
-
-## Try It in Your Browser (No Install)
-
-These interactive walkthroughs run offline in your browser using real outputs captured from the Tessera binary:
-
-| What did the first check miss? | Interactive demo |
-| --- | --- |
-| All requests returned 200, but 3 of 5 orders went missing mid-rollout. | [Missing orders](https://ashita.ai/tessera/last-page.html) &bull; [Run locally](docs/getting-started/missing-orders.md) |
-| A renamed or omitted JSON field left a storefront with blank titles. | [Bookshop trace](https://ashita.ai/tessera/bookshop.html) &bull; [Run locally](docs/getting-started/first-review.md) |
-| An optional field passed OpenAPI review and broke a strict reader. | [Rolling release](https://ashita.ai/tessera/release.html) &bull; [Release gates](docs/guides/release-gates.md) |
 
 ---
 
@@ -149,7 +136,7 @@ See the complete [CLI Reference](docs/reference/cli.md) and [REST v1 API Referen
 
 Full documentation lives in [`docs/`](docs/) and at [**ashita.ai/tessera**](https://ashita.ai/tessera):
 
-- **Getting Started**: [Installation](docs/getting-started/installation.md) &bull; [Quickstart](docs/getting-started/quickstart.md) &bull; [Configuration](docs/getting-started/configuration.md) &bull; [Walkthroughs & Demos](docs/walkthroughs/index.md)
+- **Getting Started**: [Installation](docs/getting-started/installation.md) &bull; [Quickstart](docs/getting-started/quickstart.md) &bull; [Configuration](docs/getting-started/configuration.md)
 - **Concepts**: [Architecture](docs/concepts/overview.md) &bull; [Service Topology](docs/concepts/service-topology.md) &bull; [Auto-Discovery](docs/getting-started/auto-discovery.md) &bull; [Native Engines](docs/concepts/native-contracts.md) &bull; [Atomic ChangeSets](docs/concepts/changesets.md) &bull; [Drift Detection](docs/concepts/drift-detection.md)
 - **Guides**: [MCP for AI Agents](docs/guides/mcp-agents.md) &bull; [CI/CD & PR Gates](docs/guides/ci-cd.md) &bull; [Release Governance](docs/guides/release-gates.md) &bull; [OpenTelemetry](docs/guides/otel-setup.md) &bull; [Kubernetes Discovery](docs/guides/kubernetes.md) &bull; [Docker & PostgreSQL](docs/guides/docker.md)
 - **Reference**: [CLI Reference](docs/reference/cli.md) &bull; [MCP Tools](docs/reference/mcp-tools.md) &bull; [Static Analysis Limits](docs/reference/analysis-limits.md) &bull; [REST v1 API](docs/api/reference.md)
