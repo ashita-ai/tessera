@@ -11,6 +11,10 @@
   <a href="https://ashita.ai/tessera">Documentation</a>
 </p>
 
+<p align="center">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MITNC--1.0-red.svg" alt="License: MITNC-1.0"></a>
+</p>
+
 **Tessera maps service calls across code, API contracts, and live traffic so developers and coding agents can catch breaking changes before they ship.**
 
 It ships as **one static Go binary** with an embedded React + D3 UI, native OpenAPI / gRPC / GraphQL / SLO engines, an embedded MCP server, and an optional OpenTelemetry receiver.
@@ -143,4 +147,4 @@ Full documentation lives in [`docs/`](docs/) and at [**ashita.ai/tessera**](http
 
 ## License
 
-Apache License 2.0
+MIT + NO CLAUDE License (MITNC-1.0). See [LICENSE](LICENSE).
